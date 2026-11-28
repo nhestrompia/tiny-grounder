@@ -32,7 +32,7 @@ EXCLUDED_APPS = frozenset({"VLC Media Player"})
 DEV_FRACTION = 0.1
 ROLE_BY_CATEGORY = {
     "Button": "button", "Menu": "menuitem", "Input Elements": "textbox", "Information Display": "text",
-    "Navigation": "link", "Sidebar": "group", "Visual Elements": "image", "Others": "other",
+    "Navigation": "link", "Sidebar": "other", "Visual Elements": "image", "Others": "other",
 }
 # instruction key in all_instructions -> (example kind, tag)
 INSTRUCTION_KINDS = {
@@ -73,7 +73,7 @@ def build_page(app: str, image_hash: str, width: int, height: int, annotations: 
         elements.append(Element(id=len(elements), role=ROLE_BY_CATEGORY.get(ann.get("category") or "", "other"),
                                 text=text, tag=ann.get("category") or "",
                                 box=[x1 / width, y1 / height, w / width, h / height], abs_box=[x1, y1, w, h],
-                                source="groundcua"))
+                                source="ax"))  # human-annotated, structured like accessibility data
     site = f"groundcua-{slugify(app)}"
     return Page(page_id=f"{site}-{image_hash[:12]}", url=f"groundcua://{app}/{image_hash}.png", site=site,
                 title=app, viewport=[width, height], doc_size=[width, height], elements=elements)
