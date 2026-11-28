@@ -51,6 +51,8 @@ LAST_DISK = 23
 PART_SIZE = 5368709120
 OCRLINES = Path(__file__).resolve().parents[1] / "grounder/extract/macos/.build/release/ocrlines"
 TEST_APP_TERMS = ("logic pro", "vlc", "keka", "chess", "podcast", "audio midi")
+# the frozen desktop test apps; matched on application names only ("clock" and "dictionary" are common words)
+FROZEN_TEST_APPS = ("font book", "dictionary", "script editor", "grapher", "automator", "clock", "disk utility")
 CLICK_RE = re.compile(r"pyautogui\.(click|doubleClick|rightClick)\(\s*x\s*=\s*([0-9.]+)\s*,\s*y\s*=\s*([0-9.]+)")
 DEV_FRACTION = 0.1
 HIT_PAD = 4.0
@@ -168,6 +170,9 @@ def download(url: str, path: Path) -> Path:
 
 
 def uses_test_app(meta: dict[str, Any]) -> bool:
+    apps = [a.casefold().strip() for a in (meta.get("applications") or []) + (meta.get("websites") or [])]
+    if any(app == f or app.startswith(f + " ") or app.startswith(f + ".") for app in apps for f in FROZEN_TEST_APPS):
+        return True
     text = " ".join([*(meta.get("applications") or []), meta.get("instruction") or ""]).casefold()
     return any(term in text for term in TEST_APP_TERMS)
 

@@ -94,3 +94,10 @@ def test_letterbox_keeps_aspect_and_scales_long_side():
 
     img, scale = det.letterbox(Image.new("RGB", (2048, 1024)))
     assert img.size == (det.SIZE, det.SIZE) and scale == 0.5
+
+
+def test_frozen_desktop_test_apps_are_excluded_by_name_only():
+    assert agentnet.uses_test_app({"applications": ["Clock"]})
+    assert agentnet.uses_test_app({"applications": ["Dictionary"]})
+    assert agentnet.uses_test_app({"applications": [], "websites": ["dictionary.cambridge.org"]})
+    assert not agentnet.uses_test_app({"applications": ["Safari"], "instruction": "set an alarm clock reminder"})
