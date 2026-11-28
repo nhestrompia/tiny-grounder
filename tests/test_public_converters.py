@@ -67,3 +67,30 @@ def test_groundcua_page_drops_cursor_and_maps_roles():
 
 def test_groundcua_excludes_held_out_vlc():
     assert "VLC Media Player" in groundcua.EXCLUDED_APPS
+
+
+def test_detector_targets_decode_back_to_boxes():
+    import math
+
+    import numpy as np
+    import torch
+
+    from tools import ui_detector as det
+
+    boxes = np.array([[100, 40, 180, 64], [600, 600, 624, 624]], np.float32)
+    t = det.encode_targets(boxes)
+    logit = torch.where(t["heat"] == 1, torch.tensor(10.0), torch.tensor(-10.0)).unsqueeze(0)
+    out = {"heat": logit, "wh": t["wh"].unsqueeze(0), "off": t["off"].unsqueeze(0)}
+    got = sorted(det.decode(out, thresh=0.5)[0])
+    assert len(got) == 2
+    for g, b in zip(got, sorted(boxes.tolist())):
+        assert det.iou(g[:4], b) > 0.99 and not math.isnan(g[4])
+
+
+def test_letterbox_keeps_aspect_and_scales_long_side():
+    from PIL import Image
+
+    from tools import ui_detector as det
+
+    img, scale = det.letterbox(Image.new("RGB", (2048, 1024)))
+    assert img.size == (det.SIZE, det.SIZE) and scale == 0.5
