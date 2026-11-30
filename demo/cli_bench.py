@@ -172,6 +172,9 @@ def task_har(task: Task, live: bool, repo: Path = REPO) -> Path | None:
     return path if path.is_absolute() else repo / path
 
 
+ORACLE_PATHS: dict[str, list[dict[str, Any]]] = {}  # task id -> scripted path, for oracle-ranker arms
+
+
 def server_argv(task: Task, config: str, ranker: str, model_dir: Path, log: Path, max_calls: int, observe: bool,
                 har: Path | None = None, replay_miss: str = "stub") -> list[str]:
     argv = [
@@ -183,6 +186,8 @@ def server_argv(task: Task, config: str, ranker: str, model_dir: Path, log: Path
         argv += ["--answer-regex", task.answer_regex]
     if task.allow_actions:
         argv += ["--allow-actions"]
+    if any(part.split(":")[0] == "oracle" for part in ranker.split("+")):
+        argv += ["--oracle-path", json.dumps(ORACLE_PATHS.get(task.id, []))]
     if har is not None:
         argv += ["--har", str(har), "--replay-miss", replay_miss]
     return argv if observe else argv + ["--no-observe"]
@@ -218,11 +223,13 @@ def codex_command(agent: Agent, prompt: str, argv: list[str], workdir: Path, eff
         "-c", f"mcp_servers.{SERVER_NAME}.env={{PYTHONPATH={toml_str(str(REPO))}}}",
         "-c", f"mcp_servers.{SERVER_NAME}.default_tools_approval_mode=\"approve\"",
         "-c", f"mcp_servers.{SERVER_NAME}.tool_timeout_sec=120",
+        "-c", f"mcp_servers.{SERVER_NAME}.startup_timeout_sec=60",  # Chromium + HAR replay can exceed the 10 s default under load
         "-c", 'web_search="disabled"', "-c", 'approval_policy="never"',
     ]
     for feature in ("shell_tool", "unified_exec", "apps", "plugins", "browser_use", "browser_use_external",
                     "computer_use", "in_app_browser", "view_image", "image_generation", "skill_search", "multi_agent",
-                    "multi_agent_v2", "goals", "sleep_tool"):
+                    "multi_agent_v2", "goals", "sleep_tool",
+                    "mcp_lazy_stdio_startup"):  # lazy start lets a turn begin before the bench tools are listed
         cmd += ["--disable", feature]
     if effort:
         cmd += ["-c", f"model_reasoning_effort={toml_str(effort)}"]
@@ -488,6 +495,10 @@ def main(argv: list[str] | None = None) -> int:
         if shutil.which(agent.kind) is None:
             raise SystemExit(f"`{agent.kind}` CLI not found on PATH")
     tasks = load_tasks(args.tasks_file) if args.tasks_file else load_tasks()
+    if args.tasks_file:
+        import yaml
+
+        ORACLE_PATHS.update({t["id"]: t.get("path", []) for t in yaml.safe_load(Path(args.tasks_file).read_text())})
     if args.tasks:
         unknown = set(args.tasks) - {t.id for t in tasks}
         if unknown:

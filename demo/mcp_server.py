@@ -628,6 +628,55 @@ class SpecRanker:
         return {"results": [{"id": i, "score": x} for i, x in zip(r.ids[:k], scores[:k])], "null_prob": r.null_prob}
 
 
+ORACLE_STEP_KEYS = ("click", "type", "select")
+
+
+def oracle_resolver(session: BrowserSession, path: list[dict[str, Any]]):
+    """For the oracle ranker: the ids of extracted elements that the task's scripted path acts on and that are on the
+    current page, in path order. A target matches the element whose document box overlaps it most (IoU >= 0.5).
+    Runs on the browser thread, inside the ranker call."""
+    from tools.bench_v2 import locate
+
+    specs = []
+    for step in path:
+        for key in ORACLE_STEP_KEYS:
+            if isinstance(step.get(key), dict):
+                spec = {k: v for k, v in step[key].items() if k != "option"}
+                specs.append(spec)
+
+    def iou(a: list[float], b: list[float]) -> float:
+        ax2, ay2, bx2, by2 = a[0] + a[2], a[1] + a[3], b[0] + b[2], b[1] + b[3]
+        w, h = min(ax2, bx2) - max(a[0], b[0]), min(ay2, by2) - max(a[1], b[1])
+        inter = max(0.0, w) * max(0.0, h)
+        union = a[2] * a[3] + b[2] * b[3] - inter
+        return inter / union if union > 0 else 0.0
+
+    def resolve(elements: list[Any]) -> list[int]:
+        page = session.page
+        try:
+            sx, sy = page.evaluate("[window.scrollX, window.scrollY]")
+        except Exception:
+            return []
+        out: list[int] = []
+        for spec in specs:
+            try:
+                loc = locate(page, spec)
+                if loc.count() == 0:
+                    continue
+                bb = loc.bounding_box(timeout=500)
+            except Exception:
+                continue
+            if not bb or bb["width"] <= 0 or bb["height"] <= 0:
+                continue
+            box = [bb["x"] + sx, bb["y"] + sy, bb["width"], bb["height"]]
+            best = max(((iou(box, e.abs_box), e.id) for e in elements if any(e.abs_box)), default=(0.0, None))
+            if best[0] >= 0.5 and best[1] not in out:
+                out.append(best[1])
+        return out
+
+    return resolve
+
+
 def make_ranker(name: str, model_dir: str) -> Ranker:
     if name == "grounder":
         from grounder.runtime import Grounder
@@ -775,10 +824,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--no-observe", action="store_true", help="a11y / vision: actions do not return a new observation")
     p.add_argument("--allow-actions", action="store_true",
                    help="task opted in: skip click-safety refusals (blocked words, submits, password fields)")
+    p.add_argument("--oracle-path", default="[]",
+                   help="oracle ranker only: the task's scripted path (JSON) whose click/type/select targets it promotes")
     p.add_argument("--observe-min", type=int, default=None,
                    help="adaptive observe floor (tokens): a confident observe ranker shrinks the digest toward this")
     args = p.parse_args(argv)
     args.check = json.loads(args.check)
+    args.oracle_path = json.loads(args.oracle_path)
     if bad := set(args.check) - set(CHECK_KEYS):
         p.error(f"unknown check keys: {sorted(bad)}")
     return args
@@ -797,6 +849,9 @@ def main(argv: list[str] | None = None) -> int:
         observation = make_digest_ranker(observe_spec) if observe_spec else None
         session = BrowserSession(args.start_url, har=args.har, replay_miss=args.replay_miss)
         session.allow_actions = args.allow_actions
+        for r in {id(x): x for x in (getattr(ranker, "inner", None), observation) if x is not None}.values():
+            if getattr(r, "name", "") == "oracle":
+                r.resolver = oracle_resolver(session, args.oracle_path)
         return BenchServer(
             args.config, session, ranker, args.goal, args.check, args.log, args.task_id,
             observe=not args.no_observe, max_calls=args.max_calls,

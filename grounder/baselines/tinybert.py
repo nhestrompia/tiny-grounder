@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Sequence
 import numpy as np
 
 from grounder.baselines.bm25 import rank_elements
-from grounder.data.pages import load_examples, load_pages
+from grounder.data.pages import load_examples, load_pages_from
 from grounder.ranking import Ranked, example_elements, positive_ids
 from grounder.records import Element, Example, Page
 
@@ -70,6 +70,8 @@ def training_group(page: Page, example: Example, rng: np.random.Generator) -> tu
     if len(elements) < 2:
         return None
     target = next(e for e in elements if e.id == example.target_id)
+    if all(e.id in positive_ids(example) for e in elements):  # every element is an accepted answer
+        return None
     negatives = hard_negatives(elements, example, rng)
     return query_string(example), [element_string(target)] + [element_string(e) for e in negatives]
 
@@ -112,7 +114,8 @@ class TinyBertRanker:
 
 def fine_tune(
     pages: dict[str, Page], examples: Sequence[Example], out: str | Path, steps: int, batch_size: int = 8,
-    lr: float = 3e-5, seed: int = 0, device: str = "cpu", base_model: str = BASE_MODEL,
+    lr: float = 3e-5, seed: int = 0, device: str = "cpu", base_model: str = BASE_MODEL, save_every: int = 0,
+    warmup: int = 0,
 ) -> Path:
     """Listwise fine-tuning: each example's 8 (query, element) pairs are one softmax group, target first."""
     import torch
@@ -122,6 +125,9 @@ def fine_tune(
     ranker = TinyBertRanker(base_model, device)
     ranker.model.train()
     optimizer = torch.optim.AdamW(ranker.model.parameters(), lr=lr, weight_decay=0.01)
+    schedule = torch.optim.lr_scheduler.LambdaLR(  # linear warmup, then linear decay to 0
+        optimizer, lambda s: min(1.0, (s + 1) / max(1, warmup)) * max(0.0, 1 - s / steps))
+    out_dir = Path(out)
     for step in range(steps):
         groups = [g for i in rng.integers(0, len(examples), batch_size * 2)
                   if (g := training_group(pages[examples[i].page_id], examples[i], rng))][:batch_size]
@@ -133,9 +139,12 @@ def fine_tune(
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
+        schedule.step()
         if step % 50 == 0:
-            print(f"step {step} loss {loss.item():.4f}")
-    out_dir = Path(out)
+            print(f"step {step} loss {loss.item():.4f}", flush=True)
+        if save_every and step and step % save_every == 0:
+            ranker.model.save_pretrained(out_dir)
+            ranker.tokenizer.save_pretrained(out_dir)
     ranker.model.save_pretrained(out_dir)
     ranker.tokenizer.save_pretrained(out_dir)
     return out_dir
@@ -143,16 +152,20 @@ def fine_tune(
 
 def _main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--pages", required=True)
+    parser.add_argument("--pages", required=True, nargs="+", help="page directories, merged by page_id")
     parser.add_argument("--train", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--steps", type=int, default=2000)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--lr", type=float, default=3e-5)
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--base-model", default=BASE_MODEL, help="e.g. jhu-clsp/ettin-encoder-17m")
+    parser.add_argument("--save-every", type=int, default=0)
+    parser.add_argument("--warmup", type=int, default=0)
     args = parser.parse_args()
-    out = fine_tune(load_pages(args.pages), load_examples(args.train), args.out, args.steps, args.batch_size,
-                    args.lr, device=args.device)
+    out = fine_tune(load_pages_from(args.pages), load_examples(args.train), args.out, args.steps, args.batch_size,
+                    args.lr, device=args.device, base_model=args.base_model, save_every=args.save_every,
+                    warmup=args.warmup)
     print(f"saved to {out}")
 
 

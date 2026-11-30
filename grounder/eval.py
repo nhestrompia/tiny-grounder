@@ -209,7 +209,7 @@ def _main() -> None:
     parser.add_argument("--pages", nargs="+", required=True, help="page directories, merged by page_id")
     parser.add_argument("--examples", required=True)
     parser.add_argument("--checkpoint")
-    parser.add_argument("--baseline", choices=["bm25", "tinybert"])
+    parser.add_argument("--baseline", choices=["bm25", "tinybert", "folate"])
     parser.add_argument("--baseline-model", help="fine-tuned model dir for --baseline tinybert (default: the base cross-encoder)")
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--max-examples", type=int)
@@ -229,6 +229,11 @@ def _main() -> None:
 
         model_dir = args.baseline_model or BASE_MODEL
         rankings, title = rank_with(TinyBertRanker(model_dir, args.device).rank, pages, examples), f"TinyBERT-L2 ({model_dir})"
+    elif args.baseline == "folate":
+        from grounder.baselines.folate import DEFAULT_DIR, FolateRanker
+
+        model_dir = args.baseline_model or DEFAULT_DIR
+        rankings, title = rank_with(FolateRanker(model_dir).rank, pages, examples), f"Folate ({model_dir})"
     else:
         rankings, title = rank_with(bm25.rank, pages, examples), "BM25"
     metrics = evaluate(examples, rankings, [shares_words(pages[ex.page_id], ex) for ex in examples])

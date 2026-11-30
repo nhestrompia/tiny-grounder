@@ -126,6 +126,10 @@ def make_ranker(spec: str = "exact", int8: bool | None = None, threads: int = 1)
         return BM25Ranker()
     if kind == "exact" and not rest:
         return ExactRanker()
+    if kind == "placebo" and not rest:
+        return PlaceboRanker()
+    if kind == "oracle":
+        return OracleRanker(int(rest) if rest else 3)
     if kind == "model" and rest:
         return ModelRanker(rest, int8, threads)
     if kind == "blend" and rest:
@@ -142,4 +146,62 @@ def make_ranker(spec: str = "exact", int8: bool | None = None, threads: int = 1)
         except ValueError:
             path, tau = rest, DEFAULT_TAU
         return RouterRanker(ModelRanker(path, int8, threads), tau)
-    raise ValueError(f"bad ranker {spec!r}: use bm25, exact, model:<dir>, blend:<dir>:<alpha> or router:<dir>:<tau>")
+    raise ValueError(f"bad ranker {spec!r}: use bm25, exact, placebo, oracle[:<top>], model:<dir>, "
+                     "blend:<dir>:<alpha> or router:<dir>:<tau>")
+
+
+class PlaceboRanker:
+    """Benchmark control: the exact ranking, then shuffled within each role so the digest keeps the same roles and
+    size but loses the ranking signal. Deterministic per (query, page) so repeated calls agree."""
+
+    name = "placebo"
+    lexical = True  # same no-overlap gate and digest sizing as the exact arm it is compared with
+
+    def rank(self, query, elements, mode: Mode = "do", history=None) -> Ranked:
+        import hashlib
+        import random
+
+        base = exact_bm25(query, elements)
+        if _passages_only(elements):  # read() ranks text passages, not actionable elements: keep it as exact
+            return base
+        role = {e.id: e.role for e in elements}
+        seed = hashlib.sha1((query + "|" + ",".join(str(i) for i in sorted(role))).encode()).hexdigest()
+        rng = random.Random(seed)
+        slots: dict[str, list[int]] = {}
+        for i in base.ids:
+            slots.setdefault(role.get(i, ""), []).append(i)
+        for ids in slots.values():
+            rng.shuffle(ids)
+        taken = {r: iter(ids) for r, ids in slots.items()}
+        ids = [next(taken[role.get(i, "")]) for i in base.ids]  # same role at every rank position, shuffled ids
+        return Ranked(ids, list(base.scores), 0.0)
+
+
+class OracleRanker:
+    """Benchmark diagnostic: the exact ranking with up to `top` valid targets moved to the front. `resolver(elements)`
+    returns the ids of the elements the task's scripted path acts on that are on the current page, in path order; the
+    benchmark server sets it. With no resolver it is the exact ranking."""
+
+    name = "oracle"
+    lexical = True  # same gate and sizing as exact; promoted targets get the top score, so they are never dropped
+
+    def __init__(self, top: int = 3) -> None:
+        self.top = top
+        self.resolver = None
+
+    def rank(self, query, elements, mode: Mode = "do", history=None) -> Ranked:
+        base = exact_bm25(query, elements)
+        if _passages_only(elements) or self.resolver is None:
+            return base
+        targets = list(self.resolver(list(elements)))[: self.top]
+        known = set(base.ids)
+        front = [i for i in targets if i in known]
+        rest = [i for i in base.ids if i not in set(front)]
+        top_score = max(base.scores) if base.scores else 1.0
+        scores = [top_score] * len(front) + list(base.scores[: len(rest)])
+        return Ranked(front + rest, scores, 0.0)
+
+
+def _passages_only(elements: Sequence[Element]) -> bool:
+    """read() wraps text passages as boxless "text" Elements; benchmark controls leave those exact-ranked."""
+    return all(not any(e.abs_box) for e in elements)
