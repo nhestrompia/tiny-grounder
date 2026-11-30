@@ -61,8 +61,22 @@ def _numbers_near(passages: list[Passage], elements: list[Element], near_y: floa
     ]
 
 
-def _line(e: Element, suffix: LineSuffix | None) -> str:
-    return Hit(e.id, _clip(e.role, 24), _clip(e.text, 80), _clip(e.context, 40), 0, e.abs_box).line(False) + (
+CONTEXT_CHARS = 40
+# Elements whose label repeats on the page ("Add to cart", "View Product") or is cut off ("Dell Latitude...") are told
+# apart only by their row/card context (name, price, specs), so their lines keep more of it.
+AMBIGUOUS_CONTEXT_CHARS = 110
+
+
+def _ambiguous(page: Page) -> set[int]:
+    counts: dict[tuple[str, str], int] = {}
+    for e in page.elements:
+        counts[(e.role, e.text.casefold())] = counts.get((e.role, e.text.casefold()), 0) + 1
+    return {e.id for e in page.elements
+            if counts[(e.role, e.text.casefold())] > 1 or e.text.rstrip().endswith(("...", "…"))}
+
+
+def _line(e: Element, suffix: LineSuffix | None, context_chars: int = CONTEXT_CHARS) -> str:
+    return Hit(e.id, _clip(e.role, 24), _clip(e.text, 80), _clip(e.context, context_chars), 0, e.abs_box).line(False) + (
         suffix(e) if suffix else ""
     )
 
@@ -147,16 +161,19 @@ def observe(
     kept = 0
     if ranked is not None:
         seen = set()
+        ambiguous = _ambiguous(page)
         for identifier in ranked.ids:
             # Even the shortest id|role|text|context line needs four characters and a newline.
             if cap - used - len(footer(kept + 1)) - 1 < 5:
                 break
             e = by_id[identifier]
-            key = equiv_key(e)
+            # Same role, text and link target is not enough to be interchangeable: the shop's 34 "Add to cart"
+            # buttons share href "#" but belong to different products. Only identical context merges.
+            key = (*equiv_key(e), e.context.casefold())
             if key in seen:
                 continue
             seen.add(key)
-            line = _line(e, line_suffix)
+            line = _line(e, line_suffix, AMBIGUOUS_CONTEXT_CHARS if e.id in ambiguous else CONTEXT_CHARS)
             if used + len(line) + len(footer(kept + 1)) + 2 > cap:
                 break
             lines.append(line)

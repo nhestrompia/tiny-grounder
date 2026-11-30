@@ -229,7 +229,9 @@ def test_disabled_controls(extract):
 
 def test_aria_labelledby(extract):
     page = extract("aria_labelledby")
-    assert texts(page) == ["Shipping address", "Shipping", "Fallback text", "Explicit", "Hidden label text"]
+    # An aria-label that shares no word with the visible label keeps both (generic labels such as
+    # "Navigation subcategory" otherwise hide the name users read).
+    assert texts(page) == ["Shipping address", "Shipping", "Fallback text", "Body (Explicit)", "Hidden label text"]
     assert one(page, "Shipping address").role == "button"
 
 
@@ -270,3 +272,12 @@ def test_clipping_never_leaves_half_an_emoji(browser_page):
     raw = browser_page.evaluate(DOM_JS)  # before any Python-side cleaning
     assert [e["text"] for e in raw["elements"]] == ["a" * 79]  # the emoji straddles the 80-unit cut and is dropped whole
     raw["elements"][0]["text"].encode("utf-8")  # a lone surrogate would raise
+
+
+def test_truncated_label_uses_title_and_context_keeps_later_mentions(extract):
+    page = extract("truncated_titles")
+    assert one(page, "A Study in Scarlet (Sherlock Holmes #1)").href == "/b/656"
+    json = next(e for e in page.elements if e.text == "json")
+    assert "Package json implements" in json.context
+    nav = next(e for e in page.elements if e.href == "/tablets")
+    assert nav.text == "Tablets (Navigation subcategory)"

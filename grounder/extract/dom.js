@@ -68,7 +68,23 @@
   function hitsElement(el, x, y) {
     const hit = el.getRootNode().elementFromPoint(x, y);
     if (!hit) return false;
-    return hit === el || el.contains(hit) || hit.contains(el) || labelTarget(hit, el);
+    return hit === el || el.contains(hit) || hit.contains(el) || labelTarget(hit, el) || underSmallBar(hit, el);
+  }
+
+  // A cookie notice or sticky header covering part of the viewport hides content that one scroll reveals (the click
+  // path relocates and scrolls). Only a fixed/sticky layer smaller than half the viewport counts; a modal that covers
+  // the page still hides what is behind it.
+  function underSmallBar(hit, el) {
+    const win = el.ownerDocument.defaultView;
+    for (let n = hit; n && n.nodeType === 1; n = parentOf(n)) {
+      if (n.contains(el)) return false;
+      const pos = win.getComputedStyle(n).position;
+      if (pos === "fixed" || pos === "sticky") {
+        const r = n.getBoundingClientRect();
+        return r.height * r.width < 0.5 * win.innerWidth * win.innerHeight && r.height < 0.35 * win.innerHeight;
+      }
+    }
+    return false;
   }
 
   // ---- candidates ----------------------------------------------------------------------
@@ -274,7 +290,22 @@
       iconText(el),
       selectedOptionText(el),
     ];
-    return { text: clip(candidates.find(Boolean) || "", MAX_TEXT), own };
+    let text = candidates.find(Boolean) || "";
+    // A truncated visible label ("Dell Latitude...", "A Study in Scarlet ...") whose tooltip holds the full name.
+    const title = flat(el.getAttribute("title"));
+    const stem = own.replace(/\s*(\.\.\.|…)$/, "");
+    if (text === own && stem !== own && title && title.toLowerCase().startsWith(stem.toLowerCase())) text = title;
+    // A generic aria-label ("Navigation subcategory") that shares no word with the visible label hides the name
+    // users read ("Tablets"); keep both.
+    const aria = flat(el.getAttribute("aria-label"));
+    const linkOrButton = !isFormField(el) && (el.matches("a[href],button") || ["link", "button"].includes(el.getAttribute("role")));
+    if (linkOrButton && text === aria && own && own.length >= 3 && own !== aria && !sharesWord(own, aria)) text = `${own} (${aria})`;
+    return { text: clip(text, MAX_TEXT), own };
+  }
+
+  function sharesWord(a, b) {
+    const words = new Set(a.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []);
+    return (b.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []).some((w) => words.has(w));
   }
 
   // ---- context -------------------------------------------------------------------------
@@ -297,9 +328,15 @@
       }
       const text = rowTextOf(n);
       if (text.length > MAX_ROW_TEXT) tooBig = true;
-      else if (text.length > own.length && text !== own) return n;
+      // A wrapper that adds only a number or a short token ("Rs. 1500") is not the card yet: keep climbing.
+      else if (text.length > own.length && text !== own && describes(text, own)) return n;
     }
     return null;
+  }
+
+  function describes(text, own) {
+    const rest = own ? text.split(own).join(" ") : text;
+    return /\p{L}{3,}/u.test(rest);
   }
 
   const headingCache = new WeakMap();
@@ -351,7 +388,9 @@
 
   // Remove the element's own text; trim separators (| · •) it leaves dangling at the ends.
   function without(text, own) {
-    const rest = own ? text.split(own).join(" ") : text;
+    // Only the first occurrence is the label itself; later ones are content ("json · Package json implements").
+    const at = own ? text.indexOf(own) : -1;
+    const rest = at >= 0 ? text.slice(0, at) + " " + text.slice(at + own.length) : text;
     return flat(rest.replace(/^[\s|·•]+|[\s|·•]+$/g, ""));
   }
 
@@ -368,7 +407,8 @@
       if (fieldContext) return fieldContext;
     }
     const row = rowAncestor(el, own);
-    let rowText = row ? without(without(rowTextOf(row), own), text) : "";
+    let rowText = row ? without(rowTextOf(row), own) : "";
+    if (row && text !== own) rowText = without(rowText, text);
     if (rowText === text) rowText = "";
     const heading = headingBefore(el);
     const redundant = heading === text || (heading && rowText.includes(heading));
