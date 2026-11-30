@@ -279,3 +279,18 @@ Top-1 on each test. Folate's model was scored on our extracted elements rendered
 - The Phase 0 gate passes for web. The keyword-to-oracle gap is real headroom for a learned ranker.
 - Proceed to Phase 1. Measure every candidate model as an arm in this harness: it must recover a meaningful share of the 0.64 token ratio.
 - The desktop oracle pilot is still owed.
+
+### Offline check: our models on the large pages (`runs/oracle-large/offline_rank.py`)
+Script: replay each v6 path from its frozen copy. At each of the 43 decision points (median page 125 elements), rank the page with the task goal and history, then ask whether the scripted target is in the digest the agent would see.
+
+| ranker | top-1 | top-5 | median rank | in observe digest (600) | in action digest (400) |
+|---|---|---|---|---|---|
+| placebo | 2% | 9% | 70 | 44% | 33% |
+| keyword (shipped) | 42% | 51% | 4 | 74% | 72% |
+| old 4M | 35% | 56% | 4 | 72% | 70% |
+| Ettin-17M | 19% | 44% | 9 | 77% | 70% |
+
+**Reading.**
+- Neither trained model beats keyword matching here.
+- The oracle's gain comes from the roughly 1 in 4 decision points where keyword ranking drops the target from the digest.
+- Those points are goal-mode cases that need reasoning: "cheapest", "the red one", "Baudelaire", or a method on a type. Both models were trained mostly on literal instructions, and goal mode was already near random on the Mac test.
