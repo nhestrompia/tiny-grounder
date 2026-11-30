@@ -294,3 +294,30 @@ Script: replay each v6 path from its frozen copy. At each of the 43 decision poi
 - Neither trained model beats keyword matching here.
 - The oracle's gain comes from the roughly 1 in 4 decision points where keyword ranking drops the target from the digest.
 - Those points are goal-mode cases that need reasoning: "cheapest", "the red one", "Baudelaire", or a method on a type. Both models were trained mostly on literal instructions, and goal mode was already near random on the Mac test.
+
+### Package v2: extractor and digest fixes (`39a7b7f`, `runs/oracle-large-v2/`)
+
+**What changed.** Replaying the pilot logs (Astra review 2, step 1) showed the tool, not the ranker, hiding targets:
+- a cookie bar made the extractor drop a link;
+- 34 "Add to cart" buttons collapsed into one digest line;
+- truncated names left out the full title;
+- generic aria-labels replaced the visible name;
+- row context dropped the item's own name.
+
+All of these were fixed with the keyword ranker unchanged.
+
+**Results.** Keyword arm, same 24 tasks, Haiku 5.5 and gpt-5.6-luna, 48 runs, paired against the earlier runs. Bracketed ranges are 95% CIs.
+
+| pooled (48 pairs) | Δ success | Δ calls | input-token ratio | wall ratio |
+|---|---|---|---|---|
+| v2 keyword − v1 keyword | 0.0 pp [−10.4, +10.4] | −2.8 [−5.6, −0.3] | 0.71 [0.60, 0.87] | 0.80 [0.70, 0.91] |
+| v2 keyword − v1 oracle | −8.3 pp [−18.8, 0.0] | +0.8 [−1.3, +3.5] | 1.10 [0.86, 1.42] | 1.07 [0.88, 1.32] |
+
+**Reading.**
+- The fixes recover most of the oracle's token and time savings: input tokens fall by 29% against v1 keyword, statistically indistinguishable from the v1 oracle.
+- They do not recover its success gain: the v1 oracle is still 8 points higher.
+- Caveats:
+  - the fixes were found on these same tasks, so the result is optimistic;
+  - the v2 runs are a later session than v1.
+- The fresh held-out test set (Astra step 2) is now the gate for any further claim.
+- The remaining success gap is where a learned ranker still has room.
