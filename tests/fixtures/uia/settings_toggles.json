@@ -1,0 +1,17 @@
+{
+  "title": "Settings",
+  "window": {
+    "control_type": "Window", "name": "Settings", "rect": [0, 0, 800, 600],
+    "children": [
+      {"control_type": "Group", "name": "Privacy", "children": [
+        {"control_type": "CheckBox", "name": "Location access", "automation_id": "location-toggle", "rect": [30, 50, 240, 28], "patterns": {"Toggle": {"state": "On"}, "Invoke": {}}},
+        {"control_type": "CheckBox", "name": "Diagnostics", "automation_id": "diagnostics-toggle", "rect": [30, 84, 240, 28], "patterns": {"Toggle": {"state": "Indeterminate"}, "Invoke": {}}}
+      ]},
+      {"control_type": "Group", "name": "Theme", "children": [
+        {"control_type": "RadioButton", "name": "Light", "automation_id": "theme-light", "rect": [30, 150, 120, 24], "patterns": {"SelectionItem": {"is_selected": false}}},
+        {"control_type": "RadioButton", "name": "Dark", "automation_id": "theme-dark", "rect": [30, 180, 120, 24], "patterns": {"SelectionItem": {"is_selected": true}}}
+      ]},
+      {"control_type": "Slider", "name": "Volume", "automation_id": "volume", "rect": [30, 230, 300, 28], "patterns": {"RangeValue": {"value": 4, "minimum": 0, "maximum": 10}}}
+    ]
+  }
+}

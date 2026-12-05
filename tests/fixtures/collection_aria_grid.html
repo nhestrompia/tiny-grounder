@@ -1,0 +1,7 @@
+<!doctype html><meta charset="utf-8"><title>ARIA grid</title>
+<style>body{font:16px sans-serif;margin:16px}[role=row]{display:block;padding:4px}[role=columnheader],[role=gridcell]{display:inline-block;min-width:100px}</style>
+<main><h1>People</h1><div role="grid" aria-label="People grid">
+<div role="row"><span role="columnheader">Name</span><span role="columnheader">Selected</span><span role="columnheader">Open</span></div>
+<div role="row"><span role="gridcell">Ada</span><span role="gridcell"><input type="checkbox" checked aria-label="Select Ada"></span><span role="gridcell"><a href="/people/ada">View</a></span></div>
+<div role="row"><span role="gridcell">Grace</span><span role="gridcell"><input type="checkbox" aria-label="Select Grace"></span><span role="gridcell"><a href="/people/grace">View</a></span></div>
+</div></main>

@@ -50,6 +50,14 @@ class Element:
     conf: float = 1.0
     source: str = "dom"
     href: str = ""
+    checked: bool | Literal["mixed"] | None = None
+    selected: bool | None = None
+    value: str | None = None
+    expanded: bool | None = None
+    group: str = ""
+    # Stable per-node identity assigned by a live extractor (empty in old captures). The numeric
+    # `id` remains the legacy per-snapshot projection used by existing rankers.
+    node_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -92,7 +100,130 @@ def validate_element(d: dict[str, Any]) -> Element:
     if len(el.box) != 4 or len(el.abs_box) != 4:
         raise ValueError("box and abs_box must have 4 values")
     el.conf = float(min(max(el.conf, 0.0), 1.0))
+    if el.checked not in (True, False, "mixed", None):
+        el.checked = None
+    if el.selected is not None:
+        el.selected = bool(el.selected)
+    if el.expanded is not None:
+        el.expanded = bool(el.expanded)
+    if el.value is not None and not isinstance(el.value, str):
+        el.value = str(el.value)
+    if el.group is None:
+        el.group = ""
+    if el.node_id is None:
+        el.node_id = ""
+    else:
+        el.node_id = str(el.node_id)[:80]
     return el
+
+
+@dataclass
+class Cell:
+    """One typed cell in a collection row. `state` holds source-specific state such as {"checked_of": [4, 5]}."""
+
+    column: str
+    text: str = ""
+    value: int | float | None = None
+    unit: str = ""
+    state: dict[str, Any] = field(default_factory=dict)
+    ref: int | None = None
+    href: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "Cell":
+        known = {f for f in cls.__dataclass_fields__}
+        return cls(**{k: v for k, v in d.items() if k in known})
+
+
+@dataclass
+class Row:
+    """One row whose cells stay together regardless of how the page is later compressed.
+
+    The optional hierarchy/state fields are used by hierarchical native collections; they are absent in old captures.
+    `unvisited` is a count of known collapsed child rows that were not read, never an invented row count.
+    """
+
+    key: str
+    key_quality: Literal["source_id", "href", "position"] = "position"
+    cells: list[Cell] = field(default_factory=list)
+    actions: list[int] = field(default_factory=list)
+    depth: int | None = None
+    parent_key: str | None = None
+    selected: bool | None = None
+    expanded: bool | None = None
+    unvisited: int | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "Row":
+        key_quality = d.get("key_quality", "position")
+        depth = d.get("depth")
+        unvisited = d.get("unvisited")
+        return cls(
+            key=str(d.get("key", "")),
+            key_quality=key_quality if key_quality in ("source_id", "href", "position") else "position",
+            cells=[Cell.from_dict(c) for c in d.get("cells", [])],
+            actions=[int(a) for a in d.get("actions", [])],
+            depth=int(depth) if isinstance(depth, (int, float)) and not isinstance(depth, bool) else None,
+            parent_key=str(d["parent_key"]) if d.get("parent_key") is not None else None,
+            selected=bool(d["selected"]) if d.get("selected") is not None else None,
+            expanded=bool(d["expanded"]) if d.get("expanded") is not None else None,
+            unvisited=int(unvisited) if isinstance(unvisited, (int, float)) and not isinstance(unvisited, bool) else None,
+        )
+
+
+def _coverage_from_dict(d: dict[str, Any] | None) -> dict[str, Any]:
+    raw = dict(d or {})
+    total = raw.get("total")
+    raw.update({
+        "seen": int(raw.get("seen", 0)),
+        "total": int(total) if isinstance(total, (int, float)) and not isinstance(total, bool) else None,
+        "complete": bool(raw.get("complete", True)),
+    })
+    return raw
+
+
+@dataclass
+class Collection:
+    """A table, grid, card list or list whose rows survive compression as tuples."""
+
+    id: str
+    kind: Literal["table", "grid", "cards", "list"]
+    label: str = ""
+    columns: list[dict[str, str]] = field(default_factory=list)
+    rows: list[Row] = field(default_factory=list)
+    coverage: dict[str, Any] = field(default_factory=lambda: {"seen": 0, "total": None, "complete": True})
+    pager: dict[str, Any] | None = None
+    sort: str = ""
+    filter: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "Collection":
+        kind = d.get("kind", "list")
+        pager = d.get("pager")
+        return cls(
+            id=str(d.get("id", "")),
+            kind=kind if kind in ("table", "grid", "cards", "list") else "list",
+            label=str(d.get("label", "")),
+            columns=[
+                {"id": str(c.get("id", "")), "label": str(c.get("label", ""))}
+                for c in d.get("columns", [])
+                if isinstance(c, dict)
+            ],
+            rows=[Row.from_dict(r) for r in d.get("rows", [])],
+            coverage=_coverage_from_dict(d.get("coverage")),
+            pager=dict(pager) if isinstance(pager, dict) else None,
+            sort=str(d.get("sort", "")),
+            filter=str(d.get("filter", "")),
+        )
 
 
 def equiv_key(el: Element) -> tuple[str, str, str]:
@@ -169,6 +300,7 @@ class Page:
     doc_size: list[int]
     elements: list[Element]
     lang: str = ""
+    collections: list[Collection] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -179,4 +311,5 @@ class Page:
             page_id=d["page_id"], url=d["url"], site=d["site"], title=drop_surrogates(d.get("title", "")),
             viewport=list(d["viewport"]), doc_size=list(d["doc_size"]),
             elements=[validate_element(e) for e in d["elements"]], lang=clean_text(d.get("lang"), MAX_LANG_CHARS),
+            collections=[Collection.from_dict(c) for c in d.get("collections", [])],
         )

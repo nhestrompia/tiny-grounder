@@ -1,0 +1,324 @@
+"""Tagged-action compatibility normalization and authoritative payload validation."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from grounder_tool.server.errors import ServerError
+
+# Canonical public operations. `fill` is the batch form operation; a single-field fill/input alias is
+# rewritten to `type` before validation. `hover` is public only where the adapter declares it.
+ACTION_KEYS = {
+    "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
+    "key", "back", "scroll", "click_at", "hover",
+}
+REF_ACTION_KEYS = {"click", "type", "select_option", "set_checked", "select", "expand", "hover"}
+ALIAS_OPERATION_KEYS = {"input", "press"}
+
+# The public discriminated union. Host-only safety modifiers are explicit rather than invisible pass-throughs.
+ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
+    "click": {"ref": (str,)},
+    "type": {"ref": (str,), "text": (str,)},
+    "fill": {"fields": (list,)},
+    "select_option": {"ref": (str,), "values": (list,)},
+    "set_checked": {"ref": (str,), "checked": (bool,)},
+    "select": {"ref": (str,)},
+    "expand": {"ref": (str,), "expanded": (bool,)},
+    "menu": {"path": (list,)},
+    "focus": {},
+    "key": {"chord": (str,)},
+    "back": {},
+    "scroll": {},
+    "click_at": {"x": (int, float), "y": (int, float)},
+    "hover": {"ref": (str,)},
+}
+
+ACTION_OPTIONAL_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
+    "type": {"replace": (bool,), "submit": (bool,)},
+    "focus": {"ref": (str,)},
+    "key": {"ref": (str,)},
+    "scroll": {"ref": (str,), "direction": (str,), "pages": (int, float)},
+    "click_at": {},
+}
+HOST_SAFETY_KEYS: dict[str, tuple[type, ...]] = {
+    "target_app": (str,),
+    "app": (str,),
+    "allow_cross_app": (bool,),
+    "discard_created_document": (bool,),
+}
+
+ACTION_EXAMPLES = {
+    "click": '{"type":"click","ref":"<ref>"}',
+    "type": '{"type":"type","ref":"<ref>","text":"text","replace":true}',
+    "fill": '{"type":"fill","fields":[{"name":"From","value":"01/01/2024"},{"ref":"<ref>","text":"text"}]}',
+    "select_option": '{"type":"select_option","ref":"<ref>","values":["value"]}',
+    "set_checked": '{"type":"set_checked","ref":"<ref>","checked":true}',
+    "select": '{"type":"select","ref":"<ref>"}',
+    "expand": '{"type":"expand","ref":"<ref>","expanded":true}',
+    "menu": '{"type":"menu","path":["File","Save"]}',
+    "focus": '{"type":"focus","ref":"<ref>"} or {"type":"focus"}',
+    "key": '{"type":"key","chord":"ENTER"} or {"type":"key","ref":"<ref>","chord":"ENTER"}',
+    "back": '{"type":"back"}',
+    "scroll": '{"type":"scroll","direction":"down","pages":1} or {"type":"scroll","ref":"<ref>","direction":"down","pages":1}',
+    "click_at": '{"type":"click_at","x":100,"y":200}',
+    "hover": '{"type":"hover","ref":"<ref>"}',
+}
+
+
+def _type_name(types: tuple[type, ...]) -> str:
+    names = []
+    for item in types:
+        names.append({str: "string", bool: "boolean", list: "list", int: "number", float: "number"}.get(item, item.__name__))
+    return " or ".join(dict.fromkeys(names))
+
+
+def _invalid(detail: str, op: str | None = None) -> ServerError:
+    if op in ACTION_EXAMPLES:
+        detail = f"{detail}; expected shape: {ACTION_EXAMPLES[op]}"
+    return ServerError("invalid_argument", detail)
+
+
+def _operation_word(value: Any) -> str:
+    return str(value or "").strip().casefold()
+
+
+def _rewrite_operation_aliases(action: dict[str, Any]) -> dict[str, Any]:
+    """Rewrite natural operation names before the tagged-union compatibility pass.
+
+    `fill` is ambiguous in the wild: with a single ref it is a typing alias, while a `fields`
+    payload is the canonical batch operation. `input` always means type and `press` always means key.
+    """
+    out = dict(action)
+    for key in ("op", "type"):
+        word = _operation_word(out.get(key))
+        if word == "input":
+            out[key] = "type"
+        elif word == "press":
+            out[key] = "key"
+        elif word == "fill" and "fields" not in out:
+            out[key] = "type"
+    for word in ALIAS_OPERATION_KEYS | {"fill"}:
+        if word not in out:
+            continue
+        payload = out.pop(word)
+        batch = word == "fill" and isinstance(payload, dict) and "fields" in payload
+        if batch:
+            out["fill"] = payload
+            continue
+        canonical = "key" if word == "press" else "type"
+        if isinstance(payload, dict):
+            for key, value in payload.items():
+                out.setdefault(key, value)
+        elif payload not in (None, True):
+            if canonical == "type":
+                out.setdefault("ref", payload)
+            else:
+                out.setdefault("chord", payload)
+        out["op"] = canonical
+    return out
+
+
+def _compatibility_normalise(action: dict[str, Any]) -> dict[str, Any]:
+    """Translate historical shorthand into the typed union without guessing unknown operations."""
+    action = _rewrite_operation_aliases(action)
+    raw_type = action.get("type")
+    if isinstance(raw_type, str) and "op" not in action and raw_type not in ACTION_KEYS:
+        raise _invalid(f"action.type/op {raw_type!r} is not a supported operation; supported operations: {sorted(ACTION_KEYS)}")
+    typed_form = isinstance(raw_type, str) and raw_type in ACTION_KEYS
+    raw_op = action.get("op") or (raw_type if typed_form else None)
+    if raw_op is not None:
+        if not isinstance(raw_op, str) or raw_op not in ACTION_KEYS:
+            raise _invalid(f"action.type/op {raw_op!r} is not a supported operation; supported operations: {sorted(ACTION_KEYS)}")
+        out = {key: value for key, value in action.items() if key not in {"op", "type", raw_op}}
+        marker = action.get(raw_op)
+        if isinstance(marker, dict):
+            out.update(marker)
+        elif marker not in (None, True) and raw_op in REF_ACTION_KEYS and "ref" not in out:
+            out["ref"] = marker
+        elif marker not in (None, True) and raw_op == "key" and "chord" not in out:
+            out["chord"] = marker
+        elif marker not in (None, True) and raw_op == "menu" and "path" not in out:
+            out["path"] = marker
+        out["op"] = raw_op
+        return out
+
+    present = [key for key in ACTION_KEYS if key in action]
+    if len(present) != 1:
+        raise _invalid(f"action must tag exactly one of {sorted(ACTION_KEYS)}")
+    op = present[0]
+    payload = action[op]
+    out = {key: value for key, value in action.items() if key != op}
+    if isinstance(payload, dict):
+        out.update(payload)
+    elif op in REF_ACTION_KEYS:
+        out["ref"] = payload
+    elif op == "key":
+        out["chord"] = payload
+    elif op == "menu":
+        out["path"] = payload
+    elif payload not in (None, True):
+        raise _invalid(f"action.{op} shorthand must be an object or the documented scalar", op)
+    out["op"] = op
+    return out
+
+
+def _single_text_value(out: dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        if key in out:
+            return out.pop(key)
+    return None
+
+
+def _normalise_aliases(out: dict[str, Any]) -> dict[str, Any]:
+    op = out["op"]
+    if op == "type" and "text" not in out:
+        value = _single_text_value(out, "value", "input")
+        if value is not None:
+            out["text"] = str(value)
+    if op == "select" and ("value" in out or "option" in out):
+        value = _single_text_value(out, "value", "option")
+        out["op"] = op = "select_option"
+        out["values"] = [str(value)]
+    if op == "select_option" and "values" not in out:
+        value = _single_text_value(out, "value", "option", "optionRefs")
+        if isinstance(value, list):
+            out["values"] = value
+        elif value is not None:
+            out["values"] = [str(value)]
+    elif op == "select_option" and isinstance(out.get("values"), str):
+        out["values"] = [out["values"]]
+    if op == "set_checked" and "checked" not in out and "value" in out:
+        out["checked"] = out.pop("value")
+    if op == "key":
+        if "chord" not in out:
+            for key in ("key", "button", "keys"):
+                if key in out:
+                    out["chord"] = out.pop(key)
+                    break
+        if isinstance(out.get("chord"), list):
+            out["chord"] = "+".join(str(part) for part in out["chord"])
+    if op == "expand" and "expanded" not in out:
+        # The verb itself is explicit: bare expand(ref) means expand, not a schema error.
+        out["expanded"] = True
+    if op == "click_at" and "ref" in out and "x" not in out and "y" not in out:
+        out["op"] = op = "click"
+    if op == "scroll":
+        # Historical clients sent page:true to distinguish a page scroll from a ref scroll.
+        if out.pop("page", False) is True:
+            out.pop("ref", None)
+        out.setdefault("direction", "down")
+        out.setdefault("pages", 1)
+    if op == "menu":
+        path = out.get("path") or out.get("menu")
+        if isinstance(path, str):
+            path = [part.strip() for part in path.replace("->", ">").split(">") if part.strip()]
+        out["path"] = path
+    if op == "fill" and isinstance(out.get("fields"), dict):
+        out["fields"] = [{"name": str(name), "value": value} for name, value in out["fields"].items()]
+    return out
+
+
+def _validate_typed_fields(out: dict[str, Any]) -> None:
+    op = out["op"]
+    required = ACTION_SCHEMA[op]
+    optional = ACTION_OPTIONAL_SCHEMA.get(op, {})
+    allowed = set(required) | set(optional) | set(HOST_SAFETY_KEYS) | {"op"}
+    unexpected = sorted(key for key in out if key not in allowed)
+    if unexpected:
+        key = unexpected[0]
+        raise _invalid(f"unexpected key action.{key} for operation {op!r}", op)
+    for key, types in required.items():
+        if key not in out:
+            raise _invalid(f"missing required field action.{key} ({_type_name(types)})", op)
+    for key, types in {**required, **optional, **HOST_SAFETY_KEYS}.items():
+        if key not in out:
+            continue
+        value = out[key]
+        if types == (bool,):
+            valid = isinstance(value, bool)
+        elif int in types or float in types:
+            valid = isinstance(value, types) and not isinstance(value, bool)
+        else:
+            valid = isinstance(value, types)
+        if not valid:
+            raise _invalid(f"field action.{key} must be {_type_name(types)}, got {type(value).__name__}", op)
+
+
+def _validate_fill_fields(out: dict[str, Any]) -> None:
+    fields = out.get("fields")
+    if not isinstance(fields, list) or not fields:
+        raise _invalid("field action.fields must be a non-empty list of named/ref field objects", "fill")
+    for index, item in enumerate(fields):
+        if not isinstance(item, dict):
+            raise _invalid(f"field action.fields[{index}] must be an object", "fill")
+        target_keys = [key for key in ("ref", "name", "label", "field") if item.get(key) not in (None, "")]
+        if len(target_keys) != 1:
+            raise _invalid(f"field action.fields[{index}] must name exactly one of ref, name, label or field", "fill")
+        value_keys = [key for key in ("text", "value") if key in item]
+        if len(value_keys) != 1:
+            raise _invalid(f"field action.fields[{index}] must contain exactly one of text or value", "fill")
+        unexpected = sorted(set(item) - {"ref", "name", "label", "field", "text", "value", "replace", "submit"})
+        if unexpected:
+            raise _invalid(f"unexpected key action.fields[{index}].{unexpected[0]}", "fill")
+
+
+def _validate_semantics(out: dict[str, Any]) -> None:
+    op = out["op"]
+    if op in REF_ACTION_KEYS and not str(out.get("ref") or "").strip():
+        raise _invalid(f"field action.ref must be a non-empty reference for {op}", op)
+    if op in {"focus", "key"} and "ref" in out and not str(out.get("ref") or "").strip():
+        raise _invalid("field action.ref must be a non-empty reference", op)
+    if op == "select_option":
+        values = out.get("values")
+        if not values or not all(isinstance(item, str) and item for item in values):
+            raise _invalid("field action.values must be a non-empty list of option strings", op)
+    if op == "fill":
+        _validate_fill_fields(out)
+    if op == "menu":
+        path = out.get("path")
+        if not isinstance(path, list) or not path or not all(isinstance(part, str) and part.strip() for part in path):
+            raise _invalid("field action.path must be a non-empty list of menu labels", op)
+        out["path"] = [part.strip() for part in path]
+    if op == "key":
+        chord = out.get("chord")
+        if not isinstance(chord, str) or not chord or (not chord.strip() and chord != " "):
+            raise _invalid("field action.chord must be a non-empty key chord such as ENTER", op)
+    if op == "scroll":
+        direction = str(out.get("direction", "down")).casefold()
+        if direction not in {"up", "down", "left", "right"}:
+            raise _invalid("field action.direction must be up, down, left or right", op)
+        pages = out.get("pages", 1)
+        if isinstance(pages, bool) or not isinstance(pages, (int, float)) or float(pages) <= 0:
+            raise _invalid("field action.pages must be a positive number", op)
+        out["direction"] = direction
+    if op == "click_at":
+        for key in ("x", "y"):
+            if isinstance(out.get(key), bool) or not isinstance(out.get(key), (int, float)):
+                raise _invalid(f"field action.{key} must be a number", op)
+
+
+
+def action_alternatives(op: str, state: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    state = state or {}
+    if op == "select" and (state.get("is_select") or state.get("tag") == "select"):
+        return [{"op": "select_option", "ref": "<same ref>", "values": ["<visible option label>"]}]
+    if op == "select":
+        return [{"op": "click", "ref": "<same ref>", "when": "the control is a button/link rather than an option"}]
+    if op == "type" and not state.get("is_text"):
+        return [{"op": "click", "ref": "<same ref>", "then": "type into the focused editable control"}]
+    return [{"op": "snapshot", "why": "inspect fresh target identity, supported operations and examples before choosing a different control"}]
+
+def normalise_action(action: dict[str, Any]) -> dict[str, Any]:
+    """Return the canonical typed action or reject it before any dispatch can occur.
+
+    Validation is fail-closed: unknown operations, missing required fields and unexpected keys all produce a
+    stable `invalid_argument` error naming the JSON field path and showing the correct shape. Compatibility
+    aliases cover the shapes frontier agents naturally emit: single fill/input→type, select value/option→
+    select_option values, press/key aliases→chord, key+ref (focus then press), and ref-only click_at→click.
+    """
+    if not isinstance(action, dict):
+        raise ServerError("invalid_argument", "action must be a tagged object")
+    out = _normalise_aliases(_compatibility_normalise(action))
+    _validate_typed_fields(out)
+    _validate_semantics(out)
+    return out

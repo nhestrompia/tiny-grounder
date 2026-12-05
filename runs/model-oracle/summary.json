@@ -1,0 +1,100 @@
+{
+  "grounder": {
+    "attributed_call_input_tokens": 32683346,
+    "by_class": {
+      "MODEL_SAVABLE": {
+        "calls": 128,
+        "tokens": 3810943
+      },
+      "MODEL_SAVABLE:answer_extraction": {
+        "calls": 39,
+        "tokens": 773282
+      },
+      "MODEL_SAVABLE:collection_column_binding": {
+        "calls": 8,
+        "tokens": 329732
+      },
+      "MODEL_SAVABLE:destination_resolution": {
+        "calls": 56,
+        "tokens": 2005570
+      },
+      "MODEL_SAVABLE:next_step_navigator": {
+        "calls": 25,
+        "tokens": 702359
+      },
+      "NECESSARY": {
+        "calls": 468,
+        "tokens": 15805516
+      },
+      "OTHER_WASTE": {
+        "calls": 3,
+        "tokens": 177057
+      },
+      "TOOL_FIXED": {
+        "calls": 272,
+        "tokens": 12889830
+      }
+    },
+    "calls": 871,
+    "input_tokens": 34013481,
+    "projections": {
+      "all": {
+        "after_tool_and_model_calls": 471,
+        "after_tool_and_model_input_tokens": 17312708,
+        "after_tool_fixed_calls": 599,
+        "after_tool_fixed_input_tokens": 21123651,
+        "official_calls": 871,
+        "official_input_tokens": 34013481
+      },
+      "without_wa793": {
+        "after_tool_and_model_calls": 425,
+        "after_tool_and_model_input_tokens": 13376075,
+        "after_tool_fixed_calls": 550,
+        "after_tool_fixed_input_tokens": 16984205,
+        "official_calls": 718,
+        "official_input_tokens": 22890101
+      }
+    }
+  },
+  "pw-mcp": {
+    "attributed_call_input_tokens": 22681694,
+    "by_class": {
+      "MODEL_SAVABLE": {
+        "calls": 10,
+        "tokens": 294237
+      },
+      "MODEL_SAVABLE:next_step_navigator": {
+        "calls": 10,
+        "tokens": 294237
+      },
+      "NECESSARY": {
+        "calls": 702,
+        "tokens": 21507565
+      },
+      "OTHER_WASTE": {
+        "calls": 22,
+        "tokens": 879892
+      }
+    },
+    "calls": 734,
+    "input_tokens": 24023105,
+    "projections": {
+      "all": {
+        "after_tool_and_model_calls": 724,
+        "after_tool_and_model_input_tokens": 23728868,
+        "after_tool_fixed_calls": 734,
+        "after_tool_fixed_input_tokens": 24023105,
+        "official_calls": 734,
+        "official_input_tokens": 24023105
+      },
+      "without_wa793": {
+        "after_tool_and_model_calls": 666,
+        "after_tool_and_model_input_tokens": 20969040,
+        "after_tool_fixed_calls": 672,
+        "after_tool_fixed_input_tokens": 21121761,
+        "official_calls": 672,
+        "official_input_tokens": 21121761
+      }
+    }
+  }
+}

@@ -1,5 +1,5 @@
 <!doctype html><meta charset="utf-8"><title>Sign up</title>
-<style>body{margin:16px;font:16px sans-serif}label,input,select{display:block;margin:6px}</style>
+<style>body{margin:16px;font:16px sans-serif}label,input,select{display:block;margin:6px}.choice input{position:absolute;width:1px;height:1px;opacity:0}.choice label{display:block;min-width:44px;min-height:20px}</style>
 <form>
   <h2>Create account</h2>
   <label for="email">Email address</label><input id="email" type="email">
@@ -7,9 +7,9 @@
   <input type="text" placeholder="Referral code">
   <input type="password" value="hunter2-secret" placeholder="Password">
   <input type="search" aria-label="Search help">
-  <fieldset><legend>Shipping method</legend>
-    <label><input type="radio" name="s" value="a"> Standard</label>
-    <label><input type="radio" name="s" value="b"> Express</label>
+  <fieldset tabindex="0"><legend>Shipping method</legend>
+    <div class="choice"><label><input type="radio" name="s" value="a"> Standard</label></div>
+    <div class="choice"><label><input type="radio" name="s" value="b"> Express</label></div>
   </fieldset>
   <label><input type="checkbox"> Subscribe to newsletter</label>
   <label for="age">Age</label><input id="age" type="range">

@@ -1,0 +1,23 @@
+{
+  "title": "scratch - File Explorer",
+  "window": {
+    "control_type": "Window", "name": "scratch - File Explorer", "rect": [100, 100, 900, 600],
+    "children": [
+      {"control_type": "Table", "name": "Items", "rect": [110, 130, 880, 500], "children": [
+        {"control_type": "Header", "name": "", "children": [
+          {"control_type": "HeaderItem", "name": "Name"}, {"control_type": "HeaderItem", "name": "Size"}, {"control_type": "HeaderItem", "name": "Status"}
+        ]},
+        {"control_type": "DataItem", "name": "alpha.txt", "automation_id": "file-alpha", "rect": [110, 160, 880, 24], "patterns": {"SelectionItem": {"is_selected": false}}, "children": [
+          {"control_type": "Text", "name": "alpha.txt", "rect": [120, 162, 200, 20]},
+          {"control_type": "Text", "name": "2 MB", "rect": [340, 162, 80, 20]},
+          {"control_type": "Text", "name": "Ready", "rect": [450, 162, 100, 20]}
+        ]},
+        {"control_type": "DataItem", "name": "beta.txt", "automation_id": "file-beta", "rect": [110, 184, 880, 24], "patterns": {"SelectionItem": {"is_selected": true}}, "children": [
+          {"control_type": "Text", "name": "beta.txt", "rect": [120, 186, 200, 20]},
+          {"control_type": "Text", "name": "4 MB", "rect": [340, 186, 80, 20]},
+          {"control_type": "Text", "name": "Ready", "rect": [450, 186, 100, 20]}
+        ]}
+      ]}
+    ]
+  }
+}

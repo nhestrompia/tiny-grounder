@@ -1,0 +1,341 @@
+"""Typed collection querying and immutable-population traversal operations."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, replace
+from typing import Any
+from urllib.parse import urlparse
+
+from grounder.records import Collection, Page
+from grounder_tool.pager import pager_next, pager_prev
+from grounder_tool.query import run_query, validate_query_plan
+from grounder_tool.server.errors import ServerError
+from grounder_tool.server.refs import SurfaceState, fingerprint_page
+from grounder_tool.server.serialization import jsonable
+from grounder_tool.server.traverse import (
+    CONTINUATION_STOP_REASONS,
+    DEFAULT_TRAVERSE_MAX_PAGES,
+    DEFAULT_TRAVERSE_ROW_LIMIT,
+    MAX_TRAVERSE_PAGES,
+    canonical_query,
+    find_collection,
+    population_info,
+    traverse_collection,
+)
+
+
+@dataclass(frozen=True)
+class QueryRequest:
+    """Validated input bundle for one typed collection query."""
+
+    surface: str
+    collection: str
+    columns: list[str] | None
+    where: list[Any] | None
+    group_by: list[str] | None
+    measures: list[Any] | None
+    sort: list[Any] | None
+    limit: int | None
+    scope: str
+    cursor: str | None
+    max_pages: int
+    collection_match: dict[str, Any] | None
+
+
+class QueryOperationsMixin:
+    # ---- typed query and traversal ---------------------------------------------------------
+
+    def _click_collection_control(self, state: SurfaceState, page: Page, collection: Collection, direction: str) -> None:
+        control_ref = pager_next(collection) if direction == "next" else pager_prev(collection)
+        if control_ref is None:
+            raise ServerError(f"no_{direction}", f"the collection has no {direction} control")
+        element = None
+        if isinstance(control_ref, int):
+            element = next((item for item in page.elements if item.id == control_ref), None)
+        elif isinstance(control_ref, str) and control_ref in state.refs:
+            element = state.refs[control_ref]
+        if element is None or not element.node_id:
+            raise ServerError("stale_ref", f"the collection {direction} control is not resolvable")
+        adapter = self._adapter(state)
+        resolution = adapter.resolve(state.id, element.node_id)
+        if resolution is None or not resolution.get("enabled", False):
+            raise ServerError("disabled", f"the collection {direction} control is not enabled")
+        href = str((resolution or {}).get("href") or "")
+        scheme = urlparse(href).scheme
+        if href and scheme and scheme not in self.allowed_schemes:
+            raise ServerError("navigation_refused", f"pager navigates to disallowed scheme {scheme!r}")
+        adapter.dispatch(state.id, {"op": "click"}, element.node_id)
+
+    def _click_collection_next(self, state: SurfaceState, page: Page, collection: Collection) -> None:
+        self._click_collection_control(state, page, collection, "next")
+
+    def _click_collection_prev(self, state: SurfaceState, page: Page, collection: Collection) -> None:
+        self._click_collection_control(state, page, collection, "prev")
+
+    def _traverse(self, state: SurfaceState, collection_name: str, max_pages: int, cursor_state: dict[str, Any] | None, reference_collection: Collection | None = None, semantic_name: str = ""):
+        """Compatibility orchestration shim used by older in-repo tooling."""
+        return traverse_collection(
+            extract=lambda: self._extract(state),
+            extract_candidate=lambda: self._adapter(state).extract(state.id),
+            click_next=lambda page, collection: self._click_collection_next(state, page, collection),
+            click_prev=lambda page, collection: self._click_collection_prev(state, page, collection),
+            fingerprint_page=fingerprint_page,
+            collection_name=collection_name,
+            max_pages=max_pages,
+            cursor_state=cursor_state,
+            reference_collection=reference_collection,
+            semantic_name=semantic_name,
+        )
+
+    @staticmethod
+    def _clone_collection(collection: Collection) -> Collection:
+        return Collection.from_dict(collection.to_dict())
+
+    @staticmethod
+    def _population_capture_key(state: SurfaceState, collection: Collection, revision: int) -> str:
+        payload = {
+            "surface": state.id,
+            "collection": collection.id,
+            "filter": collection.filter or "",
+            "sort": collection.sort or "",
+            "freshness_revision": revision,
+        }
+        return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+    def _remember_population_capture(self, key: str, collection: Collection, traversal: dict[str, Any]) -> None:
+        while len(self.population_captures) >= self.max_population_captures:
+            self.population_captures.pop(next(iter(self.population_captures)), None)
+        public_traversal = {k: v for k, v in traversal.items() if not k.startswith("_")}
+        self.population_captures[key] = (self._clone_collection(collection), jsonable(public_traversal))
+
+    @staticmethod
+    def _validate_query_request(request: QueryRequest) -> None:
+        if request.scope not in {"visible", "loaded", "traverse"}:
+            raise ServerError("invalid_argument", "scope must be visible, loaded or traverse")
+        max_pages = request.max_pages
+        if isinstance(max_pages, bool) or not isinstance(max_pages, int) or not 1 <= max_pages <= MAX_TRAVERSE_PAGES:
+            raise ServerError("invalid_argument", f"max_pages must be an integer between 1 and {MAX_TRAVERSE_PAGES}")
+
+    def _prepare_query(self, request: QueryRequest):
+        state = self._state(request.surface)
+        self._validate_query_request(request)
+        canonical = canonical_query(
+            request.collection, request.columns, request.where, request.group_by,
+            request.measures, request.sort, request.limit, request.scope,
+        )
+        cursor_state = self.cursors.get(request.cursor, canonical=canonical, surface=request.surface) if request.cursor else None
+        initial_page = self._extract(state)
+        initial_collection = find_collection(initial_page, request.collection)
+        # Reject malformed plans and unknown headers before any pager control is dispatched.
+        validate_query_plan(
+            initial_collection,
+            list(request.columns or []),
+            list(request.where or []),
+            list(request.group_by or []),
+            list(request.measures or []),
+            list(request.sort or []),
+            request.limit,
+        )
+        return state, canonical, cursor_state, initial_page, initial_collection
+
+    def _cached_population(
+        self,
+        initial_page: Page,
+        initial_collection: Collection,
+        capture_key: str,
+    ) -> tuple[Page, Collection, dict[str, Any]] | None:
+        cached = self.population_captures.get(capture_key)
+        if cached is None:
+            return None
+        cached_collection, cached_traversal = cached
+        merged = self._clone_collection(cached_collection)
+        traversal = dict(cached_traversal)
+        traversal.update({
+            "cache_reused": True,
+            "end_evidence": "reused the immutable complete capture because surface, collection, filter, sort and freshness revision are unchanged",
+            "ui": {
+                "left_at": {
+                    "page_label": (initial_collection.pager or {}).get("page_label", ""),
+                    "has_next": pager_next(initial_collection) is not None,
+                    "has_prev": pager_prev(initial_collection) is not None,
+                },
+                "url": initial_page.url,
+            },
+        })
+        page = replace(initial_page, collections=[merged, *[c for c in initial_page.collections if c.id != merged.id]])
+        return page, merged, traversal
+
+    def _traverse_population(
+        self,
+        state: SurfaceState,
+        request: QueryRequest,
+        cursor_state: dict[str, Any] | None,
+        initial_page: Page,
+        initial_collection: Collection,
+    ) -> tuple[Page, Collection, dict[str, Any]]:
+        capture_key = self._population_capture_key(state, initial_collection, state.revision)
+        cached = self._cached_population(initial_page, initial_collection, capture_key) if cursor_state is None else None
+        if cached is not None:
+            return cached
+        page, merged, traversal = self._traverse(
+            state, request.collection, request.max_pages, cursor_state,
+            reference_collection=initial_collection,
+            semantic_name=str((request.collection_match or {}).get("name") or ""),
+        )
+        traversal["cache_reused"] = False
+        if traversal.get("complete") is True and cursor_state is None:
+            end_key = self._population_capture_key(state, merged, state.revision)
+            self._remember_population_capture(end_key, merged, traversal)
+        return page, merged, traversal
+
+    def _population_for_scope(
+        self,
+        state: SurfaceState,
+        request: QueryRequest,
+        cursor_state: dict[str, Any] | None,
+        initial_page: Page,
+        initial_collection: Collection,
+    ) -> tuple[Page, Collection, dict[str, Any]]:
+        if request.scope == "traverse":
+            return self._traverse_population(state, request, cursor_state, initial_page, initial_collection)
+        return initial_page, initial_collection, {
+            "seen": len(initial_collection.rows),
+            "total": initial_collection.coverage.get("total"),
+            "complete": bool(initial_collection.coverage.get("complete", True)),
+            "pages": 1,
+            "state": initial_collection.coverage.get("state", "loaded"),
+            "stop_reason": "scope_visible" if request.scope == "visible" else "scope_loaded",
+            "end_evidence": "only the extracted scope was requested",
+            "cache_reused": False,
+        }
+
+    @staticmethod
+    def _check_global_coverage(request: QueryRequest, traversal: dict[str, Any]) -> None:
+        global_read = bool(request.sort) or any(
+            (item.get("measure") or item.get("op") or item) in {"min", "max"}
+            for item in (request.measures or []) if isinstance(item, (dict, str))
+        )
+        if global_read and request.scope != "visible" and not bool(traversal.get("complete", True)):
+            raise ServerError(
+                "incomplete_coverage",
+                "refusing a global sort/extremum over incomplete population coverage",
+                {
+                    "coverage": {key: value for key, value in traversal.items() if not key.startswith("_")},
+                    "action": "increase max_pages, continue the cursor, or request scope='visible' for a visibly scoped result",
+                },
+            )
+
+    def _run_collection_query(self, page: Page, merged: Collection, request: QueryRequest):
+        return run_query(
+            page,
+            merged.id,
+            list(request.columns or []),
+            list(request.where or []),
+            list(request.group_by or []),
+            list(request.measures or []),
+            list(request.sort or []),
+            request.limit,
+        )
+
+    @staticmethod
+    def _coverage_data(raw_data: dict[str, Any], traversal: dict[str, Any]) -> dict[str, Any]:
+        coverage = dict(raw_data.get("coverage") or {})
+        coverage.update({key: value for key, value in traversal.items() if not key.startswith("_")})
+        coverage["complete"] = bool(coverage.get("complete")) and bool(traversal.get("complete", True))
+        return {key: value for key, value in coverage.items() if not key.startswith("_")}
+
+    def _query_data(
+        self,
+        page: Page,
+        merged: Collection,
+        traversal: dict[str, Any],
+        request: QueryRequest,
+    ) -> dict[str, Any]:
+        result = self._run_collection_query(page, merged, request)
+        raw_data = asdict(result)
+        coverage = self._coverage_data(raw_data, traversal)
+        partial = bool(raw_data.get("partial"))
+        if result.partial or not coverage["complete"]:
+            partial = bool(result.measures) or partial
+        data = {"coverage": coverage, "partial": partial}
+        for key, value in raw_data.items():
+            if key not in data:
+                data[key] = value
+        data["answerability"] = {
+            "definitive": bool(coverage["complete"]),
+            "winner_definitive": bool(coverage["complete"]),
+            "reason": "complete population coverage" if coverage["complete"] else (
+                "partial population coverage; ranked rows and extrema are evidence only, not a definitive winner"
+            ),
+        }
+        if not coverage["complete"]:
+            warnings = list(data.get("warnings") or [])
+            notice = "partial coverage: the first row, min/max or argmax is not a definitive population winner"
+            if notice not in warnings:
+                warnings.append(notice)
+            data["warnings"] = warnings
+        data["scope"]["requested"] = request.scope
+        data["scope"]["max_pages"] = request.max_pages
+        data["scope"]["traverse_row_limit"] = DEFAULT_TRAVERSE_ROW_LIMIT
+        data["population"] = population_info(merged, result, traversal)
+        return data
+
+    def _continuation_cursor(
+        self,
+        state: SurfaceState,
+        request: QueryRequest,
+        canonical: str,
+        merged: Collection,
+        traversal: dict[str, Any],
+        data: dict[str, Any],
+    ) -> str | None:
+        if request.scope == "traverse" and traversal.get("stop_reason") in CONTINUATION_STOP_REASONS:
+            cursor = self.cursors.put({
+                "canonical": canonical,
+                "surface": request.surface,
+                "rows": [row.to_dict() for row in merged.rows],
+                "last_page_fingerprint": traversal.get("_last_page_fingerprint"),
+                "last_page_content_fingerprint": traversal.get("_last_page_content_fingerprint"),
+                "content_fingerprints": traversal.get("_content_fingerprints", []),
+                "next_page_ordinal": traversal.get("_next_page_ordinal", 0),
+                "created_revision": state.revision,
+            })
+            data["continuation"] = {"cursor": cursor, "reason": traversal.get("end_evidence")}
+            return cursor
+        if request.cursor:
+            self.cursors.discard(request.cursor)
+        return None
+
+    def _query_impl(self, request: QueryRequest) -> dict[str, Any]:
+        state, canonical, cursor_state, initial_page, initial_collection = self._prepare_query(request)
+        page, merged, traversal = self._population_for_scope(
+            state, request, cursor_state, initial_page, initial_collection
+        )
+        self._check_global_coverage(request, traversal)
+        data = self._query_data(page, merged, traversal, request)
+        next_cursor = self._continuation_cursor(state, request, canonical, merged, traversal, data)
+        return self._envelope(request.surface, state.revision, "query", data, next_cursor)
+
+    def query(
+        self,
+        surface: str,
+        collection: str,
+        columns: list[str] | None = None,
+        where: list[Any] | None = None,
+        group_by: list[str] | None = None,
+        measures: list[Any] | None = None,
+        sort: list[Any] | None = None,
+        limit: int | None = None,
+        scope: str = "visible",
+        cursor: str | None = None,
+        max_pages: int = DEFAULT_TRAVERSE_MAX_PAGES,
+        collection_match: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        request = QueryRequest(
+            surface, collection, columns, where, group_by, measures, sort,
+            limit, scope, cursor, max_pages, collection_match,
+        )
+        return self._call(surface, lambda: self._query_impl(request))
+
+

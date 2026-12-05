@@ -73,6 +73,15 @@ def test_invariants(extract, name):
             assert y < vh and y + h > 0 and x < vw and x + w > 0
 
 
+def test_extraction_survives_detached_document_root_without_scroll_width_error(browser_page):
+    browser_page.set_content("<html><body>detached root regression</body></html>")
+    browser_page.evaluate("() => document.documentElement.remove()")
+    page = extract_page_sync(browser_page)
+    assert page.viewport == [1280, 800]
+    assert page.doc_size[0] >= 1280
+
+
+
 def test_icon_only_and_alt_text(extract):
     page = extract("icon_buttons")
     assert texts(page) == [
@@ -102,6 +111,16 @@ def test_duplicate_labels_differ_by_context(extract):
     assert "Invoice 7" in one(page, "Download").context  # table row
 
 
+def test_pager_product_text_does_not_shadow_real_next_control(extract):
+    page = extract("collection_pager_false_positive")
+    collection = next(c for c in page.collections if c.kind == "cards")
+    next_ref = collection.pager.get("next_ref")
+    prev_ref = collection.pager.get("prev_ref")
+    assert next_ref is not None and page.elements[next_ref].text == "Next"
+    assert prev_ref is not None and page.elements[prev_ref].text == "Previous"
+    assert collection.coverage["total"] == 4
+
+
 def test_form_labels_and_legends(extract):
     page = extract("form")
     assert texts(page) == [
@@ -118,6 +137,7 @@ def test_form_labels_and_legends(extract):
     assert "Email address" not in one(page, "Email address").context  # own text removed
     assert "Shipping method" in one(page, "Standard").context
     assert "Shipping method" in one(page, "Express").context
+    assert one(page, "Standard").abs_box[2] >= 40  # hidden input measured through its visible label
     assert all("hunter2" not in e.text for e in page.elements)  # password value never used
     assert "csrf" not in " ".join(texts(page)) and "not editable" not in texts(page)
 
@@ -281,3 +301,182 @@ def test_truncated_label_uses_title_and_context_keeps_later_mentions(extract):
     assert "Package json implements" in json.context
     nav = next(e for e in page.elements if e.href == "/tablets")
     assert nav.text == "Tablets (Navigation subcategory)"
+
+
+def only_collection(page: Page):
+    assert len(page.collections) == 1, [(c.kind, c.label, len(c.rows)) for c in page.collections]
+    return page.collections[0]
+
+
+def cell(row, column: str):
+    found = [c for c in row.cells if c.column == column]
+    assert len(found) == 1, f"column {column!r}: {row.cells}"
+    return found[0]
+
+
+def test_loading_grid_with_headers_but_no_rows_is_not_confirmed_empty(browser_page):
+    browser_page.set_content("""
+      <main><div class='data-grid-wrap'>
+        <div class='admin__data-grid-loading-mask'>Loading…</div>
+        <table class='data-grid'><thead><tr><th>ID</th><th>Customer</th></tr></thead><tbody></tbody></table>
+      </div></main>
+    """)
+    page = extract_page_sync(browser_page)
+    collection = page.collections[0]
+    assert collection.coverage["state"] == "loading"
+    assert collection.coverage["complete"] is False
+    assert collection.coverage["total"] is None
+    assert collection.rows == []
+
+    browser_page.evaluate("() => document.querySelector('.admin__data-grid-loading-mask').remove()")
+    page = extract_page_sync(browser_page)
+    collection = page.collections[0]
+    assert collection.coverage["state"] == "empty"
+    assert collection.coverage["complete"] is True
+    assert collection.coverage["total"] == 0
+
+
+def test_loading_card_collection_reports_loading_not_complete(browser_page):
+    items = "".join(
+        f"<li class='product-item'><img src='x{i}.png' alt='Product {i}'><strong>Product {i}</strong>"
+        f"<span class='price'>${i}.00</span><button>Add to Cart</button></li>"
+        for i in range(1, 4)
+    )
+    browser_page.set_content(f"""
+      <main><div class='data-grid-wrap'><div class='admin__data-grid-loading-mask'>Loading…</div>
+      <ol class='product-items'>{items}</ol></div></main>
+    """)
+    page = extract_page_sync(browser_page)
+    cards = [collection for collection in page.collections if collection.kind == "cards"]
+    assert cards, [(collection.id, collection.kind, len(collection.rows)) for collection in page.collections]
+    assert cards[0].coverage["state"] == "loading"
+    assert cards[0].coverage["complete"] is False
+    assert cards[0].coverage["total"] is None
+
+    browser_page.evaluate("() => document.querySelector('.admin__data-grid-loading-mask').remove()")
+    page = extract_page_sync(browser_page)
+    cards = [collection for collection in page.collections if collection.kind == "cards"]
+    assert cards[0].coverage["state"] == "loaded"
+    assert cards[0].coverage["complete"] is True
+
+
+def test_header_only_grid_with_advertised_total_is_incomplete_not_empty(browser_page):
+    browser_page.set_content("""
+      <main><div class='data-grid-wrap'><div>Items 1-20 of 308</div>
+        <table class='data-grid'><thead><tr><th>ID</th><th>Customer</th></tr></thead><tbody></tbody></table>
+      </div></main>
+    """)
+    page = extract_page_sync(browser_page)
+    collection = page.collections[0]
+    assert collection.rows == []
+    assert collection.coverage["state"] == "loaded"
+    assert collection.coverage["total"] == 308
+    assert collection.coverage["complete"] is False
+
+
+def test_review_collection_keeps_author_title_and_rating_together(extract):
+    collection = only_collection(extract("collection_reviews"))
+    assert collection.kind == "cards"
+    assert [c["id"] for c in collection.columns] == ["title", "rating", "author", "date", "content"]
+    got = [
+        (cell(row, "title").text, cell(row, "author").text, cell(row, "rating").value, cell(row, "date").text)
+        for row in collection.rows
+    ]
+    assert got == [
+        ("Great headphones", "A. Lee", 4, "4/20/23"),
+        ("Too tight", "B. Kim", 2, "4/21/23"),
+        ("Good value", "C. Pat", 5, "4/22/23"),
+    ]
+    assert cell(collection.rows[0], "rating").state == {"percent": 80, "of": 5}
+    assert cell(collection.rows[0], "content").text == "Battery lasts forever, even for $15 headphones."
+    assert cell(collection.rows[0], "content").value is None
+
+
+def test_product_grid_collection_has_source_keys_prices_ratings_and_pager(extract):
+    page = extract("collection_products")
+    collection = only_collection(page)
+    assert collection.kind == "cards"
+    assert [row.key for row in collection.rows] == ["101", "102", "103"]
+    assert all(row.key_quality == "source_id" for row in collection.rows)
+    assert cell(collection.rows[0], "title").href == "/alpha.html"
+    assert cell(collection.rows[0], "price").value == 21.9
+    assert "rating" not in [c.column for c in collection.rows[0].cells]
+    assert cell(collection.rows[1], "rating").value == 2.65
+    assert cell(collection.rows[2], "rating").value == 4
+    assert collection.coverage == {"seen": 3, "total": 45, "complete": False, "state": "loaded"}
+    assert collection.pager["next_ref"] in {e.id for e in page.elements}
+    assert page.elements[collection.pager["next_ref"]].text == "Next"
+
+
+def test_admin_grid_collection_preserves_headers_checkbox_state_and_coverage(extract):
+    page = extract("collection_admin_grid")
+    collection = only_collection(page)
+    assert collection.kind == "grid"
+    assert [c["id"] for c in collection.columns] == ["select", "id", "customer", "total", "status", "action"]
+    assert [row.key for row in collection.rows] == ["17", "225"]
+    assert all(row.key_quality == "source_id" for row in collection.rows)
+    first, second = collection.rows
+    assert cell(first, "select").state["checked"] is False
+    assert cell(second, "select").state["checked"] is True
+    assert cell(first, "id").text == "000000017"
+    assert cell(first, "customer").text == "Adam Garcia"
+    assert cell(first, "total").value == 112
+    assert cell(first, "action").href == "/admin/sales/order/view/order_id/17/"
+    assert collection.coverage == {"seen": 2, "total": 308, "complete": False, "state": "loaded"}
+    assert collection.pager["next_ref"] in {e.id for e in page.elements}
+    assert collection.pager["prev_ref"] is None
+
+
+def test_aria_grid_collection_uses_roles_and_live_checked_state(extract):
+    collection = only_collection(extract("collection_aria_grid"))
+    assert collection.kind == "grid"
+    assert [c["id"] for c in collection.columns] == ["name", "selected", "open"]
+    assert [cell(row, "name").text for row in collection.rows] == ["Ada", "Grace"]
+    assert cell(collection.rows[0], "selected").state["checked"] is True
+    assert cell(collection.rows[1], "selected").state["checked"] is False
+    assert [row.key_quality for row in collection.rows] == ["href", "href"]
+
+
+def test_review_edit_star_radios_use_checked_ordinal_not_database_value(extract):
+    page = extract("collection_review_edit")
+    collection = only_collection(page)
+    rows = {cell(row, "title").text: row for row in collection.rows}
+    assert cell(rows["Quality"], "rating").value == 4
+    assert cell(rows["Quality"], "rating").state == {"checked_of": [4, 5]}
+    assert cell(rows["Price"], "rating").value == 5
+    assert "rating" not in [c.column for c in rows["Value"].cells]
+    q4 = next(e for e in page.elements if e.group == "ratings[1]" and e.checked is True)
+    assert q4.value == "19"  # the control value is preserved separately from the parsed ordinal
+
+
+def test_adversarial_cards_stay_distinct_float_detaches_layout_table_and_password(extract):
+    page = extract("collection_adversarial")
+    collection = only_collection(page)
+    assert collection.kind == "cards"
+    assert len(collection.rows) == 3
+    assert len({row.key for row in collection.rows}) == 3
+    assert all(row.key_quality == "position" for row in collection.rows)
+    assert all(cell(row, "title").text == "Same order" for row in collection.rows)
+    assert all(cell(row, "price").value == 10 for row in collection.rows)
+    assert "42" not in {c.text for row in collection.rows for c in row.cells}
+    assert 42 not in {c.value for row in collection.rows for c in row.cells}
+    password = one(page, "Password")
+    assert password.value is None
+    assert "hunter2" not in str(page.to_dict())
+
+
+def test_collections_roundtrip_through_page_json(extract):
+    page = extract("collection_products")
+    assert Page.from_dict(page.to_dict()).collections == page.collections
+
+
+def test_final_card_page_with_pager_evidence_keeps_two_structured_rows(extract):
+    page = extract("collection_review_final_page")
+    collection = only_collection(page)
+    assert collection.kind == "cards"
+    assert len(collection.rows) == 2
+    assert [cell(row, "author").text for row in collection.rows] == ["D. Fox", "E. Roe"]
+    assert [cell(row, "rating").value for row in collection.rows] == [4, 1]
+    assert {row.key_quality for row in collection.rows} == {"position"}
+    assert collection.pager["prev_ref"] in {element.id for element in page.elements}
+    assert collection.coverage["complete"] is True

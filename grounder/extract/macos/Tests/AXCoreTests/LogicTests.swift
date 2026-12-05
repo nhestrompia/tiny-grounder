@@ -27,7 +27,15 @@ final class LogicTests: XCTestCase {
         XCTAssertTrue(isKept(axRole: "AXImage", actions: ["AXPress"]))
         XCTAssertTrue(isKept(axRole: "AXButton", actions: []))
         XCTAssertTrue(isKept(axRole: "AXRow", actions: ["AXShowDefaultUI"]))
-        XCTAssertFalse(isKept(axRole: "AXStaticText", actions: []))
+        XCTAssertTrue(isKept(axRole: "AXStaticText", actions: []))
+    }
+
+
+    func testVolatileStatusChrome() {
+        XCTAssertTrue(isVolatileStatusChrome(axRole: "AXStaticText", identifier: "statusBarText"))
+        XCTAssertFalse(isVolatileStatusChrome(axRole: "AXStaticText", identifier: "calculatorDisplay"))
+        XCTAssertFalse(isVolatileStatusChrome(axRole: "AXTextField", identifier: "statusBarText"))
+        XCTAssertFalse(isVolatileStatusChrome(axRole: "AXStaticText", identifier: nil))
     }
 
     func testTextPriorityAndSecureFields() {
@@ -99,5 +107,64 @@ final class LogicTests: XCTestCase {
                                         text: "x", rect: [0, 0, 900, 700], window: window))
         XCTAssertFalse(isCollectionCard(axRole: "AXStaticText", actions: [], inCollection: true, insideCard: false,
                                         text: "x", rect: card, window: window))
+    }
+
+    func testCollectionRowsAreTargetsEvenWithoutAdvertisedActions() {
+        XCTAssertTrue(isCollectionRow(axRole: "AXRow", inCollection: true, text: "alpha.txt", rect: [0, 0, 500, 22]))
+        XCTAssertFalse(isCollectionRow(axRole: "AXRow", inCollection: false, text: "alpha.txt", rect: [0, 0, 500, 22]))
+        XCTAssertFalse(isCollectionRow(axRole: "AXRow", inCollection: true, text: " ", rect: [0, 0, 500, 22]))
+        XCTAssertFalse(isCollectionRow(axRole: "AXCell", inCollection: true, text: "alpha.txt", rect: [0, 0, 500, 22]))
+    }
+
+    func testSecureTextRoleOrSubrole() {
+        XCTAssertTrue(isSecureTextRole("AXSecureTextField", subrole: nil))
+        XCTAssertTrue(isSecureTextRole("AXTextField", subrole: "AXSecureTextField"))
+        XCTAssertFalse(isSecureTextRole("AXTextField", subrole: nil))
+    }
+
+    func testCheckedStateAndCappedValues() {
+        XCTAssertEqual(checkedState(0), .off)
+        XCTAssertEqual(checkedState(1), .on)
+        XCTAssertEqual(checkedState(2), .mixed)
+        XCTAssertNil(checkedState(3))
+        XCTAssertEqual(checkedState(2)?.jsonValue, .string("mixed"))
+        XCTAssertEqual(cappedValue(String(repeating: "x", count: 250))?.count, 200)
+        XCTAssertEqual(cappedValue("line one\nline two"), "line one\nline two")
+    }
+
+    func testFallbackRowKeysAndColumnIDs() {
+        XCTAssertEqual(fallbackRowKey(firstText: "alpha.txt", index: 0), "alpha.txt@1")
+        XCTAssertEqual(fallbackRowKey(firstText: " ", index: 3), "row-4")
+        XCTAssertEqual(columnID("Grand Total (Base)", index: 0), "grand-total-base")
+        XCTAssertEqual(columnID("", index: 2), "column-3")
+        XCTAssertEqual(uniqueColumnIDs(["Name", "Name", ""]), ["name", "name-2", "column-3"])
+    }
+
+    func testParseNumberUnit() {
+        XCTAssertEqual(parseNumberUnit("$1,234.50").value, 1234.5)
+        XCTAssertEqual(parseNumberUnit("$1,234.50").unit, "$")
+        XCTAssertEqual(parseNumberUnit("42%").unit, "%")
+        XCTAssertEqual(parseNumberUnit("2 MB").value, 2)
+        XCTAssertEqual(parseNumberUnit("2 MB").unit, "MB")
+        XCTAssertNil(parseNumberUnit("2 MB yesterday").value)
+        XCTAssertNil(parseNumberUnit("not a number").value)
+    }
+
+    func testCollectionJSONUsesPythonFieldNames() throws {
+        let row = DumpRow(key: "root", keyQuality: "source_id", cells: [
+            DumpCell(column: "name", text: "alpha", state: ["checked": .bool(true)], ref: 3),
+        ], actions: [3], depth: 1, parentKey: "parent", selected: true, expanded: false, unvisited: 2)
+        let collection = DumpCollection(id: "mac-1", kind: "table", columns: [DumpColumn(id: "name", label: "Name")],
+                                        rows: [row], coverage: ["seen": .number(1), "total": .null, "complete": .bool(false)])
+        let data = try JSONEncoder().encode(Dump(viewport: [800, 600], docSize: [800, 600], title: "T", app: "Finder",
+                                                 origin: [0, 0], elements: [], collections: [collection]))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let firstCollection = try XCTUnwrap((json["collections"] as? [[String: Any]])?.first)
+        let firstRow = try XCTUnwrap((firstCollection["rows"] as? [[String: Any]])?.first)
+        XCTAssertEqual(firstRow["key_quality"] as? String, "source_id")
+        XCTAssertEqual(firstRow["parent_key"] as? String, "parent")
+        XCTAssertEqual(firstRow["unvisited"] as? Int, 2)
+        let coverage = try XCTUnwrap(firstCollection["coverage"] as? [String: Any])
+        XCTAssertTrue(coverage["total"] is NSNull)
     }
 }

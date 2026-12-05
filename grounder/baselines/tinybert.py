@@ -115,7 +115,7 @@ class TinyBertRanker:
 def fine_tune(
     pages: dict[str, Page], examples: Sequence[Example], out: str | Path, steps: int, batch_size: int = 8,
     lr: float = 3e-5, seed: int = 0, device: str = "cpu", base_model: str = BASE_MODEL, save_every: int = 0,
-    warmup: int = 0,
+    warmup: int = 0, snapshot_saves: bool = False,
 ) -> Path:
     """Listwise fine-tuning: each example's 8 (query, element) pairs are one softmax group, target first."""
     import torch
@@ -145,6 +145,10 @@ def fine_tune(
         if save_every and step and step % save_every == 0:
             ranker.model.save_pretrained(out_dir)
             ranker.tokenizer.save_pretrained(out_dir)
+            if snapshot_saves:
+                snapshot = out_dir.parent / f"{out_dir.name}-step{step}"
+                ranker.model.save_pretrained(snapshot)
+                ranker.tokenizer.save_pretrained(snapshot)
     ranker.model.save_pretrained(out_dir)
     ranker.tokenizer.save_pretrained(out_dir)
     return out_dir
@@ -162,10 +166,11 @@ def _main() -> None:
     parser.add_argument("--base-model", default=BASE_MODEL, help="e.g. jhu-clsp/ettin-encoder-17m")
     parser.add_argument("--save-every", type=int, default=0)
     parser.add_argument("--warmup", type=int, default=0)
+    parser.add_argument("--snapshot-saves", action="store_true", help="also keep runs/...-stepN snapshots at save points")
     args = parser.parse_args()
     out = fine_tune(load_pages_from(args.pages), load_examples(args.train), args.out, args.steps, args.batch_size,
                     args.lr, device=args.device, base_model=args.base_model, save_every=args.save_every,
-                    warmup=args.warmup)
+                    warmup=args.warmup, snapshot_saves=args.snapshot_saves)
     print(f"saved to {out}")
 
 

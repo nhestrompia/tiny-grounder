@@ -43,11 +43,17 @@ demo = [
 tool = [
     "mcp>=1.2,<2",
     "playwright>=1.45",
+    "quickjs==1.19.4",
     "rank-bm25>=0.2.2",
+]
+
+windows = [
+    "pywinauto>=0.6.8; sys_platform == 'win32'",
 ]
 
 [project.scripts]
 grounder-tool = "grounder_tool.mcp:main"
+grounder-mcp = "grounder_tool.server.mcp_app:main"
 
 [dependency-groups]
 dev = ["pytest>=8"]
@@ -65,3 +71,6 @@ exclude = ["**/.build", "**/.build/**"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = [
+    "desktop_live: privacy-scoped live native desktop tests; skipped off-platform or when locked",
+]

@@ -15,7 +15,7 @@ Benchmark v2 (frozen, held-out tasks; see docs/bench-v2-power.md):
 
 `--arms` are `config` or `config@ranker` (ranker: grounder | bm25 | any grounder_tool.rankers spec). A task with a `har`
 field is replayed offline from its frozen snapshot (`--live` ignores it and uses the live web). Success = the page
-check AND, when the task has an `answer_regex`, a matching done(answer).
+check plus, when present, a matching `answer_regex` or a schema-valid terminal `done(answer)`.
 
 Agents run through the subscriptions of the locally logged-in CLIs (no API keys). Per run, `demo.mcp_server` starts as
 a stdio MCP server inside the agent CLI, owns one browser for the task and writes `OUT/logs/<run>.server.jsonl`;
@@ -38,12 +38,14 @@ import argparse
 import concurrent.futures as cf
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -56,6 +58,14 @@ DEFAULT_TIMEOUT_S = 360
 LOGS_DIR = "logs"
 FOREIGN_NOTE = "foreign_tools"
 RANKED_CONFIGS = ("top20", "find", "find+top20", "find+observe")  # configs whose behaviour depends on the ranker
+GROUNDER_MCP_CONFIG = "grounder-mcp"
+GROUNDER_MCP_TOOLS = ("snapshot", "open", "act", "read_rows", "done")
+ARM_CONFIGS = (*BENCH_CONFIGS, GROUNDER_MCP_CONFIG)
+
+
+def grounder_mcp_executable() -> str:
+    """The installed console entry point, falling back to the repository venv when PATH is minimal."""
+    return shutil.which("grounder-mcp") or str(REPO / ".venv/bin/grounder-mcp")
 
 
 @dataclass(frozen=True)
@@ -85,29 +95,41 @@ class Arm:
 
     config: str
     ranker: str  # "" for configs that do not rank
+    label_override: str = ""  # preregistered display/run label in label=config syntax
 
     @property
     def label(self) -> str:
         """`a11y-cap`, `vision`, `find[exact]`, `find[blend]` (a ranker spec's kind, not its path and weight)."""
+        if self.label_override:
+            return self.label_override
         kinds = "+".join(part.split(":")[0] for part in self.ranker.split("+"))
         return f"{self.config}[{kinds}]" if self.ranker else self.config
 
 
 def parse_arm(spec: str, default_ranker: str = "grounder") -> Arm:
-    """`find`, `find@exact`, `find@blend:dist/xs-s0:8`, `a11y-cap`. Without `@` a ranked config uses `default_ranker`
-    and is labelled by its bare config name (the v1 behaviour)."""
+    """`find`, `find@exact`, `find@blend:dist/xs-s0:8`, `a11y-cap`, or `label=config`.
+
+    Without `@` a ranked config uses `default_ranker` and is labelled by its bare config name (the v1 behaviour).
+    `label=config` only changes the recorded arm label; it never changes the server configuration.
+    """
+    original = spec
+    label = ""
+    if "=" in spec:
+        label, spec = spec.split("=", 1)
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9+._-]*", label) or not spec:
+            raise ValueError(f"invalid labelled arm {original!r}; use label=config")
     config, at, ranker = spec.partition("@")
-    if config not in BENCH_CONFIGS:
-        raise ValueError(f"unknown config {config!r} in arm {spec!r}; choose from {', '.join(BENCH_CONFIGS)}")
+    if config not in ARM_CONFIGS:
+        raise ValueError(f"unknown config {config!r} in arm {original!r}; choose from {', '.join(ARM_CONFIGS)}")
     if config not in RANKED_CONFIGS:
         if at:
-            raise ValueError(f"arm {spec!r}: {config} has no ranker")
-        return Arm(config, "")
+            raise ValueError(f"arm {original!r}: {config} has no ranker")
+        return Arm(config, "", label)
     selected = ranker if at else default_ranker
     parts = selected.split("+")
     if (selected and not all(parts)) or len(parts) > (2 if config == "find+observe" else 1):
-        raise ValueError(f"invalid ranker pair in arm {spec!r}")
-    return Arm(config, selected)
+        raise ValueError(f"invalid ranker pair in arm {original!r}")
+    return Arm(config, selected, label)
 
 
 def site_of(url: str) -> str:
@@ -144,23 +166,45 @@ def run_id(agent: Agent, config: str, task_id: str, repeat: int, arm: str | None
     return f"{slug(agent.name)}__{slug(arm or config)}__{task_id}__{repeat}"
 
 
+def new_launch_id(rid: str, *, token: str | None = None) -> str:
+    """Immutable artifact prefix for one launch; logical run ids remain the resume key."""
+    return f"{rid}__{time.strftime('%Y%m%dT%H%M%S')}Z{token or uuid.uuid4().hex[:8]}"
+
+
 def build_prompt(task: Task, config: str) -> str:
-    tools = ", ".join(tools_for(config))
+    if config == GROUNDER_MCP_CONFIG:
+        tools = ", ".join(GROUNDER_MCP_TOOLS)
+        tool_hint = ""
+    else:
+        tools = ", ".join(tools_for(config))
+        tool_hint = CONFIG_HINTS[config]
     safety = (
+        # WebArena tasks carry their own operational constraints (avoid state changes unless required); a blanket
+        # permission here made agents place real orders on a refusal task (wa-792) and contaminated later runs.
+        "Clicks are not filtered by this tool; follow the task's own rules about which actions are allowed."
+        if task.allow_actions and task.record_har else
         "Actions on this disposable demo site are all permitted: log in with the credentials the page gives you, "
         "submit forms, and complete checkouts."
         if task.allow_actions else
         "Some clicks are refused for safety (buttons that submit forms, or that mention paying, buying, deleting, "
         "sending...); pick another way. You can only read and navigate; never log in or change anything."
     )
+    completion = (
+        "Work efficiently. When the goal is reached, you MUST call done(answer) with the final JSON response exactly "
+        "as specified in the goal; if the goal cannot be reached, call done with the response status and reason "
+        "specified there."
+        if task.answer_schema else
+        "Work efficiently. When the goal is reached, you MUST call done(answer) with a short answer; if the goal cannot "
+        "be reached, call done with the reason."
+    )
+    hint_block = f"{tool_hint}\n\n" if tool_hint else ""
     return (
         f"Goal: {task.goal}\n\n"
         f"A web browser is already open on {task.start_url}. You can only act through the browser tools provided by "
         f"the `{SERVER_NAME}` MCP server ({tools}); do not use any other tool, shell, file or web access, and do not "
         f"answer from memory. {safety}\n\n"
-        f"{CONFIG_HINTS[config]}\n\n"
-        "Work efficiently. When the goal is reached, you MUST call done(answer) with a short answer; if the goal cannot "
-        "be reached, call done with the reason."
+        f"{hint_block}"
+        f"{completion}"
     )
 
 
@@ -176,7 +220,26 @@ ORACLE_PATHS: dict[str, list[dict[str, Any]]] = {}  # task id -> scripted path, 
 
 
 def server_argv(task: Task, config: str, ranker: str, model_dir: Path, log: Path, max_calls: int, observe: bool,
-                har: Path | None = None, replay_miss: str = "stub") -> list[str]:
+                har: Path | None = None, replay_miss: str = "stub", edge_ranker: str = "rules") -> list[str]:
+    if config == GROUNDER_MCP_CONFIG:
+        if har is not None:
+            raise ValueError(f"{GROUNDER_MCP_CONFIG} does not replay frozen HAR snapshots")
+        argv = [
+            grounder_mcp_executable(), "--goal", task.goal, "--start-url", task.start_url,
+            "--log", str(log), "--check", json.dumps(task.check), "--task-id", task.id,
+            "--max-calls", str(max_calls), "--no-desktop", "--edge-ranker", edge_ranker,
+        ]
+        if task.answer_regex:
+            argv += ["--answer-regex", task.answer_regex]
+        if task.answer_schema:
+            argv += ["--answer-schema", json.dumps(task.answer_schema, separators=(",", ":"))]
+        if task.allow_actions:
+            argv += ["--allow-actions"]
+        if task.storage_state:
+            argv += ["--storage-state", str(REPO / task.storage_state)]
+        if task.record_har:
+            argv += ["--net-log", str(log).removesuffix(".server.jsonl") + ".net.jsonl"]
+        return argv
     argv = [
         sys.executable, "-m", "demo.mcp_server", "--config", config, "--goal", task.goal, "--start-url", task.start_url,
         "--log", str(log), "--check", json.dumps(task.check), "--task-id", task.id, "--ranker", ranker,
@@ -184,8 +247,14 @@ def server_argv(task: Task, config: str, ranker: str, model_dir: Path, log: Path
     ]
     if task.answer_regex:
         argv += ["--answer-regex", task.answer_regex]
+    if task.answer_schema:
+        argv += ["--answer-schema", json.dumps(task.answer_schema, separators=(",", ":"))]
     if task.allow_actions:
         argv += ["--allow-actions"]
+    if task.storage_state:
+        argv += ["--storage-state", str(REPO / task.storage_state)]
+    if task.record_har:
+        argv += ["--net-log", str(log).removesuffix(".server.jsonl") + ".net.jsonl"]
     if any(part.split(":")[0] == "oracle" for part in ranker.split("+")):
         argv += ["--oracle-path", json.dumps(ORACLE_PATHS.get(task.id, []))]
     if har is not None:
@@ -223,7 +292,7 @@ def codex_command(agent: Agent, prompt: str, argv: list[str], workdir: Path, eff
         "-c", f"mcp_servers.{SERVER_NAME}.env={{PYTHONPATH={toml_str(str(REPO))}}}",
         "-c", f"mcp_servers.{SERVER_NAME}.default_tools_approval_mode=\"approve\"",
         "-c", f"mcp_servers.{SERVER_NAME}.tool_timeout_sec=120",
-        "-c", f"mcp_servers.{SERVER_NAME}.startup_timeout_sec=60",  # Chromium + HAR replay can exceed the 10 s default under load
+        "-c", f"mcp_servers.{SERVER_NAME}.startup_timeout_sec=180",  # Chromium + HAR replay / a CPU model can exceed the 10 s default under load
         "-c", 'web_search="disabled"', "-c", 'approval_policy="never"',
     ]
     for feature in ("shell_tool", "unified_exec", "apps", "plugins", "browser_use", "browser_use_external",
@@ -328,6 +397,22 @@ def run_overhead(summary, calls, wall):
             "wall_seconds_without_harness": max(0.0, wall - total / 1000)}
 
 
+
+def server_ready_at(server_log: Path) -> float | None:
+    """Epoch time at which the MCP server had finished startup and registered its tools."""
+    try:
+        lines = server_log.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if event.get("type") == "ready" and isinstance(event.get("wall_time"), (int, float)):
+            return float(event["wall_time"])
+    return None
+
 def read_server_log(path: Path) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """(summary or None, call events) of a server log."""
     summary, calls = None, []
@@ -361,10 +446,46 @@ def kill_group(proc: subprocess.Popen) -> None:
             continue
 
 
+def server_log_has_summary(server_log: Path) -> bool:
+    try:
+        lines = server_log.read_text().splitlines()
+    except OSError:
+        return False
+    for line in lines:
+        try:
+            if json.loads(line).get("type") == "summary":
+                return True
+        except json.JSONDecodeError:
+            continue
+    return False
+
+
+def server_pattern(server_log: Path) -> str:
+    return re.escape(str(server_log))
+
+
+def server_process_alive(server_log: Path) -> bool:
+    return subprocess.run(["pgrep", "-f", server_pattern(server_log)], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL, check=False).returncode == 0
+
+
 def kill_server(server_log: Path | None) -> None:
-    """Kill the run's MCP server by its unique log path: Codex starts it in its own session, out of our group."""
-    if server_log is not None:
-        subprocess.run(["pkill", "-f", str(server_log)], check=False)
+    """Stop the run's MCP server, first giving its exit/signal path a bounded chance to write the summary."""
+    if server_log is None:
+        return
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        if server_log_has_summary(server_log) or not server_process_alive(server_log):
+            break
+        time.sleep(0.05)
+    if server_process_alive(server_log):
+        subprocess.run(["pkill", "-f", server_pattern(server_log)], check=False)
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        if not server_process_alive(server_log):
+            return
+        time.sleep(0.05)
+    subprocess.run(["pkill", "-9", "-f", server_pattern(server_log)], check=False)
 
 
 def run_agent(cmd: list[str], cwd: Path, timeout: int, env: dict[str, str],
@@ -386,11 +507,11 @@ def run_agent(cmd: list[str], cwd: Path, timeout: int, env: dict[str, str],
             out, err = "", "output unreadable after timeout"
         timed_out = True
     else:
-        try:  # stray children (the MCP server) must not outlive the run
+        kill_server(server_log)  # let a cleanly exiting server flush its summary before the group sweep
+        try:  # stray children must not outlive the run
             os.killpg(proc.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
-        kill_server(server_log)
     return out or "", err or "", proc.returncode, timed_out
 
 
@@ -400,20 +521,22 @@ def run_path(out: Path, rid: str) -> Path:
 
 def execute(agent: Agent, task: Task, config: str, repeat: int, out: Path, ranker: str, model_dir: Path,
             timeout: int, max_calls: int, observe: bool, effort: str | None, *, arm: str | None = None,
-            live: bool = False, replay_miss: str = "stub") -> dict[str, Any]:
+            live: bool = False, replay_miss: str = "stub", edge_ranker: str = "rules") -> dict[str, Any]:
     """Run one (agent, task, arm, repeat) and return its merged record (also written to OUT/logs). `arm` labels the
     record (default: the config name); `ranker` is the spec the server uses."""
     arm = arm or config
     rid = run_id(agent, config, task.id, repeat, arm)
     logs = out / LOGS_DIR
     logs.mkdir(parents=True, exist_ok=True)
-    server_log = (logs / f"{rid}.server.jsonl").resolve()
-    server_log.unlink(missing_ok=True)
+    launch_id = new_launch_id(rid)
+    server_log = (logs / f"{launch_id}.server.jsonl").resolve()
+    if server_log.exists():
+        raise FileExistsError(f"immutable launch log already exists: {server_log}")
     har = task_har(task, live)
     if har is not None and not har.exists():
         raise FileNotFoundError(f"task {task.id}: snapshot {har} missing (record it with tools.bench_v2, or pass --live)")
     argv = server_argv(task, config, resolve_ranker_spec(ranker), model_dir.resolve(), server_log, max_calls, observe, har,
-                       replay_miss)
+                       replay_miss, edge_ranker)
     prompt = build_prompt(task, config)
     env = {**os.environ, "PYTHONPATH": str(REPO)}
     started = time.perf_counter()
@@ -429,9 +552,13 @@ def execute(agent: Agent, task: Task, config: str, repeat: int, out: Path, ranke
         if agent.kind == "claude":
             cfg.unlink(missing_ok=True)
     wall = time.perf_counter() - started
-    (logs / f"{rid}.agent.jsonl").write_text(stdout, encoding="utf-8")
+    (logs / f"{launch_id}.agent.jsonl").write_text(stdout, encoding="utf-8")
     parsed = parse_claude(stdout) if agent.kind == "claude" else parse_codex(stdout)
     summary, calls = read_server_log(server_log)
+    ready_at = server_ready_at(server_log)
+    cold_start_failure = ready_at is None
+    if ready_at is not None:
+        wall = max(0.0, time.time() - ready_at)
     if summary is None:  # the server died without writing one (e.g. never started)
         summary = {"success": False, "done_called": False, "final_url": "", "calls": len(calls), "steps": 0,
                    "tool_chars": sum(c.get("chars", 0) for c in calls), "image_bytes": 0, "images": 0, "errors": 0}
@@ -444,8 +571,9 @@ def execute(agent: Agent, task: Task, config: str, repeat: int, out: Path, ranke
     if "model_visible_chars" in parsed:  # Claude: what the model was actually shown (the MCP output cap can stub results)
         tokens["model_visible_tokens_est"] = -(-parsed["model_visible_chars"] // 4) + image_tokens
     record = {
+        "run_id": rid, "launch_id": launch_id,
         "agent": agent.name, "agent_kind": agent.kind, "model": agent.model, "config": config, "arm": arm,
-        "task_id": task.id, "site": task.site or site_of(task.start_url), "tags": list(task.tags), "repeat": repeat, "ranker": ranker,
+        "task_id": task.id, "site": task.site or site_of(task.start_url), "family": task.family, "tags": list(task.tags), "repeat": repeat, "ranker": ranker,
         "success": bool(summary["success"]), "check_ok": bool(summary.get("check_ok", summary["success"])),
         "answer_ok": bool(summary.get("answer_ok", True)), "done_called": bool(summary["done_called"]),
         "replay": bool(summary.get("replay")), "replay_requests": summary.get("replay_requests", 0),
@@ -459,6 +587,8 @@ def execute(agent: Agent, task: Task, config: str, repeat: int, out: Path, ranke
         "tool_calls": summary["calls"], "steps": summary["steps"], "tool_errors": summary.get("errors", 0),
         "tool_chars": summary["tool_chars"], "image_bytes": summary.get("image_bytes", 0), "images": summary.get("images", 0),
         "timed_out": timed_out, "returncode": code, "agent_tools": tools_used, FOREIGN_NOTE: foreign(tools_used),
+        "mcp_ready": ready_at is not None, "cold_start_failure": cold_start_failure,
+        "server_log": server_log.name, "agent_log": f"{launch_id}.agent.jsonl",
         **parsed,
     }
     run_path(out, rid).write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -473,7 +603,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--out", required=True)
     p.add_argument("--agents", nargs="+", required=True, help="claude:<model> / codex:<model>")
-    p.add_argument("--configs", nargs="+", choices=BENCH_CONFIGS, default=None,
+    p.add_argument("--configs", nargs="+", choices=ARM_CONFIGS, default=None,
                    help="tool configurations (all ranked ones use --ranker); default: all, unless --arms is given")
     p.add_argument("--arms", nargs="+", help="config or config@ranker, e.g. a11y-cap vision find@exact find@blend:dist/xs-s0:8")
     p.add_argument("--live", action="store_true", help="ignore the tasks' frozen snapshots and use the live web")
@@ -488,6 +618,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-calls", type=int, default=60, help="tool-call budget enforced by the server")
     p.add_argument("--no-observe", action="store_true", help="a11y / vision actions return no new observation")
     p.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"], help="reasoning effort, passed to the CLI")
+    p.add_argument("--edge-ranker", default="rules", help="grounder navigation edge ranker: rules or ettin:<model-dir> (default rules)")
     args = p.parse_args(argv)
 
     agents = [parse_agent(a) for a in args.agents]
@@ -532,7 +663,7 @@ def main(argv: list[str] | None = None) -> int:
     def work(job: tuple[Agent, Task, Arm, str, int]) -> dict[str, Any]:
         a, t, arm, label, r = job
         return execute(a, t, arm.config, r, out, arm.ranker or args.ranker, model_dir, args.timeout, args.max_calls,
-                       not args.no_observe, args.effort, arm=label, live=args.live, replay_miss=args.replay_miss)
+                       not args.no_observe, args.effort, arm=label, live=args.live, replay_miss=args.replay_miss, edge_ranker=args.edge_ranker)
 
     done = 0
     with cf.ThreadPoolExecutor(max_workers=max(1, args.parallel)) as pool:

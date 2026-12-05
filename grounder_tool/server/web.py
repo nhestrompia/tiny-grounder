@@ -1,0 +1,589 @@
+"""Playwright-backed web adapter for the revisioned MCP server.
+
+The adapter owns browser tabs, physical input, screenshots and live DOM node resolution. Contract
+checks, budgets, ranking and query semantics live in the core orchestration modules. Playwright's sync API is thread-bound;
+constructing this object is cheap, but all methods that touch the browser must be called on one thread
+(the MCP binding uses a one-worker executor).
+"""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from typing import Any, ClassVar
+from urllib.parse import urlparse
+
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import sync_playwright
+
+from grounder.extract.web import extract_page_sync
+from grounder.records import Page
+from grounder_tool.server.adapter import AdapterError
+from grounder_tool.server.safety import SafetyPolicy
+from grounder_tool.server.netlog import NetLog
+from grounder_tool.server.web_js import META_JS, NODE_PROBE_JS, NODE_STATE_JS, STATIC_COLLECTIONS_JS
+
+VIEWPORT = {"width": 1280, "height": 800}
+NAV_TIMEOUT_MS = 30_000
+
+WEB_CAPABILITIES: dict[str, bool] = {
+    "surfaces": True,
+    "open_url": True,
+    "open_surface": True,
+    "open_new": True,
+    "extract": True,
+    "screenshot": True,
+    "click": True,
+    "hover": True,
+    "type": True,
+    "select_option": True,
+    "set_checked": True,
+    "key": True,
+    "back": True,
+    "scroll": True,
+    "click_at": True,
+    "select": True,
+    "fill": True,
+    "focus": True,
+    "wait": True,
+    "modal_ownership": True,
+    "frames": True,
+}
+
+CAPABILITY_NOTES: dict[str, str] = {
+    "frames": "same-origin frames are extracted; coordinate input inside nested frames is best-effort",
+}
+
+
+class WebAdapter:
+    """Browser-tab adapter used by the platform-neutral core."""
+
+    name = "web"
+    capabilities: ClassVar[dict[str, bool]] = dict(WEB_CAPABILITIES)
+    capability_notes: ClassVar[dict[str, str]] = dict(CAPABILITY_NOTES)
+
+    def __init__(
+        self,
+        *,
+        headless: bool = True,
+        storage_state: str | Path | None = None,
+        allowed_schemes: tuple[str, ...] = ("http", "https"),
+        allowed_origins: tuple[str, ...] = (),
+        settle_ms: int = 150,
+        safety_policy: SafetyPolicy | None = None,
+        net_log: str | Path | None = None,
+    ) -> None:
+        self.headless = headless
+        self.storage_state = str(storage_state) if storage_state else ""
+        self.allowed_schemes = set(allowed_schemes)
+        self.allowed_origins = {origin.rstrip("/") for origin in allowed_origins if origin}
+        self.settle_ms = settle_ms
+        self.safety_policy = safety_policy or SafetyPolicy.default()
+        self.net_log = NetLog(net_log) if net_log else None
+        self.safety_ms_total = 0.0
+        self.settle_ms_total = 0.0
+        self._playwright = None
+        self._browser = None
+        self._context = None
+        self._pages: dict[str, Any] = {}
+        self._ids_by_page: dict[int, str] = {}
+        self._next_surface = 1
+        self.active_surface = ""
+
+    # ---- lifecycle and surfaces -----------------------------------------------------
+
+    def _ensure_browser(self) -> None:
+        if self._context is not None:
+            return
+        self._playwright = sync_playwright().start()
+        try:
+            self._browser = self._playwright.chromium.launch(headless=self.headless)
+            kwargs: dict[str, Any] = {"viewport": VIEWPORT}
+            if self.storage_state:
+                kwargs["storage_state"] = self.storage_state
+            self._context = self._browser.new_context(**kwargs)
+            self._context.set_default_timeout(NAV_TIMEOUT_MS)
+            if self.net_log is not None:
+                self.net_log.attach(self._context)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        if self._browser is not None:
+            try:
+                self._browser.close()
+            except Exception:
+                pass
+        if self._playwright is not None:
+            try:
+                self._playwright.stop()
+            except Exception:
+                pass
+        if self.net_log is not None:
+            self.net_log.close()
+        self._playwright = self._browser = self._context = None
+        self._pages.clear()
+        self._ids_by_page.clear()
+        self.active_surface = ""
+
+    def _guard(self, action):
+        try:
+            return action()
+        except PlaywrightError as exc:
+            raise AdapterError("browser_error", str(exc).splitlines()[0]) from exc
+
+    def _page_id(self, page) -> str:
+        key = id(page)
+        if key not in self._ids_by_page:
+            sid = f"web-{self._next_surface}"
+            self._next_surface += 1
+            self._ids_by_page[key] = sid
+            self._pages[sid] = page
+        return self._ids_by_page[key]
+
+    def _live_pages(self) -> list[Any]:
+        if self._context is None:
+            return []
+        return [page for page in self._context.pages if not page.is_closed()]
+
+    def _surface_id(self, page) -> str:
+        return self._page_id(page)
+
+    def list_surfaces(self) -> list[dict[str, Any]]:
+        if self._context is None:
+            return []
+        out = []
+        live_ids = set()
+        for page in self._live_pages():
+            sid = self._surface_id(page)
+            live_ids.add(sid)
+            try:
+                title = page.title()
+            except PlaywrightError:
+                title = ""
+            out.append({
+                "id": sid,
+                "kind": "web.tab",
+                "parent": None,
+                "title": title,
+                "url": page.url,
+                "active": sid == self.active_surface,
+                "adapter": self.name,
+                "supported_operations": self.supported_operations(),
+            })
+        for sid in list(self._pages):
+            if sid not in live_ids and sid != self.active_surface:
+                self._pages.pop(sid, None)
+        return out
+
+    def supported_operations(self) -> list[str]:
+        return sorted(k for k, enabled in self.capabilities.items() if enabled)
+
+    def _page(self, surface: str):
+        page = self._pages.get(surface)
+        if page is None or page.is_closed():
+            raise AdapterError("unknown_surface", f"unknown or closed web surface {surface!r}")
+        return page
+
+    # ---- opening and extraction -----------------------------------------------------
+
+    def open(self, target: str, disposition: str = "current") -> str:
+        self._ensure_browser()
+        if target in self._pages:
+            page = self._page(target)
+            self._guard(page.bring_to_front)
+            self.active_surface = target
+            return target
+        parsed = urlparse(target)
+        if parsed.scheme not in self.allowed_schemes:
+            raise AdapterError(
+                "navigation_refused",
+                f"scheme {parsed.scheme or '<none>'!r} is not allowed; allowed: {sorted(self.allowed_schemes)}",
+            )
+        origin = f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
+        if self.allowed_origins and origin not in self.allowed_origins:
+            raise AdapterError(
+                "navigation_refused",
+                f"origin {origin!r} is outside the configured web surface scope",
+            )
+        if disposition not in {"current", "new"}:
+            raise AdapterError("invalid_argument", "disposition must be current or new")
+        if disposition == "new" or not self.active_surface or self.active_surface not in self._pages:
+            page = self._guard(self._context.new_page)
+        else:
+            page = self._page(self.active_surface)
+        self._guard(lambda: page.goto(target, wait_until="domcontentloaded", timeout=45_000))
+        self._settle(page)
+        sid = self._surface_id(page)
+        self.active_surface = sid
+        return sid
+
+    def _settle(self, page) -> None:
+        started = time.perf_counter()
+        try:
+            page.wait_for_load_state("load", timeout=3_000)
+        except PlaywrightError:
+            pass
+        page.wait_for_timeout(self.settle_ms)
+        self.settle_ms_total += (time.perf_counter() - started) * 1000
+
+    def extract(self, surface: str) -> Page:
+        page = self._page(surface)
+        self.active_surface = surface
+        last_error: AdapterError | None = None
+        for _attempt in range(4):
+            try:
+                return self._guard(lambda: extract_page_sync(page, page_id=surface, site="web"))
+            except AdapterError as exc:
+                last_error = exc
+                if exc.code != "browser_error" or "Execution context was destroyed" not in exc.detail:
+                    raise
+                self._settle(page)
+        raise last_error or AdapterError("browser_error", "the page execution context did not become stable")
+
+    def evaluate_readonly(self, surface: str, script: str, arg: Any = None) -> Any:
+        """Evaluate a caller-supplied expression or function source (Playwright semantics) after the read-only check."""
+        page = self._page(surface)
+        return self._guard(lambda: page.evaluate(script, arg))
+
+    def fetch_static_collections(
+        self,
+        surface: str,
+        urls: list[str],
+        *,
+        concurrency: int = 8,
+        max_bytes: int = 1_000_000,
+        max_rows: int = 500,
+    ) -> list[dict[str, Any]]:
+        """Fetch same-origin HTML documents and extract inert static tables without navigating the surface."""
+        page = self._page(surface)
+        arg = {"urls": urls, "concurrency": concurrency, "maxBytes": max_bytes, "maxRows": max_rows}
+        return self._guard(lambda: page.evaluate(STATIC_COLLECTIONS_JS, arg))
+
+    def body_text(self, surface: str) -> str:
+        page = self._page(surface)
+        try:
+            return page.inner_text("body")
+        except PlaywrightError:
+            return ""
+
+    def meta(self, surface: str) -> dict[str, Any]:
+        page = self._page(surface)
+        try:
+            return page.evaluate(META_JS)
+        except PlaywrightError as exc:
+            raise AdapterError("browser_error", str(exc).splitlines()[0]) from exc
+
+    def screenshot(self, surface: str) -> tuple[bytes, dict[str, Any]]:
+        page = self._page(surface)
+        meta = self.meta(surface)
+        png = self._guard(lambda: page.screenshot(type="png", full_page=False))
+        frame = {
+            "units": "css_pixels",
+            "viewport": meta["viewport"],
+            "scroll": meta["scroll"],
+            "device_pixel_ratio": meta["device_pixel_ratio"],
+            "origin": "viewport_top_left",
+        }
+        return png, frame
+
+    # ---- live node resolution -------------------------------------------------------
+
+    def resolve(self, surface: str, node_id: str) -> dict[str, Any] | None:
+        page = self._page(surface)
+        try:
+            return page.evaluate(NODE_STATE_JS, node_id)
+        except PlaywrightError:
+            return None
+
+    def _element_handle(self, page, node_id: str):
+        try:
+            handle = page.evaluate_handle("(uid) => window.__grounderFindNode && window.__grounderFindNode(uid)", node_id)
+            element = handle.as_element()
+            return element
+        except PlaywrightError as exc:
+            raise AdapterError("browser_error", str(exc).splitlines()[0]) from exc
+
+    # ---- input ----------------------------------------------------------------------
+
+
+    def _enforce_safety(self, state: dict[str, Any], op: str) -> None:
+        """Apply the shared configurable policy to the live target label before actuation."""
+        started = time.perf_counter()
+        try:
+            self._enforce_safety_timed(state, op)
+        finally:
+            self.safety_ms_total += (time.perf_counter() - started) * 1000
+
+    def _enforce_safety_timed(self, state: dict[str, Any], op: str) -> None:
+        label = str(state.get("text") or "")
+        if state.get("submits_form"):
+            label = f"{label} submit".strip()
+        rule = self.safety_policy.match(label, surface_kind="web")
+        if rule is not None:
+            raise AdapterError("risky_action", self.safety_policy.refusal_detail(str(op), rule))
+
+    def _probe_click(self, page, node_id: str) -> dict[str, Any]:
+        try:
+            probe = page.evaluate(NODE_PROBE_JS, node_id)
+        except PlaywrightError as exc:
+            raise AdapterError("browser_error", str(exc).splitlines()[0]) from exc
+        if not probe.get("ok"):
+            raise AdapterError("not_actionable", probe.get("reason") or "the target is not clickable")
+        return probe
+
+    @staticmethod
+    def _normalise_chord(chord: str) -> str:
+        key_names = {
+            "enter": "Enter", "return": "Enter", "space": "Space", " ": "Space",
+            "tab": "Tab", "escape": "Escape", "esc": "Escape", "backspace": "Backspace",
+            "delete": "Delete", "del": "Delete", "home": "Home", "end": "End",
+            "pageup": "PageUp", "pagedown": "PageDown", "arrowup": "ArrowUp", "up": "ArrowUp",
+            "arrowdown": "ArrowDown", "down": "ArrowDown", "arrowleft": "ArrowLeft", "left": "ArrowLeft",
+            "arrowright": "ArrowRight", "right": "ArrowRight", "shift": "Shift",
+        }
+        if chord == " ":
+            return "Space"
+        parts = [part.strip() for part in chord.split("+") if part.strip()]
+        if not parts:
+            raise AdapterError("invalid_argument", "key chord is empty")
+        normal = []
+        for part in parts:
+            folded = part.casefold()
+            if folded in {"ctrl", "control", "controlormeta", "controlorcommand"}:
+                normal.append("ControlOrMeta")
+            elif folded in {"cmd", "command", "meta"}:
+                normal.append("Meta")
+            elif folded in {"option", "alt"}:
+                normal.append("Alt")
+            elif folded in key_names:
+                normal.append(key_names[folded])
+            elif folded.startswith("f") and folded[1:].isdigit():
+                normal.append(folded.upper())
+            elif len(part) == 1:
+                normal.append(part.upper())
+            else:
+                raise AdapterError("invalid_argument", f"unknown key {part!r}; use names such as ENTER, TAB, SPACE or arrows")
+        return "+".join(normal)
+
+    def _type_into(self, page, node_id: str, text: str, *, replace: bool = True, submit: bool = False) -> None:
+        probe = self._probe_click(page, node_id)
+        page.mouse.click(probe["x"], probe["y"])
+        if replace:
+            page.keyboard.press("ControlOrMeta+A")
+        page.keyboard.type(text)
+        if submit:
+            page.keyboard.press("Enter")
+
+    def _select_option_values(self, handle, state: dict[str, Any], values: list[str]) -> list[str]:
+        options = state.get("options") or []
+        mapped = []
+        missing = []
+        for value in values:
+            wanted = str(value)
+            option = next(
+                (item for item in options if str(item.get("value")) == wanted or str(item.get("label")) == wanted),
+                None,
+            )
+            if option is None:
+                missing.append(wanted)
+            else:
+                mapped.append(str(option.get("value")))
+        if missing:
+            available = [str(item.get("label") or item.get("value")) for item in options[:12]]
+            raise AdapterError(
+                "invalid_argument",
+                f"option {missing[0]!r} is not available; available options: {available}",
+            )
+        handle.select_option(mapped or values)
+        return mapped or values
+
+    def _set_checked(self, page, node_id: str, state: dict[str, Any], desired: bool) -> None:
+        if state.get("type") == "radio" and not desired and state.get("checked"):
+            raise AdapterError("unsupported", "a checked radio button cannot be unchecked directly")
+        if bool(state.get("checked")) != desired:
+            probe = self._probe_click(page, node_id)
+            page.mouse.click(probe["x"], probe["y"])
+
+    def _fill_fields(self, surface: str, page, fields: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        receipts = []
+        for index, item in enumerate(fields):
+            node = str(item.get("node_id") or "")
+            state = self.resolve(surface, node)
+            handle = self._element_handle(page, node)
+            if state is None or handle is None:
+                raise AdapterError("stale_ref", f"fill field {index} backing node is gone after dispatch began")
+            self._enforce_safety(state, str(item.get("op")))
+            op = item.get("op")
+            if op == "type":
+                if not state.get("is_text"):
+                    raise AdapterError("wrong_role", f"fill field {index} ({state.get('text')!r}) is not editable text")
+                self._type_into(page, node, str(item.get("text", "")), replace=bool(item.get("replace", True)), submit=bool(item.get("submit")))
+            elif op == "select_option":
+                if not state.get("is_select"):
+                    raise AdapterError("wrong_role", f"fill field {index} ({state.get('text')!r}) is not a select control")
+                self._select_option_values(handle, state, list(item.get("values") or []))
+            elif op == "set_checked":
+                self._set_checked(page, node, state, bool(item.get("checked")))
+            else:
+                raise AdapterError("unsupported", f"unsupported fill field operation {op!r}")
+            now = self.resolve(surface, node) or {}
+            receipts.append({
+                "index": index,
+                "name": item.get("name") or state.get("text") or node,
+                "op": op,
+                "value": None if now.get("password") else now.get("value"),
+                "checked": now.get("checked"),
+                "selected": now.get("selected"),
+            })
+        return receipts
+
+    def _scroll(self, page, state: dict[str, Any] | None, direction: str, pages: float) -> None:
+        direction = direction.casefold()
+        if direction not in {"up", "down", "left", "right"}:
+            raise AdapterError("invalid_argument", "scroll direction must be up, down, left or right")
+        vw, vh = page.evaluate("() => [innerWidth, innerHeight]")
+        amount = max(1.0, float(pages))
+        dx = {"left": -vw * amount, "right": vw * amount}.get(direction, 0)
+        dy = {"up": -vh * amount, "down": vh * amount}.get(direction, 0)
+        if state:
+            probe = self._probe_click(page, state.get("node_id", ""))
+            page.mouse.move(probe["x"], probe["y"])
+        else:
+            page.mouse.move(vw / 2, vh / 2)
+        page.mouse.wheel(dx, dy)
+
+    def _select_control(self, surface: str, page, node_id: str, state: dict[str, Any], handle) -> None:
+        """Select an option/tab-like control idempotently; plain buttons and links remain click-only."""
+        if state.get("is_select") or state.get("tag") == "select":
+            raise AdapterError("wrong_role", "the target is a native select; use select_option with values")
+        already = state.get("selected") is True or state.get("checked") is True
+        selectable = (
+            state.get("tag") == "option"
+            or state.get("role") in {"option", "tab", "treeitem", "menuitem", "menuitemcheckbox", "menuitemradio"}
+            or state.get("selected") is not None
+            or state.get("checked") is not None
+        )
+        if not selectable:
+            raise AdapterError(
+                "wrong_role",
+                "the target exposes no option/tab selection state; use click, or select_option for a native select",
+            )
+        if already:
+            return
+        if state.get("tag") == "option":
+            handle.evaluate(
+                """option => {
+                  option.selected = true;
+                  option.dispatchEvent(new Event('input', {bubbles: true}));
+                  option.dispatchEvent(new Event('change', {bubbles: true}));
+                }"""
+            )
+            return
+        probe = self._probe_click(page, node_id)
+        page.mouse.click(probe["x"], probe["y"])
+
+    def _selection_verification(self, surface: str, node_id: str) -> dict[str, Any]:
+        state = self.resolve(surface, node_id) or {}
+        observed = {"selected": state.get("selected"), "checked": state.get("checked"), "text": state.get("text")}
+        if state.get("selected") is None and state.get("checked") is None:
+            return {"satisfied": False, "error": "the target exposes no observable selection state", "observed": observed}
+        satisfied = state.get("selected") is True or state.get("checked") is True
+        return {
+            "satisfied": bool(satisfied),
+            **({} if satisfied else {"error": "selection click did not leave the target selected"}),
+            "observed": observed,
+        }
+
+    def dispatch(self, surface: str, action: dict[str, Any], node_id: str | None = None) -> dict[str, Any]:
+        """Perform one already-validated action and return before/after browser metadata."""
+        page = self._page(surface)
+        op = action.get("op")
+        before = self.meta(surface)
+        field_receipts: list[dict[str, Any]] = []
+
+        def perform() -> None:
+            nonlocal field_receipts
+            if op == "click_at":
+                page.mouse.click(float(action["x"]), float(action["y"]))
+                return
+            if op == "key":
+                if node_id:
+                    state = self.resolve(surface, node_id)
+                    handle = self._element_handle(page, node_id)
+                    if state is None or handle is None:
+                        raise AdapterError("stale_ref", "the backing DOM node is gone")
+                    self._enforce_safety(state, "key")
+                    handle.focus()
+                page.keyboard.press(self._normalise_chord(str(action["chord"])))
+                return
+            if op == "back":
+                if page.go_back(wait_until="load") is None:
+                    raise AdapterError("unavailable", "there is no previous page")
+                return
+            if op == "scroll" and not action.get("ref"):
+                self._scroll(page, None, str(action.get("direction", "down")), float(action.get("pages", 1)))
+                return
+            if op == "fill":
+                field_receipts = self._fill_fields(surface, page, list(action.get("fields") or []))
+                return
+            if not node_id:
+                raise AdapterError("invalid_argument", f"action {op!r} requires a node reference")
+            state = self.resolve(surface, node_id)
+            if state is None:
+                raise AdapterError("stale_ref", "the backing DOM node is gone")
+            handle = self._element_handle(page, node_id)
+            if handle is None:
+                raise AdapterError("stale_ref", "the backing DOM node is gone")
+            self._enforce_safety(state, str(op))
+            if op == "click":
+                probe = self._probe_click(page, node_id)
+                page.mouse.click(probe["x"], probe["y"])
+            elif op == "type":
+                if not state.get("is_text"):
+                    raise AdapterError("wrong_role", "the target is not editable text")
+                self._type_into(
+                    page,
+                    node_id,
+                    str(action.get("text", "")),
+                    replace=bool(action.get("replace", True)),
+                    submit=bool(action.get("submit")),
+                )
+            elif op == "focus":
+                handle.focus()
+            elif op == "hover":
+                probe = self._probe_click(page, node_id)
+                page.mouse.move(probe["x"], probe["y"])
+            elif op == "select":
+                self._select_control(surface, page, node_id, state, handle)
+            elif op == "select_option":
+                if not state.get("is_select"):
+                    raise AdapterError("wrong_role", "the target is not a select control")
+                self._select_option_values(handle, state, list(action.get("values") or []))
+            elif op == "set_checked":
+                if state.get("type") not in {"checkbox", "radio"}:
+                    raise AdapterError("wrong_role", "the target is not a checkbox or radio button")
+                self._set_checked(page, node_id, state, bool(action.get("checked")))
+            elif op == "scroll":
+                self._scroll(page, {"node_id": node_id}, str(action.get("direction", "down")), float(action.get("pages", 1)))
+            else:
+                raise AdapterError("unsupported", f"unsupported web action {op!r}")
+
+        try:
+            perform()
+        except AdapterError:
+            raise
+        except PlaywrightError as exc:
+            raise AdapterError("browser_error", str(exc).splitlines()[0]) from exc
+        self._settle(page)
+        try:
+            after = self.meta(surface)
+        except AdapterError:
+            after = dict(before)
+        outcome: dict[str, Any] = {"before": before, "after": after, "dispatched_at": time.time()}
+        if field_receipts:
+            outcome["field_receipts"] = field_receipts
+        if op == "select" and node_id:
+            outcome["verification"] = self._selection_verification(surface, node_id)
+        return outcome

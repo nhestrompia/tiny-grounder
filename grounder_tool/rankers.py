@@ -139,6 +139,8 @@ def make_ranker(spec: str = "exact", int8: bool | None = None, threads: int = 1)
         except ValueError:
             path, alpha = rest, DEFAULT_ALPHA
         return BlendRanker(ModelRanker(path, int8, threads), alpha)
+    if kind == "fuse" and rest:
+        return FuseRanker(rest)
     if kind == "router" and rest:
         path, sep, tail = rest.rpartition(":")
         try:
@@ -147,7 +149,64 @@ def make_ranker(spec: str = "exact", int8: bool | None = None, threads: int = 1)
             path, tau = rest, DEFAULT_TAU
         return RouterRanker(ModelRanker(path, int8, threads), tau)
     raise ValueError(f"bad ranker {spec!r}: use bm25, exact, placebo, oracle[:<top>], model:<dir>, "
-                     "blend:<dir>:<alpha> or router:<dir>:<tau>")
+                     "blend:<dir>:<alpha>, fuse:<ettin dir> or router:<dir>:<tau>")
+
+
+_TINYBERT: dict[str, object] = {}
+
+
+class FuseRanker:
+    """Keyword order interleaved with a cross-encoder's (Ettin via TinyBertRanker), duplicates dropped.
+
+    Offline on the v6 large-page states, the union of the keyword and Ettin views covered 91% of targets versus 84%
+    for keywords alone; interleaving puts that union into one budget. Experimental: torch on CPU, not ONNX yet."""
+
+    lexical = False
+
+    def __init__(self, model_dir: str, batch: int = 256) -> None:
+        self.name = "fuse"
+        self.exact = ExactRanker()
+        self.model_dir = model_dir
+        self.batch = batch
+
+    @property
+    def model(self):
+        """Loaded on first use, so the MCP server answers `initialize` at once (Codex drops slow-starting servers);
+        find and observe share one copy."""
+        if self.model_dir not in _TINYBERT:
+            from grounder.baselines.tinybert import TinyBertRanker
+
+            _TINYBERT[self.model_dir] = TinyBertRanker(self.model_dir, device="cpu")
+        return _TINYBERT[self.model_dir]
+
+    def _model_order(self, query: str, elements: list[Element], history) -> list[int]:
+        import torch
+        from grounder.baselines.tinybert import element_string
+
+        q = query + (f" | done: {'; '.join(history)}" if history else "")
+        with torch.no_grad():
+            scores = torch.cat([
+                self.model.logits([q] * len(elements[i:i + self.batch]),
+                                  [element_string(e) for e in elements[i:i + self.batch]]).float()
+                for i in range(0, len(elements), self.batch)
+            ]).tolist() if elements else []
+        order = sorted(range(len(elements)), key=lambda i: -scores[i])
+        return [elements[i].id for i in order]
+
+    def rank(self, query, elements, mode: Mode = "do", history=None) -> Ranked:
+        els = list(elements)
+        lexical = self.exact.rank(query, els, mode, history).ids
+        learned = self._model_order(query, els, history)
+        ids: list[int] = []
+        seen: set[int] = set()
+        for pair in zip(lexical, learned):
+            for i in pair:
+                if i not in seen:
+                    seen.add(i)
+                    ids.append(i)
+        ids += [i for i in lexical + learned if i not in seen and not seen.add(i)]
+        n = len(ids)
+        return Ranked(ids, [float(n - k) for k in range(n)], 0.0)
 
 
 class PlaceboRanker:
