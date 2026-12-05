@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 from grounder.records import Page
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.inputs import normalize_operator
+from grounder_tool.server.natural_input import interpret_filter_value, natural_filter_entries
 from grounder_tool.server.semantic import (
     NavigationEdge,
     canonical_label,
@@ -17,7 +18,7 @@ from grounder_tool.server.semantic import (
     semantic_collection_names,
 )
 
-MAX_OPEN_HOPS = 6
+MAX_OPEN_HOPS = 12
 MAX_AMBIGUITY_CANDIDATES = 3
 
 # Deterministic native-menu classification used by destination navigation.
@@ -111,6 +112,7 @@ class ViewRequest:
     sort: SortRequest | None = None
     filters: tuple[FilterRequest, ...] = ()
     raw: dict[str, Any] = field(default_factory=dict)
+    interpreted_as: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -297,6 +299,103 @@ def parse_destination(destination: Any) -> Destination:
     return Destination(path, kind, raw)
 
 
+def _one_spelling(item: dict[str, Any], keys: tuple[str, ...], *, context: str, canonicalize=lambda value: value) -> tuple[Any, bool]:
+    present = [(key, item[key]) for key in keys if key in item and item[key] not in (None, "")]
+    values = [canonicalize(value) for _key, value in present]
+    if len({repr(value) for value in values}) > 1:
+        raise ServerError(
+            "invalid_argument",
+            f"conflicting {context} values: " + " or ".join(f"{key}={value!r}" for key, value in present),
+            {"valid_options": list(keys), "action": "pass one spelling or make both spellings denote the same value"},
+        )
+    return (present[0][1] if present else None), bool(present)
+
+
+def _parse_sort(raw_sort: Any, notes: list[dict[str, Any]] | None = None) -> SortRequest | None:
+    if raw_sort in (None, ""):
+        return None
+    if isinstance(raw_sort, str):
+        field, direction = raw_sort, "asc"
+    elif isinstance(raw_sort, dict):
+        natural = [(key, value) for key, value in raw_sort.items() if key not in {"field", "column", "direction", "dir"}]
+        if natural and "field" not in raw_sort and "column" not in raw_sort and len(raw_sort) == 1:
+            field, direction = str(natural[0][0]), str(natural[0][1]).casefold()
+            if notes is not None:
+                notes.append({
+                    "field": "view.sort",
+                    "given": dict(raw_sort),
+                    "interpreted_as": {"field": field, "direction": direction},
+                    "reason": "natural field/direction sort object",
+                })
+        else:
+            field = str(raw_sort.get("field") or raw_sort.get("column") or "").strip()
+            direction = str(raw_sort.get("direction") or raw_sort.get("dir") or "asc").casefold()
+    else:
+        raise ServerError("invalid_argument", 'view.sort must be a field string or {"field":"Price","direction":"desc"}')
+    if not field:
+        raise ServerError("invalid_argument", "view.sort.field is required")
+    if direction not in SORT_DIRECTIONS:
+        raise ServerError("invalid_argument", "view.sort.direction must be asc or desc")
+    return SortRequest(field, {"ascending": "asc", "descending": "desc"}.get(direction, direction))
+
+
+def _expand_view_filters(raw_filters: Any, notes: list[dict[str, Any]]) -> list[tuple[dict[str, Any], int]]:
+    if isinstance(raw_filters, dict):
+        raw_filters = [raw_filters]
+    if not isinstance(raw_filters, list):
+        raise ServerError("invalid_argument", "view.filters must be a list of typed field/operator/value objects")
+    expanded: list[tuple[dict[str, Any], int]] = []
+    for source_index, item in enumerate(raw_filters):
+        if not isinstance(item, dict):
+            raise ServerError("invalid_argument", f"view.filters[{source_index}] must be an object")
+        entries, natural = natural_filter_entries(item, context=f"view.filters[{source_index}]")
+        if not natural:
+            expanded.append((item, source_index))
+            continue
+        for entry in entries:
+            typed = {"field": entry["field"], "value": entry["value"]}
+            if entry["operator"] is not None:
+                typed["operator"] = entry["operator"]
+            expanded.append((typed, source_index))
+            notes.append({
+                "field": f"view.filters[{source_index}]",
+                "given": entry["given"],
+                "interpreted_as": dict(typed),
+                "reason": "natural field/value filter object",
+            })
+    return expanded
+
+
+def _parse_view_filter(item: dict[str, Any], index: int, notes: list[dict[str, Any]]) -> FilterRequest:
+    field_value, _field_present = _one_spelling(item, ("field", "column"), context=f"view.filters[{index}].field")
+    field = str(field_value or "").strip()
+    raw_operator, explicit_operator = _one_spelling(
+        item, ("operator", "op"), context=f"view.filters[{index}].operator", canonicalize=normalize_operator,
+    )
+    operator = str(normalize_operator(raw_operator or "eq"))
+    if not field:
+        raise ServerError("invalid_argument", f"view.filters[{index}].field is required")
+    if operator not in VIEW_OPERATORS:
+        raise ServerError(
+            "invalid_argument",
+            f"view.filters[{index}].operator is unsupported for visible view controls",
+            {"valid_options": sorted(VIEW_OPERATORS), "corrected_operator": "eq"},
+        )
+    if "value" not in item:
+        raise ServerError("invalid_argument", f"view.filters[{index}].value is required")
+    operator, value, embedded_notes = interpret_filter_value(
+        field=field,
+        operator=operator,
+        value=item["value"],
+        explicit_operator=explicit_operator,
+        context=f"view.filters[{index}].value",
+    )
+    notes.extend(embedded_notes)
+    if operator == "between" and (not isinstance(value, (list, tuple)) or len(value) != 2):
+        raise ServerError("invalid_argument", f"view.filters[{index}].value must be [min, max] for between")
+    return FilterRequest(field, operator, value)
+
+
 def parse_view(view: Any) -> ViewRequest:
     if view in (None, ""):
         return ViewRequest()
@@ -305,49 +404,21 @@ def parse_view(view: Any) -> ViewRequest:
     unknown = sorted(set(view) - {"sort", "filters", "filter"})
     if unknown:
         raise ServerError("invalid_argument", f"unexpected view key view.{unknown[0]}; supported keys: sort, filters")
-    sort_request = None
-    raw_sort = view.get("sort")
-    if raw_sort not in (None, ""):
-        if isinstance(raw_sort, str):
-            field, direction = raw_sort, "asc"
-        elif isinstance(raw_sort, dict):
-            field = str(raw_sort.get("field") or raw_sort.get("column") or "").strip()
-            direction = str(raw_sort.get("direction") or "asc").casefold()
-        else:
-            raise ServerError("invalid_argument", 'view.sort must be a field string or {"field":"Price","direction":"desc"}')
-        if not field:
-            raise ServerError("invalid_argument", "view.sort.field is required")
-        if direction not in SORT_DIRECTIONS:
-            raise ServerError("invalid_argument", "view.sort.direction must be asc or desc")
-        sort_request = SortRequest(field, {"ascending": "asc", "descending": "desc"}.get(direction, direction))
+    if "filters" in view and "filter" in view and view["filters"] != view["filter"]:
+        raise ServerError(
+            "invalid_argument",
+            "conflicting view.filters and view.filter values; pass only one spelling",
+            {"valid_options": ["filters", "filter"]},
+        )
+    notes: list[dict[str, Any]] = []
+    sort_request = _parse_sort(view.get("sort"), notes)
     raw_filters = view.get("filters", view.get("filter", [])) or []
-    if isinstance(raw_filters, dict):
-        raw_filters = [raw_filters]
-    if not isinstance(raw_filters, list):
-        raise ServerError("invalid_argument", "view.filters must be a list of typed field/operator/value objects")
-    filters: list[FilterRequest] = []
-    for index, item in enumerate(raw_filters):
-        if not isinstance(item, dict):
-            raise ServerError("invalid_argument", f"view.filters[{index}] must be an object")
-        field = str(item.get("field") or item.get("column") or "").strip()
-        raw_operator = str(item.get("operator") or item.get("op") or "eq").casefold()
-        operator = str(normalize_operator(raw_operator))
-        if not field:
-            raise ServerError("invalid_argument", f"view.filters[{index}].field is required")
-        if operator not in VIEW_OPERATORS:
-            raise ServerError(
-                "invalid_argument",
-                f"view.filters[{index}].operator is unsupported for visible view controls",
-                {"valid_options": sorted(VIEW_OPERATORS), "corrected_operator": "eq"},
-            )
-        if "value" not in item:
-            raise ServerError("invalid_argument", f"view.filters[{index}].value is required")
-        if str(normalize_operator(operator)) == "between":
-            value = item["value"]
-            if not isinstance(value, (list, tuple)) or len(value) != 2:
-                raise ServerError("invalid_argument", f"view.filters[{index}].value must be [min, max] for between")
-        filters.append(FilterRequest(field, operator, item["value"]))
-    return ViewRequest(sort_request, tuple(filters), dict(view))
+    expanded = _expand_view_filters(raw_filters, notes)
+    filters = [
+        _parse_view_filter(item, index, notes)
+        for index, (item, _source_index) in enumerate(expanded)
+    ]
+    return ViewRequest(sort_request, tuple(filters), dict(view), tuple(notes))
 
 
 def route_matches(current_url: str, href: str) -> bool:

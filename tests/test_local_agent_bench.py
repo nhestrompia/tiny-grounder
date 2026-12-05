@@ -30,6 +30,7 @@ from tools.local_agent_bench import (
     playwright_params,
     run_agent,
     score_webarena,
+    apply_official_scores,
     specs_from_mcp,
     summarize,
     summary_markdown,
@@ -310,3 +311,21 @@ def test_ollama_double_failure_is_model_error(tmp_path):
     result = agent_result([err, err], tmp_path=tmp_path)
     assert result["outcome"] == "model_error" and result["success"] is False
     assert result["tool_calls"] == 0
+
+
+def test_official_webarena_score_overrides_harness_answer_check():
+    rows = [
+        {"run_id": "a", "outcome": "wrong_answer", "success": False},
+        {"run_id": "b", "outcome": "correct", "success": True},
+        {"run_id": "c", "outcome": "turn_cap", "success": False},
+    ]
+    scores = [
+        {"run": "a", "score": 1.0, "status": "success"},
+        {"run": "b", "score": 0.0, "status": "fail"},
+        {"run": "c", "score": 1.0, "status": "success"},
+    ]
+    out = {row["run_id"]: row for row in apply_official_scores(rows, scores)}
+    assert (out["a"]["success"], out["a"]["outcome"]) == (True, "correct")
+    assert (out["b"]["success"], out["b"]["outcome"]) == (False, "wrong_answer")
+    assert (out["c"]["success"], out["c"]["outcome"]) == (True, "turn_cap")
+    assert out["a"]["official_status"] == "success"

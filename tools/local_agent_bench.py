@@ -882,6 +882,24 @@ def score_webarena(out_dir: Path) -> list[dict[str, Any]]:
     return list(rows.values())
 
 
+_ANSWERED_OUTCOMES = {"correct", "wrong_answer", "textual_final"}
+
+
+def apply_official_scores(rows: list[dict[str, Any]], scores: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Make the official WebArena evaluator authoritative for success on every scored run."""
+    by_run = {score["run"]: score for score in scores}
+    out = []
+    for row in rows:
+        score = by_run.get(row["run_id"])
+        if score is not None:
+            success = float(score["score"]) >= 1.0
+            row = {**row, "official_score": score["score"], "official_status": score["status"], "success": success}
+            if row["outcome"] in _ANSWERED_OUTCOMES:
+                row["outcome"] = "correct" if success else "wrong_answer"
+        out.append(row)
+    return out
+
+
 def append_lines(path: Path, rows: Iterable[dict[str, Any]]) -> None:
     path.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
 
@@ -982,7 +1000,8 @@ async def run_benchmark(args: argparse.Namespace) -> Path:
         for model, arm, task, repeat in iter_jobs(args, tasks):
             ctx = RunContext(model, arm, repeat, f"{slug(model)}__{arm}__{task.id}__{repeat}")
             rows.append(done.get(ctx.run_id) or await run_one(task, ctx, ollama, options, out_dir))
-        score_webarena(out_dir)
+        scores = score_webarena(out_dir)
+        rows = apply_official_scores(list(completed_results(out_dir).values()), scores)
     else:
         with serve_fixtures() as base:
             tasks = select_tasks(args, fixture_tasks(base))

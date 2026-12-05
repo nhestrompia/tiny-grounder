@@ -18,6 +18,7 @@ from grounder_tool.server.collection_identity import (
     rediscover_aliased_collection,
 )
 from grounder_tool.server.errors import ServerError
+from grounder_tool.server.natural_input import interpret_filter_value, natural_filter_entries
 from grounder_tool.server.refs import SurfaceState
 from grounder_tool.server.semantic import canonical_label, semantic_collection_names
 
@@ -108,39 +109,106 @@ def _reject_meaningful_unknown_keys(item: dict[str, Any], allowed: set[str], *, 
         notes.append({"field": f"{context}.{key}", "given": item[key], "interpreted_as": "ignored", "reason": "annotation keys do not change execution"})
 
 
-def normalize_where_with_notes(where: list[Any] | None) -> tuple[list[Any], list[dict[str, Any]]]:
-    out = deepcopy(where or [])
+def _expand_natural_where(where: Any) -> tuple[list[tuple[Any, int]], list[dict[str, Any]], bool]:
+    if not isinstance(where, (list, dict)):
+        raise ServerError("invalid_argument", "where must be a filter object, a list of filter objects, or [column, operator, value] triples")
+    single_triple = (
+        isinstance(where, (list, tuple))
+        and len(where) == 3
+        and isinstance(where[0], str)
+        and isinstance(where[1], str)
+    )
+    raw_items = [where] if isinstance(where, dict) else [list(where)] if single_triple else list(where or [])
+    expanded: list[tuple[Any, int]] = []
     notes: list[dict[str, Any]] = []
-    if not isinstance(out, list):
-        raise ServerError("invalid_argument", "where must be a list of filter objects or [column, operator, value] triples")
-    for index, item in enumerate(out):
+    for source_index, item in enumerate(raw_items):
         if isinstance(item, dict):
-            _reject_meaningful_unknown_keys(
-                item,
-                {"column", "field", "op", "operator", "value", *HARMLESS_KEYS},
-                context=f"where[{index}]",
-                notes=notes,
-            )
-            raw_operator = _single_value(item, ("op", "operator"), field="operator", index=index, canonicalize=normalize_operator)
-            if raw_operator is not None:
-                original = item.get("op", item.get("operator"))
-                item["op"] = normalize_operator(raw_operator)
-                item.pop("operator", None)
-                _note(notes, f"where[{index}].operator", original, item["op"], "operator alias")
-            column = _single_value(item, ("column", "field"), field="column", index=index)
-            if column is not None:
-                item["column"] = column
-                item.pop("field", None)
-            for key in HARMLESS_KEYS:
-                item.pop(key, None)
+            entries, natural = natural_filter_entries(item, context=f"where[{source_index}]", harmless_keys=HARMLESS_KEYS)
+            if natural:
+                for entry in entries:
+                    typed = {"field": entry["field"], "value": entry["value"]}
+                    if entry["operator"] is not None:
+                        typed["operator"] = entry["operator"]
+                    expanded.append((typed, source_index))
+                    notes.append({
+                        "field": f"where[{source_index}]",
+                        "given": entry["given"],
+                        "interpreted_as": typed,
+                        "reason": "natural field/value filter object",
+                    })
+                continue
+        expanded.append((item, source_index))
+    return expanded, notes, isinstance(where, dict)
+
+
+def _normalize_where_object(item: dict[str, Any], index: int, notes: list[dict[str, Any]]) -> None:
+    _reject_meaningful_unknown_keys(
+        item,
+        {"column", "field", "op", "operator", "value", *HARMLESS_KEYS},
+        context=f"where[{index}]",
+        notes=notes,
+    )
+    raw_operator = _single_value(item, ("op", "operator"), field="operator", index=index, canonicalize=normalize_operator)
+    explicit_operator = raw_operator is not None
+    if explicit_operator:
+        original = item.get("op", item.get("operator"))
+        item["op"] = normalize_operator(raw_operator)
+        item.pop("operator", None)
+        _note(notes, f"where[{index}].operator", original, item["op"], "operator alias")
+    else:
+        item["op"] = "eq"
+    column = _single_value(item, ("column", "field"), field="column", index=index)
+    if column is not None:
+        item["column"] = column
+        item.pop("field", None)
+    if "value" in item:
+        item["op"], item["value"], embedded_notes = interpret_filter_value(
+            field=str(item.get("column") or item.get("field") or ""),
+            operator=str(item["op"]),
+            value=item["value"],
+            explicit_operator=explicit_operator,
+            context=f"where[{index}].value",
+        )
+        notes.extend(embedded_notes)
+    elif item.get("column") not in (None, ""):
+        raise ServerError("invalid_argument", f"where[{index}].value is required")
+    if not explicit_operator:
+        notes.append({
+            "field": f"where[{index}].operator",
+            "given": None,
+            "interpreted_as": item["op"],
+            "reason": "omitted filter operator defaults to equality unless the value embeds one",
+        })
+    for key in HARMLESS_KEYS:
+        item.pop(key, None)
+
+
+def normalize_where_with_notes(where: list[Any] | dict[str, Any] | None) -> tuple[list[Any], list[dict[str, Any]]]:
+    expanded, notes, _was_dict = _expand_natural_where(where or [])
+    out = []
+    for index, (item, _source_index) in enumerate(expanded):
+        item = deepcopy(item)
+        if isinstance(item, dict):
+            _normalize_where_object(item, index, notes)
         elif isinstance(item, (list, tuple)) and len(item) >= 2:
+            item = list(item)
             original = item[1]
             item[1] = normalize_operator(item[1])
             _note(notes, f"where[{index}][1]", original, item[1], "operator alias")
+            if len(item) >= 3:
+                item[1], item[2], embedded_notes = interpret_filter_value(
+                    field=str(item[0]),
+                    operator=str(item[1]),
+                    value=item[2],
+                    explicit_operator=True,
+                    context=f"where[{index}][2]",
+                )
+                notes.extend(embedded_notes)
+        out.append(item)
     return out, notes
 
 
-def normalize_where(where: list[Any] | None) -> list[Any]:
+def normalize_where(where: list[Any] | dict[str, Any] | None) -> list[Any]:
     return normalize_where_with_notes(where)[0]
 
 
@@ -187,7 +255,7 @@ def _normalize_one_measure(item: Any, index: int, notes: list[dict[str, Any]]) -
     return out
 
 
-def normalize_measures_with_notes(measures: list[Any] | None) -> tuple[list[Any], list[dict[str, Any]]]:
+def normalize_measures_with_notes(measures: list[Any] | dict[str, Any] | str | None) -> tuple[list[Any], list[dict[str, Any]]]:
     if measures in (None, ""):
         return [], []
     if not isinstance(measures, list):
@@ -196,12 +264,73 @@ def normalize_measures_with_notes(measures: list[Any] | None) -> tuple[list[Any]
     return [_normalize_one_measure(item, index, notes) for index, item in enumerate(measures)], notes
 
 
-def normalize_measures(measures: list[Any] | None) -> list[Any]:
+def normalize_measures(measures: list[Any] | dict[str, Any] | str | None) -> list[Any]:
     return normalize_measures_with_notes(measures)[0]
 
 
-def normalize_sort(sort: list[Any] | None) -> list[Any]:
-    return deepcopy(sort or [])
+def _as_list(value: Any, field: str, notes: list[dict[str, Any]]) -> list[Any]:
+    if value in (None, ""):
+        return []
+    if isinstance(value, str):
+        notes.append({"field": field, "given": value, "interpreted_as": [value], "reason": "single string means one item"})
+        return [value]
+    if isinstance(value, tuple):
+        return list(value)
+    return list(deepcopy(value))
+
+
+def _sort_text(item: str) -> tuple[str, str]:
+    parts = item.strip().rsplit(None, 1)
+    if len(parts) == 2 and parts[1].casefold() in {"asc", "ascending", "desc", "descending"}:
+        return parts[0], parts[1]
+    return item.strip(), "asc"
+
+
+def _sort_parts(item: Any, index: int) -> tuple[Any, Any]:
+    if isinstance(item, str):
+        return _sort_text(item)
+    if isinstance(item, (list, tuple)) and len(item) == 2:
+        return item[0], item[1]
+    if isinstance(item, dict):
+        key = _single_value(item, ("column", "field", "key"), field="sort column", index=index)
+        direction = _single_value(item, ("direction", "dir"), field="sort direction", index=index)
+        if key not in (None, ""):
+            return key, direction or "asc"
+    raise ServerError(
+        "invalid_argument",
+        f"sort[{index}] must be a column string, [column, direction], or {{column, direction}}",
+        {"valid_options": [{"column": "Price", "direction": "desc"}, ["Price", "desc"], "Price desc"]},
+    )
+
+
+def normalize_sort_with_notes(sort: Any) -> tuple[list[Any], list[dict[str, Any]]]:
+    notes: list[dict[str, Any]] = []
+    if isinstance(sort, dict) and not any(key in sort for key in ("column", "field", "key", "direction", "dir")):
+        raw_items = [{"column": key, "direction": value} for key, value in sort.items()]
+        notes.append({"field": "sort", "given": sort, "interpreted_as": raw_items, "reason": "natural column/direction object"})
+    elif sort in (None, ""):
+        raw_items = []
+    elif isinstance(sort, (str, dict)):
+        raw_items = [sort]
+        notes.append({"field": "sort", "given": sort, "interpreted_as": raw_items, "reason": "single sort means one sort key"})
+    elif (
+        isinstance(sort, (list, tuple))
+        and len(sort) == 2
+        and isinstance(sort[0], str)
+        and str(sort[1]).casefold() in {"asc", "ascending", "desc", "descending"}
+    ):
+        raw_items = [sort]
+        notes.append({"field": "sort", "given": sort, "interpreted_as": [dict(zip(("column", "direction"), sort))], "reason": "single column/direction pair"})
+    else:
+        raw_items = list(sort)
+    out = []
+    for index, item in enumerate(raw_items):
+        key, direction = _sort_parts(item, index)
+        direction = {"ascending": "asc", "descending": "desc"}.get(str(direction).casefold(), str(direction).casefold())
+        if direction not in {"asc", "desc"}:
+            raise ServerError("invalid_argument", f"sort[{index}].direction must be asc or desc", {"valid_options": ["asc", "desc"]})
+        out.append({"column": str(key), "direction": direction})
+    return out, notes
 
 
 def collection_candidates(page: Page, state: SurfaceState | None = None) -> list[dict[str, Any]]:
@@ -399,41 +528,52 @@ def normalize_max_pages(value: Any, notes: list[dict[str, Any]]) -> Any:
     return value
 
 
+
+
+def _collection_note(collection: str, match: dict[str, Any]) -> dict[str, Any] | None:
+    if str(collection) == match["name"] or match["matched_by"] == "id":
+        return None
+    return {
+        "field": "collection",
+        "given": collection,
+        "interpreted_as": match["name"],
+        "reason": f"unique {match['matched_by']} match",
+    }
+
+
 def normalize_read_rows_plan(
     page: Page,
     *,
     collection: str,
-    columns: list[str] | None = None,
-    where: list[Any] | None = None,
-    group_by: list[str] | None = None,
-    measures: list[Any] | None = None,
-    sort: list[Any] | None = None,
+    columns: list[str] | str | None = None,
+    where: list[Any] | dict[str, Any] | None = None,
+    group_by: list[str] | str | None = None,
+    measures: list[Any] | dict[str, Any] | str | None = None,
+    sort: list[Any] | dict[str, Any] | str | None = None,
     limit: int | None = None,
     scope: str | None = None,
     state: SurfaceState | None = None,
 ) -> tuple[str, dict[str, Any]]:
     collection_id, collection_match = resolve_collection_name(page, collection, state)
     notes: list[dict[str, Any]] = []
-    if str(collection) != collection_match["name"] and collection_match["matched_by"] != "id":
-        notes.append({
-            "field": "collection",
-            "given": collection,
-            "interpreted_as": collection_match["name"],
-            "reason": f"unique {collection_match['matched_by']} match",
-        })
+    collection_note = _collection_note(collection, collection_match)
+    if collection_note:
+        notes.append(collection_note)
     normalized_where, where_notes = normalize_where_with_notes(where)
     normalized_measures, measure_notes = normalize_measures_with_notes(measures)
     notes.extend(where_notes)
     notes.extend(measure_notes)
     aggregate = bool(group_by or normalized_measures)
+    normalized_sort, sort_notes = normalize_sort_with_notes(sort)
+    notes.extend(sort_notes)
     normalized = {
         "collection": collection_id,
         "collection_match": collection_match,
-        "columns": deepcopy(columns or []),
+        "columns": _as_list(columns, "columns", notes),
         "where": normalized_where,
-        "group_by": deepcopy(group_by or []),
+        "group_by": _as_list(group_by, "group_by", notes),
         "measures": normalized_measures,
-        "sort": normalize_sort(sort),
+        "sort": normalized_sort,
         "limit": limit,
         "scope": normalize_scope(scope, aggregate=aggregate, notes=notes),
     }

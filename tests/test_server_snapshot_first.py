@@ -21,10 +21,25 @@ from tests.test_server_mcp import SyncMCP, call
 
 HOME_HTML = """<!doctype html><title>Home</title><nav>
 <button id="beauty" aria-expanded="false">Beauty &amp; Personal Care</button>
-<div id="sub" hidden><a href="/skin">Skin Care</a></div>
+<div id="sub" hidden><a href="/skin" role="menuitem">Skin Care</a></div>
+<button id="sports" aria-expanded="false">Sports &amp; Outdoors</button>
+<button id="clothing" aria-expanded="false">Clothing, Shoes &amp; Jewelry</button>
+<a id="home" href="/home-kitchen" role="menuitem">Home &amp; Kitchen</a>
+<div id="homeSub" hidden><a id="furniture" href="/home-kitchen/furniture" role="menuitem">Furniture</a>
+<div id="furnitureSub" hidden><a href="/home-kitchen/furniture/accent-furniture" role="menuitem">Accent Furniture</a>
+<a href="/home-kitchen/furniture/kitchen-furniture" role="menuitem">Kitchen Furniture</a></div></div>
 </nav><main>home</main><script>
 beauty.onclick=()=>{sub.hidden=!sub.hidden;beauty.setAttribute('aria-expanded',sub.hidden?'false':'true')}
+home.onmouseover=()=>{homeSub.hidden=false}
+furniture.onmouseover=()=>{furnitureSub.hidden=false}
+home.onclick=(event)=>event.preventDefault()
+furniture.onclick=(event)=>event.preventDefault()
 </script>"""
+
+ACCENT_HTML = """<!doctype html><title>Accent Furniture</title><nav>
+<a href="/home-kitchen">Home &amp; Kitchen</a><a href="/home-kitchen/furniture">Furniture</a><a href="/home-kitchen/furniture/accent-furniture" aria-current="page">Accent Furniture</a>
+</nav><table aria-label="Products"><thead><tr><th>Name</th><th>Price</th></tr></thead><tbody>
+<tr><td>Accent Chair</td><td>180</td></tr><tr><td>Accent Table</td><td>210</td></tr></tbody></table>"""
 
 SKIN_HTML = """<!doctype html><title>Skin Care</title><nav>
 <button aria-expanded="true">Beauty &amp; Personal Care</button><a href="/skin" aria-current="page">Skin Care</a>
@@ -70,6 +85,8 @@ class NavigationHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/skin"):
             body = SKIN_HTML
+        elif self.path.startswith("/home-kitchen/furniture/accent-furniture"):
+            body = ACCENT_HTML
         elif self.path.startswith("/product"):
             body = PRODUCT_HTML
         elif self.path.startswith("/ambiguous"):
@@ -199,6 +216,62 @@ def test_open_applies_filter_facet_through_visible_link_and_verifies_route(web_c
     assert any("price" in entry for entry in data["active_filters"])
 
 
+def test_open_partial_nested_menu_path_uses_discovered_tree_and_compacts_path(web_core, nav_server):
+    open_home(web_core, nav_server)
+    out = web_core.open("Furniture > Accent")
+    assert "error" not in out, out
+    data = out["data"]
+    assert data["status"] == "arrived"
+    assert data["normalized_destination"]["path"] == ["Furniture", "Accent"]
+    assert data["matched_destination"]["path"] == ["Home & Kitchen", "Furniture", "Accent Furniture"]
+    assert any(item.get("field") == "destination" for item in data["interpreted_as"])
+    labels = [step["edge"]["label"] for step in data["path_taken"]]
+    assert labels == ["Home & Kitchen", "Furniture", "Accent Furniture"]
+    assert "Sports & Outdoors" not in labels
+
+
+
+
+def test_unknown_destination_returns_nearest_full_paths_and_copyable_open(web_core, nav_server):
+    open_home(web_core, nav_server)
+    out = web_core.open("zzzz unknown")
+    data = out["data"]
+    assert data["status"] in {"partial", "unsupported"}
+    assert data["candidates"]
+    assert all("path" in candidate and "openable" in candidate for candidate in data["candidates"])
+    assert data["next_call"]["tool"] == "open"
+    assert data["next_call"]["arguments"]["destination"] == data["candidates"][0]["openable"]
+
+
+def test_open_natural_dict_filter_and_typed_embedded_operator_are_interpreted(web_core, nav_server):
+    open_home(web_core, nav_server)
+    natural = web_core.open("Skin Care", view={"filter": {"price": "<20"}})
+    assert "error" not in natural, natural
+    assert natural["data"]["normalized_view"]["filters"] == [{"field": "price", "operator": "lt", "value": 20}]
+    assert natural["data"]["interpreted_as"]
+
+    typed = web_core.open("Skin Care", view={"filters": [{"field": "Price", "value": "<= 199"}]})
+    assert typed["data"]["normalized_view"]["filters"] == [{"field": "Price", "operator": "le", "value": 199}]
+    assert any(note.get("reason") == "embedded operator in value" for note in typed["data"]["interpreted_as"])
+
+    sorted_view = web_core.open("Skin Care", view={"sort": {"price": "desc"}})
+    assert sorted_view["data"]["normalized_view"]["sort"] == {"field": "price", "direction": "desc"}
+    assert any(note.get("reason") == "natural field/direction sort object" for note in sorted_view["data"]["interpreted_as"])
+
+
+def test_unapplyable_view_filter_arrives_and_suggests_read_rows_alternative(web_core, nav_server):
+    open_home(web_core, nav_server)
+    out = web_core.open("Skin Care", view={"filters": [{"field": "color", "operator": "eq", "value": "blue"}]})
+    assert "error" not in out, out
+    data = out["data"]
+    assert data["status"] == "partial"
+    destination = next(item for item in data["requested_predicates"] if item["type"] == "destination")
+    assert destination["satisfied"] is True
+    assert data["next_call"]["tool"] == "read_rows"
+    assert data["next_call"]["arguments"]["where"] == [{"column": "color", "op": "eq", "value": "blue"}]
+    assert data["view_alternatives"]
+
+
 def test_read_rows_normalizes_operators_measure_and_unique_kind(web_core, nav_server):
     open_home(web_core, nav_server)
     navigated = web_core.open("Beauty & Personal Care > Skin Care")
@@ -251,6 +324,15 @@ def test_mcp_stdio_advertises_new_five_tools_and_executes_end_to_end(nav_server)
         rows = call(client, "read_rows", {"collection": "table", "columns": ["Name"], "limit": 1})
         assert "error" not in rows, rows
         assert rows["normalized_plan"]["collection_match"]["matched_by"] == "kind"
+        natural_rows = call(client, "read_rows", {
+            "collection": "Products",
+            "where": {"Price": "<11"},
+            "sort": "Price desc",
+            "limit": 1,
+        })
+        assert "error" not in natural_rows, natural_rows
+        assert natural_rows["normalized_plan"]["where"] == [{"column": "price", "op": "lt", "value": 11}]
+        assert natural_rows["normalized_plan"]["sort"] == [{"column": "price", "direction": "desc"}]
     finally:
         client.close()
 

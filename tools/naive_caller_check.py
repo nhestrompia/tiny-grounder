@@ -74,8 +74,17 @@ def run_checks() -> dict[str, Any]:
 
         record("open filter lt alias", True, lambda: core.open("Skin Care", view={"filters": [{"field": "price", "operator": "lt", "value": 20}]}))
         record("open filter lte alias", True, lambda: core.open("Skin Care", view={"filters": [{"field": "price", "operator": "lte", "value": 20}]}))
+        record("open natural dict filter", True, lambda: core.open("Skin Care", view={"filter": {"price": "<20"}}))
+        record("open typed embedded operator", True, lambda: core.open("Skin Care", view={"filters": [{"field": "Price", "value": "<= 20"}]}))
+        record("rows natural dict where", True, lambda: core.read_rows("Products", where={"price": {"lte": "20"}}, limit=1))
+        record("rows natural sort object", True, lambda: core.read_rows("Products", columns="Name", sort={"Price": "desc"}, limit=1))
+        assert "error" not in core.open(f"{base}/")
+        record("open partial nested destination", True, lambda: core.open("Furniture > Accent"))
+        assert "error" not in core.open(f"{base}/")
+        assert "error" not in core.open("Beauty & Personal Care > Skin Care")
 
         record("conflicting operators stay rejected", False, lambda: core.read_rows("Products", where=[{"column": "Price", "op": "ge", "operator": "lt", "value": 10}]))
+        record("conflicting embedded operator stays rejected", False, lambda: core.read_rows("Products", where=[{"column": "Price", "op": "eq", "value": "<20"}]))
         record("meaningful unknown key stays rejected", False, lambda: core.read_rows("Products", where=[{"column": "Price", "op": "ge", "value": 10, "approximate": True}]))
 
         assert "error" not in core.open(f"{base}/options")

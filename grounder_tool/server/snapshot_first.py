@@ -23,6 +23,50 @@ from grounder_tool.server.traverse import DEFAULT_TRAVERSE_MAX_PAGES
 from grounder_tool.server.waits import wait_until
 
 
+def _compact_path_taken(result: NavigationResult, destination: Destination) -> list[dict[str, Any]]:
+    """Keep causally useful hops and omit exploratory dead ends from the model-facing receipt."""
+    wanted = {canonical_label(part) for part in destination.path}
+    wanted.update(canonical_label(part) for part in (result.matched_path or ()))
+    useful = [
+        step for step in result.steps
+        if canonical_label(step.edge.get("label", "")) in wanted
+    ]
+    if not useful:
+        useful = [step for step in result.steps if not step.exploratory]
+    return [
+        {"edge": step.edge, "action": step.action, "outcome": step.outcome, "latency_ms": step.latency_ms}
+        for step in useful
+    ]
+
+
+def _corrected_open_call(candidates: list[dict[str, Any]]) -> dict[str, Any] | None:
+    for candidate in candidates:
+        path = candidate.get("path")
+        if isinstance(path, list) and path:
+            return {"tool": "open", "arguments": {"destination": " > ".join(str(part) for part in path)}}
+    return None
+
+
+def _add_open_recovery(data: dict[str, Any], result: NavigationResult, view_request: Any, destination: Destination, status: str) -> None:
+    if result.candidates:
+        data["candidates"] = result.candidates
+        corrected = _corrected_open_call(result.candidates)
+        if corrected is not None and status in {"partial", "unsupported"}:
+            data["next_call"] = corrected
+    if result.failures:
+        data["failures"] = result.failures
+    interpreted_as = [*view_request.interpreted_as, *result.interpreted_as]
+    if interpreted_as:
+        data["interpreted_as"] = interpreted_as
+    if result.matched_path:
+        data["matched_destination"] = {"path": list(result.matched_path), "kind": destination.kind}
+    if result.suggested_action:
+        data["suggested_action"] = result.suggested_action
+        data["view_alternatives"] = [result.suggested_action]
+        if status in {"partial", "pending"}:
+            data["next_call"] = result.suggested_action
+
+
 def _same_url(observed: str, requested: str) -> bool:
     if observed == requested:
         return True
@@ -166,11 +210,11 @@ class SnapshotOperationsMixin:
         summary = collection_snapshot(state, page, chosen, names[chosen.id])
         return summary, summary.get("sample_row")
 
-    def _open_receipt(self, state: SurfaceState, result: NavigationResult, destination: Destination, view_request: Any) -> dict[str, Any]:
-        page = result.page
-        edges = navigation_edges(page, state)
-        active_filters, active_sort = active_view_state(page)
-        for item in result.view_observations:
+    @staticmethod
+    def _merge_observed_view_state(
+        active_filters: list[str], active_sort: list[str], observations: list[dict[str, Any]]
+    ) -> None:
+        for item in observations:
             if not item.get("satisfied"):
                 continue
             if item.get("type") == "sort":
@@ -178,10 +222,14 @@ class SnapshotOperationsMixin:
                 if label not in active_sort:
                     active_sort.append(label)
             elif item.get("type") == "filter":
-                label = f"{item.get('field')}: {item.get('value')}"
+                operator = item.get("operator") or "eq"
+                relation = "" if operator in {"eq", "=", "=="} else f" {operator}"
+                label = f"{item.get('field')}{relation}: {item.get('value')}"
                 if label not in active_filters:
                     active_filters.append(label)
-        collection, first_row = self._collection_receipt(state, page, destination)
+
+    @staticmethod
+    def _open_predicates(result: NavigationResult, destination: Destination) -> list[dict[str, Any]]:
         predicates: list[dict[str, Any]] = [{
             "type": "destination",
             "requested": " > ".join(destination.path),
@@ -197,43 +245,54 @@ class SnapshotOperationsMixin:
                 "satisfied": bool(item.get("satisfied")),
                 "error": item.get("error"),
             })
+        return predicates
+
+    @staticmethod
+    def _open_next_call(status: str, state: SurfaceState, destination: Destination, collection: dict[str, Any] | None) -> dict[str, Any] | None:
+        if status == "arrived" and collection is not None:
+            return collection.get("read_rows_example")
+        if status == "ambiguous":
+            return {"tool": "open", "arguments": {"destination": {"path": [destination.final], "kind": destination.kind}, "note": "choose a candidate ref/parent before retrying"}}
+        if status in {"partial", "pending"}:
+            return {"tool": "snapshot", "arguments": {"surface": state.id}}
+        if status == "unsupported" and state.adapter != "web" and len(destination.path) > 1:
+            if classify_menu_path(destination.path) != "navigation":
+                return {"tool": "act", "arguments": {"action": {"op": "menu", "path": list(destination.path)}}}
+        return None
+
+    @staticmethod
+    def _normalized_open_view(view_request: Any) -> dict[str, Any]:
+        return {
+            **({"sort": {"field": view_request.sort.field, "direction": view_request.sort.direction}} if view_request.sort else {}),
+            **({"filters": [{"field": f.field, "operator": f.operator, "value": f.value} for f in view_request.filters]} if view_request.filters else {}),
+        }
+
+    def _open_receipt(self, state: SurfaceState, result: NavigationResult, destination: Destination, view_request: Any) -> dict[str, Any]:
+        page = result.page
+        edges = navigation_edges(page, state)
+        active_filters, active_sort = active_view_state(page)
+        self._merge_observed_view_state(active_filters, active_sort, result.view_observations)
+        collection, first_row = self._collection_receipt(state, page, destination)
         status = result.status
         if status == "arrived" and collection is not None and not collection.get("ready"):
             status = "pending"
-        next_call = None
-        if status == "arrived" and collection is not None:
-            next_call = collection.get("read_rows_example")
-        elif status == "ambiguous":
-            next_call = {"tool": "open", "arguments": {"destination": {"path": [destination.final], "kind": destination.kind}, "note": "choose a candidate ref/parent before retrying"}}
-        elif status in {"partial", "pending"}:
-            next_call = {"tool": "snapshot", "arguments": {"surface": state.id}}
-        elif status == "unsupported" and state.adapter != "web" and len(destination.path) > 1:
-            classification = classify_menu_path(destination.path)
-            if classification != "navigation":
-                next_call = {"tool": "act", "arguments": {"action": {"op": "menu", "path": list(destination.path)}}}
         data = {
             "status": status,
             "identity": self._surface_identity(state, page),
             "breadcrumb": [edge.label for edge in edges if edge.selected is True],
             "selected_tab": next((edge.label for edge in edges if edge.kind == "tab" and edge.selected is True), None),
             "normalized_destination": {"path": list(destination.path), "kind": destination.kind},
-            "normalized_view": {
-                **({"sort": {"field": view_request.sort.field, "direction": view_request.sort.direction}} if view_request.sort else {}),
-                **({"filters": [{"field": f.field, "operator": f.operator, "value": f.value} for f in view_request.filters]} if view_request.filters else {}),
-            },
-            "requested_predicates": predicates,
-            "path_taken": [{"edge": step.edge, "action": step.action, "outcome": step.outcome, "latency_ms": step.latency_ms} for step in result.steps],
+            "normalized_view": self._normalized_open_view(view_request),
+            "requested_predicates": self._open_predicates(result, destination),
+            "path_taken": _compact_path_taken(result, destination),
             "side_effects": result.side_effects,
             "active_filters": active_filters,
             "active_sort": active_sort,
             "collection": collection,
             "first_relevant_row": first_row,
-            "next_call": next_call,
+            "next_call": self._open_next_call(status, state, destination, collection),
         }
-        if result.candidates:
-            data["candidates"] = result.candidates
-        if result.failures:
-            data["failures"] = result.failures
+        _add_open_recovery(data, result, view_request, destination, status)
         data["post_state"] = compact_post_state(state, page)
         return data
 
@@ -260,7 +319,7 @@ class SnapshotOperationsMixin:
                         ranker=self.edge_ranker,
                     )
                     import time
-                    result = navigator.apply_view(state, result, view_request, time.monotonic() + 8)
+                    result = navigator.apply_view(state, result, view_request, time.monotonic() + 8, explicit_destination)
                 data = self._open_receipt(state, result, explicit_destination, view_request)
                 data["requested_target"] = destination
                 return self._envelope(state.id, state.revision, "open", data, data.get("next_call"))
@@ -319,11 +378,11 @@ class SnapshotOperationsMixin:
         self,
         collection: str,
         surface: str | None = None,
-        columns: list[str] | None = None,
-        where: list[Any] | None = None,
-        group_by: list[str] | None = None,
-        measures: list[Any] | None = None,
-        sort: list[Any] | None = None,
+        columns: list[str] | str | None = None,
+        where: list[Any] | dict[str, Any] | None = None,
+        group_by: list[str] | str | None = None,
+        measures: list[Any] | dict[str, Any] | str | None = None,
+        sort: list[Any] | dict[str, Any] | str | None = None,
         limit: int | None = None,
         scope: str | None = None,
         cursor: str | None = None,

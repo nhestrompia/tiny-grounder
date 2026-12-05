@@ -10,6 +10,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from grounder.records import Page
 from grounder_tool.server.adapter import AdapterError, SurfaceAdapter
+from grounder_tool.server.destination_match import choose_path_match, discover_paths, nearest_path_matches
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.navigation_model import (
     MAX_AMBIGUITY_CANDIDATES,
@@ -32,7 +33,9 @@ from grounder_tool.server.semantic import (
     NavigationEdge,
     canonical_label,
     edge_public,
+    navigation_collection,
     navigation_edges,
+    semantic_collection_names,
 )
 from grounder_tool.server.waits import wait_until
 
@@ -40,6 +43,38 @@ ExtractForState = Callable[[SurfaceState], Page]
 AdapterForState = Callable[[SurfaceState], SurfaceAdapter]
 OPEN_DEADLINE_SECONDS = 12.0
 POST_DISPATCH_TIMEOUT_SECONDS = 6.0
+
+
+def read_rows_filter_alternative(
+    state: SurfaceState,
+    page: Page,
+    filter_request: FilterRequest,
+    destination: Destination | None = None,
+) -> dict[str, Any]:
+    """Copyable row-query fallback for a filter that visible controls cannot express."""
+    names = semantic_collection_names(page)
+    data_collections = [item for item in page.collections if not navigation_collection(item)]
+    collection = None
+    if destination is not None:
+        target = destination.canonical_final
+        exact = [
+            item for item in data_collections
+            if target and target in {canonical_label(names.get(item.id, "")), canonical_label(item.label)}
+        ]
+        collection = exact[0] if exact else next((item for item in data_collections if target and target in canonical_label(names.get(item.id, item.label))), None)
+    collection = collection or (data_collections[0] if data_collections else None)
+    arguments: dict[str, Any] = {
+        "surface": state.id,
+        "where": [{"column": filter_request.field, "op": filter_request.operator, "value": filter_request.value}],
+        "limit": 20,
+    }
+    if collection is not None:
+        arguments["collection"] = names.get(collection.id, collection.label)
+    return {
+        "tool": "read_rows",
+        "arguments": arguments,
+        "note": "the destination was reached, but this filter is not available through visible controls; query the arrived collection rows instead",
+    }
 
 
 def _numbers(text: str) -> list[float]:
@@ -323,6 +358,7 @@ class NavigationStep:
     action: str
     outcome: str
     latency_ms: float = 0.0
+    exploratory: bool = False
 
 
 @dataclass
@@ -336,6 +372,8 @@ class NavigationResult:
     failures: list[str] = field(default_factory=list)
     view_observations: list[dict[str, Any]] = field(default_factory=list)
     suggested_action: dict[str, Any] | None = None
+    interpreted_as: list[dict[str, Any]] = field(default_factory=list)
+    matched_path: tuple[str, ...] | None = None
 
 
 @dataclass
@@ -352,7 +390,12 @@ class NavigationWalk:
     active_scope: str = ""
     attempted: set[str] = field(default_factory=set)
     visited_counts: dict[str, int] = field(default_factory=dict)
+    visited_attempted_sizes: dict[str, int] = field(default_factory=dict)
     last_edge: NavigationEdge | None = None
+    discovered_edges: dict[tuple[str, str, str], NavigationEdge] = field(default_factory=dict)
+    interpreted_as: list[dict[str, Any]] = field(default_factory=list)
+    matched_path: tuple[str, ...] | None = None
+    match_candidates: list[Any] = field(default_factory=list)
 
 
 def state_signature(page: Page, edges: list[NavigationEdge]) -> str:
@@ -421,7 +464,7 @@ class DestinationNavigator:
 
     @staticmethod
     def _edge_key(edge: NavigationEdge) -> str:
-        return f"{edge.kind}|{edge.canonical}|{edge.href}|{'/'.join(edge.parent_path)}"
+        return f"{edge.kind}|{edge.canonical}|{edge.href}"
 
     def _action_for_edge(self, edge: NavigationEdge, *, final: bool, adapter: SurfaceAdapter) -> dict[str, Any]:
         if not final and adapter.capabilities.get("hover") and edge.kind == "menu":
@@ -505,21 +548,71 @@ class DestinationNavigator:
             return None, tied[:MAX_AMBIGUITY_CANDIDATES]
         return ranked[0], []
 
-    def _exploration_edges(self, edges: list[NavigationEdge], attempted: set[str], page: Page) -> list[NavigationEdge]:
-        """Visible structural parents eligible for reversible discovery, in stable page order."""
+    @staticmethod
+    def _discovery_key(edge: NavigationEdge) -> tuple[str, str, str]:
+        return edge.kind, edge.canonical, edge.href
+
+    def _record_discovered_edges(self, walk: NavigationWalk, edges: list[NavigationEdge]) -> None:
+        for edge in edges:
+            if edge.kind in {"menu", "tree", "tab"} or edge.href:
+                walk.discovered_edges.setdefault(self._discovery_key(edge), edge)
+
+    def _interpret_discovered_destination(self, destination: Destination, walk: NavigationWalk) -> Destination:
+        entries = discover_paths(walk.discovered_edges.values())
+        match, candidates = choose_path_match(destination.path, entries)
+        walk.match_candidates = candidates[:MAX_AMBIGUITY_CANDIDATES]
+        if match is None:
+            return destination
+        requested_canonical = tuple(canonical_label(part) for part in destination.path)
+        matched_canonical = tuple(canonical_label(part) for part in match.path)
+        if matched_canonical == requested_canonical:
+            return destination
+        if walk.matched_path != match.path:
+            walk.interpreted_as.append({
+                "field": "destination",
+                "given": " > ".join(destination.path),
+                "interpreted_as": " > ".join(match.path),
+                "reason": f"unique {match.matched_by} match in the discovered navigation tree",
+            })
+            walk.matched_path = match.path
+        return Destination(match.path, destination.kind, destination.raw)
+
+    def _exploration_edges(self, edges: list[NavigationEdge], attempted: set[str], page: Page, destination: Destination) -> list[NavigationEdge]:
+        """Visible structural parents eligible for reversible discovery, shallow and relevant first."""
         out = []
         current_place = canonical_label((page.title or "").split("/")[0].split("|")[0])
-        for edge in edges:
+        for position, edge in enumerate(edges):
             if self._edge_key(edge) in attempted:
                 continue
             if edge.canonical and edge.canonical == current_place:
                 continue
             if edge.expanded is False or edge.kind in {"menu", "tab", "tree"}:
-                out.append(edge)
+                out.append((position, edge))
             elif edge.kind == "link" and edge.label.isupper() and len(edge.canonical.split()) <= 4:
                 # Magento-style admin top-level menus are links whose flyout is only exposed after activation.
-                out.append(edge)
-        return out
+                out.append((position, edge))
+        wanted_tokens = set().union(*(canonical_label(part).split() for part in destination.path)) if destination.path else set()
+
+        def order(pair: tuple[int, NavigationEdge]) -> tuple[int, int, int]:
+            position, edge = pair
+            overlap = bool(wanted_tokens & set(edge.canonical.split()))
+            depth = len([part for part in urlparse(edge.href).path.split("/") if part])
+            return (0 if overlap else 1, depth, position)
+
+        return [edge for _position, edge in sorted(out, key=order)]
+
+    @staticmethod
+    def _href_has_parent(edge: NavigationEdge, parent: str, edges: list[NavigationEdge]) -> bool:
+        def segments(href: str) -> tuple[str, ...]:
+            path = urlparse(href or "").path.strip("/")
+            return tuple(re.sub(r"\.html?$", "", part, flags=re.I) for part in path.split("/") if part)
+
+        child = segments(edge.href)
+        for candidate in edges:
+            prefix = segments(candidate.href) if candidate.canonical == parent else ()
+            if prefix and len(prefix) < len(child) and child[: len(prefix)] == prefix:
+                return True
+        return False
 
     def _target_segment(self, destination: Destination, edges: list[NavigationEdge]) -> str:
         # Prefer the deepest currently visible matching path component. For a scoped leaf, an identical
@@ -534,6 +627,7 @@ class DestinationNavigator:
                     edge.canonical == canonical and (
                         parent in {canonical_label(part) for part in edge.parent_path}
                         or (not edge.parent_path and parent_visible)
+                        or self._href_has_parent(edge, parent, edges)
                     )
                     for edge in edges
                 ):
@@ -707,35 +801,62 @@ class DestinationNavigator:
             return
         walk.page = self._settled_page(state, signature, require_content=bool(edge.href and edge.href != before_url))
         after_edges = navigation_edges(walk.page, state)
+        self._record_discovered_edges(walk, after_edges)
         changed = state_signature(walk.page, after_edges) != signature
         outcome = "changed" if changed else "no visible change"
-        walk.steps.append(NavigationStep(edge_public(edge), op, outcome, round((time.perf_counter() - hop_started) * 1000, 3)))
+        walk.steps.append(NavigationStep(edge_public(edge), op, outcome, round((time.perf_counter() - hop_started) * 1000, 3), exploratory=chosen is None))
         self._record_hop_effects(destination, walk, edge, chosen, before_url, before_title, changed, after_edges)
+
+    @staticmethod
+    def _loop_count(walk: NavigationWalk, signature: str) -> int:
+        attempted_size = len(walk.attempted)
+        if walk.visited_attempted_sizes.get(signature) == attempted_size:
+            count = walk.visited_counts.get(signature, 0) + 1
+        else:
+            count = 1
+            walk.visited_attempted_sizes[signature] = attempted_size
+        walk.visited_counts[signature] = count
+        return count
+
+    def _ambiguous_result(self, walk: NavigationWalk, arrival: Arrival, ambiguous: list[RankedEdge]) -> NavigationResult:
+        path_candidates = self._path_candidates(walk.match_candidates)
+        merged = []
+        for candidate in path_candidates:
+            edge = next(
+                (item.edge for item in ambiguous if item.edge.label == candidate["label"] and item.edge.href == candidate.get("href", "")),
+                None,
+            )
+            merged.append({**(edge_public(edge) if edge is not None else {"label": candidate["label"]}), **candidate})
+        walk.candidates = merged or [edge_public(item.edge) for item in ambiguous]
+        walk.failures.append("ambiguous destination candidates")
+        return NavigationResult(
+            "ambiguous", walk.page, arrival, walk.steps, walk.side_effects, walk.candidates, walk.failures,
+            interpreted_as=walk.interpreted_as, matched_path=walk.matched_path,
+        )
 
     def _walk_hops(self, state: SurfaceState, destination: Destination, walk: NavigationWalk) -> NavigationResult | None:
         while len(walk.steps) < MAX_OPEN_HOPS and time.monotonic() < walk.deadline:
             edges = [edge for edge in navigation_edges(walk.page, state) if self._eligible_edge(state, edge)]
+            self._record_discovered_edges(walk, edges)
+            effective_destination = self._interpret_discovered_destination(destination, walk)
             signature = state_signature(walk.page, edges)
-            arrival = verify_destination(walk.page, destination, edges, walk.last_edge)
+            arrival = verify_destination(walk.page, effective_destination, edges, walk.last_edge)
             if arrival.arrived:
                 break
-            walk.visited_counts[signature] = walk.visited_counts.get(signature, 0) + 1
-            if walk.visited_counts[signature] >= 4:
+            if self._loop_count(walk, signature) >= 4:
                 walk.failures.append("loop protection stopped after repeated visits to one navigation state")
                 break
             hop_started = time.perf_counter()
             ranking_edges = self._ranking_edges(edges, walk.active_scope)
-            target = self._target_segment(destination, ranking_edges)
-            final_target = destination.final if canonical_label(target) == destination.canonical_final else target
-            chosen, ambiguous = self._choose_edge(final_target, ranking_edges, destination.path, walk.attempted)
+            target = self._target_segment(effective_destination, ranking_edges)
+            final_target = effective_destination.final if canonical_label(target) == effective_destination.canonical_final else target
+            chosen, ambiguous = self._choose_edge(final_target, ranking_edges, effective_destination.path, walk.attempted)
             if ambiguous:
-                walk.candidates = [edge_public(item.edge) for item in ambiguous]
-                walk.failures.append("ambiguous destination candidates")
-                return NavigationResult("ambiguous", walk.page, arrival, walk.steps, walk.side_effects, walk.candidates, walk.failures)
+                return self._ambiguous_result(walk, arrival, ambiguous)
             if chosen is None:
-                exploration = self._exploration_edges(edges, walk.attempted, walk.page)
+                exploration = self._exploration_edges(edges, walk.attempted, walk.page, effective_destination)
                 if not exploration:
-                    visible_matches = [edge for edge in edges if canonical_label(destination.final) in edge.canonical]
+                    visible_matches = [edge for edge in edges if canonical_label(effective_destination.final) in edge.canonical]
                     walk.candidates = [edge_public(edge) for edge in visible_matches[:MAX_AMBIGUITY_CANDIDATES]]
                     walk.failures.append("no visible safe navigation edge reaches the destination")
                     break
@@ -743,18 +864,43 @@ class DestinationNavigator:
                 final = False
             else:
                 edge = chosen.edge
-                final = canonical_label(edge.canonical) == destination.canonical_final
+                final = canonical_label(edge.canonical) == effective_destination.canonical_final
             walk.attempted.add(self._edge_key(edge))
-            self._execute_hop(state, destination, walk, edge, final, chosen, signature, hop_started)
+            self._execute_hop(state, effective_destination, walk, edge, final, chosen, signature, hop_started)
             if walk.semantic_arrival is not None:
                 break
         return None
 
     @staticmethod
-    def _walk_result(destination: Destination, walk: NavigationWalk, edges: list[NavigationEdge]) -> NavigationResult:
-        arrival = walk.semantic_arrival or verify_destination(walk.page, destination, edges, walk.last_edge)
+    def _path_candidates(matches: list[Any]) -> list[dict[str, Any]]:
+        return [
+            {
+                "path": list(match.path),
+                "openable": " > ".join(match.path),
+                "label": match.edge.label,
+                **({"href": match.edge.href} if match.edge.href else {}),
+                "score": match.score,
+                "matched_by": match.matched_by,
+            }
+            for match in matches[:MAX_AMBIGUITY_CANDIDATES]
+        ]
+
+    def _walk_result(self, destination: Destination, walk: NavigationWalk, edges: list[NavigationEdge]) -> NavigationResult:
+        effective_destination = self._interpret_discovered_destination(destination, walk)
+        arrival = walk.semantic_arrival or verify_destination(walk.page, effective_destination, edges, walk.last_edge)
         status = "arrived" if arrival.arrived else "partial" if arrival.partial or walk.steps else "unsupported"
-        return NavigationResult(status, walk.page, arrival, walk.steps, walk.side_effects, walk.candidates, walk.failures)
+        path_candidates = self._path_candidates(walk.match_candidates)
+        if path_candidates and not arrival.arrived:
+            walk.candidates = [*path_candidates, *walk.candidates][:MAX_AMBIGUITY_CANDIDATES]
+        if not walk.candidates and not arrival.arrived:
+            entries = discover_paths(walk.discovered_edges.values())
+            nearest = nearest_path_matches(destination.path, entries)
+            walk.candidates = self._path_candidates(nearest)
+        return NavigationResult(
+            status, walk.page, arrival, walk.steps, walk.side_effects, walk.candidates, walk.failures,
+            interpreted_as=walk.interpreted_as, matched_path=walk.matched_path,
+        )
+
 
     # Explicit native menu paths are menu-bar destinations even though menu-bar children are not present
     # in the window snapshot. The fallback is bounded, but a mere fingerprint change is not arrival;
@@ -795,7 +941,7 @@ class DestinationNavigator:
         result = self._walk_result(destination, walk, edges)
         result = self._menu_fallback_result(state, destination, result, walk)
         if view.sort or view.filters:
-            result = self.apply_view(state, result, view, walk.deadline)
+            result = self.apply_view(state, result, view, walk.deadline, destination)
         return result
 
     # ---- visible view controls -----------------------------------------------------
@@ -1066,10 +1212,18 @@ class DestinationNavigator:
             return page, observation
         return self._apply_equality_filter(state, page, filter_request, edges, observation)
 
-    def apply_view(self, state: SurfaceState, result: NavigationResult, view: ViewRequest, deadline: float) -> NavigationResult:
+    def _apply_view_requests(
+        self,
+        state: SurfaceState,
+        result: NavigationResult,
+        view: ViewRequest,
+        deadline: float,
+        destination: Destination | None,
+    ) -> tuple[Page, list[dict[str, Any]], list[str], dict[str, Any] | None]:
         page = result.page
         observations = list(result.view_observations)
         failures = list(result.failures)
+        suggested_action = result.suggested_action
         try:
             if view.sort and time.monotonic() < deadline and len(result.steps) < MAX_OPEN_HOPS + 2:
                 page, observation = self._apply_sort(state, page, view.sort)
@@ -1084,8 +1238,24 @@ class DestinationNavigator:
                 observations.append({"type": "filter", **observation})
                 if not observation.get("satisfied"):
                     failures.append(f"filter {filter_request.field}: {observation.get('error', 'unsupported')}")
+                    if suggested_action is None:
+                        if result.arrival.arrived:
+                            suggested_action = read_rows_filter_alternative(state, page, filter_request, destination)
         except (AdapterError, ServerError) as exc:
             failures.append(exc.detail if hasattr(exc, "detail") else str(exc))
+        return page, observations, failures, suggested_action
+
+    def apply_view(
+        self,
+        state: SurfaceState,
+        result: NavigationResult,
+        view: ViewRequest,
+        deadline: float,
+        destination: Destination | None = None,
+    ) -> NavigationResult:
+        page, observations, failures, suggested_action = self._apply_view_requests(
+            state, result, view, deadline, destination,
+        )
         # Destination arrival is verified before view mutation. Sort/filter controls may change query
         # parameters or reload rows; they must not silently weaken that independent navigation evidence.
         arrival = result.arrival
@@ -1098,4 +1268,9 @@ class DestinationNavigator:
             status = "partial"
         else:
             status = "unsupported" if view.sort or view.filters else result.status
-        return NavigationResult(status, page, arrival, result.steps, result.side_effects, result.candidates, failures, observations)
+        return NavigationResult(
+            status, page, arrival, result.steps, result.side_effects, result.candidates, failures, observations,
+            suggested_action=suggested_action,
+            interpreted_as=result.interpreted_as,
+            matched_path=result.matched_path,
+        )

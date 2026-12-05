@@ -364,3 +364,136 @@ The task brief said Ollama/local models were absent and instructed that the loca
 4. The run wall-clock budget reliably terminates pure QuickJS execution, but a single already-dispatched browser operation can still block inside Playwright beyond the deadline (for example hostile JavaScript passed to read-only `page.evaluate`). Normal browser operations have their own timeouts; making every host operation hard-preemptible would require a larger adapter redesign.
 5. `page.evaluate` read-only enforcement remains a conservative static guard, not a formal browser capability proof.
 6. Late in verification the host disk filled (926 GiB volume had ≈107 MiB free before temporary files from this session were removed) and Docker Desktop subsequently reported “unable to start.” The recorded live artifacts were completed before that environment regression. Disk pressure later cleared enough for the full suite to finish, but the Docker daemon remained unavailable, so the five live WebArena tests were skipped in that final run because ports 7770/7780 were unavailable. No container, image or volume was removed.
+
+# Round 5c — natural inputs, partial destinations, and no dead ends
+
+Round 5c fixes the wa-273 onboarding failures exposed by qwen3:8b. The original natural first call is now accepted end-to-end, destination recovery is based on the discovered navigation tree rather than unrelated menu wandering, and unsupported visible facets degrade into an arrived-at-destination result plus a copyable row query.
+
+## Natural filter input
+
+`open(..., view=...)` and `read_rows(..., where=...)` now share the same forgiving input normalizer. Accepted natural forms include:
+
+- singular `filter` as well as `filters`;
+- field/value dictionaries such as `{"price": "<199"}`;
+- nested operator dictionaries such as `{"price": {"lte": 199}}` and `{"price": {"less than": 199}}`;
+- symbolic embedded operators such as `<199`, `<= 199`, `>=50`, and `!=0`;
+- natural operators such as `under 199`, `less than $199`, and `between 50 and 100`;
+- numeric/currency strings coerced to numbers when the operator is numeric.
+
+Every accepted natural shape is reported in `interpreted_as` with the original value and interpreted value. Conflicting operators are still rejected: for example `{field:"price", operator:"lt", value:">199"}` is invalid rather than silently choosing one meaning. The wa-273 failure mode `{field:"Price", value:"<199"}` is no longer normalized to equality with the literal string `"<199"`; it becomes `price lt 199`.
+
+`sort` received the same treatment across the row tools: strings, `[field, direction]` pairs, single-key objects, and natural column/direction objects normalize to typed sort clauses. Bare three-item `where` rows normalize to typed filter dictionaries. The public `read_rows` MCP schema now advertises those accepted shapes (`object` as well as `array` for `where`; object/string forms for `sort`; single-string forms for list-like fields), so harness-side schema validation cannot reject a natural call before the server's forgiveness layer sees it. These changes remove dead ends reachable by plausible first guesses without weakening validation for contradictory input. The expanded six-tool schema cost is **3,750 chars / ≈937 tokens**, +216 chars over Round 5b (`runs/tool-v2/round5c-tool-schema-cost.json`).
+
+## Partial destination recovery
+
+Navigation now builds a discovered destination tree from observed URL lineage plus menu/context paths. A partial, suffix, or fuzzy request is resolved against that tree:
+
+- unique match: navigate there and add a destination `interpreted_as` note;
+- ambiguous match: do not guess; return at most three full candidate destination paths while retaining actionable `ref`/`parent` data;
+- no match: return nearest full openable destination paths and a copyable corrected `open()` call.
+
+The live wa-273 partial destination `Furniture > Accent` uniquely resolves to `Home & Kitchen > Furniture > Accent Furniture`. The receipt's `path_taken` contains only the three useful hops (`Home & Kitchen`, `Furniture`, `Accent Furniture`) instead of exploratory visits to unrelated menus. Exploratory hover wandering is omitted or compacted, while correction candidates use complete openable paths.
+
+## Arrival even when a facet is unavailable
+
+When the destination predicate is verified but a requested visible facet cannot be applied, `open()` now returns status `partial` rather than bare `unsupported`. The destination predicate remains satisfied, the filter predicate is false with a concrete failure reason, and `suggested_action`, `view_alternatives`, and `next_call` all carry the same copyable `read_rows` query against the arrived collection.
+
+Live example artifact: `runs/tool-v2/wa273-round5c-after.json`. A request for `color eq blue` on the Accent Furniture destination arrives at `/home-kitchen/furniture/accent-furniture.html`, reports `partial`, and suggests:
+
+```json
+{
+  "tool": "read_rows",
+  "arguments": {
+    "surface": "web-1",
+    "collection": "Accent Furniture / Products",
+    "where": [{"column": "color", "op": "eq", "value": "blue"}],
+    "limit": 20
+  }
+}
+```
+
+This preserves the important distinction between “the UI cannot encode this view” and “the destination is unreachable”: the model can continue with rows instead of abandoning the task.
+
+## wa-273 before/after receipts
+
+Before artifact: `runs/tool-v2/wa273-round5c-before.json`, replayed from `runs/local-agent/webarena-dev-qwen3-aborted/logs/qwen3-8b__grounder__wa-273__0.transcript.jsonl`.
+
+1. `open(destination="Furniture > Accent", view={"filter":{"price":"<199"}})` failed as `invalid_argument` with `view.filters[0].field is required`.
+2. `view.filters=[{field:"Price", value:"<199"}]` normalized to `Price eq "<199"` and ended `unsupported` at `http://localhost:7770/`.
+3. Even an explicit `price lt 199` filter ended `unsupported` after loop protection; the destination had not been reached and the response did not provide useful nearest paths.
+
+After artifact: `runs/tool-v2/wa273-round5c-after.json` on shopping port 7770.
+
+- The exact original natural call no longer errors. It arrives at `http://localhost:7770/home-kitchen/furniture/accent-furniture.html?price=0-199` in 7.826 s.
+- `normalized_view` is `price lt 199`.
+- Destination and filter predicates are both satisfied.
+- Visible row verification checked 12 rows, with zero outside the requested bound; observed minimum/maximum prices were 36.19/174.22.
+- `interpreted_as` records all three interpretations: natural field/value object, embedded `<` operator, and unique fuzzy destination match.
+- `matched_destination` is `Home & Kitchen > Furniture > Accent Furniture`.
+- The typed second-guess `{field:"Price", value:"<199"}` also arrives at the same filtered URL in 5.746 s.
+- The intentionally unapplyable color-filter control case reaches the destination in 3.747 s and returns the copyable `read_rows` fallback described above.
+
+## Regression audits
+
+Final `tools/naive_caller_check.py`:
+
+```json
+{
+  "dead_end_count": 0,
+  "positive_acceptance_rate": 1.0,
+  "positive_accepted_or_interpreted": 24,
+  "positive_variants": 24,
+  "negative_helpful_rejections": 4,
+  "negative_variants": 4
+}
+```
+
+Final `tools/replay_explore128_actions.py`: 141 replayed error rows, 0 dead ends; 125 are now interpreted, 6 now succeed, 6 return a helpful error with a copyable fix, and 4 return a helpful error with options. Full machine-readable output is in `runs/tool-v2/explore128-error-replay.md`.
+
+## qwen3:8b wa-273 spot check
+
+Command used after `ensure-state`:
+
+```bash
+uv run python tools/local_agent_bench.py --webarena-dev --task-ids wa-273 --models qwen3:8b --arms grounder --max-turns 25 --max-wall-seconds 600 --think --out runs/local-agent/spot-5c
+```
+
+Results are in `runs/local-agent/spot-5c`. Both repeats used the exact natural first call:
+
+```json
+{
+  "destination": "Furniture > Accent",
+  "view": {"filter": {"price": "<199"}}
+}
+```
+
+Both first calls were schema-valid and both tool calls succeeded without error. The resulting receipts arrived at the filtered Accent Furniture URL and recorded the natural-input interpretations. First-call validity was 1.00, error calls were 0, and mean calls were 2.00.
+
+The scorer artifacts in `scores.jsonl` report `score: 1.0` / `status: success` for both repeats: the browser state reached the target. The harness summary labels both runs `wrong_answer` because qwen3 finished with `done` whose answer was a JSON object (`{"task_type":"NAVIGATE","status":"SUCCESS",...}`) rather than the answer shape expected by the harness. This is now a task-completion formatting/model-behavior issue, not a tool dead end: the original blocker—natural input rejection followed by navigation failure—is gone.
+
+## Tests
+
+New focused coverage includes:
+
+- natural filter dictionaries, nested operator dictionaries, symbolic operators, natural-language operators, currency/number coercion, singular `filter`, and conflicting-operator rejection;
+- embedded operators in both `open(view=...)` and `read_rows(where=...)`;
+- sort and bare `where` triple normalization;
+- exact, suffix, fuzzy, ambiguous, unknown, and nearest-path destination matching;
+- compact useful `path_taken` behavior;
+- partial status and copyable `read_rows` fallback when a visible facet cannot be applied;
+- preservation of actionable edge refs/parents in ambiguity candidates.
+
+The focused forgiveness/snapshot-first/destination-matching suites reached **51 passed** after the final ambiguity-identity and symbolic-operator regression tests. After the final ambiguity-candidate shape fix, the scoped integration regressions for ambiguous and unknown destinations both pass. Full final suite: **1232 passed, 2 skipped in 493.15 s** (`uv run pytest -q`; log: `runs/tool-v2/round5c-pytest.log`).
+
+## Remaining Round-5c risks
+
+1. Destination recovery depends on lineage discovered in the current browser session. A cold session still has enough menu context for wa-273, but deep destinations outside the currently discoverable menu tree may need one snapshot/open step before a unique match exists.
+2. Fuzzy matching is deliberately conservative. It handles the observed abbreviations (`Accent` → `Accent Furniture`) but does not attempt semantic synonyms such as “seating” → “chairs”.
+3. `partial` is truthful but still requires the model to notice and use the copyable `read_rows` fallback. qwen3:8b's final answer-format failure shows that small models can complete browser state without packaging the result in the harness's expected shape.
+4. Live timings on Magento remain environment-dependent; the 3.7–7.8 s receipts were recorded with warm local containers and are not latency guarantees.
+
+## Round 5c review fixes
+
+- Fuzzy (edit-distance) leaf matches auto-resolve only for dropped-letter typos (`Accnt` → `Accent`). Letter substitutions such as `Shorts` vs `Shirts` can name a different real category, so they now return candidates instead of silently navigating (`_AUTO_LEAF_SCORE` gate + regression test). Naive caller (24/24, 0 dead ends) and replay (141 rows, 0 dead ends) unchanged.
+- `tools/local_agent_bench.py`: the official WebArena evaluator is now authoritative for `success`/`outcome` in `summary.md` (`apply_official_scores`), and the summary covers every run in the output directory. This fixes wa-273 spot runs scored 1.0 officially but shown as `wrong_answer`.
+- Full suite after review fixes: **1233 passed, 2 skipped in 484.6 s**.
