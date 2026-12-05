@@ -137,6 +137,62 @@ def validate_schema_value(value: Any, schema: dict[str, Any], path: str = "$") -
     return corrected, errors, changed
 
 
+def _schema_note(field: str, given: Any, interpreted: Any, reason: str) -> dict[str, Any]:
+    return {"field": field, "given": given, "interpreted_as": interpreted, "reason": reason}
+
+
+def _parse_json_text(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    if not text.startswith(("{", "[")):
+        return value
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return value
+
+
+def lenient_answer_value(value: Any, schema: dict[str, Any]) -> tuple[Any, list[dict[str, Any]]]:
+    """Interpret common WebArena terminal-answer spellings without inventing missing facts."""
+    notes: list[dict[str, Any]] = []
+    original = value
+    parsed = _parse_json_text(value)
+    if parsed != value:
+        value = parsed
+        notes.append(_schema_note("answer", original, value, "stringified JSON answer object"))
+    if not isinstance(value, dict) or not isinstance(schema, dict):
+        return value, notes
+    properties = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+    if "retrieved_data" not in properties:
+        return value, notes
+    out = dict(value)
+    for key in ("task_type", "status"):
+        if isinstance(out.get(key), str) and out[key] != out[key].upper():
+            given = out[key]
+            out[key] = given.upper()
+            notes.append(_schema_note(key, given, out[key], "case-insensitive enum spelling"))
+    data_schema = properties.get("retrieved_data") if isinstance(properties.get("retrieved_data"), dict) else {}
+    expected = schema_type(data_schema)
+    data = out.get("retrieved_data")
+    parsed_data = _parse_json_text(data)
+    if parsed_data != data:
+        notes.append(_schema_note("retrieved_data", data, parsed_data, "stringified JSON retrieved_data"))
+        data = parsed_data
+    task_type = str(out.get("task_type") or "").upper()
+    if task_type == "NAVIGATE" and data == []:
+        notes.append(_schema_note("retrieved_data", data, None, "navigation tasks carry no retrieved data"))
+        data = None
+    elif task_type == "RETRIEVE" and data is None:
+        notes.append(_schema_note("retrieved_data", data, [], "null means no retrieved rows for a retrieve task"))
+        data = []
+    elif expected == "array" and isinstance(data, str):
+        notes.append(_schema_note("retrieved_data", data, [data], "a plain string is interpreted as one retrieved item"))
+        data = [data]
+    out["retrieved_data"] = data
+    return out, notes
+
+
 def validate_answer_schema(value: Any, schema: dict[str, Any]) -> tuple[Any, list[dict[str, Any]], bool]:
     if not isinstance(schema, dict):
         raise ServerError("invalid_result", "answer schema must be a JSON object")

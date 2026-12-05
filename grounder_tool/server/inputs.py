@@ -19,7 +19,7 @@ from grounder_tool.server.collection_identity import (
 )
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.natural_input import interpret_filter_value, natural_filter_entries
-from grounder_tool.server.refs import SurfaceState
+from grounder_tool.server.refs import SurfaceState, ref_for_element
 from grounder_tool.server.semantic import canonical_label, semantic_collection_names
 
 OPERATOR_ALIASES = {
@@ -59,7 +59,7 @@ def _canonical_word(value: Any) -> str:
 def normalize_operator(value: Any) -> Any:
     if not isinstance(value, str):
         return value
-    word = _canonical_word(value)
+    word = _canonical_word(value).lstrip("$")
     return OPERATOR_ALIASES.get(word, word)
 
 
@@ -219,6 +219,15 @@ def _normalize_one_measure(item: Any, index: int, notes: list[dict[str, Any]]) -
             return MEASURE_ALIASES.get(word, item)
         return deepcopy(item)
     out = deepcopy(item)
+    if len(out) == 1 and not any(key in out for key in ("op", "measure", "fn", "column", "field", "key", "as", "alias", "name")):
+        key, value = next(iter(out.items()))
+        key_word = MEASURE_ALIASES.get(_canonical_word(key), _canonical_word(key))
+        value_word = MEASURE_ALIASES.get(_canonical_word(value), _canonical_word(value)) if isinstance(value, str) else ""
+        if value_word in MEASURE_ALIASES.values():
+            out = {"measure": value_word, "column": key}
+        elif key_word in MEASURE_ALIASES.values():
+            out = {"measure": key_word, "column": value}
+        notes.append({"field": f"measures[{index}]", "given": item, "interpreted_as": deepcopy(out), "reason": "Mongo-style single-key measure object"})
     _reject_meaningful_unknown_keys(
         out,
         {"op", "measure", "fn", "column", "field", "key", "as", "alias", "name", *HARMLESS_KEYS},
@@ -326,7 +335,8 @@ def normalize_sort_with_notes(sort: Any) -> tuple[list[Any], list[dict[str, Any]
     out = []
     for index, item in enumerate(raw_items):
         key, direction = _sort_parts(item, index)
-        direction = {"ascending": "asc", "descending": "desc"}.get(str(direction).casefold(), str(direction).casefold())
+        direction = {-1: "desc", 1: "asc"}.get(direction, direction)
+        direction = {"ascending": "asc", "descending": "desc", "-1": "desc", "1": "asc"}.get(str(direction).casefold(), str(direction).casefold())
         if direction not in {"asc", "desc"}:
             raise ServerError("invalid_argument", f"sort[{index}].direction must be asc or desc", {"valid_options": ["asc", "desc"]})
         out.append({"column": str(key), "direction": direction})
@@ -473,18 +483,36 @@ def _normalize_column_references(normalized: dict[str, Any], collection: Collect
         elif isinstance(item, list) and item:
             item[0] = _resolve_column_input(item[0], specs, field=f"where[{index}][0]", notes=notes)
     measure_names = set()
+    generated_measure_names: dict[str, str] = {}
     for index, item in enumerate(normalized["measures"]):
         if isinstance(item, dict):
             if item.get("column") not in (None, ""):
                 item["column"] = _resolve_column_input(item["column"], specs, field=f"measures[{index}].column", notes=notes)
             if item.get("as"):
                 measure_names.add(str(item["as"]).casefold())
+            elif item.get("measure") and item.get("column"):
+                engine_name = f"{item['measure']}({item['column']})"
+                generated = f"{item['measure']}_{_canonical_word(item['column'])}".casefold()
+                generated_measure_names[generated] = engine_name
+                measure_names.add(engine_name.casefold())
     for index, item in enumerate(normalized["sort"]):
         key = None
         if isinstance(item, dict):
             key = item.get("column") or item.get("key")
         elif isinstance(item, list) and item:
             key = item[0]
+        if isinstance(key, str):
+            replacement = generated_measure_names.get(key.casefold())
+            if replacement is not None:
+                notes.append({"field": f"sort[{index}].column", "given": key, "interpreted_as": replacement, "reason": "measure alias uses SQL-style operation_column spelling"})
+                key = replacement
+                if isinstance(item, dict):
+                    if "column" in item:
+                        item["column"] = key
+                    else:
+                        item["key"] = key
+                elif isinstance(item, list) and item:
+                    item[0] = key
         if isinstance(key, str) and key.casefold() not in measure_names:
             resolved = _resolve_column_input(key, specs, field=f"sort[{index}].column", notes=notes)
             if isinstance(item, dict):
@@ -541,6 +569,79 @@ def _collection_note(collection: str, match: dict[str, Any]) -> dict[str, Any] |
     }
 
 
+def _where_column_value(item: Any) -> tuple[str, Any]:
+    if isinstance(item, dict):
+        return str(item.get("column") or ""), item.get("value")
+    if isinstance(item, list) and len(item) >= 3:
+        return str(item[0]), item[2]
+    return "", None
+
+
+def _date_controls(page: Page, state: SurfaceState | None) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for element in page.elements:
+        if element.role not in {"textbox", "searchbox", "combobox", "button"}:
+            continue
+        label = canonical_label(f"{element.text} {element.context}")
+        ref = ref_for_element(state, element) if state is not None else ""
+        if not ref:
+            continue
+        if "from" in label or "start date" in label:
+            out.setdefault("from", ref)
+        if label.startswith("to ") or " end date" in label or canonical_label(element.text) == "to":
+            out.setdefault("to", ref)
+        if "period" in label or "date range" in label:
+            out.setdefault("period", ref)
+    return out
+
+
+def _raise_page_date_filter_hint(page: Page, normalized: dict[str, Any], collection: Collection, state: SurfaceState | None) -> None:
+    specs = column_specs(collection)
+    known = {canonical_label(spec["id"]) for spec in specs} | {canonical_label(spec["label"]) for spec in specs}
+    for item in normalized.get("where") or []:
+        column, value = _where_column_value(item)
+        if canonical_label(column) in known or canonical_label(column) not in {"year", "date", "period", "date range"}:
+            continue
+        controls = _date_controls(page, state)
+        if not controls:
+            continue
+        year = int(value) if isinstance(value, int) or str(value).isdigit() else None
+        fields = []
+        if year and controls.get("from") and controls.get("to"):
+            fields = [
+                {"ref": controls["from"], "value": f"{year}-01-01"},
+                {"ref": controls["to"], "value": f"{year}-12-31"},
+            ]
+        raise ServerError(
+            "unknown_column",
+            f"{column!r} is a page-level report date filter, not a row column",
+            {
+                "available_columns": specs,
+                "date_filter_controls": controls,
+                "corrected_call": {"tool": "act", "arguments": {"action": {"op": "fill", "fields": fields}}} if fields else None,
+                "action": "apply the report date-range controls, then call read_rows again without the year column filter",
+            },
+        )
+
+
+def _drop_nongroup_projection(normalized: dict[str, Any], notes: list[dict[str, Any]]) -> None:
+    groups = list(normalized.get("group_by") or [])
+    columns = list(normalized.get("columns") or [])
+    if not groups or not columns or not normalized.get("measures"):
+        return
+    kept = [column for column in columns if column in groups]
+    dropped = [column for column in columns if column not in groups]
+    if not dropped:
+        return
+    normalized["columns"] = kept
+    notes.append({
+        "field": "columns",
+        "given": columns,
+        "interpreted_as": kept,
+        "reason": f"grouped queries can project only group_by columns; dropped non-grouped columns {dropped}",
+    })
+
+
 def normalize_read_rows_plan(
     page: Page,
     *,
@@ -580,5 +681,7 @@ def normalize_read_rows_plan(
     collection_obj = next((item for item in page.collections if item.id == collection_id), None)
     if collection_obj is not None:
         _normalize_column_references(normalized, collection_obj, notes)
+        _raise_page_date_filter_hint(page, normalized, collection_obj, state)
+        _drop_nongroup_projection(normalized, notes)
     normalized["interpreted_as"] = notes
     return collection_id, normalized

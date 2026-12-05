@@ -99,6 +99,26 @@ def collection_snapshot(state: SurfaceState, page: Page, collection: Collection,
 
 
 
+CONTROL_ROLES = {"textbox", "searchbox", "combobox", "button", "checkbox", "radio", "switch", "slider", "spinbutton"}
+
+
+def _slim_controls(state: SurfaceState, page: Page, limit: int = 4) -> list[dict[str, Any]]:
+    priority = {
+        "textbox": 0, "searchbox": 0, "combobox": 0, "spinbutton": 0,
+        "checkbox": 1, "radio": 1, "switch": 1,
+    }
+    candidates = []
+    for index, element in enumerate(page.elements):
+        if element.role not in CONTROL_ROLES or element.enabled is False:
+            continue
+        ref = ref_for_element(state, element)
+        if not ref:
+            continue
+        item = {"label": element.text, "ref": ref, "role": element.role}
+        candidates.append((priority.get(element.role, 2), index, item))
+    return [item for _priority, _index, item in sorted(candidates)[:limit]]
+
+
 def compact_post_state(state: SurfaceState, page: Page, before: Page | None = None, *, max_collections: int = 3) -> dict[str, Any]:
     """Bounded post-action/open state designed to remove most follow-up snapshots."""
     edges = navigation_edges(page, state)
@@ -137,6 +157,7 @@ def compact_post_state(state: SurfaceState, page: Page, before: Page | None = No
         "breadcrumb": infer_breadcrumb(page, edges),
         "selected": [edge.label for edge in edges if edge.selected is True][:4],
         "navigation": [{"label": edge.label, "ref": edge.ref, "kind": edge.kind} for edge in edges[:6] if edge.ref],
+        "controls": _slim_controls(state, page),
         "active_filters": active_filters[:5],
         "active_sort": active_sort[:5],
         "collections": collections,

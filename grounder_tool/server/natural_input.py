@@ -118,7 +118,22 @@ def natural_filter_entries(item: dict[str, Any], *, context: str, harmless_keys:
     return entries, True
 
 
+def _mongo_word(value: Any) -> str:
+    return str(value or "").strip().casefold().replace("-", "_").replace(" ", "_").lstrip("$")
+
+
 def _nested_operator(spec: dict[str, Any], *, context: str) -> tuple[str | None, Any]:
+    mongo_ops = {_mongo_word(key): value for key, value in spec.items()}
+    if len(mongo_ops) > 1:
+        lower = next((mongo_ops[key] for key in ("gte", "ge") if key in mongo_ops), None)
+        upper = next((mongo_ops[key] for key in ("lte", "le") if key in mongo_ops), None)
+        lower_keys = {"gte", "ge"} & set(mongo_ops)
+        upper_keys = {"lte", "le"} & set(mongo_ops)
+        if len(mongo_ops) == 2 and lower_keys and upper_keys:
+            return "between", [lower, upper]
+    if len(mongo_ops) == 1 and next(iter(mongo_ops)) not in _TYPED_NESTED_KEYS:
+        operator, value = next(iter(mongo_ops.items()))
+        return str(operator), value
     if any(key in spec for key in _TYPED_NESTED_KEYS):
         unknown = sorted(set(spec) - _TYPED_NESTED_KEYS)
         if unknown or "value" not in spec:

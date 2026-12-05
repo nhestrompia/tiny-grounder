@@ -33,8 +33,8 @@ INSTRUCTIONS = (
     "Start with snapshot; it returns the active surface, visible navigation, active view state, named collections "
     "with one fresh sample row and refs, and bounded controls. Use open for URLs/apps/windows or named destinations; "
     "open performs a bounded visible-navigation search and returns an arrival receipt. Destination paths use 'A > B'; native menu dispatch is limited to deterministically navigation-classified items, never commands. Pass one action object with a ref "
-    "from the latest snapshot to act; surface and revision are embedded in the ref. Use read_rows for typed collection "
-    f"retrieval; aggregate reads default to traverse (up to {DEFAULT_TRAVERSE_MAX_PAGES} pages/{DEFAULT_TRAVERSE_ROW_LIMIT:,} rows), plain reads default to visible. "
+    "from the latest snapshot to act; surface and revision are embedded in the ref. Use find(text) to grep controls, navigation and rows. Use read_rows for typed collection "
+    f"retrieval or one read-only SQL SELECT; aggregate reads default to traverse (up to {DEFAULT_TRAVERSE_MAX_PAGES} pages/{DEFAULT_TRAVERSE_ROW_LIMIT:,} rows), plain reads default to visible. "
     "Refs are fail-closed: after a stale_ref error, call snapshot instead of reusing indices. "
     "Call done exactly once with answered/completed/blocked/not_found when the host task is finished."
 )
@@ -66,6 +66,7 @@ def build_mcp(
     recorder: BenchRecorder | None = None,
     default_done_schema: dict[str, Any] | None = None,
     compat_v1: bool = False,
+    profile: str = "full",
 ):
     from mcp.server.fastmcp import FastMCP
 
@@ -91,13 +92,17 @@ def build_mcp(
         args = {"surface": surface, "text": text, "root": root, "budget": budget}
         return invoke("snapshot", core.snapshot, args, surface, text, root, budget)
 
-    def open_destination(destination: Any, view: dict[str, Any] | None = None) -> str:
-        args = {"destination": destination, "view": view}
-        return invoke("open", core.open, args, destination, view)
+    def open_destination(destination: Any, view: dict[str, Any] | None = None, detail: str = "compact") -> str:
+        args = {"destination": destination, "view": view, "detail": detail}
+        return invoke("open", core.open, args, destination, view, "current", "standard", detail)
 
-    def act_inferred_ref(action: dict[str, Any]) -> str:
-        args = {"action": action}
-        return invoke("act", core.act, args, action)
+    def find_text(text: str, surface: str | None = None, k: int = 8) -> str:
+        args = {"text": text, "surface": surface, "k": k}
+        return invoke("find", core.find_text, args, text, surface, k)
+
+    def act_inferred_ref(action: dict[str, Any], detail: str = "compact") -> str:
+        args = {"action": action, "detail": detail}
+        return invoke("act", core.act, args, action, detail)
 
     def read_rows(
         collection: str,
@@ -111,15 +116,16 @@ def build_mcp(
         scope: str | None = None,
         cursor: str | None = None,
         max_pages: int = DEFAULT_TRAVERSE_MAX_PAGES,
+        sql: str | None = None,
     ) -> str:
         args = {
             "collection": collection, "surface": surface, "columns": columns, "where": where,
             "group_by": group_by, "measures": measures, "sort": sort, "limit": limit,
-            "scope": scope, "cursor": cursor, "max_pages": max_pages,
+            "scope": scope, "cursor": cursor, "max_pages": max_pages, "sql": sql,
         }
         return invoke(
             "read_rows", core.read_rows, args, collection, surface, columns, where, group_by,
-            measures, sort, limit, scope, cursor, max_pages,
+            measures, sort, limit, scope, cursor, max_pages, sql,
         )
 
     def observe(
@@ -205,12 +211,17 @@ def build_mcp(
     else:
         tools = [
             (snapshot_, "snapshot", "Capture current page state: navigation, controls, collections and refs. Example: snapshot(text='Orders', budget=500)"),
-            (open_destination, "open", "Open a URL/app/window or navigate the visible UI to a destination, optionally with sort/filter view state. Example: open(destination='Beauty & Personal Care > Skin Care', view={'sort':{'field':'Price','direction':'desc'}})"),
-            (act_inferred_ref, "act", "Perform one action on a ref from the latest snapshot. Example: act(action={'op':'click','ref':'web-1:r3:n12'})"),
-            (read_rows, "read_rows", "Read, filter, sort or aggregate rows from a collection named by its visible title or handle. Example: read_rows(collection='Orders', columns=['Order','Total'], limit=5)"),
+            (open_destination, "open", "Open a URL/app/window or navigate the visible UI to a destination, optionally with sort/filter view state. Returns a compact receipt unless detail='full'. Example: open(destination='Beauty & Personal Care > Skin Care', view={'sort':{'field':'Price','direction':'desc'}})"),
+            (find_text, "find", "Grep the current page across controls, navigation paths and collection rows; returns compact matches with refs/handles and a copyable next call. Example: find(text='orders')"),
+            (act_inferred_ref, "act", "Perform one action on a ref from the latest snapshot. Returns a compact receipt unless detail='full'. Example: act(action={'op':'click','ref':'web-1:r3:n12'})"),
+            (read_rows, "read_rows", """Read, filter, sort or aggregate rows, or run one read-only SQL SELECT over the extracted table. SQL table names are the collection handle (C1) and normalized title; columns are normalized snake_case keys. Example: read_rows(collection="Orders", sql="SELECT strftime('%m', date) month, SUM(total) total FROM orders GROUP BY month", scope="traverse")"""),
             (run_code, "run", "Run sandboxed async JavaScript with open(), snapshot(), rows(), same-origin static fetchRows(), checkpoint/timeLeft(), fill-only act() and read-only page.evaluate(). Example: return await rows('Orders', {columns:['Order','Total'], limit:5})"),
             (done, "done", "Finish the task with a tagged result. Example: done(result={'answered': 308})"),
         ]
+    if profile == "small" and not compat_v1:
+        tools = [item for item in tools if item[1] != "run"]
+    elif profile != "full":
+        raise ValueError("profile must be full or small")
     for fn, name, description in tools:
         mcp.add_tool(fn, name=name, description=description)
     return mcp, pool
@@ -250,6 +261,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--timing", action="store_true", help="include observe extract/render/core timing measurements in tool output")
     parser.add_argument("--no-desktop", action="store_true", help="disable the native AX/UIA adapter and expose only web surfaces")
     parser.add_argument("--compat-v1", action="store_true", help="advertise the legacy surfaces/open/observe/find/act/wait_for/query/done tool surface")
+    parser.add_argument("--profile", choices=("full", "small"), default="full", help="tool profile; small hides the JavaScript run tool for small local models")
     parser.add_argument("--edge-ranker", default="rules", help="navigation edge ranker: rules or ettin:<model-dir> (default rules)")
 
     # Benchmark harness arguments. `--log` selects harness accounting; the first five mirror demo.mcp_server.
@@ -352,7 +364,7 @@ def main(argv: list[str] | None = None) -> int:
             answer_regex=args.answer_regex,
             require_done=args.answer_schema is not None,
         )
-    mcp, pool = build_mcp(core, recorder=recorder, default_done_schema=args.answer_schema, compat_v1=args.compat_v1)
+    mcp, pool = build_mcp(core, recorder=recorder, default_done_schema=args.answer_schema, compat_v1=args.compat_v1, profile=args.profile)
     if args.start_url:
         opened = pool.submit(core.open, args.start_url).result()
         if "error" in opened:

@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import time
+
 from typing import Any
 from urllib.parse import urlparse
 
 from grounder_tool.server.actions import REF_ACTION_KEYS
 from grounder_tool.server.errors import ServerError
-from grounder_tool.server.inputs import normalize_max_pages, normalize_read_rows_plan
+from grounder_tool.server.find_text import find_text_data
+from grounder_tool.server.inputs import normalize_max_pages, normalize_read_rows_plan, resolve_collection_name
 from grounder_tool.server.navigation import DestinationNavigator, NavigationResult
 from grounder_tool.server.navigation_model import Arrival, Destination, classify_menu_path, parse_destination, parse_view
 from grounder_tool.server.recovery import enrich_error_payload
+from grounder_tool.server.receipts import compact_act_receipt, compact_open_receipt
 from grounder_tool.server.refs import SurfaceState, fingerprint_page, parse_ref
 from grounder_tool.server.semantic import (
     active_view_state,
@@ -19,6 +23,7 @@ from grounder_tool.server.semantic import (
     semantic_collection_names,
 )
 from grounder_tool.server.snapshot import DEFAULT_SNAPSHOT_BUDGET, collection_snapshot, compact_post_state, snapshot_data
+from grounder_tool.server.sql_translate import needs_sql_translation, translate_plan_to_sql
 from grounder_tool.server.traverse import DEFAULT_TRAVERSE_MAX_PAGES
 from grounder_tool.server.waits import wait_until
 
@@ -123,7 +128,6 @@ class SnapshotOperationsMixin:
 
     def _extract_opened_stable(self, state: SurfaceState) -> Any:
         """Wait briefly for post-open client-side navigation chrome to become observable and stable."""
-        import time
         latest = self._extract(state)
         last_fingerprint = ""
         started = time.monotonic()
@@ -141,7 +145,6 @@ class SnapshotOperationsMixin:
 
     def _extract_opened_quick(self, state: SurfaceState) -> Any:
         """Take one short stability sample for scripted explicit URL opens without a three-second receipt wait."""
-        import time
         first = self._extract(state)
         time.sleep(0.1)
         latest = self._extract(state)
@@ -296,8 +299,21 @@ class SnapshotOperationsMixin:
         data["post_state"] = compact_post_state(state, page)
         return data
 
-    def open(self, destination: Any, view: dict[str, Any] | None = None, disposition: str = "current", stability: str = "standard") -> dict[str, Any]:
+    @staticmethod
+    def _detail_value(detail: str) -> str:
+        value = str(detail or "full").casefold()
+        if value not in {"compact", "full"}:
+            raise ServerError("invalid_argument", "detail must be compact or full", {"valid_options": ["compact", "full"]})
+        return value
+
+    def _open_envelope(self, state: Any, data: dict[str, Any], receipt_detail: str) -> dict[str, Any]:
+        if receipt_detail == "compact":
+            data = compact_open_receipt(data)
+        return self._envelope(state.id, state.revision, "open", data, data.get("next_call"))
+
+    def open(self, destination: Any, view: dict[str, Any] | None = None, disposition: str = "current", stability: str = "standard", detail: str = "full") -> dict[str, Any]:
         def impl():
+            receipt_detail = self._detail_value(detail)
             view_request = parse_view(view)
             if self._is_explicit_open_target(destination):
                 target = destination
@@ -318,11 +334,10 @@ class SnapshotOperationsMixin:
                         safety_policy=self.safety_policy, allowed_schemes=self.allowed_schemes,
                         ranker=self.edge_ranker,
                     )
-                    import time
                     result = navigator.apply_view(state, result, view_request, time.monotonic() + 8, explicit_destination)
                 data = self._open_receipt(state, result, explicit_destination, view_request)
                 data["requested_target"] = destination
-                return self._envelope(state.id, state.revision, "open", data, data.get("next_call"))
+                return self._open_envelope(state, data, receipt_detail)
 
             parsed = parse_destination(destination)
             state = self._resolve_surface(None)
@@ -337,13 +352,30 @@ class SnapshotOperationsMixin:
             )
             result = navigator.navigate(state, parsed, view_request)
             data = self._open_receipt(state, result, parsed, view_request)
-            return self._envelope(state.id, state.revision, "open", data, data.get("next_call"))
+            return self._open_envelope(state, data, receipt_detail)
 
-        return self._call("", impl, tool="open", arguments={"destination": destination, "view": view, "disposition": disposition})
+        return self._call("", impl, tool="open", arguments={"destination": destination, "view": view, "disposition": disposition, "detail": detail})
+
+    # ---- grep-like text find -------------------------------------------------------------
+
+    def find_text(self, text: str, surface: str | None = None, k: int = 8) -> dict[str, Any]:
+        def impl():
+            if isinstance(k, bool) or not isinstance(k, int) or not 1 <= k <= 20:
+                raise ServerError("invalid_argument", "k must be an integer between 1 and 20")
+            if not str(text or "").strip():
+                raise ServerError("invalid_argument", "text must be a non-empty search string")
+            state = self._resolve_surface(surface)
+            page = self._extract(state)
+            self.views.remember_handles(state, page, text)
+            data = find_text_data(state, page, text, k)
+            return self._envelope(state.id, state.revision, "find", data)
+
+        probe = surface if isinstance(surface, str) and surface not in {"current", "active"} else ""
+        return self._call(probe, impl, tool="find", arguments={"text": text, "surface": surface, "k": k})
 
     # ---- inferred-ref act --------------------------------------------------------------
 
-    def act(self, action: dict[str, Any]) -> dict[str, Any]:
+    def act(self, action: dict[str, Any], detail: str = "full") -> dict[str, Any]:
         surface = ""
 
         def impl():
@@ -367,12 +399,58 @@ class SnapshotOperationsMixin:
                 surface_id, revision, surface = state.id, state.revision, state.id
             out = self._act_target(surface_id, revision, clean)
             if "error" not in out:
-                out["data"]["normalized_action"] = clean
+                out["data"]["normalized_action"] = self.safety.redact(clean)
+                receipt_detail = self._detail_value(detail)
+                if receipt_detail == "compact":
+                    out["data"] = compact_act_receipt(out["data"])
             return out
 
-        return self._call(surface, impl, tool="act", arguments={"action": action})
+        return self._call(surface, impl, tool="act", arguments={"action": action, "detail": detail})
+
+    def _sql_read_plan(self, page: Any, state: SurfaceState, collection: str, columns: Any, where: Any, group_by: Any, measures: Any, sort: Any, limit: Any, scope: Any, sql: str | None) -> tuple[str, dict[str, Any], str] | None:
+        if sql is None and not needs_sql_translation(group_by):
+            return None
+        if sql is not None:
+            collection_id, normalized = normalize_read_rows_plan(page, collection=collection, scope=scope, state=state)
+            normalized["sql"] = sql
+            if any(value not in (None, "", []) for value in (columns, where, group_by, measures, sort)):
+                normalized.setdefault("interpreted_as", []).append({
+                    "field": "structured_plan", "given": "columns/where/group_by/measures/sort",
+                    "interpreted_as": "ignored", "reason": "an explicit sql SELECT is authoritative",
+                })
+            return collection_id, normalized, sql
+        collection_id, match = resolve_collection_name(page, collection, state)
+        collection_obj = next((item for item in page.collections if item.id == collection_id), None)
+        if collection_obj is None:
+            raise ServerError("unknown_collection", f"unknown collection {collection!r}")
+        handle = str(match.get("handle") or collection_id)
+        translated, plan = translate_plan_to_sql(
+            collection_obj, handle=handle, columns=columns, where=where, group_by=group_by,
+            measures=measures, sort=sort, limit=limit,
+        )
+        normalized = {
+            "collection": collection_id, "collection_match": match, "columns": columns, "where": where,
+            "group_by": group_by, "measures": measures, "sort": sort, "limit": limit,
+            "scope": scope or "traverse", "sql": plan["sql"],
+            "interpreted_as": [*plan["interpreted_as"], {"field": "group_by", "given": group_by, "interpreted_as": plan["sql"], "reason": "SQL-like grouping is executed through the read-only SQL path"}],
+        }
+        return collection_id, normalized, translated
 
     # ---- read_rows ----------------------------------------------------------------------
+
+    def _read_rows_sql(self, state: Any, sql_plan: tuple[str, dict[str, Any], str], scope: str | None, max_pages: int) -> tuple[dict[str, Any], dict[str, Any]]:
+        collection_id, normalized, sql_text = sql_plan
+        normalized["scope"] = scope or "traverse"
+        out = self.sql_query(state.id, collection_id, sql_text, normalized["scope"], max_pages,
+                             collection_match=normalized["collection_match"])
+        return out, normalized
+
+    def _read_rows_structured(self, state: Any, page: Any, request: dict[str, Any], cursor: str | None, max_pages: int) -> tuple[dict[str, Any], dict[str, Any]]:
+        collection_id, normalized = normalize_read_rows_plan(page, state=state, **request)
+        plan = [normalized[key] for key in ("columns", "where", "group_by", "measures", "sort", "limit", "scope")]
+        out = self.query(state.id, collection_id, *plan, cursor, max_pages,
+                         collection_match=normalized["collection_match"])
+        return out, normalized
 
     def read_rows(
         self,
@@ -387,6 +465,7 @@ class SnapshotOperationsMixin:
         scope: str | None = None,
         cursor: str | None = None,
         max_pages: int = DEFAULT_TRAVERSE_MAX_PAGES,
+        sql: str | None = None,
     ) -> dict[str, Any]:
         def impl():
             state = self._resolve_surface(surface)
@@ -394,39 +473,20 @@ class SnapshotOperationsMixin:
             self.views.remember_handles(state, page, "")
             notes = []
             normalized_max_pages = normalize_max_pages(max_pages, notes)
-            collection_id, normalized = normalize_read_rows_plan(
-                page,
-                collection=collection,
-                columns=columns,
-                where=where,
-                group_by=group_by,
-                measures=measures,
-                sort=sort,
-                limit=limit,
-                scope=scope,
-                state=state,
-            )
-            out = self.query(
-                state.id,
-                collection_id,
-                normalized["columns"],
-                normalized["where"],
-                normalized["group_by"],
-                normalized["measures"],
-                normalized["sort"],
-                normalized["limit"],
-                normalized["scope"],
-                cursor,
-                normalized_max_pages,
-                collection_match=normalized["collection_match"],
-            )
+            sql_plan = self._sql_read_plan(page, state, collection, columns, where, group_by, measures, sort, limit, scope, sql)
+            if sql_plan is not None:
+                out, normalized = self._read_rows_sql(state, sql_plan, scope, normalized_max_pages)
+            else:
+                request = {"collection": collection, "columns": columns, "where": where, "group_by": group_by,
+                           "measures": measures, "sort": sort, "limit": limit, "scope": scope}
+                out, normalized = self._read_rows_structured(state, page, request, cursor, normalized_max_pages)
             if notes:
                 normalized["interpreted_as"] = [*notes, *normalized.get("interpreted_as", [])]
             if "error" in out:
                 out["error"] = enrich_error_payload(
                     out["error"],
                     tool="read_rows",
-                    arguments={"collection": collection, "surface": surface, "columns": columns, "where": where, "group_by": group_by, "measures": measures, "sort": sort, "limit": limit, "scope": scope, "cursor": cursor, "max_pages": max_pages},
+                    arguments={"collection": collection, "surface": surface, "columns": columns, "where": where, "group_by": group_by, "measures": measures, "sort": sort, "limit": limit, "scope": scope, "cursor": cursor, "max_pages": max_pages, "sql": sql},
                 )
             out["normalized_plan"] = normalized
             if "error" not in out:
@@ -436,4 +496,4 @@ class SnapshotOperationsMixin:
             return out
 
         probe = surface if isinstance(surface, str) and surface not in {"current", "active"} and not urlparse(surface).scheme else ""
-        return self._call(probe, impl, tool="read_rows", arguments={"collection": collection, "surface": surface, "columns": columns, "where": where, "group_by": group_by, "measures": measures, "sort": sort, "limit": limit, "scope": scope, "cursor": cursor, "max_pages": max_pages})
+        return self._call(probe, impl, tool="read_rows", arguments={"collection": collection, "surface": surface, "columns": columns, "where": where, "group_by": group_by, "measures": measures, "sort": sort, "limit": limit, "scope": scope, "cursor": cursor, "max_pages": max_pages, "sql": sql})

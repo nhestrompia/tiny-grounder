@@ -13,6 +13,7 @@ from grounder_tool.query import run_query, validate_query_plan
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.refs import SurfaceState, fingerprint_page
 from grounder_tool.server.serialization import jsonable
+from grounder_tool.server.sql_rows import execute_sql
 from grounder_tool.server.traverse import (
     CONTINUATION_STOP_REASONS,
     DEFAULT_TRAVERSE_MAX_PAGES,
@@ -41,6 +42,7 @@ class QueryRequest:
     cursor: str | None
     max_pages: int
     collection_match: dict[str, Any] | None
+    sql: str | None = None
 
 
 class QueryOperationsMixin:
@@ -128,15 +130,16 @@ class QueryOperationsMixin:
         initial_page = self._extract(state)
         initial_collection = find_collection(initial_page, request.collection)
         # Reject malformed plans and unknown headers before any pager control is dispatched.
-        validate_query_plan(
-            initial_collection,
-            list(request.columns or []),
-            list(request.where or []),
-            list(request.group_by or []),
-            list(request.measures or []),
-            list(request.sort or []),
-            request.limit,
-        )
+        if request.sql is None:
+            validate_query_plan(
+                initial_collection,
+                list(request.columns or []),
+                list(request.where or []),
+                list(request.group_by or []),
+                list(request.measures or []),
+                list(request.sort or []),
+                request.limit,
+            )
         return state, canonical, cursor_state, initial_page, initial_collection
 
     def _cached_population(
@@ -307,13 +310,31 @@ class QueryOperationsMixin:
             self.cursors.discard(request.cursor)
         return None
 
+
+    def _sql_data(self, merged: Collection, traversal: dict[str, Any], request: QueryRequest) -> dict[str, Any]:
+        handle = str((request.collection_match or {}).get("handle") or merged.id)
+        data = execute_sql(merged, str(request.sql), handle=handle, title=merged.label)
+        coverage = {key: value for key, value in traversal.items() if not key.startswith("_")}
+        coverage.setdefault("seen", len(merged.rows))
+        coverage.setdefault("complete", True)
+        data["coverage"] = coverage
+        data["partial"] = not bool(coverage.get("complete", True))
+        data["answerability"] = {
+            "definitive": bool(coverage.get("complete", True)),
+            "winner_definitive": bool(coverage.get("complete", True)),
+            "reason": "complete population coverage" if coverage.get("complete", True) else "partial population coverage; SQL results are evidence only",
+        }
+        data["scope"] = {"requested": request.scope, "max_pages": request.max_pages, "traverse_row_limit": DEFAULT_TRAVERSE_ROW_LIMIT}
+        data["source_collection"] = {"id": merged.id, "title": merged.label, "rows": len(merged.rows)}
+        return data
+
     def _query_impl(self, request: QueryRequest) -> dict[str, Any]:
         state, canonical, cursor_state, initial_page, initial_collection = self._prepare_query(request)
         page, merged, traversal = self._population_for_scope(
             state, request, cursor_state, initial_page, initial_collection
         )
         self._check_global_coverage(request, traversal)
-        data = self._query_data(page, merged, traversal, request)
+        data = self._sql_data(merged, traversal, request) if request.sql is not None else self._query_data(page, merged, traversal, request)
         next_cursor = self._continuation_cursor(state, request, canonical, merged, traversal, data)
         return self._envelope(request.surface, state.revision, "query", data, next_cursor)
 
@@ -335,6 +356,21 @@ class QueryOperationsMixin:
         request = QueryRequest(
             surface, collection, columns, where, group_by, measures, sort,
             limit, scope, cursor, max_pages, collection_match,
+        )
+        return self._call(surface, lambda: self._query_impl(request))
+
+    def sql_query(
+        self,
+        surface: str,
+        collection: str,
+        sql: str,
+        scope: str = "traverse",
+        max_pages: int = DEFAULT_TRAVERSE_MAX_PAGES,
+        collection_match: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        request = QueryRequest(
+            surface, collection, None, None, None, None, None,
+            None, scope, None, max_pages, collection_match, sql,
         )
         return self._call(surface, lambda: self._query_impl(request))
 

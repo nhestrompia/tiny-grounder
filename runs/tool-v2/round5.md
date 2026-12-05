@@ -497,3 +497,90 @@ The focused forgiveness/snapshot-first/destination-matching suites reached **51 
 - Fuzzy (edit-distance) leaf matches auto-resolve only for dropped-letter typos (`Accnt` → `Accent`). Letter substitutions such as `Shorts` vs `Shirts` can name a different real category, so they now return candidates instead of silently navigating (`_AUTO_LEAF_SCORE` gate + regression test). Naive caller (24/24, 0 dead ends) and replay (141 rows, 0 dead ends) unchanged.
 - `tools/local_agent_bench.py`: the official WebArena evaluator is now authoritative for `success`/`outcome` in `summary.md` (`apply_official_scores`), and the summary covers every run in the output directory. This fixes wa-273 spot runs scored 1.0 officially but shown as `wrong_answer`.
 - Full suite after review fixes: **1233 passed, 2 skipped in 484.6 s**.
+
+## Round 5d: SQL over rows, grep-find, compact receipts, and the small-model profile
+
+### What changed
+
+1. **Read-only SQL over extracted rows.** `read_rows` now accepts `sql` as a string. The server first populates the same collection population that structured reads would use (including bounded pager traversal), copies it into an immutable in-memory SQLite table, and executes exactly one read-only `SELECT`. The handle and normalized collection title are both valid table names; column names are normalized snake_case keys backed by typed date/number values. SQLite `strftime`, `SUM`/`COUNT`/`AVG`, `ORDER BY`, and `LIMIT` therefore work on Magento-style dates and currency cells. Safety is enforced before execution with SQLite's authorizer (writes, schema mutation, `ATTACH`, transactions, and extension loading are denied), plus a single-statement check, a 1,000-row output cap, a 200,000-step/2-second progress limit, and 500-character cell truncation. SQL errors include SQLite's message, the actual tables and typed columns, and a copyable corrected example.
+2. **Mongo/SQL-shaped structured input is interpreted instead of rejected.** `$gte`/`$lte` operator dictionaries collapse to ranges, `$between` and `$date_in_period` spellings are accepted, `{sum: "Order Total"}`/`{total: "sum"}` measure objects normalize, Mongo-style `-1`/`1` sort directions normalize, and common sort object shapes are accepted. SQL-like grouping such as `month(Date)` or `strftime('%m', Date)` is translated into the same read-only SQL path. A grouped query that also projects non-grouped columns drops those columns with an `interpreted_as` note instead of hard-failing. A page-level report filter such as `where={"year": 2023}` now returns an `unknown_column` recovery that identifies the report's Period/From/To controls and, when possible, supplies a copyable fill call for the requested year.
+3. **`find(text)`** greps the current page's controls, discovered navigation paths, and visible collection rows. Matches are compact (`type`, text, parent/path, ref or collection handle, score, and a copyable `open`/`act`/`read_rows` call). Strong matches produce `status="ok"` plus `next_call`; context-only or fuzzy evidence is marked `near_matches` without pretending that there is one authoritative next action. Parent-context evidence is capped so footer/page ancestry cannot drown out direct label matches.
+4. **Compact action receipts by default.** Successful `open` and `act` calls now default to `detail="compact"`: status, URL/title, what changed, a slim collection descriptor, the first relevant row when available, copyable next calls/errors, and bounded handles. The handles now include up to four input-ish controls as well as collections and navigation, so a compact login or report-filter receipt still contains executable refs. `detail="full"` preserves the old diagnostic payload. Fill receipts redact registered secret values.
+5. **Small-model profile.** The server accepts `--profile small`; this profile advertises `snapshot`, `open`, `find`, `act`, `read_rows`, and `done`, and hides the JavaScript `run` tool. `tools/local_agent_bench.py` has `--grounder-profile` and defaults the local grounder arm to `small`. In the full profile, sandbox errors caused by `document`/`window` now state plainly that there is no page DOM in the sandbox and show the `rows()`/`fetchRows()` equivalents.
+6. **Lenient `done`.** Terminal answers accept stringified JSON objects, case-insensitive `task_type`/`status` spellings, plain-string retrieved items where the schema expects an array, and null/empty-array coercion appropriate to the task type. Every coercion is surfaced in `interpreted_as`; contradictory schemas and values still fail with corrected examples.
+
+### Focused and regression verification
+
+Round-5d focused tests cover SQL aggregation/date typing/output caps, non-SELECT/multiple-statement/ATTACH/PRAGMA rejection, schema-bearing SQL errors, Mongo operators and measures, SQL-like month grouping, page-level report date filters, lenient done coercions, end-to-end SQL execution, find matches and weak-context behavior, compact/full receipts, control handles, secret redaction, DOM-less `run` errors, literal escaping, and profile tool exposure: **15 passed in 18.56 s** (`runs/tool-v2/round5d-targeted-pytest.log`).
+
+Final full suite: **1,248 passed, 4 skipped in 511.74 s** (`uv run pytest -q`; log `runs/tool-v2/round5d-pytest.log`). The previous round's baseline was 1,233 passed / 2 skipped.
+
+Final naive-caller audit (`runs/tool-v2/naive-caller.json`):
+
+```json
+{
+  "dead_end_count": 0,
+  "positive_acceptance_rate": 1.0,
+  "positive_accepted_or_interpreted": 29,
+  "positive_variants": 29,
+  "negative_helpful_rejections": 5,
+  "negative_variants": 5
+}
+```
+
+The 29 positive variants now include direct SQL aggregation, Mongo-style ranges and measures, SQL-like month grouping, and `find`. Final explore128 replay (`runs/tool-v2/explore128-error-replay.md`): **141 rows, 0 dead ends** — 125 now interpreted, 6 now succeed, 6 return helpful errors with copyable fixes, and 4 return helpful errors with options.
+
+### Receipt-size measurements
+
+Measured live on the wa-273 shop path and wa-335 login/orders path (`runs/tool-v2/receipt-size-5d.json`):
+
+| path/receipt | compact chars | full chars | reduction |
+|---|---:|---:|---:|
+| wa-273 filtered open | 2,393 | 5,940 | 59.7% |
+| wa-335 orders open | 1,634 | 3,837 | 57.4% |
+| wa-335 compact path median | 1,333.5 | — | — |
+
+A simple click receipt in the live qwen run was 358 chars. Compact receipts are still richer than Playwright MCP's ~230-char URL/title response because they retain executable handles, collection state, interpretation notes, and failure evidence. The six-tool small-profile schema in the bench transcripts is 4,378 chars / ≈1,094 tokens; SQL examples and `find` increased the first-prompt cost relative to Round 5c even though `run` is hidden, so further schema compression remains desirable.
+
+### Live WebArena SQL checks
+
+State was reset with `uv run python -m tools.webarena_smoke16 ensure-state` before live checks.
+
+- **wa-332-style shop orders** (`runs/tool-v2/wa332-round5d-sql-success.json`): after login and opening My Orders, SQL aggregated the complete extracted population (37 rows across 4 pages, `complete=true`) into `[('01', 572.88, 2), ('02', 1354.03, 4), ('03', 83.31, 2)]` for month/total/order-count.
+- **wa-6-style admin bestsellers** (`runs/tool-v2/wa6-round5d-receipts.json`): opened REPORTS > Bestsellers, applied Period=Year and the 2023 From/To report controls, clicked Show Report, and executed SQL over the extracted report. The direct `where={"year": 2023}` probe correctly returned `unknown_column` plus Period/From/To refs and a copyable date-fill recovery. SQL returned typed rows headed by `Sprite Yoga Strap 6 foot` (order quantity 4) and `Ida Workout Parachute Pant-29-Purple` (3).
+- **wa-345 reviews traversal probe** (`runs/tool-v2/wa345-round5d-receipts.json`): MARKETING > User Content > Reviews is reachable after hover discovery, but traversal is not yet complete. The April count query returned 341 rows while explicitly reporting `complete=false`, `stop_reason=lost_next`, and 341/351 advertised rows after page 18. The official count is 351; the important part is that the SQL layer did not present partial evidence as definitive. This is a traversal coverage bug, not a SQLite/type bug.
+
+### qwen3:8b spot check
+
+Commands used the local bench with `--webarena-dev --models qwen3:8b --arms grounder --max-turns 25 --max-wall-seconds 600 --request-timeout 300 --think --out runs/local-agent/spot-5d`; state was reset before each task invocation. Because the first wa-332/wa-345 repeats started while the final compact-receipt/find hardening was still being landed, one additional final-code repeat (`__2`) was run for those two tasks. The pre-hardening repeats remain in the same output directory but are not the basis for the conclusions below.
+
+| final run | official score/status | harness outcome | calls | error calls | total tokens | wall s | terminal behavior |
+|---|---|---|---:|---|---:|---:|---|
+| wa-332 `__2` | 0.0 / failure | wrong_answer | 6 | 1 (`unknown_collection`) | 20,612 | 160.7 | `done` |
+| wa-345 `__2` | 0.0 / failure | wrong_answer | 6 | 0 | 22,321 | 174.6 | `done` |
+| wa-6 `__0` | 0.0 / failure | wrong_answer | 4 | 1 (`unknown_column`) | 13,348 | 123.5 | `done` |
+| wa-6 `__1` | 0.0 / failure | textual_final | 7 | 3 (`unknown_column`) | 55,048 | 275.6 | text-only final, no `done` |
+
+Important observations:
+
+- The small profile was active: both `tools_offered` and `server_tools` were exactly `snapshot`, `open`, `find`, `act`, `read_rows`, `done`; `run` was absent.
+- qwen's wa-332 SQL had the intended SQLite shape on the first attempt: `strftime('%m', order_date)`, `SUM(total_amount - shipping_cost)`, a date range, and `GROUP BY month`. It failed with `unknown_collection` only because the browser was on Magento's guest “Orders and Returns” form, not the authenticated My Orders collection. The live receipt had no collections to offer, so this was a navigation/authentication failure rather than a SQL-shape rejection.
+- The wa-332 final run also exercised lenient done: qwen supplied `retrieved_data: null` for a RETRIEVE answer, and the server accepted it as `[]` with an explicit `interpreted_as` note instead of `invalid_result`.
+- wa-345 failures were menu-discovery failures. qwen asked for `Reviews`, received only weak/near matches because the review entries are hidden inside the hover-dependent MARKETING menu, wandered SALES/ORDERS/CUSTOMERS, and stopped. It made zero tool-shape errors.
+- wa-6 failures were wrong-location reads. qwen followed weak “By Products”/dashboard-widget candidates, then requested Product/Sales or Product/Quantity columns from dashboard tables whose actual columns were Customer/Items/Total or Title/Price. The `unknown_column` recoveries were correct, but the model treated them as terminal instead of continuing to REPORTS > Bestsellers.
+- Official WebArena scores remained **0.0/failure** for these final qwen runs. The useful conclusion is narrower but important: the large class of Round-5d input-shape failures is gone or recoverable in the paths exercised; qwen's remaining failures are primarily navigation, authentication, and stopping behavior.
+
+### Remaining Round-5d risks
+
+1. **Hidden-menu/semantic navigation is still the dominant small-model blocker.** “Reviews” does not lexically map to MARKETING before hover discovery, and “Top Selling Products” does not lexically map to Bestsellers. Low-score nearest candidates can still be distracting (for example zero-score unrelated menu items); suppressing or replacing those suggestions with safer exploration actions is a follow-up.
+2. **Authentication state complicates shop tasks.** `ensure-state` invalidates the server-side shopping session even though the storage-state file contains cookies. The task text gives re-authentication credentials, but qwen did not use them reliably. A scripted login fixture would make future shop spot checks measure retrieval rather than re-login behavior.
+3. **Traversal completeness is not guaranteed on all Magento grids.** wa-345 loses the next control at page 18 (341/351 rows). SQL correctly marks such results partial/non-definitive, but complete answers need a more robust pager strategy.
+4. **Compact receipts are a trade-off.** They are much smaller and retain the most useful handles, but immediate post-action control extraction can occasionally be empty after a navigation; `snapshot`/`find` remains the recovery. Full detail is still available with `detail="full"`.
+5. **SQL is only as complete as extraction.** SQL itself is deterministic and read-only, but aggregation correctness depends on the collection population traversal and type inference. First-prompt schema cost also increased; concise small-profile schemas are a worthwhile next optimization.
+
+## Round 5d review fixes
+
+- `read_rows` split into `_read_rows_sql` / `_read_rows_structured`; `open` shares `_open_envelope`; inline `import time` statements hoisted.
+- SQL sandbox reviewed: in-memory DB, authorizer allows only SELECT/READ/FUNCTION (denies PRAGMA, ATTACH, writes, recursive CTEs, `load_extension`), single statement, step/time limits, truncation flag.
+- Known debt: several pre-existing functions still exceed ~40 lines and grew slightly this round (`inputs._normalize_column_references` 55, `inputs._normalize_one_measure` 50, `core.done` 48, `mcp_app.build_mcp` 165).
+- After review: full suite **1248 passed, 4 skipped**; naive caller 29/29, 5/5, 0 dead ends; replay 141 rows, 0 dead ends.

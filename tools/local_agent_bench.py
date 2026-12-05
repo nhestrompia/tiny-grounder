@@ -100,6 +100,7 @@ class AgentOptions:
     temperature: float = 0.0
     result_chars: int = MAX_RESULT_CHARS
     think: bool = False
+    grounder_profile: str = "small"
 
 
 @dataclass(frozen=True)
@@ -687,10 +688,10 @@ async def mcp_client(params: StdioServerParameters) -> Iterable[Any]:
             yield session
 
 
-def grounder_params(task: BenchTask, logs_dir: Path, run_id: str) -> StdioServerParameters:
+def grounder_params(task: BenchTask, logs_dir: Path, run_id: str, profile: str = "small") -> StdioServerParameters:
     args = [
         "-m", "grounder_tool.server.mcp_app", "--start-url", task.start_url,
-        "--no-desktop", "--settle-ms", "20",
+        "--no-desktop", "--settle-ms", "20", "--profile", profile,
     ]
     if task.allow_actions:
         args.append("--allow-actions")
@@ -736,7 +737,7 @@ class CdpBrowser:
 
 
 @asynccontextmanager
-async def arm_session(arm: str, task: BenchTask, logs_dir: Path, run_id: str) -> Iterable[Any]:
+async def arm_session(arm: str, task: BenchTask, logs_dir: Path, run_id: str, grounder_profile: str = "small") -> Iterable[Any]:
     logs_dir.mkdir(parents=True, exist_ok=True)
     browser: CdpBrowser | None = None
     if arm == "pw-mcp":
@@ -744,7 +745,7 @@ async def arm_session(arm: str, task: BenchTask, logs_dir: Path, run_id: str) ->
         endpoint = await browser.start()
         params = playwright_params(endpoint, logs_dir)
     elif arm == "grounder":
-        params = grounder_params(task, logs_dir, run_id)
+        params = grounder_params(task, logs_dir, run_id, grounder_profile)
     else:
         raise ValueError(f"unknown arm {arm!r}")
     try:
@@ -795,7 +796,7 @@ async def run_one(
     transcript = Transcript(logs_dir / f"{ctx.run_id}.transcript.jsonl")
     started = time.monotonic()
     try:
-        async with arm_session(ctx.arm, task, logs_dir, ctx.run_id) as session:
+        async with arm_session(ctx.arm, task, logs_dir, ctx.run_id, options.grounder_profile) as session:
             listed = await session.list_tools()
             specs, synthetic_done = add_terminal_tool(specs_from_mcp(listed.tools))
             result = await run_agent(task, session, specs, synthetic_done, ollama, ctx, options, transcript)
@@ -992,7 +993,7 @@ async def run_benchmark(args: argparse.Namespace) -> Path:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:6]
         out_dir = REPO / "runs/local-agent" / stamp
     out_dir.mkdir(parents=True, exist_ok=True)
-    options = AgentOptions(args.max_turns, args.max_wall_seconds, args.request_timeout, args.temperature, think=args.think)
+    options = AgentOptions(args.max_turns, args.max_wall_seconds, args.request_timeout, args.temperature, think=args.think, grounder_profile=args.grounder_profile)
     ollama = OllamaChat(args.ollama_url)
     await asyncio.to_thread(warm_models, ollama, args.models)
     rows: list[dict[str, Any]] = []
@@ -1047,6 +1048,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--request-timeout", type=float, default=120.0)
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--think", action="store_true", help="enable Ollama thinking for models that support it (off by default)")
+    parser.add_argument("--grounder-profile", choices=("small", "full"), default="small", help="grounder tool profile; small hides run (default)")
     parser.add_argument("--webarena-dev", action="store_true",
                         help="use the frozen dev-only explore128 task list; do not read the locked test split")
     parser.add_argument("--webarena-tasks", default=str(WA_TASKS))

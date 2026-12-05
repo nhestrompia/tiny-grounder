@@ -15,7 +15,7 @@ from grounder_tool.server.actions import action_alternatives, REF_ACTION_KEYS, n
 from grounder_tool.server.adapter import AdapterError, SurfaceAdapter
 from grounder_tool.server.collection_identity import remember_collection_aliases
 from grounder_tool.server.code_mode import run_script
-from grounder_tool.server.completion import corrected_answer_example, interpret_common_done_shape, normalise_done, validate_answer_schema
+from grounder_tool.server.completion import corrected_answer_example, interpret_common_done_shape, lenient_answer_value, normalise_done, validate_answer_schema
 from grounder_tool.server.snapshot import compact_post_state
 from grounder_tool.server.snapshot_first import SnapshotOperationsMixin
 from grounder_tool.server.query_api import QueryOperationsMixin
@@ -606,8 +606,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             validated = normalise_done(result)
             corrected = False
             field_errors: list[dict[str, Any]] = []
+            schema_notes: list[dict[str, Any]] = []
             if answer_schema is not None and validated["type"] == "answered":
-                value, field_errors, corrected = validate_answer_schema(validated["value"], answer_schema)
+                lenient_value, schema_notes = lenient_answer_value(validated["value"], answer_schema)
+                value, field_errors, corrected = validate_answer_schema(lenient_value, answer_schema)
+                corrected = corrected or lenient_value != validated["value"]
                 validated["value"] = value
                 if field_errors:
                     exact = "; ".join(
@@ -632,8 +635,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             surface = active["id"] if active else ""
             revision = self.states.get(surface, SurfaceState(surface, "", "")).revision if active else 0
             data = {"acknowledged": True, "result": validated}
-            if interpretation_note is not None:
-                data["interpreted_as"] = [interpretation_note]
+            notes = [interpretation_note] if interpretation_note is not None else []
+            notes.extend(schema_notes)
+            if notes:
+                data["interpreted_as"] = notes
             if answer_schema is not None:
                 data["schema_validated"] = validated["type"] == "answered"
                 data["corrected"] = corrected

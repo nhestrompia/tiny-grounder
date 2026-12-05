@@ -142,6 +142,15 @@ def _script_error(detail: str, script: str) -> dict[str, Any]:
     if isinstance(line, int) and 0 < line <= len(lines):
         failing_line = lines[line - 1].strip()
         out["failing_line"] = failing_line
+    if re.search(r"\b(document|window)\b.*is not defined", first):
+        out["no_page_dom"] = True
+        out["message"] = (
+            f"{first}. The sandbox has no browser page DOM: document and window do not exist. "
+            "Use rows() for rows on the current page or fetchRows() for static same-origin HTML."
+        )
+        out["corrected_example"] = "return await rows('Products', {scope: 'traverse', limit: 100})"
+        out["fetch_rows_example"] = "return await fetchRows(url, 'Products', {limit: 100})"
+        out["api_signature"] = API_SIGNATURES["rows"]
     for wrong, (right, example) in API_CORRECTIONS.items():
         if re.search(rf"\b[\"']?{re.escape(wrong)}[\"']?\s+is not defined\b", first):
             out["corrected_example"] = _specific_api_correction(wrong, right, example, failing_line)
