@@ -9,7 +9,7 @@ for task in $TASKS; do
   for arm in grounder pw-mcp; do
     uv run --quiet python -m tools.webarena_smoke16 ensure-state >> "$LOG" 2>&1 || { echo "RESET_FAILED $task $arm" >> "$LOG"; exit 1; }
     uv run --quiet python tools/local_agent_bench.py --webarena-dev --task-ids "$task" --models qwen3:8b --arms "$arm" \
-      --repeats 1 --max-turns 25 --max-wall-seconds 600 --think --out "$OUT" >> "$LOG" 2>&1
+      --repeats 1 --max-turns 25 --max-wall-seconds 600 --request-timeout "${REQUEST_TIMEOUT:-300}" --think --out "$OUT" >> "$LOG" 2>&1
     echo "DONE $task $arm" >> "$LOG"
   done
 done
