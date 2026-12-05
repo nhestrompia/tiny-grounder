@@ -584,3 +584,79 @@ Important observations:
 - SQL sandbox reviewed: in-memory DB, authorizer allows only SELECT/READ/FUNCTION (denies PRAGMA, ATTACH, writes, recursive CTEs, `load_extension`), single statement, step/time limits, truncation flag.
 - Known debt: several pre-existing functions still exceed ~40 lines and grew slightly this round (`inputs._normalize_column_references` 55, `inputs._normalize_one_measure` 50, `core.done` 48, `mcp_app.build_mcp` 165).
 - After review: full suite **1248 passed, 4 skipped**; naive caller 29/29, 5/5, 0 dead ends; replay 141 rows, 0 dead ends.
+
+## Round 5e: forgiving SQL, row actions, stale-ref identity, and terminal answers
+
+### What changed
+
+1. **Forgiving SQL identifier resolution.** `read_rows(sql=...)` now treats the query as belonging to one extracted collection. A single unknown `FROM`/`JOIN` spelling such as `Products`, `product_showcases`, `customer_orders`, or `Orders` is rewritten to the real SQLite table with an `sql.table` note. When the supplied `collection` itself is invented, the server first tries the SQL table as a collection name and then scores visible collections by title plus column evidence; unique matches are interpreted with notes, ties return candidates with copyable `read_rows` calls, and no-match cases return available collections plus copyable `open`/`read_rows` calls. Missing SQL columns are corrected only when one clearly unique fuzzy match exists (`date` → `order_date` with an `sql.column` note). Otherwise the error contains the SQLite message, typed schema, nearest columns, and a copyable corrected/example SQL call. Names defined by SQL CTEs remain local tables and are never mistaken for invented collection spellings.
+2. **Structured unknown-column recovery.** `where`/`sort`/`columns` references that are not row fields now report nearest available columns, matching collections that do have the field, a fallback `read_rows` call without the unknown constraint, and explicit evidence about whether a same-named visible page filter exists. When a visible facet exists, the recovery includes its control refs/copyable act calls and an `open(view=...)` call. When it does not, the receipt now says so explicitly instead of implying one.
+3. **Row-scoped and verb-shaped actions.** Refs such as `C1_row_1:btn_add_to_cart` and `C1_row1`, `product_ref`/`row_ref` forms, and `{row: n, collection: C1, label/op: ...}` resolve to a control inside that visible row. Unknown verb ops such as `add_to_cart`, `remove`, and `clear` map to the best matching control with an interpretation note. Ambiguous or absent controls return the row/page's real controls with copyable `act` calls; nothing is dispatched on those errors.
+4. **Recorded reference identity.** Every ref handed out now records stable visible identity: role, label, context, tag, href, group, and row membership when known. A stale ref first requires exact role/label/context/tag/href/group identity; if extraction context changed, it can still rebind through the recorded identity only when the current page has one clearly best candidate (for example the same exact label plus href, or row membership evidence). Gone or ambiguous targets fail with fresh candidate controls and copyable calls. Compact action receipts retain `target_ref` and re-resolution metadata.
+5. **More lenient terminal answers.** `done` now parses stringified JSON answer objects, uppercases enum spellings, coerces a contradictory `task_type` to the host schema's single enum when status/data are otherwise consistent, drops forbidden non-null `retrieved_data` for null schemas with a note, converts `[null]` to `[]`, wraps one plain string as one retrieved item, and lets schema validation stringify numeric retrieved items. Truly contradictory answers still return `invalid_result` with field errors and a copyable corrected `done` call.
+
+### Focused and offline verification
+
+- Round-5e/5d focused tests on final code: **26 passed in 17.40 s**; the full-suite result below is authoritative for all regression coverage.
+- Final naive-caller audit (`runs/tool-v2/naive-caller-5e.json`): **39/39 positive variants accepted or interpreted, 7/7 negative variants helpful, 0 dead ends**.
+- Final explore128 replay (`runs/tool-v2/explore128-error-replay.md`): **141 rows, 0 dead ends** — 130 now interpreted, 6 now succeed, 4 helpful errors with options, and 1 helpful error with a copyable fix.
+- The exact 24 qwen3 Round-5d error calls were extracted from `runs/local-agent/webarena-dev-qwen3-5d` and replayed through current offline surrogates using the real dev-task answer schemas (`runs/tool-v2/round5d-qwen-error-replay-5e.json`). Result: **14 interpreted, 10 helpful errors, 0 dead ends**.
+
+Before/after for those 24 calls:
+
+| original class | count | Round-5e result |
+|---|---:|---|
+| `read_rows unknown_collection` | 4 | 1 interpreted; 1 truthful absent-`Cart` helpful error; 2 reach a more precise `invalid_sql` recovery for the absent `total_amount` column |
+| `read_rows invalid_sql` | 3 | all interpreted (invented table and fuzzy `date` correction) |
+| `read_rows unknown_column` | 4 | all remain helpful `unknown_column` errors with nearest columns/fallbacks; these are absent semantic fields (`capacity`, `results`, `uses`, `frequency`), not spelling mistakes the server should invent |
+| `act invalid_argument` / `act invalid_ref` | 5 | all interpreted as row-scoped or verb-shaped control clicks |
+| `act stale_ref` | 3 | helpful errors with fresh alternatives; these are legacy refs whose identities were never recorded before Round 5e |
+| `done invalid_result` | 5 | all interpreted through task-type, null-row, forbidden-data, or stringified-answer coercion |
+
+The 10 remaining helpful errors are intentional rather than dead ends: the surrogate `capacity` case points at a visible Capacity filter; absent columns list nearest columns and a fallback; absent `Cart` explains that no such collection is visible; `total_amount` is not a safe unique correction for `Order`/`Order Total`; and the three pre-Round-5e stale refs have no recorded original identity to rebind safely.
+
+### Live WebArena checks
+
+State was reset with `uv run python -m tools.webarena_smoke16 ensure-state` before the final live run. Receipts are in `runs/tool-v2/round5e-live-checks.json`.
+
+- On the shop Men category, `act({"op":"click","ref":"C1_row_1:btn_add_to_cart"})` was interpreted as clicking the live `Add to Cart` ref `web-1:r1:n29` in row 1 (`row_key=30532`) and dispatched successfully.
+- On My Orders, `read_rows("Orders", sql="SELECT MAX(date) AS latest_date FROM customer_orders", scope="traverse")` rewrote the invented `customer_orders` table to `c1` with an `sql.table` note and returned `2023-05-17` over 37 extracted source rows.
+
+### qwen3:8b spot checks
+
+State was reset before each task invocation. wa-202/wa-284 used `runs/local-agent/spot-5e`; their observed paths do not exercise the later orthogonal hardening for absent-filter wording, SQL CTE names, href-based stale tie-breaks, or internal refactors. The first wa-793 run in that directory predated the final compact `C1_row1` spelling fix, so wa-793 was rerun with final code in `runs/local-agent/spot-5e-final`; the table uses that final rerun. Official WebArena scoring remained 0.0/failure for every repeat.
+
+| run | official score/status | harness outcome | calls | error calls | total tokens | wall s | terminal |
+|---|---|---|---:|---|---:|---:|---|
+| wa-793 `__0` | 0.0 / failure | wrong_answer | 6 | 2 (`unknown_collection`, `unknown_control`) | 4,937 | 148.7 | `done` |
+| wa-793 `__1` | 0.0 / failure | wrong_answer | 6 | 2 (`unknown_collection`, `unknown_control`) | 4,937 | 139.9 | `done` |
+| wa-202 `__0` | 0.0 / failure | wrong_answer | 4 | 2 (`unknown_collection`, `invalid_sql`) | 18,654 | 166.6 | `done` |
+| wa-202 `__1` | 0.0 / failure | textual_final | 3 | 2 (`unknown_collection`, `invalid_sql`) | 18,423 | 152.0 | text-only final |
+| wa-284 `__0` | 0.0 / failure | wrong_answer | 6 | 1 (`unknown_column`) | 34,230 | 282.8 | `done` |
+| wa-284 `__1` | 0.0 / failure | wrong_answer | 4 | 0 | 15,471 | 183.1 | `done` |
+
+Important observations:
+
+- **wa-793:** `FROM Products` now succeeds with an `sql.table` note, both `C1_row1` and `C1_row_1` spellings dispatch the row's Add to Cart control, and `done` accepts/coerces qwen's `MUTATE` answer to the host schema's single `RETRIEVE` enum with a note. The remaining `Cart` and `clear` errors are truthful: no cart collection/clear control was visible. They carry candidates/copyable controls rather than dead-ending.
+- **wa-202:** qwen issued dependent `open` and `read_rows` calls in parallel, then queried the dashboard because the hover/menu-driven admin Orders page was never reached. The resulting `unknown_collection`/`invalid_sql` errors contain the intended `open` recovery or real dashboard schema. This is still navigation failure, not SQL syntax rejection. One repeat ended as text-only final despite the server accepting lenient `done` shapes.
+- **wa-284:** qwen followed the recovery from the wrong `Shoes > Storage` destination to `Home & Kitchen > Storage & Organization`. In one repeat the absent `Capacity` column produced a helpful recovery and qwen copied the fallback title/price read, but then chose the cheapest visible item without proving the 12-pair constraint; in the other it made zero tool errors and incorrectly concluded `NOT_FOUND_ERROR`. Product capacity is semantic detail text, not currently an extracted row column or visible filter.
+- Across all final spot repeats, first-call validity stayed 1.00, invalid JSON/hallucinated/schema-invalid/textual tool calls stayed 0, and there were no malformed-action dead ends.
+
+### Full suite
+
+`uv run pytest -q`: **1259 passed, 4 skipped in 476.68 s (0:07:56)**. The log is `runs/tool-v2/round5e-pytest.log`. Baseline was 1248 passed/4 skipped; the net +11 passes come from the new Round-5e coverage and updated replay coverage.
+
+### Remaining Round-5e risks
+
+1. **Hidden-menu/semantic navigation is still the primary blocker.** Admin Orders/Reviews-style destinations behind hover menus and semantically mismatched labels are not solved by input forgiveness. Dependent parallel calls can also race navigation with reads; models still need to sequence open → observe/read.
+2. **SQL results are not row-action identity.** SQL over visible rows returns values, not source row keys/refs. A model can infer `row_1` incorrectly when SQL ordering differs from visible row order. Carrying source row identity through SQL output is a useful follow-up.
+3. **Semantic product attributes are outside the row schema.** Capacity, use count, and similar facts may live in product detail text rather than collection columns or visible facets. Recovery now tells the truth, but cannot manufacture the constraint.
+4. **Legacy stale refs cannot always be saved.** Refs issued before identity recording have no trustworthy original identity; the server correctly returns fresh nearby controls instead of guessing. Newly issued refs carry identity metadata.
+5. **Fuzzy correction is deliberately conservative.** It rewrites only unique high-confidence table/column/control matches. Ambiguous semantic cases still require the model to copy one of the supplied candidates.
+6. **Extraction completeness still bounds SQL correctness.** The SQL engine is deterministic, but aggregates over partial traversal remain partial and are marked as such; complete pager coverage remains separate work.
+
+## Round 5e review fixes
+
+- Stale-ref rebinding: a ref recorded inside a collection row (row key/text) never rebinds to a control in a different row or outside any row; regression test fails without the guard (wrong item would be added to cart) and passes with it.
+- Bench: `--grounder-rules FILE` appends task-agnostic behavior rules to the grounder arm's system prompt only (`runs/local-agent/prompts/m2-rules.txt`); driver passes `EXTRA_ARGS`.
+- After review: full suite **1260 passed, 4 skipped**; naive caller 39/39, 7/7, 0 dead ends; replay 141 rows, 0 dead ends.

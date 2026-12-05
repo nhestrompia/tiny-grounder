@@ -16,6 +16,7 @@ from typing import Any, Callable
 
 from grounder_tool.server.core import GrounderCore
 from grounder_tool.server.web import WebAdapter
+from tests.test_server_round5e import StaticAdapter, orders_page, product_page
 from tests.test_server_snapshot_first import NavigationHandler
 
 REPO = Path(__file__).resolve().parents[1]
@@ -56,34 +57,7 @@ def run_checks() -> dict[str, Any]:
         assert "error" not in core.open(f"{base}/")
         assert "error" not in core.open("Beauty & Personal Care > Skin Care")
 
-        for name, collection in (
-            ("collection visible title", "Products"),
-            ("collection composite title", "Skin Care / Products"),
-            ("collection unique kind", "table"),
-        ):
-            record(name, True, lambda collection=collection: core.read_rows(collection, columns=["Name"], limit=1))
-        record("operator >= alias", True, lambda: core.read_rows("Products", where=[{"column": "Price", "operator": ">=", "value": 10}], limit=1))
-        record("operator gte alias", True, lambda: core.read_rows("Products", where=[{"column": "Price", "op": "gte", "value": 10}], limit=1))
-        record("operator at_least alias", True, lambda: core.read_rows("Products", where=[{"column": "Price", "op": "at_least", "value": 10}], limit=1))
-        record("operator lte alias", True, lambda: core.read_rows("Products", where=[{"column": "Price", "op": "lte", "value": 20}], limit=1))
-        record("count with fn/as and column", True, lambda: core.read_rows("Products", group_by=["Name"], measures=[{"fn": "count", "field": "Name", "as": "n"}]))
-        record("scope all alias", True, lambda: core.read_rows("Products", columns=["Name"], scope="all", limit=1))
-        record("max_pages clamp", True, lambda: core.read_rows("Products", columns=["Name"], max_pages=200, limit=1))
-        record("harmless annotation ignored", True, lambda: core.read_rows("Products", where=[{"column": "Price", "op": "ge", "value": 10, "note": "agent comment"}], limit=1))
-        record("visible collection expansion root", True, lambda: core.snapshot(root="Skin Care / Products", budget=500))
-
-        record("open filter lt alias", True, lambda: core.open("Skin Care", view={"filters": [{"field": "price", "operator": "lt", "value": 20}]}))
-        record("open filter lte alias", True, lambda: core.open("Skin Care", view={"filters": [{"field": "price", "operator": "lte", "value": 20}]}))
-        record("open natural dict filter", True, lambda: core.open("Skin Care", view={"filter": {"price": "<20"}}))
-        record("open typed embedded operator", True, lambda: core.open("Skin Care", view={"filters": [{"field": "Price", "value": "<= 20"}]}))
-        record("rows natural dict where", True, lambda: core.read_rows("Products", where={"price": {"lte": "20"}}, limit=1))
-        record("rows natural sort object", True, lambda: core.read_rows("Products", columns="Name", sort={"Price": "desc"}, limit=1))
-        record("rows SQL select aggregate", True, lambda: core.read_rows("Products", sql="SELECT COUNT(*) AS n, SUM(price) AS total FROM products"))
-        record("rows Mongo range where", True, lambda: core.read_rows("Products", where={"Price": {"$gte": 10, "$lte": 15}}, limit=2))
-        record("rows Mongo measure object", True, lambda: core.read_rows("Products", group_by=["Name"], measures=[{"sum": "Price"}]))
-        record("rows SQL month grouping shape", True, lambda: core.read_rows("Products", group_by=["month(Name)"], measures=[{"sum": "Price"}]))
-        record("find text across page", True, lambda: core.find_text("Price", k=5))
-        record("SQL write gets schema recovery", False, lambda: core.read_rows("Products", sql="DELETE FROM products"))
+        _collection_and_view_shape_checks(record, core)
         assert "error" not in core.open(f"{base}/")
         record("open partial nested destination", True, lambda: core.open("Furniture > Accent"))
         assert "error" not in core.open(f"{base}/")
@@ -102,6 +76,10 @@ def run_checks() -> dict[str, Any]:
 
         host_answer = {"task_type": "RETRIEVE", "status": "SUCCESS", "retrieved_data": ["x"], "error_details": None}
         record("WebArena host done shape", True, lambda: core.done({"answered": host_answer}))
+
+        _round5e_row_sql_checks(record)
+        _round5e_stale_ref_check(record)
+        _round5e_done_checks(record, core)
 
     finally:
         core.close()
@@ -122,6 +100,92 @@ def run_checks() -> dict[str, Any]:
         "dead_end_count": sum(row["classification"] == "dead-end" for row in rows),
         "rows": rows,
     }
+
+
+def _collection_and_view_shape_checks(record: Callable[[str, bool, Callable[[], dict[str, Any]]], None], core: GrounderCore) -> None:
+    for name, collection in (
+        ("collection visible title", "Products"),
+        ("collection composite title", "Skin Care / Products"),
+        ("collection unique kind", "table"),
+    ):
+        record(name, True, lambda collection=collection: core.read_rows(collection, columns=["Name"], limit=1))
+    record("operator >= alias", True, lambda: core.read_rows("Products", where=[{"column": "Price", "operator": ">=", "value": 10}], limit=1))
+    record("operator gte alias", True, lambda: core.read_rows("Products", where=[{"column": "Price", "op": "gte", "value": 10}], limit=1))
+    record("operator at_least alias", True, lambda: core.read_rows("Products", where=[{"column": "Price", "op": "at_least", "value": 10}], limit=1))
+    record("operator lte alias", True, lambda: core.read_rows("Products", where=[{"column": "Price", "op": "lte", "value": 20}], limit=1))
+    record("count with fn/as and column", True, lambda: core.read_rows("Products", group_by=["Name"], measures=[{"fn": "count", "field": "Name", "as": "n"}]))
+    record("scope all alias", True, lambda: core.read_rows("Products", columns=["Name"], scope="all", limit=1))
+    record("max_pages clamp", True, lambda: core.read_rows("Products", columns=["Name"], max_pages=200, limit=1))
+    record("harmless annotation ignored", True, lambda: core.read_rows("Products", where=[{"column": "Price", "op": "ge", "value": 10, "note": "agent comment"}], limit=1))
+    record("visible collection expansion root", True, lambda: core.snapshot(root="Skin Care / Products", budget=500))
+    record("open filter lt alias", True, lambda: core.open("Skin Care", view={"filters": [{"field": "price", "operator": "lt", "value": 20}]}))
+    record("open filter lte alias", True, lambda: core.open("Skin Care", view={"filters": [{"field": "price", "operator": "lte", "value": 20}]}))
+    record("open natural dict filter", True, lambda: core.open("Skin Care", view={"filter": {"price": "<20"}}))
+    record("open typed embedded operator", True, lambda: core.open("Skin Care", view={"filters": [{"field": "Price", "value": "<= 20"}]}))
+    record("rows natural dict where", True, lambda: core.read_rows("Products", where={"price": {"lte": "20"}}, limit=1))
+    record("rows natural sort object", True, lambda: core.read_rows("Products", columns="Name", sort={"Price": "desc"}, limit=1))
+    record("rows SQL select aggregate", True, lambda: core.read_rows("Products", sql="SELECT COUNT(*) AS n, SUM(price) AS total FROM products"))
+    record("rows Mongo range where", True, lambda: core.read_rows("Products", where={"Price": {"$gte": 10, "$lte": 15}}, limit=2))
+    record("rows Mongo measure object", True, lambda: core.read_rows("Products", group_by=["Name"], measures=[{"sum": "Price"}]))
+    record("rows SQL month grouping shape", True, lambda: core.read_rows("Products", group_by=["month(Name)"], measures=[{"sum": "Price"}]))
+    record("find text across page", True, lambda: core.find_text("Price", k=5))
+    record("SQL write gets schema recovery", False, lambda: core.read_rows("Products", sql="DELETE FROM products"))
+
+
+def _round5e_row_sql_checks(record: Callable[[str, bool, Callable[[], dict[str, Any]]], None]) -> None:
+    product_adapter = StaticAdapter(product_page("Product Showcase"))
+    product_core = GrounderCore(product_adapter)
+    assert "error" not in product_core.snapshot()
+    record("row ref control suffix", True, lambda: product_core.act({"op": "click", "ref": "C1_row_1:btn_add_to_cart"}))
+    record("add_to_cart verb product row", True, lambda: product_core.act({"op": "add_to_cart", "product_ref": "C1_row_1"}))
+    record("row object plus label", True, lambda: product_core.act({"op": "click", "row": 1, "collection": "C1", "label": "Add to Cart"}))
+    record("SQL invented product table", True, lambda: product_core.read_rows("C1", sql="SELECT * FROM Products WHERE Price BETWEEN 50 AND 129.99 ORDER BY Rating DESC LIMIT 1"))
+    record("SQL invented showcase table", True, lambda: product_core.read_rows("C1", sql="SELECT title, price, rating FROM product_showcases WHERE price BETWEEN 50 AND 129.99 ORDER BY rating DESC LIMIT 1"))
+    record("structured unknown facet column recovery", False, lambda: product_core.read_rows("Products", where=[{"column": "capacity", "op": "ge", "value": 12}]))
+    missing_control = product_core.act({"op": "remove", "product_ref": "C1_row_1"})
+    record("missing row control copyable recovery", False, lambda: missing_control)
+    product_core.close()
+
+    cart_page = product_page()
+    cart_page.elements.append(type(cart_page.elements[0])(4, "button", "Clear Shopping Cart", tag="button", node_id="clear"))
+    cart_adapter = StaticAdapter(cart_page)
+    cart_core = GrounderCore(cart_adapter)
+    assert "error" not in cart_core.snapshot()
+    record("clear cart verb", True, lambda: cart_core.act({"collection": "Cart", "op": "clear"}))
+    cart_core.close()
+
+    order_adapter = StaticAdapter(orders_page())
+    order_core = GrounderCore(order_adapter)
+    assert "error" not in order_core.snapshot()
+    record("unknown collection resolved from SQL", True, lambda: order_core.read_rows("Orders", sql="SELECT MAX(date) AS latest_date FROM Orders WHERE status = 'cancelled'", scope="traverse"))
+    order_core.close()
+
+
+def _round5e_stale_ref_check(record: Callable[[str, bool, Callable[[], dict[str, Any]]], None]) -> None:
+    adapter = StaticAdapter(product_page())
+    core = GrounderCore(adapter)
+    snap = core.snapshot()
+    ref = snap["data"]["collections"][0]["sample_row"]["actions"][0]["ref"]
+    adapter.page.elements[0].href = "/cart?product=chair"
+    adapter.page.elements[0].context = "Category product"
+    record("stale ref recorded identity rebind", True, lambda: core.act({"op": "click", "ref": ref}))
+    core.close()
+
+
+def _round5e_done_checks(record: Callable[[str, bool, Callable[[], dict[str, Any]]], None], core: GrounderCore) -> None:
+    base = {
+        "type": "object",
+        "required": ["task_type", "status", "retrieved_data"],
+        "properties": {"task_type": {"type": "string", "enum": []}, "status": {"type": "string", "enum": ["SUCCESS", "FAILURE"]}},
+    }
+    retrieve_schema = json.loads(json.dumps(base))
+    retrieve_schema["properties"]["task_type"]["enum"] = ["RETRIEVE"]
+    retrieve_schema["properties"]["retrieved_data"] = {"type": "array", "items": {"type": "string"}}
+    navigate_schema = json.loads(json.dumps(base))
+    navigate_schema["properties"]["task_type"]["enum"] = ["NAVIGATE"]
+    navigate_schema["properties"]["retrieved_data"] = {"type": "null"}
+    record("done task type and null row coercion", True, lambda: core.done({"answered": {"task_type": "MUTATE", "status": "SUCCESS", "retrieved_data": [None]}}, retrieve_schema))
+    record("done forbidden retrieved data dropped", True, lambda: core.done({"answered": {"task_type": "MUTATE", "status": "SUCCESS", "retrieved_data": {"answer": "done"}}}, navigate_schema))
 
 
 def _first_control(core: GrounderCore, label: str) -> str:

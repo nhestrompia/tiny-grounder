@@ -12,6 +12,7 @@ from typing import Any
 
 from grounder.records import Collection, Page
 from grounder_tool.query.schema import column_matches, column_specs
+from grounder_tool.server.column_recovery import unknown_column_error
 from grounder_tool.server.collection_identity import (
     ambiguous_collection_error,
     collection_choice,
@@ -467,6 +468,98 @@ def _resolve_column_input(name: Any, specs: list[dict[str, str]], *, field: str,
     return name
 
 
+def _unresolved_column(name: Any, specs: list[dict[str, str]]) -> bool:
+    if not isinstance(name, str) or not name.strip():
+        return False
+    matches, _match_class = column_matches(name, specs, allow_partial=True)
+    return not matches
+
+
+def _remember_unknown(unknown: list[dict[str, Any]], field: str, name: Any, specs: list[dict[str, str]], **extra: Any) -> None:
+    if _unresolved_column(name, specs) and not any(item["name"] == name for item in unknown):
+        unknown.append({"field": field, "name": str(name), **extra})
+
+
+def _resolve_where_columns(normalized: dict[str, Any], specs: list[dict[str, str]], notes: list[dict[str, Any]]) -> None:
+    for index, item in enumerate(normalized["where"]):
+        if isinstance(item, dict) and "column" in item:
+            item["column"] = _resolve_column_input(item["column"], specs, field=f"where[{index}].column", notes=notes)
+        elif isinstance(item, list) and item:
+            item[0] = _resolve_column_input(item[0], specs, field=f"where[{index}][0]", notes=notes)
+
+
+def _resolve_measure_columns(normalized: dict[str, Any], specs: list[dict[str, str]], notes: list[dict[str, Any]]) -> tuple[set[str], dict[str, str]]:
+    measure_names = set()
+    generated: dict[str, str] = {}
+    for index, item in enumerate(normalized["measures"]):
+        if not isinstance(item, dict):
+            continue
+        if item.get("column") not in (None, ""):
+            item["column"] = _resolve_column_input(item["column"], specs, field=f"measures[{index}].column", notes=notes)
+        if item.get("as"):
+            measure_names.add(str(item["as"]).casefold())
+        elif item.get("measure") and item.get("column"):
+            engine_name = f"{item['measure']}({item['column']})"
+            generated[f"{item['measure']}_{_canonical_word(item['column'])}".casefold()] = engine_name
+            measure_names.add(engine_name.casefold())
+    return measure_names, generated
+
+
+def _sort_column(item: Any) -> Any:
+    if isinstance(item, dict):
+        return item.get("column") or item.get("key")
+    if isinstance(item, list) and item:
+        return item[0]
+    return None
+
+
+def _set_sort_column(item: Any, value: Any) -> None:
+    if isinstance(item, dict):
+        if "column" in item:
+            item["column"] = value
+        else:
+            item["key"] = value
+    elif isinstance(item, list) and item:
+        item[0] = value
+
+
+def _resolve_sort_columns(normalized: dict[str, Any], specs: list[dict[str, str]], notes: list[dict[str, Any]], measure_names: set[str], generated: dict[str, str]) -> None:
+    for index, item in enumerate(normalized["sort"]):
+        key = _sort_column(item)
+        if not isinstance(key, str):
+            continue
+        replacement = generated.get(key.casefold())
+        if replacement is not None:
+            notes.append({"field": f"sort[{index}].column", "given": key, "interpreted_as": replacement, "reason": "measure alias uses SQL-style operation_column spelling"})
+            key = replacement
+            _set_sort_column(item, key)
+        if key.casefold() not in measure_names:
+            resolved = _resolve_column_input(key, specs, field=f"sort[{index}].column", notes=notes)
+            _set_sort_column(item, resolved)
+
+
+def _remember_unknown_references(normalized: dict[str, Any], specs: list[dict[str, str]], measure_names: set[str]) -> None:
+    unknown: list[dict[str, Any]] = []
+    for index, name in enumerate(normalized["columns"]):
+        _remember_unknown(unknown, f"columns[{index}]", name, specs)
+    for index, name in enumerate(normalized["group_by"]):
+        _remember_unknown(unknown, f"group_by[{index}]", name, specs)
+    for index, item in enumerate(normalized["where"]):
+        if isinstance(item, dict):
+            _remember_unknown(unknown, f"where[{index}].column", item.get("column"), specs, operator=item.get("op"), value=item.get("value"))
+        elif isinstance(item, list) and item:
+            _remember_unknown(unknown, f"where[{index}][0]", item[0], specs, operator=item[1] if len(item) > 1 else None, value=item[2] if len(item) > 2 else None)
+    for index, item in enumerate(normalized["measures"]):
+        if isinstance(item, dict):
+            _remember_unknown(unknown, f"measures[{index}].column", item.get("column"), specs)
+    for index, item in enumerate(normalized["sort"]):
+        key = _sort_column(item)
+        if isinstance(key, str) and key.casefold() not in measure_names:
+            _remember_unknown(unknown, f"sort[{index}].column", key, specs)
+    if unknown:
+        normalized["_unknown_columns"] = unknown
+
+
 def _normalize_column_references(normalized: dict[str, Any], collection: Collection, notes: list[dict[str, Any]]) -> None:
     specs = column_specs(collection)
     normalized["columns"] = [
@@ -477,51 +570,10 @@ def _normalize_column_references(normalized: dict[str, Any], collection: Collect
         _resolve_column_input(name, specs, field=f"group_by[{index}]", notes=notes)
         for index, name in enumerate(normalized["group_by"])
     ]
-    for index, item in enumerate(normalized["where"]):
-        if isinstance(item, dict) and "column" in item:
-            item["column"] = _resolve_column_input(item["column"], specs, field=f"where[{index}].column", notes=notes)
-        elif isinstance(item, list) and item:
-            item[0] = _resolve_column_input(item[0], specs, field=f"where[{index}][0]", notes=notes)
-    measure_names = set()
-    generated_measure_names: dict[str, str] = {}
-    for index, item in enumerate(normalized["measures"]):
-        if isinstance(item, dict):
-            if item.get("column") not in (None, ""):
-                item["column"] = _resolve_column_input(item["column"], specs, field=f"measures[{index}].column", notes=notes)
-            if item.get("as"):
-                measure_names.add(str(item["as"]).casefold())
-            elif item.get("measure") and item.get("column"):
-                engine_name = f"{item['measure']}({item['column']})"
-                generated = f"{item['measure']}_{_canonical_word(item['column'])}".casefold()
-                generated_measure_names[generated] = engine_name
-                measure_names.add(engine_name.casefold())
-    for index, item in enumerate(normalized["sort"]):
-        key = None
-        if isinstance(item, dict):
-            key = item.get("column") or item.get("key")
-        elif isinstance(item, list) and item:
-            key = item[0]
-        if isinstance(key, str):
-            replacement = generated_measure_names.get(key.casefold())
-            if replacement is not None:
-                notes.append({"field": f"sort[{index}].column", "given": key, "interpreted_as": replacement, "reason": "measure alias uses SQL-style operation_column spelling"})
-                key = replacement
-                if isinstance(item, dict):
-                    if "column" in item:
-                        item["column"] = key
-                    else:
-                        item["key"] = key
-                elif isinstance(item, list) and item:
-                    item[0] = key
-        if isinstance(key, str) and key.casefold() not in measure_names:
-            resolved = _resolve_column_input(key, specs, field=f"sort[{index}].column", notes=notes)
-            if isinstance(item, dict):
-                if "column" in item:
-                    item["column"] = resolved
-                else:
-                    item["key"] = resolved
-            elif isinstance(item, list) and item:
-                item[0] = resolved
+    _resolve_where_columns(normalized, specs, notes)
+    measure_names, generated = _resolve_measure_columns(normalized, specs, notes)
+    _resolve_sort_columns(normalized, specs, notes, measure_names, generated)
+    _remember_unknown_references(normalized, specs, measure_names)
 
 
 def normalize_scope(scope: str | None, *, aggregate: bool, notes: list[dict[str, Any]]) -> str:
@@ -642,6 +694,24 @@ def _drop_nongroup_projection(normalized: dict[str, Any], notes: list[dict[str, 
     })
 
 
+def _validate_collection_columns(page: Page, state: SurfaceState | None, collection: Collection, normalized: dict[str, Any], notes: list[dict[str, Any]]) -> None:
+    _normalize_column_references(normalized, collection, notes)
+    _raise_page_date_filter_hint(page, normalized, collection, state)
+    unknown = normalized.pop("_unknown_columns", [])
+    if unknown:
+        first = unknown[0]
+        raise unknown_column_error(
+            page,
+            state,
+            collection,
+            name=first["name"],
+            plan=normalized,
+            operator=first.get("operator"),
+            value=first.get("value"),
+        )
+    _drop_nongroup_projection(normalized, notes)
+
+
 def normalize_read_rows_plan(
     page: Page,
     *,
@@ -680,8 +750,6 @@ def normalize_read_rows_plan(
     }
     collection_obj = next((item for item in page.collections if item.id == collection_id), None)
     if collection_obj is not None:
-        _normalize_column_references(normalized, collection_obj, notes)
-        _raise_page_date_filter_hint(page, normalized, collection_obj, state)
-        _drop_nongroup_projection(normalized, notes)
+        _validate_collection_columns(page, state, collection_obj, normalized, notes)
     normalized["interpreted_as"] = notes
     return collection_id, normalized

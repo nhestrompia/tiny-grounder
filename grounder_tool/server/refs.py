@@ -13,6 +13,7 @@ from grounder.records import Element, Page
 from grounder_tool.server.adapter import SurfaceAdapter
 from grounder_tool.server.control_ops import control_descriptor
 from grounder_tool.server.errors import ServerError
+from grounder_tool.server.ref_identity import best_identity_candidate, identity_metadata
 
 REF_RE = re.compile(r"^(?P<surface>[^:\s]+):r(?P<revision>\d+):(?P<node>[^:\s]+)$")
 MAX_REF_HISTORY = 2_000
@@ -31,6 +32,8 @@ class SurfaceState:
     # Exact historical ref -> extracted identity. Revisioned refs are never rewritten to a different node;
     # this catalog lets a stale ref prove that it still denotes the same visible entity before re-resolution.
     ref_history: dict[str, Element] = field(default_factory=dict)
+    # Public ref -> stable visible identity (role/label/context/href plus row membership when known).
+    ref_identities: dict[str, dict[str, Any]] = field(default_factory=dict)
     handles: dict[str, str] = field(default_factory=dict)
     # Structural collection identity observed under visible names, labels, handles and extractor ids.
     # Values intentionally exclude row payloads; they are reference schemas used only for fail-closed rediscovery.
@@ -43,10 +46,19 @@ def make_ref(surface: str, revision: int, node_id: str) -> str:
     return f"{surface}:r{revision}:{node_id}"
 
 
+def _remember_identity(state: SurfaceState, ref: str, element: Element) -> None:
+    state.ref_identities[ref] = identity_metadata(state.page, element)
+    while len(state.ref_identities) > MAX_REF_HISTORY:
+        state.ref_identities.pop(next(iter(state.ref_identities)), None)
+
+
 def ref_for_element(state: SurfaceState, element: Element | None) -> str:
     if element is None or not element.node_id:
         return ""
-    return make_ref(state.id, state.revision, element.node_id)
+    ref = make_ref(state.id, state.revision, element.node_id)
+    _remember_identity(state, ref, element)
+    state.ref_history.setdefault(ref, element)
+    return ref
 
 
 def parse_ref(ref: str, state: SurfaceState | None = None) -> tuple[str, int, str]:
@@ -69,6 +81,7 @@ def fingerprint_page(page: Page) -> str:
 def _remember_refs(state: SurfaceState, refs: dict[str, Element]) -> None:
     for ref, element in refs.items():
         state.ref_history[ref] = element
+        _remember_identity(state, ref, element)
     while len(state.ref_history) > MAX_REF_HISTORY:
         state.ref_history.pop(next(iter(state.ref_history)), None)
 
@@ -86,7 +99,9 @@ def commit_page(state: SurfaceState, page: Page) -> bool:
     refs: dict[str, Element] = {}
     for element in page.elements:
         if element.node_id:
-            refs[make_ref(state.id, state.revision, element.node_id)] = element
+            ref = make_ref(state.id, state.revision, element.node_id)
+            refs[ref] = element
+            _remember_identity(state, ref, element)
     state.refs = refs
     return changed
 
@@ -108,10 +123,37 @@ def ensure_fresh_revision(state: SurfaceState, adapter: SurfaceAdapter) -> Page:
 
 
 def _candidate_payloads(state: SurfaceState, elements: list[Element], capabilities: dict[str, bool] | None = None) -> list[dict[str, Any]]:
-    return [
-        control_descriptor(element, ref_for_element(state, element), capabilities=capabilities)
-        for element in elements[:MAX_RECOVERY_CANDIDATES]
-    ]
+    payloads = []
+    for element in elements[:MAX_RECOVERY_CANDIDATES]:
+        ref = ref_for_element(state, element)
+        payload = control_descriptor(element, ref, capabilities=capabilities)
+        payload["act_call"] = {"tool": "act", "arguments": {"action": {"op": "click", "ref": ref}}}
+        payloads.append(payload)
+    return payloads
+
+
+def _stale_control_payload(state: SurfaceState, element: Element) -> dict[str, Any]:
+    ref = ref_for_element(state, element)
+    return {
+        "ref": ref,
+        "role": element.role,
+        "label": element.text,
+        "parent": element.context,
+        "act_call": {"tool": "act", "arguments": {"action": {"op": "click", "ref": ref}}},
+    }
+
+
+def _stale_alternatives(state: SurfaceState, page: Page, stale: Element | None) -> list[dict[str, Any]]:
+    if stale is not None:
+        exactish = [
+            element for element in page.elements
+            if element.role == stale.role and (element.text == stale.text or element.context == stale.context)
+        ]
+        if exactish:
+            return [_stale_control_payload(state, element) for element in exactish[:MAX_RECOVERY_CANDIDATES]]
+    actionable_roles = {"button", "link", "textbox", "searchbox", "combobox", "checkbox", "radio", "option", "tab", "menuitem"}
+    controls = [element for element in page.elements if element.node_id and element.role in actionable_roles]
+    return [_stale_control_payload(state, element) for element in controls[:MAX_RECOVERY_CANDIDATES]]
 
 
 def stale_recovery(
@@ -124,18 +166,7 @@ def stale_recovery(
     try:
         page = extract()
         text, _tokens = short_view(state, page, 100)
-        alternatives = []
-        if stale is not None:
-            for element in page.elements:
-                if element.role == stale.role and (element.text == stale.text or element.context == stale.context):
-                    alternatives.append({
-                        "ref": ref_for_element(state, element),
-                        "role": element.role,
-                        "label": element.text,
-                        "parent": element.context,
-                    })
-                if len(alternatives) >= MAX_RECOVERY_CANDIDATES:
-                    break
+        alternatives = _stale_alternatives(state, page, stale)
         return {"action": "use a fresh ref only after checking the target identity", "view": text, "alternatives": alternatives}
     except Exception:
         return {"action": "re-observe or find the target and use a fresh ref"}
@@ -207,6 +238,42 @@ def _validate_resolution(
     return resolution
 
 
+def _stale_rebind_candidates(
+    state: SurfaceState,
+    adapter: SurfaceAdapter,
+    stale: Element,
+    metadata: dict[str, Any],
+) -> tuple[list[Element], Element | None, list[tuple[float, Element]], list[dict[str, Any]]]:
+    candidates = identity_candidates(state.page, stale)
+    fuzzy, ranked = best_identity_candidate(state.page, stale, metadata)
+    if len(candidates) != 1 and fuzzy is not None:
+        candidates = [fuzzy]
+    candidate_pool = candidates or [element for _score, element in ranked]
+    payloads = _candidate_payloads(state, candidate_pool, getattr(adapter, "capabilities", None))
+    return candidates, fuzzy, ranked, payloads
+
+
+def _raise_stale_rebind_error(
+    state: SurfaceState,
+    stale: Element,
+    ref_revision: int,
+    candidates: list[Element],
+    ranked: list[tuple[float, Element]],
+    payloads: list[dict[str, Any]],
+    recovery: Callable[[Element | None], dict[str, Any]],
+) -> None:
+    detail = (
+        f"reference revision {ref_revision} is stale and its original target is ambiguous"
+        if candidates or ranked else
+        f"reference revision {ref_revision} is stale and its original target is gone"
+    )
+    raise ServerError(
+        "stale_revision",
+        f"{detail}; current revision is {state.revision}",
+        _recovery_with_candidates(recovery, stale, payloads),
+    )
+
+
 def validate_ref(
     state: SurfaceState,
     adapter: SurfaceAdapter,
@@ -227,30 +294,18 @@ def validate_ref(
 
     stale = element or state.ref_history.get(ref)
     if stale is None:
-        raise ServerError(
-            "stale_ref",
-            f"reference {ref!r} is not live at revision {state.revision} and its original identity is unknown",
-            recovery(None),
-        )
-    candidates = identity_candidates(state.page, stale)
-    candidate_payloads = _candidate_payloads(state, candidates, getattr(adapter, "capabilities", None))
+        detail = f"reference {ref!r} is not live at revision {state.revision} and its original identity is unknown"
+        raise ServerError("stale_ref", detail, recovery(None))
+    metadata = state.ref_identities.get(ref) or identity_metadata(None, stale)
+    candidates, fuzzy, ranked, candidate_payloads = _stale_rebind_candidates(state, adapter, stale, metadata)
     if len(candidates) != 1:
-        detail = (
-            f"reference revision {ref_revision} is stale and its original target is ambiguous"
-            if candidates else
-            f"reference revision {ref_revision} is stale and its original target is gone"
-        )
-        raise ServerError(
-            "stale_revision",
-            f"{detail}; current revision is {state.revision}",
-            _recovery_with_candidates(recovery, stale, candidate_payloads),
-        )
+        _raise_stale_rebind_error(state, stale, ref_revision, candidates, ranked, candidate_payloads, recovery)
 
     element = candidates[0]
     node = element.node_id
     resolution = _validate_resolution(state, adapter, node, stale, recovery)
     resolution = dict(resolution)
     resolution["re_resolved"] = True
-    resolution["identity_match"] = "exact_role_label_context"
+    resolution["identity_match"] = "exact_role_label_context" if fuzzy is None else "recorded_visible_identity"
     resolution["original_ref"] = ref
     return element, resolution, node

@@ -1,0 +1,7 @@
+1. Snapshot first: inspect navigation, sign-in state, controls, collections, handles, fields.
+2. Use only destinations observed in UI/receipts, preferably exact visible paths. If open is unsupported, ambiguous, or partial, re-observe with snapshot/find and refine; never repeat a guess.
+3. Query only after the intended page or target collection is ready. Copy handles, table aliases, columns, and operations exactly; follow corrected_call after errors.
+4. One dependent step per turn. After page changes, use fresh refs only.
+5. Before account queries, verify sign-in. If signed out, authenticate with provided credentials; never use guest flows.
+6. For population questions, traverse to completion or use a verified aggregate. Empty rows, nulls, partial coverage, and wrong collections are not evidence.
+7. Answer only from positive evidence matching the objective. Use NOT_FOUND only after exhausting visible alternatives. Finish with done in the required schema, never plain text.

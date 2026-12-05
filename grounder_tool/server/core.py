@@ -558,6 +558,12 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             if pending is not None:
                 return pending
             data = self._act_receipt(state, adapter, spec, node, before_page, page, outcome, surface_closed)
+            if resolution and resolution.get("re_resolved"):
+                data["resolution"] = {
+                    "re_resolved": True,
+                    "identity_match": resolution.get("identity_match"),
+                    "original_ref": resolution.get("original_ref"),
+                }
             return self._envelope(surface, state.revision, "act", data)
 
         return self._call(surface, impl, tool="act", arguments={"action": action})

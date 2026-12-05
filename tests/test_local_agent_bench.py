@@ -342,3 +342,12 @@ def test_score_webarena_ignores_cached_page_resources(tmp_path, monkeypatch):
     monkeypatch.setattr(bench.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""))
     rows = bench.score_webarena(tmp_path)
     assert [row["run"] for row in rows] == ["m__grounder__wa-7__0"]
+
+
+def test_behavior_rules_are_appended_only_for_the_grounder_arm():
+    from tools.local_agent_bench import SYSTEM_PROMPT, AgentOptions, system_prompt
+
+    options = AgentOptions(grounder_rules="1. Snapshot first.")
+    assert system_prompt("grounder", options).endswith("1. Snapshot first.")
+    assert system_prompt("pw-mcp", options) == SYSTEM_PROMPT
+    assert system_prompt("grounder", AgentOptions()) == SYSTEM_PROMPT

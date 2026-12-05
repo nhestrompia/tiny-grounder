@@ -13,6 +13,13 @@ from grounder.records import Collection
 from grounder_tool.query.schema import column_specs, row_contexts
 from grounder_tool.query.values import analyze_columns, decimal_output, typed_value
 from grounder_tool.server.errors import ServerError
+from grounder_tool.server.sql_lenient import (
+    clear_column_match,
+    missing_column_name,
+    ranked_column_matches,
+    replace_identifier,
+    rewrite_single_unknown_table,
+)
 
 MAX_SQL_ROWS = 1000
 MAX_SQL_STEPS = 200_000
@@ -179,21 +186,37 @@ def _schema_text(schema: dict[str, Any]) -> str:
     return f"table {tables}; columns: {cols}"
 
 
-def sql_error(exc: Exception, schema: dict[str, Any], sql: str) -> ServerError:
+def sql_error(exc: Exception, schema: dict[str, Any], sql: str, extra_recovery: dict[str, Any] | None = None) -> ServerError:
     example = _example(schema)
     reason = exc.detail if isinstance(exc, ServerError) else f"SQLite rejected the query: {exc}"
     detail = f"{reason}. Use {_schema_text(schema)}. Example: {example}"
-    return ServerError(
-        "invalid_sql",
-        detail,
-        {
-            "sqlite_error": str(exc),
-            "table": schema["table"],
-            "alias": schema["alias"],
-            "columns": schema["columns"],
-            "corrected_call": {"tool": "read_rows", "arguments": {"collection": schema.get("collection"), "sql": example}},
-        },
-    )
+    recovery = {
+        "sqlite_error": str(exc),
+        "table": schema["table"],
+        "alias": schema["alias"],
+        "columns": schema["columns"],
+        "corrected_call": {"tool": "read_rows", "arguments": {"collection": schema.get("collection"), "sql": example}},
+    }
+    if extra_recovery:
+        recovery.update(extra_recovery)
+    return ServerError("invalid_sql", detail, recovery)
+
+
+def _missing_column_recovery(exc: Exception, schema: dict[str, Any], sql: str) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    missing = missing_column_name(exc)
+    if not missing:
+        return None, {}
+    ranked = ranked_column_matches(missing, schema["columns"])
+    nearest = ranked[:5]
+    recovery: dict[str, Any] = {"missing_column": missing, "nearest_columns": nearest}
+    clear = clear_column_match(missing, schema["columns"])
+    if clear is not None:
+        return clear, recovery
+    if nearest and nearest[0]["score"] >= 35.0:
+        corrected_sql = replace_identifier(sql, missing, str(nearest[0]["sql"]))
+        recovery["corrected_sql"] = corrected_sql
+        recovery["corrected_call"] = {"tool": "read_rows", "arguments": {"collection": schema.get("collection"), "sql": corrected_sql}}
+    return None, recovery
 
 
 def _output_value(value: Any) -> Any:
@@ -202,6 +225,44 @@ def _output_value(value: Any) -> Any:
     if isinstance(value, str) and len(value) > MAX_SQL_CELL_CHARS:
         return value[:MAX_SQL_CELL_CHARS] + "…"
     return value
+
+
+def _execute_once(connection: sqlite3.Connection, text: str, max_rows: int) -> tuple[list[str], list[list[Any]]]:
+    cursor = connection.execute(text)
+    names = [str(item[0]) for item in (cursor.description or [])]
+    rows = [[_output_value(value) for value in row] for row in cursor.fetchmany(max_rows + 1)]
+    return names, rows
+
+
+def _execute_lenient(
+    connection: sqlite3.Connection,
+    text: str,
+    schema: dict[str, Any],
+    max_rows: int,
+    started: float,
+    notes: list[dict[str, Any]],
+) -> tuple[list[str], list[list[Any]], str]:
+    names: list[str] = []
+    rows: list[list[Any]] = []
+    _prepare_connection(connection, started)
+    for _attempt in range(4):
+        try:
+            names, rows = _execute_once(connection, text, max_rows)
+            return names, rows, text
+        except (sqlite3.Error, sqlite3.Warning) as exc:
+            clear, _recovery = _missing_column_recovery(exc, schema, text)
+            if clear is None:
+                raise
+            missing = missing_column_name(exc)
+            replacement = str(clear["sql"])
+            text = replace_identifier(text, missing, replacement)
+            notes.append({
+                "field": "sql.column",
+                "given": missing,
+                "interpreted_as": replacement,
+                "reason": "unique fuzzy column match",
+            })
+    raise sqlite3.OperationalError("too many unknown columns")
 
 
 def execute_sql(collection: Collection, sql: str, *, handle: str, title: str, max_rows: int = MAX_SQL_ROWS) -> dict[str, Any]:
@@ -213,15 +274,14 @@ def execute_sql(collection: Collection, sql: str, *, handle: str, title: str, ma
     except ServerError as exc:
         connection.close()
         raise sql_error(exc, schema, sql) from exc
+    text, notes = rewrite_single_unknown_table(text, schema)
     started = time.monotonic()
     try:
-        _prepare_connection(connection, started)
-        cursor = connection.execute(text)
-        names = [str(item[0]) for item in (cursor.description or [])]
-        rows = [[_output_value(value) for value in row] for row in cursor.fetchmany(max_rows + 1)]
+        names, rows, text = _execute_lenient(connection, text, schema, max_rows, started, notes)
     except (sqlite3.Error, sqlite3.Warning) as exc:
+        _clear, recovery = _missing_column_recovery(exc, schema, text)
         connection.close()
-        raise sql_error(exc, schema, text) from exc
+        raise sql_error(exc, schema, text, recovery) from exc
     finally:
         try:
             connection.close()
@@ -234,6 +294,7 @@ def execute_sql(collection: Collection, sql: str, *, handle: str, title: str, ma
         "rows": rows,
         "row_count": len(rows),
         "truncated": truncated,
+        **({"interpreted_as": notes} if notes else {}),
         "sql": {
             "table": schema["table"],
             "alias": schema["alias"],

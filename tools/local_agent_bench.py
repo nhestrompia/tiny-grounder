@@ -50,6 +50,13 @@ SYSTEM_PROMPT = (
     "a concise reason instead. Never write a tool call as ordinary text; use the tool-calling mechanism."
 )
 
+def system_prompt(arm: str, options: "AgentOptions") -> str:
+    """Base prompt; optional behavior rules apply only to the grounder arm they were written for."""
+    if arm == "grounder" and options.grounder_rules:
+        return f"{SYSTEM_PROMPT}\n\n{options.grounder_rules.strip()}"
+    return SYSTEM_PROMPT
+
+
 DONE_SCHEMA = {
     "type": "object",
     "properties": {
@@ -101,6 +108,7 @@ class AgentOptions:
     result_chars: int = MAX_RESULT_CHARS
     think: bool = False
     grounder_profile: str = "small"
+    grounder_rules: str = ""
 
 
 @dataclass(frozen=True)
@@ -648,7 +656,7 @@ async def run_agent(
     tools = {spec.name: spec for spec in specs}
     metrics = initial_metrics(ctx, task, specs, synthetic_done)
     user = f"The browser is already open at the task start page: {task.start_url}\n\nTask: {task.goal}"
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}]
+    messages = [{"role": "system", "content": system_prompt(ctx.arm, options)}, {"role": "user", "content": user}]
     turn_cap = min(options.max_turns, task.max_steps)
     metrics["turn_cap"] = turn_cap
     tool_payload, started, outcome = ollama_tools(specs), time.monotonic(), "no_done"
@@ -993,7 +1001,8 @@ async def run_benchmark(args: argparse.Namespace) -> Path:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:6]
         out_dir = REPO / "runs/local-agent" / stamp
     out_dir.mkdir(parents=True, exist_ok=True)
-    options = AgentOptions(args.max_turns, args.max_wall_seconds, args.request_timeout, args.temperature, think=args.think, grounder_profile=args.grounder_profile)
+    options = AgentOptions(args.max_turns, args.max_wall_seconds, args.request_timeout, args.temperature, think=args.think, grounder_profile=args.grounder_profile,
+                           grounder_rules=Path(args.grounder_rules).read_text(encoding="utf-8") if args.grounder_rules else "")
     ollama = OllamaChat(args.ollama_url)
     await asyncio.to_thread(warm_models, ollama, args.models)
     rows: list[dict[str, Any]] = []
@@ -1048,6 +1057,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--request-timeout", type=float, default=120.0)
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--think", action="store_true", help="enable Ollama thinking for models that support it (off by default)")
+    parser.add_argument("--grounder-rules", default="", help="file whose text is appended to the grounder arm's system prompt")
     parser.add_argument("--grounder-profile", choices=("small", "full"), default="small", help="grounder tool profile; small hides run (default)")
     parser.add_argument("--webarena-dev", action="store_true",
                         help="use the frozen dev-only explore128 task list; do not read the locked test split")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 
 from typing import Any
@@ -16,6 +17,7 @@ from grounder_tool.server.navigation_model import Arrival, Destination, classify
 from grounder_tool.server.recovery import enrich_error_payload
 from grounder_tool.server.receipts import compact_act_receipt, compact_open_receipt
 from grounder_tool.server.refs import SurfaceState, fingerprint_page, parse_ref
+from grounder_tool.server.row_actions import action_needs_row_resolution, resolve_row_scoped_action
 from grounder_tool.server.semantic import (
     active_view_state,
     canonical_label,
@@ -23,6 +25,7 @@ from grounder_tool.server.semantic import (
     semantic_collection_names,
 )
 from grounder_tool.server.snapshot import DEFAULT_SNAPSHOT_BUDGET, collection_snapshot, compact_post_state, snapshot_data
+from grounder_tool.server.sql_collection import resolve_sql_collection
 from grounder_tool.server.sql_translate import needs_sql_translation, translate_plan_to_sql
 from grounder_tool.server.traverse import DEFAULT_TRAVERSE_MAX_PAGES
 from grounder_tool.server.waits import wait_until
@@ -275,6 +278,7 @@ class SnapshotOperationsMixin:
         edges = navigation_edges(page, state)
         active_filters, active_sort = active_view_state(page)
         self._merge_observed_view_state(active_filters, active_sort, result.view_observations)
+        self.views.remember_handles(state, page, "")
         collection, first_row = self._collection_receipt(state, page, destination)
         status = result.status
         if status == "arrived" and collection is not None and not collection.get("ready"):
@@ -375,50 +379,84 @@ class SnapshotOperationsMixin:
 
     # ---- inferred-ref act --------------------------------------------------------------
 
-    def act(self, action: dict[str, Any], detail: str = "full") -> dict[str, Any]:
-        surface = ""
+    def _effective_action(self, action: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        if not isinstance(action, dict):
+            raise ServerError("invalid_argument", "action must be one discriminated-union object")
+        if not action_needs_row_resolution(action):
+            return action, []
+        state = self._resolve_surface(action.get("surface"))
+        page = self._extract(state)
+        rewritten, notes = resolve_row_scoped_action(action, page, state)
+        return rewritten, notes
 
-        def impl():
-            nonlocal surface
-            if not isinstance(action, dict):
-                raise ServerError("invalid_argument", "action must be one discriminated-union object")
-            ref = action.get("ref")
-            clean = {key: value for key, value in action.items() if key not in {"surface", "revision"}}
-            if ref:
-                surface_id, revision, _node = parse_ref(str(ref))
-                surface = surface_id
-                if action.get("surface") not in (None, surface_id):
-                    raise ServerError("wrong_surface", "action.surface does not match the surface embedded in ref")
-                if action.get("revision") not in (None, revision):
-                    raise ServerError("stale_revision", "action.revision does not match the revision embedded in ref")
-            else:
-                op = action.get("op") or action.get("type") or next((key for key in clean if key in REF_ACTION_KEYS | {"menu", "focus", "key", "back", "scroll", "click_at"}), "")
-                if op in REF_ACTION_KEYS:
-                    raise ServerError("invalid_argument", f"act operation {op!r} requires a ref from the latest snapshot")
-                state = self._resolve_surface(action.get("surface"))
-                surface_id, revision, surface = state.id, state.revision, state.id
-            out = self._act_target(surface_id, revision, clean)
-            if "error" not in out:
-                out["data"]["normalized_action"] = self.safety.redact(clean)
-                receipt_detail = self._detail_value(detail)
-                if receipt_detail == "compact":
-                    out["data"] = compact_act_receipt(out["data"])
+    def _action_target(self, action: dict[str, Any]) -> tuple[dict[str, Any], str, int]:
+        clean = {key: value for key, value in action.items() if key not in {"surface", "revision"}}
+        ref = action.get("ref")
+        if ref:
+            surface_id, revision, _node = parse_ref(str(ref))
+            if action.get("surface") not in (None, surface_id):
+                raise ServerError("wrong_surface", "action.surface does not match the surface embedded in ref")
+            if action.get("revision") not in (None, revision):
+                raise ServerError("stale_revision", "action.revision does not match the revision embedded in ref")
+            return clean, surface_id, revision
+        op = action.get("op") or action.get("type") or next((key for key in clean if key in REF_ACTION_KEYS | {"menu", "focus", "key", "back", "scroll", "click_at"}), "")
+        if op in REF_ACTION_KEYS:
+            raise ServerError("invalid_argument", f"act operation {op!r} requires a ref from the latest snapshot")
+        state = self._resolve_surface(action.get("surface"))
+        return clean, state.id, state.revision
+
+    def _finish_act_receipt(self, out: dict[str, Any], clean: dict[str, Any], notes: list[dict[str, Any]], detail: str) -> dict[str, Any]:
+        if "error" in out:
             return out
+        normalized = dict(clean)
+        target = out["data"].get("target") if isinstance(out["data"].get("target"), dict) else {}
+        if target.get("re_resolved") and target.get("ref"):
+            normalized["ref"] = target["ref"]
+        out["data"]["normalized_action"] = self.safety.redact(normalized)
+        if notes:
+            out["data"]["interpreted_as"] = [*notes, *out["data"].get("interpreted_as", [])]
+        if self._detail_value(detail) == "compact":
+            out["data"] = compact_act_receipt(out["data"])
+        return out
 
-        return self._call(surface, impl, tool="act", arguments={"action": action, "detail": detail})
+    def act(self, action: dict[str, Any], detail: str = "full") -> dict[str, Any]:
+        def impl():
+            effective_action, action_notes = self._effective_action(action)
+            clean, surface_id, revision = self._action_target(effective_action)
+            out = self._act_target(surface_id, revision, clean)
+            return self._finish_act_receipt(out, clean, action_notes, detail)
+
+        return self._call("", impl, tool="act", arguments={"action": action, "detail": detail})
+
+    def _explicit_sql_plan(self, page: Any, state: SurfaceState, collection: str, columns: Any, where: Any, group_by: Any, measures: Any, sort: Any, scope: Any, sql: str) -> tuple[str, dict[str, Any], str]:
+        try:
+            collection_id, normalized = normalize_read_rows_plan(page, collection=collection, scope=scope, state=state)
+        except ServerError as exc:
+            if exc.code not in {"unknown_collection", "ambiguous_collection"}:
+                raise
+            resolved = resolve_sql_collection(
+                page,
+                state,
+                requested=collection,
+                sql=sql,
+                scope=scope,
+                resolver=lambda name: resolve_collection_name(page, name, state),
+            )
+            collection_id, normalized = normalize_read_rows_plan(page, collection=resolved.collection_id, scope=scope, state=state)
+            normalized["interpreted_as"] = [*resolved.notes, *normalized.get("interpreted_as", [])]
+        normalized["sql"] = sql
+        if any(value not in (None, "", []) for value in (columns, where, group_by, measures, sort)):
+            normalized.setdefault("interpreted_as", []).append({
+                "field": "structured_plan", "given": "columns/where/group_by/measures/sort",
+                "interpreted_as": "ignored", "reason": "an explicit sql SELECT is authoritative",
+            })
+        return collection_id, normalized, sql
 
     def _sql_read_plan(self, page: Any, state: SurfaceState, collection: str, columns: Any, where: Any, group_by: Any, measures: Any, sort: Any, limit: Any, scope: Any, sql: str | None) -> tuple[str, dict[str, Any], str] | None:
         if sql is None and not needs_sql_translation(group_by):
             return None
         if sql is not None:
-            collection_id, normalized = normalize_read_rows_plan(page, collection=collection, scope=scope, state=state)
-            normalized["sql"] = sql
-            if any(value not in (None, "", []) for value in (columns, where, group_by, measures, sort)):
-                normalized.setdefault("interpreted_as", []).append({
-                    "field": "structured_plan", "given": "columns/where/group_by/measures/sort",
-                    "interpreted_as": "ignored", "reason": "an explicit sql SELECT is authoritative",
-                })
-            return collection_id, normalized, sql
+            return self._explicit_sql_plan(page, state, collection, columns, where, group_by, measures, sort, scope, sql)
         collection_id, match = resolve_collection_name(page, collection, state)
         collection_obj = next((item for item in page.collections if item.id == collection_id), None)
         if collection_obj is None:
@@ -446,11 +484,39 @@ class SnapshotOperationsMixin:
         return out, normalized
 
     def _read_rows_structured(self, state: Any, page: Any, request: dict[str, Any], cursor: str | None, max_pages: int) -> tuple[dict[str, Any], dict[str, Any]]:
-        collection_id, normalized = normalize_read_rows_plan(page, state=state, **request)
+        plan_request = {key: request.get(key) for key in ("collection", "columns", "where", "group_by", "measures", "sort", "limit", "scope")}
+        collection_id, normalized = normalize_read_rows_plan(page, state=state, **plan_request)
         plan = [normalized[key] for key in ("columns", "where", "group_by", "measures", "sort", "limit", "scope")]
         out = self.query(state.id, collection_id, *plan, cursor, max_pages,
                          collection_match=normalized["collection_match"])
         return out, normalized
+
+    def _execute_read_rows(self, state: Any, page: Any, request: dict[str, Any], cursor: str | None, max_pages: int) -> tuple[dict[str, Any], dict[str, Any]]:
+        notes = []
+        normalized_max_pages = normalize_max_pages(max_pages, notes)
+        sql_plan = self._sql_read_plan(
+            page, state, request["collection"], request.get("columns"), request.get("where"), request.get("group_by"),
+            request.get("measures"), request.get("sort"), request.get("limit"), request.get("scope"), request.get("sql"),
+        )
+        if sql_plan is not None:
+            out, normalized = self._read_rows_sql(state, sql_plan, request.get("scope"), normalized_max_pages)
+        else:
+            out, normalized = self._read_rows_structured(state, page, request, cursor, normalized_max_pages)
+        if notes:
+            normalized["interpreted_as"] = [*notes, *normalized.get("interpreted_as", [])]
+        return out, normalized
+
+    def _merge_read_rows_notes(self, out: dict[str, Any], normalized: dict[str, Any]) -> None:
+        combined = [*out["data"].get("interpreted_as", []), *normalized.get("interpreted_as", [])]
+        deduped = []
+        seen = set()
+        for note in combined:
+            key = json.dumps(note, sort_keys=True, default=str)
+            if key not in seen:
+                seen.add(key)
+                deduped.append(note)
+        if deduped:
+            out["data"]["interpreted_as"] = deduped
 
     def read_rows(
         self,
@@ -467,33 +533,22 @@ class SnapshotOperationsMixin:
         max_pages: int = DEFAULT_TRAVERSE_MAX_PAGES,
         sql: str | None = None,
     ) -> dict[str, Any]:
+        arguments = {"collection": collection, "surface": surface, "columns": columns, "where": where, "group_by": group_by,
+                     "measures": measures, "sort": sort, "limit": limit, "scope": scope, "cursor": cursor, "max_pages": max_pages, "sql": sql}
+
         def impl():
             state = self._resolve_surface(surface)
             page = self._extract(state)
             self.views.remember_handles(state, page, "")
-            notes = []
-            normalized_max_pages = normalize_max_pages(max_pages, notes)
-            sql_plan = self._sql_read_plan(page, state, collection, columns, where, group_by, measures, sort, limit, scope, sql)
-            if sql_plan is not None:
-                out, normalized = self._read_rows_sql(state, sql_plan, scope, normalized_max_pages)
-            else:
-                request = {"collection": collection, "columns": columns, "where": where, "group_by": group_by,
-                           "measures": measures, "sort": sort, "limit": limit, "scope": scope}
-                out, normalized = self._read_rows_structured(state, page, request, cursor, normalized_max_pages)
-            if notes:
-                normalized["interpreted_as"] = [*notes, *normalized.get("interpreted_as", [])]
+            request = {key: arguments[key] for key in ("collection", "columns", "where", "group_by", "measures", "sort", "limit", "scope", "sql")}
+            out, normalized = self._execute_read_rows(state, page, request, cursor, max_pages)
             if "error" in out:
-                out["error"] = enrich_error_payload(
-                    out["error"],
-                    tool="read_rows",
-                    arguments={"collection": collection, "surface": surface, "columns": columns, "where": where, "group_by": group_by, "measures": measures, "sort": sort, "limit": limit, "scope": scope, "cursor": cursor, "max_pages": max_pages, "sql": sql},
-                )
+                out["error"] = enrich_error_payload(out["error"], tool="read_rows", arguments=arguments)
             out["normalized_plan"] = normalized
             if "error" not in out:
                 out["kind"] = "read_rows"
-                if normalized.get("interpreted_as"):
-                    out["data"]["interpreted_as"] = normalized["interpreted_as"]
+                self._merge_read_rows_notes(out, normalized)
             return out
 
         probe = surface if isinstance(surface, str) and surface not in {"current", "active"} and not urlparse(surface).scheme else ""
-        return self._call(probe, impl, tool="read_rows", arguments={"collection": collection, "surface": surface, "columns": columns, "where": where, "group_by": group_by, "measures": measures, "sort": sort, "limit": limit, "scope": scope, "cursor": cursor, "max_pages": max_pages, "sql": sql})
+        return self._call(probe, impl, tool="read_rows", arguments=arguments)

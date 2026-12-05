@@ -3,7 +3,7 @@
 Every logged grounder error call is replayed through the current server with zero agent quota. `act` rows use the round-4 controlled same-identity target adapter. Other rows use a static broad-column fixture because the historical WebArena DOM was not persisted; those rows prove input normalization and envelope shape, not historical page-data correctness. `open` rows are classified as interpreted once view parsing succeeds, even though fixture navigation has no real destination.
 
 - Rows replayed: **141**
-- Classification totals: **{'now-interpreted': 125, 'now-succeeds': 6, 'helpful-error-with-copyable-fix': 6, 'helpful-error-with-options': 4}**
+- Classification totals: **{'now-interpreted': 130, 'now-succeeds': 6, 'helpful-error-with-options': 4, 'helpful-error-with-copyable-fix': 1}**
 
 | original error | now-succeeds | now-interpreted | helpful-copyable | helpful-options | still-dead-end |
 |---|---:|---:|---:|---:|---:|
@@ -15,7 +15,7 @@ Every logged grounder error call is replayed through the current server with zer
 | act stale_revision | 2 | 31 | 0 | 0 | 0 |
 | act unsupported | 0 | 5 | 0 | 1 | 0 |
 | act wrong_role | 0 | 3 | 0 | 0 | 0 |
-| done invalid_result | 0 | 4 | 6 | 0 | 0 |
+| done invalid_result | 0 | 9 | 1 | 0 | 0 |
 | open invalid_argument | 0 | 3 | 0 | 0 | 0 |
 | read_rows invalid_argument | 0 | 3 | 0 | 0 | 0 |
 | read_rows invalid_query | 0 | 3 | 0 | 2 | 0 |
@@ -38,10 +38,10 @@ Every logged grounder error call is replayed through the current server with zer
 | haiku wa-238 call 28 | read_rows unknown_collection | now-interpreted |  |  |
 | haiku wa-238 call 29 | snapshot unknown_root | now-succeeds |  |  |
 | haiku wa-238 call 35 | snapshot unknown_root | now-succeeds |  |  |
-| haiku wa-238 call 39 | done invalid_result | helpful-error-with-copyable-fix | invalid_result | the typed answer does not satisfy the task schema: $.retrieved_data must be of type null |
+| haiku wa-238 call 39 | done invalid_result | now-interpreted |  |  |
 | haiku wa-24 call 4 | read_rows unknown_column | now-interpreted |  |  |
 | haiku wa-24 call 6 | read_rows not_actionable | now-interpreted |  |  |
-| haiku wa-24 call 8 | done invalid_result | helpful-error-with-copyable-fix | invalid_result | the typed answer does not satisfy the task schema: $.retrieved_data must be of type null |
+| haiku wa-24 call 8 | done invalid_result | now-interpreted |  |  |
 | haiku wa-273 call 1 | open invalid_argument | now-interpreted |  |  |
 | haiku wa-273 call 12 | read_rows unknown_column | now-interpreted |  |  |
 | haiku wa-273 call 14 | open invalid_argument | now-interpreted |  |  |
@@ -76,7 +76,7 @@ Every logged grounder error call is replayed through the current server with zer
 | haiku wa-6 call 21 | act stale_revision | now-interpreted |  |  |
 | haiku wa-705 call 7 | act stale_revision | now-interpreted |  |  |
 | haiku wa-705 call 10 | read_rows unknown_column | now-interpreted |  |  |
-| haiku wa-705 call 12 | done invalid_result | helpful-error-with-copyable-fix | invalid_result | the typed answer does not satisfy the task schema: $.task_type must be one of ['NAVIGATE']; $.retrieved_data must be of type null |
+| haiku wa-705 call 12 | done invalid_result | now-interpreted |  |  |
 | haiku wa-793 call 5 | act stale_revision | now-interpreted |  |  |
 | haiku wa-793 call 8 | read_rows invalid_query | now-interpreted |  |  |
 | haiku wa-793 call 9 | read_rows unknown_collection | now-interpreted |  |  |
@@ -113,7 +113,7 @@ Every logged grounder error call is replayed through the current server with zer
 | luna wa-24 call 6 | read_rows not_actionable | now-interpreted |  |  |
 | luna wa-24 call 7 | act stale_revision | now-interpreted |  |  |
 | luna wa-24 call 10 | read_rows not_actionable | now-interpreted |  |  |
-| luna wa-24 call 11 | done invalid_result | helpful-error-with-copyable-fix | invalid_result | the typed answer does not satisfy the task schema: $.retrieved_data must be of type null |
+| luna wa-24 call 11 | done invalid_result | now-interpreted |  |  |
 | luna wa-273 call 2 | open invalid_argument | now-interpreted |  |  |
 | luna wa-273 call 13 | act invalid_argument | now-interpreted |  |  |
 | luna wa-275 call 6 | act invalid_argument | now-interpreted |  |  |
@@ -140,7 +140,7 @@ Every logged grounder error call is replayed through the current server with zer
 | luna wa-6 call 27 | read_rows unknown_column | now-interpreted |  |  |
 | luna wa-705 call 6 | act invalid_argument | now-interpreted |  |  |
 | luna wa-705 call 14 | read_rows unknown_column | now-interpreted |  |  |
-| luna wa-705 call 17 | done invalid_result | helpful-error-with-copyable-fix | invalid_result | the typed answer does not satisfy the task schema: $.task_type must be one of ['NAVIGATE']; $.retrieved_data must be of type null |
+| luna wa-705 call 17 | done invalid_result | now-interpreted |  |  |
 | luna wa-793 call 2 | read_rows unknown_column | now-interpreted |  |  |
 | luna wa-793 call 15 | act stale_revision | now-interpreted |  |  |
 | luna wa-793 call 17 | act stale_revision | now-interpreted |  |  |
