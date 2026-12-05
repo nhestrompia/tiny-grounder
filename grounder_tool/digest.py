@@ -61,8 +61,22 @@ def _numbers_near(passages: list[Passage], elements: list[Element], near_y: floa
     ]
 
 
-def _line(e: Element, suffix: LineSuffix | None) -> str:
-    return Hit(e.id, _clip(e.role, 24), _clip(e.text, 80), _clip(e.context, 40), 0, e.abs_box).line(False) + (
+CONTEXT_CHARS = 40
+# Elements whose label repeats on the page ("Add to cart", "View Product") or is cut off ("Dell Latitude...") are told
+# apart only by their row/card context (name, price, specs), so their lines keep more of it.
+AMBIGUOUS_CONTEXT_CHARS = 110
+
+
+def _ambiguous(page: Page) -> set[int]:
+    counts: dict[tuple[str, str], int] = {}
+    for e in page.elements:
+        counts[(e.role, e.text.casefold())] = counts.get((e.role, e.text.casefold()), 0) + 1
+    return {e.id for e in page.elements
+            if counts[(e.role, e.text.casefold())] > 1 or e.text.rstrip().endswith(("...", "…"))}
+
+
+def _line(e: Element, suffix: LineSuffix | None, context_chars: int = CONTEXT_CHARS) -> str:
+    return Hit(e.id, _clip(e.role, 24), _clip(e.text, 80), _clip(e.context, context_chars), 0, e.abs_box).line(False) + (
         suffix(e) if suffix else ""
     )
 
@@ -92,13 +106,23 @@ def observe(
     line_suffix: LineSuffix | None = None,
     landmarks: list[str] | None = None,
     passages: list[Passage] | None = None,
+    adaptive_min: int | None = None,
 ) -> str:
     """Return header, outline and deduplicated goal-ranked lines within `budget` estimated tokens.
 
     Empty goals use the title. Coordinate suffixes count toward the budget. Tiny budgets shorten the header
     and omit components that cannot fit; element and footer lines are always complete. Short numbers next to
     the top-ranked elements (prices, totals, counts) are part of the text section, ahead of ranked passages.
+
+    With `adaptive_min`, a ranker that reports a null probability scales the digest between
+    max(MIN_BUDGET, adaptive_min) when it is sure (low null_prob) and `budget` when it is not.
+    Lexical rankers abstain via `.lexical` and always get `budget`.
     """
+    ranked = ranker.rank(goal or page.title, page.elements, "goal", history) if page.elements else None
+    if adaptive_min is not None and ranked is not None and not getattr(ranker, "lexical", False):
+        floor = max(MIN_BUDGET, min(adaptive_min, budget))  # never grow the digest past the caller's budget
+        confidence = 1.0 - min(1.0, max(0.0, ranked.null_prob))
+        budget = budget - round((budget - floor) * confidence)
     cap = max(0, budget) * 4
     total = len(page.elements)
 
@@ -117,7 +141,6 @@ def observe(
         lines.append(outline)
         used += len(outline) + 1
     by_id = {e.id: e for e in page.elements}
-    ranked = ranker.rank(goal or page.title, page.elements, "goal", history) if page.elements else None
     top = [by_id[i] for i in (ranked.ids[:NEAR_TOP] if ranked else [])]
     adjacent = _numbers_near(passages or [], top)
     text_used = 0
@@ -138,16 +161,19 @@ def observe(
     kept = 0
     if ranked is not None:
         seen = set()
+        ambiguous = _ambiguous(page)
         for identifier in ranked.ids:
             # Even the shortest id|role|text|context line needs four characters and a newline.
             if cap - used - len(footer(kept + 1)) - 1 < 5:
                 break
             e = by_id[identifier]
-            key = equiv_key(e)
+            # Same role, text and link target is not enough to be interchangeable: the shop's 34 "Add to cart"
+            # buttons share href "#" but belong to different products. Only identical context merges.
+            key = (*equiv_key(e), e.context.casefold())
             if key in seen:
                 continue
             seen.add(key)
-            line = _line(e, line_suffix)
+            line = _line(e, line_suffix, AMBIGUOUS_CONTEXT_CHARS if e.id in ambiguous else CONTEXT_CHARS)
             if used + len(line) + len(footer(kept + 1)) + 2 > cap:
                 break
             lines.append(line)

@@ -7,8 +7,12 @@ Sources (each example gets its `source`; GUIrilla is evaluation only and is not 
     macos     {--macos-examples}/train.jsonl                 data/pages_ax + data/pages_s2ax, built the same way
     deskforge {data}/deskforge/examples/{train,dev}.jsonl
     mind2web  {data}/mind2web/train.jsonl                    goal mode
-Weights are per group of the epoch: `web`, `desktop` (macos and deskforge together, split by their natural sizes) and
-`mind2web`. Each source is up- or down-sampled deterministically to its share of `--total` (default: the natural
+    groundcua {data}/groundcua/{train,dev}.jsonl             desktop instructions (tools/groundcua.py)
+    agentnet  {data}/agentnet/{train,dev}.jsonl              macOS goal mode (tools/agentnet.py)
+    macwalks  {data}/nextstep/mac_train_v2.jsonl             macOS goal mode from our app walks (tools/mac_goals.py)
+Weights are per group of the epoch: `web`, `desktop` (macos and deskforge), `groundcua` (its own group, so its 845k
+examples do not crowd out the rest) and `goal` (mind2web, agentnet and macwalks); sources in a group split its share by
+their natural sizes. Each source is up- or down-sampled deterministically to its share of `--total` (default: the natural
 total). macos and mind2web have no dev split, so a fraction of their sites is held out of train as dev.
 Writes `train.jsonl`, `dev.jsonl` (all sources) and `dev_<source>.jsonl` for each source.
 """
@@ -25,8 +29,9 @@ from typing import Mapping, Sequence
 from grounder.data.pages import load_examples, load_pages_from, write_examples
 from grounder.records import Example, Page
 
-DEFAULT_WEIGHTS = {"web": 0.70, "desktop": 0.20, "mind2web": 0.10}
-GROUP_OF = {"web": "web", "macos": "desktop", "deskforge": "desktop", "mind2web": "mind2web"}
+DEFAULT_WEIGHTS = {"web": 0.35, "desktop": 0.10, "groundcua": 0.25, "goal": 0.30}
+GROUP_OF = {"web": "web", "macos": "desktop", "deskforge": "desktop", "groundcua": "groundcua",
+            "mind2web": "goal", "agentnet": "goal", "macwalks": "goal"}
 DEV_SITE_FRACTION = 0.1
 
 
@@ -46,6 +51,9 @@ def default_sources(data: Path, web_examples: Path, macos_examples: Path) -> lis
         Source("macos", macos_examples / "train.jsonl", pages=(data / "pages_ax" / "train", data / "pages_s2ax" / "train")),
         Source("deskforge", data / "deskforge/examples/train.jsonl", data / "deskforge/examples/dev.jsonl"),
         Source("mind2web", data / "mind2web/train.jsonl", pages=(data / "mind2web/pages/train",)),
+        Source("groundcua", data / "groundcua/train.jsonl", data / "groundcua/dev.jsonl"),
+        Source("agentnet", data / "agentnet/train.jsonl", data / "agentnet/dev.jsonl"),
+        Source("macwalks", data / "nextstep/mac_train_v2.jsonl", pages=(data / "nextstep/pages_mac_train_v2",)),
     ]
 
 
@@ -83,7 +91,8 @@ def source_targets(natural: Mapping[str, int], weights: Mapping[str, float], tot
     empty = [g for g, n in group_natural.items() if n == 0 and weights[g] > 0]
     if empty:
         raise ValueError(f"no examples for weighted group(s) {empty}")
-    exact = {s: weights[GROUP_OF[s]] * total * n / group_natural[GROUP_OF[s]] for s, n in natural.items()}
+    exact = {s: weights[GROUP_OF[s]] * total * n / group_natural[GROUP_OF[s]] if group_natural[GROUP_OF[s]] else 0.0
+             for s, n in natural.items()}
     targets = {s: int(x) for s, x in exact.items()}
     by_remainder = sorted(exact, key=lambda s: exact[s] - targets[s], reverse=True)
     for s in by_remainder[: total - sum(targets.values())]:  # largest remainders take the leftover
@@ -132,7 +141,10 @@ def main(argv: list[str] | None = None) -> int:
 
     data = Path(args.data)
     sources = default_sources(data, Path(args.web_examples or data / "examples"), Path(args.macos_examples or data / "examples-macos"))
-    loaded = {s.name: load_source(s, args.dev_site_fraction, args.seed) for s in sources}
+    missing = [s.name for s in sources if not s.train.exists()]
+    if missing:
+        print(f"skipping sources without a train file: {missing}")
+    loaded = {s.name: load_source(s, args.dev_site_fraction, args.seed) for s in sources if s.name not in missing}
     train = {name: tr for name, (tr, _) in loaded.items()}
     dev = {name: dv for name, (_, dv) in loaded.items()}
     mixed = mix(train, parse_weights(args.weights), args.total or sum(map(len, train.values())), args.seed)

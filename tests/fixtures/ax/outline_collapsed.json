@@ -1,0 +1,144 @@
+{
+ "viewport": [
+  800,
+  600
+ ],
+ "doc_size": [
+  800,
+  600
+ ],
+ "title": "Fixture",
+ "app": "FixtureApp",
+ "origin": [
+  0.0,
+  0.0
+ ],
+ "elements": [
+  {
+   "id": 0,
+   "role": "other",
+   "text": "Volumes",
+   "context": "Fixture",
+   "tag": "AXRow",
+   "box": [
+    0.1,
+    0.1,
+    0.5,
+    0.04
+   ],
+   "abs_box": [
+    80.0,
+    60.0,
+    400.0,
+    24.0
+   ],
+   "in_viewport": true,
+   "enabled": true,
+   "visible_text": "Volumes",
+   "nonvisual_text": "",
+   "conf": 1.0,
+   "source": "ax",
+   "href": "",
+   "expanded": true
+  },
+  {
+   "id": 1,
+   "role": "button",
+   "text": "disk1",
+   "context": "Fixture",
+   "tag": "AXDisclosureTriangle",
+   "box": [
+    0.1,
+    0.15000000000000002,
+    0.5,
+    0.04
+   ],
+   "abs_box": [
+    80.0,
+    90.0,
+    400.0,
+    24.0
+   ],
+   "in_viewport": true,
+   "enabled": true,
+   "visible_text": "disk1",
+   "nonvisual_text": "",
+   "conf": 1.0,
+   "source": "ax",
+   "href": "",
+   "expanded": false
+  }
+ ],
+ "collections": [
+  {
+   "id": "mac-1",
+   "kind": "table",
+   "label": "Volumes",
+   "columns": [
+    {
+     "id": "items",
+     "label": "Items"
+    }
+   ],
+   "rows": [
+    {
+     "key": "root-open",
+     "cells": [
+      {
+       "column": "items",
+       "text": "Macintosh HD",
+       "state": {},
+       "href": ""
+      }
+     ],
+     "actions": [
+      0
+     ],
+     "key_quality": "source_id",
+     "depth": 0,
+     "expanded": true
+    },
+    {
+     "key": "child",
+     "cells": [
+      {
+       "column": "items",
+       "text": "Data",
+       "state": {},
+       "href": ""
+      }
+     ],
+     "actions": [],
+     "key_quality": "source_id",
+     "depth": 1,
+     "parent_key": "root-open",
+     "expanded": true
+    },
+    {
+     "key": "root-closed",
+     "cells": [
+      {
+       "column": "items",
+       "text": "Backup",
+       "state": {},
+       "href": ""
+      }
+     ],
+     "actions": [],
+     "key_quality": "source_id",
+     "depth": 0,
+     "expanded": false,
+     "unvisited": 2
+    }
+   ],
+   "coverage": {
+    "seen": 3,
+    "total": null,
+    "complete": false,
+    "collapsed_rows": 1
+   },
+   "sort": "",
+   "filter": ""
+  }
+ ]
+}

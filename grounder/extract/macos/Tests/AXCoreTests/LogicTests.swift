@@ -16,6 +16,7 @@ final class LogicTests: XCTestCase {
         XCTAssertNil(mapRole("AXCell", parentRole: nil, actions: []))
         XCTAssertNil(mapRole("AXRow", parentRole: nil, actions: ["AXScrollToVisible"]))
         XCTAssertEqual(mapRole("AXRow", parentRole: nil, actions: ["AXPick"]), "other")
+        XCTAssertEqual(mapRole("AXRow", parentRole: nil, actions: ["AXShowDefaultUI"]), "other")
         XCTAssertEqual(mapRole("AXGroup", parentRole: nil, actions: ["AXPress"]), "button")
         XCTAssertNil(mapRole("AXGroup", parentRole: nil, actions: []))
         XCTAssertNil(mapRole("AXScrollBar", parentRole: nil, actions: []))
@@ -24,8 +25,17 @@ final class LogicTests: XCTestCase {
     func testKept() {
         XCTAssertTrue(isKept(axRole: "AXTextField", actions: []))
         XCTAssertTrue(isKept(axRole: "AXImage", actions: ["AXPress"]))
-        XCTAssertFalse(isKept(axRole: "AXStaticText", actions: []))
-        XCTAssertFalse(isKept(axRole: "AXButton", actions: ["AXShowDefaultUI"]))
+        XCTAssertTrue(isKept(axRole: "AXButton", actions: []))
+        XCTAssertTrue(isKept(axRole: "AXRow", actions: ["AXShowDefaultUI"]))
+        XCTAssertTrue(isKept(axRole: "AXStaticText", actions: []))
+    }
+
+
+    func testVolatileStatusChrome() {
+        XCTAssertTrue(isVolatileStatusChrome(axRole: "AXStaticText", identifier: "statusBarText"))
+        XCTAssertFalse(isVolatileStatusChrome(axRole: "AXStaticText", identifier: "calculatorDisplay"))
+        XCTAssertFalse(isVolatileStatusChrome(axRole: "AXTextField", identifier: "statusBarText"))
+        XCTAssertFalse(isVolatileStatusChrome(axRole: "AXStaticText", identifier: nil))
     }
 
     func testTextPriorityAndSecureFields() {
@@ -34,6 +44,16 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(pickText(title: nil, description: nil, value: "hunter2", help: nil, placeholder: "Password", isSecure: true), "Password")
         XCTAssertEqual(pickText(title: nil, description: nil, value: nil, help: nil, placeholder: nil, isSecure: false), "")
         XCTAssertEqual(pickText(title: String(repeating: "a", count: 200), description: nil, value: nil, help: nil, placeholder: nil, isSecure: false).count, 80)
+    }
+
+    func testVisibleAndNonvisualProvenance() {
+        XCTAssertEqual(pickVisibleText(title: "Save", value: "typed", staticLabel: "Name", isSecure: false), "Save")
+        XCTAssertEqual(pickVisibleText(title: "", value: "typed", staticLabel: "Name", isSecure: false), "typed")
+        XCTAssertEqual(pickVisibleText(title: "", value: "secret", staticLabel: "Password", isSecure: true), "Password")
+        XCTAssertEqual(pickVisibleText(title: "", value: "", staticLabel: "Name", isSecure: false), "Name")
+        XCTAssertEqual(pickVisibleText(title: "", value: "", staticLabel: nil, isSecure: false), "")
+        XCTAssertEqual(pickNonvisualText(description: " Compile ", help: "tooltip"), "Compile")
+        XCTAssertEqual(pickNonvisualText(description: "", help: "tooltip"), "tooltip")
     }
 
     func testContext() {
@@ -65,5 +85,86 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(first["abs_box"] as? [Double], [1, 2, 3, 4])
         XCTAssertEqual(first["source"] as? String, "ax")
         XCTAssertEqual(first["in_viewport"] as? Bool, true)
+        XCTAssertNotNil((first as NSDictionary)["visible_text"])
+        XCTAssertNotNil((first as NSDictionary)["nonvisual_text"])
+    }
+
+    func testCollectionCards() {
+        let window = [0.0, 0.0, 1000.0, 800.0]
+        let card = [100.0, 100.0, 300.0, 200.0]
+        XCTAssertTrue(isCollectionCard(axRole: "AXGroup", actions: [], inCollection: true, insideCard: false,
+                                       text: "Mac essentials", rect: card, window: window))
+        // Outside a collection, nested in a kept card, without text, tiny, or a whole region: not a card.
+        XCTAssertFalse(isCollectionCard(axRole: "AXGroup", actions: [], inCollection: false, insideCard: false,
+                                        text: "Mac essentials", rect: card, window: window))
+        XCTAssertFalse(isCollectionCard(axRole: "AXGroup", actions: [], inCollection: true, insideCard: true,
+                                        text: "Mac essentials", rect: card, window: window))
+        XCTAssertFalse(isCollectionCard(axRole: "AXGroup", actions: [], inCollection: true, insideCard: false,
+                                        text: " ", rect: card, window: window))
+        XCTAssertFalse(isCollectionCard(axRole: "AXGroup", actions: [], inCollection: true, insideCard: false,
+                                        text: "x", rect: [0, 0, 20, 20], window: window))
+        XCTAssertFalse(isCollectionCard(axRole: "AXGroup", actions: [], inCollection: true, insideCard: false,
+                                        text: "x", rect: [0, 0, 900, 700], window: window))
+        XCTAssertFalse(isCollectionCard(axRole: "AXStaticText", actions: [], inCollection: true, insideCard: false,
+                                        text: "x", rect: card, window: window))
+    }
+
+    func testCollectionRowsAreTargetsEvenWithoutAdvertisedActions() {
+        XCTAssertTrue(isCollectionRow(axRole: "AXRow", inCollection: true, text: "alpha.txt", rect: [0, 0, 500, 22]))
+        XCTAssertFalse(isCollectionRow(axRole: "AXRow", inCollection: false, text: "alpha.txt", rect: [0, 0, 500, 22]))
+        XCTAssertFalse(isCollectionRow(axRole: "AXRow", inCollection: true, text: " ", rect: [0, 0, 500, 22]))
+        XCTAssertFalse(isCollectionRow(axRole: "AXCell", inCollection: true, text: "alpha.txt", rect: [0, 0, 500, 22]))
+    }
+
+    func testSecureTextRoleOrSubrole() {
+        XCTAssertTrue(isSecureTextRole("AXSecureTextField", subrole: nil))
+        XCTAssertTrue(isSecureTextRole("AXTextField", subrole: "AXSecureTextField"))
+        XCTAssertFalse(isSecureTextRole("AXTextField", subrole: nil))
+    }
+
+    func testCheckedStateAndCappedValues() {
+        XCTAssertEqual(checkedState(0), .off)
+        XCTAssertEqual(checkedState(1), .on)
+        XCTAssertEqual(checkedState(2), .mixed)
+        XCTAssertNil(checkedState(3))
+        XCTAssertEqual(checkedState(2)?.jsonValue, .string("mixed"))
+        XCTAssertEqual(cappedValue(String(repeating: "x", count: 250))?.count, 200)
+        XCTAssertEqual(cappedValue("line one\nline two"), "line one\nline two")
+    }
+
+    func testFallbackRowKeysAndColumnIDs() {
+        XCTAssertEqual(fallbackRowKey(firstText: "alpha.txt", index: 0), "alpha.txt@1")
+        XCTAssertEqual(fallbackRowKey(firstText: " ", index: 3), "row-4")
+        XCTAssertEqual(columnID("Grand Total (Base)", index: 0), "grand-total-base")
+        XCTAssertEqual(columnID("", index: 2), "column-3")
+        XCTAssertEqual(uniqueColumnIDs(["Name", "Name", ""]), ["name", "name-2", "column-3"])
+    }
+
+    func testParseNumberUnit() {
+        XCTAssertEqual(parseNumberUnit("$1,234.50").value, 1234.5)
+        XCTAssertEqual(parseNumberUnit("$1,234.50").unit, "$")
+        XCTAssertEqual(parseNumberUnit("42%").unit, "%")
+        XCTAssertEqual(parseNumberUnit("2 MB").value, 2)
+        XCTAssertEqual(parseNumberUnit("2 MB").unit, "MB")
+        XCTAssertNil(parseNumberUnit("2 MB yesterday").value)
+        XCTAssertNil(parseNumberUnit("not a number").value)
+    }
+
+    func testCollectionJSONUsesPythonFieldNames() throws {
+        let row = DumpRow(key: "root", keyQuality: "source_id", cells: [
+            DumpCell(column: "name", text: "alpha", state: ["checked": .bool(true)], ref: 3),
+        ], actions: [3], depth: 1, parentKey: "parent", selected: true, expanded: false, unvisited: 2)
+        let collection = DumpCollection(id: "mac-1", kind: "table", columns: [DumpColumn(id: "name", label: "Name")],
+                                        rows: [row], coverage: ["seen": .number(1), "total": .null, "complete": .bool(false)])
+        let data = try JSONEncoder().encode(Dump(viewport: [800, 600], docSize: [800, 600], title: "T", app: "Finder",
+                                                 origin: [0, 0], elements: [], collections: [collection]))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let firstCollection = try XCTUnwrap((json["collections"] as? [[String: Any]])?.first)
+        let firstRow = try XCTUnwrap((firstCollection["rows"] as? [[String: Any]])?.first)
+        XCTAssertEqual(firstRow["key_quality"] as? String, "source_id")
+        XCTAssertEqual(firstRow["parent_key"] as? String, "parent")
+        XCTAssertEqual(firstRow["unvisited"] as? Int, 2)
+        let coverage = try XCTUnwrap(firstCollection["coverage"] as? [String: Any])
+        XCTAssertTrue(coverage["total"] is NSNull)
     }
 }

@@ -1,0 +1,354 @@
+# Agent benchmark v6 slice: LARGE pages (100-1500 extracted elements) for the oracle-shortlist test (roadmap Phase 0b).
+# The v5 pilot was inconclusive because its pages had a median of 9 elements: every digest showed the whole page, so
+# the ranking could not matter. Here the start pages are long product grids, package tables, sidebars of 50
+# categories and wiki pages with hundreds of links, so observe()/action digests (600/400 tokens) must leave most
+# elements out and the order decides what the agent sees. Many targets are near-duplicates (truncated laptop names,
+# 50 identical "Add to cart" buttons, three Galaxy Notes) that only their context tells apart.
+# Paths are short (2-4 actions) to keep agent cost low; difficulty comes from the page size, not session length.
+# Same fields and replay machinery as demo/tasks_v5.yaml. Record and verify without an LLM:
+#   uv run python -m tools.bench_v2 record --tasks-file demo/tasks_v6.yaml --out data/bench_v6 --branches 6
+#   uv run python -m tools.bench_v2 verify --tasks-file demo/tasks_v6.yaml --out data/bench_v6
+
+# --- webscraper.io test shop: 117 laptops on one page, names truncated in the grid ---
+- id: ws-latitude-16gb-linux
+  start_url: https://webscraper.io/test-sites/e-commerce/allinone/computers/laptops
+  goal: Open the product page of the cheaper Dell Latitude 5580 that has 16GB of RAM and Linux.
+  tags: [large, shop, vague]
+  max_steps: 10
+  allow_actions: true
+  check:
+    url_regex: /test-sites/e-commerce/allinone/product/117$
+  har: data/bench_v6/har/ws-latitude-16gb-linux.zip
+  path:
+  - click: {css: "a.title[href$='/product/117']"}
+  answer: Dell Latitude 5580, 16GB, Linux, $1178.19.
+  wrong: []
+- id: ws-rog-ryzen-ips
+  start_url: https://webscraper.io/test-sites/e-commerce/allinone/computers/laptops
+  goal: Open the Asus ROG Strix laptop that has a Ryzen 7 processor and an IPS screen.
+  tags: [large, shop]
+  max_steps: 10
+  allow_actions: true
+  check:
+    url_regex: /test-sites/e-commerce/allinone/product/58$
+  har: data/bench_v6/har/ws-rog-ryzen-ips.zip
+  path:
+  - click: {css: "a.title[href$='/product/58']"}
+  answer: Asus ROG Strix GL702ZC-GC209T.
+  wrong: []
+- id: ws-thinkpad-x240
+  start_url: https://webscraper.io/test-sites/e-commerce/allinone/computers/laptops
+  goal: Open the ThinkPad X240 listing.
+  tags: [large, shop]
+  max_steps: 10
+  allow_actions: true
+  check:
+    url_regex: /test-sites/e-commerce/allinone/product/35$
+  har: data/bench_v6/har/ws-thinkpad-x240.zip
+  path:
+  - click: {css: "a.title[href$='/product/35']"}
+  answer: ThinkPad X240, $1311.99.
+  wrong: []
+- id: ws-macbook-pro
+  start_url: https://webscraper.io/test-sites/e-commerce/allinone/computers/laptops
+  goal: Open the MacBook Pro listing.
+  tags: [large, shop]
+  max_steps: 10
+  allow_actions: true
+  check:
+    url_regex: /test-sites/e-commerce/allinone/product/138$
+  har: data/bench_v6/har/ws-macbook-pro.zip
+  path:
+  - click: {css: "a.title[href$='/product/138']"}
+  answer: Apple MacBook Pro 13" Space Gray, $1333.
+  wrong: []
+- id: ws-cheapest-yoga
+  start_url: https://webscraper.io/test-sites/e-commerce/allinone/computers/laptops
+  goal: Open the cheapest Lenovo Yoga laptop (a Lenovo Yoga, not a ThinkPad Yoga).
+  tags: [large, shop, vague]
+  max_steps: 10
+  allow_actions: true
+  check:
+    url_regex: /test-sites/e-commerce/allinone/product/114$
+  har: data/bench_v6/har/ws-cheapest-yoga.zip
+  path:
+  - click: {css: "a.title[href$='/product/114']"}
+  answer: Lenovo Yoga 720 Grey, $1149.73.
+  wrong: []
+- id: ws-ipad-air
+  start_url: https://webscraper.io/test-sites/e-commerce/allinone/computers/laptops
+  goal: Switch to the tablets and open the Apple iPad Air.
+  tags: [large, shop, multistep]
+  max_steps: 12
+  allow_actions: true
+  check:
+    url_regex: /test-sites/e-commerce/allinone/product/30$
+  har: data/bench_v6/har/ws-ipad-air.zip
+  path:
+  - click: {css: "#side-menu a[href$='/computers/tablets']"}
+  - click: {css: "a.title[href$='/product/30']"}
+  answer: Apple iPad Air, $603.99.
+  wrong: []
+- id: ws-galaxy-note-red
+  start_url: https://webscraper.io/test-sites/e-commerce/allinone/computers/laptops
+  goal: Go to the tablets and open the red Galaxy Note.
+  tags: [large, shop, multistep, vague]
+  max_steps: 12
+  allow_actions: true
+  check:
+    url_regex: /test-sites/e-commerce/allinone/product/29$
+  har: data/bench_v6/har/ws-galaxy-note-red.zip
+  path:
+  - click: {css: "#side-menu a[href$='/computers/tablets']"}
+  - click: {css: "a.title[href$='/product/29']"}
+  answer: Galaxy Note 10.1", Garnet Red, $399.99.
+  wrong: []
+- id: ws-black-iphone
+  start_url: https://webscraper.io/test-sites/e-commerce/allinone/computers/laptops
+  goal: Go to the touch-screen phones and open the black iPhone.
+  tags: [large, shop, multistep, vague]
+  max_steps: 12
+  allow_actions: true
+  check:
+    url_regex: /test-sites/e-commerce/allinone/product/9$
+  har: data/bench_v6/har/ws-black-iphone.zip
+  path:
+  - click: {css: "#side-menu a[href$='/allinone/phones']"}
+  - click: {css: "#side-menu a[href$='/phones/touch']"}
+  - click: {css: "a.title[href$='/product/9']"}
+  answer: Iphone, Black, $899.99.
+  wrong: []
+
+# --- books.toscrape.com: 50-category sidebar plus a 20-book grid with truncated titles ---
+- id: bk-baudelaire
+  start_url: https://books.toscrape.com/
+  goal: Find the Baudelaire collection in the Poetry section and open it.
+  tags: [large, shop, multistep, vague]
+  max_steps: 12
+  allow_actions: true
+  check:
+    url_regex: /catalogue/les-fleurs-du-mal_530/index\.html$
+  har: data/bench_v6/har/bk-baudelaire.zip
+  path:
+  - click: {css: ".side_categories a[href*='poetry_23']"}
+  - click: {css: "h3 a[title='Les Fleurs du Mal']"}
+  answer: Les Fleurs du Mal, £29.04.
+  wrong: []
+- id: bk-cheapest-poetry
+  start_url: https://books.toscrape.com/
+  goal: Open the cheapest book in the Poetry category.
+  tags: [large, shop, multistep, vague]
+  max_steps: 12
+  allow_actions: true
+  check:
+    url_regex: /catalogue/poems-that-make-grown-women-cry_824/index\.html$
+  har: data/bench_v6/har/bk-cheapest-poetry.zip
+  path:
+  - click: {css: ".side_categories a[href*='poetry_23']"}
+  - click: {css: "h3 a[href*='poems-that-make-grown-women-cry_824']"}
+  answer: Poems That Make Grown Women Cry, £14.19.
+  wrong: []
+- id: bk-bryson-britain
+  start_url: https://books.toscrape.com/
+  goal: In the Travel section, open Bill Bryson's book about Britain.
+  tags: [large, shop, multistep, vague]
+  max_steps: 12
+  allow_actions: true
+  check:
+    url_regex: /catalogue/the-road-to-little-dribbling[^/]*_277/index\.html$
+  har: data/bench_v6/har/bk-bryson-britain.zip
+  path:
+  - click: {css: ".side_categories a[href*='travel_2']"}
+  - click: {css: "h3 a[href*='_277/']"}
+  answer: The Road to Little Dribbling, £23.21.
+  wrong: []
+- id: bk-first-holmes
+  start_url: https://books.toscrape.com/
+  goal: Open the first Sherlock Holmes novel from the Mystery shelf.
+  tags: [large, shop, multistep, vague]
+  max_steps: 12
+  allow_actions: true
+  check:
+    url_regex: /catalogue/a-study-in-scarlet-sherlock-holmes-1_656/index\.html$
+  har: data/bench_v6/har/bk-first-holmes.zip
+  path:
+  - click: {css: ".side_categories a[href*='mystery_3']"}
+  - click: {css: "h3 a[href*='a-study-in-scarlet']"}
+  answer: A Study in Scarlet (Sherlock Holmes #1), £16.73.
+  wrong: []
+- id: bk-14th-century
+  start_url: https://books.toscrape.com/
+  goal: Open the History book about the 14th century.
+  tags: [large, shop, multistep]
+  max_steps: 12
+  allow_actions: true
+  check:
+    url_regex: /catalogue/a-distant-mirror-the-calamitous-14th-century_652/index\.html$
+  har: data/bench_v6/har/bk-14th-century.zip
+  path:
+  - click: {css: ".side_categories a[href*='history_32']"}
+  - click: {css: "h3 a[href*='a-distant-mirror']"}
+  answer: 'A Distant Mirror: The Calamitous 14th Century, £14.58.'
+  wrong: []
+
+# --- automationexercise.com: 34 products, each with two identical "Add to cart" buttons ---
+- id: ae-winter-top-cart
+  start_url: https://automationexercise.com/products
+  goal: Add the Winter Top to the cart and open the cart.
+  tags: [large, shop, multistep]
+  max_steps: 12
+  allow_actions: true
+  check:
+    url_regex: /view_cart$
+    text_contains: Winter Top
+  har: data/bench_v6/har/ae-winter-top-cart.zip
+  path:
+  - click: {css: ".productinfo a.add-to-cart[data-product-id='5']"}
+  - click: {css: "#cartModal a[href='/view_cart']"}
+  answer: The cart holds the Winter Top.
+  wrong: []
+- id: ae-two-jeans-cart
+  start_url: https://automationexercise.com/products
+  goal: Put the Soft Stretch Jeans and the Grunt Blue Slim Fit Jeans in the cart, then view the cart.
+  tags: [large, shop, multistep]
+  max_steps: 14
+  allow_actions: true
+  check:
+    url_regex: /view_cart$
+    text_regex: "(?s)(?=.*Soft Stretch Jeans)(?=.*Grunt Blue Slim Fit Jeans)"
+  har: data/bench_v6/har/ae-two-jeans-cart.zip
+  path:
+  - click: {css: ".productinfo a.add-to-cart[data-product-id='33']"}
+  - click: {css: "#cartModal button.close-modal"}
+  - click: {css: ".productinfo a.add-to-cart[data-product-id='37']"}
+  - click: {css: "#cartModal a[href='/view_cart']"}
+  answer: The cart holds both pairs of jeans.
+  wrong: []
+- id: ae-priciest-saree
+  start_url: https://automationexercise.com/products
+  goal: Open the details page of the most expensive saree.
+  tags: [large, shop, vague]
+  max_steps: 10
+  allow_actions: true
+  check:
+    url_regex: /product_details/41$
+  har: data/bench_v6/har/ae-priciest-saree.zip
+  path:
+  - click: {css: "a[href='/product_details/41']"}
+  answer: Beautiful Peacock Blue Cotton Linen Saree, Rs. 5000.
+  wrong: []
+- id: ae-polo-details
+  start_url: https://automationexercise.com/products
+  goal: Open the product details of the Premium Polo T-Shirts.
+  tags: [large, shop]
+  max_steps: 10
+  allow_actions: true
+  check:
+    url_regex: /product_details/30$
+  har: data/bench_v6/har/ae-polo-details.zip
+  path:
+  - click: {css: "a[href='/product_details/30']"}
+  answer: Premium Polo T-Shirts, Rs. 1500.
+  wrong: []
+
+# --- pkg.go.dev: standard-library directory (some packages collapsed), package pages with 100s of index links ---
+- id: go-trimspace
+  start_url: https://pkg.go.dev/std
+  goal: Open the documentation of the strings package's TrimSpace function.
+  tags: [large, docs, multistep]
+  max_steps: 12
+  allow_actions: true
+  check:
+    url_regex: pkg\.go\.dev/strings(@[^#]*)?#TrimSpace$
+  har: data/bench_v6/har/go-trimspace.zip
+  path:
+  - click: {css: "a[href^='/strings@']"}
+  - click: {css: ".Documentation-index a[href='#TrimSpace']"}
+  answer: func TrimSpace(s string) string.
+  wrong: []
+- id: go-parseduration
+  start_url: https://pkg.go.dev/std
+  goal: Find the docs for the function that parses strings like "1h30m" in the time package.
+  tags: [large, docs, multistep, vague]
+  max_steps: 12
+  allow_actions: true
+  check:
+    url_regex: pkg\.go\.dev/time(@[^#]*)?#ParseDuration$
+  har: data/bench_v6/har/go-parseduration.zip
+  path:
+  - click: {css: "a[href^='/time@']"}
+  - click: {css: ".Documentation-index a[href='#ParseDuration']"}
+  answer: func ParseDuration(s string) (Duration, error).
+  wrong: []
+- id: go-marshalindent
+  start_url: https://pkg.go.dev/std
+  goal: Open the documentation for MarshalIndent in encoding/json.
+  tags: [large, docs, multistep]
+  max_steps: 14
+  allow_actions: true
+  check:
+    url_regex: pkg\.go\.dev/encoding/json(@[^#]*)?#MarshalIndent$
+  har: data/bench_v6/har/go-marshalindent.zip
+  path:
+  - click: {css: "button.js-expandAllDirectories"}
+  - click: {css: "a[href^='/encoding/json@']"}
+  - click: {css: ".Documentation-index a[href='#MarshalIndent']"}
+  answer: func MarshalIndent(v any, prefix, indent string) ([]byte, error).
+  wrong: []
+- id: go-http-client-do
+  start_url: https://pkg.go.dev/std
+  goal: Open the docs of the Do method of net/http's Client.
+  tags: [large, docs, multistep]
+  max_steps: 14
+  allow_actions: true
+  check:
+    url_regex: pkg\.go\.dev/net/http(@[^#]*)?#Client\.Do$
+  har: data/bench_v6/har/go-http-client-do.zip
+  path:
+  - click: {css: "button.js-expandAllDirectories"}
+  - click: {css: "a[href^='/net/http@']"}
+  - click: {css: ".Documentation-index a[href='#Client.Do']"}
+  answer: func (c *Client) Do(req *Request) (*Response, error).
+  wrong: []
+
+
+# --- hackage.haskell.org: 300+-cell package table (name, tags, maintainers per row) ---
+- id: hk-aes-maintainer
+  start_url: https://hackage.haskell.org/packages/browse
+  goal: Open the profile of the person who maintains the AES package.
+  tags: [large, docs, vague]
+  max_steps: 10
+  allow_actions: true
+  check:
+    url_regex: /user/SveinOveAas$
+  har: data/bench_v6/har/hk-aes-maintainer.zip
+  path:
+  - click: {css: "a[href='/user/SveinOveAas']"}
+  answer: SveinOveAas.
+  wrong: []
+- id: hk-alut
+  start_url: https://hackage.haskell.org/packages/browse
+  goal: Open the package page of the ALUT binding.
+  tags: [large, docs]
+  max_steps: 10
+  allow_actions: true
+  check:
+    url_regex: /package/ALUT$
+  har: data/bench_v6/har/hk-alut.zip
+  path:
+  - click: {css: "a[href='/package/ALUT']"}
+  answer: ALUT package page.
+  wrong: []
+- id: hk-bioinformatics-tag
+  start_url: https://hackage.haskell.org/packages/browse
+  goal: List all packages tagged bioinformatics.
+  tags: [large, docs]
+  max_steps: 10
+  allow_actions: true
+  check:
+    url_regex: /packages/tag/bioinformatics$
+  har: data/bench_v6/har/hk-bioinformatics-tag.zip
+  path:
+  - click: {css: "a[href='/packages/tag/bioinformatics']"}
+  answer: The bioinformatics tag listing.
+  wrong: []

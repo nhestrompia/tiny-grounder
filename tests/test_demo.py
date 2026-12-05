@@ -483,3 +483,15 @@ def test_claude_planner_request_shape() -> None:
 def test_unknown_config_is_rejected(site: str) -> None:
     with pytest.raises(ValueError):
         agent.ToolBox("nope", None, BM25Ranker(), "goal")  # type: ignore[arg-type]
+
+
+def test_task_yaml_preserves_family_metadata(tmp_path: Path) -> None:
+    path = tmp_path / "tasks.yaml"
+    path.write_text("""- id: t1
+  start_url: http://example.test/
+  goal: goal
+  check: {url_regex: .}
+  max_steps: 2
+  family: fam-1
+""", encoding="utf-8")
+    assert load_tasks(path)[0].family == "fam-1"

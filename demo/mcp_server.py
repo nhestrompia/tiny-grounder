@@ -47,6 +47,7 @@ All browser work runs on one dedicated thread (Playwright's sync API is thread-b
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -67,6 +68,7 @@ from grounder.ranking import Ranked
 from grounder_tool.api import UIGrounder
 from grounder_tool.digest import MAX_BUDGET, MIN_BUDGET, read as read_passages
 from grounder_tool.rankers import Ranker as DigestRanker, make_ranker as make_digest_ranker
+from grounder_tool.server.completion import validate_answer_schema
 
 SERVER_NAME = "ui"
 from demo.competitor_specs import COMPETITOR_CONFIGS, COMPETITOR_HINTS, competitor_tools
@@ -184,7 +186,13 @@ class GoalRanker:
 
     def __init__(self, ranker: Ranker) -> None:
         self.ranker = ranker
-        self.lexical = getattr(ranker, "lexical", False)  # propagate for rank_passages' no-overlap gate
+
+    @property
+    def lexical(self) -> bool:
+        """Propagate the inner ranker's marker for rank_passages' no-overlap gate and observe sizing.
+
+        Read per call, not at construction: RouterRanker flips it between ranks."""
+        return getattr(self.ranker, "lexical", False)
 
     def rank(
         self, query: str, elements: Sequence[Element], mode: Mode = "goal", history: list[str] | None = None
@@ -223,12 +231,16 @@ class BenchServer:
         self, config: str, session: BrowserSession, ranker: Ranker | None, goal: str, check: dict[str, str],
         log_path: str | Path, task_id: str = "", observe: bool = True, max_calls: int = DEFAULT_MAX_CALLS,
         answer_regex: str = "", a11y_cap: int = A11Y_CAP_CHARS, observe_ranker: DigestRanker | None = None,
+        observe_min: int | None = None, answer_schema: dict[str, Any] | None = None,
     ) -> None:
         tools_for(config)  # validates the name
         self.config, self.session, self.goal, self.check, self.task_id = config, session, goal, check, task_id
         self.observe, self.max_calls = observe, max_calls
         self.allow_actions = getattr(session, "allow_actions", False)  # task opted in: relax click-safety
         self.answer_regex, self.a11y_cap = answer_regex, a11y_cap
+        self.answer_schema = answer_schema
+        self.answer_valid = True
+        self.observe_min = observe_min  # adaptive observe floor; None keeps the caller's budget fixed
         self._aria_cache: tuple[int, str] | None = None  # (state version, full snapshot text) for a11y-cap paging
         self._state = 0  # bumped by every action, so a cached snapshot is only reused while the page is unchanged
         self.log_path = Path(log_path)
@@ -282,7 +294,9 @@ class BenchServer:
             check_ok = self.session.succeeded(self.check)
         except Exception:
             check_ok = False
-        answer_ok = answer_matches(self.answer_regex, self.answer if self.done_called else "")
+        answer_ok = (not self.answer_schema or self.done_called) and self.answer_valid and answer_matches(
+            self.answer_regex, self.answer if self.done_called else ""
+        )
         replay = getattr(self.session, "replay", None)
         return {
             **self.overhead_totals(),
@@ -343,6 +357,8 @@ class BenchServer:
                        "ms": round((time.perf_counter() - t0) * 1000),
                        "extract_ms": self.extract_ms, "rank_ms": self.rank_ms,
                        **{k: v - before[k] for k, v in self.overhead_totals().items()}})
+            if name == "done" and self.done_called:  # a schema-invalid terminal answer is still the attempt's terminal answer
+                self.finish("done")
             raise ToolError(text) from exc
         text, png = (out, None) if isinstance(out, str) else out
         self.chars += len(text)
@@ -362,8 +378,34 @@ class BenchServer:
 
     # ---- tools ------------------------------------------------------------------------------------------
 
-    def _t_done(self, answer: str) -> str:
-        self.done_called, self.answer = True, str(answer)
+    def _answer_object(self, answer: Any) -> tuple[Any, str | None]:
+        if not isinstance(answer, str):
+            return answer, None
+        text = answer.strip()
+        for loader in (json.loads, ast.literal_eval):
+            try:
+                parsed = loader(text)
+            except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+                continue
+            if isinstance(parsed, (dict, list)):
+                return parsed, None
+        return answer, "final answer is not a JSON object/array"
+
+    def _t_done(self, answer: Any) -> str:
+        self.done_called = True
+        value, parse_error = self._answer_object(answer)
+        self.answer = json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else str(answer)
+        if self.answer_schema is None:
+            return "ok"
+        if parse_error is not None:
+            self.answer_valid = False
+            raise ToolError(f"invalid final answer: {parse_error}")
+        corrected, field_errors, _changed = validate_answer_schema(value, self.answer_schema)
+        if field_errors:
+            self.answer_valid = False
+            detail = "; ".join(f"{item['path']}: {item['message']}" for item in field_errors[:4])
+            raise ToolError(f"invalid final answer: {detail}")
+        self.answer = json.dumps(corrected, ensure_ascii=False)
         return "ok"
 
     def _grounder(self, name: str, **args: Any) -> str:
@@ -397,6 +439,7 @@ class BenchServer:
         result = self.digest.observe(
             page, goal or self.goal, max(MIN_BUDGET, min(MAX_BUDGET, budget)),
             self.box.history[-HISTORY_LEN:], landmarks=self.session.landmarks, passages=passages,
+            adaptive_min=getattr(self, "observe_min", None),
         )
         self.rank_ms += (time.perf_counter() - start) * 1000
         return result
@@ -619,6 +662,55 @@ class SpecRanker:
         return {"results": [{"id": i, "score": x} for i, x in zip(r.ids[:k], scores[:k])], "null_prob": r.null_prob}
 
 
+ORACLE_STEP_KEYS = ("click", "type", "select")
+
+
+def oracle_resolver(session: BrowserSession, path: list[dict[str, Any]]):
+    """For the oracle ranker: the ids of extracted elements that the task's scripted path acts on and that are on the
+    current page, in path order. A target matches the element whose document box overlaps it most (IoU >= 0.5).
+    Runs on the browser thread, inside the ranker call."""
+    from tools.bench_v2 import locate
+
+    specs = []
+    for step in path:
+        for key in ORACLE_STEP_KEYS:
+            if isinstance(step.get(key), dict):
+                spec = {k: v for k, v in step[key].items() if k != "option"}
+                specs.append(spec)
+
+    def iou(a: list[float], b: list[float]) -> float:
+        ax2, ay2, bx2, by2 = a[0] + a[2], a[1] + a[3], b[0] + b[2], b[1] + b[3]
+        w, h = min(ax2, bx2) - max(a[0], b[0]), min(ay2, by2) - max(a[1], b[1])
+        inter = max(0.0, w) * max(0.0, h)
+        union = a[2] * a[3] + b[2] * b[3] - inter
+        return inter / union if union > 0 else 0.0
+
+    def resolve(elements: list[Any]) -> list[int]:
+        page = session.page
+        try:
+            sx, sy = page.evaluate("[window.scrollX, window.scrollY]")
+        except Exception:
+            return []
+        out: list[int] = []
+        for spec in specs:
+            try:
+                loc = locate(page, spec)
+                if loc.count() == 0:
+                    continue
+                bb = loc.bounding_box(timeout=500)
+            except Exception:
+                continue
+            if not bb or bb["width"] <= 0 or bb["height"] <= 0:
+                continue
+            box = [bb["x"] + sx, bb["y"] + sy, bb["width"], bb["height"]]
+            best = max(((iou(box, e.abs_box), e.id) for e in elements if any(e.abs_box)), default=(0.0, None))
+            if best[0] >= 0.5 and best[1] not in out:
+                out.append(best[1])
+        return out
+
+    return resolve
+
+
 def make_ranker(name: str, model_dir: str) -> Ranker:
     if name == "grounder":
         from grounder.runtime import Grounder
@@ -738,7 +830,7 @@ def build_mcp(config: str, call: Any) -> Any:
             )
     mcp.add_tool(lambda: out(call("go_back")), name="go_back", description="Go back to the previous page.")
 
-    def done(answer: str) -> Any:
+    def done(answer: Any) -> Any:
         return out(call("done", answer=answer))
 
     mcp.add_tool(
@@ -761,13 +853,27 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--replay-miss", choices=["stub", "abort"], default="stub",
                    help="a page the archive lacks: answer a top-level navigation with a 'page not archived' stub (default) or abort it")
     p.add_argument("--answer-regex", default="", help="done(answer) must match this (case-insensitive) for success")
+    p.add_argument("--answer-schema", default="", help="default JSON schema used to validate the final answer object")
     p.add_argument("--model-dir", default=DEFAULT_MODEL_DIR)
     p.add_argument("--max-calls", type=int, default=DEFAULT_MAX_CALLS)
     p.add_argument("--no-observe", action="store_true", help="a11y / vision: actions do not return a new observation")
+    p.add_argument("--storage-state", default="", help="Playwright storage-state JSON to start logged in")
+    p.add_argument("--net-log", default="", help="append the run's network trace (HAR entries, no bodies) as JSONL")
     p.add_argument("--allow-actions", action="store_true",
                    help="task opted in: skip click-safety refusals (blocked words, submits, password fields)")
+    p.add_argument("--oracle-path", default="[]",
+                   help="oracle ranker only: the task's scripted path (JSON) whose click/type/select targets it promotes")
+    p.add_argument("--observe-min", type=int, default=None,
+                   help="adaptive observe floor (tokens): a confident observe ranker shrinks the digest toward this")
     args = p.parse_args(argv)
     args.check = json.loads(args.check)
+    args.oracle_path = json.loads(args.oracle_path)
+    try:
+        args.answer_schema = json.loads(args.answer_schema) if args.answer_schema else None
+    except json.JSONDecodeError as exc:
+        p.error(f"--answer-schema is not valid JSON: {exc}")
+    if args.answer_schema is not None and not isinstance(args.answer_schema, dict):
+        p.error("--answer-schema must be a JSON object")
     if bad := set(args.check) - set(CHECK_KEYS):
         p.error(f"unknown check keys: {sorted(bad)}")
     return args
@@ -784,15 +890,21 @@ def main(argv: list[str] | None = None) -> int:
         find_spec, _, observe_spec = args.ranker.partition("+")
         ranker = None if args.config in (*A11Y_CONFIGS, "vision") else make_ranker(find_spec, args.model_dir)
         observation = make_digest_ranker(observe_spec) if observe_spec else None
-        session = BrowserSession(args.start_url, har=args.har, replay_miss=args.replay_miss)
+        session = BrowserSession(args.start_url, har=args.har, replay_miss=args.replay_miss,
+                                 storage_state=args.storage_state or None, net_log=args.net_log or None)
         session.allow_actions = args.allow_actions
+        for r in {id(x): x for x in (getattr(ranker, "inner", None), observation) if x is not None}.values():
+            if getattr(r, "name", "") == "oracle":
+                r.resolver = oracle_resolver(session, args.oracle_path)
         return BenchServer(
             args.config, session, ranker, args.goal, args.check, args.log, args.task_id,
             observe=not args.no_observe, max_calls=args.max_calls,
-            answer_regex=args.answer_regex, observe_ranker=observation,
+            answer_regex=args.answer_regex, observe_ranker=observation, observe_min=args.observe_min,
+            answer_schema=args.answer_schema,
         )
 
     bench = pool.submit(build).result()
+    bench._log({"type": "ready", "wall_time": time.time(), "startup_ms": round((time.perf_counter() - bench.started) * 1000)})
 
     def call(name: str, **kwargs: Any) -> Any:
         return pool.submit(bench.invoke, name, **kwargs).result()

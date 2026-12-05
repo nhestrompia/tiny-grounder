@@ -1,0 +1,15 @@
+{
+  "title": "Folders",
+  "window": {
+    "control_type": "Window", "name": "Folders", "rect": [0, 0, 500, 500],
+    "children": [
+      {"control_type": "Tree", "name": "Folders", "children": [
+        {"control_type": "TreeItem", "name": "Inbox", "automation_id": "inbox", "rect": [10, 20, 200, 24], "patterns": {"ExpandCollapse": {"state": "Expanded"}, "SelectionItem": {"is_selected": true}}, "children": [
+          {"control_type": "Text", "name": "Inbox"},
+          {"control_type": "TreeItem", "name": "Receipts", "automation_id": "receipts", "rect": [30, 46, 200, 24], "patterns": {"SelectionItem": {"is_selected": false}}, "children": [{"control_type": "Text", "name": "Receipts"}]}
+        ]},
+        {"control_type": "TreeItem", "name": "Archive", "automation_id": "archive", "rect": [10, 72, 200, 24], "unvisited": 3, "patterns": {"ExpandCollapse": {"state": "Collapsed"}, "SelectionItem": {"is_selected": false}}, "children": [{"control_type": "Text", "name": "Archive"}]}
+      ]}
+    ]
+  }
+}

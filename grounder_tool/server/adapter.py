@@ -1,0 +1,126 @@
+"""Adapter seams for the revisioned MCP core.
+
+The core is deliberately transport-neutral. A `SurfaceAdapter` exposes a live surface as
+`grounder.records.Page` snapshots and optional input; `DesktopAdapter` adds the small native-desktop
+surface contract shared by macOS AX and Windows UI Automation implementations.
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from typing import Any, ClassVar, Protocol
+
+from grounder.records import Page
+
+
+class AdapterError(Exception):
+    """A live adapter operation failed. `code` is stable enough for the core to return to clients."""
+
+    def __init__(self, code: str, detail: str) -> None:
+        self.code = code
+        self.detail = detail
+        super().__init__(f"{code}: {detail}")
+
+
+class SurfaceAdapter(Protocol):
+    name: str
+    capabilities: dict[str, bool]
+    capability_notes: dict[str, str]
+
+    def list_surfaces(self) -> list[dict[str, Any]]: ...
+    def supported_operations(self) -> list[str]: ...
+    def open(self, target: str, disposition: str = "current") -> str: ...
+    def extract(self, surface: str) -> Page: ...
+    def body_text(self, surface: str) -> str: ...
+    def screenshot(self, surface: str) -> tuple[bytes, dict[str, Any]]: ...
+    def resolve(self, surface: str, node_id: str) -> dict[str, Any] | None: ...
+    def dispatch(self, surface: str, action: dict[str, Any], node_id: str | None = None) -> dict[str, Any]: ...
+    def close(self) -> None: ...
+
+
+class DesktopAdapter(ABC):
+    """OS-neutral native desktop adapter contract.
+
+    Implementations own a registry of application windows, turn one window snapshot into a records.Page,
+    perform best-effort native input, open applications/documents/menu paths where the OS supports it, and
+    expose screen-space crop bounds for visual fallback. Unsupported operations stay absent from
+    `capabilities`; the core never needs OS-specific conditionals.
+    """
+
+    name = "desktop"
+    capabilities: ClassVar[dict[str, bool]] = {}
+    capability_notes: ClassVar[dict[str, str]] = {}
+
+    @abstractmethod
+    def surfaces(self) -> list[dict[str, Any]]:
+        """Return the live native window registry."""
+
+    @abstractmethod
+    def snapshot(self, surface: str) -> Page:
+        """Extract one native window as a platform-neutral Page."""
+
+    @abstractmethod
+    def act(self, surface: str, action: dict[str, Any], node_id: str | None = None) -> dict[str, Any]:
+        """Dispatch one already-validated native action."""
+
+    @abstractmethod
+    def open_target(self, kind: str, target: str, disposition: str = "current") -> str:
+        """Open an app, document, window or menu path and return its surface id."""
+
+    @abstractmethod
+    def crop_bounds(self, surface: str, node_id: str) -> list[float] | None:
+        """Return screen-space `[x, y, w, h]` for one node, or None when unavailable."""
+
+    # SurfaceAdapter bridge used by core.py.
+    def list_surfaces(self) -> list[dict[str, Any]]:
+        return self.surfaces()
+
+    def supported_operations(self) -> list[str]:
+        return sorted(k for k, enabled in self.capabilities.items() if enabled)
+
+    def open(self, target: str, disposition: str = "current") -> str:
+        kind = "app"
+        value = target
+        if ":" in target:
+            prefix, rest = target.split(":", 1)
+            if prefix in {"app", "document", "window", "menu"} and rest:
+                kind, value = prefix, rest
+        return self.open_target(kind, value, disposition)
+
+    def extract(self, surface: str) -> Page:
+        return self.snapshot(surface)
+
+    def body_text(self, surface: str) -> str:
+        page = self.snapshot(surface)
+        parts = [element.text for element in page.elements if element.text]
+        for collection in page.collections:
+            for row in collection.rows:
+                parts.extend(cell.text for cell in row.cells if cell.text)
+        return "\n".join(parts)
+
+    def resolve(self, surface: str, node_id: str) -> dict[str, Any] | None:
+        page = self.snapshot(surface)
+        element = next((e for e in page.elements if e.node_id == node_id), None)
+        if element is None:
+            return None
+        return {
+            "exists": True,
+            "text": element.text,
+            "enabled": element.enabled,
+            "checked": element.checked,
+            "selected": element.selected,
+            "expanded": element.expanded,
+            "value": element.value,
+            "box": element.abs_box,
+            "modal_owner": True,
+            "visible": element.in_viewport,
+        }
+
+    def dispatch(self, surface: str, action: dict[str, Any], node_id: str | None = None) -> dict[str, Any]:
+        return self.act(surface, action, node_id)
+
+    def screenshot(self, surface: str) -> tuple[bytes, dict[str, Any]]:
+        raise AdapterError("unsupported", f"{self.name} does not implement screenshots")
+
+    def close(self) -> None:
+        return None

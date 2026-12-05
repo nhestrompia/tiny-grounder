@@ -378,10 +378,11 @@ async def competitor_session(args):
     async def owner(fn):
         return await loop.run_in_executor(pool, fn)
     def build():
-        session = MiddlewareSession(args.start_url, har=args.har, replay_miss=args.replay_miss, cdp=True)
+        session = MiddlewareSession(args.start_url, har=args.har, replay_miss=args.replay_miss, cdp=True,
+                                    storage_state=args.storage_state or None, net_log=args.net_log or None)
         session.allow_actions = getattr(args, 'allow_actions', False)
         bench = CompetitorBench("find+observe", session, SpecRanker("exact"), args.goal, args.check, args.log,
-                                args.task_id, max_calls=args.max_calls, answer_regex=args.answer_regex)
+                                args.task_id, max_calls=args.max_calls, answer_regex=args.answer_regex, answer_schema=args.answer_schema)
         bench.config = args.config
         bench.identity = {"package": "agent-browser" if args.config == "agent-browser" else "@playwright/mcp",
                           "version": AB_VERSION if args.config == "agent-browser" else PW_VERSION}
@@ -436,7 +437,9 @@ async def competitor_session(args):
                 finally:
                     # Write the summary before closing the child tools: a slow child shutdown must not lose it
                     # (bench.finish writes once; the later call in the outer finally is then a no-op).
-                    await owner(lambda: bench.finish(getattr(args, "shutdown_reason", "exit")))
+                    # Close our browser session here too: it writes the recorded HAR (WebArena scoring), and the
+                    # child's shutdown or a SIGKILL from the agent CLI can otherwise pre-empt the outer finally.
+                    await owner(lambda: (bench.finish(getattr(args, "shutdown_reason", "exit")), bench.session.close()))
     finally:
         pumping = False
         await pump_task

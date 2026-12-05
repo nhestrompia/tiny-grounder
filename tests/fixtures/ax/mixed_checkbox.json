@@ -1,0 +1,46 @@
+{
+ "viewport": [
+  800,
+  600
+ ],
+ "doc_size": [
+  800,
+  600
+ ],
+ "title": "Fixture",
+ "app": "FixtureApp",
+ "origin": [
+  0.0,
+  0.0
+ ],
+ "elements": [
+  {
+   "id": 0,
+   "role": "checkbox",
+   "text": "Partially selected",
+   "context": "Fixture",
+   "tag": "AXCheckBox",
+   "box": [
+    0.1,
+    0.1,
+    0.5,
+    0.04
+   ],
+   "abs_box": [
+    80.0,
+    60.0,
+    400.0,
+    24.0
+   ],
+   "in_viewport": true,
+   "enabled": true,
+   "visible_text": "Partially selected",
+   "nonvisual_text": "",
+   "conf": 1.0,
+   "source": "ax",
+   "href": "",
+   "checked": "mixed"
+  }
+ ],
+ "collections": []
+}

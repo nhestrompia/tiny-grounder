@@ -1,0 +1,45 @@
+{
+ "viewport": [
+  800,
+  600
+ ],
+ "doc_size": [
+  800,
+  600
+ ],
+ "title": "Fixture",
+ "app": "FixtureApp",
+ "origin": [
+  0.0,
+  0.0
+ ],
+ "elements": [
+  {
+   "id": 0,
+   "role": "textbox",
+   "text": "Password",
+   "context": "Fixture",
+   "tag": "AXTextField",
+   "box": [
+    0.1,
+    0.1,
+    0.5,
+    0.04
+   ],
+   "abs_box": [
+    80.0,
+    60.0,
+    400.0,
+    24.0
+   ],
+   "in_viewport": true,
+   "enabled": true,
+   "visible_text": "Password",
+   "nonvisual_text": "",
+   "conf": 1.0,
+   "source": "ax",
+   "href": ""
+  }
+ ],
+ "collections": []
+}

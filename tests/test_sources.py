@@ -103,15 +103,18 @@ def test_resample_up_and_down_is_deterministic():
 
 
 def test_source_targets_split_a_group_by_natural_size():
-    targets = mix.source_targets({"web": 700, "macos": 100, "deskforge": 300, "mind2web": 50}, mix.DEFAULT_WEIGHTS, 1000)
-    assert targets == {"web": 700, "macos": 50, "deskforge": 150, "mind2web": 100}
+    weights = {"web": 0.4, "desktop": 0.2, "groundcua": 0.2, "goal": 0.2}
+    natural = {"web": 700, "macos": 100, "deskforge": 300, "groundcua": 9000, "mind2web": 50, "agentnet": 150}
+    targets = mix.source_targets(natural, weights, 1000)
+    assert targets == {"web": 400, "macos": 50, "deskforge": 150, "groundcua": 200, "mind2web": 50, "agentnet": 150}
     with pytest.raises(ValueError, match="no examples"):
-        mix.source_targets({"web": 5, "macos": 0, "deskforge": 0, "mind2web": 5}, mix.DEFAULT_WEIGHTS, 100)
+        mix.source_targets({"web": 5, "macos": 0, "deskforge": 0, "groundcua": 5, "mind2web": 5}, weights, 100)
 
 
 def test_parse_weights():
-    assert mix.parse_weights(["web=0.5", "desktop=0.3", "mind2web=0.2"]) == {"web": 0.5, "desktop": 0.3, "mind2web": 0.2}
-    for bad in (["web=1"], ["web=0.5", "desktop=0.3", "mind2web=0.3"], ["web=0.7", "desktop=0.2", "other=0.1"]):
+    ok = ["web=0.4", "desktop=0.1", "groundcua=0.2", "goal=0.3"]
+    assert mix.parse_weights(ok) == {"web": 0.4, "desktop": 0.1, "groundcua": 0.2, "goal": 0.3}
+    for bad in (["web=1"], ["web=0.5", "desktop=0.3", "groundcua=0.2", "goal=0.3"], ["web=0.7", "desktop=0.2", "other=0.1"]):
         with pytest.raises(ValueError):
             mix.parse_weights(bad)
 
@@ -152,7 +155,7 @@ def data_root(tmp_path: Path) -> Path:
 
 def run_mix(root: Path, *extra: str) -> list[Example]:
     argv = ["--data", str(root), "--web-examples", str(root / "web"), "--macos-examples", str(root / "macos"),
-            "--out", str(root / "mix"), *extra]
+            "--out", str(root / "mix"), "--weights", "web=0.7", "desktop=0.2", "groundcua=0", "goal=0.1", *extra]
     assert mix.main(argv) == 0
     return load_examples(root / "mix" / "train.jsonl")
 

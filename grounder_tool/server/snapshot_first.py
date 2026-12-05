@@ -1,0 +1,439 @@
+"""Snapshot-first primary core operations mixed into GrounderCore."""
+
+from __future__ import annotations
+
+from typing import Any
+from urllib.parse import urlparse
+
+from grounder_tool.server.actions import REF_ACTION_KEYS
+from grounder_tool.server.errors import ServerError
+from grounder_tool.server.inputs import normalize_max_pages, normalize_read_rows_plan
+from grounder_tool.server.navigation import DestinationNavigator, NavigationResult
+from grounder_tool.server.navigation_model import Arrival, Destination, classify_menu_path, parse_destination, parse_view
+from grounder_tool.server.recovery import enrich_error_payload
+from grounder_tool.server.refs import SurfaceState, fingerprint_page, parse_ref
+from grounder_tool.server.semantic import (
+    active_view_state,
+    canonical_label,
+    navigation_edges,
+    semantic_collection_names,
+)
+from grounder_tool.server.snapshot import DEFAULT_SNAPSHOT_BUDGET, collection_snapshot, compact_post_state, snapshot_data
+from grounder_tool.server.traverse import DEFAULT_TRAVERSE_MAX_PAGES
+from grounder_tool.server.waits import wait_until
+
+
+def _compact_path_taken(result: NavigationResult, destination: Destination) -> list[dict[str, Any]]:
+    """Keep causally useful hops and omit exploratory dead ends from the model-facing receipt."""
+    wanted = {canonical_label(part) for part in destination.path}
+    wanted.update(canonical_label(part) for part in (result.matched_path or ()))
+    useful = [
+        step for step in result.steps
+        if canonical_label(step.edge.get("label", "")) in wanted
+    ]
+    if not useful:
+        useful = [step for step in result.steps if not step.exploratory]
+    return [
+        {"edge": step.edge, "action": step.action, "outcome": step.outcome, "latency_ms": step.latency_ms}
+        for step in useful
+    ]
+
+
+def _corrected_open_call(candidates: list[dict[str, Any]]) -> dict[str, Any] | None:
+    for candidate in candidates:
+        path = candidate.get("path")
+        if isinstance(path, list) and path:
+            return {"tool": "open", "arguments": {"destination": " > ".join(str(part) for part in path)}}
+    return None
+
+
+def _add_open_recovery(data: dict[str, Any], result: NavigationResult, view_request: Any, destination: Destination, status: str) -> None:
+    if result.candidates:
+        data["candidates"] = result.candidates
+        corrected = _corrected_open_call(result.candidates)
+        if corrected is not None and status in {"partial", "unsupported"}:
+            data["next_call"] = corrected
+    if result.failures:
+        data["failures"] = result.failures
+    interpreted_as = [*view_request.interpreted_as, *result.interpreted_as]
+    if interpreted_as:
+        data["interpreted_as"] = interpreted_as
+    if result.matched_path:
+        data["matched_destination"] = {"path": list(result.matched_path), "kind": destination.kind}
+    if result.suggested_action:
+        data["suggested_action"] = result.suggested_action
+        data["view_alternatives"] = [result.suggested_action]
+        if status in {"partial", "pending"}:
+            data["next_call"] = result.suggested_action
+
+
+def _same_url(observed: str, requested: str) -> bool:
+    if observed == requested:
+        return True
+    a, b = urlparse(observed), urlparse(requested)
+    return (a.scheme, a.netloc, a.path.rstrip("/"), a.query) == (b.scheme, b.netloc, b.path.rstrip("/"), b.query)
+
+
+class SnapshotOperationsMixin:
+    """Primary five-tool API. These methods share storage, revision and traversal invariants with the core."""
+
+    # ---- surface resolution ----------------------------------------------------------
+
+    def _surface_choices(self) -> list[dict[str, Any]]:
+        return [
+            {"id": item.get("id"), "adapter": item.get("adapter"), "kind": item.get("kind"), "title": item.get("title"), "url": item.get("url")}
+            for item in self._sync_surfaces()
+        ]
+
+    def _resolve_surface(self, surface: str | None = None) -> SurfaceState:
+        surfaces = self._sync_surfaces()
+        value = str(surface or "").strip()
+        if value and value not in {"current", "active"}:
+            if urlparse(value).scheme:
+                matches = [item for item in surfaces if item.get("url") and _same_url(str(item["url"]), value)]
+                if len(matches) == 1:
+                    return self._state(str(matches[0]["id"]))
+                if len(matches) > 1:
+                    raise ServerError("ambiguous_surface", f"URL {value!r} matches multiple surfaces", {"surfaces": matches})
+                raise ServerError("unknown_surface", f"no open surface is at URL {value!r}", {"surfaces": self._surface_choices()})
+            return self._state(value)
+        active = [item for item in surfaces if item.get("active")]
+        if len(active) == 1:
+            return self._state(str(active[0]["id"]))
+        if len(surfaces) == 1:
+            return self._state(str(surfaces[0]["id"]))
+        if active:
+            raise ServerError("ambiguous_surface", "multiple active surfaces are open; pass surface or use a URL", {"surfaces": self._surface_choices()})
+        if surfaces:
+            raise ServerError("ambiguous_surface", "the active surface is ambiguous; pass surface or use a URL", {"surfaces": self._surface_choices()})
+        raise ServerError("unknown_surface", "no surfaces are open; call open first")
+
+    # ---- snapshot --------------------------------------------------------------------
+
+    def snapshot(self, surface: str | None = None, text: str | None = None, root: str | None = None, budget: int = DEFAULT_SNAPSHOT_BUDGET) -> dict[str, Any]:
+        def impl():
+            state = self._resolve_surface(surface)
+            page = self._extract(state)
+            data = snapshot_data(state, page, text=text, root=root, budget=budget, view_service=self.views, capabilities=self._adapter(state).capabilities)
+            return self._envelope(state.id, state.revision, "snapshot", data)
+
+        probe = surface if isinstance(surface, str) and surface not in {"current", "active"} and not urlparse(surface).scheme else ""
+        return self._call(probe, impl, tool="snapshot", arguments={"surface": surface, "text": text, "root": root, "budget": budget})
+
+
+    def _extract_opened_stable(self, state: SurfaceState) -> Any:
+        """Wait briefly for post-open client-side navigation chrome to become observable and stable."""
+        import time
+        latest = self._extract(state)
+        last_fingerprint = ""
+        started = time.monotonic()
+
+        def stable() -> Any | None:
+            nonlocal latest, last_fingerprint
+            latest = self._extract(state)
+            fingerprint = fingerprint_page(latest)
+            elapsed = time.monotonic() - started
+            ready = bool(len(latest.elements) >= 5 or latest.collections) and fingerprint == last_fingerprint and elapsed >= 0.5
+            last_fingerprint = fingerprint
+            return latest if ready else None
+
+        return wait_until(stable, 3.0, interval=0.1) or latest
+
+    def _extract_opened_quick(self, state: SurfaceState) -> Any:
+        """Take one short stability sample for scripted explicit URL opens without a three-second receipt wait."""
+        import time
+        first = self._extract(state)
+        time.sleep(0.1)
+        latest = self._extract(state)
+        return latest if fingerprint_page(latest) == fingerprint_page(first) else latest
+
+    # ---- open ------------------------------------------------------------------------
+
+    def _is_explicit_open_target(self, destination: Any) -> bool:
+        if isinstance(destination, str):
+            return bool(urlparse(destination).scheme) or destination in self.states
+        return isinstance(destination, dict) and len(destination) == 1 and next(iter(destination), "") in {"url", "surface", "app", "document", "window"}
+
+    def _open_explicit_state(self, target: Any, disposition: str, stability: str = "standard") -> SurfaceState:
+        kind, value = self._target_parts(target)
+        if kind == "url" and urlparse(value).scheme not in self.allowed_schemes:
+            raise ServerError("navigation_refused", f"only these URL schemes are exposed by default: {sorted(self.allowed_schemes)}")
+        capability = {"url": "open_url", "surface": "open_surface"}.get(kind, f"open_{kind}")
+        if kind == "surface" and value in self.states:
+            adapter = self.adapters[self.states[value].adapter]
+        else:
+            candidates = [adapter for adapter in self.adapters.values() if adapter.capabilities.get(capability)]
+            if not candidates:
+                raise ServerError("unsupported", f"no adapter can open {kind} targets")
+            adapter = candidates[0]
+        if hasattr(adapter, "open_target"):
+            sid = adapter.open_target(kind, value, disposition)  # type: ignore[attr-defined]
+        elif kind in {"url", "surface"}:
+            sid = adapter.open(value, disposition)
+        else:
+            raise ServerError("unsupported", f"adapter {adapter.name} cannot open {kind} targets")
+        self._sync_surfaces()
+        state = self._state(sid)
+        if stability == "quick":
+            self._extract_opened_quick(state)
+        elif stability == "standard":
+            self._extract_opened_stable(state)
+        else:
+            raise ServerError("invalid_argument", "stability must be standard or quick")
+        return state
+
+    @staticmethod
+    def _surface_identity(state: SurfaceState, page: Any) -> dict[str, Any]:
+        return {"id": state.id, "adapter": state.adapter, "kind": state.kind, "title": page.title, "url": page.url}
+
+    def _collection_receipt(self, state: SurfaceState, page: Any, destination: Destination | None = None) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        names = semantic_collection_names(page)
+        if not page.collections:
+            return None, None
+        chosen = page.collections[0]
+        if destination is not None:
+            target = destination.canonical_final
+            exact = [
+                collection for collection in page.collections
+                if canonical_label(names[collection.id]) == target or canonical_label(collection.label) == target
+            ]
+            if exact:
+                chosen = exact[0]
+            else:
+                lexical = [
+                    collection for collection in page.collections
+                    if target and (target in canonical_label(names[collection.id]) or target in canonical_label(collection.label))
+                ]
+                unique_lexical = list({collection.id: collection for collection in lexical}.values())
+                if len(unique_lexical) == 1:
+                    chosen = unique_lexical[0]
+        summary = collection_snapshot(state, page, chosen, names[chosen.id])
+        return summary, summary.get("sample_row")
+
+    @staticmethod
+    def _merge_observed_view_state(
+        active_filters: list[str], active_sort: list[str], observations: list[dict[str, Any]]
+    ) -> None:
+        for item in observations:
+            if not item.get("satisfied"):
+                continue
+            if item.get("type") == "sort":
+                label = f"{item.get('field')} {item.get('direction')}"
+                if label not in active_sort:
+                    active_sort.append(label)
+            elif item.get("type") == "filter":
+                operator = item.get("operator") or "eq"
+                relation = "" if operator in {"eq", "=", "=="} else f" {operator}"
+                label = f"{item.get('field')}{relation}: {item.get('value')}"
+                if label not in active_filters:
+                    active_filters.append(label)
+
+    @staticmethod
+    def _open_predicates(result: NavigationResult, destination: Destination) -> list[dict[str, Any]]:
+        predicates: list[dict[str, Any]] = [{
+            "type": "destination",
+            "requested": " > ".join(destination.path),
+            "observed": result.arrival.observed,
+            "satisfied": result.arrival.arrived,
+            "evidence": result.arrival.evidence,
+        }]
+        for item in result.view_observations:
+            predicates.append({
+                "type": item.get("type"),
+                "requested": {key: item.get(key) for key in ("field", "direction", "operator", "value") if key in item},
+                "observed": item.get("observed") or {"field": item.get("observed_field"), "direction_control": item.get("observed_direction_control")},
+                "satisfied": bool(item.get("satisfied")),
+                "error": item.get("error"),
+            })
+        return predicates
+
+    @staticmethod
+    def _open_next_call(status: str, state: SurfaceState, destination: Destination, collection: dict[str, Any] | None) -> dict[str, Any] | None:
+        if status == "arrived" and collection is not None:
+            return collection.get("read_rows_example")
+        if status == "ambiguous":
+            return {"tool": "open", "arguments": {"destination": {"path": [destination.final], "kind": destination.kind}, "note": "choose a candidate ref/parent before retrying"}}
+        if status in {"partial", "pending"}:
+            return {"tool": "snapshot", "arguments": {"surface": state.id}}
+        if status == "unsupported" and state.adapter != "web" and len(destination.path) > 1:
+            if classify_menu_path(destination.path) != "navigation":
+                return {"tool": "act", "arguments": {"action": {"op": "menu", "path": list(destination.path)}}}
+        return None
+
+    @staticmethod
+    def _normalized_open_view(view_request: Any) -> dict[str, Any]:
+        return {
+            **({"sort": {"field": view_request.sort.field, "direction": view_request.sort.direction}} if view_request.sort else {}),
+            **({"filters": [{"field": f.field, "operator": f.operator, "value": f.value} for f in view_request.filters]} if view_request.filters else {}),
+        }
+
+    def _open_receipt(self, state: SurfaceState, result: NavigationResult, destination: Destination, view_request: Any) -> dict[str, Any]:
+        page = result.page
+        edges = navigation_edges(page, state)
+        active_filters, active_sort = active_view_state(page)
+        self._merge_observed_view_state(active_filters, active_sort, result.view_observations)
+        collection, first_row = self._collection_receipt(state, page, destination)
+        status = result.status
+        if status == "arrived" and collection is not None and not collection.get("ready"):
+            status = "pending"
+        data = {
+            "status": status,
+            "identity": self._surface_identity(state, page),
+            "breadcrumb": [edge.label for edge in edges if edge.selected is True],
+            "selected_tab": next((edge.label for edge in edges if edge.kind == "tab" and edge.selected is True), None),
+            "normalized_destination": {"path": list(destination.path), "kind": destination.kind},
+            "normalized_view": self._normalized_open_view(view_request),
+            "requested_predicates": self._open_predicates(result, destination),
+            "path_taken": _compact_path_taken(result, destination),
+            "side_effects": result.side_effects,
+            "active_filters": active_filters,
+            "active_sort": active_sort,
+            "collection": collection,
+            "first_relevant_row": first_row,
+            "next_call": self._open_next_call(status, state, destination, collection),
+        }
+        _add_open_recovery(data, result, view_request, destination, status)
+        data["post_state"] = compact_post_state(state, page)
+        return data
+
+    def open(self, destination: Any, view: dict[str, Any] | None = None, disposition: str = "current", stability: str = "standard") -> dict[str, Any]:
+        def impl():
+            view_request = parse_view(view)
+            if self._is_explicit_open_target(destination):
+                target = destination
+                if isinstance(destination, dict) and len(destination) == 1:
+                    key, value = next(iter(destination.items()))
+                    target = {key: value}
+                state = self._open_explicit_state(target, disposition, stability)
+                page = state.page or self._extract(state)
+                explicit_destination = parse_destination(destination.get("url") if isinstance(destination, dict) and "url" in destination else str(destination))
+                result = NavigationResult(
+                    "arrived",
+                    page,
+                    arrival=Arrival(True, True, "explicit target opened", {"title": page.title, "url": page.url}),
+                )
+                if view_request.sort or view_request.filters:
+                    navigator = DestinationNavigator(
+                        extract=lambda s: self._extract(s), adapter_for=self._adapter,
+                        safety_policy=self.safety_policy, allowed_schemes=self.allowed_schemes,
+                        ranker=self.edge_ranker,
+                    )
+                    import time
+                    result = navigator.apply_view(state, result, view_request, time.monotonic() + 8, explicit_destination)
+                data = self._open_receipt(state, result, explicit_destination, view_request)
+                data["requested_target"] = destination
+                return self._envelope(state.id, state.revision, "open", data, data.get("next_call"))
+
+            parsed = parse_destination(destination)
+            state = self._resolve_surface(None)
+            if not self._adapter(state).capabilities.get("extract"):
+                raise ServerError("unsupported", f"adapter {state.adapter} cannot extract surfaces for destination search")
+            navigator = DestinationNavigator(
+                extract=lambda s: self._extract(s),
+                adapter_for=self._adapter,
+                safety_policy=self.safety_policy,
+                allowed_schemes=self.allowed_schemes,
+                ranker=self.edge_ranker,
+            )
+            result = navigator.navigate(state, parsed, view_request)
+            data = self._open_receipt(state, result, parsed, view_request)
+            return self._envelope(state.id, state.revision, "open", data, data.get("next_call"))
+
+        return self._call("", impl, tool="open", arguments={"destination": destination, "view": view, "disposition": disposition})
+
+    # ---- inferred-ref act --------------------------------------------------------------
+
+    def act(self, action: dict[str, Any]) -> dict[str, Any]:
+        surface = ""
+
+        def impl():
+            nonlocal surface
+            if not isinstance(action, dict):
+                raise ServerError("invalid_argument", "action must be one discriminated-union object")
+            ref = action.get("ref")
+            clean = {key: value for key, value in action.items() if key not in {"surface", "revision"}}
+            if ref:
+                surface_id, revision, _node = parse_ref(str(ref))
+                surface = surface_id
+                if action.get("surface") not in (None, surface_id):
+                    raise ServerError("wrong_surface", "action.surface does not match the surface embedded in ref")
+                if action.get("revision") not in (None, revision):
+                    raise ServerError("stale_revision", "action.revision does not match the revision embedded in ref")
+            else:
+                op = action.get("op") or action.get("type") or next((key for key in clean if key in REF_ACTION_KEYS | {"menu", "focus", "key", "back", "scroll", "click_at"}), "")
+                if op in REF_ACTION_KEYS:
+                    raise ServerError("invalid_argument", f"act operation {op!r} requires a ref from the latest snapshot")
+                state = self._resolve_surface(action.get("surface"))
+                surface_id, revision, surface = state.id, state.revision, state.id
+            out = self._act_target(surface_id, revision, clean)
+            if "error" not in out:
+                out["data"]["normalized_action"] = clean
+            return out
+
+        return self._call(surface, impl, tool="act", arguments={"action": action})
+
+    # ---- read_rows ----------------------------------------------------------------------
+
+    def read_rows(
+        self,
+        collection: str,
+        surface: str | None = None,
+        columns: list[str] | str | None = None,
+        where: list[Any] | dict[str, Any] | None = None,
+        group_by: list[str] | str | None = None,
+        measures: list[Any] | dict[str, Any] | str | None = None,
+        sort: list[Any] | dict[str, Any] | str | None = None,
+        limit: int | None = None,
+        scope: str | None = None,
+        cursor: str | None = None,
+        max_pages: int = DEFAULT_TRAVERSE_MAX_PAGES,
+    ) -> dict[str, Any]:
+        def impl():
+            state = self._resolve_surface(surface)
+            page = self._extract(state)
+            self.views.remember_handles(state, page, "")
+            notes = []
+            normalized_max_pages = normalize_max_pages(max_pages, notes)
+            collection_id, normalized = normalize_read_rows_plan(
+                page,
+                collection=collection,
+                columns=columns,
+                where=where,
+                group_by=group_by,
+                measures=measures,
+                sort=sort,
+                limit=limit,
+                scope=scope,
+                state=state,
+            )
+            out = self.query(
+                state.id,
+                collection_id,
+                normalized["columns"],
+                normalized["where"],
+                normalized["group_by"],
+                normalized["measures"],
+                normalized["sort"],
+                normalized["limit"],
+                normalized["scope"],
+                cursor,
+                normalized_max_pages,
+                collection_match=normalized["collection_match"],
+            )
+            if notes:
+                normalized["interpreted_as"] = [*notes, *normalized.get("interpreted_as", [])]
+            if "error" in out:
+                out["error"] = enrich_error_payload(
+                    out["error"],
+                    tool="read_rows",
+                    arguments={"collection": collection, "surface": surface, "columns": columns, "where": where, "group_by": group_by, "measures": measures, "sort": sort, "limit": limit, "scope": scope, "cursor": cursor, "max_pages": max_pages},
+                )
+            out["normalized_plan"] = normalized
+            if "error" not in out:
+                out["kind"] = "read_rows"
+                if normalized.get("interpreted_as"):
+                    out["data"]["interpreted_as"] = normalized["interpreted_as"]
+            return out
+
+        probe = surface if isinstance(surface, str) and surface not in {"current", "active"} and not urlparse(surface).scheme else ""
+        return self._call(probe, impl, tool="read_rows", arguments={"collection": collection, "surface": surface, "columns": columns, "where": where, "group_by": group_by, "measures": measures, "sort": sort, "limit": limit, "scope": scope, "cursor": cursor, "max_pages": max_pages})

@@ -1,0 +1,143 @@
+{
+ "viewport": [
+  800,
+  600
+ ],
+ "doc_size": [
+  800,
+  600
+ ],
+ "title": "Fixture",
+ "app": "FixtureApp",
+ "origin": [
+  0.0,
+  0.0
+ ],
+ "elements": [
+  {
+   "id": 0,
+   "role": "other",
+   "text": "alpha.txt",
+   "context": "Fixture",
+   "tag": "AXRow",
+   "box": [
+    0.1,
+    0.1,
+    0.5,
+    0.04
+   ],
+   "abs_box": [
+    80.0,
+    60.0,
+    400.0,
+    24.0
+   ],
+   "in_viewport": true,
+   "enabled": true,
+   "visible_text": "alpha.txt",
+   "nonvisual_text": "",
+   "conf": 1.0,
+   "source": "ax",
+   "href": ""
+  },
+  {
+   "id": 1,
+   "role": "button",
+   "text": "Open",
+   "context": "Fixture",
+   "tag": "AXButton",
+   "box": [
+    0.1,
+    0.15000000000000002,
+    0.5,
+    0.04
+   ],
+   "abs_box": [
+    80.0,
+    90.0,
+    400.0,
+    24.0
+   ],
+   "in_viewport": true,
+   "enabled": true,
+   "visible_text": "Open",
+   "nonvisual_text": "",
+   "conf": 1.0,
+   "source": "ax",
+   "href": ""
+  }
+ ],
+ "collections": [
+  {
+   "id": "mac-1",
+   "kind": "table",
+   "label": "Files",
+   "columns": [
+    {
+     "id": "name",
+     "label": "Name"
+    },
+    {
+     "id": "size",
+     "label": "Size"
+    }
+   ],
+   "rows": [
+    {
+     "key": "file-1",
+     "cells": [
+      {
+       "column": "name",
+       "text": "alpha.txt",
+       "state": {},
+       "href": "",
+       "ref": 0
+      },
+      {
+       "column": "size",
+       "text": "2 MB",
+       "state": {},
+       "href": "",
+       "value": 2,
+       "unit": "MB",
+       "ref": 1
+      }
+     ],
+     "actions": [
+      0,
+      1
+     ],
+     "key_quality": "source_id"
+    },
+    {
+     "key": "file-2",
+     "cells": [
+      {
+       "column": "name",
+       "text": "beta.txt",
+       "state": {},
+       "href": ""
+      },
+      {
+       "column": "size",
+       "text": "4 MB",
+       "state": {},
+       "href": "",
+       "value": 4,
+       "unit": "MB"
+      }
+     ],
+     "actions": [],
+     "key_quality": "source_id"
+    }
+   ],
+   "coverage": {
+    "seen": 2,
+    "total": 2,
+    "complete": true
+   },
+   "sort": "",
+   "filter": ""
+  }
+ ]
+}

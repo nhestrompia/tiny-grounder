@@ -1,0 +1,472 @@
+from __future__ import annotations
+
+from typing import ClassVar
+
+import pytest
+
+from grounder.records import Cell, Collection, Element, Page, Row
+from grounder_tool.server.core import GrounderCore
+from grounder_tool.server.traverse import rediscover_collection
+from grounder_tool.query import QueryError
+
+
+class ScriptedAdapter:
+    name = "scripted"
+    capabilities: ClassVar[dict[str, bool]] = {"extract": True, "click": True, "wait": True, "open_url": False}
+    capability_notes: ClassVar[dict[str, str]] = {}
+
+    def __init__(self, pages: list[Page], advance_on_click: bool = True, initial_index: int = 0) -> None:
+        self.pages = pages
+        self.index = initial_index
+        self.advance_on_click = advance_on_click
+        self.dispatch_count = 0
+
+    def list_surfaces(self):
+        return [{"id": "s-1", "kind": "test", "title": "Scripted", "active": True}]
+
+    def supported_operations(self):
+        return sorted(k for k, v in self.capabilities.items() if v)
+
+    def open(self, target, disposition="current"):
+        return "s-1"
+
+    def extract(self, surface):
+        return self.pages[min(self.index, len(self.pages) - 1)]
+
+    def body_text(self, surface):
+        return ""
+
+    def screenshot(self, surface):
+        raise AssertionError("not used")
+
+    def resolve(self, surface, node_id):
+        return {"enabled": True, "modal_owner": True, "visible": True}
+
+    def dispatch(self, surface, action, node_id=None):
+        self.dispatch_count += 1
+        if self.advance_on_click:
+            if node_id == "prev":
+                self.index = max(self.index - 1, 0)
+            else:
+                self.index = min(self.index + 1, len(self.pages) - 1)
+        return {"before": {}, "after": {}}
+
+    def close(self):
+        pass
+
+
+def grid_page(filter_text: str, rows: list[Row], *, total: int = 4) -> Page:
+    next_button = Element(0, "button", "Next", node_id="next", source="dom")
+    collection = Collection(
+        id="grid-1",
+        kind="grid",
+        label="Orders",
+        columns=[{"id": "customer", "label": "Customer"}, {"id": "total", "label": "Total"}],
+        rows=rows,
+        coverage={"seen": len(rows), "total": total, "complete": False},
+        pager={"next_ref": 0},
+        filter=filter_text,
+    )
+    return Page("p", "http://x", "test", "Grid", [800, 600], [800, 600], [next_button], collections=[collection])
+
+
+def row(key: str, customer: str, total: float) -> Row:
+    return Row(key, key_quality="source_id", cells=[
+        Cell("customer", customer),
+        Cell("total", f"${total:.2f}", total, "$"),
+    ])
+
+
+def test_traversal_detects_repeated_cursor_without_claiming_coverage_progress():
+    first = grid_page("Status: active", [row("r1", "Alice", 10), row("r2", "Bob", 20)])
+    adapter = ScriptedAdapter([first], advance_on_click=False)
+    core = GrounderCore(adapter)
+    result = core.query("s-1", "grid-1", columns=["customer"], scope="traverse", max_pages=3)
+    assert "error" not in result, result
+    assert result["data"]["coverage"]["stop_reason"] == "repeated_cursor"
+    assert result["data"]["coverage"]["pages"] == 1
+    assert result["data"]["coverage"]["complete"] is False
+    core.close()
+
+
+def test_traversal_detects_changed_filters_as_a_new_population():
+    first = grid_page("Status: active", [row("r1", "Alice", 10)])
+    second = grid_page("Status: complete", [row("r3", "Cara", 30)])
+    adapter = ScriptedAdapter([first, second])
+    core = GrounderCore(adapter)
+    result = core.query("s-1", "grid-1", columns=["customer"], scope="traverse", max_pages=3)
+    assert "error" not in result, result
+    assert result["data"]["coverage"]["stop_reason"] == "changed_filters"
+    assert result["data"]["coverage"]["complete"] is False
+    assert "restart" in result["data"]["coverage"]["end_evidence"]
+    core.close()
+
+
+class SlowPagerAdapter(ScriptedAdapter):
+    def extract(self, surface):
+        if self.index == 0:
+            self.index = 1
+            return self.pages[0]
+        return super().extract(surface)
+
+
+def test_traversal_waits_for_asynchronous_initial_pager_control():
+    loading = grid_page("", [row("r1", "Alice", 10), row("r2", "Bob", 20)])
+    loading.collections[0].pager = None
+    ready = grid_page("", [row("r1", "Alice", 10), row("r2", "Bob", 20)])
+    last = grid_page("", [row("r3", "Cara", 30), row("r4", "Dan", 40)])
+    last.collections[0].pager = None
+    adapter = SlowPagerAdapter([loading, ready, last])
+    core = GrounderCore(adapter)
+    result = core.query("s-1", "grid-1", columns=["customer"], scope="traverse", max_pages=3)
+    assert "error" not in result, result
+    assert result["data"]["coverage"]["seen"] == 4
+    assert result["data"]["coverage"]["pages"] == 2
+    assert result["data"]["coverage"]["complete"] is True
+    assert result["data"]["coverage"]["stop_reason"] == "no_next"
+    core.close()
+
+
+def position_row(index: int, name: str, amount: float) -> Row:
+    return Row(f"row-{index}", key_quality="position", cells=[
+        Cell("customer", name),
+        Cell("total", f"${amount:.2f}", amount, "$"),
+    ])
+
+
+def positional_grid_page(kind: str, rows: list[Row], *, has_next: bool, total: int = 6) -> Page:
+    elements = [Element(0, "button", "Next", node_id="next", source="dom")] if has_next else []
+    collection = Collection(
+        id="grid-1",
+        kind=kind,
+        label="Orders",
+        columns=[{"id": "customer", "label": "Customer"}, {"id": "total", "label": "Total"}],
+        rows=rows,
+        coverage={"seen": len(rows), "total": total, "complete": not has_next},
+        pager={"next_ref": 0} if has_next else None,
+    )
+    return Page("p", "http://x", "test", "Grid", [800, 600], [800, 600], elements, collections=[collection])
+
+
+def positional_pages(kind: str) -> list[Page]:
+    names = [("Alice", 10), ("Bob", 20), ("Cara", 30), ("Dan", 40), ("Eve", 50), ("Finn", 60)]
+    return [
+        positional_grid_page(kind, [position_row(0, *names[0]), position_row(1, *names[1])], has_next=True),
+        positional_grid_page(kind, [position_row(0, *names[2]), position_row(1, *names[3])], has_next=True),
+        positional_grid_page(kind, [position_row(0, *names[4]), position_row(1, *names[5])], has_next=False),
+    ]
+
+
+def assert_position_traversal(core: GrounderCore) -> dict:
+    result = core.query("s-1", "grid-1", columns=["customer"], scope="traverse")
+    assert "error" not in result, result
+    data = result["data"]
+    assert data["coverage"]["seen"] == 6
+    assert data["coverage"]["pages"] == 3
+    assert data["coverage"]["stop_reason"] == "no_next"
+    assert len(set(data["row_keys"])) == 6
+    assert data["scope"]["max_pages"] == 20
+    assert data["population"]["row_grain"]["stable"] is False
+    return data
+
+
+def test_position_keyed_card_rows_traverse_three_pages_by_default():
+    core = GrounderCore(ScriptedAdapter(positional_pages("cards")))
+    data = assert_position_traversal(core)
+    assert [row[0] for row in data["rows"]] == ["Alice", "Bob", "Cara", "Dan", "Eve", "Finn"]
+    core.close()
+
+
+def test_position_keyed_table_rows_traverse_three_pages_by_default():
+    core = GrounderCore(ScriptedAdapter(positional_pages("table")))
+    data = assert_position_traversal(core)
+    assert [row[0] for row in data["rows"]] == ["Alice", "Bob", "Cara", "Dan", "Eve", "Finn"]
+    core.close()
+
+
+def test_position_keyed_cursor_resume_merges_without_false_repeated_cursor():
+    core = GrounderCore(ScriptedAdapter(positional_pages("cards")))
+    args = {"columns": ["customer"], "scope": "traverse", "max_pages": 1}
+    first = core.query("s-1", "grid-1", **args)
+    assert "error" not in first, first
+    assert first["data"]["coverage"]["stop_reason"] == "page_bound"
+    assert first["next"]
+    second = core.query("s-1", "grid-1", **args, cursor=first["next"])
+    assert "error" not in second, second
+    assert second["data"]["coverage"]["stop_reason"] == "page_bound"
+    assert second["data"]["coverage"]["seen"] == 4
+    assert second["next"]
+    third = core.query("s-1", "grid-1", **args, cursor=second["next"])
+    assert "error" not in third, third
+    assert third["data"]["coverage"]["stop_reason"] == "no_next"
+    assert third["data"]["coverage"]["seen"] == 6
+    assert len(set(third["data"]["row_keys"])) == 6
+    assert [row[0] for row in third["data"]["rows"]] == ["Alice", "Bob", "Cara", "Dan", "Eve", "Finn"]
+    core.close()
+
+
+def loading_grid_page() -> Page:
+    page = grid_page("", [], total=0)
+    collection = page.collections[0]
+    collection.pager = None
+    collection.coverage = {"seen": 0, "total": None, "complete": False, "state": "loading"}
+    return page
+
+
+def empty_grid_page() -> Page:
+    page = grid_page("", [], total=0)
+    collection = page.collections[0]
+    collection.pager = None
+    collection.coverage = {"seen": 0, "total": 0, "complete": True, "state": "empty"}
+    return page
+
+
+def test_initially_empty_loading_grid_becomes_loaded_before_coverage_is_reported():
+    first = grid_page("", [row("r1", "Alice", 10), row("r2", "Bob", 20)])
+    last = grid_page("", [row("r3", "Cara", 30), row("r4", "Dan", 40)])
+    last.collections[0].pager = None
+    adapter = SlowPagerAdapter([loading_grid_page(), first, last])
+    core = GrounderCore(adapter)
+    result = core.query("s-1", "grid-1", columns=["customer"], scope="traverse", max_pages=3)
+    assert "error" not in result, result
+    coverage = result["data"]["coverage"]
+    assert coverage["state"] == "loaded"
+    assert coverage["seen"] == 4
+    assert coverage["complete"] is True
+    assert result["data"]["rows"] == [["Alice"], ["Bob"], ["Cara"], ["Dan"]]
+    core.close()
+
+
+def test_genuinely_empty_grid_is_confirmed_empty_not_loading_or_partial():
+    core = GrounderCore(ScriptedAdapter([empty_grid_page()]))
+    result = core.query("s-1", "grid-1", columns=["customer"], scope="traverse")
+    assert "error" not in result, result
+    coverage = result["data"]["coverage"]
+    assert coverage["state"] == "empty"
+    assert coverage["seen"] == 0
+    assert coverage["total"] == 0
+    assert coverage["complete"] is True
+    assert result["data"]["rows"] == []
+    assert result["data"]["answerability"]["definitive"] is True
+    core.close()
+
+
+def paged_grid(first_rows: list[Row], last_rows: list[Row], *, total: int = 4) -> tuple[Page, Page]:
+    first = grid_page("", first_rows, total=total)
+    first.collections[0].pager = {"next_ref": 0, "page_label": "1"}
+    prev_button = Element(0, "button", "Previous", node_id="prev", source="dom")
+    last = grid_page("", last_rows, total=total)
+    last.elements = [prev_button]
+    last.collections[0].pager = {"prev_ref": 0, "page_label": "2"}
+    return first, last
+
+
+def test_traversal_starting_on_last_page_returns_to_population_boundary():
+    first, last = paged_grid(
+        [row("r1", "Alice", 10), row("r2", "Bob", 20)],
+        [row("r3", "Cara", 30), row("r4", "Dan", 40)],
+    )
+    adapter = ScriptedAdapter([first, last], initial_index=1)
+    core = GrounderCore(adapter)
+    result = core.query("s-1", "grid-1", columns=["customer"], scope="traverse", max_pages=3)
+    assert "error" not in result, result
+    coverage = result["data"]["coverage"]
+    assert coverage["boundary_steps"] == 1
+    assert coverage["start_boundary"] is True
+    assert coverage["seen"] == 4
+    assert coverage["complete"] is True
+    assert [item[0] for item in result["data"]["rows"]] == ["Alice", "Bob", "Cara", "Dan"]
+    assert coverage["ui"]["left_at"]["page_label"] == "2"
+    assert coverage["ui"]["left_at"]["has_prev"] is True
+    core.close()
+
+
+def test_lost_next_control_is_incomplete_coverage_not_a_natural_end():
+    first_rows = [row(f"r{index}", f"Customer {index}", float(index)) for index in range(1, 55)]
+    last_rows = [row(f"r{index}", f"Customer {index}", float(index)) for index in range(55, 109)]
+    first, last = paged_grid(first_rows, last_rows, total=308)
+    adapter = ScriptedAdapter([first, last])
+    core = GrounderCore(adapter)
+    result = core.query("s-1", "grid-1", columns=["customer"], scope="traverse", max_pages=3)
+    assert "error" not in result, result
+    coverage = result["data"]["coverage"]
+    assert coverage["stop_reason"] == "lost_next"
+    assert coverage["complete"] is False
+    assert coverage["seen"] == 108
+    assert coverage["total"] == 308
+    assert result["data"]["answerability"]["winner_definitive"] is False
+    assert any("not a definitive population winner" in item for item in result["data"]["warnings"])
+    core.close()
+
+
+def test_two_identical_consecutive_queries_reuse_complete_capture_and_return_identical_results():
+    first, last = paged_grid(
+        [row("r1", "Alice", 10), row("r2", "Bob", 20)],
+        [row("r3", "Cara", 30), row("r4", "Dan", 40)],
+    )
+    adapter = ScriptedAdapter([first, last])
+    core = GrounderCore(adapter)
+    args = {
+        "columns": ["customer"], "measures": [{"op": "max", "column": "total", "as": "best"}],
+        "group_by": ["customer"], "sort": [{"column": "best", "direction": "desc"}], "limit": 1,
+        "scope": "traverse", "max_pages": 3,
+    }
+    one = core.query("s-1", "grid-1", **args)
+    assert "error" not in one, one
+    assert list(one["data"])[:2] == ["coverage", "partial"]
+    dispatches_after_first = adapter.dispatch_count
+    two = core.query("s-1", "grid-1", **args)
+    assert "error" not in two, two
+    assert adapter.dispatch_count == dispatches_after_first
+    assert two["data"]["coverage"]["cache_reused"] is True
+    for key in ("rows", "row_keys", "ties"):
+        assert two["data"][key] == one["data"][key]
+    for key in ("seen", "total", "complete", "pages", "stop_reason", "state"):
+        assert two["data"]["coverage"][key] == one["data"]["coverage"][key]
+    assert one["data"]["answerability"]["winner_definitive"] is True
+    core.close()
+
+
+def test_population_capture_is_invalidated_when_visible_collection_data_changes():
+    first, last = paged_grid(
+        [row("r1", "Alice", 10), row("r2", "Bob", 20)],
+        [row("r3", "Cara", 30), row("r4", "Dan", 40)],
+    )
+    adapter = ScriptedAdapter([first, last])
+    core = GrounderCore(adapter)
+    args = {"columns": ["customer"], "scope": "traverse", "max_pages": 3}
+    one = core.query("s-1", "grid-1", **args)
+    assert "error" not in one, one
+    dispatches_after_first = adapter.dispatch_count
+
+    _unchanged_first, changed_last = paged_grid(
+        [row("r1", "Alice", 10), row("r2", "Bob", 20)],
+        [row("r3", "Cara", 30), row("r5", "Zoe", 50)],
+    )
+    adapter.pages[1] = changed_last
+    two = core.query("s-1", "grid-1", **args)
+    assert "error" not in two, two
+    assert two["data"]["coverage"]["cache_reused"] is False
+    assert adapter.dispatch_count > dispatches_after_first
+    assert [item[0] for item in two["data"]["rows"]] == ["Alice", "Bob", "Cara", "Zoe"]
+    core.close()
+
+
+def test_invalid_query_plan_is_rejected_before_any_pager_dispatch():
+    adapter = ScriptedAdapter([grid_page("", [row("r1", "Alice", 10)])])
+    core = GrounderCore(adapter)
+    result = core.query("s-1", "grid-1", columns=["custome"], scope="traverse")
+    assert result["error"]["code"] == "unknown_column"
+    assert adapter.dispatch_count == 0
+
+    bad_filter = core.query("s-1", "grid-1", where=[{"column": "customer", "op": "=", "value": "Alice"}], scope="traverse")
+    assert bad_filter["error"]["code"] == "invalid_query"
+    assert adapter.dispatch_count == 0
+
+    bad_measure = core.query("s-1", "grid-1", measures=[{"op": "count", "column": "customer"}], scope="traverse")
+    assert bad_measure["error"]["code"] == "invalid_query"
+    assert adapter.dispatch_count == 0
+    core.close()
+
+
+def bidirectional_grid_page(kind: str, rows: list[Row], *, index: int, last: int, collection_id: str) -> Page:
+    elements = []
+    pager = {}
+    if index < last:
+        elements.append(Element(0, "button", "Next", node_id="next", source="dom"))
+        pager["next_ref"] = 0
+    if index > 0:
+        elements.append(Element(1, "button", "Previous", node_id="prev", source="dom"))
+        pager["prev_ref"] = 1
+    collection = Collection(
+        id=collection_id,
+        kind=kind,
+        label="Orders",
+        columns=[{"id": "customer", "label": "Customer"}, {"id": "total", "label": "Total"}],
+        rows=rows,
+        coverage={"seen": len(rows), "total": 6, "complete": index == last},
+        pager=pager or None,
+    )
+    return Page("p", "http://x", "test", "Grid", [800, 600], [800, 600], elements, collections=[collection])
+
+
+def rekeyed_bidirectional_pages() -> list[Page]:
+    names = [("Alice", 10), ("Bob", 20), ("Cara", 30), ("Dan", 40), ("Eve", 50), ("Finn", 60)]
+    out = []
+    for index, pair in enumerate((0, 2, 4)):
+        rows = [position_row(0, *names[pair]), position_row(1, *names[pair + 1])]
+        # Re-rendered collections often receive fresh extractor ids even though their logical identity is unchanged.
+        out.append(bidirectional_grid_page("cards", rows, index=index, last=2, collection_id=f"cards-{index + 1}"))
+    return out
+
+
+def test_positional_collection_id_alone_does_not_rebind_to_a_different_entity():
+    reference = Collection(
+        "cards-1", "cards", "Orders", [{"id": "customer", "label": "Customer"}], [],
+        {"seen": 12, "total": 228, "complete": False},
+    )
+    different = Collection(
+        "cards-1", "cards", "Price", [{"id": "price", "label": "Price"}], [],
+        {"seen": 10, "total": 228, "complete": False},
+    )
+    page = Page("p", "http://x", "test", "x", [800, 600], [800, 600], [], collections=[different])
+    with pytest.raises(QueryError) as excinfo:
+        rediscover_collection(page, reference, fallback_name="Orders")
+    assert excinfo.value.code == "unknown_collection"
+
+
+def test_full_population_traversal_repeats_from_first_middle_and_last_after_ids_change():
+    expected = ["Alice", "Bob", "Cara", "Dan", "Eve", "Finn"]
+    for start in (0, 1, 2):
+        adapter = ScriptedAdapter(rekeyed_bidirectional_pages(), initial_index=start)
+        core = GrounderCore(adapter)
+        result = core.query("s-1", "Orders", columns=["customer"], scope="traverse", max_pages=5)
+        assert "error" not in result, result
+        data = result["data"]
+        assert data["coverage"]["complete"] is True
+        assert data["coverage"]["seen"] == 6
+        assert data["coverage"]["pages"] == 3
+        assert data["coverage"]["start_boundary"] is True
+        assert [row[0] for row in data["rows"]] == expected
+        core.close()
+
+
+def test_global_sort_on_incomplete_coverage_is_refused():
+    adapter = ScriptedAdapter(positional_pages("cards"))
+    core = GrounderCore(adapter)
+    result = core.query(
+        "s-1", "grid-1", columns=["customer", "total"], sort=[("total", "desc")], scope="traverse", max_pages=1,
+    )
+    assert result["error"]["code"] == "incomplete_coverage", result
+    assert "incomplete population coverage" in result["error"]["detail"]
+    assert result["error"]["recovery"]["coverage"]["seen"] == 2
+    core.close()
+
+
+def test_page_change_wait_tolerates_transient_document_before_collection_repaint():
+    pages = rekeyed_bidirectional_pages()
+    blank = Page("blank", "http://x?p=2", "test", "Loading", [800, 600], [800, 600], [], collections=[])
+
+    class TransientAdapter(ScriptedAdapter):
+        def __init__(self) -> None:
+            super().__init__(pages)
+            self.blank_pending = False
+
+        def dispatch(self, surface, action, node_id=None):
+            out = super().dispatch(surface, action, node_id)
+            self.blank_pending = True
+            return out
+
+        def extract(self, surface):
+            if self.blank_pending:
+                self.blank_pending = False
+                return blank
+            return super().extract(surface)
+
+    adapter = TransientAdapter()
+    core = GrounderCore(adapter)
+    result = core.query("s-1", "Orders", columns=["customer"], scope="traverse", max_pages=5)
+    assert "error" not in result, result
+    assert result["data"]["coverage"]["complete"] is True
+    assert result["data"]["coverage"]["seen"] == 6
+    core.close()

@@ -375,3 +375,89 @@ def test_report_aggregates_and_writes_files(tmp_path: Path) -> None:
 def test_report_flags_foreign_tools() -> None:
     table = cli_report.results_table([fake_run("claude:m", "full", "t1", True, foreign_tools=["WebFetch"], oversized_results=2)])
     assert "WebFetch" in table and "outside the `ui`" in table and "2 oversized" in table
+
+
+def test_done_answer_schema_accepts_objects_and_applies_safe_corrections(make) -> None:
+    schema = {"type": "object", "required": ["count"], "properties": {"count": {"type": "integer"}}, "additionalProperties": False}
+    server = make("find", answer_schema=schema)
+    assert server.invoke("done", answer={"count": "2"}) == "ok"
+    summary = log_events(server)[-1]
+    assert summary["reason"] == "done" and summary["answer_ok"] is True
+    assert json.loads(summary["answer"]) == {"count": 2}
+
+
+def test_done_answer_schema_error_is_logged_as_terminal_answer(make) -> None:
+    schema = {"type": "object", "required": ["count"], "properties": {"count": {"type": "integer"}}, "additionalProperties": False}
+    server = make("find", answer_schema=schema)
+    with pytest.raises(ToolError, match="invalid final answer"):
+        server.invoke("done", answer={"count": "not-a-number"})
+    events = log_events(server)
+    assert events[-1]["type"] == "summary" and events[-1]["reason"] == "done"
+    assert events[-1]["done_called"] is True and events[-1]["answer_ok"] is False
+    assert any(event["type"] == "call" and event["name"] == "done" and event["is_error"] for event in events)
+    with pytest.raises(ToolError, match="task is over"):
+        server.invoke("done", answer={"count": 2})
+
+
+def test_schema_task_without_done_is_not_counted_answer_complete(make) -> None:
+    server = make("find", answer_schema={"type": "object"})
+    server.finish("exit")
+    summary = log_events(server)[-1]
+    assert summary["done_called"] is False and summary["answer_ok"] is False and summary["success"] is False
+
+
+def test_grounder_prompt_names_only_the_new_five_tool_surface() -> None:
+    prompt = cli_bench.build_prompt(task(), cli_bench.GROUNDER_MCP_CONFIG)
+    listed = re.search(r"MCP server \(([^)]+)\)", prompt)
+    assert listed is not None
+    assert listed.group(1) == "snapshot, open, act, read_rows, done"
+    for legacy in ("surfaces", "observe", "find", "wait_for", "query"):
+        assert f"mcp__ui__{legacy}" not in prompt
+    assert "locating controls" not in prompt and "no particular sequence" not in prompt
+
+
+def test_parse_arm_supports_a_preregistered_label_for_the_same_config() -> None:
+    arm = cli_bench.parse_arm("grounder=grounder-mcp")
+    assert arm.config == cli_bench.GROUNDER_MCP_CONFIG
+    assert arm.label == "grounder"
+    assert cli_bench.parse_arm("grounder-mcp").label == "grounder-mcp"
+
+
+def test_grounder_server_argv_passes_edge_ranker_hook_without_enabling_ettin(tmp_path: Path) -> None:
+    argv = cli_bench.server_argv(task(), cli_bench.GROUNDER_MCP_CONFIG, "", tmp_path, tmp_path / "s.jsonl", 40,
+                                 observe=True, edge_ranker="rules")
+    assert "--edge-ranker" in argv
+    assert argv[argv.index("--edge-ranker") + 1] == "rules"
+
+
+def test_launch_ids_are_immutable_per_attempt_and_keep_logical_run_id():
+    from demo.cli_bench import new_launch_id
+
+    first = new_launch_id("agent__arm__task__0", token="aaaaaaaa")
+    second = new_launch_id("agent__arm__task__0", token="bbbbbbbb")
+    assert first != second
+    assert first.startswith("agent__arm__task__0__")
+    assert first.endswith("Zaaaaaaaa")
+
+
+def test_server_ready_at_distinguishes_ready_from_cold_start(tmp_path: Path):
+    ready_log = tmp_path / "ready.server.jsonl"
+    ready_log.write_text('{"type":"ready","wall_time":123.5,"startup_ms":40}\n', encoding="utf-8")
+    cold_log = tmp_path / "cold.server.jsonl"
+    cold_log.write_text('{"type":"summary","success":false}\n', encoding="utf-8")
+    assert cli_bench.server_ready_at(ready_log) == 123.5
+    assert cli_bench.server_ready_at(cold_log) is None
+    assert cli_bench.server_ready_at(tmp_path / "missing.server.jsonl") is None
+
+
+def test_results_report_accounts_cold_start_failures_separately():
+    from demo.cli_report import results_table
+
+    run = {
+        "agent": "claude:x", "arm": "grounder", "config": "grounder", "task_id": "t1", "repeat": 0,
+        "success": False, "done_called": False, "wall_seconds": 1.0, "tool_calls": 0, "tool_chars": 0,
+        "image_bytes": 0, "input_tokens": 0, "output_tokens": 0, "grounding_ms": 0, "cost_usd": None,
+        "mcp_ready": False, "cold_start_failure": True,
+    }
+    text = results_table([run])
+    assert "MCP ready in 0/1 run(s), with 1 cold-start failure(s)" in text

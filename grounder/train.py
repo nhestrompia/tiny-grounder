@@ -97,7 +97,7 @@ def train(args: argparse.Namespace) -> Path:
     )
     amp_dtype, use_scaler = _amp(device)
     scaler = torch.amp.GradScaler(enabled=use_scaler)
-    print(f"{model.count_params():,} params on {device}; {len(dataset)} train examples, {int(total_steps)} steps")
+    print(f"{model.count_params():,} params on {device}; {len(dataset)} train examples, {int(total_steps)} steps", flush=True)
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -127,7 +127,7 @@ def train(args: argparse.Namespace) -> Path:
             if step % args.log_every == 0:
                 mem = (f" mps {torch.mps.current_allocated_memory() / 2**30:.1f}/"
                        f"{torch.mps.driver_allocated_memory() / 2**30:.1f} GiB" if device.type == "mps" else "")
-                print(f"step {step} loss {np.mean(losses[-args.log_every:]):.4f}{mem}")
+                print(f"step {step} loss {np.mean(losses[-args.log_every:]):.4f}{mem}", flush=True)
             if step >= total_steps:
                 break
 
@@ -139,7 +139,7 @@ def train(args: argparse.Namespace) -> Path:
                "dev": dev, "seconds": round(time.time() - started, 1)}
         metrics_file.write(json.dumps(row) + "\n")
         metrics_file.flush()
-        print(f"epoch {epoch} loss {row['train_loss']:.4f} dev top-1 {score:.3f} ({row['seconds']}s)")
+        print(f"epoch {epoch} loss {row['train_loss']:.4f} dev top-1 {score:.3f} ({row['seconds']}s)", flush=True)
         if score > best:
             best = score
             save_checkpoint(model, out / "model.pt", args.tokenizer)

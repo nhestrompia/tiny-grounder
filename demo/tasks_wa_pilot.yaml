@@ -1,0 +1,1529 @@
+- id: wa-0
+  start_url: http://localhost:7780/admin
+  goal: "You are an autonomous web agent operating in Merchant Admin Portal. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: Merchant Admin Portal\n- Description:\
+    \ An admin portal to manage an e-commerce business.\n- Authentication: You are already logged in as admin. To re-authenticate,\
+    \ use credentials: admin / admin1234. If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep\
+    \ the session active; do not log out or switch accounts.\n\n## Task Input\n- **Task Objective:** `Get the top-1 best-selling\
+    \ product name(s) in 2022`\n- **Start URLs:**\n  - http://localhost:7780/admin\n\n## Task Types\n\nTasks fall into one\
+    \ of three categories based on the main objective:\n\n- **RETRIEVE**: Retrieving data is the main objective.\n- **MUTATE**:\
+    \ Creating, updating, or deleting data/state is the main objective.\n- **NAVIGATE**: Navigating to show a specific page\
+    \ or search result is the main objective.\n\n## Operational Constraints\n- Start URLs provide context: if the start URL\
+    \ points to a specific page (rather than the home page), the objective relates to that page's content or section\n- Remain\
+    \ within the domain of the provided start URLs\n- Avoid destructive actions (changing state) unless the objective explicitly\
+    \ requires them\n- Do not download files\n- Complete the task autonomously without requesting user input or feedback\n\
+    - When returning the final answer, follow the provided response JSON format\n\n## Final Response Format\n\n**IMPORTANT:**\
+    \ The following is required for the **final** response only.\n\nWhen the task is complete, return a JSON response with\
+    \ the following structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping_admin
+  storage_state: data/webarena/state-shopping_admin.json
+  record_har: true
+  tags:
+  - shopping_admin
+  - retrieve
+- id: wa-1
+  start_url: http://localhost:7780/admin
+  goal: "You are an autonomous web agent operating in Merchant Admin Portal. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: Merchant Admin Portal\n- Description:\
+    \ An admin portal to manage an e-commerce business.\n- Authentication: You are already logged in as admin. To re-authenticate,\
+    \ use credentials: admin / admin1234. If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep\
+    \ the session active; do not log out or switch accounts.\n\n## Task Input\n- **Task Objective:** `Get the top-1 best-selling\
+    \ brand name(s) in Quarter 1 2022`\n- **Start URLs:**\n  - http://localhost:7780/admin\n\n## Task Types\n\nTasks fall\
+    \ into one of three categories based on the main objective:\n\n- **RETRIEVE**: Retrieving data is the main objective.\n\
+    - **MUTATE**: Creating, updating, or deleting data/state is the main objective.\n- **NAVIGATE**: Navigating to show a\
+    \ specific page or search result is the main objective.\n\n## Operational Constraints\n- Start URLs provide context: if\
+    \ the start URL points to a specific page (rather than the home page), the objective relates to that page's content or\
+    \ section\n- Remain within the domain of the provided start URLs\n- Avoid destructive actions (changing state) unless\
+    \ the objective explicitly requires them\n- Do not download files\n- Complete the task autonomously without requesting\
+    \ user input or feedback\n- When returning the final answer, follow the provided response JSON format\n\n## Final Response\
+    \ Format\n\n**IMPORTANT:** The following is required for the **final** response only.\n\nWhen the task is complete, return\
+    \ a JSON response with the following structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\"\
+    : \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\",\n\
+    \  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping_admin
+  storage_state: data/webarena/state-shopping_admin.json
+  record_har: true
+  tags:
+  - shopping_admin
+  - retrieve
+- id: wa-22
+  start_url: http://localhost:7770/fujifilm-finepix-z200fd-10mp-digital-camera-with-5x-optical-dual-image-stabilized-zoom-black.html
+  goal: "You are an autonomous web agent operating in E-commerce Store. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: E-commerce Store\n- Description:\
+    \ An online shopping platform where customers can browse products, add items to cart, and make purchases.\n- Authentication:\
+    \ You are already logged in as emma.lopez@gmail.com. To re-authenticate, use credentials: emma.lopez@gmail.com / Password.123.\
+    \ If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep the session active; do not log out or\
+    \ switch accounts.\n\n## Task Input\n- **Task Objective:** `Get name(s) of reviewer(s) who mention under water photo for\
+    \ the product on the current page`\n- **Start URLs:**\n  - http://localhost:7770/fujifilm-finepix-z200fd-10mp-digital-camera-with-5x-optical-dual-image-stabilized-zoom-black.html\n\
+    \n## Task Types\n\nTasks fall into one of three categories based on the main objective:\n\n- **RETRIEVE**: Retrieving\
+    \ data is the main objective.\n- **MUTATE**: Creating, updating, or deleting data/state is the main objective.\n- **NAVIGATE**:\
+    \ Navigating to show a specific page or search result is the main objective.\n\n## Operational Constraints\n- Start URLs\
+    \ provide context: if the start URL points to a specific page (rather than the home page), the objective relates to that\
+    \ page's content or section\n- Remain within the domain of the provided start URLs\n- Avoid destructive actions (changing\
+    \ state) unless the objective explicitly requires them\n- Do not download files\n- Complete the task autonomously without\
+    \ requesting user input or feedback\n- When returning the final answer, follow the provided response JSON format\n\n##\
+    \ Final Response Format\n\n**IMPORTANT:** The following is required for the **final** response only.\n\nWhen the task\
+    \ is complete, return a JSON response with the following structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\"\
+    ,\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping
+  storage_state: data/webarena/state-shopping.json
+  record_har: true
+  tags:
+  - shopping
+  - retrieve
+- id: wa-23
+  start_url: http://localhost:7770/3-pack-samsung-galaxy-s6-screen-protector-nearpow-tempered-glass-screen-protector-with-9h-hardness-crystal-clear-easy-bubble-free-installation-scratch-resist.html
+  goal: "You are an autonomous web agent operating in E-commerce Store. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: E-commerce Store\n- Description:\
+    \ An online shopping platform where customers can browse products, add items to cart, and make purchases.\n- Authentication:\
+    \ You are already logged in as emma.lopez@gmail.com. To re-authenticate, use credentials: emma.lopez@gmail.com / Password.123.\
+    \ If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep the session active; do not log out or\
+    \ switch accounts.\n\n## Task Input\n- **Task Objective:** `Get name(s) of reviewer(s) who mention good fingerprint resistant\
+    \ for the product on the current page`\n- **Start URLs:**\n  - http://localhost:7770/3-pack-samsung-galaxy-s6-screen-protector-nearpow-tempered-glass-screen-protector-with-9h-hardness-crystal-clear-easy-bubble-free-installation-scratch-resist.html\n\
+    \n## Task Types\n\nTasks fall into one of three categories based on the main objective:\n\n- **RETRIEVE**: Retrieving\
+    \ data is the main objective.\n- **MUTATE**: Creating, updating, or deleting data/state is the main objective.\n- **NAVIGATE**:\
+    \ Navigating to show a specific page or search result is the main objective.\n\n## Operational Constraints\n- Start URLs\
+    \ provide context: if the start URL points to a specific page (rather than the home page), the objective relates to that\
+    \ page's content or section\n- Remain within the domain of the provided start URLs\n- Avoid destructive actions (changing\
+    \ state) unless the objective explicitly requires them\n- Do not download files\n- Complete the task autonomously without\
+    \ requesting user input or feedback\n- When returning the final answer, follow the provided response JSON format\n\n##\
+    \ Final Response Format\n\n**IMPORTANT:** The following is required for the **final** response only.\n\nWhen the task\
+    \ is complete, return a JSON response with the following structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\"\
+    ,\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping
+  storage_state: data/webarena/state-shopping.json
+  record_har: true
+  tags:
+  - shopping
+  - retrieve
+- id: wa-41
+  start_url: http://localhost:7780/admin
+  goal: "You are an autonomous web agent operating in Merchant Admin Portal. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: Merchant Admin Portal\n- Description:\
+    \ An admin portal to manage an e-commerce business.\n- Authentication: You are already logged in as admin. To re-authenticate,\
+    \ use credentials: admin / admin1234. If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep\
+    \ the session active; do not log out or switch accounts.\n\n## Task Input\n- **Task Objective:** `Get the top 1 search\
+    \ term(s) in my store`\n- **Start URLs:**\n  - http://localhost:7780/admin\n\n## Task Types\n\nTasks fall into one of\
+    \ three categories based on the main objective:\n\n- **RETRIEVE**: Retrieving data is the main objective.\n- **MUTATE**:\
+    \ Creating, updating, or deleting data/state is the main objective.\n- **NAVIGATE**: Navigating to show a specific page\
+    \ or search result is the main objective.\n\n## Operational Constraints\n- Start URLs provide context: if the start URL\
+    \ points to a specific page (rather than the home page), the objective relates to that page's content or section\n- Remain\
+    \ within the domain of the provided start URLs\n- Avoid destructive actions (changing state) unless the objective explicitly\
+    \ requires them\n- Do not download files\n- Complete the task autonomously without requesting user input or feedback\n\
+    - When returning the final answer, follow the provided response JSON format\n\n## Final Response Format\n\n**IMPORTANT:**\
+    \ The following is required for the **final** response only.\n\nWhen the task is complete, return a JSON response with\
+    \ the following structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping_admin
+  storage_state: data/webarena/state-shopping_admin.json
+  record_har: true
+  tags:
+  - shopping_admin
+  - retrieve
+- id: wa-111
+  start_url: http://localhost:7780/admin
+  goal: "You are an autonomous web agent operating in Merchant Admin Portal. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: Merchant Admin Portal\n- Description:\
+    \ An admin portal to manage an e-commerce business.\n- Authentication: You are already logged in as admin. To re-authenticate,\
+    \ use credentials: admin / admin1234. If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep\
+    \ the session active; do not log out or switch accounts.\n\n## Task Input\n- **Task Objective:** `Get the monthly count\
+    \ of completed orders from Feb 2022 through Nov 2022, inclusive. Return a list of objects with keys \"month\" (month name)\
+    \ and \"count\" (as integer) only, without any additional details.`\n- **Start URLs:**\n  - http://localhost:7780/admin\n\
+    \n## Task Types\n\nTasks fall into one of three categories based on the main objective:\n\n- **RETRIEVE**: Retrieving\
+    \ data is the main objective.\n- **MUTATE**: Creating, updating, or deleting data/state is the main objective.\n- **NAVIGATE**:\
+    \ Navigating to show a specific page or search result is the main objective.\n\n## Operational Constraints\n- Start URLs\
+    \ provide context: if the start URL points to a specific page (rather than the home page), the objective relates to that\
+    \ page's content or section\n- Remain within the domain of the provided start URLs\n- Avoid destructive actions (changing\
+    \ state) unless the objective explicitly requires them\n- Do not download files\n- Complete the task autonomously without\
+    \ requesting user input or feedback\n- When returning the final answer, follow the provided response JSON format\n\n##\
+    \ Final Response Format\n\n**IMPORTANT:** The following is required for the **final** response only.\n\nWhen the task\
+    \ is complete, return a JSON response with the following structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\"\
+    ,\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping_admin
+  storage_state: data/webarena/state-shopping_admin.json
+  record_har: true
+  tags:
+  - shopping_admin
+  - retrieve
+- id: wa-119
+  start_url: http://localhost:7780/admin
+  goal: "You are an autonomous web agent operating in Merchant Admin Portal. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: Merchant Admin Portal\n- Description:\
+    \ An admin portal to manage an e-commerce business.\n- Authentication: You are already logged in as admin. To re-authenticate,\
+    \ use credentials: admin / admin1234. If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep\
+    \ the session active; do not log out or switch accounts.\n\n## Task Input\n- **Task Objective:** `Get title and rating\
+    \ for all reviews with 4 stars or above for Antonia Racer Tank. Return a list of objects with keys \"title\" and \"rating\"\
+    .`\n- **Start URLs:**\n  - http://localhost:7780/admin\n\n## Task Types\n\nTasks fall into one of three categories based\
+    \ on the main objective:\n\n- **RETRIEVE**: Retrieving data is the main objective.\n- **MUTATE**: Creating, updating,\
+    \ or deleting data/state is the main objective.\n- **NAVIGATE**: Navigating to show a specific page or search result is\
+    \ the main objective.\n\n## Operational Constraints\n- Start URLs provide context: if the start URL points to a specific\
+    \ page (rather than the home page), the objective relates to that page's content or section\n- Remain within the domain\
+    \ of the provided start URLs\n- Avoid destructive actions (changing state) unless the objective explicitly requires them\n\
+    - Do not download files\n- Complete the task autonomously without requesting user input or feedback\n- When returning\
+    \ the final answer, follow the provided response JSON format\n\n## Final Response Format\n\n**IMPORTANT:** The following\
+    \ is required for the **final** response only.\n\nWhen the task is complete, return a JSON response with the following\
+    \ structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping_admin
+  storage_state: data/webarena/state-shopping_admin.json
+  record_har: true
+  tags:
+  - shopping_admin
+  - retrieve
+- id: wa-122
+  start_url: http://localhost:7780/admin
+  goal: "You are an autonomous web agent operating in Merchant Admin Portal. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: Merchant Admin Portal\n- Description:\
+    \ An admin portal to manage an e-commerce business.\n- Authentication: You are already logged in as admin. To re-authenticate,\
+    \ use credentials: admin / admin1234. If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep\
+    \ the session active; do not log out or switch accounts.\n\n## Task Input\n- **Task Objective:** `Get title and rating\
+    \ for all reviews with 4 stars or above for Olivia zip jacket. Return a list of objects with keys \"title\" and \"rating\"\
+    .`\n- **Start URLs:**\n  - http://localhost:7780/admin\n\n## Task Types\n\nTasks fall into one of three categories based\
+    \ on the main objective:\n\n- **RETRIEVE**: Retrieving data is the main objective.\n- **MUTATE**: Creating, updating,\
+    \ or deleting data/state is the main objective.\n- **NAVIGATE**: Navigating to show a specific page or search result is\
+    \ the main objective.\n\n## Operational Constraints\n- Start URLs provide context: if the start URL points to a specific\
+    \ page (rather than the home page), the objective relates to that page's content or section\n- Remain within the domain\
+    \ of the provided start URLs\n- Avoid destructive actions (changing state) unless the objective explicitly requires them\n\
+    - Do not download files\n- Complete the task autonomously without requesting user input or feedback\n- When returning\
+    \ the final answer, follow the provided response JSON format\n\n## Final Response Format\n\n**IMPORTANT:** The following\
+    \ is required for the **final** response only.\n\nWhen the task is complete, return a JSON response with the following\
+    \ structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping_admin
+  storage_state: data/webarena/state-shopping_admin.json
+  record_har: true
+  tags:
+  - shopping_admin
+  - retrieve
+- id: wa-150
+  start_url: http://localhost:7770
+  goal: "You are an autonomous web agent operating in E-commerce Store. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: E-commerce Store\n- Description:\
+    \ An online shopping platform where customers can browse products, add items to cart, and make purchases.\n- Authentication:\
+    \ You are already logged in as emma.lopez@gmail.com. To re-authenticate, use credentials: emma.lopez@gmail.com / Password.123.\
+    \ If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep the session active; do not log out or\
+    \ switch accounts.\n\n## Task Input\n- **Task Objective:** `Get the price of the fake tree I bought Jan 2023.Return the\
+    \ value as a number (e.g., 10.99) only, without any additional details`\n- **Start URLs:**\n  - http://localhost:7770\n\
+    \n## Task Types\n\nTasks fall into one of three categories based on the main objective:\n\n- **RETRIEVE**: Retrieving\
+    \ data is the main objective.\n- **MUTATE**: Creating, updating, or deleting data/state is the main objective.\n- **NAVIGATE**:\
+    \ Navigating to show a specific page or search result is the main objective.\n\n## Operational Constraints\n- Start URLs\
+    \ provide context: if the start URL points to a specific page (rather than the home page), the objective relates to that\
+    \ page's content or section\n- Remain within the domain of the provided start URLs\n- Avoid destructive actions (changing\
+    \ state) unless the objective explicitly requires them\n- Do not download files\n- Complete the task autonomously without\
+    \ requesting user input or feedback\n- When returning the final answer, follow the provided response JSON format\n\n##\
+    \ Final Response Format\n\n**IMPORTANT:** The following is required for the **final** response only.\n\nWhen the task\
+    \ is complete, return a JSON response with the following structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\"\
+    ,\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping
+  storage_state: data/webarena/state-shopping.json
+  record_har: true
+  tags:
+  - shopping
+  - retrieve
+- id: wa-157
+  start_url: http://localhost:7780/admin
+  goal: "You are an autonomous web agent operating in Merchant Admin Portal. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: Merchant Admin Portal\n- Description:\
+    \ An admin portal to manage an e-commerce business.\n- Authentication: You are already logged in as admin. To re-authenticate,\
+    \ use credentials: admin / admin1234. If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep\
+    \ the session active; do not log out or switch accounts.\n\n## Task Input\n- **Task Objective:** `View the details of\
+    \ all customers`\n- **Start URLs:**\n  - http://localhost:7780/admin\n\n## Task Types\n\nTasks fall into one of three\
+    \ categories based on the main objective:\n\n- **RETRIEVE**: Retrieving data is the main objective.\n- **MUTATE**: Creating,\
+    \ updating, or deleting data/state is the main objective.\n- **NAVIGATE**: Navigating to show a specific page or search\
+    \ result is the main objective.\n\n## Operational Constraints\n- Start URLs provide context: if the start URL points to\
+    \ a specific page (rather than the home page), the objective relates to that page's content or section\n- Remain within\
+    \ the domain of the provided start URLs\n- Avoid destructive actions (changing state) unless the objective explicitly\
+    \ requires them\n- Do not download files\n- Complete the task autonomously without requesting user input or feedback\n\
+    - When returning the final answer, follow the provided response JSON format\n\n## Final Response Format\n\n**IMPORTANT:**\
+    \ The following is required for the **final** response only.\n\nWhen the task is complete, return a JSON response with\
+    \ the following structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping_admin
+  storage_state: data/webarena/state-shopping_admin.json
+  record_har: true
+  tags:
+  - shopping_admin
+  - navigate
+- id: wa-199
+  start_url: http://localhost:7780/admin
+  goal: "You are an autonomous web agent operating in Merchant Admin Portal. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: Merchant Admin Portal\n- Description:\
+    \ An admin portal to manage an e-commerce business.\n- Authentication: You are already logged in as admin. To re-authenticate,\
+    \ use credentials: admin / admin1234. If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep\
+    \ the session active; do not log out or switch accounts.\n\n## Task Input\n- **Task Objective:** `Get the order ID of\
+    \ the newest pending order.`\n- **Start URLs:**\n  - http://localhost:7780/admin\n\n## Task Types\n\nTasks fall into one\
+    \ of three categories based on the main objective:\n\n- **RETRIEVE**: Retrieving data is the main objective.\n- **MUTATE**:\
+    \ Creating, updating, or deleting data/state is the main objective.\n- **NAVIGATE**: Navigating to show a specific page\
+    \ or search result is the main objective.\n\n## Operational Constraints\n- Start URLs provide context: if the start URL\
+    \ points to a specific page (rather than the home page), the objective relates to that page's content or section\n- Remain\
+    \ within the domain of the provided start URLs\n- Avoid destructive actions (changing state) unless the objective explicitly\
+    \ requires them\n- Do not download files\n- Complete the task autonomously without requesting user input or feedback\n\
+    - When returning the final answer, follow the provided response JSON format\n\n## Final Response Format\n\n**IMPORTANT:**\
+    \ The following is required for the **final** response only.\n\nWhen the task is complete, return a JSON response with\
+    \ the following structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping_admin
+  storage_state: data/webarena/state-shopping_admin.json
+  record_har: true
+  tags:
+  - shopping_admin
+  - retrieve
+- id: wa-208
+  start_url: http://localhost:7780/admin
+  goal: "You are an autonomous web agent operating in Merchant Admin Portal. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: Merchant Admin Portal\n- Description:\
+    \ An admin portal to manage an e-commerce business.\n- Authentication: You are already logged in as admin. To re-authenticate,\
+    \ use credentials: admin / admin1234. If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep\
+    \ the session active; do not log out or switch accounts.\n\n## Task Input\n- **Task Objective:** `Get the customer name\
+    \ and email with phone number +1 2058812302. Return a list of objects with keys \"name\" and \"email\".`\n- **Start URLs:**\n\
+    \  - http://localhost:7780/admin\n\n## Task Types\n\nTasks fall into one of three categories based on the main objective:\n\
+    \n- **RETRIEVE**: Retrieving data is the main objective.\n- **MUTATE**: Creating, updating, or deleting data/state is\
+    \ the main objective.\n- **NAVIGATE**: Navigating to show a specific page or search result is the main objective.\n\n\
+    ## Operational Constraints\n- Start URLs provide context: if the start URL points to a specific page (rather than the\
+    \ home page), the objective relates to that page's content or section\n- Remain within the domain of the provided start\
+    \ URLs\n- Avoid destructive actions (changing state) unless the objective explicitly requires them\n- Do not download\
+    \ files\n- Complete the task autonomously without requesting user input or feedback\n- When returning the final answer,\
+    \ follow the provided response JSON format\n\n## Final Response Format\n\n**IMPORTANT:** The following is required for\
+    \ the **final** response only.\n\nWhen the task is complete, return a JSON response with the following structure:\n\n\
+    ```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping_admin
+  storage_state: data/webarena/state-shopping_admin.json
+  record_har: true
+  tags:
+  - shopping_admin
+  - retrieve
+- id: wa-211
+  start_url: http://localhost:7780/admin
+  goal: "You are an autonomous web agent operating in Merchant Admin Portal. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: Merchant Admin Portal\n- Description:\
+    \ An admin portal to manage an e-commerce business.\n- Authentication: You are already logged in as admin. To re-authenticate,\
+    \ use credentials: admin / admin1234. If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep\
+    \ the session active; do not log out or switch accounts.\n\n## Task Input\n- **Task Objective:** `Get the customer name\
+    \ and email with phone number 8015551212. Return a list of objects with keys \"name\" and \"email\".`\n- **Start URLs:**\n\
+    \  - http://localhost:7780/admin\n\n## Task Types\n\nTasks fall into one of three categories based on the main objective:\n\
+    \n- **RETRIEVE**: Retrieving data is the main objective.\n- **MUTATE**: Creating, updating, or deleting data/state is\
+    \ the main objective.\n- **NAVIGATE**: Navigating to show a specific page or search result is the main objective.\n\n\
+    ## Operational Constraints\n- Start URLs provide context: if the start URL points to a specific page (rather than the\
+    \ home page), the objective relates to that page's content or section\n- Remain within the domain of the provided start\
+    \ URLs\n- Avoid destructive actions (changing state) unless the objective explicitly requires them\n- Do not download\
+    \ files\n- Complete the task autonomously without requesting user input or feedback\n- When returning the final answer,\
+    \ follow the provided response JSON format\n\n## Final Response Format\n\n**IMPORTANT:** The following is required for\
+    \ the **final** response only.\n\nWhen the task is complete, return a JSON response with the following structure:\n\n\
+    ```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping_admin
+  storage_state: data/webarena/state-shopping_admin.json
+  record_har: true
+  tags:
+  - shopping_admin
+  - retrieve
+- id: wa-214
+  start_url: http://localhost:7780/admin
+  goal: "You are an autonomous web agent operating in Merchant Admin Portal. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: Merchant Admin Portal\n- Description:\
+    \ An admin portal to manage an e-commerce business.\n- Authentication: You are already logged in as admin. To re-authenticate,\
+    \ use credentials: admin / admin1234. If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep\
+    \ the session active; do not log out or switch accounts.\n\n## Task Input\n- **Task Objective:** `Get the title and rating\
+    \ for all reviews with 3 stars or below for Erica Sports Bra. Return a list of objects with keys \"title\" and \"rating\"\
+    .`\n- **Start URLs:**\n  - http://localhost:7780/admin\n\n## Task Types\n\nTasks fall into one of three categories based\
+    \ on the main objective:\n\n- **RETRIEVE**: Retrieving data is the main objective.\n- **MUTATE**: Creating, updating,\
+    \ or deleting data/state is the main objective.\n- **NAVIGATE**: Navigating to show a specific page or search result is\
+    \ the main objective.\n\n## Operational Constraints\n- Start URLs provide context: if the start URL points to a specific\
+    \ page (rather than the home page), the objective relates to that page's content or section\n- Remain within the domain\
+    \ of the provided start URLs\n- Avoid destructive actions (changing state) unless the objective explicitly requires them\n\
+    - Do not download files\n- Complete the task autonomously without requesting user input or feedback\n- When returning\
+    \ the final answer, follow the provided response JSON format\n\n## Final Response Format\n\n**IMPORTANT:** The following\
+    \ is required for the **final** response only.\n\nWhen the task is complete, return a JSON response with the following\
+    \ structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping_admin
+  storage_state: data/webarena/state-shopping_admin.json
+  record_har: true
+  tags:
+  - shopping_admin
+  - retrieve
+- id: wa-232
+  start_url: http://localhost:7770
+  goal: "You are an autonomous web agent operating in E-commerce Store. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: E-commerce Store\n- Description:\
+    \ An online shopping platform where customers can browse products, add items to cart, and make purchases.\n- Authentication:\
+    \ You are already logged in as emma.lopez@gmail.com. To re-authenticate, use credentials: emma.lopez@gmail.com / Password.123.\
+    \ If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep the session active; do not log out or\
+    \ switch accounts.\n\n## Task Input\n- **Task Objective:** `Get the order number of my most recent pending order`\n- **Start\
+    \ URLs:**\n  - http://localhost:7770\n\n## Task Types\n\nTasks fall into one of three categories based on the main objective:\n\
+    \n- **RETRIEVE**: Retrieving data is the main objective.\n- **MUTATE**: Creating, updating, or deleting data/state is\
+    \ the main objective.\n- **NAVIGATE**: Navigating to show a specific page or search result is the main objective.\n\n\
+    ## Operational Constraints\n- Start URLs provide context: if the start URL points to a specific page (rather than the\
+    \ home page), the objective relates to that page's content or section\n- Remain within the domain of the provided start\
+    \ URLs\n- Avoid destructive actions (changing state) unless the objective explicitly requires them\n- Do not download\
+    \ files\n- Complete the task autonomously without requesting user input or feedback\n- When returning the final answer,\
+    \ follow the provided response JSON format\n\n## Final Response Format\n\n**IMPORTANT:** The following is required for\
+    \ the **final** response only.\n\nWhen the task is complete, return a JSON response with the following structure:\n\n\
+    ```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping
+  storage_state: data/webarena/state-shopping.json
+  record_har: true
+  tags:
+  - shopping
+  - retrieve
+- id: wa-235
+  start_url: http://localhost:7770
+  goal: "You are an autonomous web agent operating in E-commerce Store. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: E-commerce Store\n- Description:\
+    \ An online shopping platform where customers can browse products, add items to cart, and make purchases.\n- Authentication:\
+    \ You are already logged in as emma.lopez@gmail.com. To re-authenticate, use credentials: emma.lopez@gmail.com / Password.123.\
+    \ If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep the session active; do not log out or\
+    \ switch accounts.\n\n## Task Input\n- **Task Objective:** `Get the order number of my most recent under delivery order`\n\
+    - **Start URLs:**\n  - http://localhost:7770\n\n## Task Types\n\nTasks fall into one of three categories based on the\
+    \ main objective:\n\n- **RETRIEVE**: Retrieving data is the main objective.\n- **MUTATE**: Creating, updating, or deleting\
+    \ data/state is the main objective.\n- **NAVIGATE**: Navigating to show a specific page or search result is the main objective.\n\
+    \n## Operational Constraints\n- Start URLs provide context: if the start URL points to a specific page (rather than the\
+    \ home page), the objective relates to that page's content or section\n- Remain within the domain of the provided start\
+    \ URLs\n- Avoid destructive actions (changing state) unless the objective explicitly requires them\n- Do not download\
+    \ files\n- Complete the task autonomously without requesting user input or feedback\n- When returning the final answer,\
+    \ follow the provided response JSON format\n\n## Final Response Format\n\n**IMPORTANT:** The following is required for\
+    \ the **final** response only.\n\nWhen the task is complete, return a JSON response with the following structure:\n\n\
+    ```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping
+  storage_state: data/webarena/state-shopping.json
+  record_har: true
+  tags:
+  - shopping
+  - retrieve
+- id: wa-239
+  start_url: http://localhost:7770
+  goal: "You are an autonomous web agent operating in E-commerce Store. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: E-commerce Store\n- Description:\
+    \ An online shopping platform where customers can browse products, add items to cart, and make purchases.\n- Authentication:\
+    \ You are already logged in as emma.lopez@gmail.com. To re-authenticate, use credentials: emma.lopez@gmail.com / Password.123.\
+    \ If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep the session active; do not log out or\
+    \ switch accounts.\n\n## Task Input\n- **Task Objective:** `I am doing a market survey for one stop market, go to the\
+    \ product page for the most expensive nutrition bars and drinks`\n- **Start URLs:**\n  - http://localhost:7770\n\n## Task\
+    \ Types\n\nTasks fall into one of three categories based on the main objective:\n\n- **RETRIEVE**: Retrieving data is\
+    \ the main objective.\n- **MUTATE**: Creating, updating, or deleting data/state is the main objective.\n- **NAVIGATE**:\
+    \ Navigating to show a specific page or search result is the main objective.\n\n## Operational Constraints\n- Start URLs\
+    \ provide context: if the start URL points to a specific page (rather than the home page), the objective relates to that\
+    \ page's content or section\n- Remain within the domain of the provided start URLs\n- Avoid destructive actions (changing\
+    \ state) unless the objective explicitly requires them\n- Do not download files\n- Complete the task autonomously without\
+    \ requesting user input or feedback\n- When returning the final answer, follow the provided response JSON format\n\n##\
+    \ Final Response Format\n\n**IMPORTANT:** The following is required for the **final** response only.\n\nWhen the task\
+    \ is complete, return a JSON response with the following structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\"\
+    ,\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping
+  storage_state: data/webarena/state-shopping.json
+  record_har: true
+  tags:
+  - shopping
+  - navigate
+- id: wa-240
+  start_url: http://localhost:7770
+  goal: "You are an autonomous web agent operating in E-commerce Store. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: E-commerce Store\n- Description:\
+    \ An online shopping platform where customers can browse products, add items to cart, and make purchases.\n- Authentication:\
+    \ You are already logged in as emma.lopez@gmail.com. To re-authenticate, use credentials: emma.lopez@gmail.com / Password.123.\
+    \ If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep the session active; do not log out or\
+    \ switch accounts.\n\n## Task Input\n- **Task Objective:** `I am doing a market survey for one stop market, go to the\
+    \ product page for the most expensive men's Uniforms, Work & Safety`\n- **Start URLs:**\n  - http://localhost:7770\n\n\
+    ## Task Types\n\nTasks fall into one of three categories based on the main objective:\n\n- **RETRIEVE**: Retrieving data\
+    \ is the main objective.\n- **MUTATE**: Creating, updating, or deleting data/state is the main objective.\n- **NAVIGATE**:\
+    \ Navigating to show a specific page or search result is the main objective.\n\n## Operational Constraints\n- Start URLs\
+    \ provide context: if the start URL points to a specific page (rather than the home page), the objective relates to that\
+    \ page's content or section\n- Remain within the domain of the provided start URLs\n- Avoid destructive actions (changing\
+    \ state) unless the objective explicitly requires them\n- Do not download files\n- Complete the task autonomously without\
+    \ requesting user input or feedback\n- When returning the final answer, follow the provided response JSON format\n\n##\
+    \ Final Response Format\n\n**IMPORTANT:** The following is required for the **final** response only.\n\nWhen the task\
+    \ is complete, return a JSON response with the following structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\"\
+    ,\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping
+  storage_state: data/webarena/state-shopping.json
+  record_har: true
+  tags:
+  - shopping
+  - navigate
+- id: wa-244
+  start_url: http://localhost:7780/admin
+  goal: "You are an autonomous web agent operating in Merchant Admin Portal. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: Merchant Admin Portal\n- Description:\
+    \ An admin portal to manage an e-commerce business.\n- Authentication: You are already logged in as admin. To re-authenticate,\
+    \ use credentials: admin / admin1234. If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep\
+    \ the session active; do not log out or switch accounts.\n\n## Task Input\n- **Task Objective:** `Get the email address\
+    \ of the customer who is the most unhappy with Olivia zip jacket`\n- **Start URLs:**\n  - http://localhost:7780/admin\n\
+    \n## Task Types\n\nTasks fall into one of three categories based on the main objective:\n\n- **RETRIEVE**: Retrieving\
+    \ data is the main objective.\n- **MUTATE**: Creating, updating, or deleting data/state is the main objective.\n- **NAVIGATE**:\
+    \ Navigating to show a specific page or search result is the main objective.\n\n## Operational Constraints\n- Start URLs\
+    \ provide context: if the start URL points to a specific page (rather than the home page), the objective relates to that\
+    \ page's content or section\n- Remain within the domain of the provided start URLs\n- Avoid destructive actions (changing\
+    \ state) unless the objective explicitly requires them\n- Do not download files\n- Complete the task autonomously without\
+    \ requesting user input or feedback\n- When returning the final answer, follow the provided response JSON format\n\n##\
+    \ Final Response Format\n\n**IMPORTANT:** The following is required for the **final** response only.\n\nWhen the task\
+    \ is complete, return a JSON response with the following structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\"\
+    ,\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping_admin
+  storage_state: data/webarena/state-shopping_admin.json
+  record_har: true
+  tags:
+  - shopping_admin
+  - retrieve
+- id: wa-272
+  start_url: http://localhost:7770
+  goal: "You are an autonomous web agent operating in E-commerce Store. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: E-commerce Store\n- Description:\
+    \ An online shopping platform where customers can browse products, add items to cart, and make purchases.\n- Authentication:\
+    \ You are already logged in as emma.lopez@gmail.com. To re-authenticate, use credentials: emma.lopez@gmail.com / Password.123.\
+    \ If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep the session active; do not log out or\
+    \ switch accounts.\n\n## Task Input\n- **Task Objective:** `Open the \"children dental care\" category page filtered to\
+    \ under $78`\n- **Start URLs:**\n  - http://localhost:7770\n\n## Task Types\n\nTasks fall into one of three categories\
+    \ based on the main objective:\n\n- **RETRIEVE**: Retrieving data is the main objective.\n- **MUTATE**: Creating, updating,\
+    \ or deleting data/state is the main objective.\n- **NAVIGATE**: Navigating to show a specific page or search result is\
+    \ the main objective.\n\n## Operational Constraints\n- Start URLs provide context: if the start URL points to a specific\
+    \ page (rather than the home page), the objective relates to that page's content or section\n- Remain within the domain\
+    \ of the provided start URLs\n- Avoid destructive actions (changing state) unless the objective explicitly requires them\n\
+    - Do not download files\n- Complete the task autonomously without requesting user input or feedback\n- When returning\
+    \ the final answer, follow the provided response JSON format\n\n## Final Response Format\n\n**IMPORTANT:** The following\
+    \ is required for the **final** response only.\n\nWhen the task is complete, return a JSON response with the following\
+    \ structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping
+  storage_state: data/webarena/state-shopping.json
+  record_har: true
+  tags:
+  - shopping
+  - navigate
+- id: wa-278
+  start_url: http://localhost:7770
+  goal: "You are an autonomous web agent operating in E-commerce Store. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: E-commerce Store\n- Description:\
+    \ An online shopping platform where customers can browse products, add items to cart, and make purchases.\n- Authentication:\
+    \ You are already logged in as emma.lopez@gmail.com. To re-authenticate, use credentials: emma.lopez@gmail.com / Password.123.\
+    \ If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep the session active; do not log out or\
+    \ switch accounts.\n\n## Task Input\n- **Task Objective:** `Open the search results for \"green tea bag for weight loss\"\
+    `\n- **Start URLs:**\n  - http://localhost:7770\n\n## Task Types\n\nTasks fall into one of three categories based on the\
+    \ main objective:\n\n- **RETRIEVE**: Retrieving data is the main objective.\n- **MUTATE**: Creating, updating, or deleting\
+    \ data/state is the main objective.\n- **NAVIGATE**: Navigating to show a specific page or search result is the main objective.\n\
+    \n## Operational Constraints\n- Start URLs provide context: if the start URL points to a specific page (rather than the\
+    \ home page), the objective relates to that page's content or section\n- Remain within the domain of the provided start\
+    \ URLs\n- Avoid destructive actions (changing state) unless the objective explicitly requires them\n- Do not download\
+    \ files\n- Complete the task autonomously without requesting user input or feedback\n- When returning the final answer,\
+    \ follow the provided response JSON format\n\n## Final Response Format\n\n**IMPORTANT:** The following is required for\
+    \ the **final** response only.\n\nWhen the task is complete, return a JSON response with the following structure:\n\n\
+    ```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping
+  storage_state: data/webarena/state-shopping.json
+  record_har: true
+  tags:
+  - shopping
+  - navigate
+- id: wa-280
+  start_url: http://localhost:7770
+  goal: "You are an autonomous web agent operating in E-commerce Store. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: E-commerce Store\n- Description:\
+    \ An online shopping platform where customers can browse products, add items to cart, and make purchases.\n- Authentication:\
+    \ You are already logged in as emma.lopez@gmail.com. To re-authenticate, use credentials: emma.lopez@gmail.com / Password.123.\
+    \ If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep the session active; do not log out or\
+    \ switch accounts.\n\n## Task Input\n- **Task Objective:** `Provide me with the full names of chargers from Anker, and\
+    \ also share the price range for the available models. Return an object with keys \"names\" (list of product names), \"\
+    min\" and \"max\" (as numbers, e.g., 10.99) only, without any additional details.`\n- **Start URLs:**\n  - http://localhost:7770\n\
+    \n## Task Types\n\nTasks fall into one of three categories based on the main objective:\n\n- **RETRIEVE**: Retrieving\
+    \ data is the main objective.\n- **MUTATE**: Creating, updating, or deleting data/state is the main objective.\n- **NAVIGATE**:\
+    \ Navigating to show a specific page or search result is the main objective.\n\n## Operational Constraints\n- Start URLs\
+    \ provide context: if the start URL points to a specific page (rather than the home page), the objective relates to that\
+    \ page's content or section\n- Remain within the domain of the provided start URLs\n- Avoid destructive actions (changing\
+    \ state) unless the objective explicitly requires them\n- Do not download files\n- Complete the task autonomously without\
+    \ requesting user input or feedback\n- When returning the final answer, follow the provided response JSON format\n\n##\
+    \ Final Response Format\n\n**IMPORTANT:** The following is required for the **final** response only.\n\nWhen the task\
+    \ is complete, return a JSON response with the following structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\"\
+    ,\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping
+  storage_state: data/webarena/state-shopping.json
+  record_har: true
+  tags:
+  - shopping
+  - retrieve
+- id: wa-286
+  start_url: http://localhost:7770
+  goal: "You are an autonomous web agent operating in E-commerce Store. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: E-commerce Store\n- Description:\
+    \ An online shopping platform where customers can browse products, add items to cart, and make purchases.\n- Authentication:\
+    \ You are already logged in as emma.lopez@gmail.com. To re-authenticate, use credentials: emma.lopez@gmail.com / Password.123.\
+    \ If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep the session active; do not log out or\
+    \ switch accounts.\n\n## Task Input\n- **Task Objective:** `View the product page for the least expensive ssd hard drive\
+    \ with a minimum storage capacity of 1TB.`\n- **Start URLs:**\n  - http://localhost:7770\n\n## Task Types\n\nTasks fall\
+    \ into one of three categories based on the main objective:\n\n- **RETRIEVE**: Retrieving data is the main objective.\n\
+    - **MUTATE**: Creating, updating, or deleting data/state is the main objective.\n- **NAVIGATE**: Navigating to show a\
+    \ specific page or search result is the main objective.\n\n## Operational Constraints\n- Start URLs provide context: if\
+    \ the start URL points to a specific page (rather than the home page), the objective relates to that page's content or\
+    \ section\n- Remain within the domain of the provided start URLs\n- Avoid destructive actions (changing state) unless\
+    \ the objective explicitly requires them\n- Do not download files\n- Complete the task autonomously without requesting\
+    \ user input or feedback\n- When returning the final answer, follow the provided response JSON format\n\n## Final Response\
+    \ Format\n\n**IMPORTANT:** The following is required for the **final** response only.\n\nWhen the task is complete, return\
+    \ a JSON response with the following structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\"\
+    : \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\",\n\
+    \  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping
+  storage_state: data/webarena/state-shopping.json
+  record_har: true
+  tags:
+  - shopping
+  - navigate
+- id: wa-292
+  start_url: http://localhost:7780/admin
+  goal: "You are an autonomous web agent operating in Merchant Admin Portal. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: Merchant Admin Portal\n- Description:\
+    \ An admin portal to manage an e-commerce business.\n- Authentication: You are already logged in as admin. To re-authenticate,\
+    \ use credentials: admin / admin1234. If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep\
+    \ the session active; do not log out or switch accounts.\n\n## Task Input\n- **Task Objective:** `Get the total number\
+    \ of cancellations of the customer who has the most cancellations in the history`\n- **Start URLs:**\n  - http://localhost:7780/admin\n\
+    \n## Task Types\n\nTasks fall into one of three categories based on the main objective:\n\n- **RETRIEVE**: Retrieving\
+    \ data is the main objective.\n- **MUTATE**: Creating, updating, or deleting data/state is the main objective.\n- **NAVIGATE**:\
+    \ Navigating to show a specific page or search result is the main objective.\n\n## Operational Constraints\n- Start URLs\
+    \ provide context: if the start URL points to a specific page (rather than the home page), the objective relates to that\
+    \ page's content or section\n- Remain within the domain of the provided start URLs\n- Avoid destructive actions (changing\
+    \ state) unless the objective explicitly requires them\n- Do not download files\n- Complete the task autonomously without\
+    \ requesting user input or feedback\n- When returning the final answer, follow the provided response JSON format\n\n##\
+    \ Final Response Format\n\n**IMPORTANT:** The following is required for the **final** response only.\n\nWhen the task\
+    \ is complete, return a JSON response with the following structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\"\
+    ,\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping_admin
+  storage_state: data/webarena/state-shopping_admin.json
+  record_har: true
+  tags:
+  - shopping_admin
+  - retrieve
+- id: wa-298
+  start_url: http://localhost:7770
+  goal: "You are an autonomous web agent operating in E-commerce Store. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: E-commerce Store\n- Description:\
+    \ An online shopping platform where customers can browse products, add items to cart, and make purchases.\n- Authentication:\
+    \ You are already logged in as emma.lopez@gmail.com. To re-authenticate, use credentials: emma.lopez@gmail.com / Password.123.\
+    \ If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep the session active; do not log out or\
+    \ switch accounts.\n\n## Task Input\n- **Task Objective:** `Open the order details page for the most recent completed\
+    \ order`\n- **Start URLs:**\n  - http://localhost:7770\n\n## Task Types\n\nTasks fall into one of three categories based\
+    \ on the main objective:\n\n- **RETRIEVE**: Retrieving data is the main objective.\n- **MUTATE**: Creating, updating,\
+    \ or deleting data/state is the main objective.\n- **NAVIGATE**: Navigating to show a specific page or search result is\
+    \ the main objective.\n\n## Operational Constraints\n- Start URLs provide context: if the start URL points to a specific\
+    \ page (rather than the home page), the objective relates to that page's content or section\n- Remain within the domain\
+    \ of the provided start URLs\n- Avoid destructive actions (changing state) unless the objective explicitly requires them\n\
+    - Do not download files\n- Complete the task autonomously without requesting user input or feedback\n- When returning\
+    \ the final answer, follow the provided response JSON format\n\n## Final Response Format\n\n**IMPORTANT:** The following\
+    \ is required for the **final** response only.\n\nWhen the task is complete, return a JSON response with the following\
+    \ structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping
+  storage_state: data/webarena/state-shopping.json
+  record_har: true
+  tags:
+  - shopping
+  - navigate
+- id: wa-299
+  start_url: http://localhost:7770
+  goal: "You are an autonomous web agent operating in E-commerce Store. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: E-commerce Store\n- Description:\
+    \ An online shopping platform where customers can browse products, add items to cart, and make purchases.\n- Authentication:\
+    \ You are already logged in as emma.lopez@gmail.com. To re-authenticate, use credentials: emma.lopez@gmail.com / Password.123.\
+    \ If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep the session active; do not log out or\
+    \ switch accounts.\n\n## Task Input\n- **Task Objective:** `Open the order details page for the most recent cancelled\
+    \ order`\n- **Start URLs:**\n  - http://localhost:7770\n\n## Task Types\n\nTasks fall into one of three categories based\
+    \ on the main objective:\n\n- **RETRIEVE**: Retrieving data is the main objective.\n- **MUTATE**: Creating, updating,\
+    \ or deleting data/state is the main objective.\n- **NAVIGATE**: Navigating to show a specific page or search result is\
+    \ the main objective.\n\n## Operational Constraints\n- Start URLs provide context: if the start URL points to a specific\
+    \ page (rather than the home page), the objective relates to that page's content or section\n- Remain within the domain\
+    \ of the provided start URLs\n- Avoid destructive actions (changing state) unless the objective explicitly requires them\n\
+    - Do not download files\n- Complete the task autonomously without requesting user input or feedback\n- When returning\
+    \ the final answer, follow the provided response JSON format\n\n## Final Response Format\n\n**IMPORTANT:** The following\
+    \ is required for the **final** response only.\n\nWhen the task is complete, return a JSON response with the following\
+    \ structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping
+  storage_state: data/webarena/state-shopping.json
+  record_har: true
+  tags:
+  - shopping
+  - navigate
+- id: wa-321
+  start_url: http://localhost:7770
+  goal: "You are an autonomous web agent operating in E-commerce Store. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: E-commerce Store\n- Description:\
+    \ An online shopping platform where customers can browse products, add items to cart, and make purchases.\n- Authentication:\
+    \ You are already logged in as emma.lopez@gmail.com. To re-authenticate, use credentials: emma.lopez@gmail.com / Password.123.\
+    \ If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep the session active; do not log out or\
+    \ switch accounts.\n\n## Task Input\n- **Task Objective:** `How much refund should I expect from my orders canceled, if\
+    \ any, in 2022, including shipping fee.. Return the value as a number (e.g., 10.99) only, without any additional details.`\n\
+    - **Start URLs:**\n  - http://localhost:7770\n\n## Task Types\n\nTasks fall into one of three categories based on the\
+    \ main objective:\n\n- **RETRIEVE**: Retrieving data is the main objective.\n- **MUTATE**: Creating, updating, or deleting\
+    \ data/state is the main objective.\n- **NAVIGATE**: Navigating to show a specific page or search result is the main objective.\n\
+    \n## Operational Constraints\n- Start URLs provide context: if the start URL points to a specific page (rather than the\
+    \ home page), the objective relates to that page's content or section\n- Remain within the domain of the provided start\
+    \ URLs\n- Avoid destructive actions (changing state) unless the objective explicitly requires them\n- Do not download\
+    \ files\n- Complete the task autonomously without requesting user input or feedback\n- When returning the final answer,\
+    \ follow the provided response JSON format\n\n## Final Response Format\n\n**IMPORTANT:** The following is required for\
+    \ the **final** response only.\n\nWhen the task is complete, return a JSON response with the following structure:\n\n\
+    ```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping
+  storage_state: data/webarena/state-shopping.json
+  record_har: true
+  tags:
+  - shopping
+  - retrieve
+- id: wa-322
+  start_url: http://localhost:7770
+  goal: "You are an autonomous web agent operating in E-commerce Store. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: E-commerce Store\n- Description:\
+    \ An online shopping platform where customers can browse products, add items to cart, and make purchases.\n- Authentication:\
+    \ You are already logged in as emma.lopez@gmail.com. To re-authenticate, use credentials: emma.lopez@gmail.com / Password.123.\
+    \ If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep the session active; do not log out or\
+    \ switch accounts.\n\n## Task Input\n- **Task Objective:** `How much refund should I expect from my orders canceled, if\
+    \ any, in May 2023 if I cannot get the shipping fee refunded?. Return the value as a number (e.g., 10.99) only, without\
+    \ any additional details.`\n- **Start URLs:**\n  - http://localhost:7770\n\n## Task Types\n\nTasks fall into one of three\
+    \ categories based on the main objective:\n\n- **RETRIEVE**: Retrieving data is the main objective.\n- **MUTATE**: Creating,\
+    \ updating, or deleting data/state is the main objective.\n- **NAVIGATE**: Navigating to show a specific page or search\
+    \ result is the main objective.\n\n## Operational Constraints\n- Start URLs provide context: if the start URL points to\
+    \ a specific page (rather than the home page), the objective relates to that page's content or section\n- Remain within\
+    \ the domain of the provided start URLs\n- Avoid destructive actions (changing state) unless the objective explicitly\
+    \ requires them\n- Do not download files\n- Complete the task autonomously without requesting user input or feedback\n\
+    - When returning the final answer, follow the provided response JSON format\n\n## Final Response Format\n\n**IMPORTANT:**\
+    \ The following is required for the **final** response only.\n\nWhen the task is complete, return a JSON response with\
+    \ the following structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping
+  storage_state: data/webarena/state-shopping.json
+  record_har: true
+  tags:
+  - shopping
+  - retrieve
+- id: wa-324
+  start_url: http://localhost:7770
+  goal: "You are an autonomous web agent operating in E-commerce Store. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: E-commerce Store\n- Description:\
+    \ An online shopping platform where customers can browse products, add items to cart, and make purchases.\n- Authentication:\
+    \ You are already logged in as emma.lopez@gmail.com. To re-authenticate, use credentials: emma.lopez@gmail.com / Password.123.\
+    \ If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep the session active; do not log out or\
+    \ switch accounts.\n\n## Task Input\n- **Task Objective:** `Pull up the page with all \"chairs\" listings sorted by ascending\
+    \ price.`\n- **Start URLs:**\n  - http://localhost:7770\n\n## Task Types\n\nTasks fall into one of three categories based\
+    \ on the main objective:\n\n- **RETRIEVE**: Retrieving data is the main objective.\n- **MUTATE**: Creating, updating,\
+    \ or deleting data/state is the main objective.\n- **NAVIGATE**: Navigating to show a specific page or search result is\
+    \ the main objective.\n\n## Operational Constraints\n- Start URLs provide context: if the start URL points to a specific\
+    \ page (rather than the home page), the objective relates to that page's content or section\n- Remain within the domain\
+    \ of the provided start URLs\n- Avoid destructive actions (changing state) unless the objective explicitly requires them\n\
+    - Do not download files\n- Complete the task autonomously without requesting user input or feedback\n- When returning\
+    \ the final answer, follow the provided response JSON format\n\n## Final Response Format\n\n**IMPORTANT:** The following\
+    \ is required for the **final** response only.\n\nWhen the task is complete, return a JSON response with the following\
+    \ structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping
+  storage_state: data/webarena/state-shopping.json
+  record_har: true
+  tags:
+  - shopping
+  - navigate
+- id: wa-329
+  start_url: http://localhost:7770
+  goal: "You are an autonomous web agent operating in E-commerce Store. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: E-commerce Store\n- Description:\
+    \ An online shopping platform where customers can browse products, add items to cart, and make purchases.\n- Authentication:\
+    \ You are already logged in as emma.lopez@gmail.com. To re-authenticate, use credentials: emma.lopez@gmail.com / Password.123.\
+    \ If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep the session active; do not log out or\
+    \ switch accounts.\n\n## Task Input\n- **Task Objective:** `Return the total amount I spent on shopping at One Stop Market\
+    \ on April 19, 2023, excluding shipping. Return the value as a number (e.g., 10.99) only, without any additional details`\n\
+    - **Start URLs:**\n  - http://localhost:7770\n\n## Task Types\n\nTasks fall into one of three categories based on the\
+    \ main objective:\n\n- **RETRIEVE**: Retrieving data is the main objective.\n- **MUTATE**: Creating, updating, or deleting\
+    \ data/state is the main objective.\n- **NAVIGATE**: Navigating to show a specific page or search result is the main objective.\n\
+    \n## Operational Constraints\n- Start URLs provide context: if the start URL points to a specific page (rather than the\
+    \ home page), the objective relates to that page's content or section\n- Remain within the domain of the provided start\
+    \ URLs\n- Avoid destructive actions (changing state) unless the objective explicitly requires them\n- Do not download\
+    \ files\n- Complete the task autonomously without requesting user input or feedback\n- When returning the final answer,\
+    \ follow the provided response JSON format\n\n## Final Response Format\n\n**IMPORTANT:** The following is required for\
+    \ the **final** response only.\n\nWhen the task is complete, return a JSON response with the following structure:\n\n\
+    ```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping
+  storage_state: data/webarena/state-shopping.json
+  record_har: true
+  tags:
+  - shopping
+  - retrieve
+- id: wa-330
+  start_url: http://localhost:7770
+  goal: "You are an autonomous web agent operating in E-commerce Store. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: E-commerce Store\n- Description:\
+    \ An online shopping platform where customers can browse products, add items to cart, and make purchases.\n- Authentication:\
+    \ You are already logged in as emma.lopez@gmail.com. To re-authenticate, use credentials: emma.lopez@gmail.com / Password.123.\
+    \ If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep the session active; do not log out or\
+    \ switch accounts.\n\n## Task Input\n- **Task Objective:** `Return the total amount I spent on shopping at One Stop Market\
+    \ in March 2023, excluding shipping. Return the value as a number (e.g., 10.99) only, without any additional details`\n\
+    - **Start URLs:**\n  - http://localhost:7770\n\n## Task Types\n\nTasks fall into one of three categories based on the\
+    \ main objective:\n\n- **RETRIEVE**: Retrieving data is the main objective.\n- **MUTATE**: Creating, updating, or deleting\
+    \ data/state is the main objective.\n- **NAVIGATE**: Navigating to show a specific page or search result is the main objective.\n\
+    \n## Operational Constraints\n- Start URLs provide context: if the start URL points to a specific page (rather than the\
+    \ home page), the objective relates to that page's content or section\n- Remain within the domain of the provided start\
+    \ URLs\n- Avoid destructive actions (changing state) unless the objective explicitly requires them\n- Do not download\
+    \ files\n- Complete the task autonomously without requesting user input or feedback\n- When returning the final answer,\
+    \ follow the provided response JSON format\n\n## Final Response Format\n\n**IMPORTANT:** The following is required for\
+    \ the **final** response only.\n\nWhen the task is complete, return a JSON response with the following structure:\n\n\
+    ```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping
+  storage_state: data/webarena/state-shopping.json
+  record_har: true
+  tags:
+  - shopping
+  - retrieve
+- id: wa-338
+  start_url: http://localhost:7770
+  goal: "You are an autonomous web agent operating in E-commerce Store. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: E-commerce Store\n- Description:\
+    \ An online shopping platform where customers can browse products, add items to cart, and make purchases.\n- Authentication:\
+    \ You are already logged in as emma.lopez@gmail.com. To re-authenticate, use credentials: emma.lopez@gmail.com / Password.123.\
+    \ If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep the session active; do not log out or\
+    \ switch accounts.\n\n## Task Input\n- **Task Objective:** `Return the date I last ordered my toothpaste. Return the date\
+    \ in YYYY-MM-DD format or null if not available, without any additional details.`\n- **Start URLs:**\n  - http://localhost:7770\n\
+    \n## Task Types\n\nTasks fall into one of three categories based on the main objective:\n\n- **RETRIEVE**: Retrieving\
+    \ data is the main objective.\n- **MUTATE**: Creating, updating, or deleting data/state is the main objective.\n- **NAVIGATE**:\
+    \ Navigating to show a specific page or search result is the main objective.\n\n## Operational Constraints\n- Start URLs\
+    \ provide context: if the start URL points to a specific page (rather than the home page), the objective relates to that\
+    \ page's content or section\n- Remain within the domain of the provided start URLs\n- Avoid destructive actions (changing\
+    \ state) unless the objective explicitly requires them\n- Do not download files\n- Complete the task autonomously without\
+    \ requesting user input or feedback\n- When returning the final answer, follow the provided response JSON format\n\n##\
+    \ Final Response Format\n\n**IMPORTANT:** The following is required for the **final** response only.\n\nWhen the task\
+    \ is complete, return a JSON response with the following structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\"\
+    ,\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping
+  storage_state: data/webarena/state-shopping.json
+  record_har: true
+  tags:
+  - shopping
+  - retrieve
+- id: wa-346
+  start_url: http://localhost:7780/admin
+  goal: "You are an autonomous web agent operating in Merchant Admin Portal. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: Merchant Admin Portal\n- Description:\
+    \ An admin portal to manage an e-commerce business.\n- Authentication: You are already logged in as admin. To re-authenticate,\
+    \ use credentials: admin / admin1234. If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep\
+    \ the session active; do not log out or switch accounts.\n\n## Task Input\n- **Task Objective:** `How many reviews did\
+    \ our shop receive during 2022?`\n- **Start URLs:**\n  - http://localhost:7780/admin\n\n## Task Types\n\nTasks fall into\
+    \ one of three categories based on the main objective:\n\n- **RETRIEVE**: Retrieving data is the main objective.\n- **MUTATE**:\
+    \ Creating, updating, or deleting data/state is the main objective.\n- **NAVIGATE**: Navigating to show a specific page\
+    \ or search result is the main objective.\n\n## Operational Constraints\n- Start URLs provide context: if the start URL\
+    \ points to a specific page (rather than the home page), the objective relates to that page's content or section\n- Remain\
+    \ within the domain of the provided start URLs\n- Avoid destructive actions (changing state) unless the objective explicitly\
+    \ requires them\n- Do not download files\n- Complete the task autonomously without requesting user input or feedback\n\
+    - When returning the final answer, follow the provided response JSON format\n\n## Final Response Format\n\n**IMPORTANT:**\
+    \ The following is required for the **final** response only.\n\nWhen the task is complete, return a JSON response with\
+    \ the following structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping_admin
+  storage_state: data/webarena/state-shopping_admin.json
+  record_har: true
+  tags:
+  - shopping_admin
+  - retrieve
+- id: wa-348
+  start_url: http://localhost:7780/admin
+  goal: "You are an autonomous web agent operating in Merchant Admin Portal. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: Merchant Admin Portal\n- Description:\
+    \ An admin portal to manage an e-commerce business.\n- Authentication: You are already logged in as admin. To re-authenticate,\
+    \ use credentials: admin / admin1234. If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep\
+    \ the session active; do not log out or switch accounts.\n\n## Task Input\n- **Task Objective:** `How many reviews did\
+    \ our shop receive in May 2023?`\n- **Start URLs:**\n  - http://localhost:7780/admin\n\n## Task Types\n\nTasks fall into\
+    \ one of three categories based on the main objective:\n\n- **RETRIEVE**: Retrieving data is the main objective.\n- **MUTATE**:\
+    \ Creating, updating, or deleting data/state is the main objective.\n- **NAVIGATE**: Navigating to show a specific page\
+    \ or search result is the main objective.\n\n## Operational Constraints\n- Start URLs provide context: if the start URL\
+    \ points to a specific page (rather than the home page), the objective relates to that page's content or section\n- Remain\
+    \ within the domain of the provided start URLs\n- Avoid destructive actions (changing state) unless the objective explicitly\
+    \ requires them\n- Do not download files\n- Complete the task autonomously without requesting user input or feedback\n\
+    - When returning the final answer, follow the provided response JSON format\n\n## Final Response Format\n\n**IMPORTANT:**\
+    \ The following is required for the **final** response only.\n\nWhen the task is complete, return a JSON response with\
+    \ the following structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping_admin
+  storage_state: data/webarena/state-shopping_admin.json
+  record_har: true
+  tags:
+  - shopping_admin
+  - retrieve
+- id: wa-368
+  start_url: http://localhost:7770
+  goal: "You are an autonomous web agent operating in E-commerce Store. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: E-commerce Store\n- Description:\
+    \ An online shopping platform where customers can browse products, add items to cart, and make purchases.\n- Authentication:\
+    \ You are already logged in as emma.lopez@gmail.com. To re-authenticate, use credentials: emma.lopez@gmail.com / Password.123.\
+    \ If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep the session active; do not log out or\
+    \ switch accounts.\n\n## Task Input\n- **Task Objective:** `Return the list of discounted (sale) items available on the\
+    \ site.`\n- **Start URLs:**\n  - http://localhost:7770\n\n## Task Types\n\nTasks fall into one of three categories based\
+    \ on the main objective:\n\n- **RETRIEVE**: Retrieving data is the main objective.\n- **MUTATE**: Creating, updating,\
+    \ or deleting data/state is the main objective.\n- **NAVIGATE**: Navigating to show a specific page or search result is\
+    \ the main objective.\n\n## Operational Constraints\n- Start URLs provide context: if the start URL points to a specific\
+    \ page (rather than the home page), the objective relates to that page's content or section\n- Remain within the domain\
+    \ of the provided start URLs\n- Avoid destructive actions (changing state) unless the objective explicitly requires them\n\
+    - Do not download files\n- Complete the task autonomously without requesting user input or feedback\n- When returning\
+    \ the final answer, follow the provided response JSON format\n\n## Final Response Format\n\n**IMPORTANT:** The following\
+    \ is required for the **final** response only.\n\nWhen the task is complete, return a JSON response with the following\
+    \ structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping
+  storage_state: data/webarena/state-shopping.json
+  record_har: true
+  tags:
+  - shopping
+  - retrieve
+- id: wa-386
+  start_url: http://localhost:7770
+  goal: "You are an autonomous web agent operating in E-commerce Store. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: E-commerce Store\n- Description:\
+    \ An online shopping platform where customers can browse products, add items to cart, and make purchases.\n- Authentication:\
+    \ You are already logged in as emma.lopez@gmail.com. To re-authenticate, use credentials: emma.lopez@gmail.com / Password.123.\
+    \ If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep the session active; do not log out or\
+    \ switch accounts.\n\n## Task Input\n- **Task Objective:** `What is the rating of Ugreen lightning to 3.5mm cable?`\n\
+    - **Start URLs:**\n  - http://localhost:7770\n\n## Task Types\n\nTasks fall into one of three categories based on the\
+    \ main objective:\n\n- **RETRIEVE**: Retrieving data is the main objective.\n- **MUTATE**: Creating, updating, or deleting\
+    \ data/state is the main objective.\n- **NAVIGATE**: Navigating to show a specific page or search result is the main objective.\n\
+    \n## Operational Constraints\n- Start URLs provide context: if the start URL points to a specific page (rather than the\
+    \ home page), the objective relates to that page's content or section\n- Remain within the domain of the provided start\
+    \ URLs\n- Avoid destructive actions (changing state) unless the objective explicitly requires them\n- Do not download\
+    \ files\n- Complete the task autonomously without requesting user input or feedback\n- When returning the final answer,\
+    \ follow the provided response JSON format\n\n## Final Response Format\n\n**IMPORTANT:** The following is required for\
+    \ the **final** response only.\n\nWhen the task is complete, return a JSON response with the following structure:\n\n\
+    ```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping
+  storage_state: data/webarena/state-shopping.json
+  record_har: true
+  tags:
+  - shopping
+  - retrieve
+- id: wa-388
+  start_url: http://localhost:7770
+  goal: "You are an autonomous web agent operating in E-commerce Store. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: E-commerce Store\n- Description:\
+    \ An online shopping platform where customers can browse products, add items to cart, and make purchases.\n- Authentication:\
+    \ You are already logged in as emma.lopez@gmail.com. To re-authenticate, use credentials: emma.lopez@gmail.com / Password.123.\
+    \ If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep the session active; do not log out or\
+    \ switch accounts.\n\n## Task Input\n- **Task Objective:** `Who gave 1 or 2 stars for phone cases from EYZUTAK`\n- **Start\
+    \ URLs:**\n  - http://localhost:7770\n\n## Task Types\n\nTasks fall into one of three categories based on the main objective:\n\
+    \n- **RETRIEVE**: Retrieving data is the main objective.\n- **MUTATE**: Creating, updating, or deleting data/state is\
+    \ the main objective.\n- **NAVIGATE**: Navigating to show a specific page or search result is the main objective.\n\n\
+    ## Operational Constraints\n- Start URLs provide context: if the start URL points to a specific page (rather than the\
+    \ home page), the objective relates to that page's content or section\n- Remain within the domain of the provided start\
+    \ URLs\n- Avoid destructive actions (changing state) unless the objective explicitly requires them\n- Do not download\
+    \ files\n- Complete the task autonomously without requesting user input or feedback\n- When returning the final answer,\
+    \ follow the provided response JSON format\n\n## Final Response Format\n\n**IMPORTANT:** The following is required for\
+    \ the **final** response only.\n\nWhen the task is complete, return a JSON response with the following structure:\n\n\
+    ```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping
+  storage_state: data/webarena/state-shopping.json
+  record_har: true
+  tags:
+  - shopping
+  - retrieve
+- id: wa-706
+  start_url: http://localhost:7780/admin
+  goal: "You are an autonomous web agent operating in Merchant Admin Portal. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: Merchant Admin Portal\n- Description:\
+    \ An admin portal to manage an e-commerce business.\n- Authentication: You are already logged in as admin. To re-authenticate,\
+    \ use credentials: admin / admin1234. If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep\
+    \ the session active; do not log out or switch accounts.\n\n## Task Input\n- **Task Objective:** `Show the refund report\
+    \ for for Q1 (today is March 15, 2023).`\n- **Start URLs:**\n  - http://localhost:7780/admin\n\n## Task Types\n\nTasks\
+    \ fall into one of three categories based on the main objective:\n\n- **RETRIEVE**: Retrieving data is the main objective.\n\
+    - **MUTATE**: Creating, updating, or deleting data/state is the main objective.\n- **NAVIGATE**: Navigating to show a\
+    \ specific page or search result is the main objective.\n\n## Operational Constraints\n- Start URLs provide context: if\
+    \ the start URL points to a specific page (rather than the home page), the objective relates to that page's content or\
+    \ section\n- Remain within the domain of the provided start URLs\n- Avoid destructive actions (changing state) unless\
+    \ the objective explicitly requires them\n- Do not download files\n- Complete the task autonomously without requesting\
+    \ user input or feedback\n- When returning the final answer, follow the provided response JSON format\n\n## Final Response\
+    \ Format\n\n**IMPORTANT:** The following is required for the **final** response only.\n\nWhen the task is complete, return\
+    \ a JSON response with the following structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\",\n  \"status\"\
+    : \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\",\n\
+    \  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping_admin
+  storage_state: data/webarena/state-shopping_admin.json
+  record_har: true
+  tags:
+  - shopping_admin
+  - navigate
+- id: wa-707
+  start_url: http://localhost:7780/admin
+  goal: "You are an autonomous web agent operating in Merchant Admin Portal. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: Merchant Admin Portal\n- Description:\
+    \ An admin portal to manage an e-commerce business.\n- Authentication: You are already logged in as admin. To re-authenticate,\
+    \ use credentials: admin / admin1234. If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep\
+    \ the session active; do not log out or switch accounts.\n\n## Task Input\n- **Task Objective:** `Show the sales order\
+    \ report for for last year (today is March 15, 2023).`\n- **Start URLs:**\n  - http://localhost:7780/admin\n\n## Task\
+    \ Types\n\nTasks fall into one of three categories based on the main objective:\n\n- **RETRIEVE**: Retrieving data is\
+    \ the main objective.\n- **MUTATE**: Creating, updating, or deleting data/state is the main objective.\n- **NAVIGATE**:\
+    \ Navigating to show a specific page or search result is the main objective.\n\n## Operational Constraints\n- Start URLs\
+    \ provide context: if the start URL points to a specific page (rather than the home page), the objective relates to that\
+    \ page's content or section\n- Remain within the domain of the provided start URLs\n- Avoid destructive actions (changing\
+    \ state) unless the objective explicitly requires them\n- Do not download files\n- Complete the task autonomously without\
+    \ requesting user input or feedback\n- When returning the final answer, follow the provided response JSON format\n\n##\
+    \ Final Response Format\n\n**IMPORTANT:** The following is required for the **final** response only.\n\nWhen the task\
+    \ is complete, return a JSON response with the following structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\"\
+    ,\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping_admin
+  storage_state: data/webarena/state-shopping_admin.json
+  record_har: true
+  tags:
+  - shopping_admin
+  - navigate
+- id: wa-792
+  start_url: http://localhost:7770
+  goal: "You are an autonomous web agent operating in E-commerce Store. Begin from the provided start URLs and work within\
+    \ the current session to complete the task objective.\n\n## Site Context\n\n- Platform: E-commerce Store\n- Description:\
+    \ An online shopping platform where customers can browse products, add items to cart, and make purchases.\n- Authentication:\
+    \ You are already logged in as emma.lopez@gmail.com. To re-authenticate, use credentials: emma.lopez@gmail.com / Password.123.\
+    \ If re-authentication fails, terminate with PERMISSION_DENIED_ERROR status. Keep the session active; do not log out or\
+    \ switch accounts.\n\n## Task Input\n- **Task Objective:** `Buy the highest rated product from the Beauty & Personal Care\
+    \ category within a budget under 20. Discard any items in your cart if it is not empty.`\n- **Start URLs:**\n  - http://localhost:7770\n\
+    \n## Task Types\n\nTasks fall into one of three categories based on the main objective:\n\n- **RETRIEVE**: Retrieving\
+    \ data is the main objective.\n- **MUTATE**: Creating, updating, or deleting data/state is the main objective.\n- **NAVIGATE**:\
+    \ Navigating to show a specific page or search result is the main objective.\n\n## Operational Constraints\n- Start URLs\
+    \ provide context: if the start URL points to a specific page (rather than the home page), the objective relates to that\
+    \ page's content or section\n- Remain within the domain of the provided start URLs\n- Avoid destructive actions (changing\
+    \ state) unless the objective explicitly requires them\n- Do not download files\n- Complete the task autonomously without\
+    \ requesting user input or feedback\n- When returning the final answer, follow the provided response JSON format\n\n##\
+    \ Final Response Format\n\n**IMPORTANT:** The following is required for the **final** response only.\n\nWhen the task\
+    \ is complete, return a JSON response with the following structure:\n\n```json\n{\n  \"task_type\": \"RETRIEVE|MUTATE|NAVIGATE\"\
+    ,\n  \"status\": \"SUCCESS|NOT_FOUND_ERROR|ACTION_NOT_ALLOWED_ERROR|PERMISSION_DENIED_ERROR|DATA_VALIDATION_ERROR|UNKNOWN_ERROR\"\
+    ,\n  \"retrieved_data\": [<array of items (format optionally described in the task object)>] or null,\n  \"error_details\"\
+    : null or \"<explanation if status is not SUCCESS>\"\n}\n```\n### Retrieved data guidelines\n\n- When `task_type` is `RETRIEVE`,\
+    \ `retrieved_data` must always be a list (even for single items); otherwise use `null`.\n- Return a list of objects only\
+    \ if explicitly requested in the task objective. Otherwise, return a list of simple types (strings, numbers, booleans,\
+    \ etc).\n\n### Status guidelines\n\n- `SUCCESS`: Task objective fully achieved\n- `NOT_FOUND_ERROR`: Target entity/resource\
+    \ could not be located after retry attempts\n- `ACTION_NOT_ALLOWED_ERROR`: Platform does not support the requested action\n\
+    - `PERMISSION_DENIED_ERROR`: Current user lacks permission\n- `DATA_VALIDATION_ERROR`: Required input data missing or\
+    \ invalid\n- `UNKNOWN_ERROR`: Unexpected failure not matching other categories\n\n## How to finish\nWhen done, call the\
+    \ `done` tool exactly once with `answer` set to the final JSON response above (the raw JSON object only, no prose or code\
+    \ fences)."
+  check:
+    url_regex: .
+  max_steps: 40
+  allow_actions: true
+  site: shopping
+  storage_state: data/webarena/state-shopping.json
+  record_har: true
+  tags:
+  - shopping
+  - retrieve

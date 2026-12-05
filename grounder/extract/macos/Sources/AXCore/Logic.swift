@@ -2,11 +2,19 @@ import Foundation
 
 public let maxTextChars = 80
 public let maxContextChars = 120
+public let maxValueChars = 200
 
 /// Actions that make an accessibility element worth keeping.
-public let actionableActions: Set<String> = ["AXPress", "AXConfirm", "AXPick", "AXShowMenu", "AXIncrement"]
+public let actionableActions: Set<String> = [
+    "AXPress", "AXConfirm", "AXPick", "AXShowMenu", "AXIncrement", "AXShowDefaultUI", "AXShowAlternateUI",
+]
 /// Roles that take input and are kept even without an action.
 public let editableRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSlider"]
+/// Control roles are kept even when an app fails to advertise their actions; several macOS template pickers do this.
+private let controlRoles: Set<String> = [
+    "AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuItem", "AXMenuButton",
+    "AXIncrementor", "AXDisclosureTriangle",
+]
 
 private let roleMap: [String: String] = [
     "AXButton": "button", "AXLink": "link", "AXTextField": "textbox", "AXTextArea": "textbox",
@@ -35,9 +43,40 @@ public func mapRole(_ axRole: String, parentRole: String?, actions: [String]) ->
     return isActionable(actions) ? "other" : nil
 }
 
-/// Keep an element when it has an action or takes input. Plain text and images are context only.
+/// Roles that hold a collection of items (cards, rows, tiles).
+public let collectionRoles: Set<String> = [
+    "AXList", "AXTable", "AXOutline", "AXGrid", "AXCollection", "AXCollectionView", "AXBrowser",
+]
+/// Item containers that many SwiftUI/Catalyst apps make clickable by mouse without advertising an action.
+public let cardRoles: Set<String> = ["AXGroup", "AXUnknown", "AXCell"]
+
+/// A non-actionable card inside a collection that a user can still click: it carries its own text and has a
+/// clickable size, but is not a whole region (at most 80% of the window in each dimension).
+public func isCollectionCard(axRole: String, actions: [String], inCollection: Bool, insideCard: Bool,
+                             text: String, rect: [Double], window: [Double]) -> Bool {
+    guard inCollection, !insideCard, cardRoles.contains(axRole), !isActionable(actions),
+          !text.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
+    return rect[2] >= 40 && rect[3] >= 24 && rect[2] <= window[2] * 0.8 + 1 && rect[3] <= window[3] * 0.8 + 1
+}
+
+/// A table/outline/list row is a user target even when the app fails to advertise AXPick or a press action.
+public func isCollectionRow(axRole: String, inCollection: Bool, text: String, rect: [Double]) -> Bool {
+    guard axRole == "AXRow", inCollection, !text.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
+    return rect[2] >= 20 && rect[3] >= 12
+}
+
+/// Keep an element when it has an action, takes input, or is a control even if the app omits its action list.
+/// Static text is also a semantic readout on native surfaces; without it values such as Calculator's display
+/// are observable only through screenshots, which the privacy-sensitive desktop adapter intentionally avoids.
+/// Images remain context only unless they are actionable.
 public func isKept(axRole: String, actions: [String]) -> Bool {
-    isActionable(actions) || editableRoles.contains(axRole)
+    isActionable(actions) || editableRoles.contains(axRole) || controlRoles.contains(axRole) || axRole == "AXStaticText"
+}
+
+/// Finder-style status-bar readouts are window chrome rather than task records. Their free-space text can
+/// change while an action is being validated, so keeping them would make otherwise stable surfaces perpetually stale.
+public func isVolatileStatusChrome(axRole: String, identifier: String?) -> Bool {
+    axRole == "AXStaticText" && identifier == "statusBarText"
 }
 
 public func collapse(_ s: String, limit: Int) -> String {
@@ -45,11 +84,125 @@ public func collapse(_ s: String, limit: Int) -> String {
     return String(flat.prefix(limit))
 }
 
+/// AX checkboxes and radio buttons expose 0, 1 and 2 for off, on and mixed.
+public enum CheckedState: Equatable {
+    case off, on, mixed
+
+    public var jsonValue: JSONValue {
+        switch self {
+        case .off: return .bool(false)
+        case .on: return .bool(true)
+        case .mixed: return .string("mixed")
+        }
+    }
+}
+
+/// Secure text can appear either as the element role or as a text-field subrole.
+public func isSecureTextRole(_ role: String?, subrole: String?) -> Bool {
+    role == "AXSecureTextField" || subrole == "AXSecureTextField"
+}
+
+public func checkedState(_ value: Int?) -> CheckedState? {
+    switch value {
+    case 0: return .off
+    case 1: return .on
+    case 2: return .mixed
+    default: return nil
+    }
+}
+
+/// Editable values are capped without whitespace rewriting: newlines and spacing can be user data.
+public func cappedValue(_ value: String?, limit: Int = maxValueChars) -> String? {
+    guard let value else { return nil }
+    return String(value.prefix(limit))
+}
+
+/// Position fallback for a native row with no identifier. The index disambiguates display-identical rows.
+public func fallbackRowKey(firstText: String, index: Int) -> String {
+    let text = collapse(firstText, limit: maxTextChars)
+    return text.isEmpty ? "row-\(index + 1)" : "\(text)@\(index + 1)"
+}
+
+/// Stable column id derived from a header label, or a positional id when the label is absent.
+public func columnID(_ label: String, index: Int) -> String {
+    var slug = label.lowercased().map { $0.isLetter || $0.isNumber ? String($0) : "-" }.joined()
+    while slug.contains("--") { slug = slug.replacingOccurrences(of: "--", with: "-") }
+    slug = slug.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+    return slug.isEmpty ? "column-\(index + 1)" : slug
+}
+
+public func uniqueColumnIDs(_ labels: [String]) -> [String] {
+    var counts: [String: Int] = [:]
+    return labels.enumerated().map { index, label in
+        let base = columnID(label, index: index)
+        let count = counts[base, default: 0]
+        counts[base] = count + 1
+        return count == 0 ? base : "\(base)-\(count + 1)"
+    }
+}
+
+private func captureGroups(_ pattern: String, in text: String) -> [String]? {
+    guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+    let range = NSRange(text.startIndex..., in: text)
+    guard let match = regex.firstMatch(in: text, range: range) else { return nil }
+    return (1..<match.numberOfRanges).compactMap { index in
+        let group = match.range(at: index)
+        guard group.location != NSNotFound, let swiftRange = Range(group, in: text) else { return nil }
+        return String(text[swiftRange])
+    }
+}
+
+private func decimalNumber(_ s: String) -> Double? {
+    Double(s.replacingOccurrences(of: ",", with: ""))
+}
+
+/// Parse a whole cell as a number plus a simple currency/percent/unit suffix. Text with trailing words stays text.
+public func parseNumberUnit(_ text: String) -> (value: Double?, unit: String) {
+    let s = collapse(text, limit: maxValueChars)
+    if let m = captureGroups(#"^([$€£¥])\s*(-?\d[\d,]*(?:\.\d+)?)$"#, in: s), let value = decimalNumber(m[1]) {
+        return (value, m[0])
+    }
+    if let m = captureGroups(#"^(-?\d[\d,]*(?:\.\d+)?)\s*([$€£¥])$"#, in: s), let value = decimalNumber(m[0]) {
+        return (value, m[1])
+    }
+    if let m = captureGroups(#"^(-?\d[\d,]*(?:\.\d+)?)\s*%$"#, in: s), let value = decimalNumber(m[0]) {
+        return (value, "%")
+    }
+    if let m = captureGroups(#"^(-?\d[\d,]*(?:\.\d+)?)\s*([A-Za-z][A-Za-z/]{0,5})$"#, in: s), let value = decimalNumber(m[0]) {
+        return (value, m[1])
+    }
+    if let m = captureGroups(#"^(-?\d[\d,]*(?:\.\d+)?)$"#, in: s), let value = decimalNumber(m[0]) {
+        return (value, "")
+    }
+    return (nil, "")
+}
+
 /// First non-empty of title, description, value, help, placeholder (in that order).
 /// `value` is used only when it is a string and the field is not a secure text field.
 public func pickText(title: String?, description: String?, value: String?, help: String?,
                      placeholder: String?, isSecure: Bool) -> String {
     let candidates = [title, description, isSecure ? nil : value, help, placeholder]
+    for candidate in candidates {
+        let text = collapse(candidate ?? "", limit: maxTextChars)
+        if !text.isEmpty { return text }
+    }
+    return ""
+}
+
+/// Visible label provenance for evaluation tags: title, non-secure value, or an associated static label.
+/// This is separate from `pickText`, whose accessibility fallbacks are not visible text.
+public func pickVisibleText(title: String?, value: String?, staticLabel: String?, isSecure: Bool) -> String {
+    let candidates = [title, isSecure ? nil : value, staticLabel]
+    for candidate in candidates {
+        let text = collapse(candidate ?? "", limit: maxTextChars)
+        if !text.isEmpty { return text }
+    }
+    return ""
+}
+
+/// Non-visual label provenance for evaluation tags: accessibility description first, then help/tooltip.
+public func pickNonvisualText(description: String?, help: String?) -> String {
+    let candidates = [description, help]
     for candidate in candidates {
         let text = collapse(candidate ?? "", limit: maxTextChars)
         if !text.isEmpty { return text }
