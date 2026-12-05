@@ -20,3 +20,14 @@ Conclusion: navigation/actions are solved for small models; the structured query
 | pw-mcp | 0/12 | 79 | 16 | 425k | 3123 |
 
 Per tool (5d): open 28/0 errors, find 12/0, snapshot 1/0, read_rows 19/11, act 16/8, done 12/5. wa-793 alone produced 15 errors (invented row refs such as `C1_row_1:btn_add_to_cart`, stale refs, invented ops `add_to_cart`/`clear`). Remaining read_rows errors are mostly SQL `FROM <invented table name>` and unknown collection names; remaining done errors are task_type/retrieved_data shape mismatches the lenient path does not yet coerce.
+
+## Rerun after Round 5e, with and without behavior rules (grounder only; pw-mcp reused)
+
+| arm | official wins | calls | error calls | tokens | wall s | ended without `done` |
+|---|---:|---:|---:|---:|---:|---:|
+| grounder 5e | 1/12 (wa-273) | 55 | 12 | 273k | 2450 | 8 |
+| grounder 5e + m2 rules | 1/12 (wa-273) | 70 | 11 | 340k | 3489 | 0 |
+| grounder 5d | 1/12 | 88 | 24 | 394k | 3264 | 4 |
+| pw-mcp | 0/12 | 79 | 16 | 425k | 3130 | 1 |
+
+Tool-side: 5e has fewer error calls than pw-mcp (12 vs 16) at 36% fewer tokens. The task-agnostic rules (`prompts/m2-rules.txt`) made qwen always finish with `done` but did not change wins. Remaining failures are judgment (destination choice, early or wrong answers), which motivates M1/M3 (teacher trajectories + LoRA). Single repeat per task, so per-task differences are noisy.
