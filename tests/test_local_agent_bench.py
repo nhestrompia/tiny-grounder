@@ -329,3 +329,16 @@ def test_official_webarena_score_overrides_harness_answer_check():
     assert (out["b"]["success"], out["b"]["outcome"]) == (False, "wrong_answer")
     assert (out["c"]["success"], out["c"]["outcome"]) == (True, "turn_cap")
     assert out["a"]["official_status"] == "success"
+
+
+def test_score_webarena_ignores_cached_page_resources(tmp_path, monkeypatch):
+    import tools.local_agent_bench as bench
+
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "97d170e1550eee4afc0af065b78cda302a97674c.json").write_text("[1, 2]")
+    (logs / "m__grounder__wa-7__0.json").write_text(json.dumps({"task": "wa-7", "arm": "grounder", "answer": ""}))
+    monkeypatch.setattr(bench, "webarena_env_config", lambda: {})
+    monkeypatch.setattr(bench.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""))
+    rows = bench.score_webarena(tmp_path)
+    assert [row["run"] for row in rows] == ["m__grounder__wa-7__0"]

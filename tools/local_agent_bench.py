@@ -858,8 +858,10 @@ def score_webarena(out_dir: Path) -> list[dict[str, Any]]:
 
     jobs, rows = [], {}
     for path in sorted((out_dir / "logs").glob("*.json")):
+        if "__" not in path.stem:
+            continue  # cached page resources share the logs directory
         rec = json.loads(path.read_text())
-        if not str(rec.get("task", "")).startswith("wa-"):
+        if not isinstance(rec, dict) or not str(rec.get("task", "")).startswith("wa-"):
             continue
         answer = parse_answer(rec.get("answer", ""))
         har = path.with_suffix(".har")
