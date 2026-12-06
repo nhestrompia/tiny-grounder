@@ -36,7 +36,12 @@ for path in glob.glob(glob.escape(base) + "__*.agent.jsonl"):
             event = json.loads(line)
         except ValueError:
             continue
-        if isinstance(event, dict) and event.get("type") in {"result", "error", "turn.failed"}:
+        if not isinstance(event, dict):
+            continue
+        # only events the CLI itself marks as failures; a successful result's usage counters (e.g. 42953 tokens)
+        # once matched the "usage ... 429" pattern
+        failed = event.get("type") in {"error", "turn.failed"} or (event.get("type") == "result" and event.get("is_error"))
+        if failed:
             parts.append(json.dumps(event))
 text = "\n".join(parts).lower()
 hit = any(n in text for n in ("usage limit", "rate limit", "rate_limit", "too many requests")) or (
