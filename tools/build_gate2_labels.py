@@ -292,6 +292,18 @@ def cell_has_value(row: dict[str, Any], needle: str) -> bool:
     return any(norm(value) == norm(needle) or norm(needle) in norm(value) for value in row["cells"].values())
 
 
+def row_matches_gold(row: dict[str, Any], gold: Any) -> bool:
+    """String gold: the value appears in a cell. Dimension gold ({width, height} number patterns): both numbers
+    appear together in one cell (e.g. 16"x24" or 16*24), so prices or quantities cannot match by accident."""
+    if not isinstance(gold, dict):
+        return cell_has_value(row, str(gold))
+    numbers = [gold_number(value) for value in gold.values()]
+    if not all(numbers):
+        return False
+    pattern = r"\D{1,6}".join(rf"(?<!\d){re.escape(number)}(?!\d)" for number in numbers)
+    return any(re.search(pattern, str(value)) for value in row["cells"].values())
+
+
 def gold_number(pattern: Any) -> str:
     match = re.search(r"\^?(\d+(?:\.\d+)?)", str(pattern))
     return match.group(1) if match else ""
@@ -300,10 +312,9 @@ def gold_number(pattern: Any) -> str:
 def order_entry(task_id: str, task: dict[str, Any], rows: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
     gold = answer_values(task)[0]
     kind = ORDER_TARGETS[task_id]["kind"]
-    needle = gold if isinstance(gold, str) else "Mist 16*24"
-    row = next((item for item in rows if cell_has_value(item, str(needle))), None)
+    row = next((item for item in rows if row_matches_gold(item, gold)), None)
     if row is None:
-        raise RuntimeError(f"{task_id}: no extracted row matches gold evidence {needle!r}")
+        raise RuntimeError(f"{task_id}: no extracted row matches gold evidence {gold!r}")
     fields = {}
     output_shape = {"retrieved_data": "exact source values"}
     if kind == "frame_color" or kind == "plant_color":

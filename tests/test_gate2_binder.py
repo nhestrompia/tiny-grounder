@@ -174,3 +174,14 @@ def test_small_profile_exposes_context_only_when_enabled():
         assert "context" not in disabled_names
     finally:
         core.close()
+
+
+def test_label_builder_matches_dimension_gold_only_within_one_cell():
+    from tools.build_gate2_labels import row_matches_gold
+
+    gold = {"width": "^16(?:\\.0+)?\\s*inch$", "height": "^24(?:\\.0+)?\\s*inch$"}
+    framed = {"cells": {"product": 'Forest Canvas Print Size16"x24"', "price": "$29.99"}}
+    split = {"cells": {"product": "Poster 16 pack", "price": "$24.00"}}
+    assert row_matches_gold(framed, gold)
+    assert not row_matches_gold(split, gold)
+    assert row_matches_gold({"cells": {"option": "Blue 3"}}, "Blue 3")
