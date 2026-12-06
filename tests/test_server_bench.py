@@ -41,7 +41,7 @@ def test_grounder_mcp_arm_is_neutral_and_uses_entry_point(tmp_path: Path) -> Non
     prompt = build_prompt(task, GROUNDER_MCP_CONFIG)
     assert "final JSON response exactly as specified" in prompt
     listed = prompt.split("MCP server (", 1)[1].split(")", 1)[0]
-    assert listed == "snapshot, open, act, read_rows, done"
+    assert listed == "snapshot, open, act, read_rows, find, run, done"
     lowered = prompt.casefold()
     assert "use query" not in lowered and "traverse" not in lowered
     assert "recommended sequence" not in lowered and "best sequence" not in lowered
