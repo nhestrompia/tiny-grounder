@@ -853,13 +853,9 @@ def load_webarena_dev_tasks(path: Path = WA_TASKS) -> list[BenchTask]:
 
 
 def webarena_env_config() -> dict[str, Any]:
-    from tools.webarena import SITES
+    from tools.webarena import evaluator_config
 
-    cfg = {c["key"]: {"urls": [c["url"].removesuffix("/admin")], "active_url_idx": 0,
-                      "credentials": {"username": c["user"], "password": c["password"]}}
-           for c in SITES.values()}
-    cfg["__SHOPPING_ADMIN__"]["use_header_login"] = True
-    return cfg
+    return evaluator_config()
 
 
 def score_webarena(out_dir: Path) -> list[dict[str, Any]]:

@@ -273,3 +273,13 @@ def test_scorer_builds_the_har_from_the_launch_id_network_log(tmp_path, monkeypa
     webarena.cmd_score(argparse.Namespace(out=str(tmp_path)))
     har = _json.loads((logs / f"{rid}.har").read_text())
     assert har["log"]["entries"] == [{"request": {"url": "http://x"}}]
+
+
+def test_evaluator_admin_placeholder_keeps_the_admin_base_path() -> None:
+    from tools.local_agent_bench import webarena_env_config
+    from tools.webarena import evaluator_config
+
+    cfg = evaluator_config()
+    assert cfg["__SHOPPING_ADMIN__"]["urls"] == ["http://localhost:7780/admin"]
+    assert cfg["__SHOPPING__"]["urls"] == ["http://localhost:7770"]
+    assert webarena_env_config() == cfg

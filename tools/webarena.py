@@ -27,6 +27,7 @@ import sys
 import time
 import urllib.request
 from datetime import datetime, timezone
+from typing import Any
 from pathlib import Path
 
 import yaml
@@ -518,11 +519,18 @@ def attempt_score_metadata(rec: dict) -> dict:
     }
 
 
-def cmd_score(args: argparse.Namespace) -> None:
-    logs = Path(args.out) / "logs"
-    cfg = {c["key"]: {"urls": [c["url"].removesuffix("/admin")], "active_url_idx": 0,
+def evaluator_config() -> dict[str, Any]:
+    """Official evaluator environment. __SHOPPING_ADMIN__ is the admin base URL *including* /admin: stripping it
+    made every admin navigation task fail on URL match (fixed 2026-12-06; no previously passing run changed)."""
+    cfg = {c["key"]: {"urls": [c["url"]], "active_url_idx": 0,
                       "credentials": {"username": c["user"], "password": c["password"]}} for c in SITES.values()}
     cfg["__SHOPPING_ADMIN__"]["use_header_login"] = True
+    return cfg
+
+
+def cmd_score(args: argparse.Namespace) -> None:
+    logs = Path(args.out) / "logs"
+    cfg = evaluator_config()
     jobs, rows = [], {}
     for f in sorted(logs.glob("*.json")):
         rec = json.loads(f.read_text())
