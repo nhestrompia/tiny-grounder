@@ -189,10 +189,11 @@ class OracleBinder:
         if spec is None:
             return BindingResult(True, reason_code="other_collection", reason=f"{task_id} labels do not apply to this collection")
         rows = self._row_verdicts(spec, request.rows)
-        population = dict(spec.get("population") or task.get("population") or {})
-        population.setdefault("required", True)
-        population["complete"] = bool(request.coverage.get("complete", True))
-        population["sufficient"] = bool(request.coverage.get("complete", True)) or not bool(population.get("required"))
+        population = _population_with_sufficiency(
+            dict(spec.get("population") or task.get("population") or {}),
+            rows,
+            complete=bool(request.coverage.get("complete", True)),
+        )
         confidence = float(spec.get("confidence", task.get("confidence", 1.0)))
         return BindingResult(
             False,
@@ -204,6 +205,67 @@ class OracleBinder:
             reason_code="oracle_labels",
             reason=f"oracle labels for {task_id}",
         )
+
+
+def _population_with_sufficiency(population: dict[str, Any], rows: list[RowVerdict], *, complete: bool) -> dict[str, Any]:
+    """Compute coverage sufficiency for an oracle-labelled population.
+
+    Complete extraction is always sufficient. For an oracle that also knows the expected number of
+    positive rows, observing that many distinct included units is sufficient even when extraction is
+    partial; without either fact the binder cannot promise population coverage.
+    """
+    out = dict(population)
+    out.setdefault("required", True)
+    expected = out.get("expected_cardinality")
+    included_units = set()
+    for row in rows:
+        if not row.include:
+            continue
+        dedupe = row.fields.get("dedupe_key") if isinstance(row.fields, dict) else None
+        unit = (dedupe.get("normalized") or dedupe.get("exact")) if isinstance(dedupe, dict) else None
+        included_units.add(str(unit) if unit not in (None, "") else row.row_key)
+    expected_observed = isinstance(expected, (int, float)) and len(included_units) >= int(expected)
+    out["complete"] = bool(complete)
+    out["sufficient"] = bool(complete) or not bool(out.get("required")) or bool(expected_observed)
+    if expected_observed and not complete:
+        out["sufficiency_basis"] = "expected_cardinality_observed"
+    return out
+
+
+def merge_binding_results(results: list[BindingResult]) -> BindingResult:
+    """Merge per-batch binder results without changing the binder's bounded-row request contract."""
+    if not results:
+        return BindingResult(True, reason_code="empty_binding", reason="no rows were presented to the binder")
+    if len(results) == 1:
+        return results[0]
+    positive = [result for result in results if not result.abstain]
+    if not positive:
+        return results[0]
+    rows: list[RowVerdict] = []
+    required_columns: list[str] = []
+    confidences: list[float] = []
+    for result in positive:
+        rows.extend(result.rows)
+        confidences.append(float(result.confidence))
+        for column in result.required_columns:
+            if column not in required_columns:
+                required_columns.append(column)
+    base = positive[0]
+    complete = all(bool(result.population.get("complete", True)) for result in positive)
+    population = _population_with_sufficiency(base.population, rows, complete=complete)
+    abstentions = len(results) - len(positive)
+    if abstentions:
+        population["batch_abstentions"] = abstentions
+    return BindingResult(
+        False,
+        rows=rows,
+        required_columns=required_columns,
+        population=population,
+        output_shape=dict(base.output_shape),
+        confidence=min(confidences) if confidences else base.confidence,
+        reason_code=base.reason_code,
+        reason=base.reason,
+    )
 
 
 def binder_from_spec(spec: str, *, task_id: str = "") -> Binder | None:

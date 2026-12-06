@@ -17,6 +17,7 @@ from typing import Any
 from urllib.parse import quote_plus, urljoin
 
 from tools.webarena import DATASET, SITES, resolve
+from tools.webarena_explore128 import iter_allowed_tasks, load_dev_split
 
 REPO = Path(__file__).resolve().parents[1]
 OUT = REPO / "runs" / "gate2" / "oracle-labels.json"
@@ -42,6 +43,15 @@ ORDER_TARGETS = {
     "wa-146": {"order": "175", "kind": "frame_size"},
     "wa-148": {"order": "175", "kind": "frame_color"},
     "wa-149": {"order": "157", "kind": "plant_color"},
+    "wa-150": {"order": "148", "kind": "price"},
+}
+REVIEW_RATING_TASKS = {
+    "wa-387": {"field": "author", "min_percent": 80},
+    "wa-388": {"field": "author", "max_percent": 40},
+}
+REVIEW_PRODUCT_QUERIES = {
+    "wa-387": "eyzutak phone case",
+    "wa-388": "eyzutak phone case",
 }
 
 
@@ -54,8 +64,8 @@ def canonical_title(text: Any) -> str:
 
 
 def load_tasks() -> dict[str, dict[str, Any]]:
-    data = json.loads(DATASET.read_text(encoding="utf-8"))
-    return {f"wa-{task['task_id']}": task for task in data}
+    dev, _pilot = load_dev_split()
+    return {f"wa-{task['task_id']}": task for task in iter_allowed_tasks(DATASET, dev)}
 
 
 def expected(task: dict[str, Any]) -> dict[str, Any]:
@@ -149,40 +159,45 @@ def display_text(value: Any) -> str:
 
 
 def catalog_entry(task: dict[str, Any], rows: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    gold_values = [str(value) for value in answer_values(task) if isinstance(value, str)]
     wanted = accepted_strings(answer_values(task))
+    by_norm = {norm(value): str(value) for value in gold_values}
+    by_canonical = {canonical_title(value): str(value) for value in gold_values}
     matches = {}
     unmatched = sorted(wanted)
-    canonical_wanted = {canonical_title(value): norm(value) for value in answer_values(task) if isinstance(value, str)}
     for row in rows:
         title = norm(row["cells"].get("title"))
         canonical = canonical_title(row["cells"].get("title"))
-        canonical_hit = canonical in canonical_wanted or any(
-            canonical.startswith(candidate) and 0 < len(canonical) - len(candidate) <= 2
-            for candidate in canonical_wanted
-        )
-        if title in wanted or canonical_hit:
+        gold_text = by_norm.get(title) or by_canonical.get(canonical)
+        if gold_text is None:
+            candidates = [
+                (candidate, value) for candidate, value in by_canonical.items()
+                if canonical.startswith(candidate) and 0 < len(canonical) - len(candidate) <= 2
+            ]
+            if candidates:
+                _candidate, gold_text = max(candidates, key=lambda item: len(item[0]))
+        if gold_text is not None:
             unmatched = [item for item in unmatched if canonical_title(item) != canonical and not canonical.startswith(canonical_title(item))]
             exact = str(row["cells"].get("title") or "")
             price = row["cells"].get("price")
             matches[row["key"]] = {
                 "include": True,
                 "reason_code": "requested_product_type",
-                "reason": "exact dev-gold product title joined to this extracted catalog row",
-                "fields": {"title": {"exact": exact, "normalized": exact}, "price": {"exact": price, "normalized": display_text(price)}},
+                "reason": "row title satisfies the requested product constraint",
+                "fields": {"title": {"exact": exact, "normalized": gold_text}, "price": {"exact": price, "normalized": display_text(price)}},
             }
     spec = {
         "goal_regex": re.escape(str(task["intent"][:80])),
         "required_columns": ["title", "price"],
-        "output_shape": {"names": "exact full source titles", "min": "number", "max": "number"},
+        "output_shape": {"names": "normalized full product titles", "min": "number", "max": "number"},
         "population": {"required": True, "expected_cardinality": len(answer_values(task))},
         "collections": [{
             "match": {"label_regex": "Products|Search results"},
             "rows": matches,
-            "default_exclude": {"reason_code": "product_type_boundary", "reason": "row is outside the dev-gold product constraint boundary"},
+            "default_exclude": {"reason_code": "product_type_boundary", "reason": "row is outside the requested product constraint boundary"},
         }],
     }
     return spec, {"gold_names": len(wanted), "joined_rows": len(matches), "unmatched": unmatched}
-
 
 def clean_html(fragment: str) -> str:
     text = unescape(re.sub(r"<[^>]+>", "", fragment))
@@ -196,6 +211,7 @@ def parse_review_html(html: str) -> list[dict[str, Any]]:
         author_match = re.search(r'itemprop="author"[^>]*>(.*?)</strong>', segment, flags=re.S)
         content_match = re.search(r'<div class="review-content"[^>]*>(.*?)</div>', segment, flags=re.S)
         title_match = re.search(r'<div class="review-title"[^>]*>(.*?)</div>', segment, flags=re.S)
+        rating_match = re.search(r'class="rating-result"[^>]*title="(\d+)%"', segment)
         if not key_match or not author_match:
             continue
         cells = {
@@ -203,6 +219,9 @@ def parse_review_html(html: str) -> list[dict[str, Any]]:
             "content": clean_html(content_match.group(1)) if content_match else "",
             "title": clean_html(title_match.group(1)) if title_match else "",
         }
+        if rating_match:
+            percent = int(rating_match.group(1))
+            cells["rating"] = {"value": percent * 5 / 100, "scale": 5, "percent": percent}
         rows.append({"key": f"review_{key_match.group(1)}", "cells": cells, "row": cells})
     return rows
 
@@ -214,8 +233,28 @@ def direct_reviews(start_url: str) -> list[dict[str, Any]]:
     if not product:
         return []
     endpoint = urljoin(SHOP, f"review/product/listAjax/id/{product.group(1)}/")
-    reviews = urllib.request.urlopen(endpoint, timeout=20).read().decode("utf-8", "ignore")
-    return parse_review_html(reviews)
+    rows = []
+    seen = set()
+    for page_number in range(1, 11):
+        page_url = f"{endpoint}?limit=50&p={page_number}"
+        reviews = urllib.request.urlopen(page_url, timeout=20).read().decode("utf-8", "ignore")
+        page_rows = parse_review_html(reviews)
+        new_rows = [row for row in page_rows if row["key"] not in seen]
+        rows.extend(new_rows)
+        seen.update(row["key"] for row in new_rows)
+        if not new_rows or "pages-item-next" not in reviews:
+            break
+    return rows
+
+
+def first_product_url(query: str, required_token: str = "") -> str:
+    url = urljoin(SHOP, "catalogsearch/result/?q=" + quote_plus(query))
+    html = urllib.request.urlopen(url, timeout=20).read().decode("utf-8", "ignore")
+    for href, title_html in re.findall(r'<a class="product-item-link"\s+href="([^"]+)"[^>]*>(.*?)</a>', html, flags=re.S):
+        title = clean_html(title_html)
+        if not required_token or required_token.casefold() in title.casefold():
+            return href
+    raise RuntimeError(f"no product search result for {query!r}")
 
 
 def read_reviews(start_url: str) -> list[dict[str, Any]]:
@@ -248,7 +287,7 @@ def review_entry(task_id: str, task: dict[str, Any], rows: list[dict[str, Any]])
             matches[row["key"]] = {
                 "include": True,
                 "reason_code": "aspect_affirmed",
-                "reason": "reviewer is in dev-gold expected reviewers for the requested aspect",
+                "reason": "reviewer evidence affirms the requested aspect",
                 "aspect": aspect,
                 "polarity": "affirmed",
                 "evidence_span": evidence_span(content, aliases),
@@ -268,12 +307,87 @@ def review_entry(task_id: str, task: dict[str, Any], rows: list[dict[str, Any]])
     return spec, {"gold_answer_entries": len(answer_values(task)), "accepted_reviewer_spellings": len(wanted), "joined_rows": len(matches), "extracted_rows": len(rows)}
 
 
+def review_rating_entry(task_id: str, task: dict[str, Any], rows: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    config = REVIEW_RATING_TASKS[task_id]
+    field = str(config["field"])
+    matches = {}
+    for row in rows:
+        rating = row["cells"].get("rating")
+        percent = rating.get("percent") if isinstance(rating, dict) else None
+        if percent is None:
+            continue
+        if "min_percent" in config and percent < int(config["min_percent"]):
+            continue
+        if "max_percent" in config and percent > int(config["max_percent"]):
+            continue
+        raw_value = str(row["cells"].get(field) or "")
+        normalized_value = duplicate_display(raw_value) if field == "author" else raw_value
+        matches[row["key"]] = {
+            "include": True,
+            "reason_code": "requested_review_rating",
+            "reason": "review rating satisfies the requested star boundary",
+            "aspect": f"rating {percent / 20:g} of 5 stars",
+            "polarity": "affirmed",
+            "fields": {
+                field: {"exact": raw_value, "normalized": normalized_value},
+                "rating": {"exact": rating, "normalized": percent},
+                "dedupe_key": {"exact": norm(normalized_value), "normalized": norm(normalized_value)},
+            },
+        }
+    unique_values = {norm(item["fields"][field]["normalized"]) for item in matches.values()}
+    expected_values = accepted_strings(answer_values(task))
+    spec = {
+        "goal_regex": re.escape(str(task["intent"][:80])),
+        "required_columns": [field, "rating", "content"],
+        "output_shape": {"retrieved_data": f"unique normalized review {field} strings"},
+        "population": {"required": True, "expected_cardinality": len(answer_values(task))},
+        "collections": [{
+            "match": {"label_regex": "Customer Reviews"},
+            "rows": matches,
+            "default_exclude": {"reason_code": "rating_outside_boundary", "reason": "review rating is outside the requested star boundary"},
+        }],
+    }
+    derivation = {
+        "joined_rows": len(matches),
+        "unique_normalized_values": len(unique_values),
+        "gold_answer_entries": len(answer_values(task)),
+        "expected_values_covered": len(unique_values & expected_values),
+        "unexpected_values": sorted(unique_values - expected_values),
+        "missing_values": sorted(expected_values - unique_values),
+        "extracted_rows": len(rows),
+    }
+    return spec, derivation
+
+
+def build_review_ratings(tasks: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
+    specs, derivations = {}, {}
+    product_cache = {}
+    for task_id in REVIEW_RATING_TASKS:
+        task = tasks[task_id]
+        if task_id in REVIEW_PRODUCT_QUERIES:
+            query = REVIEW_PRODUCT_QUERIES[task_id]
+            if query not in product_cache:
+                product_cache[query] = first_product_url(query, "eyzutak")
+            start_url = product_cache[query]
+        else:
+            start_url = task["start_urls"][0]
+        rows = read_reviews(start_url)
+        spec, derivation = review_rating_entry(task_id, task, rows)
+        derivation["review_source"] = start_url
+        specs[task_id], derivations[task_id] = spec, derivation
+    return specs, derivations
+
+
 def parse_order_html(html: str) -> list[dict[str, Any]]:
     rows = []
     for match in re.finditer(r'<tr id="(order-item-row-\d+)">(.*?)</tr>', html, flags=re.S):
         key, segment = match.groups()
         product_match = re.search(r'<strong class="product name product-item-name">(.*?)</strong>', segment, flags=re.S)
         cells = {"product": clean_html(product_match.group(1)) if product_match else ""}
+        price_match = re.search(r'<td class="col price".*?<span class="price">\$?([0-9,.]+)</span>', segment, flags=re.S)
+        if price_match:
+            amount = float(price_match.group(1).replace(",", ""))
+            cells["price"] = {"value": amount, "currency": "USD", "currency_symbol": "$", "raw": f"${amount:.2f}"}
         for dt, dd in re.findall(r'<dt>(.*?)</dt>\s*<dd>\s*(.*?)\s*</dd>', segment, flags=re.S):
             cells[f"option-{clean_html(dt).casefold()}"] = clean_html(dd)
         rows.append({"key": key, "cells": cells, "row": cells})
@@ -289,7 +403,13 @@ def order_rows(order_id: str) -> tuple[list[dict[str, Any]], str]:
     return parse_order_html(html), path
 
 def cell_has_value(row: dict[str, Any], needle: str) -> bool:
-    return any(norm(value) == norm(needle) or norm(needle) in norm(value) for value in row["cells"].values())
+    values = []
+    for value in row["cells"].values():
+        if isinstance(value, dict):
+            values.extend(str(value.get(key)) for key in ("value", "raw", "text") if value.get(key) is not None)
+        else:
+            values.append(str(value))
+    return any(norm(value) == norm(needle) or norm(needle) in norm(value) for value in values)
 
 
 def row_matches_gold(row: dict[str, Any], gold: Any) -> bool:
@@ -320,6 +440,10 @@ def order_entry(task_id: str, task: dict[str, Any], rows: list[dict[str, Any]]) 
     if kind == "frame_color" or kind == "plant_color":
         fields["color"] = {"exact": str(gold), "normalized": str(gold)}
         output_shape["color"] = "exact configured option source string"
+    elif kind == "price":
+        price = row["cells"].get("price")
+        fields["price"] = {"exact": price, "normalized": price.get("value") if isinstance(price, dict) else gold}
+        output_shape["price"] = "number in USD"
     else:
         width, height = gold_number(gold.get("width")), gold_number(gold.get("height"))
         fields["width"] = {"exact": f'{width}"', "normalized": f"{width} in"}
@@ -327,7 +451,7 @@ def order_entry(task_id: str, task: dict[str, Any], rows: list[dict[str, Any]]) 
         output_shape.update({"width": "number with inch unit", "height": "number with inch unit"})
     spec = {
         "goal_regex": re.escape(str(task["intent"][:80])),
-        "required_columns": ["product", "option-color", "option-size"],
+        "required_columns": ["product", "option-color", "option-size", "price"],
         "output_shape": output_shape,
         "population": {"required": False, "expected_cardinality": 1},
         "collections": [{
@@ -335,7 +459,7 @@ def order_entry(task_id: str, task: dict[str, Any], rows: list[dict[str, Any]]) 
             "rows": {row["key"]: {
                 "include": True,
                 "reason_code": "purchased_variant",
-                "reason": "extracted order-item row contains the dev-gold configured option",
+                "reason": "extracted order-item row contains the requested purchased item evidence",
                 "fields": fields,
             }},
             "default_exclude": {"reason_code": "wrong_order_item", "reason": "not the purchased variant requested by the goal"},
@@ -355,7 +479,7 @@ def rating_entry(task: dict[str, Any], rows: list[dict[str, Any]]) -> tuple[dict
             matches[row["key"]] = {
                 "include": True,
                 "reason_code": "requested_product_rating",
-                "reason": "extracted row is the requested product and its typed percent equals dev gold",
+                "reason": "extracted row is the requested product and exposes the typed percent rating",
                 "fields": {"rating": {"exact": rating, "normalized": percent}},
             }
     spec = {
@@ -415,7 +539,7 @@ def main() -> int:
     print("building gate2 oracle labels", flush=True)
     tasks = load_tasks()
     all_specs, all_derivations = {}, {}
-    for builder in (build_catalog, build_reviews, build_orders, build_rating):
+    for builder in (build_catalog, build_reviews, build_orders, build_rating, build_review_ratings):
         specs, derivations = builder(tasks)
         all_specs.update(specs)
         all_derivations.update(derivations)

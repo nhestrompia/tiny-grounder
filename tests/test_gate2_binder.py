@@ -185,3 +185,120 @@ def test_label_builder_matches_dimension_gold_only_within_one_cell():
     assert row_matches_gold(framed, gold)
     assert not row_matches_gold(split, gold)
     assert row_matches_gold({"cells": {"option": "Blue 3"}}, "Blue 3")
+
+
+def test_binding_batches_cover_rows_beyond_first_batch(tmp_path):
+    labels_path = oracle_labels(tmp_path / "labels.json")
+    payload = json.loads(labels_path.read_text(encoding="utf-8"))
+    rows_spec = payload["tasks"]["wa-x"]["collections"][0]["rows"]
+    rows_spec["p299"] = rows_spec.pop("p1")
+    labels_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    rows = [
+        Row(f"p{index}", key_quality="source_id", cells=[Cell("title", f"Product {index}"), Cell("price", "$1.00", 1.0, "$")])
+        for index in range(300)
+    ]
+    collection = Collection(
+        "c1", "cards", "Search results / Products",
+        columns=[{"id": "title", "label": "Title"}, {"id": "price", "label": "Price"}],
+        rows=rows,
+        coverage={"seen": 300, "total": 300, "complete": True},
+    )
+    page = Page("p", "http://x", "test", "Products", [800, 600], [800, 600], [], collections=[collection])
+    context = GoalContext(goal="Oral-B brush heads designed for children")
+    core = GrounderCore(ScriptedAdapter([page]), binder=OracleBinder(labels_path, task_id="wa-x"), session_context=context)
+    out = core.read_rows("c1", columns=["title"], scope="visible")
+    assert "error" not in out, out
+    binding = out["data"]["binding"]
+    assert binding["match_count"] == 1
+    assert binding["matches"][0]["row_key"] == "p299"
+    assert binding["excluded_count"] == 299
+    core.close()
+
+
+def test_oracle_expected_cardinality_can_make_partial_coverage_sufficient(tmp_path):
+    labels = oracle_labels(tmp_path / "labels.json")
+    binder = OracleBinder(labels, task_id="wa-x")
+    collection = collection_page().collections[0]
+    request_rows = [GrounderCore._binding_row(row) for row in collection.rows]
+    from grounder_tool.server.binder import BindingRequest
+    request = BindingRequest(
+        goal="Oral-B brush heads designed for children",
+        subgoal="",
+        output_schema=None,
+        current_date="",
+        collection={"id": collection.id, "label": collection.label, "kind": collection.kind, "columns": collection.columns},
+        rows=request_rows,
+        coverage={"complete": False},
+    )
+    result = binder.bind(request)
+    assert result.population["complete"] is False
+    assert result.population["sufficient"] is True
+    assert result.population["sufficiency_basis"] == "expected_cardinality_observed"
+
+
+
+def test_label_builder_review_parser_extracts_typed_rating():
+    from tools.build_gate2_labels import parse_review_html
+
+    rows = parse_review_html(
+        '<li class="item review-item">'
+        '<div class="review-title">A title</div>'
+        '<div class="rating-result" title="80%" id="review_123_vote_456"></div>'
+        '<div class="review-content">Useful body</div>'
+        '<strong class="review-details-value" itemprop="author">A. Bee</strong>'
+        '</li>'
+    )
+    assert rows[0]["key"] == "review_123"
+    assert rows[0]["cells"]["author"] == "A. Bee"
+    assert rows[0]["cells"]["rating"] == {"value": 4.0, "scale": 5, "percent": 80}
+
+
+def test_review_rating_labels_threshold_and_dedupe_duplicate_reviewers():
+    from tools.build_gate2_labels import review_rating_entry
+
+    task = {
+        "intent": "Who gave 4 or 5 stars for phone cases from EYZUTAK",
+        "eval": [{"evaluator": "AgentResponseEvaluator", "expected": {"retrieved_data": ["A. Bee"]}}],
+    }
+    rows = [
+        {"key": "review_1", "cells": {"author": "A. Bee", "rating": {"value": 5.0, "scale": 5, "percent": 100}, "content": "one"}},
+        {"key": "review_2", "cells": {"author": "A. BeeA. Bee", "rating": {"value": 4.0, "scale": 5, "percent": 80}, "content": "duplicate display"}},
+        {"key": "review_3", "cells": {"author": "C. Dee", "rating": {"value": 2.0, "scale": 5, "percent": 40}, "content": "low"}},
+    ]
+    spec, derivation = review_rating_entry("wa-387", task, rows)
+    labelled = spec["collections"][0]["rows"]
+    assert sorted(labelled) == ["review_1", "review_2"]
+    assert labelled["review_2"]["fields"]["author"]["normalized"] == "A. Bee"
+    assert labelled["review_1"]["fields"]["dedupe_key"]["normalized"] == labelled["review_2"]["fields"]["dedupe_key"]["normalized"]
+    assert derivation["unique_normalized_values"] == 1
+
+
+def test_order_parser_extracts_typed_price_and_row_matcher_accepts_it():
+    from tools.build_gate2_labels import parse_order_html, row_matches_gold
+
+    rows = parse_order_html(
+        '<tr id="order-item-row-424">'
+        '<td class="col name"><strong class="product name product-item-name">Fake tree</strong>'
+        '<dl><dt>Color</dt><dd>Green</dd></dl></td>'
+        '<td class="col price" data-th="Price"><span class="price">$123.45</span></td>'
+        '</tr>'
+    )
+    assert rows[0]["cells"]["price"] == {"value": 123.45, "currency": "USD", "currency_symbol": "$", "raw": "$123.45"}
+    assert row_matches_gold(rows[0], 123.45)
+
+
+
+def test_oracle_expected_cardinality_counts_dedupe_units_not_duplicate_rows(tmp_path):
+    from grounder_tool.server.binder import _population_with_sufficiency
+
+    rows = [
+        RowVerdict("review_1", True, 1.0, "included", fields={"dedupe_key": {"normalized": "same reviewer"}}),
+        RowVerdict("review_2", True, 1.0, "included", fields={"dedupe_key": {"normalized": "same reviewer"}}),
+    ]
+    partial = _population_with_sufficiency({"required": True, "expected_cardinality": 2}, rows, complete=False)
+    assert partial["sufficient"] is False
+    rows.append(RowVerdict("review_3", True, 1.0, "included", fields={"dedupe_key": {"normalized": "other reviewer"}}))
+    enough = _population_with_sufficiency({"required": True, "expected_cardinality": 2}, rows, complete=False)
+    assert enough["sufficient"] is True
+    assert enough["sufficiency_basis"] == "expected_cardinality_observed"

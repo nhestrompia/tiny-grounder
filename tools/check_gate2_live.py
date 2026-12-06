@@ -10,7 +10,7 @@ from grounder_tool.server.binder import GoalContext, OracleBinder
 from grounder_tool.server.core import GrounderCore
 from grounder_tool.server.safety import SafetyPolicy
 from grounder_tool.server.web import WebAdapter
-from tools.build_gate2_labels import OUT as LABELS, load_tasks
+from tools.build_gate2_labels import OUT as LABELS, first_product_url, load_tasks
 
 REPO = Path(__file__).resolve().parents[1]
 OUT = REPO / "runs" / "gate2" / "live-checks.json"
@@ -106,12 +106,36 @@ def check_rating() -> dict:
         core.close()
 
 
+def check_followup_order() -> dict:
+    core = make_core("wa-150")
+    try:
+        core.open(urljoin(SHOP, "sales/order/view/order_id/148/"))
+        out = core.read_rows("Items Ordered", scope="visible", limit=20, subgoal="price of purchased fake tree")
+        return {"task": "wa-150", "read": compact_read(out, 20)}
+    finally:
+        core.close()
+
+
+def check_followup_reviewers(task_id: str) -> dict:
+    core = make_core(task_id)
+    try:
+        core.open(first_product_url("eyzutak phone case", "eyzutak"))
+        activate_reviews(core)
+        out = core.read_rows("Customer Reviews", scope="traverse", limit=30, subgoal="reviewer names by star rating")
+        return {"task": task_id, "read": compact_read(out, 30)}
+    finally:
+        core.close()
+
+
 def main() -> int:
     receipts = {
         "review_oracle": check_review(),
         "order_oracle": check_order(),
         "catalog_oracle": check_catalog(),
         "rating_oracle": check_rating(),
+        "followup_order_oracle": check_followup_order(),
+        "followup_high_reviewer_oracle": check_followup_reviewers("wa-387"),
+        "followup_low_reviewer_oracle": check_followup_reviewers("wa-388"),
     }
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(receipts, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -123,9 +147,12 @@ def main() -> int:
         "wa281_matches": receipts["catalog_oracle"]["read"]["binding"].get("match_count"),
         "wa281_coverage_complete": receipts["catalog_oracle"]["read"]["coverage"].get("complete"),
         "wa386_matches": receipts["rating_oracle"]["read"]["binding"].get("match_count"),
+        "wa150_matches": receipts["followup_order_oracle"]["read"]["binding"].get("match_count"),
+        "wa387_matches": receipts["followup_high_reviewer_oracle"]["read"]["binding"].get("match_count"),
+        "wa388_matches": receipts["followup_low_reviewer_oracle"]["read"]["binding"].get("match_count"),
     }
     print(json.dumps(summary, indent=2, ensure_ascii=False))
-    expected = {"wa21_matches": 4, "wa146_matches": 1, "wa281_matches": 2, "wa386_matches": 1}
+    expected = {"wa21_matches": 5, "wa146_matches": 1, "wa281_matches": 2, "wa386_matches": 1, "wa150_matches": 1, "wa387_matches": 7, "wa388_matches": 3}
     failed = [key for key, value in expected.items() if summary.get(key) != value]
     if not summary["wa21_raw_rows_unchanged"]:
         failed.append("raw_rows_unchanged")

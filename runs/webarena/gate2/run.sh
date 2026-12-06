@@ -8,8 +8,9 @@ set -uo pipefail
 AGENT=${AGENT:-claude:claude-haiku-5-5}
 LABELS=${LABELS:-$PWD/runs/gate2/oracle-labels.json}
 TASKS=${TASKS:-"wa-21 wa-23 wa-25 wa-26 wa-279 wa-280 wa-281 wa-282 wa-146 wa-148 wa-149 wa-386 wa-22 wa-24 wa-147 wa-274 wa-231 wa-298"}
-LOG=runs/webarena/gate2/gate2.log
-mkdir -p runs/webarena/gate2
+OUT_ROOT=${OUT_ROOT:-runs/webarena/gate2}
+LOG=$OUT_ROOT/gate2.log
+mkdir -p "$OUT_ROOT"
 [ -f "$LABELS" ] || { echo "missing oracle labels $LABELS" >&2; exit 1; }
 
 run_arm() {  # $1 arm  $2 task  $3 repeat
@@ -17,7 +18,7 @@ run_arm() {  # $1 arm  $2 task  $3 repeat
     A1) binder=none ;;
     A3) binder="oracle:$LABELS" ;;
   esac
-  OUT="runs/webarena/gate2/$1" AGENT="$AGENT" TASKS="$2" REPEAT="$3" BINDER="$binder" GOAL_CONTEXT=on \
+  OUT="$OUT_ROOT/$1" AGENT="$AGENT" TASKS="$2" REPEAT="$3" BINDER="$binder" GOAL_CONTEXT=on \
     bash runs/webarena/teacher/run.sh || { echo "ARM_FAILED $1 $2 $3 $(date)" >> "$LOG"; exit 1; }
 }
 

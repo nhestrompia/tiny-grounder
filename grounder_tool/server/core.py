@@ -13,7 +13,7 @@ from grounder_tool.query import QueryError
 from grounder_tool.rankers import ExactRanker, Ranker
 from grounder_tool.server.actions import action_alternatives, REF_ACTION_KEYS, normalise_action
 from grounder_tool.server.adapter import AdapterError, SurfaceAdapter
-from grounder_tool.server.binder import BINDER_ROW_BATCH, Binder, BindingRequest, GoalContext, compact_binding
+from grounder_tool.server.binder import BINDER_ROW_BATCH, Binder, BindingRequest, GoalContext, compact_binding, merge_binding_results
 from grounder_tool.server.collection_identity import remember_collection_aliases
 from grounder_tool.server.code_mode import run_script
 from grounder_tool.server.completion import corrected_answer_example, interpret_common_done_shape, lenient_answer_value, normalise_done, validate_answer_schema
@@ -115,22 +115,28 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     def _binding_for_collection(self, collection: Any, rows: list[Any], coverage: dict[str, Any], subgoal: str = "") -> dict[str, Any] | None:
         if self.binder is None:
             return None
-        batch = [self._binding_row(row) for row in rows[:BINDER_ROW_BATCH]]
+        binding_rows = [self._binding_row(row) for row in rows]
         collection_data = {
             "id": collection.id, "label": collection.label, "kind": collection.kind,
             "columns": [dict(item) for item in collection.columns], "row_count": len(collection.rows),
         }
-        request = BindingRequest(
-            goal=self.session_context.goal,
-            subgoal=str(subgoal or ""),
-            output_schema=self.session_context.output_schema,
-            current_date=self.session_context.current_date,
-            collection=collection_data,
-            rows=batch,
-            coverage=dict(coverage or {}),
-        )
+        chunks = [binding_rows[index:index + BINDER_ROW_BATCH] for index in range(0, len(binding_rows), BINDER_ROW_BATCH)]
+        if not chunks:
+            chunks = [[]]
+        requests = [
+            BindingRequest(
+                goal=self.session_context.goal,
+                subgoal=str(subgoal or ""),
+                output_schema=self.session_context.output_schema,
+                current_date=self.session_context.current_date,
+                collection=collection_data,
+                rows=batch,
+                coverage=dict(coverage or {}),
+            )
+            for batch in chunks
+        ]
         try:
-            return compact_binding(self.binder.bind(request))
+            return compact_binding(merge_binding_results([self.binder.bind(request) for request in requests]))
         except Exception as exc:
             return {"abstain": True, "reason_code": "binder_error", "reason": f"{type(exc).__name__}: {exc}"}
 
