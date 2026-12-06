@@ -280,6 +280,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--edge-ranker", default="rules", help="navigation edge ranker: rules or ettin:<model-dir> (default rules)")
     parser.add_argument("--binder", default="none", help="evidence binder: none or oracle:<labels.json> (default none)")
     parser.add_argument("--goal-context", choices=("on", "off"), default="off", help="expose context and seed it from benchmark goal/schema (default off)")
+    parser.add_argument("--answer-format", choices=("on", "off"), default=None, help="surface deterministic answer-form hints and done notes (default: on when goal context is on, otherwise off)")
     parser.add_argument("--current-date", default="", help="optional session current date supplied by the host task")
 
     # Benchmark harness arguments. `--log` selects harness accounting; the first five mirror demo.mcp_server.
@@ -325,6 +326,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         binder_from_spec(args.binder, task_id=args.task_id)
     except ValueError as exc:
         parser.error(str(exc))
+    if args.answer_format is None:
+        args.answer_format = "on" if args.goal_context == "on" else "off"
     return args
 
 
@@ -381,6 +384,7 @@ def main(argv: list[str] | None = None) -> int:
         code_timeout_seconds=args.run_timeout_seconds,
         binder=binder,
         session_context=initial_context,
+        answer_format=args.answer_format == "on",
     )
     recorder = None
     if args.log:

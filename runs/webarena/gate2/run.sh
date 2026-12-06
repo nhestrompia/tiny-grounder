@@ -18,7 +18,7 @@ run_arm() {  # $1 arm  $2 task  $3 repeat
     A1) binder=none ;;
     A3) binder="oracle:$LABELS" ;;
   esac
-  OUT="$OUT_ROOT/$1" AGENT="$AGENT" TASKS="$2" REPEAT="$3" BINDER="$binder" GOAL_CONTEXT=on EFFORT="${EFFORT:-}" \
+  OUT="$OUT_ROOT/$1" AGENT="$AGENT" TASKS="$2" REPEAT="$3" BINDER="$binder" GOAL_CONTEXT=on ANSWER_FORMAT="${ANSWER_FORMAT:-off}" EFFORT="${EFFORT:-}" \
     bash runs/webarena/teacher/run.sh || { echo "ARM_FAILED $1 $2 $3 $(date)" >> "$LOG"; exit 1; }
 }
 

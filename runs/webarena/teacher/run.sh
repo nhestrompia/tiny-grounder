@@ -11,6 +11,7 @@ LOG=$OUT/teacher.log
 AGENT=${AGENT:?set AGENT, e.g. claude:claude-haiku-5-5}
 BINDER=${BINDER:-none}
 GOAL_CONTEXT=${GOAL_CONTEXT:-off}
+ANSWER_FORMAT=${ANSWER_FORMAT:-off}
 EFFORT=${EFFORT:-}  # optional agent reasoning effort (low|medium|high...), passed to the CLI
 # One repeat index per invocation, so every attempt starts from a fresh state reset.
 REPEAT=${REPEAT:-0}
@@ -67,7 +68,7 @@ remove_attempt() {  # archive, not delete, so a flagged attempt can be inspected
 # cli_bench's per-attempt report requires every attempt to be scored whenever scores.jsonl exists;
 # scores are regenerated for all attempts at the end, so drop the stale file first.
 rm -f "$OUT/scores.jsonl"
-echo "TEACHER_START $AGENT binder=$BINDER goal_context=$GOAL_CONTEXT repeat=$REPEAT effort=${EFFORT:-default} $(date)" >> "$LOG"
+echo "TEACHER_START $AGENT binder=$BINDER goal_context=$GOAL_CONTEXT answer_format=$ANSWER_FORMAT repeat=$REPEAT effort=${EFFORT:-default} $(date)" >> "$LOG"
 for task in $TASKS; do
   rid=$(rid_for "$task")
   if [ -f "$OUT/logs/$rid.json" ]; then echo "SKIP_EXISTING $rid" >> "$LOG"; continue; fi
@@ -75,7 +76,7 @@ for task in $TASKS; do
     uv run --extra demo python -m tools.webarena_smoke16 ensure-state >> "$LOG" 2>&1 || { echo "RESET_FAILED $rid" >> "$LOG"; exit 1; }
     uv run --extra demo python -m demo.cli_bench --out "$OUT" --tasks-file "$TASKS_FILE" --tasks "$task" \
       --agents "$AGENT" --arms grounder=grounder-mcp --grounder-profile small \
-      --grounder-binder "$BINDER" --grounder-context "$GOAL_CONTEXT" --parallel 1 --live \
+      --grounder-binder "$BINDER" --grounder-context "$GOAL_CONTEXT" --grounder-answer-format "$ANSWER_FORMAT" --parallel 1 --live \
       --repeats "$((REPEAT + 1))" ${EFFORT:+--effort "$EFFORT"} --timeout 900 --max-calls 80 >> "$LOG" 2>&1 || { echo "CLI_FAILED $rid" >> "$LOG"; exit 1; }
     if ! mcp_was_ready "$rid"; then  # infrastructure failure, not an agent result: archive and stop loudly
       remove_attempt "$rid"

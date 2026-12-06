@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict, dataclass, replace
 from typing import Any
 from urllib.parse import urlparse
@@ -46,6 +47,19 @@ class QueryRequest:
     collection_match: dict[str, Any] | None
     sql: str | None = None
     subgoal: str = ""
+
+
+def _sql_visible_columns(data: dict[str, Any], sql_text: str) -> set[str] | None:
+    """Map simple SQL output names back to source columns; unknown aliases conservatively mean all."""
+    if re.search(r"\bselect\s+\*", sql_text, re.I):
+        return None
+    sql_meta = data.get("sql") or {}
+    output_names = {str(name).casefold() for name in data.get("columns") or []}
+    visible = {
+        str(column["id"]) for column in sql_meta.get("columns") or []
+        if str(column.get("sql") or "").casefold() in output_names or str(column.get("id") or "").casefold() in output_names
+    }
+    return visible or None
 
 
 class QueryOperationsMixin:
@@ -359,6 +373,12 @@ class QueryOperationsMixin:
         binding = self._binding_for_collection(merged, merged.rows, data.get("coverage") or traversal, request.subgoal)
         if binding is not None:
             data["binding"] = binding
+        visible_columns = _sql_visible_columns(data, str(request.sql)) if request.sql is not None else (
+            {str(column) for column in request.columns} if request.columns else None
+        )
+        answer_format = self._answer_format_for_collection(merged, data, visible_columns)
+        if answer_format is not None:
+            data["answer_format"] = answer_format
         next_cursor = self._continuation_cursor(state, request, canonical, merged, traversal, data)
         return self._envelope(request.surface, state.revision, "query", data, next_cursor)
 

@@ -12,6 +12,8 @@ from grounder.records import Element, Page
 from grounder_tool.query import QueryError
 from grounder_tool.rankers import ExactRanker, Ranker
 from grounder_tool.server.actions import action_alternatives, REF_ACTION_KEYS, normalise_action
+from grounder_tool.server.answer_format import analyze_collection, compact_answer_format, result_row_keys
+from grounder_tool.server.answer_notes import answer_format_notes
 from grounder_tool.server.adapter import AdapterError, SurfaceAdapter
 from grounder_tool.server.binder import BINDER_ROW_BATCH, Binder, BindingRequest, GoalContext, compact_binding, merge_binding_results
 from grounder_tool.server.collection_identity import remember_collection_aliases
@@ -59,6 +61,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         code_timeout_seconds: float | None = None,
         binder: Binder | None = None,
         session_context: GoalContext | None = None,
+        answer_format: bool = False,
     ) -> None:
         if hasattr(adapters, "extract"):
             adapters = [adapters]  # type: ignore[list-item]
@@ -82,6 +85,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self.finder = FindService(self._extract, self.views, self.ranker)
         self.binder = binder
         self.session_context = session_context or GoalContext()
+        self.answer_format_enabled = bool(answer_format)
+        self._answer_format_analyses: list[dict[str, Any]] = []
 
     # ---- goal context and evidence binding --------------------------------------------
 
@@ -139,6 +144,28 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             return compact_binding(merge_binding_results([self.binder.bind(request) for request in requests]))
         except Exception as exc:
             return {"abstain": True, "reason_code": "binder_error", "reason": f"{type(exc).__name__}: {exc}"}
+
+
+    def _answer_format_for_collection(self, collection: Any, data: dict[str, Any],
+                                      column_ids: set[str] | None = None) -> dict[str, Any] | None:
+        """Build and remember compact canonical forms for the rows this read exposed."""
+        if not self.answer_format_enabled:
+            return None
+        try:
+            analysis = analyze_collection(
+                collection,
+                goal=self.session_context.goal,
+                output_schema=self.session_context.output_schema,
+                row_keys=result_row_keys(data),
+                column_ids=column_ids,
+            )
+        except Exception:
+            return None
+        if not analysis.get("columns"):
+            return None
+        self._answer_format_analyses.append(analysis)
+        del self._answer_format_analyses[:-4]
+        return compact_answer_format(analysis)
 
     # ---- envelopes, serialization and errors ----------------------------------------
 
@@ -711,6 +738,13 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 data["schema_validated"] = validated["type"] == "answered"
                 data["corrected"] = corrected
                 data["field_errors"] = field_errors
+            if self.answer_format_enabled and validated["type"] == "answered":
+                schema_for_cues = answer_schema if answer_schema is not None else self.session_context.output_schema
+                format_notes = answer_format_notes(
+                    validated["value"], schema_for_cues, self.session_context.goal, self._answer_format_analyses,
+                )
+                if format_notes:
+                    data["answer_format_notes"] = format_notes
             return self._envelope(surface, revision, "done", data)
 
         return self._call("", impl)
