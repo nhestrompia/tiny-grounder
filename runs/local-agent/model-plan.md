@@ -1,5 +1,12 @@
 # Model side: making qwen3:8b good at the grounder tool
 
+> **Retired 2026-12-06.** The product's model is our own small task-specific model (encoder/ranker scale, CPU) inside
+> the tool, used by the user's existing agent — not a fine-tuned billion-parameter LLM acting as the agent. The qwen3:8b
+> bench stays only as a stress test of tool robustness. M1/M3 below are kept as a record (SFT1 was a negative result).
+> The teacher trajectories (runs/webarena/teacher: frontier agents on the current tool) are reused as the residual-gap
+> evidence for choosing the small model's job.
+
+
 Status 2026-12-05. Tool-side errors are mostly gone (round 5d/5e); qwen3:8b still fails 11/12 dev tasks on judgment (wrong page, querying before sign-in/arrival, stopping early). Large models with the same tool win ~50% (explore128: Haiku 5.5 16/32, GPT-5.6 Luna 17/32).
 
 ## Leakage rules
