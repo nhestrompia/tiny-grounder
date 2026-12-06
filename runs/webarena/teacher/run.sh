@@ -10,6 +10,7 @@ TASKS_FILE=${TASKS_FILE:-runs/webarena/teacher/tasks.yaml}
 LOG=$OUT/teacher.log
 AGENT=${AGENT:?set AGENT, e.g. claude:claude-haiku-5-5}
 LOCK=$OUT/.lock
+mkdir -p "$OUT"
 mkdir "$LOCK" 2>/dev/null || { echo "another teacher loop is running ($LOCK)"; exit 1; }
 trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT
 export MCP_TIMEOUT=180000
