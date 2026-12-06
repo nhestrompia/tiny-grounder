@@ -6,7 +6,7 @@ cd "$(dirname "$0")/../../.."
 set -uo pipefail
 
 AGENT=${AGENT:-claude:claude-haiku-5-5}
-LABELS=${LABELS:-runs/gate2/oracle-labels.json}
+LABELS=${LABELS:-$PWD/runs/gate2/oracle-labels.json}
 TASKS=${TASKS:-"wa-21 wa-23 wa-25 wa-26 wa-279 wa-280 wa-281 wa-282 wa-146 wa-148 wa-149 wa-386 wa-22 wa-24 wa-147 wa-274 wa-231 wa-298"}
 LOG=runs/webarena/gate2/gate2.log
 mkdir -p runs/webarena/gate2

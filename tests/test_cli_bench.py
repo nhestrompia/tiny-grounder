@@ -487,3 +487,11 @@ def test_grounder_binder_context_flags_and_prompt_tool_list(tmp_path: Path) -> N
     listed = re.search(r"MCP server \(([^)]+)\)", prompt)
     assert listed is not None
     assert listed.group(1) == "snapshot, context, open, act, read_rows, find, done"
+
+
+def test_oracle_binder_labels_path_is_made_absolute_for_the_agent_launched_server(tmp_path: Path) -> None:
+    argv = cli_bench.server_argv(task(), cli_bench.GROUNDER_MCP_CONFIG, "", tmp_path, tmp_path / "s.jsonl", 40, True,
+                                 grounder_profile="small", grounder_binder="oracle:runs/gate2/labels.json")
+    spec = argv[argv.index("--binder") + 1]
+    assert spec == f"oracle:{(cli_bench.REPO / 'runs/gate2/labels.json').resolve()}"
+    assert cli_bench.absolute_binder_spec("none") == "none"

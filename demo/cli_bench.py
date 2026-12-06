@@ -229,6 +229,15 @@ def task_har(task: Task, live: bool, repo: Path = REPO) -> Path | None:
 ORACLE_PATHS: dict[str, list[dict[str, Any]]] = {}  # task id -> scripted path, for oracle-ranker arms
 
 
+def absolute_binder_spec(spec: str) -> str:
+    """The agent CLI launches the server from a temporary directory, so a relative oracle labels path must be
+    resolved against the repository before it is handed over."""
+    kind, sep, path = spec.partition(":")
+    if not sep or not path or Path(path).is_absolute():
+        return spec
+    return f"{kind}:{(REPO / path).resolve()}"
+
+
 def server_argv(task: Task, config: str, ranker: str, model_dir: Path, log: Path, max_calls: int, observe: bool,
                 har: Path | None = None, replay_miss: str = "stub", edge_ranker: str = "rules",
                 grounder_profile: str = "full", grounder_binder: str = "none", grounder_context: str = "off") -> list[str]:
@@ -239,7 +248,7 @@ def server_argv(task: Task, config: str, ranker: str, model_dir: Path, log: Path
             grounder_mcp_executable(), "--goal", task.goal, "--start-url", task.start_url,
             "--log", str(log), "--check", json.dumps(task.check), "--task-id", task.id,
             "--max-calls", str(max_calls), "--no-desktop", "--edge-ranker", edge_ranker,
-            "--profile", grounder_profile, "--binder", grounder_binder, "--goal-context", grounder_context,
+            "--profile", grounder_profile, "--binder", absolute_binder_spec(grounder_binder), "--goal-context", grounder_context,
         ]
         if task.answer_regex:
             argv += ["--answer-regex", task.answer_regex]

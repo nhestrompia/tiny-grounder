@@ -54,6 +54,10 @@ raise SystemExit(0 if hit else 1)
 PY
 }
 
+mcp_was_ready() {
+  RECORD="$OUT/logs/$1.json" uv run python -c 'import json, os, sys; sys.exit(0 if json.load(open(os.environ["RECORD"])).get("mcp_ready") else 1)'
+}
+
 remove_attempt() {  # archive, not delete, so a flagged attempt can be inspected; launch logs carry __<launch-id>
   mkdir -p "$OUT/limited"
   for f in "$OUT/logs/$1".json "$OUT/logs/$1".har "$OUT/logs/$1"__*.jsonl; do [ -e "$f" ] && mv "$f" "$OUT/limited/"; done
@@ -72,6 +76,11 @@ for task in $TASKS; do
       --agents "$AGENT" --arms grounder=grounder-mcp --grounder-profile small \
       --grounder-binder "$BINDER" --grounder-context "$GOAL_CONTEXT" --parallel 1 --live \
       --repeats "$((REPEAT + 1))" --timeout 900 --max-calls 80 >> "$LOG" 2>&1 || { echo "CLI_FAILED $rid" >> "$LOG"; exit 1; }
+    if ! mcp_was_ready "$rid"; then  # infrastructure failure, not an agent result: archive and stop loudly
+      remove_attempt "$rid"
+      echo "MCP_NOT_READY $rid archived; aborting $(date)" >> "$LOG"
+      exit 1
+    fi
     if rate_limited "$rid"; then
       remove_attempt "$rid"
       echo "LIMIT_HIT $rid retry in 30 min $(date)" >> "$LOG"

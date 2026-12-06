@@ -100,3 +100,8 @@ Primary contrast: **A3 minus A1** pooled over the positive/decisive tasks. Repor
 - Execution order: run the primary contrast first — **A1 vs A3**, 18 tasks × 3 repeats × 2 arms = 108 attempts — via `runs/webarena/gate2/run.sh`, interleaving arms within each task/repeat and alternating which arm goes first. A0 and A2 are deferred; they are secondary diagnostics and the decision rule uses only A3 − A1. They will be run only if the primary result is inconclusive or shows harm.
 - Harness correction: `runs/webarena/teacher/run.sh` now runs one repeat index per invocation (`REPEAT=0|1|2`) so every attempt gets its own state reset; the original `--repeats 3` path would have run repeats 2 and 3 without a reset.
 - Thresholds, tasks, metrics and interpretation constraints are unchanged.
+
+## Amendment 2 (2026-12-06, infrastructure fix during the first minutes of execution)
+
+- The first four A3 attempts (wa-21 ×3, wa-23 ×1) never started the MCP server: the oracle labels path was relative and the agent CLI launches the server from a temporary directory. They made 0 tool calls (`mcp_ready: false`) and are infrastructure failures, archived under `runs/webarena/gate2/A3/infra-failed/` and not scored, per the execution rules above. cli_bench now resolves the labels path to an absolute path, and the driver aborts on any attempt whose server never became ready.
+- The four A1 attempts already completed are valid and kept. Design, tasks, thresholds unchanged.
