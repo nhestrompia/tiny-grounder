@@ -35,3 +35,20 @@ Cost: positive tasks 150k → 154k input tokens and 8.7 → 8.5 calls per attemp
 
 - The oracle fired in every catalog A3 attempt (multiple `oracle_labels`, `product_type_boundary`, `requested_product_type` verdicts) yet catalog tasks wa-279/280/282 failed in both arms. Perfect row marking did not convert them; the limit is elsewhere (population size vs the binder's bounded row batch, incomplete coverage on wa-279, or answer assembly over many rows). This needs diagnosis before any follow-up.
 - Outside catalog, the oracle effect is large where binding was the diagnosed residual: order variants +45 pts, rating +67 pts, reviews +17 pts (ceiling-limited: three review tasks were already 3/3).
+
+## Final: preregistered follow-up (gate2-followup-prereg.md)
+
+36 attempts (wa-150, wa-387, wa-388 + controls wa-275, wa-233, wa-300; A1 vs A3 ×3), binder row batching fixed.
+
+| set | A1 | A3 | Δ |
+|---|---:|---:|---:|
+| positive task-level mean | 88.9% | 100% | +11.1 pts |
+| family 155 (wa-150) | 100% | 100% | 0 |
+| family 1356 (wa-387/388) | 83.3% | 100% | +16.7 |
+| controls | 100% | 100% | 0 |
+| positive input tokens / calls per attempt | 387k / 17.0 | 302k / 14.6 | −22% / −14% |
+| control input tokens / calls per attempt | 84k / 5.1 | 72k / 5.0 | −14% / −2% |
+
+Decision: not "train" (Δ < 25 pts; family 155 Δ = 0), not "stop" (Δ ≥ 10 pts). **Gate 2 closes as inconclusive**, as preregistered; no further oracle measurement under this gate.
+
+Interpretation limits (not used to change the verdict): the follow-up was ceiling-limited (A1 already 8/9 on positives), so it had little room to show success gains; token savings were consistent. Gate 2's own large effects were where Haiku was weak (order variants +45, rating +67 pts). Any further claim needs a new, separately preregistered question.
