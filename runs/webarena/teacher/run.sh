@@ -39,6 +39,9 @@ PY
 
 remove_attempt() { rm -f "$OUT/logs/$1".json "$OUT/logs/$1".server.jsonl "$OUT/logs/$1".agent.jsonl "$OUT/logs/$1".net.jsonl "$OUT/logs/$1".har; }
 
+# cli_bench's per-attempt report requires every attempt to be scored whenever scores.jsonl exists;
+# scores are regenerated for all attempts at the end, so drop the stale file first.
+rm -f "$OUT/scores.jsonl"
 echo "TEACHER_START $AGENT $(date)" >> "$LOG"
 for task in $TASKS; do
   rid=$(rid_for "$task")
