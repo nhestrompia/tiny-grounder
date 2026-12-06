@@ -22,12 +22,12 @@ rid_for() { printf '%s__grounder__%s__0' "${AGENT//:/-}" "$1"; }
 
 rate_limited() {
   RECORD="$OUT/logs/$1" uv run python - <<'PY'
-import json, os, re
+import glob, os, re
 base = os.environ["RECORD"]
 parts = []
-for suffix in (".json", ".agent.jsonl"):
+for path in [base + ".json", *glob.glob(glob.escape(base) + "__*.agent.jsonl")]:
     try:
-        parts.append(open(base + suffix, errors="ignore").read())
+        parts.append(open(path, errors="ignore").read())
     except OSError:
         pass
 text = "\n".join(parts).lower()
@@ -37,7 +37,7 @@ raise SystemExit(0 if hit else 1)
 PY
 }
 
-remove_attempt() { rm -f "$OUT/logs/$1".json "$OUT/logs/$1".server.jsonl "$OUT/logs/$1".agent.jsonl "$OUT/logs/$1".net.jsonl "$OUT/logs/$1".har; }
+remove_attempt() { rm -f "$OUT/logs/$1".json "$OUT/logs/$1".har "$OUT/logs/$1"__*.jsonl; }  # launch logs carry a __<launch-id> suffix
 
 # cli_bench's per-attempt report requires every attempt to be scored whenever scores.jsonl exists;
 # scores are regenerated for all attempts at the end, so drop the stale file first.
