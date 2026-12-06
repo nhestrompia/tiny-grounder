@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from grounder_tool.server.bench import BenchRecorder
+from grounder_tool.server.binder import GoalContext, binder_from_spec
 from grounder_tool.server import compat_v1 as compat_v1_ops
 from grounder_tool.server.core import GrounderCore, Safety
 from grounder_tool.server.safety import SafetyPolicy
@@ -67,6 +68,7 @@ def build_mcp(
     default_done_schema: dict[str, Any] | None = None,
     compat_v1: bool = False,
     profile: str = "full",
+    context_enabled: bool = False,
 ):
     from mcp.server.fastmcp import FastMCP
 
@@ -82,6 +84,15 @@ def build_mcp(
             return operation()
         return recorder.invoke(name, operation, args)
 
+    def context(
+        goal: str | None = None,
+        output_schema: dict[str, Any] | None = None,
+        current_date: str | None = None,
+        clear: bool = False,
+    ) -> str:
+        args = {"goal": goal, "output_schema": output_schema, "current_date": current_date, "clear": clear}
+        return invoke("context", core.context, args, goal, output_schema, current_date, clear)
+
     def surfaces() -> str:
         return invoke("surfaces", core.surfaces, {})
 
@@ -96,9 +107,9 @@ def build_mcp(
         args = {"destination": destination, "view": view, "detail": detail}
         return invoke("open", core.open, args, destination, view, "current", "standard", detail)
 
-    def find_text(text: str, surface: str | None = None, k: int = 8) -> str:
-        args = {"text": text, "surface": surface, "k": k}
-        return invoke("find", core.find_text, args, text, surface, k)
+    def find_text(text: str, surface: str | None = None, k: int = 8, subgoal: str | None = None) -> str:
+        args = {"text": text, "surface": surface, "k": k, "subgoal": subgoal}
+        return invoke("find", core.find_text, args, text, surface, k, subgoal)
 
     def act_inferred_ref(action: dict[str, Any], detail: str = "compact") -> str:
         args = {"action": action, "detail": detail}
@@ -117,15 +128,16 @@ def build_mcp(
         cursor: str | None = None,
         max_pages: int = DEFAULT_TRAVERSE_MAX_PAGES,
         sql: str | None = None,
+        subgoal: str | None = None,
     ) -> str:
         args = {
             "collection": collection, "surface": surface, "columns": columns, "where": where,
             "group_by": group_by, "measures": measures, "sort": sort, "limit": limit,
-            "scope": scope, "cursor": cursor, "max_pages": max_pages, "sql": sql,
+            "scope": scope, "cursor": cursor, "max_pages": max_pages, "sql": sql, "subgoal": subgoal,
         }
         return invoke(
             "read_rows", core.read_rows, args, collection, surface, columns, where, group_by,
-            measures, sort, limit, scope, cursor, max_pages, sql,
+            measures, sort, limit, scope, cursor, max_pages, sql, subgoal,
         )
 
     def observe(
@@ -218,6 +230,9 @@ def build_mcp(
             (run_code, "run", "Run sandboxed async JavaScript with open(), snapshot(), rows(), same-origin static fetchRows(), checkpoint/timeLeft(), fill-only act() and read-only page.evaluate(). Example: return await rows('Orders', {columns:['Order','Total'], limit:5})"),
             (done, "done", "Finish the task with a tagged result. Example: done(result={'answered': 308})"),
         ]
+    if context_enabled:
+        insert_at = 1 if compat_v1 else 1
+        tools.insert(insert_at, (context, "context", "Set or echo session goal, output schema/units and current date for evidence binding. Example: context(goal='find exact rows', output_schema={'names':'exact source strings'})"))
     if profile == "small" and not compat_v1:
         tools = [item for item in tools if item[1] != "run"]
     elif profile != "full":
@@ -263,6 +278,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--compat-v1", action="store_true", help="advertise the legacy surfaces/open/observe/find/act/wait_for/query/done tool surface")
     parser.add_argument("--profile", choices=("full", "small"), default="full", help="tool profile; small hides the JavaScript run tool for small local models")
     parser.add_argument("--edge-ranker", default="rules", help="navigation edge ranker: rules or ettin:<model-dir> (default rules)")
+    parser.add_argument("--binder", default="none", help="evidence binder: none or oracle:<labels.json> (default none)")
+    parser.add_argument("--goal-context", choices=("on", "off"), default="off", help="expose context and seed it from benchmark goal/schema (default off)")
+    parser.add_argument("--current-date", default="", help="optional session current date supplied by the host task")
 
     # Benchmark harness arguments. `--log` selects harness accounting; the first five mirror demo.mcp_server.
     parser.add_argument("--start-url", default="", help="URL to open before the first client tool call")
@@ -303,6 +321,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--edge-ranker must be rules or ettin:<model-dir>")
     if args.edge_ranker == "ettin:":
         parser.error("--edge-ranker ettin requires a model directory")
+    try:
+        binder_from_spec(args.binder, task_id=args.task_id)
+    except ValueError as exc:
+        parser.error(str(exc))
     return args
 
 
@@ -343,6 +365,12 @@ def main(argv: list[str] | None = None) -> int:
         from grounder_tool.server.navigation_model import TinyBertEdgeRanker
 
         edge_ranker = TinyBertEdgeRanker(args.edge_ranker.removeprefix("ettin:"))
+    binder = binder_from_spec(args.binder, task_id=args.task_id)
+    initial_context = GoalContext(
+        goal=args.goal if args.goal_context == "on" else "",
+        output_schema=args.answer_schema if args.goal_context == "on" else None,
+        current_date=args.current_date if args.goal_context == "on" else "",
+    )
     core = GrounderCore(
         adapters,
         safety=Safety(redact_passwords=not args.no_redact_passwords),
@@ -351,6 +379,8 @@ def main(argv: list[str] | None = None) -> int:
         instrument_timing=args.timing,
         edge_ranker=edge_ranker,
         code_timeout_seconds=args.run_timeout_seconds,
+        binder=binder,
+        session_context=initial_context,
     )
     recorder = None
     if args.log:
@@ -364,7 +394,8 @@ def main(argv: list[str] | None = None) -> int:
             answer_regex=args.answer_regex,
             require_done=args.answer_schema is not None,
         )
-    mcp, pool = build_mcp(core, recorder=recorder, default_done_schema=args.answer_schema, compat_v1=args.compat_v1, profile=args.profile)
+    mcp, pool = build_mcp(core, recorder=recorder, default_done_schema=args.answer_schema, compat_v1=args.compat_v1,
+                          profile=args.profile, context_enabled=args.goal_context == "on")
     if args.start_url:
         opened = pool.submit(core.open, args.start_url).result()
         if "error" in opened:

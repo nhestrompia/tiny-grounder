@@ -9,6 +9,10 @@ OUT=${OUT:-runs/webarena/teacher}
 TASKS_FILE=${TASKS_FILE:-runs/webarena/teacher/tasks.yaml}
 LOG=$OUT/teacher.log
 AGENT=${AGENT:?set AGENT, e.g. claude:claude-haiku-5-5}
+BINDER=${BINDER:-none}
+GOAL_CONTEXT=${GOAL_CONTEXT:-off}
+# One repeat index per invocation, so every attempt starts from a fresh state reset.
+REPEAT=${REPEAT:-0}
 LOCK=$OUT/.lock
 mkdir -p "$OUT"
 mkdir "$LOCK" 2>/dev/null || { echo "another teacher loop is running ($LOCK)"; exit 1; }
@@ -19,7 +23,7 @@ mkdir -p "$OUT/logs"
 
 all_tasks() { uv run python -c 'import sys, yaml; print(" ".join(t["id"] for t in yaml.safe_load(open(sys.argv[1]))))' "$TASKS_FILE"; }
 TASKS=${TASKS:-$(all_tasks)}
-rid_for() { printf '%s__grounder__%s__0' "${AGENT//:/-}" "$1"; }
+rid_for() { printf '%s__grounder__%s__%s' "${AGENT//:/-}" "$1" "$REPEAT"; }
 
 rate_limited() {
   RECORD="$OUT/logs/$1" uv run python - <<'PY'
@@ -58,15 +62,16 @@ remove_attempt() {  # archive, not delete, so a flagged attempt can be inspected
 # cli_bench's per-attempt report requires every attempt to be scored whenever scores.jsonl exists;
 # scores are regenerated for all attempts at the end, so drop the stale file first.
 rm -f "$OUT/scores.jsonl"
-echo "TEACHER_START $AGENT $(date)" >> "$LOG"
+echo "TEACHER_START $AGENT binder=$BINDER goal_context=$GOAL_CONTEXT repeat=$REPEAT $(date)" >> "$LOG"
 for task in $TASKS; do
   rid=$(rid_for "$task")
   if [ -f "$OUT/logs/$rid.json" ]; then echo "SKIP_EXISTING $rid" >> "$LOG"; continue; fi
   for retry in $(seq 1 12); do
     uv run --extra demo python -m tools.webarena_smoke16 ensure-state >> "$LOG" 2>&1 || { echo "RESET_FAILED $rid" >> "$LOG"; exit 1; }
     uv run --extra demo python -m demo.cli_bench --out "$OUT" --tasks-file "$TASKS_FILE" --tasks "$task" \
-      --agents "$AGENT" --arms grounder=grounder-mcp --grounder-profile small --parallel 1 --live \
-      --timeout 900 --max-calls 80 >> "$LOG" 2>&1 || { echo "CLI_FAILED $rid" >> "$LOG"; exit 1; }
+      --agents "$AGENT" --arms grounder=grounder-mcp --grounder-profile small \
+      --grounder-binder "$BINDER" --grounder-context "$GOAL_CONTEXT" --parallel 1 --live \
+      --repeats "$((REPEAT + 1))" --timeout 900 --max-calls 80 >> "$LOG" 2>&1 || { echo "CLI_FAILED $rid" >> "$LOG"; exit 1; }
     if rate_limited "$rid"; then
       remove_attempt "$rid"
       echo "LIMIT_HIT $rid retry in 30 min $(date)" >> "$LOG"

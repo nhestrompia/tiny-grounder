@@ -45,6 +45,7 @@ class QueryRequest:
     max_pages: int
     collection_match: dict[str, Any] | None
     sql: str | None = None
+    subgoal: str = ""
 
 
 class QueryOperationsMixin:
@@ -355,6 +356,9 @@ class QueryOperationsMixin:
         )
         self._check_global_coverage(request, traversal)
         data = self._sql_data(merged, traversal, request) if request.sql is not None else self._query_data(page, merged, traversal, request)
+        binding = self._binding_for_collection(merged, merged.rows, data.get("coverage") or traversal, request.subgoal)
+        if binding is not None:
+            data["binding"] = binding
         next_cursor = self._continuation_cursor(state, request, canonical, merged, traversal, data)
         return self._envelope(request.surface, state.revision, "query", data, next_cursor)
 
@@ -372,10 +376,11 @@ class QueryOperationsMixin:
         cursor: str | None = None,
         max_pages: int = DEFAULT_TRAVERSE_MAX_PAGES,
         collection_match: dict[str, Any] | None = None,
+        subgoal: str = "",
     ) -> dict[str, Any]:
         request = QueryRequest(
             surface, collection, columns, where, group_by, measures, sort,
-            limit, scope, cursor, max_pages, collection_match,
+            limit, scope, cursor, max_pages, collection_match, subgoal=subgoal,
         )
         return self._call(surface, lambda: self._query_impl(request))
 
@@ -387,10 +392,11 @@ class QueryOperationsMixin:
         scope: str = "traverse",
         max_pages: int = DEFAULT_TRAVERSE_MAX_PAGES,
         collection_match: dict[str, Any] | None = None,
+        subgoal: str = "",
     ) -> dict[str, Any]:
         request = QueryRequest(
             surface, collection, None, None, None, None, None,
-            None, scope, None, max_pages, collection_match, sql,
+            None, scope, None, max_pages, collection_match, sql, subgoal,
         )
         return self._call(surface, lambda: self._query_impl(request))
 

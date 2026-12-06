@@ -473,3 +473,17 @@ def test_grounder_profile_controls_server_flag_and_prompt_tool_list(tmp_path: Pa
     assert "snapshot, open, act, read_rows, find, done" in small and "run" not in small.split("(")[1].split(")")[0]
     full = cli_bench.build_prompt(task(), cli_bench.GROUNDER_MCP_CONFIG)
     assert "find, run, done" in full
+
+
+def test_grounder_binder_context_flags_and_prompt_tool_list(tmp_path: Path) -> None:
+    labels = tmp_path / "labels.json"
+    labels.write_text('{"version":1,"tasks":{}}', encoding="utf-8")
+    spec = f"oracle:{labels}"
+    argv = cli_bench.server_argv(task(), cli_bench.GROUNDER_MCP_CONFIG, "", tmp_path, tmp_path / "s.jsonl", 40,
+                                 True, grounder_profile="small", grounder_binder=spec, grounder_context="on")
+    assert argv[argv.index("--binder") + 1] == spec
+    assert argv[argv.index("--goal-context") + 1] == "on"
+    prompt = cli_bench.build_prompt(task(), cli_bench.GROUNDER_MCP_CONFIG, "small", "on")
+    listed = re.search(r"MCP server \(([^)]+)\)", prompt)
+    assert listed is not None
+    assert listed.group(1) == "snapshot, context, open, act, read_rows, find, done"

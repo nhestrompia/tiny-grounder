@@ -362,7 +362,7 @@ class SnapshotOperationsMixin:
 
     # ---- grep-like text find -------------------------------------------------------------
 
-    def find_text(self, text: str, surface: str | None = None, k: int = 8) -> dict[str, Any]:
+    def find_text(self, text: str, surface: str | None = None, k: int = 8, subgoal: str | None = None) -> dict[str, Any]:
         def impl():
             if isinstance(k, bool) or not isinstance(k, int) or not 1 <= k <= 20:
                 raise ServerError("invalid_argument", "k must be an integer between 1 and 20")
@@ -372,10 +372,18 @@ class SnapshotOperationsMixin:
             page = self._extract(state)
             self.views.remember_handles(state, page, text)
             data = find_text_data(state, page, text, k)
+            intent = str(subgoal or text)
+            bindings = []
+            for collection in page.collections:
+                binding = self._binding_for_collection(collection, collection.rows, collection.coverage, intent)
+                if binding is not None and not binding.get("abstain"):
+                    bindings.append({"collection": collection.id, "label": collection.label, **binding})
+            if bindings:
+                data["binding"] = {"subgoal": intent, "collections": bindings}
             return self._envelope(state.id, state.revision, "find", data)
 
         probe = surface if isinstance(surface, str) and surface not in {"current", "active"} else ""
-        return self._call(probe, impl, tool="find", arguments={"text": text, "surface": surface, "k": k})
+        return self._call(probe, impl, tool="find", arguments={"text": text, "surface": surface, "k": k, "subgoal": subgoal})
 
     # ---- inferred-ref act --------------------------------------------------------------
 
@@ -480,15 +488,17 @@ class SnapshotOperationsMixin:
         collection_id, normalized, sql_text = sql_plan
         normalized["scope"] = scope or "traverse"
         out = self.sql_query(state.id, collection_id, sql_text, normalized["scope"], max_pages,
-                             collection_match=normalized["collection_match"])
+                             collection_match=normalized["collection_match"], subgoal=str(sql_plan[1].get("subgoal") or ""))
         return out, normalized
 
     def _read_rows_structured(self, state: Any, page: Any, request: dict[str, Any], cursor: str | None, max_pages: int) -> tuple[dict[str, Any], dict[str, Any]]:
         plan_request = {key: request.get(key) for key in ("collection", "columns", "where", "group_by", "measures", "sort", "limit", "scope")}
         collection_id, normalized = normalize_read_rows_plan(page, state=state, **plan_request)
         plan = [normalized[key] for key in ("columns", "where", "group_by", "measures", "sort", "limit", "scope")]
+        if request.get("subgoal"):
+            normalized["subgoal"] = request.get("subgoal")
         out = self.query(state.id, collection_id, *plan, cursor, max_pages,
-                         collection_match=normalized["collection_match"])
+                         collection_match=normalized["collection_match"], subgoal=str(request.get("subgoal") or ""))
         return out, normalized
 
     def _execute_read_rows(self, state: Any, page: Any, request: dict[str, Any], cursor: str | None, max_pages: int) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -498,6 +508,8 @@ class SnapshotOperationsMixin:
             page, state, request["collection"], request.get("columns"), request.get("where"), request.get("group_by"),
             request.get("measures"), request.get("sort"), request.get("limit"), request.get("scope"), request.get("sql"),
         )
+        if sql_plan is not None and request.get("subgoal"):
+            sql_plan[1]["subgoal"] = request.get("subgoal")
         if sql_plan is not None:
             out, normalized = self._read_rows_sql(state, sql_plan, request.get("scope"), normalized_max_pages)
         else:
@@ -532,15 +544,17 @@ class SnapshotOperationsMixin:
         cursor: str | None = None,
         max_pages: int = DEFAULT_TRAVERSE_MAX_PAGES,
         sql: str | None = None,
+        subgoal: str | None = None,
     ) -> dict[str, Any]:
         arguments = {"collection": collection, "surface": surface, "columns": columns, "where": where, "group_by": group_by,
-                     "measures": measures, "sort": sort, "limit": limit, "scope": scope, "cursor": cursor, "max_pages": max_pages, "sql": sql}
+                     "measures": measures, "sort": sort, "limit": limit, "scope": scope, "cursor": cursor, "max_pages": max_pages, "sql": sql,
+                     "subgoal": subgoal}
 
         def impl():
             state = self._resolve_surface(surface)
             page = self._extract(state)
             self.views.remember_handles(state, page, "")
-            request = {key: arguments[key] for key in ("collection", "columns", "where", "group_by", "measures", "sort", "limit", "scope", "sql")}
+            request = {key: arguments[key] for key in ("collection", "columns", "where", "group_by", "measures", "sort", "limit", "scope", "sql", "subgoal")}
             out, normalized = self._execute_read_rows(state, page, request, cursor, max_pages)
             if "error" in out:
                 out["error"] = enrich_error_payload(out["error"], tool="read_rows", arguments=arguments)

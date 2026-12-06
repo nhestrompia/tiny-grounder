@@ -13,6 +13,7 @@ from grounder_tool.query import QueryError
 from grounder_tool.rankers import ExactRanker, Ranker
 from grounder_tool.server.actions import action_alternatives, REF_ACTION_KEYS, normalise_action
 from grounder_tool.server.adapter import AdapterError, SurfaceAdapter
+from grounder_tool.server.binder import BINDER_ROW_BATCH, Binder, BindingRequest, GoalContext, compact_binding
 from grounder_tool.server.collection_identity import remember_collection_aliases
 from grounder_tool.server.code_mode import run_script
 from grounder_tool.server.completion import corrected_answer_example, interpret_common_done_shape, lenient_answer_value, normalise_done, validate_answer_schema
@@ -56,6 +57,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         max_cursors: int = 32,
         edge_ranker: Any | None = None,
         code_timeout_seconds: float | None = None,
+        binder: Binder | None = None,
+        session_context: GoalContext | None = None,
     ) -> None:
         if hasattr(adapters, "extract"):
             adapters = [adapters]  # type: ignore[list-item]
@@ -77,6 +80,59 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self._action_failures: dict[tuple[str, int, str], dict[str, Any]] = {}
         self.views = ViewService(self._extract, instrument_timing=instrument_timing)
         self.finder = FindService(self._extract, self.views, self.ranker)
+        self.binder = binder
+        self.session_context = session_context or GoalContext()
+
+    # ---- goal context and evidence binding --------------------------------------------
+
+    def context(self, goal: str | None = None, output_schema: dict[str, Any] | None = None,
+                current_date: str | None = None, clear: bool = False) -> dict[str, Any]:
+        def impl():
+            try:
+                self.session_context.update(
+                    goal=goal, output_schema=output_schema, current_date=current_date, clear=bool(clear),
+                )
+            except ValueError as exc:
+                raise ServerError("invalid_argument", str(exc)) from exc
+            data = self.session_context.to_dict()
+            data["binder_configured"] = self.binder is not None
+            data["storage_only_without_binder"] = self.binder is None
+            return self._envelope("", 0, "context", data)
+
+        return self._call("", impl, tool="context", arguments={
+            "goal": goal, "output_schema": output_schema, "current_date": current_date, "clear": clear,
+        })
+
+    @staticmethod
+    def _binding_row(row: Any) -> dict[str, Any]:
+        fields = {}
+        for cell in row.cells:
+            fields[cell.column] = {
+                "text": cell.text, "value": cell.value, "unit": cell.unit or None, "state": dict(cell.state or {}),
+            }
+        return {"key": row.key, "key_quality": row.key_quality, "fields": fields}
+
+    def _binding_for_collection(self, collection: Any, rows: list[Any], coverage: dict[str, Any], subgoal: str = "") -> dict[str, Any] | None:
+        if self.binder is None:
+            return None
+        batch = [self._binding_row(row) for row in rows[:BINDER_ROW_BATCH]]
+        collection_data = {
+            "id": collection.id, "label": collection.label, "kind": collection.kind,
+            "columns": [dict(item) for item in collection.columns], "row_count": len(collection.rows),
+        }
+        request = BindingRequest(
+            goal=self.session_context.goal,
+            subgoal=str(subgoal or ""),
+            output_schema=self.session_context.output_schema,
+            current_date=self.session_context.current_date,
+            collection=collection_data,
+            rows=batch,
+            coverage=dict(coverage or {}),
+        )
+        try:
+            return compact_binding(self.binder.bind(request))
+        except Exception as exc:
+            return {"abstain": True, "reason_code": "binder_error", "reason": f"{type(exc).__name__}: {exc}"}
 
     # ---- envelopes, serialization and errors ----------------------------------------
 

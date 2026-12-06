@@ -63,6 +63,13 @@ GROUNDER_MCP_TOOLS = {  # what grounder-mcp exposes per --profile; the prompt na
     "full": ("snapshot", "open", "act", "read_rows", "find", "run", "done"),
     "small": ("snapshot", "open", "act", "read_rows", "find", "done"),
 }
+
+
+def grounder_mcp_tools(profile: str, goal_context: str = "off") -> tuple[str, ...]:
+    tools = list(GROUNDER_MCP_TOOLS[profile])
+    if goal_context == "on":
+        tools.insert(1, "context")
+    return tuple(tools)
 ARM_CONFIGS = (*BENCH_CONFIGS, GROUNDER_MCP_CONFIG)
 
 
@@ -174,9 +181,9 @@ def new_launch_id(rid: str, *, token: str | None = None) -> str:
     return f"{rid}__{time.strftime('%Y%m%dT%H%M%S')}Z{token or uuid.uuid4().hex[:8]}"
 
 
-def build_prompt(task: Task, config: str, grounder_profile: str = "full") -> str:
+def build_prompt(task: Task, config: str, grounder_profile: str = "full", grounder_context: str = "off") -> str:
     if config == GROUNDER_MCP_CONFIG:
-        tools = ", ".join(GROUNDER_MCP_TOOLS[grounder_profile])
+        tools = ", ".join(grounder_mcp_tools(grounder_profile, grounder_context))
         tool_hint = ""
     else:
         tools = ", ".join(tools_for(config))
@@ -224,7 +231,7 @@ ORACLE_PATHS: dict[str, list[dict[str, Any]]] = {}  # task id -> scripted path, 
 
 def server_argv(task: Task, config: str, ranker: str, model_dir: Path, log: Path, max_calls: int, observe: bool,
                 har: Path | None = None, replay_miss: str = "stub", edge_ranker: str = "rules",
-                grounder_profile: str = "full") -> list[str]:
+                grounder_profile: str = "full", grounder_binder: str = "none", grounder_context: str = "off") -> list[str]:
     if config == GROUNDER_MCP_CONFIG:
         if har is not None:
             raise ValueError(f"{GROUNDER_MCP_CONFIG} does not replay frozen HAR snapshots")
@@ -232,7 +239,7 @@ def server_argv(task: Task, config: str, ranker: str, model_dir: Path, log: Path
             grounder_mcp_executable(), "--goal", task.goal, "--start-url", task.start_url,
             "--log", str(log), "--check", json.dumps(task.check), "--task-id", task.id,
             "--max-calls", str(max_calls), "--no-desktop", "--edge-ranker", edge_ranker,
-            "--profile", grounder_profile,
+            "--profile", grounder_profile, "--binder", grounder_binder, "--goal-context", grounder_context,
         ]
         if task.answer_regex:
             argv += ["--answer-regex", task.answer_regex]
@@ -527,7 +534,7 @@ def run_path(out: Path, rid: str) -> Path:
 def execute(agent: Agent, task: Task, config: str, repeat: int, out: Path, ranker: str, model_dir: Path,
             timeout: int, max_calls: int, observe: bool, effort: str | None, *, arm: str | None = None,
             live: bool = False, replay_miss: str = "stub", edge_ranker: str = "rules",
-            grounder_profile: str = "full") -> dict[str, Any]:
+            grounder_profile: str = "full", grounder_binder: str = "none", grounder_context: str = "off") -> dict[str, Any]:
     """Run one (agent, task, arm, repeat) and return its merged record (also written to OUT/logs). `arm` labels the
     record (default: the config name); `ranker` is the spec the server uses."""
     arm = arm or config
@@ -542,8 +549,8 @@ def execute(agent: Agent, task: Task, config: str, repeat: int, out: Path, ranke
     if har is not None and not har.exists():
         raise FileNotFoundError(f"task {task.id}: snapshot {har} missing (record it with tools.bench_v2, or pass --live)")
     argv = server_argv(task, config, resolve_ranker_spec(ranker), model_dir.resolve(), server_log, max_calls, observe, har,
-                       replay_miss, edge_ranker, grounder_profile)
-    prompt = build_prompt(task, config, grounder_profile)
+                       replay_miss, edge_ranker, grounder_profile, grounder_binder, grounder_context)
+    prompt = build_prompt(task, config, grounder_profile, grounder_context)
     env = {**os.environ, "PYTHONPATH": str(REPO)}
     started = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="cli-bench-") as tmp:
@@ -580,6 +587,7 @@ def execute(agent: Agent, task: Task, config: str, repeat: int, out: Path, ranke
         "run_id": rid, "launch_id": launch_id,
         "agent": agent.name, "agent_kind": agent.kind, "model": agent.model, "config": config, "arm": arm,
         "task_id": task.id, "site": task.site or site_of(task.start_url), "family": task.family, "tags": list(task.tags), "repeat": repeat, "ranker": ranker,
+        "grounder_binder": grounder_binder, "grounder_context": grounder_context,
         "success": bool(summary["success"]), "check_ok": bool(summary.get("check_ok", summary["success"])),
         "answer_ok": bool(summary.get("answer_ok", True)), "done_called": bool(summary["done_called"]),
         "replay": bool(summary.get("replay")), "replay_requests": summary.get("replay_requests", 0),
@@ -627,6 +635,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--grounder-profile", choices=("full", "small"), default="full",
                    help="grounder-mcp tool profile; small matches the local small-model bench (no run tool)")
     p.add_argument("--edge-ranker", default="rules", help="grounder navigation edge ranker: rules or ettin:<model-dir> (default rules)")
+    p.add_argument("--grounder-binder", default="none", help="grounder evidence binder: none or oracle:<labels.json> (default none)")
+    p.add_argument("--grounder-context", choices=("on", "off"), default="off", help="expose/seed session goal context in grounder-mcp (default off)")
     args = p.parse_args(argv)
 
     agents = [parse_agent(a) for a in args.agents]
@@ -672,7 +682,8 @@ def main(argv: list[str] | None = None) -> int:
         a, t, arm, label, r = job
         return execute(a, t, arm.config, r, out, arm.ranker or args.ranker, model_dir, args.timeout, args.max_calls,
                        not args.no_observe, args.effort, arm=label, live=args.live, replay_miss=args.replay_miss, edge_ranker=args.edge_ranker,
-                       grounder_profile=args.grounder_profile)
+                       grounder_profile=args.grounder_profile, grounder_binder=args.grounder_binder,
+                       grounder_context=args.grounder_context)
 
     done = 0
     with cf.ThreadPoolExecutor(max_workers=max(1, args.parallel)) as pool:
