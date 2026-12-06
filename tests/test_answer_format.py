@@ -28,7 +28,7 @@ def make_collection(rows: list[Row] | None = None) -> Collection:
             Row("r1", key_quality="source_id", cells=[
                 cell("product", "Example frame"),
                 cell("dimensions", '40.64 cm x 60.96 cm'),
-                cell("option", "Mist 16*24"),
+                cell("option", "Slate 12*18"),
                 cell("rating", "65%", 3.25, "stars", {"percent": 65, "of": 5}),
                 cell("price", "$41.99", 41.99, "$", {"currency": "USD"}),
             ])
@@ -104,7 +104,7 @@ def test_trailing_shared_dimension_unit_is_recognized():
     dimension = entry(analyze_collection(collection, "Get the size"), "dimensions")["dimension"]
     assert dimension["width"]["unit"] == "in"
     assert dimension["height"]["unit"] == "in"
-    plain_rows = [Row("r1", cells=[cell("dimensions", "Mist 16*24")])]
+    plain_rows = [Row("r1", cells=[cell("dimensions", "Slate 12*18")])]
     plain = Collection(
         "c1", "table", "Products", columns=[{"id": "dimensions", "label": "Dimensions"}], rows=plain_rows,
         coverage={"seen": 1, "total": 1, "complete": True},
@@ -152,9 +152,9 @@ def test_exact_option_string_is_preserved_and_shortening_is_flagged():
     schema = {"properties": {"retrieved_data": {"type": "array", "items": {"type": "string"}}}}
     analysis = analyze_collection(make_collection(), "Get the exact color option", schema)
     option = entry(analysis, "option")
-    assert option["exact"] == "Mist 16*24"
-    assert option["preferred"] == "Mist 16*24"
-    assert option["source"]["shortened_form"] == "Mist"
+    assert option["exact"] == "Slate 12*18"
+    assert option["preferred"] == "Slate 12*18"
+    assert option["source"]["shortened_form"] == "Slate"
     assert option["source"]["drops_characters"] is True
 
 
@@ -213,10 +213,10 @@ def test_money_exposes_numeric_currency_and_formatted_forms():
 
 
 def test_no_cue_means_no_preference_but_exact_and_typed_remain():
-    rows = [Row("r1", cells=[cell("option", "Mist 16*24")])]
+    rows = [Row("r1", cells=[cell("option", "Slate 12*18")])]
     analysis = analyze_collection(make_collection(rows), "Which option?", {"type": "object"})
     option = entry(analysis, "option")
-    assert option["exact"] == "Mist 16*24"
+    assert option["exact"] == "Slate 12*18"
     assert option["typed"]["kind"] == "string"
     assert "preferred" not in option
 
@@ -246,37 +246,37 @@ def test_flag_off_and_no_context_leave_responses_identical():
 
 
 def test_shortened_exact_source_gets_nonblocking_done_note():
-    rows = [Row("r1", cells=[cell("option", "Mist 16*24")])]
+    rows = [Row("r1", cells=[cell("option", "Slate 12*18")])]
     schema = {"properties": {"retrieved_data": {"type": "array", "items": {"type": "string"}}}}
     core = core_for(make_collection(rows), goal="Get the exact color option", schema=schema)
     out = core.read_rows("c1", columns=["option"], scope="visible")
     assert "error" not in out, out
-    done = core.done({"answered": {"retrieved_data": ["Mist"]}}, schema)
+    done = core.done({"answered": {"retrieved_data": ["Slate"]}}, schema)
     assert done["data"]["acknowledged"] is True
     notes = done["data"]["answer_format_notes"]
     assert notes[0]["kind"] == "shortened_exact"
-    assert "Mist 16*24" in notes[0]["message"]
+    assert "Slate 12*18" in notes[0]["message"]
     core.close()
 
 
 def test_exact_match_to_one_row_is_not_flagged_as_prefix_of_another():
     rows = [
-        Row("r1", cells=[cell("option", "Mist")]),
-        Row("r2", cells=[cell("option", "Mist 16*24")]),
+        Row("r1", cells=[cell("option", "Slate")]),
+        Row("r2", cells=[cell("option", "Slate 12*18")]),
     ]
     schema = {"properties": {"retrieved_data": {"type": "array", "items": {"type": "string"}}}}
     core = core_for(make_collection(rows), goal="Get the exact color option", schema=schema)
     assert "error" not in core.read_rows("c1", columns=["option"], scope="visible")
-    done = core.done({"answered": {"retrieved_data": ["Mist"]}}, schema)
+    done = core.done({"answered": {"retrieved_data": ["Slate"]}}, schema)
     assert "answer_format_notes" not in done["data"]
     core.close()
 
 def test_punctuation_exact_match_gets_nonblocking_done_note():
-    rows = [Row("r1", cells=[cell("option", "Mist 16*24")])]
+    rows = [Row("r1", cells=[cell("option", "Slate 12*18")])]
     schema = {"properties": {"retrieved_data": {"type": "array", "items": {"type": "string"}}}}
     core = core_for(make_collection(rows), goal="Get the exact color option", schema=schema)
     assert "error" not in core.read_rows("c1", columns=["option"], scope="visible")
-    done = core.done({"answered": {"retrieved_data": ["Mist 16 24"]}}, schema)
+    done = core.done({"answered": {"retrieved_data": ["Slate 12 18"]}}, schema)
     assert done["data"]["answer_format_notes"][0]["kind"] == "inexact_exact"
     core.close()
 

@@ -105,7 +105,7 @@ Benchmark defaults preserve existing behavior. Any measurement must opt in expli
 - inches requested from centimeter source evidence;
 - unconverted and converted unitless dimension answers in `done`;
 - rating percent versus raw-scale cues;
-- exact strings with punctuation and duplication preserved (`Mist 16*24`, doubled-token-like strings);
+- exact strings with punctuation and duplication preserved (`Slate 12*18`, doubled-token-like strings);
 - punctuation/case-normalized exact-string notes;
 - exact match to one row not being flagged as a prefix of another row;
 - money forms;
