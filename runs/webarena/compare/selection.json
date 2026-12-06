@@ -1,0 +1,87 @@
+{
+ "seed": 20261206,
+ "source": "runs/webarena/explore128/tasks.yaml",
+ "split": "dev-only frozen subset; no TEST-split tasks",
+ "algorithm": "random.Random(seed).sample without replacement per stratum in the order shopping:retrieve, shopping:navigate, shopping_admin:retrieve, shopping_admin:navigate; then rng.choice of the three 3-task strata and rng.choice of its remaining tasks",
+ "base_counts": {
+  "shopping:retrieve": 3,
+  "shopping:navigate": 3,
+  "shopping_admin:retrieve": 3,
+  "shopping_admin:navigate": 2
+ },
+ "extra_stratum": "shopping:retrieve",
+ "tasks": [
+  {
+   "id": "wa-387",
+   "stratum": "shopping:retrieve",
+   "part": "base",
+   "order": 1
+  },
+  {
+   "id": "wa-149",
+   "stratum": "shopping:retrieve",
+   "part": "base",
+   "order": 2
+  },
+  {
+   "id": "wa-282",
+   "stratum": "shopping:retrieve",
+   "part": "base",
+   "order": 3
+  },
+  {
+   "id": "wa-300",
+   "stratum": "shopping:navigate",
+   "part": "base",
+   "order": 4
+  },
+  {
+   "id": "wa-273",
+   "stratum": "shopping:navigate",
+   "part": "base",
+   "order": 5
+  },
+  {
+   "id": "wa-284",
+   "stratum": "shopping:navigate",
+   "part": "base",
+   "order": 6
+  },
+  {
+   "id": "wa-210",
+   "stratum": "shopping_admin:retrieve",
+   "part": "base",
+   "order": 7
+  },
+  {
+   "id": "wa-213",
+   "stratum": "shopping_admin:retrieve",
+   "part": "base",
+   "order": 8
+  },
+  {
+   "id": "wa-202",
+   "stratum": "shopping_admin:retrieve",
+   "part": "base",
+   "order": 9
+  },
+  {
+   "id": "wa-704",
+   "stratum": "shopping_admin:navigate",
+   "part": "base",
+   "order": 10
+  },
+  {
+   "id": "wa-705",
+   "stratum": "shopping_admin:navigate",
+   "part": "base",
+   "order": 11
+  },
+  {
+   "id": "wa-793",
+   "stratum": "shopping:retrieve",
+   "part": "extra",
+   "order": 12
+  }
+ ]
+}

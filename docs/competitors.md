@@ -1,5 +1,59 @@
 # Competitor benchmark arms
 
+## WebArena compare arms (2026-12)
+
+The WebArena head-to-head in `runs/webarena/compare/` uses these six arms. Every arm
+attaches to the same benchmark-owned Playwright Chromium through its CDP endpoint, so
+per-attempt state reset, HAR/network capture for the official WebArena scorer, and
+storage-state login are identical across arms.
+
+| Arm | Package (exact pin, npm published) | Attach method | View / notes |
+|---|---|---|---|
+| `grounder` | grounder-mcp, small profile, goal context off, binder none | native owner browser | Product default: `snapshot`, `open`, `act`, `read_rows`, `find`, `done`. |
+| `pw-mcp` | `@playwright/mcp@0.0.86` (2026-11-18) | `--cdp-endpoint ENDPOINT --timeout-settle 0` | Stock tools, automatic snapshots. |
+| `pw-mcp-compact` | `@playwright/mcp@0.0.86` | same + `--snapshot-mode none` | Prompt recommends `browser_snapshot(depth=3)` and `browser_find(text)`; no automatic view. |
+| `agent-browser` | `agent-browser@0.45.0` (2026-11-25) | own MCP server: `agent-browser mcp --config EMPTY_JSON` with env `AGENT_BROWSER_CDP=ENDPOINT`, unique `AGENT_BROWSER_SESSION`/`AGENT_BROWSER_NAMESPACE`/`AGENT_BROWSER_SOCKET_DIR`, `AGENT_BROWSER_NO_VERSION_CHECK=1` | 33 tools. `snapshot` refs are `@eN`; use `open(url)` to navigate. Session names must be short (AF_UNIX socket path limit). |
+| `wdio-mcp` | `@wdio/mcp@4.3.0` (2026-12-02) | harness starts pinned ChromeDriver 159.0.8154.6 (`--port=N --allowed-origins=*`), then calls the hidden `start_session` once with `provider: "external"`, webdriverConfig pointing at that ChromeDriver, and `goog:chromeOptions.debuggerAddress` = owner CDP endpoint | 15 tools. `snapshot` refs are `eN`; `navigate(url)`, `click_element`, `set_value`, `perform_actions`. The initial BiDi session binds to `about:blank`; the first `navigate` rebinds it to the real page, so agents should navigate before relying on tab state. |
+| `cdt-mcp` | `chrome-devtools-mcp@1.15.0` (2026-12-02) | `chrome-devtools-mcp --browserUrl ENDPOINT` | 32 tools. `list_pages` shows the owner page pre-selected; pass its numeric `pageId` where required. `take_snapshot` returns `uid` refs for `click`/`fill`/`fill_form`. |
+
+Install once (exact pins, then everything runs offline):
+
+```sh
+npm install --prefix .cache/competitors --save-exact @playwright/mcp@0.0.86 agent-browser@0.45.0 @wdio/mcp@4.3.0 chrome-devtools-mcp@1.15.0
+```
+
+Version-pin caveat: `@playwright/mcp@0.0.86` meets the two-week supply-chain gate.
+`agent-browser@0.45.0` (11 days), `@wdio/mcp@4.3.0` and `chrome-devtools-mcp@1.15.0`
+(4 days) were explicitly requested for this comparison and are documented exceptions
+to that gate; publish dates are recorded in `demo/competitor_specs.py`. ChromeDriver is
+a WebDriver bridge binary pinned by sha256, not a browser download: it attaches to the
+benchmark Chromium via `debuggerAddress` and never launches or resolves a browser itself.
+
+Known caveats per arm:
+
+- Stock surfaces minus host-level escape hatches: Playwright's Node-side
+  `browser_run_code*`, wdio `start_session`/`save_code`/`enable_tools` and cdt
+  `set_logpoints` are hidden (harness owns setup, or host/file access). In-page
+  JavaScript evaluation stays visible (`browser_evaluate`, `agent_browser_eval`,
+  `execute_script`, `evaluate_script`), matching the explore128 pw-mcp baseline;
+  grounder runs its default `full` profile with its sandboxed `run`. WebArena compare
+  tasks do not enforce click safety (agents follow each task's own rules), so in-page
+  evaluation does not bypass a check those tasks rely on.
+- Single-tab and single-context everywhere: tab creation, new pages, isolated
+  contexts, relaunch/capture/headed/extraArgs, provider/engine overrides, foreign
+  agent-browser session names, cdt host file paths (except `upload_file`), and cdt
+  `initScript` are rejected with a tool error.
+- wdio-mcp binds its first BiDi context to `about:blank` at attach time; the first
+  `navigate` call rebinds to the real page. Verification navigates before snapshotting.
+- cdt-mcp `1.15.0` tool schemas are pageless in `list_pages` output ordering but
+  `pageId`-bearing tools still require the numeric id from `list_pages`.
+- agent-browser daemon processes can outlive a run; the harness owns socket cleanup
+  per attempt through its unique namespace directory.
+
+The remainder of this file documents the original (2026-11) competitor study with
+`@playwright/mcp@0.0.84` and `agent-browser@0.41.2`; flags and semantics there still
+apply except where the compare section above supersedes versions.
+
 The binaries are `@playwright/mcp@0.0.84` (published 2026-10-31) and
 `agent-browser@0.41.2` (published 2026-11-03). Both predate the 2026-11-21
 implementation by more than two weeks. The implementation checked their shipped
