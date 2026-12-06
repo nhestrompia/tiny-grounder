@@ -530,7 +530,7 @@ def cmd_score(args: argparse.Namespace) -> None:
         if not tid.startswith("wa-"):
             continue
         har = f.with_suffix(".har")
-        net = f.with_suffix(".net.jsonl")
+        net = logs / f"{rec.get('launch_id') or f.stem}.net.jsonl"  # immutable per-launch logs carry a launch id
         if net.exists() and not har.exists():  # the server's incremental trace -> a HAR for the official evaluator
             entries = [json.loads(x) for x in net.read_text().splitlines() if x.strip()]
             har.write_text(json.dumps({"log": {"version": "1.2", "creator": {"name": "tiny-grounder", "version": "1"},

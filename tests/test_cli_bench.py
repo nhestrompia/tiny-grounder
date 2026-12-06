@@ -406,12 +406,12 @@ def test_schema_task_without_done_is_not_counted_answer_complete(make) -> None:
     assert summary["done_called"] is False and summary["answer_ok"] is False and summary["success"] is False
 
 
-def test_grounder_prompt_names_only_the_new_five_tool_surface() -> None:
+def test_grounder_prompt_names_exactly_the_exposed_tool_surface() -> None:
     prompt = cli_bench.build_prompt(task(), cli_bench.GROUNDER_MCP_CONFIG)
     listed = re.search(r"MCP server \(([^)]+)\)", prompt)
     assert listed is not None
-    assert listed.group(1) == "snapshot, open, act, read_rows, done"
-    for legacy in ("surfaces", "observe", "find", "wait_for", "query"):
+    assert listed.group(1) == "snapshot, open, act, read_rows, find, run, done"
+    for legacy in ("surfaces", "observe", "wait_for", "query"):
         assert f"mcp__ui__{legacy}" not in prompt
     assert "locating controls" not in prompt and "no particular sequence" not in prompt
 
@@ -461,3 +461,15 @@ def test_results_report_accounts_cold_start_failures_separately():
     }
     text = results_table([run])
     assert "MCP ready in 0/1 run(s), with 1 cold-start failure(s)" in text
+
+
+def test_grounder_profile_controls_server_flag_and_prompt_tool_list(tmp_path: Path) -> None:
+    from grounder_tool.server.mcp_app import parse_args as grounder_parse_args
+
+    argv = cli_bench.server_argv(task(), cli_bench.GROUNDER_MCP_CONFIG, "", tmp_path, tmp_path / "s.jsonl", 40,
+                                 True, grounder_profile="small")
+    assert grounder_parse_args(argv[1:]).profile == "small"
+    small = cli_bench.build_prompt(task(), cli_bench.GROUNDER_MCP_CONFIG, "small")
+    assert "snapshot, open, act, read_rows, find, done" in small and "run" not in small.split("(")[1].split(")")[0]
+    full = cli_bench.build_prompt(task(), cli_bench.GROUNDER_MCP_CONFIG)
+    assert "find, run, done" in full

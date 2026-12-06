@@ -255,3 +255,21 @@ def test_run_sh_freezes_required_harness_policies() -> None:
     assert "sleep 1800" in text and "seq 1 24" in text
     assert "audit-run" in text and "official scorer failed" in text
     assert "EXPLORE128_ENABLE_ETTIN" in text and "grounder+ettin" in text
+
+
+def test_scorer_builds_the_har_from_the_launch_id_network_log(tmp_path, monkeypatch) -> None:
+    import argparse
+    import json as _json
+    from types import SimpleNamespace
+
+    import tools.webarena as webarena
+
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    rid, launch = "a__grounder__wa-7__0", "a__grounder__wa-7__0__20261206T000000Zabc"
+    (logs / f"{rid}.json").write_text(_json.dumps({"task": "wa-7", "launch_id": launch, "answer": ""}))
+    (logs / f"{launch}.net.jsonl").write_text(_json.dumps({"request": {"url": "http://x"}}) + "\n")
+    monkeypatch.setattr(webarena.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""))
+    webarena.cmd_score(argparse.Namespace(out=str(tmp_path)))
+    har = _json.loads((logs / f"{rid}.har").read_text())
+    assert har["log"]["entries"] == [{"request": {"url": "http://x"}}]
