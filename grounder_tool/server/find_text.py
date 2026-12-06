@@ -57,6 +57,8 @@ def _navigation_matches(state: SurfaceState, page: Page, text: str, limit: int) 
         leaf_score = _text_score(text, entry.path[-1])
         path_score = _text_score(text, haystack) * 0.9
         score = max(leaf_score, path_score) if ">" in text else leaf_score
+        if ">" not in text:
+            score = min(score, 89.0)
         if not score and path_score:
             score = min(35.0, path_score * 0.35)
         if score:
@@ -64,8 +66,9 @@ def _navigation_matches(state: SurfaceState, page: Page, text: str, limit: int) 
     if not scored and entries:
         near = nearest_path_matches((text,), entries, k=limit)
         scored = [
-            (max(8.0, item.leaf_score * 35.0), DiscoveredPath(item.path, item.edge))
+            (min(35.0, item.score * 0.5), DiscoveredPath(item.path, item.edge))
             for item in near
+            if item.score >= 40.0 or item.leaf_score >= 0.5
         ]
     scored.sort(key=lambda item: (-item[0], len(item[1].path), item[1].path))
     out = []
@@ -148,7 +151,12 @@ def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[s
                 controls.append(match)
     navigation = _navigation_matches(state, page, query, max(3, k // 2))
     rows = _row_matches(state, page, query, k)
-    ranked = sorted([*controls, *navigation, *rows], key=lambda item: -float(item["score"]))
+    type_rank = {"control": 0, "row": 1, "navigation": 2}
+    ranked = sorted(
+        [*controls, *navigation, *rows],
+        key=lambda item: (-float(item["score"]), type_rank.get(str(item["type"]), 3), str(item.get("text") or "")),
+    )
+    ranked = [item for item in ranked if float(item["score"]) >= 12.0]
     strong = [item for item in ranked if float(item["score"]) >= 40]
     matches = (strong or ranked)[:k]
     status = "ok" if strong else "near_matches" if matches else "absent"

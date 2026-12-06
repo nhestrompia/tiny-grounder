@@ -576,16 +576,38 @@
     return a ? hrefOf(a) : "";
   }
 
+
+  function currencyCodeForSymbol(symbol) {
+    if (symbol === "€") return "EUR";
+    if (symbol === "£") return "GBP";
+    if (symbol === "₹") return "INR";
+    if (symbol === "₩") return "KRW";
+    if (symbol === "₽") return "RUB";
+    const documentLocale = flat(document.documentElement.getAttribute("lang"));
+    const locale = documentLocale.includes("-") ? documentLocale : (flat(navigator.language) || documentLocale);
+    const region = (locale.split("-")[1] || "").toUpperCase();
+    if (symbol === "$") {
+      return { US: "USD", CA: "CAD", AU: "AUD", NZ: "NZD", HK: "HKD", SG: "SGD" }[region] || "";
+    }
+    if (symbol === "¥") {
+      if (region === "JP") return "JPY";
+      if (region === "CN") return "CNY";
+    }
+    return "";
+  }
+
   function parseNumberUnit(text) {
     const s = flat(text);
-    let m = s.match(/([$€£¥])\s*(-?\d[\d,]*(?:\.\d+)?)/) || s.match(/(-?\d[\d,]*(?:\.\d+)?)\s*([$€£¥])/);
+    let m = s.match(/([$€£¥₹₩₽])\s*(-?\d[\d,]*(?:\.\d+)?)/) || s.match(/(-?\d[\d,]*(?:\.\d+)?)\s*([$€£¥₹₩₽])/);
     if (m) {
-      const currency = m[1].match(/[$€£¥]/) ? m[1] : m[2];
-      const number = m[1].match(/[$€£¥]/) ? m[2] : m[1];
+      const currency = m[1].match(/[$€£¥₹₩₽]/) ? m[1] : m[2];
+      const number = m[1].match(/[$€£¥₹₩₽]/) ? m[2] : m[1];
       return { value: parseFloat(number.replace(/,/g, "")), unit: currency };
     }
     m = s.match(/(-?\d[\d,]*(?:\.\d+)?)\s*%/);
     if (m) return { value: parseFloat(m[1].replace(/,/g, "")), unit: "%" };
+    m = s.match(/^(-?\d[\d,]*(?:\.\d+)?)\s*(mm|cm|m|km|in|inch|inches|ft|foot|feet|oz|lb|lbs|g|kg|ml|l)\b\.?$/i);
+    if (m) return { value: parseFloat(m[1].replace(/,/g, "")), unit: m[2].toLowerCase() };
     if (/^-?\d[\d,]*(?:\.\d+)?$/.test(s)) return { value: parseFloat(s.replace(/,/g, "")), unit: "" };
     return { value: null, unit: "" };
   }
@@ -677,9 +699,11 @@
   }
 
   function makeCell(column, cellNode, idByNode) {
-    let text = clip(flat(cellNode.textContent), 160);
+    let text = flat(cellNode.textContent);
     let { value, unit } = parseNumberUnit(text);
     let state = {};
+    const currency = currencyCodeForSymbol(unit);
+    if (currency) state.currency = currency;
     if (cellNode.childElementCount === 0) {
       return { column, text, value, unit, state, ref: null, href: "", __refs: [] };
     }
@@ -695,7 +719,7 @@
     }
     const rating = ratingInfo(cellNode);
     if (rating) {
-      if (rating.text) text = clip(rating.text, 160);
+      if (rating.text) text = rating.text;
       value = rating.value;
       unit = "stars";
       state = { ...state, ...rating.state };
@@ -971,11 +995,113 @@
     return [...container.querySelectorAll(selectors)].some((node) => isVisible(node));
   }
 
+
+  function definitionListOptions(node) {
+    const pairs = [];
+    for (const list of node.querySelectorAll ? node.querySelectorAll("dl") : []) {
+      let terms = [];
+      for (const child of [...list.children]) {
+        const text = flat(child.textContent).replace(/\s*:\s*$/, "");
+        if (child.tagName === "DT") {
+          if (text) terms.push(text);
+        } else if (child.tagName === "DD" && terms.length && text) {
+          for (const term of terms) pairs.push({ term, value: text });
+          terms = [];
+        }
+      }
+    }
+    const seen = new Set();
+    return pairs.filter(({ term, value }) => {
+      const key = `${term.toLowerCase()}\u0000${value.toLowerCase()}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+
+  function optionColumnId(term) {
+    const slug = flat(term).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    return `option-${slug || "value"}`;
+  }
+
+  function appendDefinitionOptions(cellNode, cells, ids, columns) {
+    for (const { term, value } of definitionListOptions(cellNode)) {
+      let id = optionColumnId(term);
+      let suffix = 2;
+      while (ids.includes(id) && columns[ids.indexOf(id)].label !== term) {
+        id = `${optionColumnId(term)}-${suffix++}`;
+      }
+      if (!ids.includes(id)) {
+        ids.push(id);
+        columns.push({ id, label: term });
+      }
+      const parsed = parseNumberUnit(value);
+      cells.push({
+        column: id,
+        text: value,
+        value: parsed.value,
+        unit: parsed.unit,
+        state: { option: term },
+        ref: null,
+        href: "",
+      });
+    }
+  }
+
+  function keyValueEntries(table) {
+    if (table.tagName !== "TABLE" || table.querySelector("table")) return [];
+    const rows = [...table.querySelectorAll("tr")].filter((row) => row.closest("table") === table && isVisible(row));
+    if (rows.length < 2) return [];
+    const entries = rows.map((row) => rowCells(row, false)).filter((cells) => cells.length === 2);
+    if (entries.length < 2 || entries.length / rows.length < 0.75) return [];
+    const keyed = entries.filter(([name, value]) => name.tagName === "TH" && value.tagName === "TD");
+    if (keyed.length / entries.length < 0.75) return [];
+    return keyed;
+  }
+
+  function footerKeyValueEntries(table) {
+    if (table.tagName !== "TABLE") return [];
+    const rows = [...table.querySelectorAll("tfoot tr")].filter((row) => row.closest("table") === table && isVisible(row));
+    if (rows.length < 2) return [];
+    const entries = rows.map((row) => rowCells(row, false)).filter((cells) => cells.length === 2);
+    const keyed = entries.filter(([name, value]) => name.tagName === "TH" && value.tagName === "TD");
+    return keyed.length >= 2 && keyed.length / rows.length >= 0.75 ? keyed : [];
+  }
+
+  function keyValueCollection(table, index, entries, truncated, label = "", idSuffix = "") {
+    const used = new Set();
+    const rows = [];
+    entries.forEach(([nameNode, valueNode], index) => {
+      const name = flat(nameNode.textContent);
+      const value = makeCell("value", valueNode, idByNode);
+      delete value.__refs;
+      rows.push({
+        key: uniqueRowKey(name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || `field-${index + 1}`, "source_id", used),
+        key_quality: "source_id",
+        cells: [{ column: "field", text: name, value: null, unit: "", state: {}, ref: null, href: "" }, value],
+        actions: [],
+      });
+    });
+    return {
+      id: `table-${index}${idSuffix}`,
+      kind: "key_value",
+      label: label || labelForCollection(table),
+      columns: [{ id: "field", label: "Field" }, { id: "value", label: "Value" }],
+      rows,
+      coverage: { seen: rows.length, total: rows.length, complete: !truncated, state: "loaded" },
+      pager: { next_ref: null, prev_ref: null, page_label: "" },
+      sort: "",
+      filter: "",
+    };
+  }
+
   function tableCollection(table, index, idByNode, truncated) {
     const role = (table.getAttribute("role") || "").toLowerCase();
     const aria = ["table", "grid", "treegrid"].includes(role);
     if (!isVisible(table)) return null;
     const loading = loadingNear(table);
+    const keyValues = keyValueEntries(table);
+    if (keyValues.length) return keyValueCollection(table, index, keyValues, truncated);
     const { rows, grid, maxCols } = buildTableGrid(table, aria);
     if (!rows.length || !maxCols || isLayoutTable(table, rows, grid, maxCols)) return null;
     const headerCount = leadingHeaderRows(rows, grid);
@@ -1019,7 +1145,9 @@
         if (!obj || (c > 0 && arr[c - 1] === obj)) {
           cells.push({ column: ids[c], text: "", value: null, unit: "", state: {}, ref: null, href: "" });
         } else {
-          cells.push(makeCell(ids[c], obj.node, idByNode));
+          const cell = makeCell(ids[c], obj.node, idByNode);
+          cells.push(cell);
+          appendDefinitionOptions(obj.node, cells, ids, columns);
         }
       }
       const rowActions = [];
@@ -1117,8 +1245,8 @@
   function cardFields(card) {
     const fields = [];
     const usedNodes = new Set();
-    const add = (id, label, node, text, extra = {}, textLimit = 160) => {
-      text = clip(text, textLimit);
+    const add = (id, label, node, text, extra = {}) => {
+      text = flat(text);
       if (!node || (!text && (extra.value === null || extra.value === undefined))) return;
       fields.push({ id, label, node, text, value: null, unit: "", state: {}, ...extra });
       usedNodes.add(node);
@@ -1135,7 +1263,8 @@
     if (priceNode) {
       const raw = nodeText(priceNode) || priceNode.getAttribute("data-price-amount") || "";
       const parsed = parseNumberUnit(raw);
-      add("price", "Price", priceNode, raw, { value: parsed.value, unit: parsed.unit });
+      const currency = currencyCodeForSymbol(parsed.unit);
+      add("price", "Price", priceNode, raw, { value: parsed.value, unit: parsed.unit, state: currency ? { currency } : {} });
     }
     const rating = ratingInfo(card);
     if (rating && (rating.value !== null || rating.text)) {
@@ -1155,7 +1284,7 @@
     const contentNode = card.querySelector('.review-content,[itemprop="reviewBody"],[class*="review-body"]');
     if (contentNode && isVisible(contentNode) && !usedNodes.has(contentNode)) {
       const text = nodeText(contentNode);
-      if (text) add("content", "Content", contentNode, text, {}, 500);
+      if (text) add("content", "Content", contentNode, text);
     }
     if (!fields.length) {
       const text = clip(nodeText(card), 240);
@@ -1251,12 +1380,13 @@
         const refs = refsIn(candidate.node, idByNode);
         const parsed = parseNumberUnit(candidate.text);
         const textual = ["content", "description", "body", "summary", "text"].includes(id);
+        const currency = currencyCodeForSymbol(textual ? "" : parsed.unit);
         row.cells.push({
           column: id,
-          text: clip(candidate.text, 500),
+          text: flat(candidate.text),
           value: textual ? null : parsed.value,
           unit: textual ? "" : parsed.unit,
-          state: {},
+          state: currency ? { currency } : {},
           ref: refs.length ? refs[0] : null,
           href: firstHrefIn(candidate.node),
         });
@@ -1304,6 +1434,13 @@
     return id.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
   }
 
+
+  function reviewEvidenceIn(item) {
+    const content = item.querySelector('.review-content,[itemprop="reviewBody"],[class*="review-body"],[itemtype*="Review"]');
+    if (!content) return false;
+    return !!item.querySelector('.rating-result,[class*="author"],[itemprop="author"],time,[class*="date"]');
+  }
+
   function detectCardCollections(idByNode, truncated) {
     const collections = [];
     const usedItems = [];
@@ -1319,8 +1456,7 @@
       }
       const scopePager = pagerFor(container, idByNode);
       const pagerEvidence = scopePager.next_ref !== null || scopePager.prev_ref !== null || scopePager.page_label !== "";
-      const minimumItems = pagerEvidence ? 1 : 3;
-      const matches = [...groups.values()].filter((items) => items.length >= minimumItems)
+      const matches = [...groups.values()].filter((items) => items.length >= 2)
         .sort((a, b) => b.length - a.length);
       for (const items of matches) {
         if (items.some((item) => usedItems.some((used) => used === item || used.contains(item)))) continue;
@@ -1328,10 +1464,12 @@
         const usedKeys = new Set();
         const parsed = items.map((item, index) => cardRow(item, index, idByNode, usedKeys));
         const rows = parsed.map((p) => p.row).filter((row) => row.cells.length);
+        const reviewEvidence = items.some(reviewEvidenceIn);
+        const minimumItems = pagerEvidence ? 1 : reviewEvidence ? 2 : 3;
         if (rows.length < minimumItems) continue;
         if (items.length < 3) {
           const stronglyStructured = rows.every((row) => row.cells.filter((cell) => cell.column !== "text").length >= 2);
-          if (!pagerEvidence || !stronglyStructured) continue;
+          if (!(pagerEvidence || reviewEvidence) || !stronglyStructured) continue;
           if (items.some((item) => item.matches('ol,ul,[role="list"]') || item.querySelector('ol,ul,[role="list"]'))) continue;
         }
         const columnIds = [];
@@ -1553,6 +1691,10 @@
     try {
       const collection = tableCollection(table, index + 1, idByNode, truncated);
       if (collection) tableCollections.push(collection);
+      const footerEntries = footerKeyValueEntries(table);
+      if (footerEntries.length && collection) {
+        tableCollections.push(keyValueCollection(table, index + 1, footerEntries, truncated, `${collection.label} Totals`, "-totals"));
+      }
     } catch (e) {
       // Collection extraction is additive; a malformed table must not affect elements.
     }

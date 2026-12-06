@@ -193,7 +193,7 @@ class Collection:
     """A table, grid, card list or list whose rows survive compression as tuples."""
 
     id: str
-    kind: Literal["table", "grid", "cards", "list"]
+    kind: Literal["table", "grid", "cards", "list", "key_value"]
     label: str = ""
     columns: list[dict[str, str]] = field(default_factory=list)
     rows: list[Row] = field(default_factory=list)
@@ -211,7 +211,7 @@ class Collection:
         pager = d.get("pager")
         return cls(
             id=str(d.get("id", "")),
-            kind=kind if kind in ("table", "grid", "cards", "list") else "list",
+            kind=kind if kind in ("table", "grid", "cards", "list", "key_value") else "list",
             label=str(d.get("label", "")),
             columns=[
                 {"id": str(c.get("id", "")), "label": str(c.get("label", ""))}

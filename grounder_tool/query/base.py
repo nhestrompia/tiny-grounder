@@ -71,6 +71,7 @@ class TValue:
     scale: Decimal | None = None
     style: str = ""
     text: str = ""
+    currency: str = ""
 
 
 @dataclass

@@ -176,10 +176,14 @@ def _lexical_collection_match(collection: Collection, goal: str) -> bool:
     return any(content_tokens(_row_text(row)) & q for row in collection.rows[:20])
 
 
+def _unclipped_row_line(row: Row, columns: list[str]) -> str:
+    values = _row_cells(row, columns)
+    return "|".join([row.key, *(values[c] for c in columns)])
+
+
 def _make_row_line(row: Row, columns: list[str], width: int) -> str:
     values = _row_cells(row, columns)
-    parts = [row.key, *(values[c] for c in columns)]
-    line = "|".join(parts)
+    line = _unclipped_row_line(row, columns)
     if len(line) <= width:
         return line
     free_ids = [c for c in columns if c in FREE_TEXT_COLUMNS and values.get(c)]
@@ -205,7 +209,7 @@ def _make_row_line(row: Row, columns: list[str], width: int) -> str:
         for column in sorted(free_ids, key=lambda c: -len(values[c])):
             values[column] = _clip(values[column], max(8, width // max(1, len(columns))))
         line = "|".join([row.key, *(values[c] for c in columns)])
-    return line if len(line) <= width else line[:width]
+    return line if len(line) <= width else _clip(line, width)
 
 
 def _coverage_text(collection: Collection, start: int, end: int) -> str:
@@ -244,6 +248,8 @@ def _collection_render(
     head_bits.extend([collection.kind, _coverage_text(collection, start, end)])
     if dropped:
         head_bits.append("cols dropped: " + ", ".join(labels.get(c, c) for c in dropped))
+    if any(len(_unclipped_row_line(row, columns)) > width for row in rows):
+        head_bits.append(f"cells clipped: use read_rows {handle}")
     header = "[" + " | ".join(head_bits) + "]"
     schema = "#key|" + "|".join(labels.get(c, c) for c in columns)
     lines = [header, schema]

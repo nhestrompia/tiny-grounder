@@ -71,8 +71,11 @@ def _correct_collection_reference(error: dict[str, Any], arguments: dict[str, An
     for name, _item in _names_from_collections(payload_items):
         if name not in choices:
             choices.append(name)
-    match = _closest(str(arguments.get("collection") or ""), choices)
-    return _copy_with(arguments, collection=match) if match else None
+    requested = str(arguments.get("collection") or "")
+    match = _closest(requested, choices)
+    if not match or match == requested:
+        return None
+    return _copy_with(arguments, collection=match)
 
 
 def _column_correction_choices(raw_columns: list[Any]) -> list[str]:

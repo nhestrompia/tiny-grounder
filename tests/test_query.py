@@ -134,8 +134,8 @@ def test_reviews_compare_percent_and_n_over_five_on_the_declared_scale():
     result = low_reviews(review_collection())
     assert [r[0] for r in result.rows] == ["Flimsy cord", "Warm but bulky"]
     assert [r[1] for r in result.rows] == [
-        {"value": 2, "scale": 5},
-        {"value": 3, "scale": 5},
+        {"value": 2, "scale": 5, "percent": 40},
+        {"value": 3, "scale": 5, "percent": 60},
     ]
     assert result.row_keys == ["rev-flimsy", "rev-warm"]
 
@@ -243,7 +243,7 @@ def test_duplicate_display_rows_keep_distinct_keys_and_count_rows():
     ]
     coll = collection([("title", "Title"), ("price", "Price")], rows, cid="cards")
     result = run_query(page_for(coll), "cards", columns=["title", "price"])
-    assert result.rows == [["Same order", 10], ["Same order", 10]]
+    assert result.rows == [["Same order", {"value": 10, "currency_symbol": "$"}], ["Same order", {"value": 10, "currency_symbol": "$"}]]
     assert result.row_keys == ["pos-1", "pos-2"]
     counted = run_query(page_for(coll), "cards", measures=["count_rows", ("count_distinct", "title")])
     assert counted.rows == [[2, 1]]
@@ -431,7 +431,7 @@ def test_mac_style_ax_table_uses_the_same_query_engine():
     result = run_query(
         page, "files", columns=["name", "size"], where=[("size", "gt", 3)], sort=[("name", "asc")]
     )
-    assert result.rows == [["beta.txt", 4]]
+    assert result.rows == [["beta.txt", {"value": 4, "unit": "MB"}]]
     assert result.coverage["complete"] is True
 
 
@@ -470,7 +470,7 @@ def test_real_admin_orders_grid_smoke():
 def test_real_review_rating_smoke():
     page = load_capture(214, 6)
     result = run_query(page, "list-1", columns=["field", "rating"], where=[("rating", "le", 3)])
-    assert result.rows == [["Detailed Rating", {"value": 2, "scale": 5}]]
+    assert result.rows == [["Detailed Rating", {"value": 2, "scale": 5, "percent": 40}]]
     assert result.partial is False
 
 
@@ -631,7 +631,7 @@ def test_collect_measures_skip_missing_values_and_collect_distinct_dedupes_typed
             {"op": "collect_distinct", "column": "price", "as": "prices"},
         ],
     )
-    assert result.rows == [[["Alpha", "Alpha"], [2]]]
+    assert result.rows == [[["Alpha", "Alpha"], [{"value": 2, "currency_symbol": "$"}]]]
     assert result.measure_meta[0]["nulls"] == 1
 
 

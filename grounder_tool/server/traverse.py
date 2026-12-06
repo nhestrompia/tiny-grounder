@@ -20,7 +20,7 @@ from grounder_tool.server.waits import wait_until
 
 DEFAULT_TRAVERSE_MAX_PAGES = 20
 MAX_TRAVERSE_PAGES = 100
-DEFAULT_TRAVERSE_ROW_LIMIT = 2_000
+DEFAULT_TRAVERSE_ROW_LIMIT = 10_000
 PAGER_APPEAR_TIMEOUT_SECONDS = 0.75
 POPULATION_LOAD_TIMEOUT_SECONDS = 5.0
 PAGE_CHANGE_TIMEOUT_SECONDS = 5.0
@@ -595,7 +595,7 @@ def _traversal_result(
     }
     merged = Collection(
         id=collection_name,
-        kind=progress.kind if progress.kind in {"table", "grid", "cards", "list"} else "table",
+        kind=progress.kind if progress.kind in {"table", "grid", "cards", "list", "key_value"} else "table",
         label=progress.label,
         columns=progress.columns,
         rows=rows,

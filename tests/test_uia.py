@@ -24,7 +24,7 @@ def test_uia_explorer_details_becomes_queryable_table():
     assert collection.rows[0].cells[1].value == 2
     assert collection.rows[0].cells[1].unit == "MB"
     result = run_query(page, collection.id, columns=["name", "size"], where=[("size", "gt", 3)])
-    assert result.rows == [["beta.txt", 4]]
+    assert result.rows == [["beta.txt", {"value": 4, "unit": "MB"}]]
     assert result.row_keys == ["file-beta"]
 
 

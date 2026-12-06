@@ -82,7 +82,7 @@ def test_run_uses_same_read_api_over_serialized_ax_fixture():
     try:
         out = core.run("await open({app:'Finder'}); const r=await rows('Files',{columns:['Name','Size']}); return r.rows;")
         assert "error" not in out, out
-        assert out["data"]["returned"] == [["alpha.txt", 2], ["beta.txt", 4]]
+        assert out["data"]["returned"] == [["alpha.txt", {"value": 2, "unit": "MB"}], ["beta.txt", {"value": 4, "unit": "MB"}]]
         assert out["receipt"]["coverage"]["surfaces"] == ["ax-finder"]
     finally:
         core.close()

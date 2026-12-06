@@ -124,7 +124,7 @@ def test_execute_program_runs_typed_query_and_shapes_objects():
     )
     outcome = execute_program(page_with_collection(collection), program)
     assert outcome.status == "ok"
-    assert outcome.data == [{"title": "Good", "rating": 4}]
+    assert outcome.data == [{"title": "Good", "rating": {"value": 4, "scale": 5, "percent": 80}}]
 
 
 def test_component_scores_are_exact_for_same_plan_and_partial_for_wrong_column():

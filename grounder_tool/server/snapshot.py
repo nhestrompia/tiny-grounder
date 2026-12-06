@@ -40,6 +40,10 @@ def _field_specs(collection: Collection) -> list[dict[str, str]]:
     return list(specs.values())
 
 
+def _sample_text(text: str, limit: int = 180) -> tuple[str, bool]:
+    return (text, False) if len(text) <= limit else (text[:limit] + "…", True)
+
+
 def _sample_row(state: SurfaceState, page: Page, collection: Collection, fields: list[dict[str, str]]) -> dict[str, Any] | None:
     if not collection.rows:
         return None
@@ -53,14 +57,25 @@ def _sample_row(state: SurfaceState, page: Page, collection: Collection, fields:
         if ref:
             actions.append({"ref": ref, "role": element.role, "label": element.text})
     cells: dict[str, Any] = {}
+    abbreviated = False
     for cell in row.cells:
         label = labels.get(cell.column, cell.column)
-        cells[label] = cell.value if cell.value is not None else cell.text
+        raw = cell.value if cell.value is not None else cell.text
         element = by_id.get(cell.ref) if cell.ref is not None else None
         ref = ref_for_element(state, element)
+        if isinstance(raw, str):
+            raw, clipped = _sample_text(raw)
+            abbreviated = abbreviated or clipped
+        cells[label] = raw
         if ref:
-            cells[label] = {"text": cell.text, "ref": ref}
-    return {"key": row.key, "cells": cells, "actions": actions[:4]}
+            text, clipped = _sample_text(cell.text)
+            abbreviated = abbreviated or clipped
+            cells[label] = {"text": text, "ref": ref}
+    out = {"key": row.key, "cells": cells, "actions": actions[:4]}
+    if abbreviated:
+        out["abbreviated"] = True
+        out["note"] = "sample text is abbreviated; use read_rows for the lossless row"
+    return out
 
 
 def collection_snapshot(state: SurfaceState, page: Page, collection: Collection, semantic_name: str) -> dict[str, Any]:

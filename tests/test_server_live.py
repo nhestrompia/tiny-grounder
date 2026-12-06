@@ -156,7 +156,7 @@ def test_webarena_shopping_reviews_traverse_complete_and_find_record():
         assert values["title"]["text"] == "Great"
         assert values["author"]["text"] == "Jenna Kaufman"
         assert values["rating"]["value"] == 5
-        assert values["rating"]["state"]["rating"] == {"value": 5, "scale": 5}
+        assert values["rating"]["state"]["rating"] == {"value": 5, "scale": 5, "percent": 100}
         assert "battery lasts forever" in values["content"]["text"].casefold()
 
         result = core.query(
@@ -177,7 +177,7 @@ def test_webarena_shopping_reviews_traverse_complete_and_find_record():
         assert all(key.startswith("review_") for key in data["row_keys"])
         by_title = {row[0]: row for row in data["rows"]}
         assert by_title["Great"][2] == "Jenna Kaufman"
-        assert by_title["Great"][1] == {"value": 5, "scale": 5}
+        assert by_title["Great"][1] == {"value": 5, "scale": 5, "percent": 100}
         assert "battery lasts forever" in by_title["Great"][4].casefold()
         assert all(isinstance(row[4], str) and row[4] for row in data["rows"])
     finally:

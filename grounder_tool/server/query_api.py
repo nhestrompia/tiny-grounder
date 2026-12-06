@@ -10,10 +10,12 @@ from urllib.parse import urlparse
 from grounder.records import Collection, Page
 from grounder_tool.pager import pager_next, pager_prev
 from grounder_tool.query import run_query, validate_query_plan
+from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.refs import SurfaceState, fingerprint_page
 from grounder_tool.server.serialization import jsonable
 from grounder_tool.server.sql_rows import execute_sql
+from grounder_tool.server.static_population import static_catalog_population
 from grounder_tool.server.traverse import (
     CONTINUATION_STOP_REASONS,
     DEFAULT_TRAVERSE_MAX_PAGES,
@@ -201,6 +203,21 @@ class QueryOperationsMixin:
         initial_collection: Collection,
     ) -> tuple[Page, Collection, dict[str, Any]]:
         if request.scope == "traverse":
+            adapter = self._adapter(state)
+            static_budget = request.max_pages >= DEFAULT_TRAVERSE_MAX_PAGES
+            if cursor_state is None and static_budget and getattr(adapter, "name", "") == "web" and hasattr(adapter, "fetch_static_collections"):
+                try:
+                    indexed = static_catalog_population(
+                        adapter=adapter,
+                        surface=state.id,
+                        initial_page=initial_page,
+                        initial_collection=initial_collection,
+                        row_limit=DEFAULT_TRAVERSE_ROW_LIMIT,
+                    )
+                except (AdapterError, ServerError):
+                    indexed = None
+                if indexed is not None:
+                    return indexed
             return self._traverse_population(state, request, cursor_state, initial_page, initial_collection)
         return initial_page, initial_collection, {
             "seen": len(initial_collection.rows),
@@ -215,10 +232,13 @@ class QueryOperationsMixin:
 
     @staticmethod
     def _check_global_coverage(request: QueryRequest, traversal: dict[str, Any]) -> None:
-        global_read = bool(request.sort) or any(
-            (item.get("measure") or item.get("op") or item) in {"min", "max"}
-            for item in (request.measures or []) if isinstance(item, (dict, str))
-        )
+        measure_ops = []
+        for item in request.measures or []:
+            if isinstance(item, dict):
+                measure_ops.append(str(item.get("measure") or item.get("op") or ""))
+            elif isinstance(item, str):
+                measure_ops.append(item.split("(", 1)[0])
+        global_read = bool(request.sort) or any(op in {"min", "max"} for op in measure_ops)
         if global_read and request.scope != "visible" and not bool(traversal.get("complete", True)):
             raise ServerError(
                 "incomplete_coverage",

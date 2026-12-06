@@ -10,6 +10,7 @@ from dataclasses import replace
 from typing import Any
 
 from grounder.records import Collection, Page
+from grounder_tool.server.collection_identity import remember_handle_aliases
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.records_view import element_line, element_state
 from grounder_tool.server.refs import SurfaceState, ref_for_element
@@ -46,9 +47,70 @@ class ViewService:
         self.extract_page = extract_page
         self.instrument_timing = instrument_timing
 
+    @staticmethod
+    def _handle_references(state: SurfaceState) -> dict[str, Collection]:
+        return {
+            key[7:]: collection
+            for key, collection in state.collection_history.items()
+            if key.startswith("handle:") and isinstance(collection, Collection)
+        }
+
+    @staticmethod
+    def _identity_score(page: Page, reference: Collection, candidate: Collection) -> float:
+        from grounder_tool.server.traverse import collection_match_score
+
+        names = semantic_collection_names(page)
+        return collection_match_score(reference, candidate, semantic_name=names.get(candidate.id, ""), page=page)
+
+    def _match_existing_handles(self, state: SurfaceState, page: Page, ordered: list[Collection]) -> tuple[dict[str, str], list[Collection]]:
+        handles: dict[str, str] = {}
+        unresolved: list[Collection] = []
+        references = self._handle_references(state)
+        old_by_id = {collection_id: handle for handle, collection_id in state.handles.items()}
+        for collection in ordered:
+            handle = old_by_id.get(collection.id)
+            reference = references.get(handle or "")
+            if handle and (reference is None or self._identity_score(page, reference, collection) >= 4.0):
+                handles[handle] = collection.id
+            else:
+                unresolved.append(collection)
+        return handles, unresolved
+
+    def _rebind_known_collections(self, state: SurfaceState, page: Page, unresolved: list[Collection], handles: dict[str, str]) -> list[Collection]:
+        references = self._handle_references(state)
+        remaining = []
+        for collection in unresolved:
+            scored = []
+            for handle, reference in references.items():
+                if handle in handles:
+                    continue
+                score = self._identity_score(page, reference, collection)
+                if score >= 4.0:
+                    scored.append((score, handle))
+            best = max((score for score, _handle in scored), default=0.0)
+            winners = [handle for score, handle in scored if score == best]
+            if best and len(winners) == 1:
+                handles[winners[0]] = collection.id
+            else:
+                remaining.append(collection)
+        return remaining
+
+    @staticmethod
+    def _allocate_handles(unresolved: list[Collection], handles: dict[str, str]) -> None:
+        next_number = 1
+        for collection in unresolved:
+            while f"C{next_number}" in handles:
+                next_number += 1
+            handles[f"C{next_number}"] = collection.id
+            next_number += 1
+
     def remember_handles(self, state: SurfaceState, page: Page, goal: str) -> dict[str, str]:
-        handles = {f"C{index}": collection.id for index, collection in enumerate(ordered_collections(page, goal), 1)}
+        ordered = ordered_collections(page, goal)
+        handles, unresolved = self._match_existing_handles(state, page, ordered)
+        unresolved = self._rebind_known_collections(state, page, unresolved, handles)
+        self._allocate_handles(unresolved, handles)
         state.handles = handles
+        remember_handle_aliases(state, page)
         return handles
 
     def translate_refs(self, text: str, state: SurfaceState) -> str:

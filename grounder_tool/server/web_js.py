@@ -260,13 +260,34 @@ STATIC_COLLECTIONS_JS = r"""async ({urls, concurrency, maxBytes, maxRows}) => {
     return before.length ? cut(textOf(before[before.length - 1]), 80) : "";
   }
 
+
+  function currencyCodeForSymbol(symbol) {
+    if (symbol === "€") return "EUR";
+    if (symbol === "£") return "GBP";
+    if (symbol === "₹") return "INR";
+    if (symbol === "₩") return "KRW";
+    if (symbol === "₽") return "RUB";
+    const documentLocale = flat(document.documentElement.getAttribute("lang"));
+    const locale = documentLocale.includes("-") ? documentLocale : (flat(navigator.language) || documentLocale);
+    const region = (locale.split("-")[1] || "").toUpperCase();
+    if (symbol === "$") return { US: "USD", CA: "CAD", AU: "AUD", NZ: "NZD", HK: "HKD", SG: "SGD" }[region] || "";
+    if (symbol === "¥") {
+      if (region === "JP") return "JPY";
+      if (region === "CN") return "CNY";
+    }
+    return "";
+  }
+
   function makeCell(column, node, baseUrl) {
+    const text = textOf(node);
+    const money = text.match(/([$€£¥₹₩₽])\s*-?\d/) || text.match(/-?\d[\d,]*(?:\.\d+)?\s*([$€£¥₹₩₽])/);
+    const currency = money ? currencyCodeForSymbol(money[1]) : "";
     return {
       column,
-      text: cut(textOf(node), 160),
+      text,
       value: null,
-      unit: "",
-      state: {},
+      unit: money ? money[1] : "",
+      state: currency ? { currency } : {},
       ref: null,
       href: hrefOf(node, baseUrl),
     };
@@ -324,12 +345,192 @@ STATIC_COLLECTIONS_JS = r"""async ({urls, concurrency, maxBytes, maxRows}) => {
     };
   }
 
+
+  function staticHidden(node) {
+    for (let n = node; n && n.nodeType === 1; n = n.parentElement) {
+      if (n.hidden || n.getAttribute("aria-hidden") === "true") return true;
+      const style = (n.getAttribute("style") || "").toLowerCase();
+      if (/display\s*:\s*none|visibility\s*:\s*hidden/.test(style)) return true;
+    }
+    return false;
+  }
+
+  function parseNumberUnit(text) {
+    const s = flat(text);
+    let m = s.match(/([$€£¥₹₩₽])\s*(-?\d[\d,]*(?:\.\d+)?)/) || s.match(/(-?\d[\d,]*(?:\.\d+)?)\s*([$€£¥₹₩₽])/);
+    if (m) {
+      const currency = m[1].match(/[$€£¥₹₩₽]/) ? m[1] : m[2];
+      const number = m[1].match(/[$€£¥₹₩₽]/) ? m[2] : m[1];
+      return { value: parseFloat(number.replace(/,/g, "")), unit: currency };
+    }
+    m = s.match(/^(-?\d[\d,]*(?:\.\d+)?)\s*(mm|cm|m|km|in|inch|inches|ft|foot|feet|oz|lb|lbs|g|kg|ml|l)\b\.?$/i);
+    if (m) return { value: parseFloat(m[1].replace(/,/g, "")), unit: m[2].toLowerCase() };
+    if (/^-?\d[\d,]*(?:\.\d+)?$/.test(s)) return { value: parseFloat(s.replace(/,/g, "")), unit: "" };
+    return { value: null, unit: "" };
+  }
+
+  function percentOfRating(node) {
+    const title = flat(node.getAttribute("title"));
+    let m = title.match(/(\d+(?:\.\d+)?)\s*%/) || textOf(node).match(/(\d+(?:\.\d+)?)\s*%/);
+    if (m) return parseFloat(m[1]);
+    const bar = node.querySelector("span[style*=width]");
+    m = bar && (bar.getAttribute("style") || "").match(/width\s*:\s*(\d+(?:\.\d+)?)%/i);
+    return m ? parseFloat(m[1]) : null;
+  }
+
+  function staticHref(node, baseUrl) {
+    if (!node) return "";
+    try { return new URL(node.getAttribute("href"), baseUrl).href; }
+    catch (e) { return node.getAttribute("href") || ""; }
+  }
+
+  function staticCardFields(item, baseUrl) {
+    const fields = [];
+    const add = (id, label, text, extra = {}) => {
+      text = flat(text);
+      if (!text && (extra.value === null || extra.value === undefined)) return;
+      fields.push({ id, label, text, value: null, unit: "", state: {}, href: "", ...extra });
+    };
+    const links = [...item.querySelectorAll("a[href]")].filter((a) => !staticHidden(a) && textOf(a));
+    const titleLink = links.find((a) => /product-item-link|title|name|review/i.test(`${a.className} ${a.id}`)) || links[0];
+    const titleNode = titleLink || item.querySelector('h1,h2,h3,h4,h5,strong,[class*="title"],[class*="name"]');
+    if (titleNode && textOf(titleNode)) add("title", "Title", textOf(titleNode), { href: staticHref(titleLink, baseUrl) });
+    const priceNode = [...item.querySelectorAll('.price,[data-price-amount],[class*="price"]')].find((node) => {
+      const raw = textOf(node) || node.getAttribute("data-price-amount") || "";
+      return !staticHidden(node) && parseNumberUnit(raw).value !== null;
+    });
+    if (priceNode) {
+      const raw = textOf(priceNode) || priceNode.getAttribute("data-price-amount") || "";
+      const parsed = parseNumberUnit(raw);
+      const currency = currencyCodeForSymbol(parsed.unit);
+      add("price", "Price", raw, { value: parsed.value, unit: parsed.unit, state: currency ? { currency } : {} });
+    }
+    const ratingNode = item.querySelector(".rating-result");
+    const percent = ratingNode ? percentOfRating(ratingNode) : null;
+    if (ratingNode && percent !== null) {
+      add("rating", "Rating", `${percent}%`, {
+        value: Math.round((percent * 5) / 100 * 100) / 100,
+        unit: "stars",
+        state: { percent, of: 5 },
+      });
+    }
+    const author = item.querySelector('[class*="author"],[itemprop="author"]');
+    if (author && textOf(author)) add("author", "Author", textOf(author).replace(/^(reviewed?\s+by|by|author)\s*:?\s*/i, ""));
+    const date = item.querySelector("time,[class*='date']");
+    if (date && textOf(date)) add("date", "Date", date.getAttribute("datetime") || textOf(date).replace(/^(posted\s+on|date)\s*:?\s*/i, ""));
+    const content = item.querySelector('.review-content,[itemprop="reviewBody"],[class*="review-body"]');
+    if (content && textOf(content)) add("content", "Content", textOf(content));
+    return fields;
+  }
+
+  function staticRowKey(item, index, href, used) {
+    const source = flat(item.getAttribute("id")) || flat(item.getAttribute("data-id")) || flat(item.getAttribute("data-product-id")) ||
+      flat((item.querySelector("[data-product-id],[data-id]") || {}).dataset && (item.querySelector("[data-product-id]") || item.querySelector("[data-id]")).getAttribute("data-product-id"));
+    let key = source || href || `row-${index}`;
+    let quality = source ? "source_id" : href ? "href" : "position";
+    if (!used.has(key)) { used.add(key); return [key, quality]; }
+    let n = 2;
+    while (used.has(`${key}#${n}`)) n++;
+    key = `${key}#${n}`;
+    used.add(key);
+    return [key, quality];
+  }
+
+  function staticCollectionLabel(container) {
+    const headings = [...container.ownerDocument.querySelectorAll("h1,h2,h3,h4,h5,h6,[role=heading]")];
+    const before = headings.filter((h) => !!(h.compareDocumentPosition(container) & Node.DOCUMENT_POSITION_FOLLOWING));
+    return before.length ? cut(textOf(before[before.length - 1]), 80) : cut(flat(container.getAttribute("aria-label")), 80);
+  }
+
+  function extractCards(doc, indexStart, baseUrl, maxRows) {
+    const out = [];
+    const used = [];
+    const containers = [...doc.querySelectorAll('ol,ul,div,section,main,[role="list"]')];
+    for (const container of containers) {
+      const groups = new Map();
+      for (const child of [...container.children]) {
+        if (staticHidden(child) || child.matches("script,style,template")) continue;
+        const cls = [...child.classList].sort().join(".");
+        const shape = [...child.children].slice(0, 5).map((node) => node.tagName).join("|");
+        const sig = cls ? `${child.tagName}.${cls}` : `${child.tagName}/${shape}`;
+        if (!groups.has(sig)) groups.set(sig, []);
+        groups.get(sig).push(child);
+      }
+      const matches = [...groups.values()].filter((items) => items.length >= 2).sort((a, b) => b.length - a.length);
+      for (const items of matches) {
+        if (items.some((item) => used.some((seen) => seen === item || seen.contains(item)))) continue;
+        if (items.some((item) => item.closest("table") || item.querySelector(":scope > table"))) continue;
+        const rows = [];
+        const links = {};
+        const columnIds = [];
+        const usedKeys = new Set();
+        for (const [index, item] of items.entries()) {
+          if (rows.length >= maxRows) break;
+          const fields = staticCardFields(item, baseUrl);
+          if (!fields.length) continue;
+          for (const field of fields) if (!columnIds.includes(field.id)) columnIds.push(field.id);
+          const firstLink = item.querySelector("a[href]");
+          const href = staticHref(firstLink, baseUrl);
+          const [key, quality] = staticRowKey(item, rows.length, href, usedKeys);
+          if (href) links[key] = href;
+          rows.push({
+            key,
+            key_quality: quality,
+            cells: fields.map((field) => ({
+              column: field.id, text: field.text, value: field.value, unit: field.unit,
+              state: field.state, ref: null, href: field.href || "",
+            })),
+            actions: [],
+          });
+        }
+        const structured = rows.some((row) => row.cells.some((cell) => cell.column !== "title" && cell.column !== "text"));
+        if (rows.length < 2 || !structured) continue;
+        const amount = textOf(container.parentElement || container).match(/Items\s+\d[\d,]*\s*[-–]\s*\d[\d,]*\s+of\s+(\d[\d,]*)/i) ||
+          textOf(doc.body).match(/(\d[\d,]*)\s+records\s+found/i);
+        const total = amount ? parseInt(amount[1].replace(/,/g, ""), 10) : rows.length;
+        out.push({
+          id: `cards-${indexStart + out.length}`,
+          kind: "cards",
+          label: staticCollectionLabel(container),
+          columns: columnIds.map((id) => ({ id, label: id.replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) })),
+          rows,
+          links,
+          coverage: { seen: rows.length, total, complete: rows.length >= total, state: "loaded" },
+          pager: null,
+          sort: "",
+          filter: "",
+        });
+        used.push(...items);
+        break;
+      }
+    }
+    return out;
+  }
+
+  function staticPagination(doc, baseUrl) {
+    const controls = [...doc.querySelectorAll("a[href],button")];
+    const next = controls.find((node) => {
+      const label = flat(node.textContent).toLowerCase();
+      const meta = `${flat(node.getAttribute("aria-label"))} ${flat(node.getAttribute("title"))}`.toLowerCase();
+      return /^(?:go to\s+)?(?:page\s+)?next(?:\s+page)?$/.test(label) || /^(?:go to\s+)?(?:page\s+)?next(?:\s+page)?$/.test(meta) || ["›", "»", ">"].includes(label);
+    });
+    const body = textOf(doc.body);
+    const amount = body.match(/Items\s+\d[\d,]*\s*[-–]\s*\d[\d,]*\s+of\s+(\d[\d,]*)/i) || body.match(/(\d[\d,]*)\s+records\s+found/i);
+    return {
+      next_url: next && next.getAttribute("href") ? staticHref(next, baseUrl) : "",
+      total: amount ? parseInt(amount[1].replace(/,/g, ""), 10) : null,
+    };
+  }
+
   function extractCollections(html, url) {
     const doc = new DOMParser().parseFromString(html, "text/html");
     const tables = [...doc.querySelectorAll('table,[role="table"],[role="grid"],[role="treegrid"]')];
+    const collections = tables.map((table, index) => extractTable(table, index + 1, url)).filter(Boolean);
+    collections.push(...extractCards(doc, collections.length + 1, url, maxRows));
     return {
       title: doc.title || "",
-      collections: tables.map((table, index) => extractTable(table, index + 1, url)).filter(Boolean),
+      collections,
+      pagination: staticPagination(doc, url),
     };
   }
 

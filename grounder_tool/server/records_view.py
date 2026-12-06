@@ -99,6 +99,10 @@ def row_record(
         elif state_dict.get("of") not in (None, "") and cell.value is not None:
             rating = {"value": cell.value, "scale": state_dict["of"]}
         if rating is not None:
+            try:
+                rating["percent"] = round(float(rating["value"]) / float(rating["scale"]) * 100, 6)
+            except (TypeError, ValueError, ZeroDivisionError):
+                pass
             state_dict["rating"] = rating
         if state_dict.get("group") and not group_name:
             group_name = str(state_dict["group"])

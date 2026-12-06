@@ -5,8 +5,8 @@
 cd "$(dirname "$0")/../../.."
 set -uo pipefail
 
-OUT=runs/webarena/teacher
-TASKS_FILE=$OUT/tasks.yaml
+OUT=${OUT:-runs/webarena/teacher}
+TASKS_FILE=${TASKS_FILE:-runs/webarena/teacher/tasks.yaml}
 LOG=$OUT/teacher.log
 AGENT=${AGENT:?set AGENT, e.g. claude:claude-haiku-5-5}
 LOCK=$OUT/.lock

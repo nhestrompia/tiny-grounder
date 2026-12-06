@@ -28,9 +28,9 @@ def _ratingish_column(column_id: str, label: str) -> bool:
     return "rating" in text or "star" in text
 
 
-def _parsedecimal_outputber_text(text: str) -> tuple[Decimal, str] | None:
+def _parse_number_text(text: str) -> tuple[Decimal, str] | None:
     s = clean_text(text).replace("\u00a0", " ")
-    match = re.fullmatch(r"([+-]?)\s*([$€£])?\s*([+-]?[0-9][0-9., ]*)\s*(%)?", s)
+    match = re.fullmatch(r"([+-]?)\s*([$€£¥₹₩₽])?\s*([+-]?[0-9][0-9., ]*)\s*(%)?", s)
     if not match:
         return None
     leading_sign, symbol, number, percent = match.groups()
@@ -107,6 +107,22 @@ def _parse_rating_match(text: str) -> tuple[Decimal, Decimal] | None:
     return value, scale
 
 
+
+_CURRENCY_SYMBOL_CODES = {"€": "EUR", "£": "GBP", "₹": "INR", "₩": "KRW", "₽": "RUB"}
+_CURRENCY_SYMBOLS = {"$", "€", "£", "¥", "₹", "₩", "₽"}
+
+
+def _currency_code(unit: str, state: dict[str, Any] | None = None) -> str:
+    explicit = str((state or {}).get("currency") or "").upper()
+    if len(explicit) == 3 and explicit.isalpha():
+        return explicit
+    return _CURRENCY_SYMBOL_CODES.get(unit, "")
+
+
+def _decimal_places(value: Decimal, places: int = 6) -> Decimal:
+    quantum = Decimal(1).scaleb(-places)
+    return value.quantize(quantum).normalize()
+
 def parse_cell(cell: Cell | None, column_id: str, label: str) -> TValue:
     if cell is None:
         return TValue("null")
@@ -123,9 +139,9 @@ def parse_cell(cell: Cell | None, column_id: str, label: str) -> TValue:
     if "checked_of" in state:
         try:
             checked, scale = state["checked_of"]
-            scaleas_decimal = as_decimal(scale)
-            if scaleas_decimal != 0:
-                return TValue("rating", as_decimal(checked), scale=scaleas_decimal, style="scaled", text=text)
+            scale_decimal = as_decimal(scale)
+            if scale_decimal != 0:
+                return TValue("rating", as_decimal(checked), scale=scale_decimal, style="scaled", text=text)
         except (TypeError, ValueError, InvalidOperation):
             pass
     if "percent" in state and (_ratingish_column(column_id, label) or "of" in state):
@@ -147,20 +163,20 @@ def parse_cell(cell: Cell | None, column_id: str, label: str) -> TValue:
     if isinstance(cell.value, (int, float)) and not isinstance(cell.value, bool):
         unit = cell.unit or ""
         if not unit:
-            parsed_unit = _parsedecimal_outputber_text(text)
+            parsed_unit = _parse_number_text(text)
             unit = parsed_unit[1] if parsed_unit else ""
         if ratingish:
             style = "percent" if unit == "%" else "scaled"
             return TValue("rating", as_decimal(cell.value), unit=unit, style=style, text=text)
-        return TValue("number", as_decimal(cell.value), unit=unit, text=text)
-    parseddecimal_outputber = _parsedecimal_outputber_text(text)
-    if parseddecimal_outputber is not None:
-        value, detected_unit = parseddecimal_outputber
+        return TValue("number", as_decimal(cell.value), unit=unit, text=text, currency=_currency_code(unit, state))
+    parsed_number = _parse_number_text(text)
+    if parsed_number is not None:
+        value, detected_unit = parsed_number
         unit = cell.unit or detected_unit
         if ratingish:
             style = "percent" if unit == "%" else "scaled"
             return TValue("rating", value, unit=unit, style=style, text=text)
-        return TValue("number", value, unit=unit, text=text)
+        return TValue("number", value, unit=unit, text=text, currency=_currency_code(unit, state))
     if text:
         return TValue("string", text, text=text)
     return TValue("null")
@@ -273,7 +289,7 @@ def _coerce_rating_literal(raw: Any, info: ColumnInfo) -> TValue:
         return TValue("rating", value, scale=scale, style="scaled", text=text)
     if re.fullmatch(r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)\s*%", text):
         return TValue("rating", Decimal(text.rstrip("%").strip()), style="percent", text=text)
-    parsed = _parsedecimal_outputber_text(text)
+    parsed = _parse_number_text(text)
     if parsed is not None:
         return TValue("rating", parsed[0], scale=column_scale, style="scaled", text=text)
     raise QueryError("type_mismatch", f"rating literal {raw!r} is not numeric")
@@ -289,7 +305,7 @@ def coerce_literal(info: ColumnInfo, raw: Any) -> TValue:
     if info.kind == "number":
         if isinstance(raw, (int, float, Decimal)) and not isinstance(raw, bool):
             return TValue("number", as_decimal(raw), text=str(raw))
-        parsed = _parsedecimal_outputber_text(str(raw)) if isinstance(raw, str) else None
+        parsed = _parse_number_text(str(raw)) if isinstance(raw, str) else None
         if parsed is not None:
             return TValue("number", parsed[0], text=str(raw))
         raise QueryError("type_mismatch", f"numeric column {info.id!r} cannot compare with {raw!r}")
@@ -328,9 +344,23 @@ def display_value(value: TValue, info: ColumnInfo) -> Any:
         return None
     if info.kind == "rating":
         scale = _require_rating_scale(info)
-        return {"value": decimal_output(_rating_on_scale(value, info)), "scale": decimal_output(scale)}
+        scaled = _rating_on_scale(value, info)
+        percent = Decimal(0) if scale == 0 else _decimal_places(scaled / scale * Decimal(100))
+        return {"value": decimal_output(scaled), "scale": decimal_output(scale), "percent": decimal_output(percent)}
     if value.kind == "number":
-        return numeric_output(as_decimal(value.value))
+        number = numeric_output(as_decimal(value.value))
+        unit = value.unit or ""
+        currency = value.currency or _CURRENCY_SYMBOL_CODES.get(unit, "")
+        if currency:
+            out = {"value": number, "currency": currency}
+            if unit:
+                out["currency_symbol"] = unit
+            return out
+        if unit and unit != "%" and unit not in _CURRENCY_SYMBOLS:
+            return {"value": number, "unit": unit}
+        if unit in _CURRENCY_SYMBOLS:
+            return {"value": number, "currency_symbol": unit}
+        return number
     if value.kind in {"date", "datetime", "time"}:
         return value.value.isoformat()
     if value.kind == "bool":

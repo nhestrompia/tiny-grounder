@@ -82,6 +82,7 @@ def test_one_oversize_row_is_truncated_not_split():
     row_lines = [line for line in view.text.splitlines() if line.startswith("r1|")]
     assert len(row_lines) == 1
     assert row_lines[0].endswith("…")
+    assert "cells clipped: use read_rows C1" in view.text
     assert view.tokens <= 120
 
 

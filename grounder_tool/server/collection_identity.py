@@ -49,7 +49,14 @@ def remember_collection_aliases(state: SurfaceState, page: Page) -> None:
                 keys.add(prefix + canonical)
         handle = handles.get(collection.id)
         if handle:
-            keys.add(f"handle:{handle}")
+            previous = state.collection_history.get(f"id:{collection.id}")
+            bind = previous is None
+            if isinstance(previous, Collection):
+                from grounder_tool.server.traverse import collection_match_score
+
+                bind = collection_match_score(previous, collection, semantic_name=name, page=page) >= 4.0
+            if bind:
+                keys.add(f"handle:{handle}")
         for key in keys:
             _put_alias(state, key, collection)
 
@@ -96,6 +103,14 @@ def rediscover_aliased_collection(page: Page, requested: str, state: SurfaceStat
     if len(winners) != 1:
         return None
     return next(iter(winners.values()))
+
+
+def remember_handle_aliases(state: SurfaceState, page: Page) -> None:
+    """Bind the currently allocated public handles to their immutable structural collection identities."""
+    for handle, collection_id in state.handles.items():
+        collection = next((item for item in page.collections if item.id == collection_id), None)
+        if collection is not None:
+            _put_alias(state, f"handle:{handle}", collection)
 
 
 def collection_choice(page: Page, collection: Collection, name: str, handle: str = "") -> dict[str, Any]:

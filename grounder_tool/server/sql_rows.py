@@ -24,7 +24,6 @@ from grounder_tool.server.sql_lenient import (
 MAX_SQL_ROWS = 1000
 MAX_SQL_STEPS = 200_000
 MAX_SQL_SECONDS = 2.0
-MAX_SQL_CELL_CHARS = 500
 _RESERVED = {
     "abort", "action", "add", "after", "all", "alter", "analyze", "and", "as", "asc", "attach",
     "before", "begin", "between", "by", "cascade", "case", "cast", "check", "collate", "column",
@@ -222,8 +221,6 @@ def _missing_column_recovery(exc: Exception, schema: dict[str, Any], sql: str) -
 def _output_value(value: Any) -> Any:
     if isinstance(value, bytes):
         return value[:64].hex() + ("…" if len(value) > 64 else "")
-    if isinstance(value, str) and len(value) > MAX_SQL_CELL_CHARS:
-        return value[:MAX_SQL_CELL_CHARS] + "…"
     return value
 
 

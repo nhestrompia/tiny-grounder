@@ -39,7 +39,7 @@ def test_ax_adapter_opens_app_and_core_extracts_shared_records():
     assert opened["data"]["surface"]["kind"] == "desktop.window"
     query = core.query(opened["surface"], page.collections[0].id, columns=["name", "size"], where=[("size", "gt", 1)])
     assert "error" not in query, query
-    assert query["data"]["rows"] == [["alpha.txt", 2], ["beta.txt", 4]]
+    assert query["data"]["rows"] == [["alpha.txt", {"value": 2, "unit": "MB"}], ["beta.txt", {"value": 4, "unit": "MB"}]]
     core.close()
 
 

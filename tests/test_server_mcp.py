@@ -266,7 +266,7 @@ def test_query_visible(mcp_client, fixture_server):
     assert "error" not in result, result
     rows = result["data"]["rows"]
     assert [row[0] for row in rows] == ["Good value", "Great headphones"]
-    assert rows[0][1] == {"value": 5, "scale": 5}
+    assert rows[0][1] == {"value": 5, "scale": 5, "percent": 100}
     assert result["data"]["row_keys"] == ["row-2", "row-0"]
     assert result["data"]["coverage"]["matched"] == 2
 
@@ -369,7 +369,7 @@ def test_find_returns_enclosing_review_record_with_rating_author_and_content(mcp
     values = record["values"]
     assert values["content"]["text"] == "Battery lasts forever, even for $15 headphones."
     assert values["author"]["text"] == "A. Lee"
-    assert values["rating"]["state"]["rating"] == {"value": 4, "scale": 5}
+    assert values["rating"]["state"]["rating"] == {"value": 4, "scale": 5, "percent": 80}
     assert {field["label"] for field in record["fields"]} >= {"Title", "Rating", "Author", "Date", "Content"}
 
 
@@ -379,7 +379,7 @@ def test_find_returns_rating_group_membership_for_review_edit(mcp_client, fixtur
     assert "error" not in found, found
     top = found["data"]["results"][0]
     record = top["record"]
-    assert record["values"]["rating"]["state"]["rating"] == {"value": 4, "scale": 5}
+    assert record["values"]["rating"]["state"]["rating"] == {"value": 4, "scale": 5, "percent": 80}
     assert record["group"]["name"] == "ratings[1]"
     assert len(record["group"]["members"]) == 5
     checked = [member for member in record["group"]["members"] if member["checked"] is True]
