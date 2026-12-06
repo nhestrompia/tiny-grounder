@@ -22,14 +22,21 @@ rid_for() { printf '%s__grounder__%s__0' "${AGENT//:/-}" "$1"; }
 
 rate_limited() {
   RECORD="$OUT/logs/$1" uv run python - <<'PY'
-import glob, os, re
+import glob, json, os, re
 base = os.environ["RECORD"]
-parts = []
-for path in [base + ".json", *glob.glob(glob.escape(base) + "__*.agent.jsonl")]:
-    try:
-        parts.append(open(path, errors="ignore").read())
-    except OSError:
-        pass
+parts = []  # only the agent's own error/result events; page text in tool results must never count
+try:
+    parts.append(json.load(open(base + ".json")).get("agent_error") or "")
+except (OSError, ValueError):
+    pass
+for path in glob.glob(glob.escape(base) + "__*.agent.jsonl"):
+    for line in open(path, errors="ignore"):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") in {"result", "error", "turn.failed"}:
+            parts.append(json.dumps(event))
 text = "\n".join(parts).lower()
 hit = any(n in text for n in ("usage limit", "rate limit", "rate_limit", "too many requests")) or (
     "hit your" in text and "limit" in text) or bool(re.search(r"(?:rate|usage|quota|limit).{0,80}429", text))
@@ -37,7 +44,10 @@ raise SystemExit(0 if hit else 1)
 PY
 }
 
-remove_attempt() { rm -f "$OUT/logs/$1".json "$OUT/logs/$1".har "$OUT/logs/$1"__*.jsonl; }  # launch logs carry a __<launch-id> suffix
+remove_attempt() {  # archive, not delete, so a flagged attempt can be inspected; launch logs carry __<launch-id>
+  mkdir -p "$OUT/limited"
+  for f in "$OUT/logs/$1".json "$OUT/logs/$1".har "$OUT/logs/$1"__*.jsonl; do [ -e "$f" ] && mv "$f" "$OUT/limited/"; done
+}
 
 # cli_bench's per-attempt report requires every attempt to be scored whenever scores.jsonl exists;
 # scores are regenerated for all attempts at the end, so drop the stale file first.
