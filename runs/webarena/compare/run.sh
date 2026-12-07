@@ -12,7 +12,7 @@ AGENT=${AGENT:?set AGENT, e.g. claude:claude-haiku-5-5}
 BINDER=${BINDER:-none}
 GOAL_CONTEXT=${GOAL_CONTEXT:-off}
 LOCK=$OUT/.lock
-ARMS=(grounder pw-mcp pw-mcp-compact agent-browser wdio-mcp cdt-mcp)
+read -r -a ARMS <<< "${ARMS_LIST:-grounder pw-mcp pw-mcp-compact agent-browser wdio-mcp cdt-mcp}"
 mkdir -p "$OUT"
 mkdir "$LOCK" 2>/dev/null || { echo "another compare loop is running ($LOCK)"; exit 1; }
 trap 'rmdir "$LOCK" 2>/dev/null || true' EXIT
