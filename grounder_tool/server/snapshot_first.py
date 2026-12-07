@@ -132,15 +132,17 @@ class SnapshotOperationsMixin:
     def _extract_opened_stable(self, state: SurfaceState) -> Any:
         """Wait briefly for post-open client-side navigation chrome to become observable and stable."""
         latest = self._extract(state)
-        last_fingerprint = ""
+        last_fingerprint = fingerprint_page(latest)
         started = time.monotonic()
 
         def stable() -> Any | None:
             nonlocal latest, last_fingerprint
+            elapsed = time.monotonic() - started
+            if elapsed < 0.25:
+                return None
             latest = self._extract(state)
             fingerprint = fingerprint_page(latest)
-            elapsed = time.monotonic() - started
-            ready = bool(len(latest.elements) >= 5 or latest.collections) and fingerprint == last_fingerprint and elapsed >= 0.5
+            ready = bool(len(latest.elements) >= 5 or latest.collections) and fingerprint == last_fingerprint and elapsed >= 0.25
             last_fingerprint = fingerprint
             return latest if ready else None
 

@@ -92,11 +92,11 @@ class QueryOperationsMixin:
     def _click_collection_prev(self, state: SurfaceState, page: Page, collection: Collection) -> None:
         self._click_collection_control(state, page, collection, "prev")
 
-    def _traverse(self, state: SurfaceState, collection_name: str, max_pages: int, cursor_state: dict[str, Any] | None, reference_collection: Collection | None = None, semantic_name: str = ""):
+    def _traverse(self, state: SurfaceState, collection_name: str, max_pages: int, cursor_state: dict[str, Any] | None, reference_collection: Collection | None = None, semantic_name: str = "", initial_page: Page | None = None):
         """Compatibility orchestration shim used by older in-repo tooling."""
         return traverse_collection(
             extract=lambda: self._extract(state),
-            extract_candidate=lambda: self._adapter(state).extract(state.id),
+            extract_candidate=lambda: self._extract(state),
             click_next=lambda page, collection: self._click_collection_next(state, page, collection),
             click_prev=lambda page, collection: self._click_collection_prev(state, page, collection),
             fingerprint_page=fingerprint_page,
@@ -105,6 +105,7 @@ class QueryOperationsMixin:
             cursor_state=cursor_state,
             reference_collection=reference_collection,
             semantic_name=semantic_name,
+            initial_page=initial_page,
         )
 
     @staticmethod
@@ -202,6 +203,7 @@ class QueryOperationsMixin:
             state, request.collection, request.max_pages, cursor_state,
             reference_collection=initial_collection,
             semantic_name=str((request.collection_match or {}).get("name") or ""),
+            initial_page=initial_page,
         )
         traversal["cache_reused"] = False
         if traversal.get("complete") is True and cursor_state is None:

@@ -81,6 +81,13 @@ def test_extraction_survives_detached_document_root_without_scroll_width_error(b
     assert page.doc_size[0] >= 1280
 
 
+def test_installed_extractor_is_reused_without_output_drift(browser_page):
+    browser_page.goto((FIXTURES / "collection_products.html").as_uri())
+    first = extract_page_sync(browser_page)
+    assert browser_page.evaluate("() => typeof window.__grounderExtractV1") == "function"
+    second = extract_page_sync(browser_page)
+    assert second.to_dict() == first.to_dict()
+
 
 def test_icon_only_and_alt_text(extract):
     page = extract("icon_buttons")
