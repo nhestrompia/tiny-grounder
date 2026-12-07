@@ -102,6 +102,16 @@ def test_traversal_detects_changed_filters_as_a_new_population():
     core.close()
 
 
+class CountingScriptedAdapter(ScriptedAdapter):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.extract_count = 0
+
+    def extract(self, surface):
+        self.extract_count += 1
+        return super().extract(surface)
+
+
 class SlowPagerAdapter(ScriptedAdapter):
     def extract(self, surface):
         if self.index == 0:
@@ -181,6 +191,20 @@ def test_position_keyed_table_rows_traverse_three_pages_by_default():
     core = GrounderCore(ScriptedAdapter(positional_pages("table")))
     data = assert_position_traversal(core)
     assert [row[0] for row in data["rows"]] == ["Alice", "Bob", "Cara", "Dan", "Eve", "Finn"]
+    core.close()
+
+
+def test_traversal_reuses_boundary_and_page_change_extractions():
+    pages = positional_pages("table")
+    for page in pages[1:]:
+        element_id = len(page.elements)
+        page.elements.append(Element(element_id, "button", "Previous", node_id="prev", source="dom"))
+        page.collections[0].pager = dict(page.collections[0].pager or {}, prev=element_id)
+    adapter = CountingScriptedAdapter(pages)
+    core = GrounderCore(adapter)
+    data = assert_position_traversal(core)
+    assert [row[0] for row in data["rows"]] == ["Alice", "Bob", "Cara", "Dan", "Eve", "Finn"]
+    assert adapter.extract_count == 3
     core.close()
 
 

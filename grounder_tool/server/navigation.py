@@ -492,14 +492,16 @@ class DestinationNavigator:
     def _settled_page(self, state: SurfaceState, before_signature: str, *, require_content: bool = False) -> Page:
         latest = self.extract(state)
         started = time.monotonic()
-        last_signature = ""
+        last_signature = state_signature(latest, navigation_edges(latest, state))
 
         def settled_or_changed() -> Page | None:
             nonlocal latest, last_signature
+            elapsed = time.monotonic() - started
+            if elapsed < 0.25:
+                return None
             latest = self.extract(state)
             edges = navigation_edges(latest, state)
             signature = state_signature(latest, edges)
-            elapsed = time.monotonic() - started
             loading = any(c.coverage.get("state") == "loading" for c in latest.collections)
             if loading:
                 last_signature = signature

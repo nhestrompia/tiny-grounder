@@ -216,7 +216,7 @@ def _wait_for_initial_pager(
     should_wait = (
         isinstance(total_rows, int)
         and len(collection.rows) < total_rows
-        and not (collection.pager or {}).get("prev_ref")
+        and pager_prev(collection) is None
     )
     if not should_wait:
         return page, collection
@@ -237,23 +237,25 @@ def _wait_for_page_change(
     locate_collection: Callable[[Page], Collection],
     old_url: str,
     previous_fingerprint: str,
-) -> None:
-    def changed() -> bool:
+) -> Page | None:
+    def changed() -> Page | None:
         candidate = extract_candidate()
         try:
             candidate_collection = locate_collection(candidate)
         except QueryError:
-            return False
+            return None
         # A committed URL is only navigation evidence, not collection-readiness evidence. During a full-page
         # transition the new document can be queryable before its deferred collections render; waiting on the
         # URL alone makes rediscovery race the repaint and misreports a stable collection as missing.
         if not candidate_collection.rows:
-            return False
+            return None
         if candidate.url != old_url:
-            return True
-        return collection_content_fingerprint(candidate_collection) != previous_fingerprint
+            return candidate
+        if collection_content_fingerprint(candidate_collection) != previous_fingerprint:
+            return candidate
+        return None
 
-    wait_until(changed, PAGE_CHANGE_TIMEOUT_SECONDS)
+    return wait_until(changed, PAGE_CHANGE_TIMEOUT_SECONDS)
 
 
 def collection_state(collection: Collection) -> str:
@@ -287,7 +289,7 @@ def _wait_for_population_ready(
             isinstance(total, int)
             and len(candidate.rows) < total
             and pager_next(candidate) is None
-            and not (candidate.pager or {}).get("prev_ref")
+            and pager_prev(candidate) is None
         )
 
     if not needs_wait(collection):
@@ -444,10 +446,11 @@ def _scan_page(
     boundary_page: Page,
     boundary_collection: Collection,
     progress: TraversalProgress,
+    prefetched_page: Page | None = None,
 ) -> tuple[Page, Collection]:
     if progress.steps == 1:
         return boundary_page, boundary_collection
-    page = extract()
+    page = prefetched_page if prefetched_page is not None else extract()
     collection = locate_collection(page)
     return _wait_for_population_ready(extract, locate_collection, page, collection)
 
@@ -535,9 +538,13 @@ def _scan_population(
     row_limit: int,
     cursor_state: dict[str, Any] | None,
 ) -> None:
+    prefetched_page: Page | None = None
     while progress.pages_seen < max_pages and progress.steps <= max_pages:
         progress.steps += 1
-        page, collection = _scan_page(extract, locate_collection, boundary_page, boundary_collection, progress)
+        page, collection = _scan_page(
+            extract, locate_collection, boundary_page, boundary_collection, progress, prefetched_page,
+        )
+        prefetched_page = None
         if not _merge_collection_page(page, collection, progress, cursor_state, fingerprint_page):
             break
         next_ref = pager_next(collection)
@@ -559,7 +566,7 @@ def _scan_population(
             progress.end_evidence = exc.detail
             break
         content_fp = collection_content_fingerprint(collection)
-        _wait_for_page_change(extract_candidate, locate_collection, page.url, content_fp)
+        prefetched_page = _wait_for_page_change(extract_candidate, locate_collection, page.url, content_fp)
 
 
 def _traversal_result(
@@ -615,9 +622,10 @@ def _initial_boundary(
     reference_collection: Collection | None,
     semantic_name: str,
     progress: TraversalProgress,
+    initial_page: Page | None = None,
 ) -> tuple[Page, Collection, LocateCollection]:
     """Extract and settle the starting collection, then initialise first/last page bookkeeping."""
-    boundary_page = extract()
+    boundary_page = initial_page if initial_page is not None else extract()
     boundary_collection = find_collection(boundary_page, collection_name)
     reference = reference_collection or boundary_collection
     locate_collection = _collection_locator(reference, collection_name, semantic_name)
@@ -643,6 +651,7 @@ def traverse_collection(
     click_prev: ClickNext | None = None,
     reference_collection: Collection | None = None,
     semantic_name: str = "",
+    initial_page: Page | None = None,
 ) -> tuple[Page, Collection, dict[str, Any]]:
     """Traverse one immutable population from its first page and merge rows without positional identity leaks.
 
@@ -655,7 +664,7 @@ def traverse_collection(
     # Move to the population boundary before scanning. This is what prevents a second all-pages query from
     # becoming an unmarked suffix when the first scan left the pager on its last page.
     boundary_page, boundary_collection, locate_collection = _initial_boundary(
-        extract, collection_name, reference_collection, semantic_name, progress
+        extract, collection_name, reference_collection, semantic_name, progress, initial_page,
     )
 
     if not cursor_state and click_prev is None and pager_prev(boundary_collection) is not None:

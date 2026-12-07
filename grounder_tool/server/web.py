@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
-from grounder.extract.web import extract_page_sync
+from grounder.extract.web import EXTRACTOR_INIT_JS, extract_page_sync
 from grounder.records import Page
 from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.safety import SafetyPolicy
@@ -102,6 +102,7 @@ class WebAdapter:
             if self.storage_state:
                 kwargs["storage_state"] = self.storage_state
             self._context = self._browser.new_context(**kwargs)
+            self._context.add_init_script(EXTRACTOR_INIT_JS)
             self._context.set_default_timeout(NAV_TIMEOUT_MS)
             if self.net_log is not None:
                 self.net_log.attach(self._context)
