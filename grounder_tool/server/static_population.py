@@ -233,7 +233,10 @@ def _fetch_population_rows(
         if len(entry.rows_by_key) >= row_limit:
             return "row_bound"
         time_left = deadline - time.monotonic()
-        size = _batch_size(len(urls) - entry.next_index, time_left, pages_per_second)
+        rows_needed = max(0, row_limit - len(entry.rows_by_key))
+        pages_needed = math.ceil(rows_needed / max(1, rows_per_page))
+        remaining = min(len(urls) - entry.next_index, pages_needed)
+        size = _batch_size(remaining, time_left, pages_per_second)
         if time_left <= 0 or size <= 0:
             return "time_budget"
         batch = urls[entry.next_index:entry.next_index + size]

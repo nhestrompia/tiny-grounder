@@ -231,6 +231,7 @@ def test_static_row_bound_is_explicitly_incomplete_never_silent():
     assert coverage["complete"] is False
     assert coverage["stop_reason"] == "row_bound"
     assert coverage["pages_seen"] < coverage["pages_expected"]
+    assert sum(len(call) for call in adapter.fetch_calls) == 1
 
 
 def test_run_rows_uses_same_static_population_cache():

@@ -138,6 +138,20 @@ def check_record_leakage(record: dict[str, Any], split: dict[str, Any]) -> None:
         if family in held_families or task.startswith("wa-"):
             raise ValueError("fail closed: synthetic record uses a benchmark task/family identifier")
         return
+    if record.get("source") == "llm" and family == "crawl":
+        if task not in {"crawl-shopping", "crawl-shopping_admin"}:
+            raise ValueError("fail closed: crawl record has an unknown crawl task namespace")
+        if record.get("url"):
+            from tools.binder_url_fence import fence_url_reason, load_fence, row_fence_hit
+            fence = load_fence()
+            reason = fence_url_reason(str(record["url"]), fence)
+            if reason:
+                raise ValueError(f"leakage: crawl URL refused by {reason}")
+            area = str(record.get("area") or "").casefold()
+            default_type = "order" if "order" in area else ("product" if "shop" in area or "product" in area or "search" in area or "category" in area else None)
+            if row_fence_hit(record.get("row") or {}, fence, default_type):
+                raise ValueError("leakage: crawl row entity id is present in evaluation tool results")
+        return
     if not task.startswith("wa-"):
         raise ValueError(f"fail closed: {record.get('source')} record has no WebArena dev/pilot task id")
     if family in held_families or task in split["heldout_eval_tasks"]:
