@@ -76,3 +76,226 @@ def test_static_index_reads_all_pages_without_clicking_the_pager():
     assert coverage["pages"] == 2
     assert coverage["static_index"]["page_parameter"] == "p"
     assert [row.key for row in merged.rows] == ["p1-0", "p1-1", "p2-0", "p2-1"]
+
+
+class StaticScriptedAdapter:
+    name = "web"
+    capabilities = {"extract": True}
+    capability_notes = {}
+
+    def __init__(self, page: Page, *, total_pages: int = 10, delay: float = 0.0) -> None:
+        self.page = page
+        self.total_pages = total_pages
+        self.delay = delay
+        self.fetch_calls: list[list[str]] = []
+
+    def list_surfaces(self):
+        return [{"id": "s-1", "kind": "test", "title": "Scripted", "active": True}]
+
+    def supported_operations(self):
+        return ["extract"]
+
+    def open(self, target, disposition="current"):
+        return "s-1"
+
+    def extract(self, surface):
+        return self.page
+
+    def body_text(self, surface):
+        return ""
+
+    def screenshot(self, surface):
+        raise AssertionError("not used")
+
+    def resolve(self, surface, node_id):
+        return {"enabled": True, "modal_owner": True, "visible": True}
+
+    def dispatch(self, surface, action, node_id=None):
+        return {"before": {}, "after": {}}
+
+    def close(self):
+        pass
+
+    def fetch_static_collections(self, surface, urls, **kwargs):
+        import time
+
+        if self.delay:
+            time.sleep(self.delay)
+        self.fetch_calls.append(list(urls))
+        out = []
+        for url in urls:
+            page_no = int(url.rsplit("p=", 1)[1].split("&", 1)[0])
+            rows = [row(f"p{page_no}-0", f"Product {page_no}-0")]
+            item = coll("cards-1", rows).to_dict()
+            item.pop("pager", None)
+            out.append({"url": url, "finalUrl": url, "ok": True, "collections": [item]})
+        return out
+
+
+def static_page_fixture(total: int = 10) -> Page:
+    collection = Collection(
+        "cards-1", "cards", "Products",
+        [{"id": "title", "label": "Title"}, {"id": "price", "label": "Price"}],
+        [row("p1-0", "Product 1-0")],
+        {"seen": 1, "total": total, "complete": False},
+        {"next_ref": 1},
+    )
+    return Page(
+        "p", "https://shop.test/cat", "shop", "Products", [800, 600], [800, 600],
+        [Element(1, "link", "Next", "pager", href="/cat?p=2", node_id="n1")],
+        collections=[collection],
+    )
+
+
+def test_time_budget_returns_partial_static_coverage_and_copyable_continuation(monkeypatch):
+    from grounder_tool.server.core import GrounderCore
+    import grounder_tool.server.static_population as static_population
+
+    monkeypatch.setattr(static_population, "STATIC_POPULATION_BATCH_SIZE", 2)
+    adapter = StaticScriptedAdapter(static_page_fixture(total=10), delay=0.6)
+    core = GrounderCore(adapter)
+    first = core.read_rows(
+        "Products", columns=["title"], scope="traverse", max_pages=20, population_time_budget_seconds=1,
+    )
+    assert "error" not in first, first
+    coverage = first["data"]["coverage"]
+    assert coverage["complete"] is False
+    assert coverage["stop_reason"] == "time_budget"
+    assert 1 < coverage["pages_seen"] < coverage["pages_expected"] == 10
+    guidance = first["data"]["coverage_guidance"]
+    assert guidance["next_call"]["tool"] == "read_rows"
+    assert guidance["next_call"]["arguments"]["cursor"] == first["next"]
+    assert guidance["next_call"]["arguments"]["population_time_budget_seconds"] == 1
+
+    calls_before = len(adapter.fetch_calls)
+    adapter.delay = 0.0
+    second = core.read_rows(
+        "Products", columns=["title"], scope="traverse", max_pages=20,
+        cursor=first["next"], population_time_budget_seconds=1,
+    )
+    assert "error" not in second, second
+    assert second["data"]["coverage"]["complete"] is True
+    assert second["data"]["coverage"]["pages_seen"] == 10
+    assert second["data"]["coverage"]["seen"] == 10
+    resume_page = coverage["static_index"]["next_url_index"] + 2
+    assert adapter.fetch_calls[0] == ["https://shop.test/cat?p=2", "https://shop.test/cat?p=3"]
+    assert adapter.fetch_calls[calls_before][0] == f"https://shop.test/cat?p={resume_page}"
+    core.close()
+
+
+def test_static_population_cache_reuses_complete_rows_and_invalidates_changed_content():
+    from grounder_tool.server.population_cache import StaticPopulationCache
+
+    cache = StaticPopulationCache()
+    adapter = StaticScriptedAdapter(static_page_fixture(total=2), total_pages=2)
+    page = static_page_fixture(total=2)
+    first = static_catalog_population(
+        adapter=adapter, surface="s", initial_page=page, initial_collection=page.collections[0],
+        row_limit=100, cache=cache,
+    )
+    assert first is not None
+    assert first[2]["complete"] is True
+    assert len(adapter.fetch_calls) == 1
+
+    second = static_catalog_population(
+        adapter=adapter, surface="s", initial_page=page, initial_collection=page.collections[0],
+        row_limit=100, cache=cache,
+    )
+    assert second is not None
+    assert len(adapter.fetch_calls) == 1
+    assert second[2]["cache_reused"] is True
+    assert [item.key for item in second[1].rows] == [item.key for item in first[1].rows]
+
+    changed_page = static_page_fixture(total=2)
+    changed_page.collections[0].rows[0].cells[0].text = "Changed first product"
+    third = static_catalog_population(
+        adapter=adapter, surface="s", initial_page=changed_page, initial_collection=changed_page.collections[0],
+        row_limit=100, cache=cache,
+    )
+    assert third is not None
+    assert len(adapter.fetch_calls) == 2
+    assert third[2]["cache_reused"] is False
+
+
+def test_static_row_bound_is_explicitly_incomplete_never_silent():
+    adapter = StaticScriptedAdapter(static_page_fixture(total=10))
+    page = static_page_fixture(total=10)
+    result = static_catalog_population(
+        adapter=adapter, surface="s", initial_page=page, initial_collection=page.collections[0], row_limit=2,
+    )
+    assert result is not None
+    _page, merged, coverage = result
+    assert len(merged.rows) == 2
+    assert coverage["seen"] == 2
+    assert coverage["total"] == 10
+    assert coverage["complete"] is False
+    assert coverage["stop_reason"] == "row_bound"
+    assert coverage["pages_seen"] < coverage["pages_expected"]
+
+
+def test_run_rows_uses_same_static_population_cache():
+    from grounder_tool.server.core import GrounderCore
+
+    adapter = StaticScriptedAdapter(static_page_fixture(total=2), total_pages=2)
+    core = GrounderCore(adapter)
+    script = (
+        "const a = await rows('Products', {columns:['title'], scope:'traverse'});"
+        "const b = await rows('Products', {columns:['title'], scope:'traverse'});"
+        "return {aRows:a.rows.length, bRows:b.rows.length, bCache:b.coverage.cache_reused};"
+    )
+    out = core.run(script)
+    assert "error" not in out, out
+    assert out["data"]["returned"] == {"aRows": 2, "bRows": 2, "bCache": True}
+    assert len(adapter.fetch_calls) == 1
+    core.close()
+
+
+def test_sql_population_continuation_resumes_static_index_without_cache(monkeypatch):
+    from grounder_tool.server.core import GrounderCore
+    import grounder_tool.server.static_population as static_population
+
+    monkeypatch.setattr(static_population, "STATIC_POPULATION_BATCH_SIZE", 2)
+    adapter = StaticScriptedAdapter(static_page_fixture(total=10), delay=0.6)
+    core = GrounderCore(adapter)
+    first = core.read_rows(
+        "Products", scope="traverse", max_pages=20, sql="SELECT title FROM c1", population_time_budget_seconds=1,
+    )
+    assert "error" not in first, first
+    assert first["data"]["coverage"]["stop_reason"] == "time_budget"
+    wrong = core.read_rows(
+        "Products", scope="traverse", max_pages=20, sql="SELECT price FROM c1",
+        cursor=first["next"], population_time_budget_seconds=1,
+    )
+    assert wrong["error"]["code"] == "invalid_cursor"
+
+    calls_before = len(adapter.fetch_calls)
+    core.static_population_cache.clear()
+    adapter.delay = 0.0
+    args = dict(first["data"]["coverage_guidance"]["next_call"]["arguments"])
+    collection = args.pop("collection")
+    second = core.read_rows(collection, **args)
+    assert "error" not in second, second
+    assert second["data"]["coverage"]["complete"] is True
+    assert second["data"]["coverage"]["seen"] == 10
+    resume_page = first["data"]["coverage"]["static_index"]["next_url_index"] + 2
+    assert adapter.fetch_calls[calls_before][0] == f"https://shop.test/cat?p={resume_page}"
+    core.close()
+
+
+def test_run_rows_honors_population_time_budget(monkeypatch):
+    from grounder_tool.server.core import GrounderCore
+    import grounder_tool.server.static_population as static_population
+
+    monkeypatch.setattr(static_population, "STATIC_POPULATION_BATCH_SIZE", 2)
+    adapter = StaticScriptedAdapter(static_page_fixture(total=10), delay=0.6)
+    core = GrounderCore(adapter)
+    script = (
+        "const out = await rows('Products', {columns:['title'], scope:'traverse', population_time_budget_seconds:1});"
+        "return {complete: out.coverage.complete, stop: out.coverage.stop_reason, pages: out.coverage.pages_seen};"
+    )
+    out = core.run(script)
+    assert "error" not in out, out
+    assert out["data"]["returned"]["complete"] is False
+    assert out["data"]["returned"]["stop"] == "time_budget"
+    assert 1 < out["data"]["returned"]["pages"] < 10
+    core.close()

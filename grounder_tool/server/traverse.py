@@ -25,7 +25,7 @@ PAGER_APPEAR_TIMEOUT_SECONDS = 0.75
 POPULATION_LOAD_TIMEOUT_SECONDS = 5.0
 PAGE_CHANGE_TIMEOUT_SECONDS = 5.0
 CURSOR_TTL_SECONDS = 900.0
-CONTINUATION_STOP_REASONS = {"page_bound", "row_bound"}
+CONTINUATION_STOP_REASONS = {"page_bound", "row_bound", "time_budget"}
 
 ExtractPage = Callable[[], Page]
 ClickNext = Callable[[Page, Collection], None]
@@ -117,11 +117,11 @@ def find_collection(page: Page, collection_name: str) -> Collection:
     return collection
 
 
-def canonical_query(collection: str, columns, where, group_by, measures, sort, limit, scope) -> str:
+def canonical_query(collection: str, columns, where, group_by, measures, sort, limit, scope, sql: str | None = None) -> str:
     payload = {
         "collection": collection, "columns": columns or [], "where": where or [],
         "group_by": group_by or [], "measures": measures or [], "sort": sort or [],
-        "limit": limit, "scope": scope,
+        "limit": limit, "scope": scope, "sql": sql or "",
     }
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
 

@@ -14,7 +14,7 @@ from grounder_tool.server.refs import SurfaceState
 from grounder_tool.server.semantic import semantic_collection_names
 
 MAX_FETCH_URLS = 50
-MAX_FETCH_CONCURRENCY = 8
+MAX_FETCH_CONCURRENCY = 12
 MAX_FETCH_BYTES = 1_000_000
 MAX_FETCH_ROWS = 500
 FETCH_OPTION_KEYS = {

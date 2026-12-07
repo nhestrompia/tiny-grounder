@@ -16,7 +16,7 @@ from grounder_tool.server.errors import ServerError
 from grounder_tool.server.refs import SurfaceState, fingerprint_page
 from grounder_tool.server.serialization import jsonable
 from grounder_tool.server.sql_rows import execute_sql
-from grounder_tool.server.static_population import static_catalog_population
+from grounder_tool.server.static_population import DEFAULT_POPULATION_TIME_BUDGET_SECONDS, static_catalog_population
 from grounder_tool.server.traverse import (
     CONTINUATION_STOP_REASONS,
     DEFAULT_TRAVERSE_MAX_PAGES,
@@ -47,6 +47,7 @@ class QueryRequest:
     collection_match: dict[str, Any] | None
     sql: str | None = None
     subgoal: str = ""
+    population_time_budget_seconds: float = DEFAULT_POPULATION_TIME_BUDGET_SECONDS
 
 
 def _sql_visible_columns(data: dict[str, Any], sql_text: str) -> set[str] | None:
@@ -139,13 +140,16 @@ class QueryOperationsMixin:
         max_pages = request.max_pages
         if isinstance(max_pages, bool) or not isinstance(max_pages, int) or not 1 <= max_pages <= MAX_TRAVERSE_PAGES:
             raise ServerError("invalid_argument", f"max_pages must be an integer between 1 and {MAX_TRAVERSE_PAGES}")
+        budget = request.population_time_budget_seconds
+        if isinstance(budget, bool) or not isinstance(budget, (int, float)) or not 1 <= float(budget) <= 300:
+            raise ServerError("invalid_argument", "population_time_budget_seconds must be a number between 1 and 300")
 
     def _prepare_query(self, request: QueryRequest):
         state = self._state(request.surface)
         self._validate_query_request(request)
         canonical = canonical_query(
             request.collection, request.columns, request.where, request.group_by,
-            request.measures, request.sort, request.limit, request.scope,
+            request.measures, request.sort, request.limit, request.scope, request.sql,
         )
         cursor_state = self.cursors.get(request.cursor, canonical=canonical, surface=request.surface) if request.cursor else None
         initial_page = self._extract(state)
@@ -225,7 +229,8 @@ class QueryOperationsMixin:
         if request.scope == "traverse":
             adapter = self._adapter(state)
             static_budget = request.max_pages >= DEFAULT_TRAVERSE_MAX_PAGES
-            if cursor_state is None and static_budget and getattr(adapter, "name", "") == "web" and hasattr(adapter, "fetch_static_collections"):
+            static_cursor = cursor_state is not None and cursor_state.get("static_index") is not None
+            if (cursor_state is None or static_cursor) and static_budget and getattr(adapter, "name", "") == "web" and hasattr(adapter, "fetch_static_collections"):
                 try:
                     indexed = static_catalog_population(
                         adapter=adapter,
@@ -233,8 +238,13 @@ class QueryOperationsMixin:
                         initial_page=initial_page,
                         initial_collection=initial_collection,
                         row_limit=DEFAULT_TRAVERSE_ROW_LIMIT,
+                        cache=self.static_population_cache,
+                        cursor_state=cursor_state if static_cursor else None,
+                        time_budget_seconds=float(request.population_time_budget_seconds),
                     )
                 except (AdapterError, ServerError):
+                    if static_cursor:
+                        raise
                     indexed = None
                 if indexed is not None:
                     return indexed
@@ -355,7 +365,10 @@ class QueryOperationsMixin:
         total = coverage.get("total")
         seen = coverage.get("seen", 0)
         broad = isinstance(total, int) and isinstance(seen, int) and total > 0 and seen / total < 0.25
-        arguments = {"collection": request.collection, "scope": "traverse", "cursor": cursor, "max_pages": request.max_pages}
+        arguments = {
+            "collection": request.collection, "surface": request.surface, "scope": "traverse", "cursor": cursor, "max_pages": request.max_pages,
+            "population_time_budget_seconds": request.population_time_budget_seconds,
+        }
         if request.sql:
             arguments["sql"] = request.sql
         for key in ("columns", "where", "group_by", "measures", "sort", "limit"):
@@ -387,6 +400,7 @@ class QueryOperationsMixin:
                 "last_page_content_fingerprint": traversal.get("_last_page_content_fingerprint"),
                 "content_fingerprints": traversal.get("_content_fingerprints", []),
                 "next_page_ordinal": traversal.get("_next_page_ordinal", 0),
+                "static_index": traversal.get("_static_resume"),
                 "created_revision": state.revision,
             })
             data["continuation"] = {"cursor": cursor, "reason": traversal.get("end_evidence")}
@@ -448,10 +462,12 @@ class QueryOperationsMixin:
         max_pages: int = DEFAULT_TRAVERSE_MAX_PAGES,
         collection_match: dict[str, Any] | None = None,
         subgoal: str = "",
+        population_time_budget_seconds: float = DEFAULT_POPULATION_TIME_BUDGET_SECONDS,
     ) -> dict[str, Any]:
         request = QueryRequest(
             surface, collection, columns, where, group_by, measures, sort,
             limit, scope, cursor, max_pages, collection_match, subgoal=subgoal,
+            population_time_budget_seconds=population_time_budget_seconds,
         )
         return self._call(surface, lambda: self._query_impl(request))
 
@@ -464,10 +480,13 @@ class QueryOperationsMixin:
         max_pages: int = DEFAULT_TRAVERSE_MAX_PAGES,
         collection_match: dict[str, Any] | None = None,
         subgoal: str = "",
+        population_time_budget_seconds: float = DEFAULT_POPULATION_TIME_BUDGET_SECONDS,
+        cursor: str | None = None,
     ) -> dict[str, Any]:
         request = QueryRequest(
             surface, collection, None, None, None, None, None,
-            None, scope, None, max_pages, collection_match, sql, subgoal,
+            None, scope, cursor, max_pages, collection_match, sql, subgoal,
+            population_time_budget_seconds=population_time_budget_seconds,
         )
         return self._call(surface, lambda: self._query_impl(request))
 

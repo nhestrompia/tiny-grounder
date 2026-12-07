@@ -25,6 +25,7 @@ from grounder_tool.server.binder import GoalContext, binder_from_spec
 from grounder_tool.server import compat_v1 as compat_v1_ops
 from grounder_tool.server.core import GrounderCore, Safety
 from grounder_tool.server.safety import SafetyPolicy
+from grounder_tool.server.static_population import DEFAULT_POPULATION_TIME_BUDGET_SECONDS
 from grounder_tool.server.traverse import (
     DEFAULT_TRAVERSE_MAX_PAGES,
     DEFAULT_TRAVERSE_ROW_LIMIT,
@@ -37,6 +38,7 @@ INSTRUCTIONS = (
     "open performs a bounded visible-navigation search and returns an arrival receipt. Destination paths use 'A > B'; native menu dispatch is limited to deterministically navigation-classified items, never commands. Pass one action object with a ref "
     "from the latest snapshot to act; surface and revision are embedded in the ref. Use find(text) to grep controls, navigation and rows. Use read_rows for typed collection "
     f"retrieval or one read-only SQL SELECT; aggregate reads default to traverse (up to {DEFAULT_TRAVERSE_MAX_PAGES} pages/{DEFAULT_TRAVERSE_ROW_LIMIT:,} rows), plain reads default to visible. "
+    f"Large static populations are bounded by population_time_budget_seconds (default {DEFAULT_POPULATION_TIME_BUDGET_SECONDS:g}s); incomplete coverage includes a copyable continuation cursor. "
     "Refs are fail-closed: after a stale_ref error, call snapshot instead of reusing indices. "
     "Call done exactly once with answered/completed/blocked/not_found when the host task is finished."
 )
@@ -152,15 +154,17 @@ def build_mcp(
         max_pages: int = DEFAULT_TRAVERSE_MAX_PAGES,
         sql: str | None = None,
         subgoal: str | None = None,
+        population_time_budget_seconds: float = DEFAULT_POPULATION_TIME_BUDGET_SECONDS,
     ) -> str:
         args = {
             "collection": collection, "surface": surface, "columns": columns, "where": where,
             "group_by": group_by, "measures": measures, "sort": sort, "limit": limit,
             "scope": scope, "cursor": cursor, "max_pages": max_pages, "sql": sql, "subgoal": subgoal,
+            "population_time_budget_seconds": population_time_budget_seconds,
         }
         return invoke(
             "read_rows", core.read_rows, args, collection, surface, columns, where, group_by,
-            measures, sort, limit, scope, cursor, max_pages, sql, subgoal,
+            measures, sort, limit, scope, cursor, max_pages, sql, subgoal, population_time_budget_seconds,
         )
 
     def observe(
@@ -249,7 +253,7 @@ def build_mcp(
             (open_destination, "open", "Open a URL/app/window or navigate the visible UI to a destination, optionally with sort/filter view state. Returns a compact receipt unless detail='full'. Example: open(destination='Beauty & Personal Care > Skin Care', view={'sort':{'field':'Price','direction':'desc'}})"),
             (find_text, "find", "Grep the current page across controls, navigation paths and collection rows; returns compact matches with refs/handles and a copyable next call. Example: find(text='orders')"),
             (act_inferred_ref, "act", "Perform one action on a ref from the latest snapshot. Returns a compact receipt unless detail='full'. Example: act(action={'op':'click','ref':'web-1:r3:n12'})"),
-            (read_rows, "read_rows", """Read, filter, sort or aggregate rows, or run one read-only SQL SELECT over the extracted table. SQL table names are the collection handle (C1) and normalized title; columns are normalized snake_case keys. Example: read_rows(collection="Orders", sql="SELECT strftime('%m', date) month, SUM(total) total FROM orders GROUP BY month", scope="traverse")"""),
+            (read_rows, "read_rows", f"""Read, filter, sort or aggregate rows, or run one read-only SQL SELECT over the extracted table. SQL table names are the collection handle (C1) and normalized title; columns are normalized snake_case keys. Example: read_rows(collection="Orders", sql="SELECT strftime('%m', date) month, SUM(total) total FROM orders GROUP BY month", scope="traverse", population_time_budget_seconds={DEFAULT_POPULATION_TIME_BUDGET_SECONDS:g})"""),
             (run_code, "run", "Run sandboxed async JavaScript with open(), snapshot(), rows(), same-origin static fetchRows(), checkpoint/timeLeft(), fill-only act() and read-only page.evaluate(). Example: return await rows('Orders', {columns:['Order','Total'], limit:5})"),
             (done, "done", "Finish the task with a tagged result. Example: done(result={'answered': 308})"),
         ]

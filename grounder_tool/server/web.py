@@ -21,7 +21,8 @@ from grounder.records import Page
 from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.safety import SafetyPolicy
 from grounder_tool.server.netlog import NetLog
-from grounder_tool.server.web_js import META_JS, NODE_PROBE_JS, NODE_STATE_JS, STATIC_COLLECTIONS_JS
+from grounder_tool.server.static_http import fetch_html_documents
+from grounder_tool.server.web_js import META_JS, NODE_PROBE_JS, NODE_STATE_JS, STATIC_PARSE_COLLECTIONS_JS
 
 VIEWPORT = {"width": 1280, "height": 800}
 NAV_TIMEOUT_MS = 30_000
@@ -89,6 +90,7 @@ class WebAdapter:
         self._ids_by_page: dict[int, str] = {}
         self._next_surface = 1
         self.active_surface = ""
+        self._static_user_agent = ""
 
     # ---- lifecycle and surfaces -----------------------------------------------------
 
@@ -253,14 +255,41 @@ class WebAdapter:
         surface: str,
         urls: list[str],
         *,
-        concurrency: int = 8,
+        concurrency: int = 12,
         max_bytes: int = 1_000_000,
         max_rows: int = 500,
     ) -> list[dict[str, Any]]:
-        """Fetch same-origin HTML documents and extract inert static tables without navigating the surface."""
+        """Fetch same-origin HTML outside the browser, then parse it with the unchanged inert extractor."""
         page = self._page(surface)
-        arg = {"urls": urls, "concurrency": concurrency, "maxBytes": max_bytes, "maxRows": max_rows}
-        return self._guard(lambda: page.evaluate(STATIC_COLLECTIONS_JS, arg))
+        cookies = self._context.cookies() if self._context is not None else []
+        if not self._static_user_agent:
+            self._static_user_agent = self._guard(lambda: page.evaluate("() => navigator.userAgent"))
+        fetched = fetch_html_documents(
+            urls,
+            origin=page.url,
+            cookies=cookies,
+            concurrency=concurrency,
+            max_bytes=max_bytes,
+            user_agent=self._static_user_agent,
+        )
+        results: list[dict[str, Any] | None] = [None] * len(fetched)
+        parse_items: list[dict[str, Any]] = []
+        positions: list[int] = []
+        for index, item in enumerate(fetched):
+            if item.get("ok"):
+                positions.append(index)
+                parse_items.append(item)
+            else:
+                item.pop("html", None)
+                results[index] = item
+        if parse_items:
+            arg = {"items": parse_items, "maxRows": max_rows}
+            parsed = self._guard(lambda: page.evaluate(STATIC_PARSE_COLLECTIONS_JS, arg))
+            if len(parsed) != len(positions):
+                raise AdapterError("browser_error", "static extraction returned an incomplete result set")
+            for index, item in zip(positions, parsed):
+                results[index] = item
+        return [item or {"url": urls[index], "ok": False, "error": "static fetch did not complete"} for index, item in enumerate(results)]
 
     def body_text(self, surface: str) -> str:
         page = self._page(surface)

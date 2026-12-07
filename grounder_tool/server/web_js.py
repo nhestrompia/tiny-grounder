@@ -121,8 +121,7 @@ META_JS = r"""() => {
 }"""
 
 
-STATIC_COLLECTIONS_JS = r"""async ({urls, concurrency, maxBytes, maxRows}) => {
-  const flat = (s) => (s || "").replace(/\s+/g, " ").trim();
+STATIC_COLLECTIONS_CORE_JS = r"""  const flat = (s) => (s || "").replace(/\s+/g, " ").trim();
   const cut = (s, n) => flat(s).slice(0, n);
   const textOf = (node) => flat(node && node.textContent);
 
@@ -545,6 +544,32 @@ STATIC_COLLECTIONS_JS = r"""async ({urls, concurrency, maxBytes, maxRows}) => {
     };
   }
 
+"""
+
+
+STATIC_PARSE_COLLECTIONS_JS = (
+    r"""({items, maxRows}) => {
+"""
+    + STATIC_COLLECTIONS_CORE_JS
+    + r"""
+  return items.map((item) => {
+    if (!item || item.ok !== true || typeof item.html !== "string") return item;
+    const { html, ...meta } = item;
+    try {
+      return { ...meta, ...extractCollections(html, meta.finalUrl || meta.url) };
+    } catch (error) {
+      return { ...meta, ok: false, error: `static extraction failed: ${(error && error.message) || error}` };
+    }
+  });
+}"""
+)
+
+
+STATIC_COLLECTIONS_JS = (
+    r"""async ({urls, concurrency, maxBytes, maxRows}) => {
+"""
+    + STATIC_COLLECTIONS_CORE_JS
+    + r"""
   async function fetchOne(url) {
     try {
       const response = await fetch(url, {
@@ -583,3 +608,4 @@ STATIC_COLLECTIONS_JS = r"""async ({urls, concurrency, maxBytes, maxRows}) => {
 
   return await runPool();
 }"""
+)

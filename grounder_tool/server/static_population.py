@@ -2,16 +2,25 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
+import time
 from dataclasses import replace
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 
 from grounder.records import Collection, Page, Row
-from grounder_tool.server.static_fetch import MAX_FETCH_CONCURRENCY, MAX_FETCH_ROWS, MAX_FETCH_URLS
-from grounder_tool.server.traverse import collection_match_score, merge_row
+from grounder_tool.server.errors import ServerError
+from grounder_tool.server.population_cache import StaticPopulationCache, StaticPopulationEntry
+from grounder_tool.server.static_fetch import MAX_FETCH_CONCURRENCY, MAX_FETCH_ROWS
+from grounder_tool.server.traverse import collection_content_fingerprint, collection_match_score, merge_row
 
 STATIC_CATALOG_MAX_PAGES = 250
+STATIC_POPULATION_BATCH_SIZE = 36
+STATIC_POPULATION_PROBE_BATCH_SIZE = 8
+DEFAULT_POPULATION_TIME_BUDGET_SECONDS = 45.0
+STATIC_EXTRACTOR_VERSION = "static-population-v2"
 
 
 def _same_origin(url: str, base: str) -> bool:
@@ -93,69 +102,201 @@ def _static_page(item: dict[str, Any]) -> Page:
     return Page(url, url, "web", str(item.get("title") or ""), [0, 0], [0, 0], [], collections=collections)
 
 
+def _canonical_population_url(url: str, page_parameter: str) -> str:
+    parts = urlparse(url)
+    pairs = [pair for pair in parse_qsl(parts.query, keep_blank_values=True) if pair[0] != page_parameter]
+    pairs.sort()
+    return urlunparse(parts._replace(query=urlencode(pairs)))
+
+
+def static_population_key(page: Page, collection: Collection, page_parameter: str) -> str:
+    """Content-aware identity for the immutable population, not for incidental page revisions."""
+    payload = {
+        "extractor": STATIC_EXTRACTOR_VERSION,
+        "url": _canonical_population_url(page.url, page_parameter),
+        "collection": {
+            "id": collection.id,
+            "kind": collection.kind,
+            "label": collection.label,
+            "columns": [str(column.get("id") or "") for column in collection.columns],
+        },
+        "filter": collection.filter or "",
+        "sort": collection.sort or "",
+        "total": collection.coverage.get("total"),
+        "visible_content": collection_content_fingerprint(collection),
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _seed_entry(key: str, collection: Collection) -> StaticPopulationEntry:
+    rows_by_key: dict[tuple[str, str], Row] = {}
+    _merge_page_rows(rows_by_key, collection, 1)
+    return StaticPopulationEntry(key=key, rows_by_key=rows_by_key)
+
+
+def _entry_from_cursor(key: str, cursor_state: dict[str, Any]) -> StaticPopulationEntry:
+    rows = [Row.from_dict(raw) for raw in cursor_state.get("rows") or []]
+    resume = dict(cursor_state.get("static_index") or {})
+    entry = StaticPopulationEntry.from_rows(str(resume.get("cache_key") or key), rows)
+    entry.next_index = max(0, int(resume.get("next_url_index") or 0))
+    entry.pages_seen = max(1, int(resume.get("pages_seen") or 1))
+    entry.errors = list(resume.get("errors") or [])
+    return entry
+
+
+def _population_entry(
+    cache: StaticPopulationCache | None,
+    key: str,
+    initial_collection: Collection,
+    cursor_state: dict[str, Any] | None,
+) -> tuple[StaticPopulationEntry, bool]:
+    if cursor_state is not None:
+        resume_key = str((cursor_state.get("static_index") or {}).get("cache_key") or key)
+        if resume_key != key:
+            raise ServerError("invalid_cursor", "the population changed after this static cursor was created; restart the read")
+        cached = cache.get(resume_key) if cache is not None else None
+        if cached is None:
+            cached = _entry_from_cursor(resume_key, cursor_state)
+            if cache is not None:
+                cache.put(cached)
+        return cached, True
+    cached = cache.get(key) if cache is not None else None
+    if cached is not None:
+        return cached, True
+    entry = _seed_entry(key, initial_collection)
+    if cache is not None:
+        cache.put(entry)
+    return entry, False
+
+
+def _batch_size(remaining: int, time_left: float, pages_per_second: float | None) -> int:
+    if remaining <= 0 or time_left <= 0:
+        return 0
+    if pages_per_second is None:
+        return min(STATIC_POPULATION_PROBE_BATCH_SIZE, STATIC_POPULATION_BATCH_SIZE, remaining)
+    fit = int(pages_per_second * time_left * 0.85)
+    return max(0, min(STATIC_POPULATION_BATCH_SIZE, remaining, fit))
+
+
+def _record_static_item(entry: StaticPopulationEntry, reference: Collection, item: dict[str, Any], ordinal: int) -> None:
+    if not item.get("ok"):
+        entry.errors.append({"url": item.get("url"), "error": item.get("error", "fetch failed"), "ordinal": ordinal})
+        return
+    collection = _match_static_collection(reference, _static_page(item).collections)
+    if collection is None:
+        entry.errors.append({"url": item.get("url"), "error": "collection not found in static page", "ordinal": ordinal})
+        return
+    before = len(entry.rows_by_key)
+    _merge_page_rows(entry.rows_by_key, collection, ordinal)
+    entry.pages_seen += 1
+    entry.pages_fetched_last_read += 1
+    if len(entry.rows_by_key) == before:
+        entry.errors.append({"url": item.get("url"), "error": "page contributed no new rows", "ordinal": ordinal})
+
+
+def _record_fetch_batch(
+    entry: StaticPopulationEntry,
+    reference: Collection,
+    batch: list[str],
+    fetched: list[dict[str, Any]],
+    row_limit: int,
+) -> bool:
+    for item in fetched:
+        ordinal = entry.next_index + 2
+        entry.next_index += 1
+        _record_static_item(entry, reference, item, ordinal)
+        if len(entry.rows_by_key) >= row_limit:
+            return True
+    for missing in batch[len(fetched):]:
+        ordinal = entry.next_index + 2
+        entry.next_index += 1
+        entry.errors.append({"url": missing, "error": "static fetch returned no result", "ordinal": ordinal})
+    return False
+
+
 def _fetch_population_rows(
     *,
     adapter: Any,
     surface: str,
     urls: list[str],
     reference: Collection,
-    rows_by_key: dict[tuple[str, str], Row],
+    entry: StaticPopulationEntry,
     row_limit: int,
-) -> tuple[int, list[dict[str, Any]]]:
-    errors: list[dict[str, Any]] = []
-    pages_seen = 1
+    deadline: float,
+) -> str:
     rows_per_page = len(reference.rows)
-    batches = [urls[index:index + MAX_FETCH_URLS] for index in range(0, len(urls), MAX_FETCH_URLS)]
-    for batch in batches:
-        if len(rows_by_key) >= row_limit:
-            break
+    entry.pages_fetched_last_read = 0
+    entry.reused_pages = entry.pages_seen
+    pages_per_second: float | None = None
+    while entry.next_index < len(urls):
+        if len(entry.rows_by_key) >= row_limit:
+            return "row_bound"
+        time_left = deadline - time.monotonic()
+        size = _batch_size(len(urls) - entry.next_index, time_left, pages_per_second)
+        if time_left <= 0 or size <= 0:
+            return "time_budget"
+        batch = urls[entry.next_index:entry.next_index + size]
+        batch_started = time.monotonic()
         fetched = adapter.fetch_static_collections(
-            surface,
-            batch,
-            concurrency=min(MAX_FETCH_CONCURRENCY, len(batch)),
-            max_rows=min(MAX_FETCH_ROWS, rows_per_page + 5),
+            surface, batch, concurrency=min(MAX_FETCH_CONCURRENCY, len(batch)), max_rows=min(MAX_FETCH_ROWS, rows_per_page + 5),
         )
-        for ordinal, item in enumerate(fetched, pages_seen + 1):
-            if not item.get("ok"):
-                errors.append({"url": item.get("url"), "error": item.get("error", "fetch failed")})
-                continue
-            collection = _match_static_collection(reference, _static_page(item).collections)
-            if collection is None:
-                errors.append({"url": item.get("url"), "error": "collection not found in static page"})
-                continue
-            _merge_page_rows(rows_by_key, collection, ordinal)
-            pages_seen += 1
-    return pages_seen, errors
+        elapsed = max(0.001, time.monotonic() - batch_started)
+        pages_per_second = len(batch) / elapsed
+        if _record_fetch_batch(entry, reference, batch, fetched, row_limit):
+            return "row_bound"
+    return "exhausted"
+
+
+def _stop_reason(entry: StaticPopulationEntry, fetch_stop: str, rows: list[Row], total: int, expected_pages: int, row_limit: int) -> tuple[bool, str]:
+    row_bound = fetch_stop == "row_bound" or (len(rows) >= row_limit and len(rows) < total)
+    fetched_all_pages = entry.pages_seen >= expected_pages and fetch_stop == "exhausted"
+    complete = fetched_all_pages and not entry.errors and not row_bound and len(rows) >= total
+    if complete:
+        return True, "no_next"
+    if row_bound:
+        return False, "row_bound"
+    if fetch_stop == "time_budget":
+        return False, "time_budget"
+    return False, "static_fetch_incomplete"
 
 
 def _static_coverage(
     *,
     rows: list[Row],
     total: int,
-    pages_seen: int,
     expected_pages: int,
-    errors: list[dict[str, Any]],
     row_limit: int,
     parameter: str,
     initial_page: Page,
     initial_collection: Collection,
+    entry: StaticPopulationEntry,
+    fetch_stop: str,
+    cache_reused: bool,
+    time_budget_seconds: float,
 ) -> dict[str, Any]:
-    fetched_all_pages = pages_seen >= expected_pages
-    row_bound = len(rows) >= row_limit and len(rows) < total
-    complete = fetched_all_pages and not errors and not row_bound and len(rows) >= total
-    stop_reason = "no_next" if complete else "row_bound" if row_bound else "static_fetch_incomplete"
+    complete, stop_reason = _stop_reason(entry, fetch_stop, rows, total, expected_pages, row_limit)
     evidence = (
-        f"indexed {pages_seen}/{expected_pages} paginated URLs by expanding the numeric {parameter!r} parameter; "
+        f"indexed {entry.pages_seen}/{expected_pages} paginated URLs by expanding the numeric {parameter!r} parameter; "
         f"{len(rows)} unique rows"
     )
-    if errors:
-        evidence += f"; {len(errors)} page fetches failed or lacked the collection"
+    if stop_reason == "time_budget":
+        evidence += f"; stopped at the {time_budget_seconds:g}s population time budget"
+    if entry.errors:
+        evidence += f"; {len(entry.errors)} page fetches failed or lacked the collection"
     return {
-        "seen": len(rows), "total": total, "complete": complete, "pages": pages_seen,
+        "seen": len(rows), "total": total, "complete": complete, "pages": entry.pages_seen,
+        "pages_seen": entry.pages_seen, "pages_expected": expected_pages,
         "boundary_steps": 0, "start_boundary": True, "stop_reason": stop_reason,
         "end_evidence": evidence, "row_limit": row_limit, "state": "loaded",
-        "static_index": {"pages_expected": expected_pages, "page_parameter": parameter, "errors": errors[:5]},
+        "cache_reused": cache_reused, "time_budget_seconds": time_budget_seconds,
+        "static_index": {
+            "pages_expected": expected_pages, "page_parameter": parameter, "errors": entry.errors[:5],
+            "next_url_index": entry.next_index, "pages_attempted": entry.next_index + 1,
+            "pages_fetched_this_read": entry.pages_fetched_last_read,
+        },
         "ui": {"left_at": {"page_label": (initial_collection.pager or {}).get("page_label", "")}, "url": initial_page.url},
+        "_static_resume": entry.cursor_state(),
     }
 
 
@@ -199,39 +340,31 @@ def static_catalog_population(
     initial_page: Page,
     initial_collection: Collection,
     row_limit: int,
+    cache: StaticPopulationCache | None = None,
+    cursor_state: dict[str, Any] | None = None,
+    time_budget_seconds: float = DEFAULT_POPULATION_TIME_BUDGET_SECONDS,
 ) -> tuple[Page, Collection, dict[str, Any]] | None:
-    """Index all inferrable pagination URLs without moving the user's browser surface.
+    """Index inferrable pagination URLs without moving the user's browser surface.
 
-    This is generic server-side pagination expansion: the only site contract used is the already-visible
-    next-page URL containing a numeric page query parameter. Coverage remains honestly partial whenever a
-    URL cannot be fetched or the bound is reached.
+    Rows already gathered for the same visible population are reused. When the wall-clock budget ends,
+    coverage remains honestly partial and `_static_resume` carries the static page position for a cursor.
     """
     plan = _population_plan(initial_page, initial_collection)
     if plan is None:
         return None
     total, rows_per_page, urls, parameter = plan
-    rows_by_key: dict[tuple[str, str], Row] = {}
-    _merge_page_rows(rows_by_key, initial_collection, 1)
-    pages_seen, errors = _fetch_population_rows(
-        adapter=adapter,
-        surface=surface,
-        urls=urls,
-        reference=initial_collection,
-        rows_by_key=rows_by_key,
-        row_limit=row_limit,
+    key = static_population_key(initial_page, initial_collection, parameter)
+    entry, cache_reused = _population_entry(cache, key, initial_collection, cursor_state)
+    deadline = time.monotonic() + max(0.1, float(time_budget_seconds))
+    fetch_stop = _fetch_population_rows(
+        adapter=adapter, surface=surface, urls=urls, reference=initial_collection,
+        entry=entry, row_limit=row_limit, deadline=deadline,
     )
-    expected_pages = math.ceil(total / rows_per_page)
-    rows = list(rows_by_key.values())[:row_limit]
+    rows = list(entry.rows_by_key.values())[:row_limit]
     coverage = _static_coverage(
-        rows=rows,
-        total=total,
-        pages_seen=pages_seen,
-        expected_pages=expected_pages,
-        errors=errors,
-        row_limit=row_limit,
-        parameter=parameter,
-        initial_page=initial_page,
-        initial_collection=initial_collection,
+        rows=rows, total=total, expected_pages=math.ceil(total / rows_per_page), row_limit=row_limit,
+        parameter=parameter, initial_page=initial_page, initial_collection=initial_collection,
+        entry=entry, fetch_stop=fetch_stop, cache_reused=cache_reused, time_budget_seconds=time_budget_seconds,
     )
     page, merged = _merged_static_collection(initial_page, initial_collection, rows, coverage)
     return page, merged, coverage

@@ -16,6 +16,7 @@ import quickjs
 
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.static_fetch import fetch_rows
+from grounder_tool.server.static_population import DEFAULT_POPULATION_TIME_BUDGET_SECONDS
 
 MAX_SCRIPT_CHARS = 20_000
 MAX_OPERATIONS = 100
@@ -335,6 +336,7 @@ class _HostBridge:
             scope=options.get("scope"),
             cursor=options.get("cursor"),
             max_pages=int(options.get("max_pages", 20)),
+            population_time_budget_seconds=float(options.get("population_time_budget_seconds", DEFAULT_POPULATION_TIME_BUDGET_SECONDS)),
         )
 
     def _operation_surface(self, op: str, args: list[Any]) -> str | None:
