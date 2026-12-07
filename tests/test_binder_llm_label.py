@@ -13,6 +13,7 @@ from tools.binder_llm_label import (
     parse_response_text,
     parse_responses,
     prompt_payload,
+    validate_catalog_prompts,
 )
 
 
@@ -151,3 +152,39 @@ def test_response_parser_enforces_types_and_reason_code_ontology():
     payload["goals"][0]["row_labels"][0]["reason_code"] = "made_up_reason"
     with pytest.raises(ValueError, match="fixed ontology"):
         parse_response_text(json.dumps(payload))
+
+
+def catalog_collection_fixture(row_count=24):
+    rows = []
+    for index in range(row_count):
+        rows.append({"key": f"r{index}", "fields": {
+            "title": {"text": f"Marketplace product title number {index}", "value": f"Marketplace product title number {index}"},
+            "price": {"text": str(10 + index), "value": 10 + index},
+            "rating": {"text": "4", "value": 4},
+        }})
+    return {
+        "id": "catalog-group", "task": "crawl", "family": "shop_search", "site": "shopping", "area": "shop_search",
+        "url": "http://localhost:7770/catalogsearch/result/?q=train",
+        "collection": {"label": "Search results", "kind": "cards", "columns": ["title", "price", "rating", "review_count"]},
+        "coverage": {"matched": row_count, "seen": row_count}, "rows": rows,
+    }
+
+
+def test_catalog_v2_prompt_is_strictly_aligned_and_validated():
+    payload = prompt_payload(catalog_collection_fixture(), catalog_v2=True)
+    summary = validate_catalog_prompts([payload])
+    assert summary == {"collections": 1, "rows": 24, "max_rows": 24}
+    body = json.loads(payload["prompt"])
+    assert "compatible-with" in " ".join(body["goal_requirements"])
+    assert [row["key"] for row in body["rows"]] == [row["key"] for row in payload["rows"]]
+
+
+def test_catalog_v2_prompt_validation_rejects_shape_mismatch():
+    payload = prompt_payload(catalog_collection_fixture(), catalog_v2=True)
+    payload["collection"]["kind"] = "table"
+    try:
+        validate_catalog_prompts([payload])
+    except ValueError as exc:
+        assert "invalid catalog prompts" in str(exc)
+    else:
+        raise AssertionError("non-card catalog prompt should be rejected")

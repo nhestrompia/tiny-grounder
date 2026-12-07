@@ -222,3 +222,42 @@ def test_renderer_token_types_mark_row_payload_as_second_segment():
     sep = 102
     ids = [101, 11, sep, 12, sep, 13, sep, 14, sep, 15, sep, 16, 17, sep]
     assert row_segment_token_types(ids, sep) == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1]
+
+
+def test_label_consistency_drops_contradictory_reason_codes():
+    from tools.binder_dataset import drop_inconsistent_labels
+
+    def row(include, abstain, reason):
+        return {"label": {"include": include, "abstain": abstain, "reason_code": reason}, "source": "llm"}
+
+    rows = [
+        row(True, False, "constraint_not_met"),
+        row(False, False, "insufficient_evidence"),
+        row(None, True, "constraint_satisfied"),
+        row(True, False, "constraint_satisfied"),
+        row(False, False, "product_type_mismatch"),
+        row(None, True, "ambiguous_row"),
+    ]
+    kept, counts = drop_inconsistent_labels(rows)
+    assert kept == rows[3:]
+    assert counts["dropped"] == 3
+    assert counts["include_with_negative_reason"] == 1
+    assert counts["exclude_with_positive_or_abstain_reason"] == 1
+    assert counts["abstain_with_decisive_reason"] == 1
+
+
+def test_legacy_listing_view_crawl_records_are_dropped_by_fence_cleaning():
+    from tools.binder_dataset import drop_fenced_crawl_records
+    from tools.binder_url_fence import load_fence, fence_url_reason, FENCE_PATH
+    fence = load_fence(FENCE_PATH)
+    fenced_url = None
+    for url in fence["canonical_urls"]:
+        if ".html" in url and "catalogsearch" not in url:
+            fenced_url = "http://" + url + "?product_list_order=price&product_list_dir=asc"
+            break
+    if fenced_url is None or not fence_url_reason(fenced_url, fence):
+        return
+    record = {"source": "llm", "family": "crawl", "url": fenced_url, "area": "shop_category_sort", "row": {"key": "x", "fields": {}}}
+    kept, stats = drop_fenced_crawl_records([record])
+    assert kept == []
+    assert stats["dropped"] == 1

@@ -39,6 +39,7 @@ ROW_KEYS_RE = re.compile(rb"row_keys.{0,20}?\[(.{0,30000}?)\]", re.DOTALL)
 AGGREGATE_ARTIFACT_NAMES = {"runs.jsonl", "scores.jsonl", "scores-interim64.jsonl", "verify.json", "selection.json", "futility.json"}
 NUMBER_RE = re.compile(rb"(?<![\w.])(\d{2,10})(?![\w.])")
 SEARCH_KEYS = {"q", "query", "search", "keyword"}
+LISTING_VIEW_KEYS = {"p", "product_list_limit", "product_list_order", "product_list_dir", "limit", "dir", "order"}
 
 
 def normalize_host(netloc: str) -> str:
@@ -49,12 +50,16 @@ def normalize_host(netloc: str) -> str:
 
 
 def canonical_url(url: str) -> str:
-    parts = urlsplit(str(url).strip())
+    text = str(url).strip()
+    if "://" not in text:
+        text = "http://" + text
+    parts = urlsplit(text)
     path = re.sub(r"/{2,}", "/", parts.path or "/")
     path = path.rstrip("/") or "/"
     if path.endswith("/index"):
         path = path[: -len("/index")] or "/"
-    query = urlencode(sorted(parse_qsl(parts.query, keep_blank_values=True)), doseq=True)
+    query_items = [item for item in parse_qsl(parts.query, keep_blank_values=True) if item[0].casefold() not in LISTING_VIEW_KEYS]
+    query = urlencode(sorted(query_items), doseq=True)
     return urlunsplit(("", normalize_host(parts.netloc), path.casefold(), query, "")).lstrip("/")
 
 
@@ -263,6 +268,7 @@ def load_fence(path: Path = FENCE_PATH) -> dict[str, Any]:
     for key in ("canonical_urls", "search_queries", "product_ids", "order_ids", "category_ids", "entity_ids"):
         if key not in fence or not isinstance(fence[key], list):
             raise ValueError(f"URL fence missing {key}; fail closed")
+    fence["canonical_urls"] = sorted({canonical_url(item) for item in fence["canonical_urls"]})
     fence["_id_sets"] = {kind: {str(item) for item in fence[f"{kind}_ids"]} for kind in ("product", "order", "category")}
     _FENCE_CACHE.clear()
     _FENCE_CACHE[cache_key] = fence
@@ -351,6 +357,37 @@ def collection_fence_reason(url: str, rows: list[dict[str, Any]], fence: dict[st
     for row in rows:
         if row_fence_hit(row, fence):
             return "entity_id_in_rows"
+    return None
+
+
+def loose_text(value: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]+", " ", str(value).casefold())).strip()
+
+
+def fenced_product_title_norms(fence: dict[str, Any]) -> set[str]:
+    cached = fence.get("_product_title_norms")
+    if cached is not None:
+        return set(cached)
+    titles = set()
+    for url in fence.get("canonical_urls") or []:
+        path = urlsplit("http://" + str(url)).path
+        slug = path.rstrip("/").rsplit("/", 1)[-1]
+        if slug.endswith(".html") and slug.count("-") >= 3:
+            titles.add(loose_text(slug[:-5]))
+    fence["_product_title_norms"] = sorted(titles)
+    return titles
+
+
+def synthetic_row_fence_hit(row: dict[str, Any], fence: dict[str, Any]) -> str | None:
+    key = str(row.get("key") or "")
+    product_ids = (fence.get("_id_sets") or {}).get("product") or {str(item) for item in fence.get("product_ids") or []}
+    if key.isdigit() and str(int(key)) in product_ids:
+        return "product_id"
+    fields = row.get("fields") or {}
+    title_field = fields.get("title") or fields.get("product") or {}
+    title = loose_text(str((title_field or {}).get("text") or (title_field or {}).get("value") or ""))
+    if title and title in fenced_product_title_norms(fence):
+        return "product_title"
     return None
 
 

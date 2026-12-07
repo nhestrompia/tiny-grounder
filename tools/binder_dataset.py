@@ -137,8 +137,14 @@ def check_record_leakage(record: dict[str, Any], split: dict[str, Any]) -> None:
     if record.get("source") == "synthetic":
         if family in held_families or task.startswith("wa-"):
             raise ValueError("fail closed: synthetic record uses a benchmark task/family identifier")
+        fence_path = BINDER_DIR / "eval-url-fence.json"
+        if fence_path.exists():
+            from tools.binder_url_fence import load_fence, synthetic_row_fence_hit
+            hit = synthetic_row_fence_hit(record.get("row") or {}, load_fence(fence_path))
+            if hit:
+                raise ValueError(f"leakage: synthetic row matches evaluation {hit}")
         return
-    if record.get("source") == "llm" and family == "crawl":
+    if record.get("source") in {"llm", "silver"} and family == "crawl":
         if task not in {"crawl-shopping", "crawl-shopping_admin"}:
             raise ValueError("fail closed: crawl record has an unknown crawl task namespace")
         if record.get("url"):
@@ -462,7 +468,7 @@ def validate_record(record: dict[str, Any]) -> None:
     missing = sorted(required - set(record))
     if missing:
         raise ValueError(f"record missing fields {missing}")
-    if record["source"] not in {"teacher", "synthetic", "llm"}:
+    if record["source"] not in {"teacher", "synthetic", "llm", "silver"}:
         raise ValueError(f"bad source {record['source']!r}")
     label = record["label"]
     include = label.get("include")
@@ -479,6 +485,83 @@ def validate_record(record: dict[str, Any]) -> None:
     if not isinstance(record["collection"].get("columns"), list) or not isinstance(record["row"].get("fields"), dict):
         raise ValueError("collection columns and row fields have wrong shapes")
 
+
+POSITIVE_REASON_CODES = {
+    "constraint_satisfied", "aspect_affirmed", "synthetic_constraint_satisfied", "purchased_variant",
+    "answer_value_overlap", "requested_product_type",
+}
+NEGATIVE_REASON_CODES = {
+    "constraint_not_met", "product_type_mismatch", "brand_mismatch", "compatible_not_genuine",
+    "accessory_not_product", "replacement_part_not_product", "bundle_not_single", "numeric_threshold_failed",
+    "date_threshold_failed", "status_mismatch", "aspect_negated", "aspect_not_relevant", "duplicate_row",
+    "unrelated_row", "read_but_not_used_in_final_answer", "wrong_order_item", "rating_below_threshold",
+    "price_above_threshold", "product_vs_accessory", "type_extension_near_miss", "date_before_threshold",
+    "size_above_threshold", "setting_name_near_miss", "wrong_settings_scope", "setting_disabled",
+}
+ABSTAIN_REASON_CODES = {"insufficient_evidence", "ambiguous_row", "missing_required_column", "low_confidence"}
+
+
+def reason_state(record: dict[str, Any]) -> str:
+    label = record["label"]
+    if label.get("abstain"):
+        return "abstain"
+    return "include" if label.get("include") else "exclude"
+
+
+def reason_consistency_error(record: dict[str, Any]) -> str | None:
+    state, reason = reason_state(record), str(record["label"].get("reason_code") or "")
+    if state == "include" and reason in NEGATIVE_REASON_CODES:
+        return "include_with_negative_reason"
+    if state == "exclude" and reason in POSITIVE_REASON_CODES | ABSTAIN_REASON_CODES:
+        return "exclude_with_positive_or_abstain_reason"
+    if state == "abstain" and reason in POSITIVE_REASON_CODES | NEGATIVE_REASON_CODES:
+        return "abstain_with_decisive_reason"
+    return None
+
+
+def drop_inconsistent_labels(records: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    counts = Counter()
+    kept = []
+    for record in records:
+        error = reason_consistency_error(record)
+        if error:
+            counts[error] += 1
+            counts[record.get("source") or "unknown"] += 1
+        else:
+            kept.append(record)
+    counts["dropped"] = len(records) - len(kept)
+    return kept, dict(counts)
+
+
+
+def crawl_fence_rejection(record: dict[str, Any], fence: dict[str, Any]) -> str | None:
+    if record.get("source") not in {"llm", "silver"} or record.get("family") != "crawl" or not record.get("url"):
+        return None
+    from tools.binder_url_fence import fence_url_reason, row_fence_hit
+    reason = fence_url_reason(str(record["url"]), fence)
+    if reason:
+        return f"url_{reason}"
+    area = str(record.get("area") or "").casefold()
+    default = "order" if "order" in area else "product" if any(x in area for x in ("shop", "product", "search", "category")) else None
+    return "row_entity" if row_fence_hit(record.get("row") or {}, fence, default) else None
+
+
+def drop_fenced_crawl_records(records: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    fence_path = BINDER_DIR / "eval-url-fence.json"
+    if not fence_path.exists():
+        return records, {"dropped": 0}
+    from tools.binder_url_fence import load_fence
+    fence = load_fence(fence_path)
+    counts = Counter()
+    kept = []
+    for record in records:
+        reason = crawl_fence_rejection(record, fence)
+        if reason:
+            counts[reason] += 1
+            counts["dropped"] += 1
+        else:
+            kept.append(record)
+    return kept, dict(counts)
 
 def validate_records(records: Iterable[dict[str, Any]]) -> None:
     ids = set()
@@ -520,20 +603,32 @@ def dataset_stats(records: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def combine_dataset(split_path: Path = SPLIT_PATH, *, synth_count: int = 1200, seed: int = 20261207) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def combine_dataset(split_path: Path = SPLIT_PATH, *, synth_count: int = 1200, seed: int = 20261207,
+                    synth_v2_groups: int = 0, include_silver: bool = False) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     split = load_split(split_path)
     metadata = load_task_metadata()
     roots = [REPO / "runs" / "webarena" / name for name in ("teacher", "teacher-r6", "compare", "compare-r7")]
     teacher, audit = harvest_teacher_roots(roots, split, metadata)
     from tools.binder_synth import generate_synthetic_records
     synthetic = generate_synthetic_records(count=synth_count, seed=seed)
+    if synth_v2_groups:
+        from tools.binder_synth import generate_catalog_v2_records
+        synthetic.extend(generate_catalog_v2_records(groups=synth_v2_groups, seed=seed))
     llm_path = BINDER_DIR / "llm-records.jsonl"
     llm_records = read_jsonl(llm_path) if llm_path.exists() else []
-    records = teacher + synthetic + llm_records
+    llm_v2_path = BINDER_DIR / "llm-records-v2.jsonl"
+    if llm_v2_path.exists():
+        llm_records.extend(read_jsonl(llm_v2_path))
+    silver_path = BINDER_DIR / "silver-records.jsonl"
+    silver_records = read_jsonl(silver_path) if include_silver and silver_path.exists() else []
+    records, fence_drops = drop_fenced_crawl_records(teacher + synthetic + llm_records + silver_records)
+    records, consistency = drop_inconsistent_labels(records)
     validate_records(records)
     check_dataset_leakage(records, split_path)
     stats = dataset_stats(records)
     stats["teacher_audit"] = audit
+    stats["label_consistency"] = consistency
+    stats["crawl_fence_drops"] = fence_drops
     return records, stats
 
 
@@ -547,12 +642,15 @@ def command_split(_args: argparse.Namespace) -> int:
 def command_build(args: argparse.Namespace) -> int:
     if not SPLIT_PATH.exists():
         write_split()
-    records, stats = combine_dataset(SPLIT_PATH, synth_count=args.synth_count, seed=args.seed)
-    write_jsonl(DATASET_PATH, records)
+    records, stats = combine_dataset(SPLIT_PATH, synth_count=args.synth_count, seed=args.seed,
+                                     synth_v2_groups=args.synth_v2_groups, include_silver=bool(args.silver))
+    out_path = Path(args.out)
+    write_jsonl(out_path, records)
     audit = stats.pop("teacher_audit")
-    STATS_PATH.write_text(json.dumps(stats, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    stats_path = Path(args.stats)
+    stats_path.write_text(json.dumps(stats, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     AUDIT_PATH.write_text(json.dumps(audit, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    print(json.dumps({"dataset": str(DATASET_PATH), "records": len(records), "stats": str(STATS_PATH)}, indent=2))
+    print(json.dumps({"dataset": str(out_path), "records": len(records), "stats": str(stats_path)}, indent=2))
     return 0
 
 
@@ -572,6 +670,10 @@ def main(argv: list[str] | None = None) -> int:
     build_parser = sub.add_parser("build")
     build_parser.add_argument("--synth-count", type=int, default=1200, help="minimum synthetic rows; groups are never truncated")
     build_parser.add_argument("--seed", type=int, default=20261207)
+    build_parser.add_argument("--synth-v2-groups", type=int, default=0)
+    build_parser.add_argument("--silver", action="store_true", help="include experimental weak real-row labels")
+    build_parser.add_argument("--out", default=str(DATASET_PATH))
+    build_parser.add_argument("--stats", default=str(STATS_PATH))
     build_parser.set_defaults(func=command_build)
     check_parser = sub.add_parser("check")
     check_parser.add_argument("--dataset", default=str(DATASET_PATH))

@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 
-from grounder_tool.server.binder_render import render_input, row_segment_token_types
+from grounder_tool.server.binder_render import binder_family, render_input, row_segment_token_types
 from grounder_tool.server.model_binder import ModelBinder, STATE_TO_INDEX, softmax
 from tools.binder_dataset import check_dataset_leakage, read_jsonl, validate_records
 
@@ -27,6 +27,7 @@ INDEX_TO_STATE = {value: key for key, value in STATE_TO_INDEX.items()}
 SOURCE_WEIGHTS = {
     ("synthetic", False): 1.0, ("synthetic", True): 1.0,
     ("llm", False): 1.0, ("llm", True): 1.0,
+    ("silver", False): 1.0, ("silver", True): 1.0,
     ("teacher", False): 0.25, ("teacher", True): 0.5,
 }
 
@@ -53,8 +54,8 @@ def label_state(record: dict[str, Any]) -> str:
 
 def collection_group(record: dict[str, Any]) -> str:
     group = str(record.get("group_id") or "")
-    if record.get("source") == "llm":
-        return re.sub(r":\d+$", "", group)
+    if record.get("source") in {"llm", "silver"}:
+        return re.sub(r":[^:]+$", "", group)
     return group
 
 
@@ -81,8 +82,8 @@ def stratum(record: dict[str, Any]) -> str:
     source = str(record.get("source") or "unknown")
     if source == "synthetic":
         return "synthetic:" + str(record.get("near_miss_type") or record.get("family") or "plain")
-    if source == "llm":
-        return "llm:" + str(record.get("area") or "unknown")
+    if source in {"llm", "silver"}:
+        return source + ":" + str(record.get("area") or "unknown")
     return "teacher:" + str(record.get("family") or "unknown")
 
 
@@ -136,13 +137,20 @@ def split_records(records: list[dict[str, Any]], seed: int, fraction: float) -> 
     return train, validation, summary
 
 
-def source_weight(record: dict[str, Any]) -> float:
+def source_weight(record: dict[str, Any], catalog_v2_weight: float = 1.0, llm_catalog_weight: float = 1.0,
+                   silver_weight: float = 1.0) -> float:
     include = bool(record["label"].get("include"))
     weight = SOURCE_WEIGHTS.get((str(record.get("source")), include), 1.0)
     if record.get("source") == "teacher" and str(record.get("family")) == "364" and not include:
         weight *= 0.5
     if record.get("source") == "synthetic" and not include and record.get("near_miss_type"):
-        weight *= 2.5
+        weight *= 3.0
+    if record.get("family") == "synthetic:catalog_v2":
+        weight *= catalog_v2_weight
+    if record.get("source") == "llm" and str(record.get("area") or "").startswith("shop_"):
+        weight *= llm_catalog_weight
+    if record.get("source") == "silver":
+        weight *= silver_weight
     return weight
 
 
@@ -154,9 +162,10 @@ def class_weights(records: list[dict[str, Any]]) -> dict[str, float]:
     return {name: min(3.0, weight / mean) for name, weight in weights.items()}
 
 
-def sample_weights(records: list[dict[str, Any]]) -> list[float]:
+def sample_weights(records: list[dict[str, Any]], catalog_v2_weight: float = 1.0,
+                   llm_catalog_weight: float = 1.0, silver_weight: float = 1.0) -> list[float]:
     weights = class_weights(records)
-    out = [source_weight(record) * weights[label_state(record)] for record in records]
+    out = [source_weight(record, catalog_v2_weight, llm_catalog_weight, silver_weight) * weights[label_state(record)] for record in records]
     mean = sum(out) / len(out)
     return [weight / mean for weight in out]
 
@@ -234,6 +243,7 @@ def make_dataset_class():
                 "state_label": STATE_TO_INDEX[label_state(record)],
                 "reason_label": self.reason_index[str(record["label"].get("reason_code") or "unknown")],
                 "sample_weight": float(self.weights[index]),
+                "group_key": str(record.get("group_id") or collection_group(record)),
             }
 
     return RowDataset
@@ -255,6 +265,7 @@ def collate(batch: list[dict[str, Any]], pad_id: int) -> dict[str, Any]:
         "state_label": torch.tensor([item["state_label"] for item in batch], dtype=torch.long),
         "reason_label": torch.tensor([item["reason_label"] for item in batch], dtype=torch.long),
         "sample_weight": torch.tensor([item["sample_weight"] for item in batch], dtype=torch.float32),
+        "group_keys": [str(item["group_key"]) for item in batch],
     }
 
 
@@ -285,8 +296,45 @@ def make_model(model_name: str, reason_count: int, dropout: float, scratch_confi
 
 
 def move_batch(batch: dict[str, Any], device: Any) -> dict[str, Any]:
-    return {key: value.to(device) for key, value in batch.items()}
+    torch, _loader, _dataset = torch_modules()
+    return {key: value.to(device) if torch.is_tensor(value) else value for key, value in batch.items()}
 
+
+def group_ranking_loss(include_logits: Any, labels: Any, groups: list[str], margin: float) -> Any:
+    torch, _loader, _dataset = torch_modules()
+    import torch.nn.functional as F
+    positive_index = STATE_TO_INDEX["include"]
+    negative_index = STATE_TO_INDEX["exclude"]
+    terms = []
+    for group in sorted(set(groups)):
+        indices = torch.tensor([i for i, item in enumerate(groups) if item == group], device=include_logits.device)
+        if len(indices) < 2:
+            continue
+        group_logits = include_logits.index_select(0, indices)
+        group_labels = labels.index_select(0, indices)
+        pos = group_logits[group_labels == positive_index]
+        neg = group_logits[group_labels == negative_index]
+        if len(pos) and len(neg):
+            terms.append(F.softplus(float(margin) - (pos[:, None] - neg[None, :])).mean())
+    if not terms:
+        return include_logits.sum() * 0.0
+    return torch.stack(terms).mean()
+
+
+
+def include_binary_loss(state_logits: Any, labels: Any, sample_weight: Any, positive_weight: float) -> Any:
+    torch, _loader, _dataset = torch_modules()
+    import torch.nn.functional as F
+    include_index = STATE_TO_INDEX["include"]
+    exclude_index = STATE_TO_INDEX["exclude"]
+    mask = labels != STATE_TO_INDEX["abstain"]
+    if not bool(mask.any()):
+        return state_logits.sum() * 0.0
+    binary_logits = (state_logits[:, include_index] - state_logits[:, exclude_index])[mask]
+    targets = (labels[mask] == include_index).float()
+    weights = sample_weight[mask]
+    pos_weight = torch.tensor(float(positive_weight), device=state_logits.device)
+    return F.binary_cross_entropy_with_logits(binary_logits, targets, weight=weights, pos_weight=pos_weight)
 
 def loss_for_batch(model: Any, batch: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
     torch, _loader, _dataset = torch_modules()
@@ -294,7 +342,13 @@ def loss_for_batch(model: Any, batch: dict[str, Any]) -> tuple[Any, dict[str, An
     outputs = model(batch["input_ids"], batch["attention_mask"], batch["token_type_ids"])
     state_loss = F.cross_entropy(outputs["state_logits"], batch["state_label"], reduction="none")
     reason_loss = F.cross_entropy(outputs["reason_logits"], batch["reason_label"], reduction="none")
-    loss = ((state_loss + 0.3 * reason_loss) * batch["sample_weight"]).mean()
+    classification = ((state_loss + 0.3 * reason_loss) * batch["sample_weight"]).mean()
+    include_logits = outputs["state_logits"][:, STATE_TO_INDEX["include"]]
+    ranking = group_ranking_loss(include_logits, batch["state_label"], batch.get("group_keys") or [], getattr(model, "ranking_margin", 1.0))
+    binary = include_binary_loss(outputs["state_logits"], batch["state_label"], batch["sample_weight"],
+                                 getattr(model, "include_positive_weight", 1.0))
+    loss = (classification + float(getattr(model, "include_loss_weight", 0.7)) * binary
+            + float(getattr(model, "ranking_loss_weight", 0.4)) * ranking)
     return loss, outputs
 
 
@@ -380,25 +434,46 @@ def best_temperature(logits: np.ndarray, labels: np.ndarray) -> float:
     return best_temp
 
 
-def selective_metrics(logits: np.ndarray, labels: np.ndarray, temperature: float, threshold: float) -> dict[str, float]:
+def selective_metrics(logits: np.ndarray, labels: np.ndarray, temperature: float, threshold: float,
+                      uncertainty_floor: float = 0.34) -> dict[str, float]:
     probabilities = softmax(logits, temperature)
     predictions = np.argmax(logits, axis=1)
     confidence = probabilities[np.arange(len(labels)), predictions]
-    include = (predictions == STATE_TO_INDEX["include"]) & (confidence >= threshold)
+    include = probabilities[:, STATE_TO_INDEX["include"]] >= threshold
     positive = labels == STATE_TO_INDEX["include"]
     tp, fp, fn = int(np.sum(include & positive)), int(np.sum(include & ~positive)), int(np.sum(~include & positive))
     precision, recall = tp / max(tp + fp, 1), tp / max(tp + fn, 1)
-    abstain = (predictions == STATE_TO_INDEX["abstain"]) | (confidence < threshold)
+    weak_positive = (predictions == STATE_TO_INDEX["include"]) & ~include
+    abstain = ~include & ((predictions == STATE_TO_INDEX["abstain"]) | weak_positive | (confidence < uncertainty_floor))
     return {"precision": precision, "recall": recall, "f1": 2 * precision * recall / max(precision + recall, 1e-12),
             "abstain_rate": float(np.mean(abstain)), "include_predictions": int(np.sum(include))}
 
 
-def select_confidence_threshold(logits: np.ndarray, labels: np.ndarray, temperature: float) -> dict[str, Any]:
+def select_confidence_threshold(logits: np.ndarray, labels: np.ndarray, temperature: float,
+                                min_precision: float = 0.0) -> dict[str, Any]:
     rows = []
-    for threshold in np.linspace(0.34, 0.80, 47):
+    for threshold in np.linspace(0.20, 0.80, 61):
         rows.append({"threshold": round(float(threshold), 4), **selective_metrics(logits, labels, temperature, float(threshold))})
-    best = max(rows, key=lambda row: (row["f1"], row["precision"], -row["abstain_rate"]))
-    return {"selected": best, "curve": rows}
+    eligible = [row for row in rows if row["precision"] >= min_precision] or rows
+    best = max(eligible, key=lambda row: (row["f1"], row["precision"], -row["abstain_rate"]))
+    return {"selected": best, "curve": rows, "minimum_include_precision": min_precision}
+
+
+def select_family_thresholds(logits: np.ndarray, labels: np.ndarray, temperature: float,
+                             records: list[dict[str, Any]], min_precision: float) -> dict[str, Any]:
+    global_report = select_confidence_threshold(logits, labels, temperature, min_precision)
+    by_family: dict[str, list[int]] = defaultdict(list)
+    for index, record in enumerate(records):
+        family = binder_family(record.get("goal"), record.get("collection"))
+        by_family[family].append(index)
+    reports = {}
+    for family, indices in sorted(by_family.items()):
+        if len(indices) < 30:
+            continue
+        picked = np.array(indices, dtype=int)
+        reports[family] = select_confidence_threshold(logits[picked], labels[picked], temperature, min_precision)
+    thresholds = {family: report["selected"]["threshold"] for family, report in reports.items()}
+    return {"global": global_report, "families": reports, "family_thresholds": thresholds}
 
 
 def seed_everything(seed: int) -> None:
@@ -417,11 +492,36 @@ def select_device(name: str) -> Any:
     return torch.device(name)
 
 
+def group_batch_indices(records: list[dict[str, Any]], batch_size: int, seed: int, shuffle: bool) -> list[list[int]]:
+    grouped: dict[str, list[int]] = defaultdict(list)
+    for index, record in enumerate(records):
+        grouped[collection_group(record)].append(index)
+    groups = list(grouped.values())
+    rng = random.Random(seed)
+    if shuffle:
+        rng.shuffle(groups)
+    batches, current = [], []
+    for indices in groups:
+        for index in indices:
+            current.append(index)
+            if len(current) >= batch_size:
+                batches.append(current)
+                current = []
+    if current:
+        batches.append(current)
+    if shuffle:
+        rng.shuffle(batches)
+    return batches
+
+
 def make_loader(records: list[dict[str, Any]], features: list[dict[str, Any]], reasons: list[str], weights: list[float], batch_size: int, shuffle: bool, pad_id: int):
     torch, data_loader, _dataset_base = torch_modules()
     dataset_class = make_dataset_class()
     dataset = dataset_class(records, features, reasons, weights)
-    return data_loader(dataset, batch_size=batch_size, shuffle=shuffle, collate_fn=lambda batch: collate(batch, pad_id))
+    if shuffle:
+        batches = group_batch_indices(records, batch_size, 20261207, True)
+        return data_loader(dataset, batch_sampler=batches, collate_fn=lambda batch: collate(batch, pad_id))
+    return data_loader(dataset, batch_size=batch_size, shuffle=False, collate_fn=lambda batch: collate(batch, pad_id))
 
 
 def scheduler_factory(optimizer: Any, steps: int, warmup: int):
@@ -455,10 +555,16 @@ def train_model(args: argparse.Namespace, train: list[dict[str, Any]], validatio
         scratch_config = None
     model = make_model(args.model_name, len(reasons), args.dropout, scratch_config=scratch_config,
                    attention=args.attention_implementation).to(device)
+    model.ranking_loss_weight = args.ranking_loss_weight
+    model.ranking_margin = args.ranking_margin
+    model.include_loss_weight = args.include_loss_weight
+    model.include_positive_weight = args.include_positive_weight
     train_features = encode_records(train, tokenizer, args.max_length)
     validation_features = encode_records(validation, tokenizer, args.max_length)
     pad_id = int(tokenizer.pad_token_id or 0)
-    train_loader = make_loader(train, train_features, reasons, sample_weights(train), args.batch_size, True, pad_id)
+    train_loader = make_loader(train, train_features, reasons,
+                               sample_weights(train, args.catalog_v2_weight, args.llm_catalog_weight, args.silver_weight),
+                               args.batch_size, True, pad_id)
     validation_loader = make_loader(validation, validation_features, reasons, [1.0] * len(validation), args.batch_size, False, pad_id)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay)
     steps = max(len(train_loader) * args.epochs, 1)
@@ -512,7 +618,8 @@ def quantize_onnx(fp32_path: Path) -> Path:
     return out
 
 
-def save_runtime_files(tokenizer: Any, out: Path, args: argparse.Namespace, reasons: list[str], temperature: float) -> None:
+def save_runtime_files(tokenizer: Any, out: Path, args: argparse.Namespace, reasons: list[str], temperature: float,
+                       family_thresholds: dict[str, float] | None = None) -> None:
     backend = getattr(tokenizer, "backend_tokenizer", tokenizer)
     if hasattr(backend, "no_padding"):
         backend.no_padding()
@@ -524,6 +631,8 @@ def save_runtime_files(tokenizer: Any, out: Path, args: argparse.Namespace, reas
         "max_length": args.max_length,
         "state_labels": [INDEX_TO_STATE[index] for index in sorted(INDEX_TO_STATE)], "reason_codes": reasons,
         "temperature": temperature, "confidence_threshold": args.confidence_threshold,
+        "include_threshold": float(getattr(args, "include_threshold", args.confidence_threshold)),
+        "family_thresholds": family_thresholds or {},
         "onnx_model": "model-int8.onnx", "renderer": "grounder_tool.server.binder_render.render_input",
     }
     if getattr(args, "scratch", False):
@@ -609,13 +718,15 @@ def train_command(args: argparse.Namespace) -> int:
     final = validation_summary(result, validation)
     final["temperature"] = temperature
     final["calibrated"] = classification_metrics(result, temperature)
-    threshold_report = select_confidence_threshold(result["state_logits"], result["state_labels"], temperature)
+    threshold_report = select_family_thresholds(result["state_logits"], result["state_labels"], temperature,
+                                                validation, args.minimum_include_precision)
     final["selective_validation"] = threshold_report
+    args.include_threshold = float(threshold_report["global"]["selected"]["threshold"])
     if args.confidence_threshold <= 0:
-        args.confidence_threshold = float(threshold_report["selected"]["threshold"])
+        args.confidence_threshold = 0.34
     fp32 = export_onnx(model, tokenizer, out, args.max_length)
     quantize_onnx(fp32)
-    save_runtime_files(tokenizer, out, args, reasons, temperature)
+    save_runtime_files(tokenizer, out, args, reasons, temperature, threshold_report["family_thresholds"])
     texts = [render_input(record) for record in random.Random(args.seed).sample(records, min(256, len(records)))]
     benchmark = benchmark_model(out, texts, args.benchmark_repeats)
     write_metrics(out, args, Path(args.dataset), split, curve, final, benchmark)
@@ -627,13 +738,16 @@ def train_command(args: argparse.Namespace) -> int:
 def tune_threshold_file(model_dir: Path, report: dict[str, Any]) -> None:
     config_path = model_dir / "binder-config.json"
     config = json.loads(config_path.read_text(encoding="utf-8"))
-    config["confidence_threshold"] = report["selected"]["threshold"]
+    selected = report.get("global", report)["selected"]
+    config["include_threshold"] = selected["threshold"]
+    config["family_thresholds"] = report.get("family_thresholds") or config.get("family_thresholds") or {}
     config_path.write_text(json.dumps(config, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     metrics_path = model_dir / "training-metrics.json"
     if metrics_path.exists():
         metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
         metrics.setdefault("validation", {})["selective_validation"] = report
-        metrics.setdefault("config", {})["confidence_threshold"] = report["selected"]["threshold"]
+        metrics.setdefault("config", {})["confidence_threshold"] = selected["threshold"]
+        metrics.setdefault("config", {})["family_thresholds"] = config["family_thresholds"]
         metrics_path.write_text(json.dumps(metrics, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
@@ -658,31 +772,31 @@ def probe_command(args: argparse.Namespace) -> int:
     return 0
 
 
+
+def onnx_validation_logits(model_dir: Path, records: list[dict[str, Any]], batch_size: int = 64) -> tuple[np.ndarray, np.ndarray, float]:
+    binder = ModelBinder(model_dir)
+    state_parts = []
+    for start in range(0, len(records), batch_size):
+        chunk = records[start:start + batch_size]
+        texts = [render_input(record) for record in chunk]
+        state, _reason = binder._run(binder.encode(texts))
+        state_parts.append(np.asarray(state))
+    state_logits = np.concatenate(state_parts, axis=0) if state_parts else np.zeros((0, 3))
+    labels = np.array([STATE_TO_INDEX[label_state(record)] for record in records], dtype=int)
+    return state_logits, labels, float(binder.temperature)
+
 def threshold_command(args: argparse.Namespace) -> int:
     seed_everything(args.seed)
     model_dir = Path(args.model_dir)
     config = json.loads((model_dir / "binder-config.json").read_text(encoding="utf-8"))
     records = load_checked_records(Path(args.dataset))
     _train, validation, _split = split_records(records, args.seed, args.validation_fraction)
-    reasons = list(config["reason_codes"])
-    checkpoint = torch_modules()[0].load(model_dir / "checkpoint-best.pt", map_location="cpu", weights_only=False)
-    train_config = checkpoint.get("config") or {}
-    if train_config.get("scratch"):
-        from transformers import PreTrainedTokenizerFast
-        tokenizer = PreTrainedTokenizerFast.from_pretrained(str(model_dir))
-        scratch_config = scratch_bert_config(len(tokenizer), int(config["max_length"]))
-    else:
-        tokenizer = __import__("transformers").AutoTokenizer.from_pretrained(str(config["base_model"]))
-        scratch_config = None
-    model = make_model(str(config["base_model"]), len(reasons), args.dropout, scratch_config=scratch_config)
-    model.load_state_dict(checkpoint["model_state"])
-    features = encode_records(validation, tokenizer, int(config["max_length"]))
-    loader = make_loader(validation, features, reasons, [1.0] * len(validation), args.batch_size, False, int(tokenizer.pad_token_id or 0))
-    result = run_epoch(model, loader, select_device("cpu"), None, None)
-    temperature = float(config.get("temperature") or best_temperature(result["state_logits"], result["state_labels"]))
-    report = select_confidence_threshold(result["state_logits"], result["state_labels"], temperature)
+    state_logits, state_labels, temperature = onnx_validation_logits(model_dir, validation, args.batch_size)
+    report = select_family_thresholds(state_logits, state_labels, temperature,
+                                      validation, args.minimum_include_precision)
     tune_threshold_file(model_dir, report)
-    print(json.dumps({"model_dir": str(model_dir), "selected": report["selected"]}, indent=2))
+    print(json.dumps({"model_dir": str(model_dir), "selected": report["global"]["selected"],
+                      "family_thresholds": report["family_thresholds"]}, indent=2))
     return 0
 
 
@@ -758,7 +872,7 @@ def add_train_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--scratch-min-frequency", type=int, default=2)
     parser.add_argument("--seed", type=int, default=20261207)
     parser.add_argument("--validation-fraction", type=float, default=0.15)
-    parser.add_argument("--max-length", type=int, default=320)
+    parser.add_argument("--max-length", type=int, default=384)
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--learning-rate", type=float, default=5e-5)
@@ -767,6 +881,14 @@ def add_train_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--attention-implementation", default="sdpa", choices=["sdpa", "eager"])
     parser.add_argument("--warmup-fraction", type=float, default=0.06)
     parser.add_argument("--confidence-threshold", type=float, default=0.0, help="selective-confidence floor; 0 tunes it on validation")
+    parser.add_argument("--minimum-include-precision", type=float, default=0.5)
+    parser.add_argument("--ranking-loss-weight", type=float, default=0.4)
+    parser.add_argument("--ranking-margin", type=float, default=1.0)
+    parser.add_argument("--include-loss-weight", type=float, default=0.7)
+    parser.add_argument("--include-positive-weight", type=float, default=1.0)
+    parser.add_argument("--catalog-v2-weight", type=float, default=1.0)
+    parser.add_argument("--llm-catalog-weight", type=float, default=1.0)
+    parser.add_argument("--silver-weight", type=float, default=1.2)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--benchmark-repeats", type=int, default=5)
 
@@ -806,6 +928,7 @@ def add_threshold_parser(sub: argparse._SubParsersAction) -> None:
     parser.add_argument("--validation-fraction", type=float, default=0.15)
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--dropout", type=float, default=0.1)
+    parser.add_argument("--minimum-include-precision", type=float, default=0.5)
     parser.set_defaults(func=threshold_command)
 
 
@@ -815,7 +938,7 @@ def add_probe_parser(sub: argparse._SubParsersAction) -> None:
     parser.add_argument("--out", required=True)
     parser.add_argument("--dataset", default=str(DATASET_PATH))
     parser.add_argument("--seed", type=int, default=20261207)
-    parser.add_argument("--max-length", type=int, default=320)
+    parser.add_argument("--max-length", type=int, default=384)
     parser.add_argument("--dropout", type=float, default=0.1)
     parser.add_argument("--repeats", type=int, default=3)
     parser.set_defaults(func=probe_command)

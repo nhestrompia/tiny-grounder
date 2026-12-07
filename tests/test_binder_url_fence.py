@@ -93,3 +93,17 @@ def test_fence_scan_covers_heldout_family_instances(monkeypatch):
     assert heldout == {"wa-2"}
     assert local == {"wa-local"}
     assert scanned == {"wa-1", "wa-2"}
+
+
+def test_loaded_fence_normalizes_legacy_listing_view_parameters():
+    import json
+    from tools.binder_url_fence import fence_url_reason, load_fence
+    import tempfile
+    from pathlib import Path
+    payload = {"canonical_urls": ["localhost:7770/catalogsearch/result?product_list_limit=36&q=train-safe"],
+               "search_queries": [], "product_ids": [], "order_ids": [], "category_ids": [], "entity_ids": []}
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "fence.json"
+        path.write_text(json.dumps(payload))
+        fence = load_fence(path)
+    assert fence["canonical_urls"] == ["localhost:7770/catalogsearch/result?q=train-safe"]

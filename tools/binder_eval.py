@@ -220,8 +220,10 @@ def request_from_capture(capture: dict[str, Any], rows: list[dict[str, Any]]) ->
 def model_predictions(model: ModelBinder, capture: dict[str, Any]) -> dict[str, dict[str, Any]]:
     predictions = {}
     for rows in chunked(capture["rows"], BINDER_ROW_BATCH):
-        for item in model.predict_rows(request_from_capture(capture, rows)):
-            verdict = model._verdict(item)
+        request = request_from_capture(capture, rows)
+        threshold = model.threshold_for_request(request)
+        for item in model.predict_rows(request):
+            verdict = model._verdict(item, threshold)
             state = "include" if verdict.include else "abstain" if verdict.abstain else "exclude"
             predictions[item["row_key"]] = {**item, "state": state, "reason_code": verdict.reason_code}
     return predictions

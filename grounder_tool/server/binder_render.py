@@ -130,6 +130,24 @@ def ordered_fields(record: dict[str, Any], names: list[str]) -> list[tuple[str, 
     return ordered
 
 
+def binder_family(goal: Any, collection: dict[str, Any] | None) -> str:
+    """Infer the coarse decision family needed for validation-fit operating thresholds."""
+    collection = collection or {}
+    columns = " ".join(column_names(collection.get("columns") or [])).casefold()
+    collection_text = f"{collection.get('label', '')} {collection.get('kind', '')}".casefold()
+    text = f"{collection_text} {columns}"
+    goal_text = str(goal or "").casefold()
+    if "review" in collection_text or ("author" in columns and "content" in columns):
+        return "reviews"
+    if "items ordered" in text or "order" in text or ("product-name" in columns and "qty" in columns):
+        return "order variants"
+    if "rating" in goal_text and ("title" in columns or "search" in text or "cards" in text):
+        return "rating"
+    if "catalog" in text or "search" in text or "cards" in text or ("title" in columns and "price" in columns):
+        return "catalog"
+    return "other"
+
+
 def row_segment_token_types(ids: list[int], sep_id: int | None) -> list[int]:
     """Mark the row payload as segment 1; context before it remains segment 0."""
     if sep_id is None:

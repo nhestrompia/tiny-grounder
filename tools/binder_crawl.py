@@ -13,6 +13,7 @@ import json
 import multiprocessing as mp
 import re
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
@@ -21,22 +22,29 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from tools.binder_dataset import REPO, reconstruct_rows, stable_id
-from tools.binder_url_fence import fence_url_reason, filter_fenced_rows, load_fence, norm_query
+from tools.binder_url_fence import canonical_url, fence_url_reason, filter_fenced_rows, load_fence, norm_query
 from tools.webarena import SITES
 
 SHOP = "http://localhost:7770"
 ADMIN = "http://localhost:7780/admin"
-MAX_ROWS_PER_COLLECTION = 60
+MAX_ROWS_PER_COLLECTION = 200
 GENERIC_QUERY_WORDS = {
     "accessories", "care", "products", "equipment", "supplies", "clothing", "men", "women", "tools",
     "sets", "kits", "parts", "personal", "home", "other",
 }
 
 
-def fetch_text(url: str, cookie: str = "", timeout: float = 8.0) -> str:
+def fetch_text(url: str, cookie: str = "", timeout: float = 8.0, attempts: int = 2) -> str:
     request = urllib.request.Request(url, headers={"User-Agent": "binder-crawl/1.0", **({"Cookie": cookie} if cookie else {})})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return response.read().decode("utf-8", "ignore")
+    for attempt in range(max(1, attempts)):
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return response.read().decode("utf-8", "ignore")
+        except (OSError, urllib.error.URLError):
+            if attempt + 1 >= max(1, attempts):
+                raise
+            time.sleep(0.2 * (attempt + 1))
+    raise AssertionError("unreachable")
 
 
 def html_links(html: str, base: str) -> list[str]:
@@ -262,6 +270,32 @@ def admin_targets() -> list[dict[str, Any]]:
     return out
 
 
+def catalog_type_queries(fence: dict[str, Any]) -> list[str]:
+    from tools.binder_synth import CATALOG_V2_TYPES
+    blocked = set(fence["search_queries"])
+    return [name for name in sorted(CATALOG_V2_TYPES) if norm_query(name) not in blocked]
+
+
+def listing_url(url: str) -> str:
+    return add_query(url, product_list_limit="36")
+
+
+def build_catalog_targets(fence: dict[str, Any], limit: int = 240) -> list[dict[str, Any]]:
+    categories = shop_category_urls()
+    leaves = [url for url in categories if "/" in slug_path(url)]
+    category_count = min(90, max(0, limit // 3))
+    sampled = leaves[:: max(1, len(leaves) // max(category_count, 1))][:category_count]
+    targets = [target(listing_url(url), "shopping", "shop_category", scope="traverse") for url in sampled]
+    category_queries = search_queries(categories, fence, limit * 2)
+    priority_queries = catalog_type_queries(fence)
+    queries = priority_queries + [query for query in category_queries if query not in set(priority_queries)]
+    for query in queries[: max(0, limit - len(targets))]:
+        quoted = urllib.parse.quote_plus(query)
+        url = listing_url(f"{SHOP}/catalogsearch/result/?q={quoted}")
+        targets.append(target(url, "shopping", "shop_search", scope="traverse"))
+    return list({item["key"]: item for item in targets}.values())[:limit]
+
+
 def build_targets(fence: dict[str, Any], product_limit: int = 20, order_limit: int = 12) -> list[dict[str, Any]]:
     categories = shop_category_urls()
     targets = shop_targets(categories, fence)
@@ -292,7 +326,8 @@ def wait_for_grid(core: Any, timeout: float = 7.0) -> dict[str, Any]:
 
 
 def compact_columns(data: dict[str, Any], collection: dict[str, Any]) -> list[Any]:
-    columns = (data.get("scope") or {}).get("columns") or data.get("headers") or collection.get("fields") or []
+    columns = ((data.get("scope") or {}).get("columns") or data.get("headers") or collection.get("fields")
+               or collection.get("columns") or [])
     return list(columns)
 
 
@@ -338,7 +373,7 @@ def collection_entity_type(target_row: dict[str, Any], collection: dict[str, Any
 
 def read_collection(core: Any, collection: dict[str, Any], target_row: dict[str, Any], row_cap: int, budget: float) -> dict[str, Any]:
     name = str(collection.get("name") or collection.get("label") or collection.get("handle") or "")
-    read_limit = min(80, row_cap)
+    read_limit = min(220, row_cap)
     read = core.read_rows(name, scope=str(target_row.get("scope") or "traverse"), limit=read_limit,
                           population_time_budget_seconds=budget)
     data = read.get("data") or {}
@@ -512,18 +547,35 @@ def near_duplicate(left: dict[str, Any], right: dict[str, Any], threshold: float
     right_columns, right_rows = collection_signature(right)
     if left_columns != right_columns or not left_rows or not right_rows:
         return False
-    overlap = len(left_rows & right_rows) / len(left_rows | right_rows)
-    return overlap >= threshold
+    containment = len(left_rows & right_rows) / max(1, min(len(left_rows), len(right_rows)))
+    return containment >= threshold
+
+
+def collection_dedupe_key(row: dict[str, Any]) -> tuple[str, str, str]:
+    collection = row.get("collection") or {}
+    label = re.sub(r"\s+", " ", str(collection.get("label") or "")).strip().casefold()
+    url = canonical_url(str(row.get("url") or ""))
+    identity = url or str(row.get("id") or "")
+    return str(row.get("area") or ""), identity, label
 
 
 def dedupe_collections(rows: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
-    kept = []
+    kept, keys = [], {}
     dropped = 0
     for row in rows:
-        if any(near_duplicate(row, old) for old in kept[-160:]):
-            dropped += 1
-        else:
+        key = collection_dedupe_key(row)
+        duplicate_index = keys.get(key)
+        if duplicate_index is None:
+            duplicate_index = next((index for index, old in enumerate(kept[-160:]) if near_duplicate(row, old)), None)
+            duplicate_index = None if duplicate_index is None else max(0, len(kept) - 160) + duplicate_index
+        if duplicate_index is None:
+            keys[key] = len(kept)
             kept.append(row)
+            continue
+        dropped += 1
+        if len(row.get("rows") or []) > len(kept[duplicate_index].get("rows") or []):
+            kept[duplicate_index] = row
+            keys[key] = duplicate_index
     return kept, dropped
 
 
@@ -551,13 +603,16 @@ def execute_extraction_jobs(targets: list[dict[str, Any]], workers: int, fence_p
 
 
 def run_extraction(out_path: Path, fence_path: Path, *, workers: int = 6, row_cap: int = MAX_ROWS_PER_COLLECTION,
-                   budget: float = 1.0, target_limit: int = 1000, areas: set[str] | None = None) -> dict[str, Any]:
+                   budget: float = 1.0, target_limit: int = 1000, areas: set[str] | None = None,
+                   catalog_v2: bool = False, skip_keys: set[str] | None = None) -> dict[str, Any]:
     del out_path
     fence = load_fence(fence_path)
-    targets = build_targets(fence)
+    targets = build_catalog_targets(fence, limit=target_limit) if catalog_v2 else build_targets(fence)
     if areas is not None:
         targets = [item for item in targets if item["area"] in areas]
     targets = targets[:target_limit]
+    if skip_keys:
+        targets = [item for item in targets if item["key"] not in skip_keys]
     shop = [item for item in targets if item["site"] == "shopping"]
     admin = [item for item in targets if item["site"] != "shopping"]
     results = execute_extraction_jobs(shop, workers, fence_path, row_cap, budget)
@@ -570,6 +625,7 @@ def run_extraction(out_path: Path, fence_path: Path, *, workers: int = 6, row_ca
     errors = [error for result in results for error in result["errors"]]
     stats["dedupe_dropped"] = duplicates
     stats["targets"] = len(targets)
+    stats["skipped_successful_targets"] = len(skip_keys or set())
     stats["output_collections"] = len(rows)
     return {"rows": rows, "stats": dict(stats), "errors": errors, "targets": targets}
 

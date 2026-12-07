@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from tools.binder_crawl import dedupe_collections, run_extraction, write_outputs
+from tools.binder_static_catalog import extract_static_catalog
 from tools.binder_dataset import (REPO, SPLIT_PATH, check_record_leakage, load_split, read_jsonl, stable_id,
                                   validate_record, write_jsonl)
 from tools.binder_synth import row as synth_row
@@ -70,6 +71,15 @@ GOAL_REQUIREMENTS = [
     "Label every row for every goal with include/exclude/abstain and one fixed reason_code.",
     "Use goal_id values g1, g2 and g3 in response order.",
 ]
+CATALOG_V2_GOAL_REQUIREMENTS = [
+    "Propose 2 or 3 realistic catalog-selection goals of different shapes using only evidence visible in the rows.",
+    "Use these shapes: all products that are a type excluding accessories/parts/refills/cases; genuine brand plus type excluding compatible-with or for-use-with listings; single-unit products excluding bundles and multipacks; or type under a price with a visible attribute.",
+    "Choose product types, brands, attributes, and prices that occur in this collection, but phrase goals like real user requests without row keys or instructions.",
+    "Ensure every goal has some positive rows when the collection visibly contains them; use abstain only for genuinely insufficient evidence.",
+    "Treat accessories, replacement parts, refills, cases, compatible-with listings, multipacks, sponsored near-name products, and unrelated products as hard negatives unless the goal explicitly asks for them.",
+    "Label every row for every goal with include/exclude/abstain and one fixed reason_code.",
+    "Use goal_id values g1, g2 and g3 in response order.",
+]
 
 
 def cell_text(value: Any, limit: int = 600) -> str:
@@ -95,22 +105,22 @@ def synth_example(seed_text: str, collection: dict[str, Any], rows: list[dict[st
 
 def catalog_few_shot() -> dict[str, Any]:
     rows = [
-        synth_row("s1", {"title": "Genuine Sony wireless headphones", "price": 44, "rating": 4.8, "type": "headphones"}),
-        synth_row("s2", {"title": "Compatible with Sony wireless headphones", "price": 39, "rating": 4.9, "type": "headphones"}),
-        synth_row("s3", {"title": "Sony wireless headphones bundle of 2", "price": 42, "rating": 4.7, "type": "bundle"}),
-        synth_row("s4", {"title": "Sony headphone carrying case", "price": 18, "rating": 4.6, "type": "accessory"}),
+        synth_row("s1", {"title": "Genuine Acme insulated water bottle", "price": 44, "rating": 4.8}),
+        synth_row("s2", {"title": "Compatible with Acme insulated water bottle", "price": 39, "rating": 4.9}),
+        synth_row("s3", {"title": "Acme insulated water bottle bundle of 2", "price": 42, "rating": 4.7}),
+        synth_row("s4", {"title": "Acme water bottle carrying case", "price": 18, "rating": 4.6}),
     ]
     labels1 = [("s1", True, "constraint_satisfied"), ("s2", False, "compatible_not_genuine"),
                ("s3", False, "bundle_not_single"), ("s4", False, "accessory_not_product")]
     labels2 = [("s1", True, "constraint_satisfied"), ("s2", False, "brand_mismatch"),
                ("s3", True, "constraint_satisfied"), ("s4", False, "product_type_mismatch")]
     goals = [
-        {"goal_id": "g1", "goal": "Find a single genuine Sony wireless headphone product under fifty dollars with at least four stars.",
+        {"goal_id": "g1", "goal": "Find a single genuine Acme insulated water bottle under fifty dollars with at least four stars.",
          "row_labels": [{"row_key": key, "include": include, "abstain": False, "reason_code": reason} for key, include, reason in labels1]},
-        {"goal_id": "g2", "goal": "Which Sony headphone rows have a rating of four stars or higher, even if they are bundles?",
+        {"goal_id": "g2", "goal": "Which Acme water bottle rows have a rating of four stars or higher, even if they are bundles?",
          "row_labels": [{"row_key": key, "include": include, "abstain": False, "reason_code": reason} for key, include, reason in labels2]},
     ]
-    return synth_example("catalog", {"label": "Search results", "kind": "catalog", "columns": ["title", "price", "rating", "type"]}, rows, goals)
+    return synth_example("catalog", {"label": "Search results", "kind": "cards", "columns": ["title", "price", "rating"]}, rows, goals)
 
 
 def review_few_shot() -> dict[str, Any]:
@@ -141,13 +151,14 @@ def labelling_instruction() -> str:
             "have include null. Cover every input row exactly once for every proposed goal.")
 
 
-def prompt_payload(group: dict[str, Any]) -> dict[str, Any]:
+def prompt_payload(group: dict[str, Any], *, catalog_v2: bool = False) -> dict[str, Any]:
     prompt_id = stable_id("llm-multi", group["id"])
     collection = dict(group["collection"])
     compact_rows = [prompt_row(item) for item in group["rows"]]
     instruction = labelling_instruction()
     body = {
-        "instruction": instruction, "goal_requirements": GOAL_REQUIREMENTS, "reason_codes": REASON_CODES,
+        "instruction": instruction, "goal_requirements": CATALOG_V2_GOAL_REQUIREMENTS if catalog_v2 else GOAL_REQUIREMENTS,
+        "reason_codes": REASON_CODES,
         "few_shot_examples": few_shot_examples(), "collection": collection, "coverage": dict(group.get("coverage") or {}),
         "rows": compact_rows, "response_schema": RESPONSE_SCHEMA,
     }
@@ -158,10 +169,31 @@ def prompt_payload(group: dict[str, Any]) -> dict[str, Any]:
             "response_schema": RESPONSE_SCHEMA, "prompt": json.dumps(body, ensure_ascii=False)}
 
 
+
+def successful_target_keys(log_path: Path) -> set[str]:
+    keys = set()
+    if not log_path.exists():
+        return keys
+    for line in log_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if event.get("event") == "target_done" and int(event.get("collections") or 0) > 0:
+            keys.add(str(event.get("key")))
+    return keys
+
 def command_extract(args: argparse.Namespace) -> int:
     areas = {item for item in str(args.areas or "").split(",") if item} or None
-    result = run_extraction(Path(args.out), Path(args.fence), workers=args.workers, row_cap=args.row_cap,
-                            budget=args.population_time_budget, target_limit=args.target_limit, areas=areas)
+    if getattr(args, "static_catalog", False):
+        result = extract_static_catalog(Path(args.fence), target_limit=args.target_limit,
+                                        row_cap=args.row_cap, workers=args.workers, timeout=float(getattr(args, "static_timeout", 5.0)),
+                                        target_offset=int(getattr(args, "target_offset", 0)))
+    else:
+        skip_keys = successful_target_keys(Path(args.skip_log)) if getattr(args, "skip_log", "") else set()
+        result = run_extraction(Path(args.out), Path(args.fence), workers=args.workers, row_cap=args.row_cap,
+                                budget=args.population_time_budget, target_limit=args.target_limit, areas=areas,
+                                catalog_v2=bool(args.catalog_v2), skip_keys=skip_keys)
     rows, stats = result["rows"], dict(result["stats"])
     if args.append and Path(args.out).exists():
         existing = read_jsonl(Path(args.out))
@@ -175,9 +207,49 @@ def command_extract(args: argparse.Namespace) -> int:
     return 0
 
 
+def prompt_groups_for_args(groups: list[dict[str, Any]], args: argparse.Namespace) -> list[dict[str, Any]]:
+    areas = {item for item in str(getattr(args, "areas", "") or "").split(",") if item}
+    rows = [group for group in groups if not areas or str(group.get("area")) in areas]
+    rows = [group for group in rows if int(getattr(args, "min_rows", 0)) <= len(group.get("rows") or []) <= int(getattr(args, "max_rows", 10**9))]
+    return rows[: int(getattr(args, "limit", 0) or len(rows))]
+
+
+
+def catalog_prompt_is_valid(payload: dict[str, Any]) -> bool:
+    required = {"prompt_id", "group_id", "collection", "rows", "prompt", "response_schema"}
+    if not required.issubset(payload) or payload.get("response_schema") != RESPONSE_SCHEMA:
+        return False
+    collection = payload.get("collection") or {}
+    rows = payload.get("rows") or []
+    if collection.get("kind") != "cards" or not 20 <= len(rows) <= 200:
+        return False
+    if not {"title", "price", "rating"}.issubset(collection.get("columns") or []):
+        return False
+    if len({str(row.get("key")) for row in rows}) != len(rows):
+        return False
+    try:
+        body = json.loads(str(payload.get("prompt") or ""))
+    except json.JSONDecodeError:
+        return False
+    prompt_keys = [str(row.get("key")) for row in body.get("rows") or []]
+    expected_keys = [str(row.get("key")) for row in rows]
+    return (body.get("goal_requirements") == CATALOG_V2_GOAL_REQUIREMENTS
+            and body.get("response_schema") == RESPONSE_SCHEMA and prompt_keys == expected_keys)
+
+
+def validate_catalog_prompts(prompts: list[dict[str, Any]]) -> dict[str, int]:
+    invalid = [str(item.get("prompt_id")) for item in prompts if not catalog_prompt_is_valid(item)]
+    if invalid:
+        raise ValueError(f"invalid catalog prompts: {', '.join(invalid[:8])}")
+    row_counts = [len(item.get("rows") or []) for item in prompts]
+    return {"collections": len(prompts), "rows": sum(row_counts), "max_rows": max(row_counts, default=0)}
+
 def command_prompts(args: argparse.Namespace) -> int:
-    groups = read_jsonl(Path(args.collections))
-    prompts = [prompt_payload(group) for group in groups]
+    groups = prompt_groups_for_args(read_jsonl(Path(args.collections)), args)
+    prompts = [prompt_payload(group, catalog_v2=bool(args.catalog_v2)) for group in groups]
+    if args.catalog_v2:
+        validation = validate_catalog_prompts(prompts)
+        print(json.dumps({"catalog_validation": validation}, indent=2))
     write_jsonl(Path(args.out), prompts)
     Path(args.schema).parent.mkdir(parents=True, exist_ok=True)
     Path(args.schema).write_text(json.dumps(RESPONSE_SCHEMA, indent=2) + "\n", encoding="utf-8")
@@ -361,10 +433,15 @@ def main(argv: list[str] | None = None) -> int:
     extract.add_argument("--fence", default=str(FENCE_PATH))
     extract.add_argument("--workers", type=int, default=6)
     extract.add_argument("--target-limit", type=int, default=1000)
+    extract.add_argument("--target-offset", type=int, default=0)
     extract.add_argument("--row-cap", type=int, default=60)
+    extract.add_argument("--static-timeout", type=float, default=5.0)
     extract.add_argument("--population-time-budget", type=float, default=1.0)
     extract.add_argument("--areas", default="")
+    extract.add_argument("--catalog-v2", action="store_true")
+    extract.add_argument("--static-catalog", action="store_true")
     extract.add_argument("--append", action="store_true")
+    extract.add_argument("--skip-log", default="")
     extract.add_argument("--out", default=str(COLLECTIONS_PATH))
     extract.add_argument("--stats", default=str(EXTRACT_STATS_PATH))
     extract.set_defaults(func=command_extract)
@@ -372,6 +449,11 @@ def main(argv: list[str] | None = None) -> int:
     prompts.add_argument("--collections", default=str(COLLECTIONS_PATH))
     prompts.add_argument("--out", default=str(PROMPTS_PATH))
     prompts.add_argument("--schema", default=str(SCHEMA_PATH))
+    prompts.add_argument("--catalog-v2", action="store_true")
+    prompts.add_argument("--areas", default="")
+    prompts.add_argument("--min-rows", type=int, default=0)
+    prompts.add_argument("--max-rows", type=int, default=10**9)
+    prompts.add_argument("--limit", type=int, default=0)
     prompts.set_defaults(func=command_prompts)
     fake = sub.add_parser("fake")
     fake.add_argument("--prompts", default=str(PROMPTS_PATH))

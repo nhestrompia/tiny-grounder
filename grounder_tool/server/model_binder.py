@@ -9,7 +9,7 @@ from typing import Any, Callable
 import numpy as np
 
 from grounder_tool.server.binder import BindingRequest, BindingResult, RowVerdict
-from grounder_tool.server.binder_render import render_input, row_segment_token_types
+from grounder_tool.server.binder_render import binder_family, render_input, row_segment_token_types
 
 STATE_TO_INDEX = {"exclude": 0, "include": 1, "abstain": 2}
 INDEX_TO_STATE = {value: key for key, value in STATE_TO_INDEX.items()}
@@ -55,6 +55,9 @@ class ModelBinder:
         self.temperature = float(self.config.get("temperature", 1.0))
         default_threshold = float(self.config.get("confidence_threshold", 0.55))
         self.confidence_threshold = default_threshold if confidence_threshold is None else float(confidence_threshold)
+        self.include_threshold = float(self.config.get("include_threshold", self.confidence_threshold))
+        configured = self.config.get("family_thresholds") or {}
+        self.family_thresholds = {str(key): float(value) for key, value in configured.items()}
         self.reason_codes = [str(item) for item in self.config["reason_codes"]]
         self.tokenizer = tokenizer or self._load_tokenizer()
         self.session = session_factory() if session_factory else self._load_session(num_threads)
@@ -119,22 +122,30 @@ class ModelBinder:
             state_index = int(np.argmax(state_logit))
             confidence = float(state_prob[state_index])
             reason_index = int(np.argmax(reason_prob))
+            include_score = float(state_prob[STATE_TO_INDEX["include"]])
             predictions.append({
                 "row_key": str(row.get("key") or ""), "state": INDEX_TO_STATE[state_index],
-                "confidence": confidence, "reason_code": self.reason_codes[reason_index],
+                "confidence": confidence, "include_score": include_score,
+                "reason_code": self.reason_codes[reason_index],
                 "state_probabilities": {INDEX_TO_STATE[i]: float(state_prob[i]) for i in sorted(INDEX_TO_STATE)},
             })
         return predictions
 
-    def _verdict(self, prediction: dict[str, Any]) -> RowVerdict:
-        uncertain = prediction["confidence"] < self.confidence_threshold
-        abstain = prediction["state"] == "abstain" or uncertain
+    def threshold_for_request(self, request: BindingRequest) -> float:
+        family = binder_family(request.goal, request.collection)
+        return float(self.family_thresholds.get(family, self.include_threshold))
+
+    def _verdict(self, prediction: dict[str, Any], threshold: float | None = None) -> RowVerdict:
+        include_threshold = self.include_threshold if threshold is None else float(threshold)
+        include_score = float(prediction.get("include_score", prediction["state_probabilities"]["include"]))
+        positive = include_score >= include_threshold
+        weak_positive = prediction["state"] == "include" and not positive
+        uncertain = not positive and (weak_positive or prediction["confidence"] < self.confidence_threshold)
+        abstain = not positive and (prediction["state"] == "abstain" or uncertain)
         reason = prediction["reason_code"] if not uncertain else "low_confidence"
-        if prediction["state"] == "abstain" and not uncertain:
-            reason = prediction["reason_code"]
+        confidence = include_score if positive else prediction["confidence"]
         return RowVerdict(
-            row_key=prediction["row_key"], include=prediction["state"] == "include" and not abstain,
-            confidence=prediction["confidence"], reason_code=reason,
+            row_key=prediction["row_key"], include=positive, confidence=confidence, reason_code=reason,
             reason="model row-state prediction", abstain=abstain,
         )
 
@@ -150,7 +161,8 @@ class ModelBinder:
         }
 
     def bind(self, request: BindingRequest) -> BindingResult:
-        rows = [self._verdict(item) for item in self.predict_rows(request)]
+        threshold = self.threshold_for_request(request)
+        rows = [self._verdict(item, threshold) for item in self.predict_rows(request)]
         if not rows:
             return BindingResult(True, reason_code="empty_binding", reason="no rows were presented to the model binder")
         active = [row for row in rows if not row.abstain]

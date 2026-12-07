@@ -5,8 +5,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-PROMPTS="${BINDER_PROMPTS:-runs/binder/llm-prompts.jsonl}"
-RESPONSES="${BINDER_RESPONSES:-runs/binder/llm-responses.jsonl}"
+PROMPTS="${BINDER_PROMPTS:-runs/binder/llm-prompts-v2.jsonl}"
+if [[ -n "${BINDER_RESPONSES:-}" ]]; then
+  RESPONSES="$BINDER_RESPONSES"
+elif [[ "$(basename "$PROMPTS")" == "llm-prompts-v2.jsonl" ]]; then
+  RESPONSES="runs/binder/llm-responses-v2.jsonl"
+else
+  RESPONSES="runs/binder/llm-responses.jsonl"
+fi
 SCHEMA="${BINDER_SCHEMA:-runs/binder/llm-response-schema.json}"
 ENGINE="${BINDER_LLM_ENGINE:-claude}"
 CLAUDE_MODEL="${BINDER_CLAUDE_MODEL:-claude-haiku-5-5}"
