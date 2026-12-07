@@ -188,8 +188,9 @@ def test_open_reviews_tab_uses_selected_state_and_read_rows_defaults_visible(web
     assert data["collection"]["name"] == "Product reviews"
     rows = web_core.read_rows("reviews", columns=["Review"], limit=1)
     assert "error" not in rows, rows
-    assert rows["normalized_plan"]["scope"] == "visible"
-    assert rows["normalized_plan"]["collection_match"]["name"] == "Product reviews"
+    assert "normalized_plan" not in rows
+    assert rows["data"]["scope"]["requested"] == "visible"
+    assert rows["data"]["scope"]["label"] == "Product reviews"
     assert rows["data"]["rows"] == [["Great"]]
 
 
@@ -283,11 +284,11 @@ def test_read_rows_normalizes_operators_measure_and_unique_kind(web_core, nav_se
         measures=[{"fn": "count"}],
         group_by=["Name"],
     )
-    # The aggregate measure deliberately validates after normalization; echoing the normalized plan is part of the contract.
-    assert rows["normalized_plan"]["where"][0]["op"] == "ge"
-    assert rows["normalized_plan"]["measures"][0]["measure"] == "count_rows"
-    assert rows["normalized_plan"]["scope"] == "traverse"
-    assert rows["normalized_plan"]["collection_match"]["matched_by"] == "kind"
+    assert "normalized_plan" not in rows
+    assert rows["data"]["filters"][0]["op"] == "ge"
+    assert rows["data"]["measures"][0]["op"] == "count_rows"
+    assert rows["data"]["scope"]["requested"] == "traverse"
+    assert any(note.get("reason") == "unique kind match" for note in rows["data"]["interpreted_as"])
 
 
 def test_act_infers_surface_revision_and_exact_stale_ref_rebinds(web_core, nav_server):
@@ -323,7 +324,8 @@ def test_mcp_stdio_advertises_snapshot_first_tools_and_executes_end_to_end(nav_s
         assert navigated["data"]["status"] == "arrived"
         rows = call(client, "read_rows", {"collection": "table", "columns": ["Name"], "limit": 1})
         assert "error" not in rows, rows
-        assert rows["normalized_plan"]["collection_match"]["matched_by"] == "kind"
+        assert "normalized_plan" not in rows
+        assert any(note.get("reason") == "unique kind match" for note in rows["data"]["interpreted_as"])
         natural_rows = call(client, "read_rows", {
             "collection": "Products",
             "where": {"Price": "<11"},
@@ -331,8 +333,8 @@ def test_mcp_stdio_advertises_snapshot_first_tools_and_executes_end_to_end(nav_s
             "limit": 1,
         })
         assert "error" not in natural_rows, natural_rows
-        assert natural_rows["normalized_plan"]["where"] == [{"column": "price", "op": "lt", "value": 11}]
-        assert natural_rows["normalized_plan"]["sort"] == [{"column": "price", "direction": "desc"}]
+        assert natural_rows["data"]["filters"] == [{"column": "price", "op": "lt", "value": 11}]
+        assert natural_rows["data"]["sort"] == [{"key": "price", "direction": "desc", "type": "column"}]
     finally:
         client.close()
 

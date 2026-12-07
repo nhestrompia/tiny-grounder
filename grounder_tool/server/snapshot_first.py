@@ -311,9 +311,10 @@ class SnapshotOperationsMixin:
         return value
 
     def _open_envelope(self, state: Any, data: dict[str, Any], receipt_detail: str) -> dict[str, Any]:
+        next_call = data.get("next_call")
         if receipt_detail == "compact":
             data = compact_open_receipt(data)
-        return self._envelope(state.id, state.revision, "open", data, data.get("next_call"))
+        return self._envelope(state.id, state.revision, "open", data, next_call)
 
     def open(self, destination: Any, view: dict[str, Any] | None = None, disposition: str = "current", stability: str = "standard", detail: str = "full") -> dict[str, Any]:
         def impl():
@@ -558,8 +559,8 @@ class SnapshotOperationsMixin:
             out, normalized = self._execute_read_rows(state, page, request, cursor, max_pages)
             if "error" in out:
                 out["error"] = enrich_error_payload(out["error"], tool="read_rows", arguments=arguments)
-            out["normalized_plan"] = normalized
-            if "error" not in out:
+                out["normalized_plan"] = normalized
+            else:
                 out["kind"] = "read_rows"
                 self._merge_read_rows_notes(out, normalized)
             return out

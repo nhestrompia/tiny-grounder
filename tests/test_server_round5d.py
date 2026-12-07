@@ -152,10 +152,12 @@ def test_read_rows_sql_mongo_and_expression_work_end_to_end(web_core, nav_server
         "Products", columns=["Name", "Price"], group_by=["Name"], measures=[{"sum": "Price"}], sort={"sum_price": -1},
     )
     assert "error" not in grouped, grouped
-    assert grouped["normalized_plan"]["columns"] == ["name"]
+    assert "normalized_plan" not in grouped
+    assert grouped["data"]["scope"]["columns"] == ["name"]
     expression = web_core.read_rows("Products", group_by=["month(Name)"], measures=[{"sum": "Price"}])
     assert "error" not in expression, expression
-    assert expression["normalized_plan"]["sql"].startswith("SELECT strftime")
+    assert "normalized_plan" not in expression
+    assert any("SELECT strftime" in str(note.get("interpreted_as")) for note in expression["data"]["interpreted_as"])
 
 
 def test_find_returns_compact_copyable_control_navigation_and_row_matches(web_core, nav_server):  # noqa: F811

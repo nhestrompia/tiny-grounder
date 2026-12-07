@@ -102,7 +102,8 @@ def test_unknown_collection_and_missing_date_column_resolve_from_sql_with_notes(
     out = core.read_rows("Orders", sql=sql, scope="traverse")
     assert "error" not in out, out
     assert out["data"]["rows"] == [["2024-02-03"]]
-    notes = out["normalized_plan"]["interpreted_as"] + out["data"].get("interpreted_as", [])
+    assert "normalized_plan" not in out
+    notes = out["data"].get("interpreted_as", [])
     assert any(note["field"] == "collection" for note in notes)
     assert any(note["field"] == "sql.column" and note["given"] == "date" for note in notes)
 
