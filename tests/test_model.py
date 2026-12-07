@@ -5,7 +5,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-import torch
+
+torch = pytest.importorskip("torch")
 
 from grounder.data.dataset import AugmentConfig, GrounderDataset, StaticShapes, bucket_size, collate
 from grounder.eval import rank_model

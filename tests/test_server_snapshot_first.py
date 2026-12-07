@@ -1,0 +1,533 @@
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from grounder.extract.ax import page_from_dump
+from grounder.extract.uia import page_from_tree
+from grounder.records import Cell, Collection, Element, Page, Row
+from grounder_tool.server.ax import AXAdapter
+from grounder_tool.server.core import GrounderCore
+from grounder_tool.server.refs import SurfaceState, commit_page
+from grounder_tool.server.semantic import navigation_edges, semantic_collection_names
+from grounder_tool.server.web import WebAdapter
+from tests.test_server_mcp import SyncMCP, call
+
+HOME_HTML = """<!doctype html><title>Home</title><nav>
+<button id="beauty" aria-expanded="false">Beauty &amp; Personal Care</button>
+<div id="sub" hidden><a href="/skin" role="menuitem">Skin Care</a></div>
+<button id="sports" aria-expanded="false">Sports &amp; Outdoors</button>
+<button id="clothing" aria-expanded="false">Clothing, Shoes &amp; Jewelry</button>
+<a id="home" href="/home-kitchen" role="menuitem">Home &amp; Kitchen</a>
+<div id="homeSub" hidden><a id="furniture" href="/home-kitchen/furniture" role="menuitem">Furniture</a>
+<div id="furnitureSub" hidden><a href="/home-kitchen/furniture/accent-furniture" role="menuitem">Accent Furniture</a>
+<a href="/home-kitchen/furniture/kitchen-furniture" role="menuitem">Kitchen Furniture</a></div></div>
+</nav><main>home</main><script>
+beauty.onclick=()=>{sub.hidden=!sub.hidden;beauty.setAttribute('aria-expanded',sub.hidden?'false':'true')}
+home.onmouseover=()=>{homeSub.hidden=false}
+furniture.onmouseover=()=>{furnitureSub.hidden=false}
+home.onclick=(event)=>event.preventDefault()
+furniture.onclick=(event)=>event.preventDefault()
+</script>"""
+
+ACCENT_HTML = """<!doctype html><title>Accent Furniture</title><nav>
+<a href="/home-kitchen">Home &amp; Kitchen</a><a href="/home-kitchen/furniture">Furniture</a><a href="/home-kitchen/furniture/accent-furniture" aria-current="page">Accent Furniture</a>
+</nav><table aria-label="Products"><thead><tr><th>Name</th><th>Price</th></tr></thead><tbody>
+<tr><td>Accent Chair</td><td>180</td></tr><tr><td>Accent Table</td><td>210</td></tr></tbody></table>"""
+
+SKIN_HTML = """<!doctype html><title>Skin Care</title><nav>
+<button aria-expanded="true">Beauty &amp; Personal Care</button><a href="/skin" aria-current="page">Skin Care</a>
+</nav><label for="sort">Sort by</label><select id="sort" aria-label="Sort by" onchange="render(true)"><option>Position</option><option>Price</option></select>
+<a id="dir" href="#" onclick="event.preventDefault();render(textContent.includes('Descending'))">Set Descending Direction</a>
+<nav aria-label="Filters"><a href="/skin?price=0-20">Price 0-20</a><a href="/skin?price=0-20">Price $0.00 - $19.99 2 item</a></nav>
+<table aria-label="Products"><thead><tr><th>Name</th><th>Price</th></tr></thead><tbody id="rows">
+<tr><td>Alpha</td><td>19.99</td></tr><tr><td>Beta</td><td>10</td></tr><tr><td>Gamma</td><td>12</td></tr></tbody></table><script>
+function render(desc){let rows=[...document.querySelectorAll('#rows tr')];
+rows.sort((a,b)=>{let av=+a.children[1].textContent,bv=+b.children[1].textContent;return desc?bv-av:av-bv});
+rows.forEach(r=>document.querySelector('#rows').appendChild(r));dir.textContent=desc?'Set Ascending Direction':'Set Descending Direction'}
+const range=(location.search.match(/price=([0-9]+(?:[.][0-9]+)?)-([0-9]+(?:[.][0-9]+)?)?/)||[]).slice(1).map(x=>x===undefined?undefined:Number(x));
+if(range.length)document.querySelectorAll('#rows tr').forEach(r=>{const v=+r.children[1].textContent;if(v<range[0]||(range[1]!==undefined&&v>range[1]))r.remove()});
+</script>"""
+
+PRODUCT_HTML = """<!doctype html><title>Alpha Product</title><main><h1>Alpha Product</h1>
+<div role="tablist"><button role="tab" aria-selected="true">Details</button><button id="reviews" role="tab" aria-selected="false">Reviews</button></div>
+<section id="panel" hidden><table aria-label="Product reviews"><thead><tr><th>Review</th><th>Rating</th></tr></thead><tbody><tr><td>Great</td><td>5</td></tr></tbody></table></section>
+<script>reviews.onclick=()=>{panel.hidden=false;reviews.setAttribute('aria-selected','true');document.querySelector('[role=tab]').setAttribute('aria-selected','false')}</script></main>"""
+
+AMBIGUOUS_HTML = """<!doctype html><title>Ambiguous</title><main>
+<nav aria-label="Product"><a href="/product/reviews">Reviews</a></nav>
+<nav aria-label="Customer"><a href="/customer/reviews">Reviews</a></nav>
+</main>"""
+
+
+OPTIONS_HTML = """<!doctype html><title>Configurable Alpha</title><main><h1>Configurable Alpha</h1>
+<label for="period">Period</label><input id="period" type="text">
+<label for="from">From</label><input id="from" type="text">
+<label for="to">To</label><input id="to" type="text">
+<div role="listbox" aria-label="Size"><span>Size</span>
+<div id="size-s" role="option" tabindex="0" aria-checked="false">S</div>
+<div id="size-m" role="option" tabindex="0" aria-checked="false">M</div>
+</div><script>
+for (const el of document.querySelectorAll('[role=option]')) el.onclick=()=>{
+  document.querySelectorAll('[role=option]').forEach(x=>x.setAttribute('aria-checked','false'));
+  el.setAttribute('aria-checked','true');
+}
+</script></main>"""
+
+
+class NavigationHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.startswith("/skin"):
+            body = SKIN_HTML
+        elif self.path.startswith("/home-kitchen/furniture/accent-furniture"):
+            body = ACCENT_HTML
+        elif self.path.startswith("/product"):
+            body = PRODUCT_HTML
+        elif self.path.startswith("/ambiguous"):
+            body = AMBIGUOUS_HTML
+        elif self.path.startswith("/options"):
+            body = OPTIONS_HTML
+        else:
+            body = HOME_HTML
+        payload = body.encode("utf-8")
+        self.send_response(200)
+        self.send_header("content-type", "text/html; charset=utf-8")
+        self.send_header("content-length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, *args):
+        return
+
+
+@pytest.fixture(scope="module")
+def nav_server():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), NavigationHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture()
+def web_core():
+    adapter = WebAdapter(headless=True, settle_ms=20)
+    core = GrounderCore(adapter)
+    yield core
+    core.close()
+
+
+def open_home(core: GrounderCore, base: str):
+    out = core.open(f"{base}/")
+    assert "error" not in out, out
+    assert out["data"]["status"] == "arrived"
+
+
+def test_snapshot_is_navigation_first_semantic_budgeted_and_echoes_surface(web_core, nav_server):
+    open_home(web_core, nav_server)
+    snap = web_core.snapshot(text="Beauty", budget=500)
+    assert "error" not in snap, snap
+    assert snap["kind"] == "snapshot"
+    data = snap["data"]
+    assert list(data)[:5] == ["surface", "breadcrumb", "navigation", "active_filters", "active_sort"]
+    assert data["surface"]["id"] == snap["surface"]
+    assert data["navigation"][0]["label"] == "Beauty & Personal Care"
+    assert data["find"]["matches"]
+    assert data["budget"]["estimated_tokens"] <= 500
+    assert data["budget"]["exceeded"] is False
+
+
+def test_snapshot_never_fails_when_the_minimum_exceeds_the_budget(web_core, nav_server):
+    # Regression: the explore128 dry run hit an invalid_argument error at the default budget on a product page.
+    open_home(web_core, nav_server)
+    snap = web_core.snapshot(budget=80)
+    assert "error" not in snap, snap
+    budget = snap["data"]["budget"]
+    assert budget["requested"] == 80
+    if budget["exceeded"]:
+        assert budget["estimated_tokens"] > 80 and "root=" in budget["note"]
+    else:
+        assert budget["estimated_tokens"] <= 80
+
+
+def test_open_destination_path_applies_verified_sort_and_returns_fresh_row_ref(web_core, nav_server):
+    open_home(web_core, nav_server)
+    out = web_core.open("Beauty & Personal Care > Skin Care", {"sort": {"field": "Price", "direction": "desc"}})
+    assert "error" not in out, out
+    data = out["data"]
+    assert data["status"] == "arrived"
+    assert data["normalized_destination"]["path"] == ["Beauty & Personal Care", "Skin Care"]
+    assert data["normalized_view"]["sort"] == {"field": "Price", "direction": "desc"}
+    assert [step["edge"]["label"] for step in data["path_taken"]] == ["Beauty & Personal Care", "Skin Care"]
+    destination = next(item for item in data["requested_predicates"] if item["type"] == "destination")
+    assert destination["satisfied"] is True
+    assert "visible-edge route" in destination["evidence"]
+    sort = next(item for item in data["requested_predicates"] if item["type"] == "sort")
+    assert sort["satisfied"] is True
+    assert data["active_sort"] == ["Price desc"]
+    assert data["collection"]["name"] == "Products"
+    assert data["first_relevant_row"]["cells"]["Name"] == "Alpha"
+    assert data["next_call"]["tool"] == "read_rows"
+
+
+def test_open_reviews_tab_uses_selected_state_and_read_rows_defaults_visible(web_core, nav_server):
+    out = web_core.open(f"{nav_server}/product")
+    assert "error" not in out, out
+    opened = web_core.open({"place": {"path": ["Reviews"], "kind": "tab"}})
+    assert "error" not in opened, opened
+    data = opened["data"]
+    assert data["status"] == "arrived"
+    assert data["selected_tab"] == "Reviews"
+    assert data["collection"]["name"] == "Product reviews"
+    rows = web_core.read_rows("reviews", columns=["Review"], limit=1)
+    assert "error" not in rows, rows
+    assert "normalized_plan" not in rows
+    assert rows["data"]["scope"]["requested"] == "visible"
+    assert rows["data"]["scope"]["label"] == "Product reviews"
+    assert rows["data"]["rows"] == [["Great"]]
+
+
+def test_open_ambiguity_returns_at_most_three_candidates_and_never_guesses(web_core, nav_server):
+    out = web_core.open(f"{nav_server}/ambiguous")
+    assert "error" not in out, out
+    opened = web_core.open("Reviews")
+    assert "error" not in opened, opened
+    data = opened["data"]
+    assert data["status"] == "ambiguous"
+    assert len(data["candidates"]) <= 3
+    assert all({"role", "parent", "ref"} <= set(item) for item in data["candidates"])
+    assert data["path_taken"] == []
+
+
+def test_open_applies_filter_facet_through_visible_link_and_verifies_route(web_core, nav_server):
+    open_home(web_core, nav_server)
+    out = web_core.open("Skin Care", view={"filters": [{"field": "price", "operator": "=", "value": "0-20"}]})
+    assert "error" not in out, out
+    data = out["data"]
+    predicates = {item["type"]: item for item in data["requested_predicates"]}
+    assert predicates["filter"]["satisfied"] is True, predicates
+    assert data["normalized_view"]["filters"] == [{"field": "price", "operator": "eq", "value": "0-20"}]
+    assert any("price" in entry for entry in data["active_filters"])
+
+
+def test_open_partial_nested_menu_path_uses_discovered_tree_and_compacts_path(web_core, nav_server):
+    open_home(web_core, nav_server)
+    out = web_core.open("Furniture > Accent")
+    assert "error" not in out, out
+    data = out["data"]
+    assert data["status"] == "arrived"
+    assert data["normalized_destination"]["path"] == ["Furniture", "Accent"]
+    assert data["matched_destination"]["path"] == ["Home & Kitchen", "Furniture", "Accent Furniture"]
+    assert any(item.get("field") == "destination" for item in data["interpreted_as"])
+    labels = [step["edge"]["label"] for step in data["path_taken"]]
+    assert labels == ["Home & Kitchen", "Furniture", "Accent Furniture"]
+    assert "Sports & Outdoors" not in labels
+
+
+
+
+def test_unknown_destination_returns_nearest_full_paths_and_copyable_open(web_core, nav_server):
+    open_home(web_core, nav_server)
+    out = web_core.open("zzzz unknown")
+    data = out["data"]
+    assert data["status"] in {"partial", "unsupported"}
+    assert data["candidates"]
+    assert all("path" in candidate and "openable" in candidate for candidate in data["candidates"])
+    assert data["next_call"]["tool"] == "open"
+    assert data["next_call"]["arguments"]["destination"] == data["candidates"][0]["openable"]
+
+
+def test_open_natural_dict_filter_and_typed_embedded_operator_are_interpreted(web_core, nav_server):
+    open_home(web_core, nav_server)
+    natural = web_core.open("Skin Care", view={"filter": {"price": "<20"}})
+    assert "error" not in natural, natural
+    assert natural["data"]["normalized_view"]["filters"] == [{"field": "price", "operator": "lt", "value": 20}]
+    assert natural["data"]["interpreted_as"]
+
+    typed = web_core.open("Skin Care", view={"filters": [{"field": "Price", "value": "<= 199"}]})
+    assert typed["data"]["normalized_view"]["filters"] == [{"field": "Price", "operator": "le", "value": 199}]
+    assert any(note.get("reason") == "embedded operator in value" for note in typed["data"]["interpreted_as"])
+
+    sorted_view = web_core.open("Skin Care", view={"sort": {"price": "desc"}})
+    assert sorted_view["data"]["normalized_view"]["sort"] == {"field": "price", "direction": "desc"}
+    assert any(note.get("reason") == "natural field/direction sort object" for note in sorted_view["data"]["interpreted_as"])
+
+
+def test_unapplyable_view_filter_arrives_and_suggests_read_rows_alternative(web_core, nav_server):
+    open_home(web_core, nav_server)
+    out = web_core.open("Skin Care", view={"filters": [{"field": "color", "operator": "eq", "value": "blue"}]})
+    assert "error" not in out, out
+    data = out["data"]
+    assert data["status"] == "partial"
+    destination = next(item for item in data["requested_predicates"] if item["type"] == "destination")
+    assert destination["satisfied"] is True
+    assert data["next_call"]["tool"] == "read_rows"
+    assert data["next_call"]["arguments"]["where"] == [{"column": "color", "op": "eq", "value": "blue"}]
+    assert data["view_alternatives"]
+
+
+def test_read_rows_normalizes_operators_measure_and_unique_kind(web_core, nav_server):
+    open_home(web_core, nav_server)
+    navigated = web_core.open("Beauty & Personal Care > Skin Care")
+    assert "error" not in navigated, navigated
+    rows = web_core.read_rows(
+        "table",
+        columns=["Name", "Price"],
+        where=[{"column": "Price", "operator": ">=", "value": 10}],
+        measures=[{"fn": "count"}],
+        group_by=["Name"],
+    )
+    assert "normalized_plan" not in rows
+    assert rows["data"]["filters"][0]["op"] == "ge"
+    assert rows["data"]["measures"][0]["op"] == "count_rows"
+    assert rows["data"]["scope"]["requested"] == "traverse"
+    assert any(note.get("reason") == "unique kind match" for note in rows["data"]["interpreted_as"])
+
+
+def test_act_infers_surface_revision_and_exact_stale_ref_rebinds(web_core, nav_server):
+    open_home(web_core, nav_server)
+    snap = web_core.snapshot()
+    ref = snap["data"]["navigation"][0]["ref"]
+    acted = web_core.act({"op": "click", "ref": ref})
+    assert "error" not in acted, acted
+    assert acted["data"]["dispatched"] is True
+    assert acted["data"]["normalized_action"] == {"op": "click", "ref": ref}
+    replayed = web_core.act({"op": "click", "ref": ref})
+    assert "error" not in replayed, replayed
+    assert replayed["data"]["re_resolved"] is True
+    assert replayed["data"]["target"]["re_resolved"] is True
+    assert replayed["data"]["target"]["ref"] != ref
+
+
+def test_mcp_stdio_advertises_snapshot_first_tools_and_executes_end_to_end(nav_server):
+    client = SyncMCP().start()
+    try:
+        tools_future = asyncio.run_coroutine_threadsafe(client.session.list_tools(), client.loop)
+        tools = tools_future.result(timeout=10)
+        assert sorted(tool.name for tool in tools.tools) == ["act", "context", "done", "find", "open", "read_rows", "run", "snapshot"]
+        opened = call(client, "open", {"destination": f"{nav_server}/"})
+        assert "error" not in opened, opened
+        snap = call(client, "snapshot", {"text": "Beauty", "budget": 500})
+        assert snap["kind"] == "snapshot"
+        assert snap["data"]["navigation"][0]["label"] == "Beauty & Personal Care"
+        navigated = call(client, "open", {
+            "destination": "Beauty & Personal Care > Skin Care",
+            "view": {"sort": {"field": "Price", "direction": "desc"}},
+        })
+        assert navigated["data"]["status"] == "arrived"
+        rows = call(client, "read_rows", {"collection": "table", "columns": ["Name"], "limit": 1})
+        assert "error" not in rows, rows
+        assert "normalized_plan" not in rows
+        assert any(note.get("reason") == "unique kind match" for note in rows["data"]["interpreted_as"])
+        natural_rows = call(client, "read_rows", {
+            "collection": "Products",
+            "where": {"Price": "<11"},
+            "sort": "Price desc",
+            "limit": 1,
+        })
+        assert "error" not in natural_rows, natural_rows
+        assert natural_rows["data"]["filters"] == [{"column": "price", "op": "lt", "value": 11}]
+        assert natural_rows["data"]["sort"] == [{"key": "price", "direction": "desc", "type": "column"}]
+    finally:
+        client.close()
+
+
+def test_mcp_compat_v1_keeps_legacy_tool_names(nav_server):
+    client = SyncMCP(extra_args=("--compat-v1",)).start()
+    try:
+        tools_future = asyncio.run_coroutine_threadsafe(client.session.list_tools(), client.loop)
+        tools = tools_future.result(timeout=10)
+        assert sorted(tool.name for tool in tools.tools) == [
+            "act", "context", "done", "find", "observe", "open", "query", "surfaces", "wait_for",
+        ]
+    finally:
+        client.close()
+
+
+# ---- desktop fixture coverage through the same shared core ---------------------------------
+
+
+def ax_fixture_page(name="outline_collapsed.json", *, expanded=False):
+    raw = json.loads((Path("tests/fixtures/ax") / name).read_text())
+    if expanded:
+        for element in raw["elements"]:
+            if element.get("text") == "disk1":
+                element["expanded"] = True
+    return page_from_dump(raw, f"ax-{name}", "fixture")
+
+
+def test_ax_fixture_snapshot_and_outline_destination_use_shared_navigation_core():
+    state = {"expanded": False}
+
+    def fake_dump(**kwargs):
+        return ax_fixture_page(expanded=state["expanded"])
+
+    def fake_action(**kwargs):
+        state["expanded"] = True
+        return {"ok": True, "method": "AXPress"}
+
+    adapter = AXAdapter(opener=lambda app: None, dumper=fake_dump, action_runner=fake_action, open_timeout=0.1)
+    core = GrounderCore(adapter)
+    opened = core.open({"app": "FixtureApp"})
+    assert "error" not in opened, opened
+    snap = core.snapshot()
+    assert "error" not in snap, snap
+    assert any(edge["label"] == "disk1" for edge in snap["data"]["navigation"])
+    out = core.open("disk1")
+    assert "error" not in out, out
+    assert out["data"]["status"] == "arrived"
+    assert "expanded outline item" in out["data"]["requested_predicates"][0]["evidence"]
+    core.close()
+
+
+def test_uia_fixture_json_exposes_tree_navigation_and_semantic_collections_to_snapshot_model():
+    raw = json.loads(Path("tests/fixtures/uia/tree_view.json").read_text())
+    page = page_from_tree(raw, page_id="uia-tree", site="fixture")
+    state = SurfaceState("uia-tree", "uia", "desktop.window")
+    commit_page(state, page)
+    edges = navigation_edges(page, state)
+    names = semantic_collection_names(page)
+    assert page.collections
+    assert names[page.collections[0].id]
+    # Even when a serialized UIA tree represents rows only in collections, hierarchy must not be treated as product data.
+    assert page.collections[0].coverage["complete"] is False
+    assert isinstance(edges, list)
+
+
+def test_open_never_dispatches_command_or_unknown_native_menu_paths():
+    calls = []
+
+    def fake_dump(**kwargs):
+        return ax_fixture_page()
+
+    def fake_action(**kwargs):
+        calls.append(kwargs["action"])
+        return {"ok": True, "method": "AXPick menu"}
+
+    adapter = AXAdapter(opener=lambda app: None, dumper=fake_dump, action_runner=fake_action, open_timeout=0.1)
+    core = GrounderCore(adapter)
+    opened = core.open({"app": "FixtureApp"})
+    assert "error" not in opened, opened
+    for destination in ("Fixture > Mark Ready", "Fixture > Choose", "File > Close Window"):
+        out = core.open(destination)
+        assert "error" not in out, out
+        assert out["data"]["status"] == "unsupported", out
+        assert out["data"]["path_taken"] == []
+        assert out["data"]["next_call"] == {
+            "tool": "act",
+            "arguments": {"action": {"op": "menu", "path": destination.split(" > ")}},
+        }
+    assert calls == []
+    core.close()
+
+
+def test_menu_classification_rule_is_deterministic_and_conservative():
+    from grounder_tool.server.navigation_model import classify_menu_path
+
+    assert classify_menu_path(("Go", "Downloads")) == "navigation"
+    assert classify_menu_path(("View", "Show Sidebar")) == "navigation"
+    assert classify_menu_path(("Fixture", "Mark Ready")) == "command"
+    assert classify_menu_path(("File", "Close Window")) == "command"
+    assert classify_menu_path(("Fixture", "Preferences")) == "unknown"
+
+
+def test_mcp_app_edge_ranker_argument_defaults_to_rules_and_accepts_ettin_hook() -> None:
+    from grounder_tool.server.mcp_app import parse_args
+
+    assert parse_args([]).edge_ranker == "rules"
+    assert parse_args(["--edge-ranker", "ettin:runs/ettin/e17"]).edge_ranker == "ettin:runs/ettin/e17"
+    assert parse_args([]).run_timeout_seconds == 100.0
+    assert parse_args(["--run-timeout-seconds", "37.5"]).run_timeout_seconds == 37.5
+
+
+def test_batch_fill_custom_option_and_operation_examples_have_verified_receipts(web_core, nav_server):
+    opened = web_core.open(f"{nav_server}/options")
+    assert "error" not in opened, opened
+    snap = web_core.snapshot()
+    assert "error" not in snap, snap
+    controls = snap["data"]["other_controls"]
+    period = next(item for item in controls if item["label"] == "Period")
+    assert "type" in period["operations"]
+    assert period["example"]["op"] == "type"
+    option_edge = next(item for item in snap["data"]["navigation"] if item["label"] == "M")
+    assert "select" in option_edge["operations"]
+    assert option_edge["example"]["op"] == "select"
+
+    filled = web_core.act({"op": "fill", "fields": {"Period": "Winter", "From": "01/01/2024", "To": "02/01/2024"}})
+    assert "error" not in filled, filled
+    receipts = filled["data"]["field_receipts"]
+    assert len(receipts) == 3
+    assert {item["name"]: item["value"] for item in receipts} == {"Period": "Winter", "From": "01/01/2024", "To": "02/01/2024"}
+
+    fresh = web_core.snapshot()
+    option_edge = next(item for item in fresh["data"]["navigation"] if item["label"] == "M")
+    selected = web_core.act({"op": "select", "ref": option_edge["ref"]})
+    assert "error" not in selected, selected
+    assert selected["data"]["verification"]["satisfied"] is True
+    assert selected["data"]["verification"]["observed"]["checked"] is True
+
+
+def test_open_numeric_range_uses_visible_facet_or_discovered_url_parameter(web_core, nav_server):
+    open_home(web_core, nav_server)
+    ranged = web_core.open("Skin Care", view={"filters": [{"field": "price", "operator": "lte", "value": 20}]})
+    assert "error" not in ranged, ranged
+    assert ranged["data"]["status"] == "arrived"
+    predicate = next(item for item in ranged["data"]["requested_predicates"] if item["type"] == "filter")
+    assert predicate["satisfied"] is True
+    assert "price=0-20" in ranged["data"]["identity"]["url"]
+
+    open_home(web_core, nav_server)
+    direct = web_core.open("Skin Care", view={"filters": [{"field": "price", "operator": "lt", "value": 15}]})
+    assert "error" not in direct, direct
+    predicate = next(item for item in direct["data"]["requested_predicates"] if item["type"] == "filter")
+    assert predicate["satisfied"] is True
+    assert "price=0-15" in direct["data"]["identity"]["url"]
+
+    open_home(web_core, nav_server)
+    fractional = web_core.open("Skin Care", view={"filters": [{"field": "price", "operator": "between", "value": [10, 19.99]}]})
+    assert "error" not in fractional, fractional
+    predicate = next(item for item in fractional["data"]["requested_predicates"] if item["type"] == "filter")
+    assert predicate["satisfied"] is True
+    assert "price=10-20" in fractional["data"]["identity"]["url"]
+    assert predicate["observed"]["rows"]["rows_outside"] == 0
+
+    open_home(web_core, nav_server)
+    strict = web_core.open("Skin Care", view={"filters": [
+        {"field": "price", "operator": "gt", "value": 10},
+        {"field": "price", "operator": "lt", "value": 15},
+    ]})
+    assert "error" not in strict, strict
+    assert strict["data"]["status"] == "arrived"
+    predicates = [item for item in strict["data"]["requested_predicates"] if item["type"] == "filter"]
+    assert all(item["satisfied"] for item in predicates)
+    assert "price=10.01-15" in strict["data"]["identity"]["url"]
+    assert predicates[-1]["observed"]["rows"]["rows_outside"] == 0
+
+    open_home(web_core, nav_server)
+    faceted = web_core.open("Skin Care", view={"filters": [{"field": "price", "operator": "lte", "value": 19.99}]})
+    assert "error" not in faceted, faceted
+    predicate = next(item for item in faceted["data"]["requested_predicates"] if item["type"] == "filter")
+    assert predicate["satisfied"] is True
+    assert predicate["observed"]["range"].startswith("Price $0.00 - $19.99")
+    assert "price=0-20" in faceted["data"]["identity"]["url"]
+
+
+def test_semantic_collection_name_wins_over_shared_raw_labels() -> None:
+    from grounder_tool.server.inputs import resolve_collection_name
+
+    columns = [{"id": "product", "label": "Product"}, {"id": "price", "label": "Price"}]
+    rows = [Row("r1", cells=[Cell("product", "x"), Cell("price", "1")])]
+    page = Page("p", "http://x", "x", "Bestsellers Report", [800, 600], [800, 600], [], collections=[
+        Collection("table-1", "grid", "Bestsellers Report", columns, rows, {}),
+        Collection("cards-1", "cards", "Bestsellers Report", columns, rows, {}),
+    ])
+
+    assert resolve_collection_name(page, "Bestsellers Report")[0] == "table-1"
+    assert resolve_collection_name(page, "Bestsellers Report / Products")[0] == "cards-1"

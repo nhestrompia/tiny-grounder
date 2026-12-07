@@ -99,14 +99,43 @@ def settle(page: Any) -> None:
     page.wait_for_timeout(STEP_SETTLE_MS)
 
 
+# Consent banners and modal pop-ups (Google Funding Choices, OneTrust, Cookiebot, Shopify region pickers) that cover
+# the page during scripted record/verify runs. They are removed from the DOM, which gives no consent. Agents still
+# meet whatever the frozen page serves.
+_DROP_OVERLAYS_JS = """() => {
+  const sel = '.fc-consent-root, .fc-dialog-overlay, #onetrust-consent-sdk, #CybotCookiebotDialog, #CybotCookiebotDialogBodyUnderlay, .cky-consent-container, .cky-overlay, #usercentrics-root, [aria-modal="true"]';
+  for (const el of document.querySelectorAll(sel)) el.remove();
+  const vw = innerWidth, vh = innerHeight;
+  for (const el of document.querySelectorAll('body *')) {
+    const cs = getComputedStyle(el);
+    if (cs.position !== 'fixed') continue;
+    const r = el.getBoundingClientRect();
+    if (r.width * r.height >= 0.5 * vw * vh) el.remove();  // full-screen backdrop or modal layer
+  }
+  for (const n of [document.documentElement, document.body]) if (n) n.style.overflow = '';
+}"""
+
+
+def drop_consent_overlays(page: Any) -> None:
+    try:
+        page.evaluate(_DROP_OVERLAYS_JS)
+    except Exception:
+        pass
+
+
 def run_steps(page: Any, steps: list[dict[str, Any]], recording: bool, scroll: bool, on_page=None) -> None:
     for step in steps:
         if recording and step.get("external"):
             continue
+        drop_consent_overlays(page)
         if "goto" in step:
             page.goto(step["goto"], wait_until="load")
         elif "click" in step:
-            locate(page, step["click"]).click(timeout=10_000)
+            try:
+                locate(page, step["click"]).click(timeout=5_000)
+            except Exception:  # a pop-up that opened after the first removal (Shopify region pickers appear late)
+                drop_consent_overlays(page)
+                locate(page, step["click"]).click(timeout=10_000)
         elif "type" in step:
             loc = locate(page, step["type"])
             loc.click(timeout=10_000)

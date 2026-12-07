@@ -308,7 +308,7 @@ def test_summary_written_when_agent_exits_without_done(tmp_path, arm):
     assert len(summaries) == 1 and summaries[0]["done_called"] is False
 
 
-def test_proxy_hides_arbitrary_code_tools(tmp_path):
+def test_proxy_hides_host_level_code_tools_but_keeps_in_page_evaluate(tmp_path):
     async def run():
         b = SimpleNamespace(config="pw-mcp")
         names = ["browser_click", "browser_run_code", "browser_run_code_unsafe", "browser_evaluate"]
@@ -318,3 +318,106 @@ def test_proxy_hides_arbitrary_code_tools(tmp_path):
         listed = {t.name for t in await p.list_tools()}
         assert listed == p.allowed == {"browser_click", "browser_evaluate"}
     asyncio.run(run())
+
+
+def test_hidden_tools_cover_host_level_code_and_setup_but_keep_stock_in_page_evaluate():
+    from demo.competitors import hidden_tools
+    assert {"browser_run_code", "browser_run_code_unsafe"} <= hidden_tools("pw-mcp")
+    assert hidden_tools("pw-mcp") == hidden_tools("pw-mcp-compact")
+    assert {"start_session", "save_code", "enable_tools"} <= hidden_tools("wdio-mcp")
+    assert "set_logpoints" in hidden_tools("cdt-mcp")
+    for config, evaluate in (("pw-mcp", "browser_evaluate"), ("agent-browser", "agent_browser_eval"),
+                             ("wdio-mcp", "execute_script"), ("cdt-mcp", "evaluate_script")):
+        assert evaluate not in hidden_tools(config)
+
+
+def _bench(config):
+    return SimpleNamespace(config=config, competitor_session_name="owned")
+
+
+@pytest.mark.parametrize("config,name,args", [
+    ("pw-mcp", "browser_tabs", {"action": "new"}),
+    ("pw-mcp", "browser_tabs", {"action": "select", "isolatedContext": True}),
+    ("agent-browser", "agent_browser_tab_new", {}),
+    ("agent-browser", "agent_browser_open", {"url": "https://x/", "newTab": True}),
+    ("agent-browser", "agent_browser_open", {"url": "https://x/", "relaunch": True}),
+    ("agent-browser", "agent_browser_open", {"url": "https://x/", "headed": True}),
+    ("agent-browser", "agent_browser_open", {"url": "https://x/", "extraArgs": ["--proxy-server=x"]}),
+    ("agent-browser", "agent_browser_open", {"url": "https://x/", "session": "other"}),
+    ("agent-browser", "agent_browser_open", {"url": "https://x/", "provider": "openai"}),
+    ("agent-browser", "agent_browser_open", {"url": "https://x/", "engine": "chrome"}),
+    ("agent-browser", "agent_browser_snapshot", {"profile": "full"}),
+    ("cdt-mcp", "new_page", {"url": "https://x/"}),
+    ("cdt-mcp", "navigate_page", {"pageId": 1, "type": "url", "url": "https://x/", "initScript": "x"}),
+    ("cdt-mcp", "take_screenshot", {"pageId": 1, "filePath": "/tmp/x.png"}),
+    ("cdt-mcp", "performance_start_trace", {"pageId": 1, "outputDirPath": "/tmp"}),
+    ("wdio-mcp", "start_session", {}),
+])
+def test_benchmark_escape_rejected(config, name, args):
+    from demo.competitors import reject_benchmark_escape
+    from demo.browser import ToolError
+    with pytest.raises(ToolError):
+        reject_benchmark_escape(_bench(config), name, args)
+
+
+@pytest.mark.parametrize("config,name,args", [
+    ("agent-browser", "agent_browser_open", {"url": "https://x/", "session": "owned"}),
+    ("agent-browser", "agent_browser_snapshot", {}),
+    ("cdt-mcp", "navigate_page", {"pageId": 1, "type": "url", "url": "https://x/"}),
+    ("cdt-mcp", "upload_file", {"pageId": 1, "filePath": "/tmp/ok.png"}),
+    ("pw-mcp", "browser_navigate", {"url": "https://x/"}),
+    ("wdio-mcp", "navigate", {"url": "https://x/"}),
+])
+def test_benchmark_inbounds_allowed(config, name, args):
+    from demo.competitors import reject_benchmark_escape
+    assert reject_benchmark_escape(_bench(config), name, args) is None
+
+
+def test_wdio_and_cdt_tool_inventories():
+    from demo.competitor_specs import competitor_tools, WDIO_VISIBLE_TOOLS, CDT_VISIBLE_TOOLS
+    assert set(competitor_tools("wdio-mcp")) == set(WDIO_VISIBLE_TOOLS) | {"done"}
+    assert set(competitor_tools("cdt-mcp")) == set(CDT_VISIBLE_TOOLS) | {"done"}
+    assert "navigate" in competitor_tools("wdio-mcp")
+    assert "snapshot" in competitor_tools("wdio-mcp")
+    assert "take_snapshot" in competitor_tools("cdt-mcp")
+    assert "navigate_page" in competitor_tools("cdt-mcp")
+    assert "execute_script" not in competitor_tools("wdio-mcp")
+    assert "evaluate_script" not in competitor_tools("cdt-mcp")
+
+
+def test_chromedriver_binary_pinned_layout():
+    from demo.competitors import chromedriver_binary
+    from demo.competitor_specs import CHROMEDRIVER_VERSION
+    try:
+        path = chromedriver_binary()
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
+    assert CHROMEDRIVER_VERSION in str(path)
+    assert ".cache/competitors/chromedriver" in str(path)
+    assert path.exists()
+
+
+def test_compare_tasks_frozen_dev_only():
+    import yaml
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    required = [root / "runs/webarena/compare/selection.json", root / "runs/webarena/compare/tasks.yaml",
+                root / "runs/webarena/explore128/tasks.yaml"]
+    if not all(path.exists() for path in required):
+        pytest.skip("requires ignored runs/webarena compare artifacts")
+    selection = json.loads((root / "runs/webarena/compare/selection.json").read_text())
+    assert selection["seed"] == 20261206
+    picked = [t["id"] for t in selection["tasks"]]
+    assert len(picked) == 12 and len(set(picked)) == 12
+    tasks = yaml.safe_load((root / "runs/webarena/compare/tasks.yaml").read_text())
+    assert sorted(t["id"] for t in tasks) == sorted(picked)
+    assert all(t["site"] in {"shopping", "shopping_admin"} for t in tasks)
+    assert all(t["record_har"] for t in tasks)
+    frozen = yaml.safe_load((root / "runs/webarena/explore128/tasks.yaml").read_text())
+    frozen_ids = {t["id"] for t in frozen}
+    assert set(picked) <= frozen_ids
+    strata = {}
+    for entry in selection["tasks"]:
+        strata[entry["stratum"]] = strata.get(entry["stratum"], 0) + 1
+    assert strata == {"shopping:retrieve": 4, "shopping:navigate": 3,
+                      "shopping_admin:retrieve": 3, "shopping_admin:navigate": 2}

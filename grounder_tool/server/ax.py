@@ -1,0 +1,317 @@
+"""macOS Accessibility adapter backed by the project's Swift `axdump` binary.
+
+Extraction and native input use the same deterministic AX traversal. Every referenced action carries the
+recorded tag, label and screen-space bounds back into the Swift helper, so a changed native tree fails as a
+stale reference instead of acting on whatever happens to occupy the old ordinal position.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterable
+from typing import Any, ClassVar
+
+from grounder.extract.ax import AxdumpError, dump_page, run_ax_action
+from grounder.records import Element, Page
+from grounder_tool.server.adapter import AdapterError, DesktopAdapter
+from grounder_tool.server.desktop import enforce_desktop_safety, resolve_declared_app
+from grounder_tool.server.safety import CreatedDocumentRegistry, SafetyPolicy
+from grounder_tool.server.waits import wait_until
+
+AX_CAPABILITIES: dict[str, bool] = {
+    "surfaces": True,
+    "open_app": True,
+    "open_document": False,
+    "open_window": True,
+    "open_menu": True,
+    "open_surface": True,
+    "extract": True,
+    "screenshot": False,
+    "click": True,
+    "type": True,
+    "select_option": False,
+    "set_checked": True,
+    "select": True,
+    "expand": True,
+    "menu": True,
+    "focus": True,
+    "key": True,
+    "back": False,
+    "scroll": True,
+    "click_at": False,
+    "wait": True,
+    "modal_ownership": False,
+    "window_switch": True,
+    "crop_bounds": True,
+}
+
+AX_OPEN_POLL_INTERVAL_SECONDS = 0.15
+
+AX_CAPABILITY_NOTES: dict[str, str] = {
+    "open_document": "macOS can open documents, but document targets are not yet attributed to one safe window",
+    "screenshot": "native screenshot capture is intentionally not wired into the privacy-sensitive adapter yet",
+    "select_option": "use select for native rows/items or menu for menu paths; popup option enumeration is not implemented",
+    "modal_ownership": "axdump does not yet expose modal ownership",
+    "click_at": "coordinate input is deliberately not exposed on privacy-sensitive native surfaces",
+}
+
+
+def _slug(text: str) -> str:
+    out = "".join(ch.lower() if ch.isalnum() else "-" for ch in text).strip("-")
+    while "--" in out:
+        out = out.replace("--", "-")
+    return out or "app"
+
+
+def _error_from_axdump(exc: AxdumpError) -> AdapterError:
+    detail = str(exc).strip() or "AX action failed"
+    prefix, sep, rest = detail.partition(":")
+    known = {
+        "stale_ref", "invalid_bounds", "disabled", "not_actionable", "not_found", "invalid_argument",
+        "unsupported", "unavailable", "action_failed", "password_refused",
+    }
+    if sep and prefix in known:
+        return AdapterError(prefix, rest.strip() or detail)
+    if exc.returncode == 2:
+        return AdapterError("permission_denied", detail)
+    if exc.returncode == 3:
+        return AdapterError("unavailable", detail)
+    return AdapterError("action_failed", detail)
+
+
+class AXAdapter(DesktopAdapter):
+    """Live macOS adapter for application windows extracted through axdump.
+
+    `opener`, `dumper` and `action_runner` are injectable so tests never depend on host state. `declared_apps`
+    is the host task's explicit application scope; every app opened through the adapter is added to it. An
+    action may name another application only through `target_app` plus `allow_cross_app=true`.
+    """
+
+    name = "ax"
+    capabilities: ClassVar[dict[str, bool]] = dict(AX_CAPABILITIES)
+    capability_notes: ClassVar[dict[str, str]] = dict(AX_CAPABILITY_NOTES)
+
+    def __init__(
+        self,
+        *,
+        opener: Callable[[str], None] | None = None,
+        dumper: Callable[..., Page] = dump_page,
+        action_runner: Callable[..., dict[str, Any]] | None = None,
+        declared_apps: Iterable[str] = (),
+        open_timeout: float = 5.0,
+        safety_policy: SafetyPolicy | None = None,
+    ) -> None:
+        self.opener = opener
+        self.dumper = dumper
+        self.action_runner = action_runner
+        self.declared_apps = {str(app) for app in declared_apps if str(app).strip()}
+        self.open_timeout = open_timeout
+        self._surfaces: dict[str, dict[str, Any]] = {}
+        self._counter = 1
+        self._last_pages: dict[str, Page] = {}
+        self.safety_policy = safety_policy or SafetyPolicy.default()
+        self.created_documents = CreatedDocumentRegistry()
+
+    def _open_mac_app(self, app: str) -> None:
+        if self.opener is not None:
+            self.opener(app)
+            return
+        if sys.platform != "darwin":
+            raise AdapterError("unsupported", "the AX adapter requires macOS")
+        proc = subprocess.run(["/usr/bin/open", "-a", app], check=False, capture_output=True, text=True, timeout=10)
+        if proc.returncode != 0:
+            raise AdapterError("open_failed", proc.stderr.strip() or f"could not open app {app!r}")
+
+    def surfaces(self) -> list[dict[str, Any]]:
+        return [dict(info, supported_operations=self.supported_operations()) for info in self._surfaces.values()]
+
+    def _register(self, app: str, window_title: str = "", pid: int | None = None) -> str:
+        base = f"ax-{_slug(app)}"
+        if window_title:
+            base = f"{base}-{_slug(window_title)}"
+        if pid is not None:
+            base = f"{base}-pid-{pid}"
+        sid = base
+        while sid in self._surfaces and (
+            self._surfaces[sid].get("app") != app
+            or self._surfaces[sid].get("window_title", "") != window_title
+            or self._surfaces[sid].get("pid") != pid
+        ):
+            sid = f"{base}-{self._counter}"
+            self._counter += 1
+        if sid not in self._surfaces:
+            self._surfaces[sid] = {
+                "id": sid,
+                "kind": "desktop.window",
+                "parent": None,
+                "title": window_title or app,
+                "app": app,
+                "window_title": window_title,
+                "pid": pid,
+                "active": True,
+                "adapter": self.name,
+            }
+        self.declared_apps.add(app)
+        for info in self._surfaces.values():
+            info["active"] = info["id"] == sid
+        return sid
+
+
+    def register_created_document(self, app: str, window_title: str, path: str = "") -> None:
+        """Declare an unsaved document created through this adapter as safe for its own discard action."""
+        self.created_documents.register(app, window_title, path)
+
+    def register_process(self, pid: int, app: str, window_title: str) -> str:
+        """Register an already running, caller-isolated process without activating another copy of the app."""
+        if pid <= 0 or not app.strip() or not window_title.strip():
+            raise AdapterError("invalid_argument", "register_process requires a positive pid, app and exact window title")
+        return self._register(app.strip(), window_title.strip(), pid)
+
+    def open_target(self, kind: str, target: str, disposition: str = "current") -> str:
+        if kind == "surface":
+            if target not in self._surfaces:
+                raise AdapterError("unknown_surface", f"unknown AX surface {target!r}")
+            self.act(target, {"op": "focus"}, None)
+            return target
+        if kind == "menu":
+            surface = next((sid for sid, info in self._surfaces.items() if info.get("active")), None)
+            if surface is None:
+                raise AdapterError("unknown_surface", "no AX surface is open for a menu target")
+            self.act(surface, {"op": "menu", "path": target}, None)
+            return surface
+        if kind == "window":
+            app, sep, window_title = target.partition("::")
+            app, window_title = app.strip(), window_title.strip()
+            if not sep or not app or not window_title:
+                raise AdapterError("invalid_argument", "window targets use the form 'App::exact window title'")
+            self._open_mac_app(app)
+            surface = self._register(app, window_title)
+            last_error: Exception | None = None
+
+            def window_ready() -> bool:
+                nonlocal last_error
+                try:
+                    self.snapshot(surface)
+                    return True
+                except Exception as exc:  # window creation is asynchronous; keep the concrete error for the final message
+                    last_error = exc
+                    return False
+
+            if not wait_until(window_ready, self.open_timeout, interval=AX_OPEN_POLL_INTERVAL_SECONDS):
+                detail = str(last_error) if last_error else "the exact window did not appear"
+                raise AdapterError("open_failed", f"{app!r} window {window_title!r} did not become observable: {detail}")
+            self.act(surface, {"op": "focus"}, None)
+            return surface
+        if kind != "app":
+            capability = f"open_{kind}"
+            raise AdapterError("unsupported", self.capability_notes.get(capability, f"opening {kind} targets is unsupported"))
+        app = target.strip()
+        if not app:
+            raise AdapterError("invalid_argument", "app target is empty")
+        self._open_mac_app(app)
+        last_error: Exception | None = None
+
+        def app_ready() -> bool:
+            nonlocal last_error
+            try:
+                self.dumper(app=app)
+                return True
+            except Exception as exc:  # app launch is asynchronous; keep the concrete error for the final message
+                last_error = exc
+                return False
+
+        if not wait_until(app_ready, self.open_timeout, interval=AX_OPEN_POLL_INTERVAL_SECONDS):
+            detail = str(last_error) if last_error else "the application did not expose a window"
+            raise AdapterError("open_failed", f"{app!r} did not become observable: {detail}")
+        return self._register(app)
+
+    def snapshot(self, surface: str) -> Page:
+        info = self._surfaces.get(surface)
+        if info is None:
+            raise AdapterError("unknown_surface", f"unknown AX surface {surface!r}")
+        kwargs: dict[str, Any] = {"pid": int(info["pid"])} if info.get("pid") else {"app": str(info["app"])}
+        if info.get("window_title"):
+            kwargs["window_title"] = str(info["window_title"])
+        try:
+            page = self.dumper(**kwargs)
+        except AxdumpError as exc:
+            raise _error_from_axdump(exc) from exc
+        info["title"] = page.title or str(info.get("window_title") or info["app"])
+        # The Swift schema predates live references. Extraction order is deterministic, so expose stable
+        # per-snapshot node ids rather than silently dropping refs in the platform-neutral core.
+        for element in page.elements:
+            if not element.node_id:
+                element.node_id = f"ax{element.id}"
+        self._last_pages[surface] = page
+        return page
+
+    def _element_for_action(self, surface: str, node_id: str | None) -> Element | None:
+        if node_id is None:
+            return None
+        page = self._last_pages.get(surface) or self.snapshot(surface)
+        element = next((item for item in page.elements if item.node_id == node_id), None)
+        if element is None:
+            raise AdapterError("stale_ref", f"node {node_id!r} is absent from the current AX snapshot")
+        return element
+
+    def _run_action(
+        self,
+        app: str,
+        action: dict[str, Any],
+        node_id: str | None,
+        element: Element | None,
+        window_title: str = "",
+        pid: int | None = None,
+    ) -> dict[str, Any]:
+        expected = None
+        if element is not None:
+            expected = {"tag": element.tag, "label": element.text, "bounds": list(element.abs_box)}
+        if self.action_runner is not None:
+            return self.action_runner(
+                app=app, action=dict(action), node_id=node_id, expected=expected, window_title=window_title, pid=pid,
+            )
+        if sys.platform != "darwin":
+            raise AdapterError("unsupported", "the AX adapter requires macOS")
+        try:
+            return run_ax_action(app, action, node_id=node_id, expected=expected, window_title=window_title, pid=pid)
+        except AxdumpError as exc:
+            raise _error_from_axdump(exc) from exc
+
+    def act(self, surface: str, action: dict[str, Any], node_id: str | None = None) -> dict[str, Any]:
+        info = self._surfaces.get(surface)
+        if info is None:
+            raise AdapterError("unknown_surface", f"unknown AX surface {surface!r}")
+        op = str(action.get("op", ""))
+        if not self.capabilities.get(op):
+            raise AdapterError("unsupported", self.capability_notes.get(op, f"AX action {op!r} is not implemented"))
+        element = self._element_for_action(surface, node_id)
+        enforce_desktop_safety(
+            element,
+            action,
+            self.safety_policy,
+            app=str(info["app"]),
+            window_title=str(info.get("window_title") or ""),
+            created_documents=self.created_documents,
+        )
+        target_app = resolve_declared_app(str(info["app"]), action, self.declared_apps)
+        before_page = self._last_pages.get(surface)
+        before = {"title": before_page.title if before_page else info.get("title", ""), "url": before_page.url if before_page else ""}
+        window_title = str(info.get("window_title") or "") if target_app == str(info["app"]) else ""
+        pid = int(info["pid"]) if info.get("pid") and target_app == str(info["app"]) else None
+        result = self._run_action(target_app, action, node_id, element, window_title, pid)
+        if action.get("discard_created_document") is True:
+            self.created_documents.discard(str(info["app"]), str(info.get("window_title") or ""))
+        after = dict(before)
+        return {
+            "before": before,
+            "after": after,
+            "dispatched_at": time.time(),
+            "method": result.get("method", "AX"),
+        }
+
+    def crop_bounds(self, surface: str, node_id: str) -> list[float] | None:
+        page = self._last_pages.get(surface) or self.snapshot(surface)
+        element = next((e for e in page.elements if e.node_id == node_id), None)
+        return list(element.abs_box) if element is not None else None

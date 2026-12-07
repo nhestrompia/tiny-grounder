@@ -1,0 +1,189 @@
+"""Interpret row-scoped and verb-shaped control targeting before action validation."""
+
+from __future__ import annotations
+
+import difflib
+import re
+from typing import Any
+
+from grounder.records import Collection, Element, Page, Row
+from grounder_tool.server.actions import ACTION_KEYS
+from grounder_tool.server.control_ops import control_descriptor
+from grounder_tool.server.errors import ServerError
+from grounder_tool.server.inputs import resolve_collection_name
+from grounder_tool.server.refs import SurfaceState, ref_for_element
+from grounder_tool.server.semantic import canonical_label
+
+ROW_REF_RE = re.compile(r"^(?P<collection>.+?)_row_?(?P<row>\d+)(?::(?P<label>[A-Za-z0-9_ .-]+))?$", re.I)
+CLICKABLE_ROLES = {"button", "link", "checkbox", "radio", "switch", "option", "menuitem", "tab"}
+CONTROL_LABEL_KEYS = ("control_label", "control", "button", "label", "target")
+
+
+def control_words(value: Any) -> str:
+    text = re.sub(r"[_-]+", " ", str(value or "")).strip()
+    text = re.sub(r"^(btn|button|link|control)\s+", "", canonical_label(text))
+    return canonical_label(text)
+
+
+def action_needs_row_resolution(action: dict[str, Any]) -> bool:
+    op = str(action.get("op") or action.get("type") or "").casefold()
+    if op and op not in ACTION_KEYS:
+        return True
+    if action.get("row") not in (None, ""):
+        return True
+    for key in ("ref", "product_ref", "row_ref"):
+        if ROW_REF_RE.fullmatch(str(action.get(key) or "")):
+            return True
+    return False
+
+
+def _row_ref_parts(action: dict[str, Any]) -> tuple[str, int | None, str]:
+    for key in ("ref", "product_ref", "row_ref"):
+        match = ROW_REF_RE.fullmatch(str(action.get(key) or ""))
+        if match:
+            row = int(match.group("row"))
+            return match.group("collection"), row, str(match.group("label") or "")
+    return str(action.get("collection") or ""), None, ""
+
+
+def _target_label(action: dict[str, Any], suffix: str) -> str:
+    for key in CONTROL_LABEL_KEYS:
+        if action.get(key) not in (None, ""):
+            return control_words(action[key])
+    if suffix:
+        return control_words(suffix)
+    return control_words(action.get("op") or action.get("type"))
+
+
+def _control_payload(state: SurfaceState, element: Element) -> dict[str, Any]:
+    ref = ref_for_element(state, element)
+    payload = control_descriptor(element, ref)
+    payload["context"] = element.context
+    payload["act_call"] = {"tool": "act", "arguments": {"action": {"op": "click", "ref": ref}}}
+    return payload
+
+
+def _row_controls(page: Page, row: Row) -> list[Element]:
+    by_id = {element.id: element for element in page.elements}
+    ids = list(row.actions)
+    ids.extend(cell.ref for cell in row.cells if cell.ref is not None)
+    controls = []
+    for element_id in dict.fromkeys(ids):
+        element = by_id.get(element_id)
+        if element is not None and element.node_id and element.role in CLICKABLE_ROLES:
+            controls.append(element)
+    return controls
+
+
+def _score_control(target: str, element: Element, collection_hint: str = "") -> float:
+    label = control_words(element.text)
+    context = canonical_label(f"{element.context} {element.group}")
+    if not target:
+        return 50.0
+    score = difflib.SequenceMatcher(None, target, label).ratio() * 55.0
+    target_tokens = set(target.split())
+    label_tokens = set(label.split())
+    if target == label:
+        score = 100.0
+    elif target_tokens and target_tokens <= label_tokens:
+        score = max(score, 86.0)
+    elif label_tokens and label_tokens <= target_tokens:
+        score = max(score, 75.0)
+    elif target in label or label in target:
+        score = max(score, 66.0)
+    hint = canonical_label(collection_hint)
+    if hint and hint in f"{label} {context}":
+        score += 6.0
+    return score
+
+
+def _best_control(target: str, controls: list[Element], collection_hint: str = "") -> tuple[Element | None, list[tuple[float, Element]]]:
+    ranked = sorted(
+        ((_score_control(target, element, collection_hint), element) for element in controls),
+        key=lambda item: item[0],
+        reverse=True,
+    )
+    if not ranked or ranked[0][0] < 55.0:
+        return None, ranked
+    best = ranked[0][0]
+    winners = [element for score, element in ranked if score == best]
+    if len(winners) != 1:
+        return None, ranked
+    return winners[0], ranked
+
+
+def _recovery_controls(state: SurfaceState, ranked: list[tuple[float, Element]], limit: int = 4) -> list[dict[str, Any]]:
+    return [{**_control_payload(state, element), "score": round(score, 2)} for score, element in ranked[:limit]]
+
+
+def _control_error(code: str, detail: str, state: SurfaceState, ranked: list[tuple[float, Element]], row_info: dict[str, Any] | None = None) -> ServerError:
+    controls = _recovery_controls(state, ranked)
+    return ServerError(code, detail, {
+        **({"row": row_info} if row_info else {}),
+        "controls": controls,
+        "available_controls": controls,
+        "corrected_call": controls[0]["act_call"] if controls else None,
+        "dispatched": False,
+        "action": "copy one control act_call with the intended row/control",
+    })
+
+
+def _row_target(page: Page, state: SurfaceState, collection_name: str, row_number: int | None) -> tuple[Collection, Row]:
+    collection_id, _match = resolve_collection_name(page, collection_name, state)
+    collection = next((item for item in page.collections if item.id == collection_id), None)
+    if collection is None:
+        raise ServerError("unknown_collection", f"unknown collection {collection_name!r}")
+    if row_number is None or row_number < 1 or row_number > len(collection.rows):
+        raise ServerError("invalid_argument", f"row {row_number!r} is outside visible rows 1-{len(collection.rows)}", {
+            "collection": collection_name,
+            "rows_visible": len(collection.rows),
+            "dispatched": False,
+        })
+    return collection, collection.rows[row_number - 1]
+
+
+def _page_controls(page: Page) -> list[Element]:
+    return [
+        element for element in page.elements
+        if element.node_id and element.role in CLICKABLE_ROLES and element.enabled is not False
+    ]
+
+
+def resolve_row_scoped_action(action: dict[str, Any], page: Page, state: SurfaceState) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Rewrite one row/verb-shaped request to a canonical click at a live control ref."""
+    collection_name, embedded_row, suffix = _row_ref_parts(action)
+    row_value = action.get("row", embedded_row)
+    try:
+        row_number = int(row_value) if row_value not in (None, "") else None
+    except (TypeError, ValueError) as exc:
+        raise ServerError("invalid_argument", "row must be a 1-based visible row integer", {"dispatched": False}) from exc
+    collection_name = str(action.get("collection") or collection_name or "")
+    target = _target_label(action, suffix)
+    row: Row | None = None
+    collection: Collection | None = None
+    if row_number is not None:
+        collection, row = _row_target(page, state, collection_name, row_number)
+        controls = _row_controls(page, row)
+        scope_detail = f"row {row_number} of {collection_name!r}"
+    else:
+        controls = _page_controls(page)
+        scope_detail = "the current page"
+    best, ranked = _best_control(target, controls, collection_name)
+    if best is None:
+        code = "ambiguous_control" if ranked and ranked[0][0] >= 55.0 else "unknown_control"
+        label = target or "a control"
+        row_info = {"collection": collection.id, "row": row_number, "row_key": row.key, "handle": collection_name} if row is not None and collection is not None else None
+        raise _control_error(code, f"no unambiguous control for {label!r} in {scope_detail}", state, ranked, row_info)
+    ref = ref_for_element(state, best)
+    rewritten = {"op": "click", "ref": ref}
+    if action.get("surface") is not None:
+        rewritten["surface"] = action["surface"]
+    note = {
+        "field": "action",
+        "given": action,
+        "interpreted_as": {"op": "click", "ref": ref, "label": best.text},
+        "reason": "row-scoped control reference" if row is not None else "verb-shaped control operation",
+    }
+    if row is not None:
+        note["row"] = {"collection": collection.id if collection else collection_name, "row": row_number, "row_key": row.key}
+    return rewritten, [note]

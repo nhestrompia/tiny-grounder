@@ -1,0 +1,318 @@
+"""Revisioned reference parsing, freshness validation and stale recovery."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from grounder.records import Element, Page
+from grounder_tool.server.adapter import SurfaceAdapter
+from grounder_tool.server.control_ops import control_descriptor
+from grounder_tool.server.errors import ServerError
+from grounder_tool.server.ref_identity import best_identity_candidate, identity_metadata
+
+REF_RE = re.compile(r"^(?P<surface>[^:\s]+):r(?P<revision>\d+):(?P<node>[^:\s]+)$")
+MAX_REF_HISTORY = 2_000
+MAX_RECOVERY_CANDIDATES = 3
+
+
+@dataclass
+class SurfaceState:
+    id: str
+    adapter: str
+    kind: str
+    revision: int = 0
+    page: Page | None = None
+    fingerprint: str = ""
+    refs: dict[str, Element] = field(default_factory=dict)
+    # Exact historical ref -> extracted identity. Revisioned refs are never rewritten to a different node;
+    # this catalog lets a stale ref prove that it still denotes the same visible entity before re-resolution.
+    ref_history: dict[str, Element] = field(default_factory=dict)
+    # Public ref -> stable visible identity (role/label/context/href plus row membership when known).
+    ref_identities: dict[str, dict[str, Any]] = field(default_factory=dict)
+    handles: dict[str, str] = field(default_factory=dict)
+    # Structural collection identity observed under visible names, labels, handles and extractor ids.
+    # Values intentionally exclude row payloads; they are reference schemas used only for fail-closed rediscovery.
+    collection_history: dict[str, object] = field(default_factory=dict)
+    image_revision: int | None = None
+    image_frame: dict[str, Any] | None = None
+
+
+def make_ref(surface: str, revision: int, node_id: str) -> str:
+    return f"{surface}:r{revision}:{node_id}"
+
+
+def _remember_identity(state: SurfaceState, ref: str, element: Element) -> None:
+    state.ref_identities[ref] = identity_metadata(state.page, element)
+    while len(state.ref_identities) > MAX_REF_HISTORY:
+        state.ref_identities.pop(next(iter(state.ref_identities)), None)
+
+
+def ref_for_element(state: SurfaceState, element: Element | None) -> str:
+    if element is None or not element.node_id:
+        return ""
+    ref = make_ref(state.id, state.revision, element.node_id)
+    _remember_identity(state, ref, element)
+    state.ref_history.setdefault(ref, element)
+    return ref
+
+
+def parse_ref(ref: str, state: SurfaceState | None = None) -> tuple[str, int, str]:
+    match = REF_RE.fullmatch(str(ref or ""))
+    if not match:
+        raise ServerError("invalid_ref", f"malformed reference {ref!r}")
+    surface = match.group("surface")
+    revision = int(match.group("revision"))
+    node = match.group("node")
+    if state is not None and surface != state.id:
+        raise ServerError("wrong_surface", f"reference {ref!r} belongs to {surface}, not {state.id}")
+    return surface, revision, node
+
+
+def fingerprint_page(page: Page) -> str:
+    raw = json.dumps(page.to_dict(), sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _remember_refs(state: SurfaceState, refs: dict[str, Element]) -> None:
+    for ref, element in refs.items():
+        state.ref_history[ref] = element
+        _remember_identity(state, ref, element)
+    while len(state.ref_history) > MAX_REF_HISTORY:
+        state.ref_history.pop(next(iter(state.ref_history)), None)
+
+
+def commit_page(state: SurfaceState, page: Page) -> bool:
+    """Commit one extracted page, allocating revisioned refs only when content changed."""
+    fingerprint = fingerprint_page(page)
+    changed = fingerprint != state.fingerprint
+    if state.refs:
+        _remember_refs(state, state.refs)
+    if changed or not state.revision:
+        state.revision += 1
+        state.fingerprint = fingerprint
+    state.page = page
+    refs: dict[str, Element] = {}
+    for element in page.elements:
+        if element.node_id:
+            ref = make_ref(state.id, state.revision, element.node_id)
+            refs[ref] = element
+            _remember_identity(state, ref, element)
+    state.refs = refs
+    return changed
+
+
+def ensure_fresh_revision(state: SurfaceState, adapter: SurfaceAdapter) -> Page:
+    if state.page is None or not state.fingerprint:
+        page = adapter.extract(state.id)
+        commit_page(state, page)
+        return page
+    candidate = adapter.extract(state.id)
+    if fingerprint_page(candidate) != state.fingerprint:
+        commit_page(state, candidate)
+        raise ServerError(
+            "stale_revision",
+            "the surface changed since the supplied revision was captured",
+            {"action": "re-observe or find the target and use the fresh revision", "revision": state.revision},
+        )
+    return candidate
+
+
+def _candidate_payloads(state: SurfaceState, elements: list[Element], capabilities: dict[str, bool] | None = None) -> list[dict[str, Any]]:
+    payloads = []
+    for element in elements[:MAX_RECOVERY_CANDIDATES]:
+        ref = ref_for_element(state, element)
+        payload = control_descriptor(element, ref, capabilities=capabilities)
+        payload["act_call"] = {"tool": "act", "arguments": {"action": {"op": "click", "ref": ref}}}
+        payloads.append(payload)
+    return payloads
+
+
+def _stale_control_payload(state: SurfaceState, element: Element) -> dict[str, Any]:
+    ref = ref_for_element(state, element)
+    return {
+        "ref": ref,
+        "role": element.role,
+        "label": element.text,
+        "parent": element.context,
+        "act_call": {"tool": "act", "arguments": {"action": {"op": "click", "ref": ref}}},
+    }
+
+
+def _stale_alternatives(state: SurfaceState, page: Page, stale: Element | None) -> list[dict[str, Any]]:
+    if stale is not None:
+        exactish = [
+            element for element in page.elements
+            if element.role == stale.role and (element.text == stale.text or element.context == stale.context)
+        ]
+        if exactish:
+            return [_stale_control_payload(state, element) for element in exactish[:MAX_RECOVERY_CANDIDATES]]
+    actionable_roles = {"button", "link", "textbox", "searchbox", "combobox", "checkbox", "radio", "option", "tab", "menuitem"}
+    controls = [element for element in page.elements if element.node_id and element.role in actionable_roles]
+    return [_stale_control_payload(state, element) for element in controls[:MAX_RECOVERY_CANDIDATES]]
+
+
+def stale_recovery(
+    state: SurfaceState,
+    *,
+    extract: Callable[[], Page],
+    short_view: Callable[[SurfaceState, Page, int], tuple[str, int]],
+    stale: Element | None = None,
+) -> dict[str, Any]:
+    try:
+        page = extract()
+        text, _tokens = short_view(state, page, 100)
+        alternatives = _stale_alternatives(state, page, stale)
+        return {"action": "use a fresh ref only after checking the target identity", "view": text, "alternatives": alternatives}
+    except Exception:
+        return {"action": "re-observe or find the target and use a fresh ref"}
+
+
+def check_revision(state: SurfaceState, revision: int, recovery: Callable[[], dict[str, Any]]) -> None:
+    if isinstance(revision, bool) or not isinstance(revision, int):
+        raise ServerError("invalid_argument", "revision must be the integer revision returned by observe/find")
+    if revision != state.revision:
+        raise ServerError(
+            "stale_revision",
+            f"revision {revision} is stale; current revision is {state.revision}",
+            recovery(),
+        )
+
+
+def same_element_identity(stale: Element, current: Element) -> bool:
+    """Strict visible-entity identity used before a stale ref may be rebound.
+
+    Dynamic state (checked/selected/value/expanded) is deliberately excluded: it is the result of interaction.
+    Identity is the stable entity description — role, label, semantic context, tag and route. A group label is
+    enforced whenever either extraction exposes one, which separates same-labelled size/color/radio options.
+    """
+    if (stale.role, stale.text, stale.context, stale.tag, stale.href) != (current.role, current.text, current.context, current.tag, current.href):
+        return False
+    if stale.group or current.group:
+        return stale.group == current.group
+    return True
+
+
+def identity_candidates(page: Page | None, stale: Element) -> list[Element]:
+    if page is None:
+        return []
+    matches = [element for element in page.elements if element.node_id and same_element_identity(stale, element)]
+    unique: dict[str, Element] = {}
+    for element in matches:
+        unique.setdefault(element.node_id, element)
+    return list(unique.values())
+
+
+def _recovery_with_candidates(
+    recovery: Callable[[Element | None], dict[str, Any]],
+    stale: Element | None,
+    candidates: list[dict[str, Any]],
+) -> dict[str, Any]:
+    base = recovery(stale)
+    if isinstance(base, dict):
+        out = dict(base)
+    else:
+        out = {"detail": base}
+    out["candidates"] = candidates
+    return out
+
+
+def _validate_resolution(
+    state: SurfaceState,
+    adapter: SurfaceAdapter,
+    node: str,
+    stale: Element,
+    recovery: Callable[[Element | None], dict[str, Any]],
+) -> dict[str, Any]:
+    resolution = adapter.resolve(state.id, node)
+    if resolution is None:
+        raise ServerError("stale_ref", "the backing node no longer exists", recovery(stale))
+    if not resolution.get("enabled", False):
+        raise ServerError("disabled", "the target is disabled", {"action": "choose an enabled control"})
+    if not resolution.get("modal_owner", True):
+        raise ServerError(
+            "modal_blocked",
+            "a modal dialog owns input and does not contain this target",
+            {
+                "dispatched": False,
+                "action": "inspect the dialog with a fresh snapshot; use a control inside it, wait for it to close, or report the action blocked instead of retrying the same ref",
+            },
+        )
+    return resolution
+
+
+def _stale_rebind_candidates(
+    state: SurfaceState,
+    adapter: SurfaceAdapter,
+    stale: Element,
+    metadata: dict[str, Any],
+) -> tuple[list[Element], Element | None, list[tuple[float, Element]], list[dict[str, Any]]]:
+    candidates = identity_candidates(state.page, stale)
+    fuzzy, ranked = best_identity_candidate(state.page, stale, metadata)
+    if len(candidates) != 1 and fuzzy is not None:
+        candidates = [fuzzy]
+    candidate_pool = candidates or [element for _score, element in ranked]
+    payloads = _candidate_payloads(state, candidate_pool, getattr(adapter, "capabilities", None))
+    return candidates, fuzzy, ranked, payloads
+
+
+def _raise_stale_rebind_error(
+    state: SurfaceState,
+    stale: Element,
+    ref_revision: int,
+    candidates: list[Element],
+    ranked: list[tuple[float, Element]],
+    payloads: list[dict[str, Any]],
+    recovery: Callable[[Element | None], dict[str, Any]],
+) -> None:
+    detail = (
+        f"reference revision {ref_revision} is stale and its original target is ambiguous"
+        if candidates or ranked else
+        f"reference revision {ref_revision} is stale and its original target is gone"
+    )
+    raise ServerError(
+        "stale_revision",
+        f"{detail}; current revision is {state.revision}",
+        _recovery_with_candidates(recovery, stale, payloads),
+    )
+
+
+def validate_ref(
+    state: SurfaceState,
+    adapter: SurfaceAdapter,
+    ref: str,
+    recovery: Callable[[Element | None], dict[str, Any]],
+) -> tuple[Element, dict[str, Any], str]:
+    """Validate a live ref, safely rebinding an old revision only to the same unambiguous entity.
+
+    Rebinding is not fuzzy matching: the old extracted identity must have been seen by this server, and the
+    current page must contain exactly one element with the same role, label, context, tag, href and exposed
+    group. Zero matches means gone; multiple matches means ambiguous. Both cases fail with fresh candidate refs.
+    """
+    _surface, ref_revision, node = parse_ref(ref, state)
+    element = state.refs.get(ref)
+    if element is not None and ref_revision == state.revision:
+        resolution = _validate_resolution(state, adapter, node, element, recovery)
+        return element, resolution, node
+
+    stale = element or state.ref_history.get(ref)
+    if stale is None:
+        detail = f"reference {ref!r} is not live at revision {state.revision} and its original identity is unknown"
+        raise ServerError("stale_ref", detail, recovery(None))
+    metadata = state.ref_identities.get(ref) or identity_metadata(None, stale)
+    candidates, fuzzy, ranked, candidate_payloads = _stale_rebind_candidates(state, adapter, stale, metadata)
+    if len(candidates) != 1:
+        _raise_stale_rebind_error(state, stale, ref_revision, candidates, ranked, candidate_payloads, recovery)
+
+    element = candidates[0]
+    node = element.node_id
+    resolution = _validate_resolution(state, adapter, node, stale, recovery)
+    resolution = dict(resolution)
+    resolution["re_resolved"] = True
+    resolution["identity_match"] = "exact_role_label_context" if fuzzy is None else "recorded_visible_identity"
+    resolution["original_ref"] = ref
+    return element, resolution, node

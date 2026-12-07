@@ -12,9 +12,13 @@ import os
 from pathlib import Path
 import re
 import signal
+import socket
+import sys
 import tempfile
 import time
 import uuid
+import platform as platform_module
+from urllib.parse import urlparse
 
 from mcp import ClientSession, StdioServerParameters, types
 from mcp.client.stdio import stdio_client
@@ -25,7 +29,10 @@ from demo.browser import BrowserSession, ToolError
 from grounder import playwright_helper as ph
 from grounder.extract.web import DOM_JS, page_from_raw
 from demo.mcp_server import _FACTS_JS
-from demo.competitor_specs import AB_VERSION, BIN_DIR, PW_VERSION, pw_args, page_changing, PW_PAGE_CHANGING, AB_PAGE_CHANGING
+from demo.competitor_specs import (
+    AB_PAGE_CHANGING, AB_VERSION, BIN_DIR, CDT_PAGE_CHANGING, CDT_VERSION, CHROMEDRIVER_VERSION, PW_PAGE_CHANGING, PW_VERSION,
+    WDIO_PAGE_CHANGING, WDIO_VERSION, page_changing, pw_args,
+)
 from demo.mcp_server import ACTION_DIGEST_BUDGET, BenchServer, CONFIG_HINTS, RESULT_LOG_CHARS, SpecRanker, build_mcp
 
 
@@ -222,8 +229,68 @@ class CompetitorBench(BenchServer):
                 "tool_tokens_est": -(-self.chars // 4) + self.image_tokens}
 
 
-# Arbitrary code would bypass the element safety checks that every arm shares.
-HIDDEN_TOOLS = {"browser_run_code", "browser_run_code_unsafe"}
+# Stock surfaces, minus host-level escape hatches: Playwright's Node-side run_code tools (full browser/OS API, not
+# in-page code) and harness/configuration or host-file tools (WebdriverIO's dynamic tool gate, session setup and
+# code-generation file writer; DevTools logpoints). In-page JavaScript evaluation (browser_evaluate, agent_browser_eval,
+# execute_script, evaluate_script) stays visible, as in the explore128 pw-mcp baseline: it is the competitors' stock
+# code escape hatch, compared against grounder's sandboxed `run` in its default (full) profile.
+HIDDEN_TOOLS = {
+    "pw-mcp": {"browser_run_code", "browser_run_code_unsafe"},
+    "pw-mcp-compact": {"browser_run_code", "browser_run_code_unsafe"},
+    "pw-mcp+observe": {"browser_run_code", "browser_run_code_unsafe"},
+    "agent-browser": set(),
+    "wdio-mcp": {"start_session", "save_code", "enable_tools"},
+    "cdt-mcp": {"set_logpoints"},
+}
+
+
+def hidden_tools(config):
+    return HIDDEN_TOOLS.get(config, HIDDEN_TOOLS["pw-mcp"])
+
+
+def values_with_key(value, predicate):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if predicate(key) and item not in (None, "", [], {}):
+                yield key, item
+            yield from values_with_key(item, predicate)
+    elif isinstance(value, list):
+        for item in value:
+            yield from values_with_key(item, predicate)
+
+
+def reject_benchmark_escape(bench, name, args):
+    """Keep every competitor inside the benchmark-owned browser/page and away from host-path side channels."""
+    config = bench.config
+    if name == "browser_tabs" and args.get("action") == "new":
+        raise ToolError("benchmark replay is single-tab; use browser_navigate in the existing tab")
+    if name == "browser_tabs" and args.get("isolatedContext", "default") != "default":
+        raise ToolError("benchmark replay uses one context; isolatedContext is unavailable")
+    if config == "agent-browser":
+        if name == "agent_browser_tab_new" or args.get("newTab"):
+            raise ToolError("benchmark replay is single-tab; opening another tab is unavailable")
+        if args.get("relaunch") or args.get("capture"):
+            raise ToolError("benchmark replay owns the browser; relaunch/capture session setup is unavailable")
+        if args.get("headed"):
+            raise ToolError("benchmark replay owns the headless browser; headed mode is unavailable")
+        if args.get("extraArgs"):
+            raise ToolError("benchmark replay fixes engine, network, file and host options; extraArgs are unavailable")
+        expected = getattr(bench, "competitor_session_name", "")
+        if args.get("session") and args.get("session") != expected:
+            raise ToolError("only the benchmark-owned agent-browser session is available")
+        for key, _ in values_with_key(args, lambda key: key in {"profile", "provider", "engine"}):
+            raise ToolError(f"benchmark replay fixes agent-browser {key}; overriding it is unavailable")
+    elif config == "cdt-mcp":
+        if name == "new_page":
+            raise ToolError("benchmark replay is single-tab; use navigate_page in the existing page")
+        if args.get("initScript"):
+            raise ToolError("benchmark replay does not allow arbitrary initScript code")
+        if name != "upload_file":
+            path_keys = {"filepath", "sourcepath", "requestfilepath", "responsefilepath", "outputdirpath"}
+            for key, _ in values_with_key(args, lambda key: key.lower() in path_keys):
+                raise ToolError(f"benchmark replay does not write or read host files through {key}")
+    elif config == "wdio-mcp" and name == "start_session":
+        raise ToolError("the benchmark harness already attached the browser session")
 
 
 class Proxy:
@@ -237,7 +304,7 @@ class Proxy:
         return await asyncio.get_running_loop().run_in_executor(self.pool, lambda: fn(*args, **kwargs))
 
     async def list_tools(self):
-        remote = [t for t in (await self.child.list_tools()).tools if t.name not in HIDDEN_TOOLS]
+        remote = [t for t in (await self.child.list_tools()).tools if t.name not in hidden_tools(self.bench.config)]
         # Middleware keeps actions and utilities, but perception comes from tiny-grounder.
         if self.bench.config == "pw-mcp+observe":
             remote = [t for t in remote if t.name not in {"browser_snapshot", "browser_find", "browser_take_screenshot"}]
@@ -269,23 +336,19 @@ class Proxy:
                 raise ToolError(f"unknown tool {name}")
             if b.calls > b.max_calls:
                 raise ToolError(f"call budget of {b.max_calls} used up; call done(answer) now")
-            if name == "browser_tabs" and args.get("action") == "new":
-                raise ToolError("benchmark replay is single-tab; use browser_navigate in the existing tab")
-            if name == "browser_tabs" and args.get("isolatedContext", "default") != "default":
-                raise ToolError("benchmark replay uses one context; isolatedContext is unavailable")
+            reject_benchmark_escape(b, name, args)
             target_slots = []
             def collect_targets(value):
                 if isinstance(value, dict):
                     for key, item in value.items():
-                        if key in {'target', 'startTarget', 'endTarget', 'ref'} and isinstance(item, str):
+                        if key in {'target', 'startTarget', 'endTarget', 'ref', 'selector', 'uid', 'from_uid', 'to_uid'} and isinstance(item, str):
                             target_slots.append((value, key))
                         else:
                             collect_targets(item)
                 elif isinstance(value, list):
                     for item in value:
                         collect_targets(item)
-            if name.startswith('browser_'):
-                collect_targets(forwarded_args)
+            collect_targets(forwarded_args)
             safety_start = time.perf_counter()
             try:
                 if b.config == 'pw-mcp+observe':
@@ -293,7 +356,8 @@ class Proxy:
                         obj[key] = await self.owner(b.session.middleware_target, obj[key])
                 if action and (target_slots or name in {'click', 'fill', 'select'}):
                     click_action = name not in {'fill', 'select', 'browser_type', 'browser_hover', 'browser_fill_form',
-                                                'browser_select_option'}
+                                                'browser_select_option', 'agent_browser_fill', 'agent_browser_select',
+                                                'set_value', 'select_option', 'fill', 'fill_form', 'type_text'}
                     slots = target_slots or [(args, 'ref')]
                     def safety_check():
                         checks = []
@@ -321,11 +385,12 @@ class Proxy:
                 result = await self.child.call_tool(name, forwarded_args)
             finally:
                 child_ms = (time.perf_counter() - child_start) * 1000
-            if name == 'snapshot' and not result.isError:
+            if name in {'snapshot', 'agent_browser_snapshot', 'browser_snapshot'} and not result.isError:
                 self.ref_labels = {}
                 for block in result.content:
                     if block.type == 'text':
                         for label, ref in re.findall(r'"([^"\n]*)"[^\n]*?\[ref=(e\d+)\]', block.text):
+                            self.ref_labels[ref] = label
                             self.ref_labels['@' + ref] = label
             elif action:
                 self.ref_labels.clear()
@@ -363,12 +428,153 @@ class Proxy:
         b.errors += bool(result.isError)
         event = dict(type="call", n=b.calls, name=name, args=args, is_error=bool(result.isError),
                      ms=round((time.perf_counter()-start)*1000), extract_ms=b.extract_ms, rank_ms=b.rank_ms, forwarded_args=forwarded_args, safety=safety, page_changing=action,
-                     unknown_tool=name not in PW_PAGE_CHANGING and name not in AB_PAGE_CHANGING, child_ms=child_ms, **overhead, **volume)
+                     unknown_tool=name not in PW_PAGE_CHANGING and name not in AB_PAGE_CHANGING and name not in WDIO_PAGE_CHANGING and name not in CDT_PAGE_CHANGING, child_ms=child_ms, **overhead, **volume)
         event["result"] = "\n".join(c.text for c in result.content if c.type == "text")[:RESULT_LOG_CHARS]
         # Full forwarded content is retained so binary outputs can be audited.
         event["forwarded_result"] = result.model_dump(mode="json", exclude_none=True)
         await self.owner(b._log, event)
         return result
+
+
+def chromedriver_binary():
+    machine = platform_module.machine().lower()
+    if sys.platform == "darwin" and machine in {"arm64", "aarch64"}:
+        rel = Path("mac-arm64") / "chromedriver"
+    elif sys.platform == "linux" and machine in {"x86_64", "amd64"}:
+        rel = Path("linux64") / "chromedriver"
+    else:
+        raise RuntimeError(f"no pinned ChromeDriver layout for {sys.platform}/{machine}")
+    path = BIN_DIR.parent.parent / "chromedriver" / CHROMEDRIVER_VERSION / rel
+    if not path.exists():
+        raise RuntimeError(f"pinned ChromeDriver missing: {path}")
+    return path
+
+
+async def start_chromedriver(stack):
+    """Start the pinned WebDriver bridge; it attaches to Chromium, but never launches or resolves a browser itself."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    binary = chromedriver_binary()
+    proc = await asyncio.create_subprocess_exec(
+        str(binary), f"--port={port}", "--allowed-origins=*", "--allowed-ips=0.0.0.0",
+        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+    )
+
+    async def stop_driver():
+        if proc.returncode is None:
+            proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), 5)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
+    stack.push_async_callback(stop_driver)
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        if proc.returncode is not None:
+            raise RuntimeError("pinned ChromeDriver exited during startup")
+        try:
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            writer.close()
+            await writer.wait_closed()
+            return port
+        except OSError:
+            await asyncio.sleep(0.05)
+    raise RuntimeError("pinned ChromeDriver did not listen in time")
+
+
+def package_version(package):
+    return json.loads((BIN_DIR.parent / package / "package.json").read_text())["version"]
+
+
+async def start_mcp_child(config, endpoint, directory, stack, bench):
+    """Start the pinned competitor MCP server and perform harness-only attach setup before exposing tools."""
+    env = None
+    if config in {"pw-mcp", "pw-mcp-compact", "pw-mcp+observe"}:
+        if package_version("@playwright/mcp") != PW_VERSION:
+            raise RuntimeError("Playwright MCP version mismatch")
+        command = str(BIN_DIR / "playwright-mcp")
+        flags = pw_args(config, endpoint)
+        identity = dict(package="@playwright/mcp", version=PW_VERSION, flags=flags)
+    elif config == "agent-browser":
+        if package_version("agent-browser") != AB_VERSION:
+            raise RuntimeError("agent-browser version mismatch")
+        session_name = "b" + uuid.uuid4().hex[:8]
+        bench.competitor_session_name = session_name
+        config_path = Path(directory) / "agent-browser.json"
+        config_path.write_text("{}", encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_BROWSER_")}
+        env.update(
+            AGENT_BROWSER_CDP=endpoint,
+            AGENT_BROWSER_SESSION=session_name,
+            AGENT_BROWSER_NAMESPACE=session_name,
+            AGENT_BROWSER_SOCKET_DIR=str(directory),
+            AGENT_BROWSER_NO_VERSION_CHECK="1",
+        )
+        command = str(BIN_DIR / "agent-browser")
+        flags = ["mcp", "--config", str(config_path)]
+        identity = dict(package="agent-browser", version=AB_VERSION, flags=flags,
+                        env={k: env[k] for k in sorted(env) if k.startswith("AGENT_BROWSER_")})
+    elif config == "wdio-mcp":
+        if package_version("@wdio/mcp") != WDIO_VERSION:
+            raise RuntimeError("WebdriverIO MCP version mismatch")
+        command = str(BIN_DIR / "wdio-mcp")
+        flags = []
+        identity = dict(package="@wdio/mcp", version=WDIO_VERSION, flags=flags)
+    elif config == "cdt-mcp":
+        if package_version("chrome-devtools-mcp") != CDT_VERSION:
+            raise RuntimeError("Chrome DevTools MCP version mismatch")
+        command = str(BIN_DIR / "chrome-devtools-mcp")
+        flags = ["--browserUrl", endpoint]
+        identity = dict(package="chrome-devtools-mcp", version=CDT_VERSION, flags=flags)
+    else:
+        raise RuntimeError(f"unknown competitor config {config}")
+    params = StdioServerParameters(command=command, args=flags, cwd=directory, env=env)
+    streams = await stack.enter_async_context(stdio_client(params))
+    child = await stack.enter_async_context(ClientSession(*streams))
+    await child.initialize()
+    if config == "wdio-mcp":
+        parsed = urlparse(endpoint)
+        cdp = {"host": parsed.hostname or "127.0.0.1", "port": parsed.port}
+        owner_url = bench.session.url
+        driver_port = await start_chromedriver(stack)
+        setup = {
+            "platform": "browser", "browser": "chrome", "name": "benchmark", "provider": "external", "headless": False,
+            "webdriverConfig": {"protocol": "http", "hostname": "127.0.0.1", "port": driver_port, "path": "/"},
+            "capabilities": {
+                "browserName": "chrome",
+                "goog:chromeOptions": {"debuggerAddress": f"{cdp['host']}:{cdp['port']}"},
+            },
+        }
+        result = await child.call_tool("start_session", setup)
+        if result.isError:
+            text = "\n".join(getattr(block, "text", "") for block in result.content)
+            raise RuntimeError(f"WebdriverIO MCP attach failed: {text}")
+        # ChromeDriver initially exposes the attached target as about:blank until it is driven once. This mirrors
+        # @wdio/mcp's own attachBrowserSession restoration path: reload the owner start URL during harness setup,
+        # before the model ever sees the server. It is not a model call and is not in the tool-call log.
+        restored = await child.call_tool("navigate", {"url": owner_url})
+        if restored.isError:
+            text = "\n".join(getattr(block, "text", "") for block in restored.content)
+            raise RuntimeError(f"WebdriverIO MCP owner-page restore failed: {text}")
+        tabs_result = await child.call_tool("get_tabs", {})
+        tabs_text = "\n".join(getattr(block, "text", "") for block in tabs_result.content).strip()
+        try:
+            tabs = json.loads(tabs_text)
+        except json.JSONDecodeError:
+            tabs = []
+        current = owner_url.rstrip("/")
+        candidates = [tab for tab in tabs if isinstance(tab, dict) and str(tab.get("url", "")).rstrip("/") == current]
+        candidates = candidates or [tab for tab in tabs if isinstance(tab, dict) and tab.get("url") not in {None, "", "about:blank"}]
+        if candidates and candidates[0].get("handle") and not candidates[0].get("isActive"):
+            switched = await child.call_tool("switch_tab", {"handle": candidates[0]["handle"]})
+            if switched.isError:
+                text = "\n".join(getattr(block, "text", "") for block in switched.content)
+                raise RuntimeError(f"WebdriverIO MCP owner-tab selection failed: {text}")
+        identity["harness_setup"] = {"start_session": setup, "chromedriver": CHROMEDRIVER_VERSION,
+                                     "owner_tab": candidates[0].get("handle") if candidates else None}
+    return child, identity
 
 
 @asynccontextmanager
@@ -378,13 +584,13 @@ async def competitor_session(args):
     async def owner(fn):
         return await loop.run_in_executor(pool, fn)
     def build():
-        session = MiddlewareSession(args.start_url, har=args.har, replay_miss=args.replay_miss, cdp=True)
+        session = MiddlewareSession(args.start_url, har=args.har, replay_miss=args.replay_miss, cdp=True,
+                                    storage_state=args.storage_state or None, net_log=args.net_log or None)
         session.allow_actions = getattr(args, 'allow_actions', False)
         bench = CompetitorBench("find+observe", session, SpecRanker("exact"), args.goal, args.check, args.log,
-                                args.task_id, max_calls=args.max_calls, answer_regex=args.answer_regex)
+                                args.task_id, max_calls=args.max_calls, answer_regex=args.answer_regex, answer_schema=args.answer_schema)
         bench.config = args.config
-        bench.identity = {"package": "agent-browser" if args.config == "agent-browser" else "@playwright/mcp",
-                          "version": AB_VERSION if args.config == "agent-browser" else PW_VERSION}
+        bench.identity = {"package": "pending", "version": "pending"}
         session.context.on("page", lambda page: setattr(session, "page", page))
         return bench
     bench = await owner(build)
@@ -405,23 +611,7 @@ async def competitor_session(args):
     try:
         with tempfile.TemporaryDirectory(prefix="tg-", dir="/tmp") as tmp:
             async with AsyncExitStack() as stack:
-                if args.config == "agent-browser":
-                    child = AgentBrowser(bench.session.cdp_endpoint, tmp)
-                    version = await asyncio.create_subprocess_exec(str(BIN_DIR / "agent-browser"), "--version", stdout=asyncio.subprocess.PIPE)
-                    stdout, _ = await version.communicate()
-                    if not re.search(r"(?<![\d.])" + re.escape(AB_VERSION) + r"(?![\d.])", stdout.decode()):
-                        raise RuntimeError("agent-browser version mismatch")
-                    bench.identity = dict(package="agent-browser", version=AB_VERSION, flags=child.base[1:], snapshot_flags=["-i", "-c"])
-                    stack.push_async_callback(child.command, ["close"])
-                else:
-                    package = json.loads((BIN_DIR.parent / "@playwright/mcp/package.json").read_text())
-                    if package["version"] != PW_VERSION:
-                        raise RuntimeError("Playwright MCP version mismatch")
-                    flags = pw_args(args.config, bench.session.cdp_endpoint)
-                    bench.identity = dict(package="@playwright/mcp", version=PW_VERSION, flags=flags)
-                    streams = await stack.enter_async_context(stdio_client(StdioServerParameters(command=str(BIN_DIR / "playwright-mcp"), args=flags, cwd=tmp)))
-                    child = await stack.enter_async_context(ClientSession(*streams))
-                    await child.initialize()
+                child, bench.identity = await start_mcp_child(args.config, bench.session.cdp_endpoint, tmp, stack, bench)
                 local_app = build_mcp("find+observe", None)
                 local = await local_app.list_tools()
                 names = {"done", "find", "observe", "inspect", "read"} if args.config == "pw-mcp+observe" else {"done"}
@@ -431,12 +621,23 @@ async def competitor_session(args):
                         tool.inputSchema['properties']['id'] = {'anyOf': [{'type': 'string'}, {'type': 'integer'}, {'type': 'null'}]}
                 proxy = Proxy(bench, pool, child, local)
                 await proxy.list_tools()
+                await owner(lambda: bench._log({"type": "ready", "wall_time": time.time(),
+                                                 "startup_ms": round((time.perf_counter() - bench.started) * 1000)}))
                 try:
                     yield proxy
                 finally:
                     # Write the summary before closing the child tools: a slow child shutdown must not lose it
                     # (bench.finish writes once; the later call in the outer finally is then a no-op).
-                    await owner(lambda: bench.finish(getattr(args, "shutdown_reason", "exit")))
+                    # Detach stateful competitor sessions first so their helper daemons/drivers do not outlive the run.
+                    if args.config in {"agent-browser", "wdio-mcp"}:
+                        cleanup = ("agent_browser_close", {"session": getattr(bench, "competitor_session_name", "")}) if args.config == "agent-browser" else ("close_session", {})
+                        try:
+                            await asyncio.wait_for(child.call_tool(*cleanup), 8)
+                        except Exception:
+                            pass
+                    # Close our browser session here too: it writes the recorded HAR (WebArena scoring), and the
+                    # child's shutdown or a SIGKILL from the agent CLI can otherwise pre-empt the outer finally.
+                    await owner(lambda: (bench.finish(getattr(args, "shutdown_reason", "exit")), bench.session.close()))
     finally:
         pumping = False
         await pump_task

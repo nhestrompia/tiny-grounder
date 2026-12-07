@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from grounder.extract.web import format_table
-from grounder.records import Page, validate_element
+from grounder.records import Collection, Page, validate_element
 
 AXDUMP = Path(__file__).parent / "macos" / ".build" / "release" / "axdump"
 
@@ -34,10 +34,15 @@ class AxdumpError(RuntimeError):
 
 def page_from_dump(raw: dict[str, Any], page_id: str, site: str) -> Page:
     """Validate the JSON printed by axdump into a records.Page."""
+    elements = [validate_element(e) for e in raw["elements"]]
+    for element in elements:
+        if not element.node_id:
+            element.node_id = f"ax{element.id}"
     return Page(
         page_id=page_id, url=f"ax://{site}", site=site, title=raw.get("title", ""),
         viewport=[int(v) for v in raw["viewport"]], doc_size=[int(v) for v in raw["doc_size"]],
-        elements=[validate_element(e) for e in raw["elements"]],
+        elements=elements,
+        collections=[Collection.from_dict(c) for c in raw.get("collections", [])],
     )
 
 
@@ -54,13 +59,87 @@ def run_axdump(target: list[str], binary: Path = AXDUMP, timeout: float = 30.0) 
     return json.loads(proc.stdout)
 
 
+def ax_action_arguments(
+    app: str,
+    action: dict[str, Any],
+    node_id: str | None = None,
+    expected: dict[str, Any] | None = None,
+    window_title: str = "",
+    pid: int | None = None,
+) -> list[str]:
+    """Build the axdump action invocation for one already validated desktop action."""
+    op = str(action.get("op", ""))
+    cli_ops = {
+        "click": "press",
+        "type": "type",
+        "select": "select",
+        "set_checked": "set-checked",
+        "expand": "expand",
+        "menu": "menu",
+        "focus": "focus",
+        "scroll": "scroll",
+        "key": "key",
+    }
+    if op not in cli_ops:
+        raise ValueError(f"unsupported AX action {op!r}")
+    args = (["--pid", str(pid)] if pid is not None else ["--app", app]) + ["--act", cli_ops[op]]
+    if window_title:
+        args.extend(["--window-title", window_title])
+    if node_id:
+        args.extend(["--node", node_id])
+    expected = expected or {}
+    if expected.get("tag") is not None:
+        args.extend(["--expected-tag", str(expected.get("tag") or "")])
+    if expected.get("label") is not None:
+        args.extend(["--expected-label", str(expected.get("label") or "")])
+    bounds = expected.get("bounds")
+    if isinstance(bounds, (list, tuple)) and len(bounds) == 4:
+        args.extend(["--expected-bounds", ",".join(f"{float(v):.3f}" for v in bounds)])
+    if op == "type":
+        args.extend(["--text", str(action.get("text", "")), "--replace", "true" if action.get("replace", True) else "false"])
+    elif op == "set_checked":
+        args.extend(["--checked", "true" if action.get("checked") else "false"])
+    elif op == "expand":
+        args.extend(["--expanded", "true" if action.get("expanded") else "false"])
+    elif op == "menu":
+        path = action.get("path", "")
+        if isinstance(path, (list, tuple)):
+            path = ">".join(str(part) for part in path)
+        args.extend(["--path", str(path)])
+    elif op == "scroll":
+        args.extend(["--direction", str(action.get("direction", "down")), "--pages", str(action.get("pages", 1))])
+    elif op == "key":
+        args.extend(["--text", str(action.get("chord", ""))])
+    return args
+
+
+def run_ax_action(
+    app: str,
+    action: dict[str, Any],
+    node_id: str | None = None,
+    expected: dict[str, Any] | None = None,
+    binary: Path = AXDUMP,
+    timeout: float = 10.0,
+    window_title: str = "",
+    pid: int | None = None,
+) -> dict[str, Any]:
+    """Perform one AX action through the Swift binary and return its small JSON result."""
+    return run_axdump(ax_action_arguments(app, action, node_id, expected, window_title, pid), binary=binary, timeout=timeout)
+
+
 def dump_page(
-    app: str | None = None, pid: int | None = None, binary: Path = AXDUMP, timeout: float = 30.0
+    app: str | None = None,
+    pid: int | None = None,
+    binary: Path = AXDUMP,
+    timeout: float = 30.0,
+    window_title: str = "",
 ) -> Page:
-    """Dump the front window of an app (by name or pid)."""
+    """Dump one app window (by app/pid, optionally constrained to an exact window title)."""
     if (app is None) == (pid is None):
         raise ValueError("give exactly one of app or pid")
     target = ["--app", app] if app is not None else ["--pid", str(pid)]
+    if window_title:
+        target.extend(["--window-title", window_title])
     site = app or f"pid-{pid}"
     return page_from_dump(run_axdump(target, binary, timeout), f"ax-{site}", site.lower())
 

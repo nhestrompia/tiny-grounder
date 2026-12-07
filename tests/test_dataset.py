@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import pytest
+
+pytest.importorskip("torch", reason="training tests require the optional torch dependency")
+
 import numpy as np
 
 from grounder.data.dataset import (

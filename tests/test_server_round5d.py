@@ -1,0 +1,264 @@
+from __future__ import annotations
+
+import json
+
+from grounder.records import Cell, Collection, Element, Page, Row
+from grounder_tool.server.completion import lenient_answer_value, validate_answer_schema
+from grounder_tool.server.inputs import (
+    normalize_measures_with_notes,
+    normalize_read_rows_plan,
+    normalize_sort_with_notes,
+    normalize_where_with_notes,
+)
+from grounder_tool.server.find_text import find_text_data
+from grounder_tool.server.refs import SurfaceState
+from grounder_tool.server.sql_rows import execute_sql
+from grounder_tool.server.sql_translate import translate_plan_to_sql
+from tests.test_server_mcp import SyncMCP
+from tests.test_server_snapshot_first import nav_server, web_core  # noqa: F401
+
+
+def orders_collection(rows=10) -> Collection:
+    body = [
+        Row(f"r{i}", cells=[
+            Cell("date", f"Jan {min(i, 28)}, 2023" if i % 2 else f"Feb {min(i, 28)}, 2023"),
+            Cell("order-total", f"${i}.50", i + 0.5),
+        ])
+        for i in range(1, rows + 1)
+    ]
+    return Collection(
+        "table-1", "table", "My Orders",
+        [{"id": "date", "label": "Date"}, {"id": "order-total", "label": "Order Total"}],
+        body, {"seen": len(body), "total": len(body), "complete": True},
+    )
+
+
+def test_sql_select_typed_dates_aggregates_and_result_cap():
+    collection = orders_collection(rows=1005)
+    out = execute_sql(
+        collection,
+        "SELECT strftime('%m', date) AS month, SUM(order_total) AS total FROM my_orders GROUP BY month ORDER BY month",
+        handle="C1", title="My Orders",
+    )
+    assert out["columns"] == ["month", "total"]
+    assert out["rows"][0][0] in {"01", "02"}
+    assert out["sql"]["tables"] == ["c1", "my_orders"]
+    capped = execute_sql(collection, "SELECT * FROM c1", handle="C1", title="My Orders")
+    assert capped["row_count"] == 1000 and capped["truncated"] is True
+
+
+def test_sql_rejects_writes_multiple_statements_attach_and_reports_schema():
+    collection = orders_collection()
+    for sql in [
+        "DELETE FROM my_orders",
+        "SELECT * FROM c1; DELETE FROM c1",
+        "ATTACH DATABASE 'x' AS x",
+        "PRAGMA writable_schema=ON",
+    ]:
+        out = None
+        try:
+            execute_sql(collection, sql, handle="C1", title="My Orders")
+        except Exception as exc:  # ServerError without depending on exact class hierarchy here
+            out = exc
+        assert out is not None, sql
+        assert getattr(out, "code", "") == "invalid_sql"
+    try:
+        execute_sql(collection, "SELECT nope FROM c1", handle="C1", title="My Orders")
+    except Exception as exc:
+        detail = getattr(exc, "detail", "")
+        assert "order_total" in detail and "corrected_call" in getattr(exc, "recovery", {})
+    else:
+        raise AssertionError("unknown SQL column must fail")
+
+
+def test_mongo_operator_measure_and_sort_shapes_are_translated():
+    where, notes = normalize_where_with_notes({"Date": {"$gte": "2023-01-01", "$lte": "2023-03-31"}})
+    assert where == [{"column": "Date", "op": "between", "value": ["2023-01-01", "2023-03-31"]}]
+    assert notes
+    measures, _ = normalize_measures_with_notes([{"sum": "Order Total"}, {"total": "sum"}])
+    assert measures == [{"measure": "sum", "column": "Order Total"}, {"measure": "sum", "column": "total"}]
+    sort, _ = normalize_sort_with_notes({"sum_order_total": -1})
+    assert sort == [{"column": "sum_order_total", "direction": "desc"}]
+
+
+def test_sql_like_month_grouping_translates_and_executes():
+    collection = orders_collection()
+    sql, plan = translate_plan_to_sql(
+        collection, handle="C1", group_by=["month(Date)"], measures=[{"sum": "Order Total"}], sort={"sum_order_total": -1}, limit=5,
+    )
+    assert "strftime('%m'" in sql and "GROUP BY" in sql
+    assert plan["interpreted_as"]
+    out = execute_sql(collection, sql, handle="C1", title="My Orders")
+    assert out["columns"] == ["month_date", "sum_order_total"]
+    assert {row[0] for row in out["rows"]} == {"01", "02"}
+
+
+def test_page_level_year_filter_points_to_date_controls():
+    collection = Collection("report", "table", "Report", [{"id": "sku", "label": "SKU"}], [], {})
+    page = Page(
+        "p", "http://x", "x", "Report", [800, 600], [800, 600],
+        [
+            Element(1, "textbox", "From", node_id="n1"),
+            Element(2, "textbox", "To", node_id="n2"),
+        ],
+        collections=[collection],
+    )
+    state = SurfaceState("web-1", "web", "web")
+    try:
+        normalize_read_rows_plan(page, collection="Report", where={"year": 2023}, state=state)
+    except Exception as exc:
+        assert getattr(exc, "code", "") == "unknown_column"
+        recovery = getattr(exc, "recovery", {})
+        assert recovery["date_filter_controls"] == {"from": "web-1:r0:n1", "to": "web-1:r0:n2"}
+        fields = recovery["corrected_call"]["arguments"]["action"]["fields"]
+        assert fields[0]["value"] == "2023-01-01" and fields[1]["value"] == "2023-12-31"
+    else:
+        raise AssertionError("page-level year should produce a date-filter hint")
+
+
+def test_lenient_done_value_coercions_and_validation():
+    schema = {
+        "type": "object",
+        "required": ["task_type", "status", "retrieved_data", "error_details"],
+        "properties": {
+            "task_type": {"type": "string", "enum": ["RETRIEVE"]},
+            "status": {"type": "string"},
+            "retrieved_data": {"type": "array", "items": {"type": "number"}},
+            "error_details": {},
+        },
+        "additionalProperties": False,
+    }
+    raw = {"task_type": "retrieve", "status": "SUCCESS", "retrieved_data": "[1, 2]", "error_details": ""}
+    value, notes = lenient_answer_value(raw, schema)
+    assert notes and value["retrieved_data"] == [1, 2]
+    fixed, errors, _corrected = validate_answer_schema(value, schema)
+    assert errors == [] and fixed["retrieved_data"] == [1, 2]
+    nav_schema = {"type": "object", "properties": {"task_type": {"enum": ["NAVIGATE"]}, "retrieved_data": {"type": "null"}}}
+    nav, notes = lenient_answer_value({"task_type": "NAVIGATE", "retrieved_data": []}, nav_schema)
+    assert nav["retrieved_data"] is None and notes
+
+
+def test_read_rows_sql_mongo_and_expression_work_end_to_end(web_core, nav_server):  # noqa: F811
+    web_core.open(f"{nav_server}/")
+    out = web_core.open("Beauty & Personal Care > Skin Care")
+    assert "error" not in out, out
+    sql = web_core.read_rows("Products", sql="SELECT COUNT(*) AS n, SUM(price) AS total FROM products")
+    assert "error" not in sql, sql
+    assert sql["data"]["rows"] == [[3, 41.989999999999995]]
+    mongo = web_core.read_rows("Products", where={"Price": {"$gte": 10, "$lte": 15}}, sort={"Price": 1})
+    assert "error" not in mongo, mongo
+    assert [row[0] for row in mongo["data"]["rows"]] == ["Beta", "Gamma"]
+    grouped = web_core.read_rows(
+        "Products", columns=["Name", "Price"], group_by=["Name"], measures=[{"sum": "Price"}], sort={"sum_price": -1},
+    )
+    assert "error" not in grouped, grouped
+    assert "normalized_plan" not in grouped
+    assert grouped["data"]["scope"]["columns"] == ["name"]
+    expression = web_core.read_rows("Products", group_by=["month(Name)"], measures=[{"sum": "Price"}])
+    assert "error" not in expression, expression
+    assert "normalized_plan" not in expression
+    assert any("SELECT strftime" in str(note.get("interpreted_as")) for note in expression["data"]["interpreted_as"])
+
+
+def test_find_returns_compact_copyable_control_navigation_and_row_matches(web_core, nav_server):  # noqa: F811
+    web_core.open(f"{nav_server}/")
+    web_core.open("Beauty & Personal Care > Skin Care")
+    out = web_core.find_text("Price", k=6)
+    assert "error" not in out, out
+    data = out["data"]
+    assert data["status"] in {"ok", "near_matches"}
+    assert data["next_call"]["tool"] in {"act", "open", "read_rows"}
+    assert len(json.dumps(data, separators=(",", ":"))) < 2500
+    assert any(match["type"] == "row" and match.get("collection") == "C1" for match in data["matches"])
+    nav = web_core.find_text("Skin Care", k=4)
+    assert any(match["type"] == "navigation" and match["call"]["tool"] == "open" for match in nav["data"]["matches"])
+
+
+def test_compact_open_receipt_is_small_and_full_remains_available(web_core, nav_server):  # noqa: F811
+    compact = web_core.open(f"{nav_server}/", detail="compact")
+    full = web_core.open(f"{nav_server}/", detail="full")
+    assert "error" not in compact and "error" not in full
+    compact_chars = len(json.dumps(compact, separators=(",", ":")))
+    full_chars = len(json.dumps(full, separators=(",", ":")))
+    assert compact["data"]["detail"] == "compact"
+    assert compact_chars < full_chars
+    assert compact_chars < 1200
+    assert {"status", "url", "title"} <= set(compact["data"])
+
+
+def test_compact_receipts_include_executable_form_control_handles(web_core, nav_server):  # noqa: F811
+    out = web_core.open(f"{nav_server}/options", detail="compact")
+    assert "error" not in out, out
+    labels = {item.get("label") for item in ((out["data"].get("handles") or {}).get("controls") or [])}
+    assert {"Period", "From", "To"} & labels
+    assert all(item.get("ref") for item in ((out["data"].get("handles") or {}).get("controls") or []))
+
+
+def test_compact_act_receipt_redacts_registered_secret_values(web_core, nav_server):  # noqa: F811
+    web_core.open(f"{nav_server}/options")
+    web_core.safety.remember("s3cret-password")
+    out = web_core.act({"op": "fill", "fields": [{"name": "From", "text": "s3cret-password"}]}, detail="compact")
+    assert "error" not in out, out
+    encoded = json.dumps(out, ensure_ascii=False)
+    assert "s3cret-password" not in encoded
+    assert "[redacted]" in encoded
+
+
+def test_code_mode_document_error_shows_rows_equivalent(web_core):  # noqa: F811
+    out = web_core.run("return document.querySelector('table').innerText;")
+    assert out["error"]["code"] == "script_error"
+    assert out["error"]["no_page_dom"] is True
+    assert "no browser page DOM" in out["error"]["message"]
+    assert "rows('Products'" in out["error"]["corrected_example"]
+
+
+def test_find_control_context_is_weak_evidence_not_a_label_match():
+    page = Page(
+        "p", "http://x", "x", "Orders", [800, 600], [800, 600],
+        [
+            Element(1, "link", "Contact Us", "Orders and Returns", node_id="n1"),
+            Element(2, "button", "Continue", "Orders and Returns", node_id="n2"),
+            Element(3, "link", "Orders and Returns", "footer", node_id="n3"),
+        ],
+    )
+    out = find_text_data(SurfaceState("web-1", "web", "web"), page, "orders", 5)
+    assert out["matches"][0]["text"] == "Orders and Returns"
+    assert not [item for item in out["matches"] if item["text"] in {"Contact Us", "Continue"}]
+    weak_page = Page(
+        "p", "http://x", "x", "Orders", [800, 600], [800, 600],
+        [Element(1, "link", "Contact Us", "Orders and Returns", node_id="n1")],
+    )
+    weak_only = find_text_data(SurfaceState("web-1", "web", "web"), weak_page, "orders", 5)
+    assert weak_only["status"] == "near_matches"
+    assert weak_only["matches"] and "next_call" not in weak_only
+
+
+def test_sql_translation_escapes_contains_literals():
+    collection = orders_collection()
+    sql, _plan = translate_plan_to_sql(
+        collection,
+        handle="C1",
+        where=[{"column": "Date", "op": "contains", "value": "' OR 1=1 --"}],
+        group_by=["month(Date)"],
+        measures=[{"sum": "Order Total"}],
+    )
+    assert "'' OR 1=1 --" in sql
+    out = execute_sql(collection, sql, handle="C1", title="My Orders")
+    assert out["rows"] == []
+
+
+def test_small_profile_hides_run_and_full_profile_exposes_find():
+    small = SyncMCP(extra_args=("--profile", "small", "--no-desktop"))
+    full = SyncMCP(extra_args=("--profile", "full", "--no-desktop"))
+    try:
+        small.start(); full.start()
+        import asyncio
+        small_listing = asyncio.run_coroutine_threadsafe(small.session.list_tools(), small.loop).result(timeout=10)
+        full_listing = asyncio.run_coroutine_threadsafe(full.session.list_tools(), full.loop).result(timeout=10)
+        small_names = sorted(tool.name for tool in small_listing.tools)
+        full_names = sorted(tool.name for tool in full_listing.tools)
+        assert "run" not in small_names
+        assert "find" in small_names
+        assert "run" in full_names and "find" in full_names
+    finally:
+        small.close(); full.close()

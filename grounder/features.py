@@ -10,13 +10,16 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Iterable
+from typing import TYPE_CHECKING, Iterable
 
 import numpy as np
-from tokenizers import Tokenizer
 
 from grounder.records import ROLE_TO_ID, Element, normalize_role
-from grounder.tokenizer import PAD_ID, encode_ids
+
+if TYPE_CHECKING:
+    from tokenizers import Tokenizer
+
+PAD_ID = 0  # grounder.tokenizer's fixed [PAD] id; importing it here would require the optional model extra.
 
 N_FEATS = 10
 CHUNK = 512  # pages are scored in chunks of at most this many elements (the training cap)
@@ -130,12 +133,16 @@ class TokenCache:
         els = list(elements)
         texts = sorted({e.text for e in els} | {""})
         contexts = sorted({e.context for e in els} | {""})
+        from grounder.tokenizer import encode_ids
+
         return cls(dict(zip(texts, encode_ids(tokenizer, texts, max_text))),
                    dict(zip(contexts, encode_ids(tokenizer, contexts, max_ctx))))
 
 
 def _lookup_ids(tokenizer: Tokenizer, strings: list[str], max_len: int, known: dict[str, list[int]] | None) -> list[list[int]]:
     """Ids of `strings`; strings missing from `known` (e.g. augmented text) are tokenized, not stored."""
+    from grounder.tokenizer import encode_ids
+
     if known is None:
         return encode_ids(tokenizer, strings, max_len)
     missing = sorted({s for s in strings if s not in known})
@@ -151,6 +158,8 @@ def encode_page(
 
     With a `cache`, only strings it does not know are tokenized; the result is identical either way.
     """
+    from grounder.tokenizer import encode_ids
+
     q_tokens = query_tokens(query)
     query_ids = encode_ids(tokenizer, [query], max_q)[0] or [PAD_ID]
     feats = [_element_features(el, q_tokens) for el in elements]

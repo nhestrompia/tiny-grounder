@@ -100,6 +100,9 @@ def test_cached_encoding_equals_uncached(tokenizer):
 
 
 def test_cached_encoding_equals_uncached_for_augmented_items(tokenizer):
+    import pytest
+
+    pytest.importorskip("torch", reason="dataset augmentation requires the optional torch dependency")
     from grounder.data.dataset import AugmentConfig, augment_elements
 
     els = _page_elements() * 5

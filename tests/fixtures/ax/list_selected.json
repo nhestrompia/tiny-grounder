@@ -1,0 +1,96 @@
+{
+ "viewport": [
+  800,
+  600
+ ],
+ "doc_size": [
+  800,
+  600
+ ],
+ "title": "Fixture",
+ "app": "FixtureApp",
+ "origin": [
+  0.0,
+  0.0
+ ],
+ "elements": [
+  {
+   "id": 0,
+   "role": "other",
+   "text": "Second item",
+   "context": "Fixture",
+   "tag": "AXRow",
+   "box": [
+    0.1,
+    0.1,
+    0.5,
+    0.04
+   ],
+   "abs_box": [
+    80.0,
+    60.0,
+    400.0,
+    24.0
+   ],
+   "in_viewport": true,
+   "enabled": true,
+   "visible_text": "Second item",
+   "nonvisual_text": "",
+   "conf": 1.0,
+   "source": "ax",
+   "href": "",
+   "selected": true
+  }
+ ],
+ "collections": [
+  {
+   "id": "mac-1",
+   "kind": "list",
+   "label": "Items",
+   "columns": [
+    {
+     "id": "items",
+     "label": "Items"
+    }
+   ],
+   "rows": [
+    {
+     "key": "First item@1",
+     "cells": [
+      {
+       "column": "items",
+       "text": "First item",
+       "state": {},
+       "href": ""
+      }
+     ],
+     "actions": [],
+     "selected": false
+    },
+    {
+     "key": "Second item@2",
+     "cells": [
+      {
+       "column": "items",
+       "text": "Second item",
+       "state": {},
+       "href": "",
+       "ref": 0
+      }
+     ],
+     "actions": [
+      0
+     ],
+     "selected": true
+    }
+   ],
+   "coverage": {
+    "seen": 2,
+    "total": 2,
+    "complete": true
+   },
+   "sort": "",
+   "filter": ""
+  }
+ ]
+}

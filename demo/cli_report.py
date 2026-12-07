@@ -24,6 +24,7 @@ from typing import Any, Callable
 import numpy as np
 
 from demo.cli_bench import FOREIGN_NOTE, load_runs
+from demo.scoreboard import SCORES_FILE, ScoreboardError, join_official_scores, load_attempt_records, official_scoreboard_markdown, read_scores
 from demo.mcp_server import BENCH_CONFIGS
 
 ARM_EXACT = "find[exact]"
@@ -117,7 +118,10 @@ def results_table(runs: list[dict[str, Any]]) -> str:
                   f"{sum(r.get('replay_live_requests', 0) for r in replay)} were answered by a live server."]
     timed_out = sum(bool(r.get("timed_out")) for r in runs)
     errors = sum(1 for r in runs if r.get("agent_error"))
-    lines += ["", f"{len(runs)} runs; {timed_out} timed out; {errors} with an agent-side error message."]
+    cold = sum(bool(r.get("cold_start_failure")) for r in runs)
+    ready = sum(bool(r.get("mcp_ready")) for r in runs)
+    lines += ["", f"{len(runs)} runs; {timed_out} timed out; {errors} with an agent-side error message; "
+                  f"MCP ready in {ready}/{len(runs)} run(s), with {cold} cold-start failure(s)."]
     return "\n".join(lines)
 
 
@@ -268,9 +272,19 @@ def paired_analysis(runs: list[dict[str, Any]], cluster: str = "site") -> str:
 
 def write_results(out: str | Path) -> str:
     out = Path(out)
-    runs = load_runs(out)
-    (out / RUNS_FILE).write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in runs), encoding="utf-8")
+    score_path = out / SCORES_FILE
+    if score_path.exists():
+        # Official evaluator output is part of the outcome contract whenever it exists. The join is exact:
+        # missing, duplicate or unjoined rows make the summary unusable rather than silently falling back to
+        # the harness completion bit.
+        runs = join_official_scores(load_attempt_records(out), read_scores(score_path))
+    else:
+        runs = load_runs(out)
+    public_runs = [{key: value for key, value in r.items() if not key.startswith("_")} for r in runs]
+    (out / RUNS_FILE).write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in public_runs), encoding="utf-8")
     table = results_table(runs)
+    if score_path.exists():
+        table += "\n\n" + official_scoreboard_markdown(runs)
     if paired := paired_analysis(runs):
         table += "\n\n" + paired
     (out / RESULTS_FILE).write_text(table + "\n", encoding="utf-8")

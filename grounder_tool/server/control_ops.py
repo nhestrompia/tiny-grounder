@@ -1,0 +1,95 @@
+"""Supported-operation hints and minimal payload examples for serialized controls."""
+
+from __future__ import annotations
+
+from typing import Any, Iterable
+
+from grounder.records import Element
+
+_OPERATION_ORDER = ("type", "fill", "select_option", "set_checked", "select", "expand", "click", "hover", "focus", "key")
+
+
+def semantic_operations(element: Element) -> list[str]:
+    """Operations implied by one extracted control's role/state, before adapter capability filtering."""
+    role = element.role
+    tag = element.tag.casefold()
+    ops: list[str] = []
+    if tag in {"input", "textarea"} and role in {"textbox", "searchbox"}:
+        ops.append("type")
+    if tag == "select" or role == "combobox":
+        ops.append("select_option")
+    if role in {"checkbox", "radio", "switch"} or element.checked is not None:
+        ops.append("set_checked")
+    if role in {"option", "tab", "menuitem"} or element.selected is not None:
+        ops.append("select")
+    if element.expanded is not None:
+        ops.append("expand")
+    if role in {"button", "link", "checkbox", "radio", "switch", "option", "tab", "menuitem", "image", "other", "unknown"}:
+        ops.append("click")
+    ops.extend(["hover", "focus"])
+    return [op for op in _OPERATION_ORDER if op in ops]
+
+
+def supported_operations(element: Element, capabilities: dict[str, bool] | None = None) -> list[str]:
+    """Control-specific operations intersected with the active adapter's capabilities."""
+    ops = semantic_operations(element)
+    if capabilities is None:
+        return ops
+    return [op for op in ops if capabilities.get(op)]
+
+
+def operation_example(op: str, ref: str, element: Element | None = None) -> dict[str, Any]:
+    """One syntactically valid act payload for `op`, using the real ref whenever possible."""
+    if op == "type":
+        return {"op": "type", "ref": ref, "text": "text", "replace": True}
+    if op == "fill":
+        return {"op": "fill", "fields": [{"ref": ref, "text": "text"}]}
+    if op == "select_option":
+        value = (element.value if element and element.value else "value")
+        return {"op": "select_option", "ref": ref, "values": [value]}
+    if op == "set_checked":
+        checked = not bool(element.checked) if element and element.checked is not None else True
+        return {"op": "set_checked", "ref": ref, "checked": checked}
+    if op == "expand":
+        return {"op": "expand", "ref": ref, "expanded": not bool(element and element.expanded)}
+    if op in {"click", "select", "hover", "focus"}:
+        return {"op": op, "ref": ref}
+    if op == "key":
+        return {"op": "key", "ref": ref, "chord": "ENTER"}
+    return {"op": op, "ref": ref}
+
+
+def control_descriptor(
+    element: Element,
+    ref: str,
+    *,
+    capabilities: dict[str, bool] | None = None,
+    include_examples: bool = True,
+) -> dict[str, Any]:
+    """Compact public identity plus exact operation guidance for a control candidate."""
+    ops = supported_operations(element, capabilities)
+    out: dict[str, Any] = {
+        "ref": ref,
+        "role": element.role,
+        "label": element.text,
+        "parent": element.context,
+        "operations": ops,
+    }
+    if element.group:
+        out["group"] = element.group
+    if element.href:
+        out["href"] = element.href
+    if element.checked is not None:
+        out["checked"] = element.checked
+    if element.selected is not None:
+        out["selected"] = element.selected
+    if element.expanded is not None:
+        out["expanded"] = element.expanded
+    if include_examples and ops:
+        out["example"] = operation_example(ops[0], ref, element)
+    return out
+
+
+def operation_map(elements: Iterable[Element], capabilities: dict[str, bool] | None = None) -> dict[str, list[str]]:
+    """Testing/introspection helper mapping node ids to supported operations."""
+    return {element.node_id: supported_operations(element, capabilities) for element in elements if element.node_id}

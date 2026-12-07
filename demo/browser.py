@@ -6,6 +6,7 @@ this module only adds id addressing on top of it.
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from contextlib import contextmanager
@@ -14,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import Error as PlaywrightError, TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
 from grounder import playwright_helper as ph
@@ -91,6 +92,10 @@ class Task:
     har: str = ""  # frozen snapshot (Playwright HAR), path relative to the repo root; empty = live web
     site: str = ""  # cluster for the paired analysis (default: registrable domain of start_url)
     allow_actions: bool = False  # opt-in for demo/throwaway sites: relax click-safety and the agent's read-only instruction
+    storage_state: str = ""  # Playwright storage-state JSON (cookies) to start logged in, e.g. WebArena sites
+    record_har: bool = False  # record the run's network trace next to its log (WebArena's network-event evaluator)
+    answer_schema: dict[str, Any] | None = None  # optional JSON schema for the final answer object
+    family: str = ""  # optional correlation cluster (for example WebArena intent_template_id)
 
 
 def parse_tasks(raw: Any) -> list[Task]:
@@ -133,9 +138,13 @@ def parse_tasks(raw: Any) -> list[Task]:
         allow_actions = item.get("allow_actions", False)
         if not isinstance(allow_actions, bool):
             raise ValueError(f"task {name}: allow_actions must be a boolean")
+        answer_schema = item.get("answer_schema")
+        if answer_schema is not None and not isinstance(answer_schema, dict):
+            raise ValueError(f"task {name}: answer_schema must be a mapping")
         tasks.append(Task(item["id"], item["start_url"], item["goal"], {k: str(v) for k, v in check.items()}, item["max_steps"],
                           answer_regex, tuple(tags), str(item.get("har") or ""), str(item.get("site") or ""),
-                          allow_actions))
+                          allow_actions, str(item.get("storage_state") or ""), bool(item.get("record_har", False)), answer_schema,
+                          str(item.get("family") or "")))
     if len({t.id for t in tasks}) != len(tasks):
         raise ValueError("duplicate task ids")
     return tasks
@@ -196,7 +205,9 @@ class BrowserSession:
     """
 
     def __init__(self, start_url: str, headless: bool = True, har: str | Path | None = None, replay_miss: str = "stub",
-                 record_har: str | Path | None = None, cdp: bool = False, user_agent: str | None = None) -> None:
+                 record_har: str | Path | None = None, cdp: bool = False, user_agent: str | None = None,
+                 storage_state: str | Path | None = None, har_content: str = "attach",
+                 net_log: str | Path | None = None) -> None:
         self.replay: Replay | None = Replay() if har else None
         self._playwright = sync_playwright().start()
         try:
@@ -204,11 +215,13 @@ class BrowserSession:
             ctx: dict[str, Any] = {"viewport": VIEWPORT}
             if user_agent:
                 ctx["user_agent"] = user_agent
+            if storage_state:
+                ctx["storage_state"] = str(storage_state)
             if har:
                 launch["proxy"] = {"server": DEAD_PROXY}
                 ctx["service_workers"] = "block"
             if record_har:
-                ctx.update(record_har_path=str(record_har), record_har_content="attach", record_har_mode="full",
+                ctx.update(record_har_path=str(record_har), record_har_content=har_content, record_har_mode="full",
                            service_workers="block", record_har_url_filter=RECORD_URL_FILTER)
             if cdp:
                 import socket
@@ -230,6 +243,8 @@ class BrowserSession:
                     if (a) a.removeAttribute('target');
                   }, true);
                 })();""")
+            if net_log:
+                self._attach_net_log(Path(net_log))
             self.page = self.context.new_page()
             self.page.set_default_timeout(NAV_TIMEOUT_MS)
             self._guard(lambda: self.page.goto(start_url, wait_until="load"))
@@ -265,9 +280,54 @@ class BrowserSession:
     def __exit__(self, *exc: object) -> None:
         self.close()
 
+    def _attach_net_log(self, path: Path) -> None:
+        """Append one HAR entry (no bodies) per finished request to a JSONL file as it happens, so the trace survives
+        a killed server (WebArena's network-event evaluator; tools.webarena turns it into a .har)."""
+        fh = path.open("a", encoding="utf-8")
+        self._net_fh = fh
+
+        def pairs(headers: dict[str, str]) -> list[dict[str, str]]:
+            return [{"name": k, "value": v} for k, v in headers.items()]
+
+        def entry(request, finished: bool) -> None:
+            try:
+                response = request.response() if finished else None
+                req = {"method": request.method, "url": request.url, "httpVersion": "HTTP/1.1",
+                       "headers": pairs(request.all_headers()), "queryString": [], "cookies": [], "headersSize": -1,
+                       "bodySize": -1}
+                body = request.post_data
+                if body is not None:
+                    req["postData"] = {"mimeType": request.headers.get("content-type", ""), "text": body}
+                if response is not None:
+                    headers = response.all_headers()
+                    res = {"status": response.status, "statusText": response.status_text, "httpVersion": "HTTP/1.1",
+                           "headers": pairs(headers), "cookies": [], "redirectURL": headers.get("location", ""),
+                           "content": {"size": -1, "mimeType": headers.get("content-type", "")},
+                           "headersSize": -1, "bodySize": -1}
+                else:
+                    res = {"status": 0, "statusText": "", "httpVersion": "", "headers": [], "cookies": [],
+                           "redirectURL": "", "content": {"size": 0, "mimeType": ""}, "headersSize": -1,
+                           "bodySize": -1}
+                fh.write(json.dumps({"startedDateTime": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+                                     "time": 0, "request": req, "response": res, "cache": {}, "timings": {},
+                                     "_resourceType": request.resource_type}) + "\n")
+                fh.flush()
+            except Exception:
+                pass
+
+        self.context.on("requestfinished", lambda r: entry(r, True))
+        self.context.on("requestfailed", lambda r: entry(r, False))
+
     def close(self) -> None:
+        if getattr(self, "_closed", False):
+            return
+        self._closed = True
         if hasattr(self, "context"):
             try:
+                # Close pages first: with HAR recording, context.close() can hang after a click-driven navigation
+                # (seen on lobste.rs with Playwright 1.65); closing the page first lets the HAR write finish.
+                for page in list(self.context.pages):
+                    page.close()
                 self.context.close()  # writes a recorded HAR
             except PlaywrightError:
                 pass
@@ -415,7 +475,16 @@ class BrowserSession:
             if not element.enabled:
                 raise ToolError("refused: the element is disabled")
             probe = self._locate(element, click_action=True)
-        self._guard(lambda: self._click_at(probe))
+        navigates = bool(element.href and not element.href.startswith(("#", "javascript:")))
+        if navigates:
+            with self.overhead("settle_ms"):
+                try:
+                    with self.page.expect_navigation(wait_until="load", timeout=10_000):
+                        self._guard(lambda: self._click_at(probe))
+                except PlaywrightTimeoutError:
+                    pass
+        else:
+            self._guard(lambda: self._click_at(probe))
         self._settle()
         return element
 

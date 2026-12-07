@@ -1,0 +1,285 @@
+from __future__ import annotations
+
+from typing import ClassVar
+
+from grounder.records import Cell, Collection, Element, Page, Row
+from grounder_tool.server.actions import normalise_action
+from grounder_tool.server.adapter import AdapterError
+from grounder_tool.server.core import GrounderCore
+from grounder_tool.server import compat_v1
+from grounder_tool.server.refs import same_element_identity
+
+
+class ActionAdapter:
+    name = "actions"
+    capabilities: ClassVar[dict[str, bool]] = {"extract": True, "click": True, "type": True, "key": True, "scroll": True}
+    capability_notes: ClassVar[dict[str, str]] = {}
+
+    def __init__(self, before: Page, after: Page, *, fail_extract_after_dispatch: bool = False) -> None:
+        self.pages = [before, after]
+        self.index = 0
+        self.fail_extract_after_dispatch = fail_extract_after_dispatch
+        self.extract_count = 0
+        self.dispatch_count = 0
+        self.dispatched = []
+
+    def list_surfaces(self):
+        return [{"id": "s-1", "kind": "test", "title": "Actions", "active": True}]
+
+    def supported_operations(self):
+        return sorted(k for k, v in self.capabilities.items() if v)
+
+    def open(self, target, disposition="current"):
+        return "s-1"
+
+    def extract(self, surface):
+        self.extract_count += 1
+        if self.fail_extract_after_dispatch and self.dispatch_count:
+            raise AdapterError("browser_error", "Cannot read properties of null (reading 'scrollWidth')")
+        return self.pages[self.index]
+
+    def body_text(self, surface):
+        return ""
+
+    def screenshot(self, surface):
+        raise AssertionError("not used")
+
+    def resolve(self, surface, node_id):
+        return {"enabled": True, "modal_owner": True, "visible": True, "selected": node_id == "tab"}
+
+    def dispatch(self, surface, action, node_id=None):
+        self.dispatch_count += 1
+        self.dispatched.append(dict(action))
+        self.index = 1
+        return {"before": {}, "after": {}}
+
+    def close(self):
+        pass
+
+
+def action_page(*, selected: bool = False, reviews: bool = False) -> Page:
+    button = Element(0, "button", "Save draft", node_id="n1", source="dom")
+    tab = Element(1, "tab", "Reviews", node_id="tab", source="dom", selected=selected)
+    collections = []
+    if reviews:
+        collections.append(Collection(
+            id="cards-1",
+            kind="cards",
+            label="Reviews",
+            columns=[{"id": "author", "label": "Author"}],
+            rows=[Row("review-1", key_quality="source_id", cells=[Cell("author", "A. Baker")])],
+            coverage={"seen": 1, "total": 1, "complete": True, "state": "loaded"},
+        ))
+    return Page("p", "http://example.test/same", "test", "Same title", [800, 600], [800, 600], [button, tab], collections=collections)
+
+
+def core_and_ref(adapter: ActionAdapter) -> tuple[GrounderCore, str, int]:
+    core = GrounderCore(adapter)
+    observed = core.observe("s-1")
+    assert "error" not in observed, observed
+    revision = observed["revision"]
+    return core, f"s-1:r{revision}:n1", revision
+
+
+def test_invalid_revision_type_is_rejected_before_pre_action_refresh():
+    adapter = ActionAdapter(action_page(), action_page())
+    core, ref, revision = core_and_ref(adapter)
+    extract_count = adapter.extract_count
+    result = compat_v1.act_action(core, "s-1", True, {"click": ref})
+    assert result["error"]["code"] == "invalid_argument"
+    assert "revision must be the integer" in result["error"]["detail"]
+    assert result["error"]["recovery"]["dispatched"] is False
+    assert adapter.extract_count == extract_count
+    assert adapter.dispatch_count == 0
+    core.close()
+
+
+def test_valid_historical_click_shorthand_dispatches_exactly_once():
+    adapter = ActionAdapter(action_page(), action_page(selected=True, reviews=True))
+    core, ref, revision = core_and_ref(adapter)
+    result = compat_v1.act_action(core, "s-1", revision, {"click": ref})
+    assert "error" not in result, result
+    assert adapter.dispatch_count == 1
+    assert adapter.dispatched[0]["op"] == "click"
+    assert adapter.dispatched[0]["ref"] == ref
+    assert result["data"]["dispatched"] is True
+    core.close()
+
+
+def test_radio_group_asymmetry_is_not_exact_identity():
+    stale = Element(0, "radio", "Medium", context="Size", tag="input", node_id="old", group="options[1]")
+    missing_group = Element(1, "radio", "Medium", context="Size", tag="input", node_id="new")
+    wrong_group = Element(2, "radio", "Medium", context="Size", tag="input", node_id="newer", group="options[2]")
+    same_group = Element(3, "radio", "Medium", context="Size", tag="input", node_id="same", group="options[1]")
+    assert not same_element_identity(stale, missing_group)
+    assert not same_element_identity(stale, wrong_group)
+    assert same_element_identity(stale, same_group)
+
+
+def test_stale_revision_rebinds_exact_same_entity_and_dispatches_once_more():
+    adapter = ActionAdapter(action_page(), action_page(selected=True))
+    core, ref, revision = core_and_ref(adapter)
+    first = compat_v1.act_action(core, "s-1", revision, {"click": ref})
+    assert "error" not in first, first
+    assert adapter.dispatch_count == 1
+    stale = compat_v1.act_action(core, "s-1", revision, {"click": ref})
+    assert "error" not in stale, stale
+    assert stale["data"]["re_resolved"] is True
+    assert stale["data"]["target"]["re_resolved"] is True
+    assert adapter.dispatch_count == 2
+    assert adapter.dispatched[-1]["ref"] != ref
+    core.close()
+
+
+def test_stale_revision_fails_closed_when_original_entity_is_gone_or_ambiguous():
+    gone_after = action_page(selected=True)
+    gone_after.elements = [element for element in gone_after.elements if element.node_id != "n1"]
+    adapter = ActionAdapter(action_page(), gone_after)
+    core, ref, revision = core_and_ref(adapter)
+    first = compat_v1.act_action(core, "s-1", revision, {"click": ref})
+    assert "error" not in first, first
+    stale = compat_v1.act_action(core, "s-1", revision, {"click": ref})
+    assert stale["error"]["code"] == "stale_revision"
+    assert stale["error"]["recovery"]["dispatched"] is False
+    assert adapter.dispatch_count == 1
+    core.close()
+
+    duplicate = Element(2, "button", "Save draft", node_id="n2", source="dom")
+    ambiguous_after = action_page(selected=True)
+    ambiguous_after.elements = [Element(0, "button", "Save draft", node_id="n1b", source="dom"), duplicate, ambiguous_after.elements[1]]
+    adapter = ActionAdapter(action_page(), ambiguous_after)
+    core, ref, revision = core_and_ref(adapter)
+    first = compat_v1.act_action(core, "s-1", revision, {"click": ref})
+    assert "error" not in first, first
+    stale = compat_v1.act_action(core, "s-1", revision, {"click": ref})
+    assert stale["error"]["code"] == "stale_revision"
+    assert "ambiguous" in stale["error"]["detail"]
+    assert len(stale["error"]["recovery"].get("candidates", [])) == 2
+    assert adapter.dispatch_count == 1
+    core.close()
+
+
+def test_action_validation_rejects_unknown_missing_and_unexpected_fields_before_dispatch():
+    adapter = ActionAdapter(action_page(), action_page())
+    core, ref, revision = core_and_ref(adapter)
+    cases = [
+        ({"type": "open_url", "url": "http://x"}, "not a supported operation"),
+        ({"type": "type", "ref": ref}, "action.text"),
+        ({"type": "click"}, "action.ref"),
+        ({"type": "click", "ref": ref, "unexpected": True}, "action.unexpected"),
+        ({"type": "extract", "ref": ref}, "not a supported operation"),
+    ]
+    for payload, detail in cases:
+        result = compat_v1.act_action(core, "s-1", revision, payload)
+        assert result["error"]["code"] == "invalid_argument", result
+        assert detail in result["error"]["detail"]
+        assert "expected shape" in result["error"]["detail"] or "supported operations" in result["error"]["detail"]
+        assert result["error"]["recovery"]["dispatched"] is False
+    assert adapter.dispatch_count == 0
+    core.close()
+
+
+def test_compatibility_normaliser_accepts_logged_shorthand():
+    key = normalise_action({"key": "ENTER"})
+    assert key == {"op": "key", "chord": "ENTER"}
+    click = normalise_action({"click": "web-1:r1:n2"})
+    assert click["op"] == "click" and click["ref"] == "web-1:r1:n2"
+    legacy_type = normalise_action({"type": {"ref": "web-1:r1:n3", "text": "abc", "replace": True}})
+    assert legacy_type["op"] == "type" and legacy_type["text"] == "abc"
+    legacy_select = normalise_action({"select_option": {"ref": "web-1:r1:n4", "values": ["Processing"]}})
+    assert legacy_select["op"] == "select_option" and legacy_select["values"] == ["Processing"]
+    assert normalise_action({"fill": "web-1:r1:n5", "value": "abc"}) == {"op": "type", "ref": "web-1:r1:n5", "text": "abc"}
+    assert normalise_action({"press": "ENTER"}) == {"op": "key", "chord": "ENTER"}
+    select_alias = normalise_action({"op": "select", "ref": "web-1:r1:n6", "value": "Large"})
+    assert select_alias["op"] == "select_option" and select_alias["values"] == ["Large"]
+    click_alias = normalise_action({"op": "click_at", "ref": "web-1:r1:n7"})
+    assert click_alias == {"op": "click", "ref": "web-1:r1:n7"}
+    batch = normalise_action({"op": "fill", "fields": {"From": "01/01/2024", "To": "02/01/2024"}})
+    assert batch["op"] == "fill" and [item["name"] for item in batch["fields"]] == ["From", "To"]
+
+
+def test_post_dispatch_extraction_failure_is_sent_result_pending_with_one_dispatch():
+    adapter = ActionAdapter(action_page(), action_page(), fail_extract_after_dispatch=True)
+    core, ref, revision = core_and_ref(adapter)
+    result = compat_v1.act_action(core, "s-1", revision, {"click": ref})
+    assert "error" not in result, result
+    data = result["data"]
+    assert data["dispatched"] is True
+    assert data["status"] == "sent_result_pending"
+    assert data["outcome"] == "sent, result pending"
+    assert data["extraction_error"]["code"] == "browser_error"
+    assert adapter.dispatch_count == 1
+    assert "repeat" not in str(data).casefold()
+    core.close()
+
+
+def test_settled_receipt_uses_one_snapshot_and_exposes_selected_tab_and_collection_handle():
+    adapter = ActionAdapter(action_page(), action_page(selected=True, reviews=True))
+    core, ref, revision = core_and_ref(adapter)
+    result = compat_v1.act_action(core, "s-1", revision, {"click": ref})
+    assert "error" not in result, result
+    data = result["data"]
+    assert data["url"] == "http://example.test/same"
+    assert data["title"] == "Same title"
+    assert "url_changed" not in data
+    assert "title_changed" not in data
+    assert any(item["role"] == "tab" and item["label"] == "Reviews" for item in data["selected_elements"])
+    assert data["collection"]["handle"] == "C1"
+    assert data["collection"]["label"] == "Reviews"
+    assert data["collection"]["rows_visible"] == 1
+    core.close()
+
+
+class WrongRoleAdapter(ActionAdapter):
+    capabilities: ClassVar[dict[str, bool]] = {"extract": True, "click": True, "select": True}
+
+    def dispatch(self, surface, action, node_id=None):
+        self.dispatch_count += 1
+        raise AdapterError("wrong_role", "the target exposes no option/tab selection state")
+
+
+def test_repeated_same_state_failure_becomes_unsupported_with_alternative():
+    adapter = WrongRoleAdapter(action_page(), action_page())
+    adapter.capabilities = dict(adapter.capabilities)
+    core, ref, revision = core_and_ref(adapter)
+    payload = {"op": "select", "ref": ref}
+    first = core.act(payload)
+    assert first["error"]["code"] == "wrong_role"
+    second = core.act(payload)
+    assert second["error"]["code"] == "unsupported"
+    assert second["error"]["recovery"]["repeated_failure"] is True
+    assert second["error"]["recovery"]["failure_count"] == 2
+    assert second["error"]["recovery"]["alternatives"]
+    assert adapter.dispatch_count == 2
+    core.close()
+
+
+def test_modal_block_is_undispatched_and_has_recovery_guidance():
+    class ModalAdapter(ActionAdapter):
+        def resolve(self, surface, node_id):
+            return {"enabled": True, "modal_owner": False, "visible": True}
+
+    adapter = ModalAdapter(action_page(), action_page())
+    core, ref, revision = core_and_ref(adapter)
+    result = compat_v1.act_action(core, "s-1", revision, {"click": ref})
+    assert result["error"]["code"] == "modal_blocked"
+    assert result["error"]["recovery"]["dispatched"] is False
+    assert "wait for it to close" in result["error"]["recovery"]["action"]
+    assert adapter.dispatch_count == 0
+
+
+def test_repeated_modal_block_is_marked_as_a_loop():
+    class ModalAdapter(ActionAdapter):
+        def resolve(self, surface, node_id):
+            return {"enabled": True, "modal_owner": False, "visible": True}
+
+    adapter = ModalAdapter(action_page(), action_page())
+    core, ref, revision = core_and_ref(adapter)
+    first = compat_v1.act_action(core, "s-1", revision, {"click": ref})
+    second = compat_v1.act_action(core, "s-1", revision, {"click": ref})
+    assert first["error"]["code"] == "modal_blocked"
+    assert second["error"]["code"] == "modal_blocked"
+    assert second["error"]["recovery"]["repeated_failure"] is True
+    assert second["error"]["recovery"]["failure_count"] == 2
+    assert "do not retry it unchanged" in second["error"]["recovery"]["action"]
+    assert adapter.dispatch_count == 0

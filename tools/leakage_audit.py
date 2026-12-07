@@ -43,6 +43,10 @@ TRAIN_SOURCES: dict[str, list[str]] = {
     "s2ax": ["data/pages_s2ax/train"],
     "deskforge": ["data/deskforge/pages/train", "data/deskforge/pages/dev"],
     "mind2web": ["data/mind2web/pages/train"],
+    "web_v2": ["data/pages_v2/train", "data/pages_v2/dev"],
+    "mac_walks": ["data/mac_walks/train/pages"],
+    "agentnet": ["data/agentnet/pages"],
+    "groundcua": ["data/groundcua/pages"],
 }
 EVAL_SOURCES: dict[str, list[str]] = {
     "web_test": ["data/pages/test"],
@@ -52,6 +56,9 @@ EVAL_SOURCES: dict[str, list[str]] = {
     "mind2web_test_domain": ["data/mind2web/pages/test_domain"],
     "guirilla_test": ["data/guirilla/pages/test"],
     "realq": ["data/realq/pages"],
+    "web_v2_test": ["data/pages_v2/test"],
+    "mac_test_v2": ["data/mac_walks/test/pages"],
+    "heldout_sites": ["data/heldout/pages/test"],
 }
 _URL_LIKE = re.compile(r"^url:\s*(\S+)", re.M)
 _APP_PREFIXES = ("org.gnome.", "gnome-", "gnome.", "com.apple.", "org.")
@@ -119,6 +126,10 @@ def page_info(source: str, d: dict) -> PageInfo:
         info.norm_url = normalize_url(url)
     elif scheme == "mind2web":
         info.domain = site_domain_key(site)
+    elif scheme == "groundcua":
+        info.app = urlsplit(url).netloc or url[len("groundcua://"):].split("/")[0]
+    elif source == "agentnet":
+        info.app = site[len("agentnet-"):]
     elif scheme == "ax":
         rest = url[len("ax://"):]
         if rest.startswith("deskforge/"):

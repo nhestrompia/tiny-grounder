@@ -10,9 +10,37 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from grounder.records import Page, validate_element
+from grounder.records import Collection, Page, validate_element
 
 DOM_JS = (Path(__file__).with_name("dom.js")).read_text(encoding="utf-8")
+DOM_JSON_JS = "() => JSON.stringify((" + DOM_JS + ")())"
+EXTRACTOR_INIT_JS = "window.__grounderExtractV1 = (" + DOM_JS + ");"
+EXTRACTOR_JSON_JS = (
+    "() => typeof window.__grounderExtractV1 === 'function' "
+    "? JSON.stringify(window.__grounderExtractV1()) : null"
+)
+EXTRACTOR_BOOTSTRAP_JSON_JS = (
+    "() => {\n"
+    "  if (typeof window.__grounderExtractV1 !== 'function') window.__grounderExtractV1 = (" + DOM_JS + ");\n"
+    "  return JSON.stringify(window.__grounderExtractV1());\n"
+    "}"
+)
+
+
+def extract_json_sync(page) -> str:
+    """Evaluate the cached in-page extractor, installing it once for pages outside WebAdapter."""
+    raw = page.evaluate(EXTRACTOR_JSON_JS)
+    if raw is not None:
+        return raw
+    return page.evaluate(EXTRACTOR_BOOTSTRAP_JSON_JS)
+
+
+async def extract_json_async(page) -> str:
+    """Async counterpart to extract_json_sync."""
+    raw = await page.evaluate(EXTRACTOR_JSON_JS)
+    if raw is not None:
+        return raw
+    return await page.evaluate(EXTRACTOR_BOOTSTRAP_JSON_JS)
 
 
 def page_from_raw(raw: dict[str, Any], url: str, page_id: str, site: str) -> Page:
@@ -26,6 +54,7 @@ def page_from_raw(raw: dict[str, Any], url: str, page_id: str, site: str) -> Pag
         viewport=[int(v) for v in raw["viewport"]],
         doc_size=[int(v) for v in raw["doc_size"]],
         elements=[validate_element(e) for e in raw["elements"]],
+        collections=[Collection.from_dict(c) for c in raw.get("collections", [])],
     )
 
 
@@ -36,14 +65,14 @@ def _identity(url: str, page_id: str | None, site: str | None) -> tuple[str, str
 
 async def extract_page(page, page_id: str | None = None, site: str | None = None) -> Page:
     """Extract the current state of an async Playwright page."""
-    raw = await page.evaluate(DOM_JS)
+    raw = json.loads(await extract_json_async(page))
     pid, site_name = _identity(page.url, page_id, site)
     return page_from_raw(raw, page.url, pid, site_name)
 
 
 def extract_page_sync(page, page_id: str | None = None, site: str | None = None) -> Page:
     """Extract the current state of a sync Playwright page."""
-    raw = page.evaluate(DOM_JS)
+    raw = json.loads(extract_json_sync(page))
     pid, site_name = _identity(page.url, page_id, site)
     return page_from_raw(raw, page.url, pid, site_name)
 

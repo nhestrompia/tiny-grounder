@@ -1,0 +1,134 @@
+"""Compact public receipts for successful open/act calls."""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+def slim_collection(collection: dict[str, Any] | None) -> dict[str, Any] | None:
+    if collection is None:
+        return None
+    sample_refs = list(collection.get("sample_refs") or [])
+    if not sample_refs:
+        sample = collection.get("sample_row") or {}
+        sample_refs = [ref for ref in (sample.get("refs") or {}).values() if ref][:2]
+    return {
+        "handle": collection.get("handle"),
+        "name": collection.get("name") or collection.get("title") or collection.get("label"),
+        "kind": collection.get("kind"),
+        "state": collection.get("state"),
+        "ready": collection.get("ready"),
+        "visible": collection.get("visible", collection.get("rows_visible")),
+        "total": collection.get("total"),
+        "complete": collection.get("complete"),
+        "fields": [field.get("label") or field.get("id") for field in (collection.get("fields") or [])[:5]],
+        "sample_refs": sample_refs[:2],
+    }
+
+
+def _slim_first_row(first: dict[str, Any]) -> dict[str, Any]:
+    cells: dict[str, Any] = {}
+    for key, value in list((first.get("cells") or {}).items())[:3]:
+        if isinstance(value, dict):
+            if value.get("currency_symbol") and value.get("value") is not None:
+                value = f"{value['currency_symbol']}{value['value']}"
+            else:
+                value = value.get("text", value.get("value"))
+        cells[key] = value
+    return {key: value for key, value in {"key": first.get("key"), "cells": cells}.items() if value not in (None, "", {}, [])}
+
+
+def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
+    """Keep destination evidence and executable handles, drop page dumps and verbose predicates."""
+    identity = data.get("identity") or {}
+    post = data.get("post_state") or {}
+    path = [step.get("edge", {}).get("label") for step in data.get("path_taken") or []]
+    path = [label for label in path if label]
+    changed = {
+        **({"path": path} if path else {}),
+        **({"active_filters": data.get("active_filters")} if data.get("active_filters") else {}),
+        **({"active_sort": data.get("active_sort")} if data.get("active_sort") else {}),
+    }
+    out = {
+        "status": data.get("status"),
+        "url": identity.get("url") or post.get("url"),
+        "title": identity.get("title") or post.get("title"),
+        "breadcrumb": data.get("breadcrumb") or post.get("breadcrumb") or [],
+        "changed": changed,
+        "collection": slim_collection(data.get("collection")),
+        "handles": {
+            "collections": [
+                item for item in post.get("collections", [])
+                if item.get("handle") != (data.get("collection") or {}).get("handle")
+            ][:2],
+            "navigation": post.get("navigation", [])[:4],
+            "controls": post.get("controls", [])[:4],
+        },
+        "detail": "compact",
+    }
+    first = data.get("first_relevant_row")
+    if first:
+        out["first_relevant_row"] = _slim_first_row(first)
+    for key in ("interpreted_as", "candidates", "suggested_action", "matched_destination"):
+        if data.get(key) not in (None, "", [], {}):
+            out[key] = data[key]
+    if data.get("requested_predicates"):
+        failed = [item for item in data["requested_predicates"] if item.get("satisfied") is False]
+        if failed:
+            out["failed_predicates"] = failed[:3]
+    return {key: value for key, value in out.items() if value not in (None, "", [], {})}
+
+
+def _act_changes(data: dict[str, Any]) -> list[str]:
+    labels = {
+        "url_changed": "url changed",
+        "title_changed": "title changed",
+        "focus_changed": "focus changed",
+        "dialog_changed": "dialog changed",
+        "page_marker_changed": "page content changed",
+    }
+    changes = [label for key, label in labels.items() if data.get(key)]
+    if data.get("new_alerts"):
+        changes.append("new alert")
+    if not changes and data.get("record_diff", {}).get("changed"):
+        changes.append("records changed")
+    return changes or [data.get("change_hint") or "no visible change observed"]
+
+
+def compact_act_receipt(data: dict[str, Any]) -> dict[str, Any]:
+    """Keep action outcome, change summary and handles needed for the next step."""
+    target = data.get("target") or {}
+    verification = data.get("verification")
+    out = {
+        "status": data.get("status"),
+        "action": data.get("normalized_action") or data.get("action"),
+        "dispatched": data.get("dispatched"),
+        "url": data.get("url"),
+        "title": data.get("title"),
+        "changed": _act_changes(data),
+        "target_ref": target.get("ref"),
+        "collections": data.get("collections", [])[:3],
+        "detail": "compact",
+    }
+    for key in ("interpreted_as", "resolution"):
+        if data.get(key) not in (None, "", [], {}):
+            out[key] = data[key]
+    if verification:
+        out["verification"] = {
+            key: verification.get(key) for key in ("ok", "status", "reason", "observed") if verification.get(key) not in (None, "", {}, [])
+        }
+    if data.get("field_receipts"):
+        out["field_receipts"] = [
+            {key: item.get(key) for key in ("field", "ok", "value", "error") if item.get(key) not in (None, "", {}, [])}
+            for item in data["field_receipts"][:4]
+        ]
+    post = data.get("post_state") or {}
+    if post:
+        out["handles"] = {
+            "collections": post.get("collections", [])[:3],
+            "navigation": post.get("navigation", [])[:4],
+            "controls": post.get("controls", [])[:4],
+        }
+        if post.get("active_filters") or post.get("active_sort"):
+            out["view_state"] = {"active_filters": post.get("active_filters", [])[:3], "active_sort": post.get("active_sort", [])[:3]}
+    return {key: value for key, value in out.items() if value not in (None, "", [], {})}

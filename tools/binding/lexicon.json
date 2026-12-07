@@ -1,0 +1,56 @@
+{
+  "schema_synonyms": {
+    "order": ["order", "purchase", "purchase order"],
+    "order_id": ["order id", "order number", "id", "number"],
+    "customer": ["customer", "client", "shopper", "bill-to name", "billing name", "buyer"],
+    "name": ["name", "customer name", "billing name", "nickname", "reviewer", "author"],
+    "email": ["email", "email address", "mail"],
+    "phone": ["phone", "phone number", "telephone", "mobile"],
+    "product": ["product", "item", "merchandise", "model"],
+    "product_name": ["product name", "item name", "title", "name"],
+    "title": ["title", "headline", "name"],
+    "review": ["review", "comment", "feedback"],
+    "rating": ["rating", "stars", "score"],
+    "date": ["date", "created", "purchase date", "ordered", "order date"],
+    "price": ["price", "cost", "amount", "final price"],
+    "subtotal": ["subtotal", "item total", "merchandise total", "product total"],
+    "total": ["total", "order total", "grand total", "amount"],
+    "quantity": ["quantity", "qty", "ordered quantity", "count sold"],
+    "brand": ["brand", "make", "manufacturer"],
+    "type": ["type", "category", "kind", "product type"],
+    "sku": ["sku", "product sku", "product skus"],
+    "status": ["status", "order status", "state"]
+  },
+  "statuses": {
+    "canceled": ["cancelled", "canceled", "cancellation", "cancellations"],
+    "complete": ["complete", "completed"],
+    "pending": ["pending", "awaiting"],
+    "processing": ["processing", "under delivery"],
+    "on hold": ["on hold", "held"],
+    "fraud": ["fraud", "fraud suspect", "suspected fraud"]
+  },
+  "aggregates": {
+    "count": ["count", "how many", "number of", "total number"],
+    "sum": ["sum", "total", "total amount", "total spend", "spend", "spent", "refund"],
+    "min": ["minimum", "min", "lowest", "least", "cheapest"],
+    "max": ["maximum", "max", "highest", "most expensive"],
+    "avg": ["average", "mean"]
+  },
+  "sentiment_negative": ["unhappy", "dissatisfied", "disappointed", "least satisfied"],
+  "people": ["customer", "client", "shopper", "buyer", "reviewer", "author", "person", "name"],
+  "ranking": {
+    "recent": ["recent", "most recent", "newest", "latest", "last"],
+    "old": ["old", "oldest", "earliest", "first"],
+    "top": ["top", "best-selling", "best selling", "most"]
+  },
+  "stopwords": ["a", "an", "and", "are", "as", "at", "be", "being", "by", "for", "from", "in", "is", "it", "of", "on", "or", "our", "that", "the", "to", "was", "were", "with", "without"],
+  "morphology": {
+    "buy": ["buy", "bought", "purchase", "purchased", "ordered"],
+    "cancel": ["cancel", "cancelled", "canceled", "cancellation"],
+    "complete": ["complete", "completed"],
+    "price": ["cost", "price"],
+    "product": ["item", "product"],
+    "rating": ["rating", "stars", "score"],
+    "artificial": ["fake", "artificial"]
+  }
+}

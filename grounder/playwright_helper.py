@@ -5,6 +5,7 @@ async twins (`aextract`, `afind`, `aclick`, `atype_text`) take an async page. Bo
 
     from grounder.playwright_helper import find, click, load_threshold
     from grounder.runtime import Grounder
+from grounder.action_safety import BLOCKED_WORDS
     grounder = Grounder("dist/m")
     result = click(page, grounder, "open the cart", load_threshold("dist/m"))
 
@@ -35,7 +36,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Sequence
+from typing import TYPE_CHECKING, Any, Sequence
 
 import numpy as np
 
@@ -43,7 +44,10 @@ from grounder.data.pages import load_examples, load_pages
 from grounder.extract.web import extract_page, extract_page_sync
 from grounder.ranking import example_elements, positive_ids
 from grounder.records import Element, Mode
-from grounder.runtime import Grounder
+from grounder.action_safety import BLOCKED_WORDS
+
+if TYPE_CHECKING:
+    from grounder.runtime import Grounder
 
 # Headings include content below the fold. Hidden/mobile copies are excluded.
 LANDMARKS_JS = r"""() => {
@@ -150,10 +154,6 @@ def extract_passages(page: Any) -> list[Passage]:
             for row in page.evaluate(PASSAGES_JS)]
 
 
-BLOCKED_WORDS: tuple[str, ...] = (
-    "submit", "pay", "buy", "order", "purchase", "checkout", "delete", "remove", "send", "confirm",
-    "transfer", "place order",
-)
 _BLOCKED_RE = re.compile(r"\b(?:" + "|".join(re.escape(w) for w in BLOCKED_WORDS) + r")\b", re.IGNORECASE)
 TYPEABLE_ROLES = ("textbox", "searchbox", "combobox")  # comboboxes: search fields with suggestions (MDN, GitHub)
 THRESHOLDS_FILE = "thresholds.json"
@@ -403,6 +403,8 @@ def _main(argv: list[str] | None = None) -> None:
     tune.add_argument("--precision", type=float, default=DEFAULT_PRECISION)
     tune.add_argument("--max-examples", type=int)
     args = parser.parse_args(argv)
+
+    from grounder.runtime import Grounder
 
     scores, correct = dev_scores(Grounder(args.model_dir), args.pages, args.examples, args.max_examples)
     threshold = tune_threshold(scores, correct, args.precision)

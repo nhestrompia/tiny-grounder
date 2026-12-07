@@ -1,0 +1,539 @@
+"""Windows UI Automation extraction and serialized-tree conversion.
+
+`page_from_tree` is platform-neutral and fully testable on any OS: it converts a serialized UIA tree (the
+shape emitted by `serialize_uia_window`) into the shared records.Page model. Live extraction is a thin
+Windows-only pywinauto layer and is never imported or required on macOS/Linux.
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+from typing import Any, Iterable
+
+from grounder.records import Cell, Collection, Element, Page, Row, validate_element
+
+CONTROL_ROLES = {
+    "button": "button",
+    "splitbutton": "button",
+    "hyperlink": "link",
+    "edit": "textbox",
+    "search": "searchbox",
+    "searchbox": "searchbox",
+    "checkbox": "checkbox",
+    "radiobutton": "radio",
+    "combobox": "combobox",
+    "listitem": "option",
+    "treeitem": "treeitem",
+    "dataitem": "text",
+    "slider": "slider",
+    "spinner": "textbox",
+    "tabitem": "tab",
+    "menuitem": "menuitem",
+    "text": "text",
+    "image": "image",
+    "document": "textbox",
+}
+ACTIONABLE_TYPES = {
+    "button", "splitbutton", "hyperlink", "edit", "search", "searchbox", "checkbox", "radiobutton",
+    "combobox", "listitem", "treeitem", "dataitem", "slider", "spinner", "tabitem", "menuitem",
+}
+COLLECTION_TYPES = {"table": "table", "grid": "grid", "list": "list", "tree": "list"}
+ROW_TYPES = {"dataitem", "listitem", "treeitem"}
+
+
+def _ctype(node: dict[str, Any]) -> str:
+    return str(node.get("control_type") or node.get("controlType") or "").replace("ControlType.", "").strip().lower()
+
+
+def _name(node: dict[str, Any]) -> str:
+    return " ".join(str(node.get("name") or node.get("label") or "").split())
+
+
+def _children(node: dict[str, Any]) -> list[dict[str, Any]]:
+    return [c for c in node.get("children", []) if isinstance(c, dict)]
+
+
+def _rect(node: dict[str, Any], fallback: Iterable[float]) -> list[float]:
+    raw = node.get("rect") or node.get("bounds") or node.get("bounding_rectangle") or list(fallback)
+    try:
+        out = [float(v) for v in raw[:4]]
+    except (TypeError, ValueError, IndexError):
+        out = [0.0, 0.0, 0.0, 0.0]
+    return out if len(out) == 4 else [0.0, 0.0, 0.0, 0.0]
+
+
+def _patterns(node: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    raw = node.get("patterns") or {}
+    out: dict[str, dict[str, Any]] = {}
+    if isinstance(raw, dict):
+        for key, value in raw.items():
+            normal = re.sub(r"[^a-z0-9]", "", str(key).casefold())
+            out[normal] = dict(value or {}) if isinstance(value, dict) else {"present": bool(value)}
+    return out
+
+
+def _present_pattern(node: dict[str, Any], name: str) -> bool:
+    return name in _patterns(node)
+
+
+def _toggle_state(node: dict[str, Any]) -> bool | str | None:
+    pattern = _patterns(node).get("toggle")
+    if not pattern:
+        return None
+    raw = pattern.get("state", pattern.get("toggle_state", pattern.get("value")))
+    if isinstance(raw, str):
+        folded = raw.casefold()
+        if folded in {"on", "checked", "true", "1"}:
+            return True
+        if folded in {"indeterminate", "mixed", "2"}:
+            return "mixed"
+        if folded in {"off", "unchecked", "false", "0"}:
+            return False
+    if raw in (1, True):
+        return True
+    if raw == 2:
+        return "mixed"
+    if raw in (0, False):
+        return False
+    return None
+
+
+def _selected(node: dict[str, Any]) -> bool | None:
+    pattern = _patterns(node).get("selectionitem")
+    if not pattern:
+        raw = node.get("selected")
+        return bool(raw) if raw is not None else None
+    raw = pattern.get("is_selected", pattern.get("selected"))
+    return bool(raw) if raw is not None else None
+
+
+def _expanded(node: dict[str, Any]) -> bool | None:
+    pattern = _patterns(node).get("expandcollapse")
+    if not pattern:
+        raw = node.get("expanded")
+        return bool(raw) if raw is not None else None
+    raw = str(pattern.get("state", "")).casefold()
+    if raw in {"expanded", "1"}:
+        return True
+    if raw in {"collapsed", "0"}:
+        return False
+    return None
+
+
+def _value(node: dict[str, Any]) -> str | None:
+    patterns = _patterns(node)
+    if "value" in patterns:
+        raw = patterns["value"].get("value")
+        return None if raw is None else str(raw)
+    if "rangevalue" in patterns:
+        raw = patterns["rangevalue"].get("value")
+        return None if raw is None else str(raw)
+    raw = node.get("value")
+    return None if raw is None else str(raw)
+
+
+def _node_id(node: dict[str, Any], path: str) -> str:
+    for key in ("runtime_id", "runtimeId", "automation_id", "automationId"):
+        value = node.get(key)
+        if value not in (None, ""):
+            text = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(value))[:64]
+            return f"uia-{text}"
+    return f"uia-{path}"
+
+
+def uia_element_node_id(node: dict[str, Any], path: str, used_ids: set[str]) -> str:
+    """Return the deterministic live node id for one serialized UIA node, deduplicated in pre-order."""
+    base = _node_id(node, path)
+    node_id = base
+    suffix = 2
+    while node_id in used_ids:
+        node_id = f"{base}-{suffix}"
+        suffix += 1
+    used_ids.add(node_id)
+    return node_id
+
+
+def _parse_number_unit(text: str) -> tuple[int | float | None, str]:
+    s = " ".join(text.split())
+    match = re.fullmatch(r"(-?\d[\d,]*(?:\.\d+)?)\s*([A-Za-z%$€£]+)?", s)
+    if not match:
+        return None, ""
+    try:
+        number = float(match.group(1).replace(",", ""))
+    except ValueError:
+        return None, ""
+    value: int | float = int(number) if number.is_integer() else number
+    return value, match.group(2) or ""
+
+
+def _relative_box(rect: list[float], window: list[float]) -> list[float]:
+    ww, wh = max(window[2], 1.0), max(window[3], 1.0)
+    return [
+        (rect[0] - window[0]) / ww,
+        (rect[1] - window[1]) / wh,
+        rect[2] / ww,
+        rect[3] / wh,
+    ]
+
+
+def _text_descendants(node: dict[str, Any]) -> list[dict[str, Any]]:
+    direct = []
+    for child in _children(node):
+        ctype = _ctype(child)
+        if ctype == "text" and _name(child):
+            direct.append(child)
+        elif ctype not in ROW_TYPES and ctype not in COLLECTION_TYPES:
+            direct.extend(_text_descendants(child))
+    return direct
+
+
+def _group_name(ancestors: tuple[dict[str, Any], ...]) -> str:
+    for parent in reversed(ancestors):
+        if _ctype(parent) in {"group", "pane", "groupbox"} and _name(parent):
+            return _name(parent)
+    return ""
+
+
+def is_included_uia_node(node: dict[str, Any]) -> bool:
+    """Whether a serialized UIA node becomes a flat element; shared by extraction and live resolution."""
+    ctype = _ctype(node)
+    role = CONTROL_ROLES.get(ctype, "unknown")
+    name = _name(node) or str(_value(node) or "")
+    return role != "unknown" and (ctype in ACTIONABLE_TYPES or (ctype == "text" and bool(name)))
+
+
+def _flatten_tree(root: dict[str, Any], window: list[float]) -> tuple[list[Element], dict[int, int]]:
+    elements: list[Element] = []
+    object_to_element: dict[int, int] = {}
+    used_ids: set[str] = set()
+
+    def visit(node: dict[str, Any], path: str, ancestors: tuple[dict[str, Any], ...]) -> None:
+        ctype = _ctype(node)
+        role = CONTROL_ROLES.get(ctype, "unknown")
+        name = _name(node) or str(_value(node) or "")
+        if is_included_uia_node(node):
+            node_id = uia_element_node_id(node, path, used_ids)
+            rect = _rect(node, [0, 0, 0, 0])
+            context_parts = [_name(parent) for parent in ancestors[-2:] if _name(parent)]
+            checked = _toggle_state(node)
+            selected = _selected(node)
+            expanded = _expanded(node)
+            if ctype == "radiobutton" and checked is None:
+                checked = bool(node.get("checked")) if node.get("checked") is not None else None
+                if checked is True:
+                    selected = True
+            element = validate_element({
+                "id": len(elements),
+                "role": role,
+                "text": name,
+                "context": " · ".join(context_parts),
+                "tag": ctype,
+                "box": _relative_box(rect, window),
+                "abs_box": rect,
+                "in_viewport": not bool(node.get("offscreen", node.get("is_offscreen", False))),
+                "enabled": bool(node.get("enabled", node.get("is_enabled", True))),
+                "source": "ax",
+                "checked": checked,
+                "selected": selected,
+                "value": _value(node),
+                "expanded": expanded,
+                "group": _group_name(ancestors) if ctype in {"radiobutton", "checkbox"} else "",
+                "node_id": node_id,
+            })
+            object_to_element[id(node)] = element.id
+            elements.append(element)
+        for index, child in enumerate(_children(node)):
+            visit(child, f"{path}.{index}", (*ancestors, node))
+
+    visit(root, "0", ())
+    return elements, object_to_element
+
+
+def _cell_from_node(column: str, node: dict[str, Any] | None, text: str, object_to_element: dict[int, int], row_node: dict[str, Any]) -> Cell:
+    value, unit = _parse_number_unit(text)
+    state: dict[str, Any] = {}
+    checked = _toggle_state(row_node)
+    if checked is not None:
+        state["checked"] = checked
+    patterns = _patterns(row_node)
+    if "rangevalue" in patterns:
+        rv = patterns["rangevalue"]
+        if rv.get("value") is not None:
+            try:
+                value = float(rv["value"])
+                if float(value).is_integer():
+                    value = int(value)
+                maximum = rv.get("maximum", rv.get("max"))
+                if maximum is not None:
+                    state["of"] = float(maximum)
+            except (TypeError, ValueError):
+                pass
+    ref = object_to_element.get(id(node)) if node is not None else None
+    if ref is None:
+        ref = object_to_element.get(id(row_node))
+    return Cell(column=column, text=text, value=value, unit=unit, state=state, ref=ref)
+
+
+def _row_actions(row_node: dict[str, Any], object_to_element: dict[int, int]) -> list[int]:
+    out: list[int] = []
+
+    def visit(node: dict[str, Any]) -> None:
+        ctype = _ctype(node)
+        if ctype in ACTIONABLE_TYPES and id(node) in object_to_element:
+            ref = object_to_element[id(node)]
+            if ref not in out:
+                out.append(ref)
+        for child in _children(node):
+            visit(child)
+
+    visit(row_node)
+    return out
+
+
+def _row_key(node: dict[str, Any], index: int) -> tuple[str, str]:
+    for key in ("automation_id", "automationId", "runtime_id", "runtimeId"):
+        value = node.get(key)
+        if value not in (None, ""):
+            return str(value), "source_id"
+    name = _name(node)
+    return (name or f"row-{index}"), ("source_id" if name else "position")
+
+
+def _collection_rows(
+    collection_node: dict[str, Any], kind: str, columns: list[dict[str, str]], object_to_element: dict[int, int]
+) -> list[Row]:
+    rows: list[Row] = []
+
+    def add_row(node: dict[str, Any], index: int, depth: int, parent_key: str | None) -> None:
+        texts = _text_descendants(node)
+        labels = [c["id"] for c in columns]
+        if not labels:
+            width = max(1, len(texts))
+            labels = [f"c{i + 1}" for i in range(width)]
+            for ident in labels:
+                columns.append({"id": ident, "label": ident.upper()})
+        cells: list[Cell] = []
+        if texts:
+            for pos, text_node in enumerate(texts[: len(labels)]):
+                cells.append(_cell_from_node(labels[pos], text_node, _name(text_node), object_to_element, node))
+        elif _name(node):
+            cells.append(_cell_from_node(labels[0], None, _name(node), object_to_element, node))
+        key, quality = _row_key(node, len(rows) if index is None else index)
+        selected = _selected(node)
+        expanded = _expanded(node)
+        child_rows = [c for c in _children(node) if _ctype(c) in ROW_TYPES]
+        unvisited = node.get("unvisited")
+        if unvisited is None and expanded is False and node.get("child_count") is not None:
+            unvisited = node.get("child_count")
+        rows.append(Row(
+            key=key,
+            key_quality=quality if quality in {"source_id", "href", "position"} else "position",
+            cells=cells,
+            actions=_row_actions(node, object_to_element),
+            depth=depth if kind == "list" or depth else None,
+            parent_key=parent_key,
+            selected=selected,
+            expanded=expanded,
+            unvisited=int(unvisited) if isinstance(unvisited, int) else None,
+        ))
+        for child_index, child in enumerate(child_rows):
+            add_row(child, child_index, depth + 1, key)
+
+    direct_rows = [c for c in _children(collection_node) if _ctype(c) in ROW_TYPES]
+    for index, node in enumerate(direct_rows):
+        add_row(node, index, 0, None)
+    return rows
+
+
+def _collections(root: dict[str, Any], object_to_element: dict[int, int]) -> list[Collection]:
+    out: list[Collection] = []
+
+    def headers_for(node: dict[str, Any]) -> list[dict[str, str]]:
+        explicit = node.get("columns")
+        if isinstance(explicit, list) and explicit:
+            return [
+                {"id": re.sub(r"[^a-z0-9]+", "-", str(c).casefold()).strip("-") or f"c{i + 1}", "label": str(c)}
+                for i, c in enumerate(explicit)
+            ]
+        header = next((c for c in _children(node) if _ctype(c) in {"header", "headerrow"}), None)
+        if header:
+            labels = [_name(c) for c in _children(header) if _name(c)]
+            return [
+                {"id": re.sub(r"[^a-z0-9]+", "-", label.casefold()).strip("-") or f"c{i + 1}", "label": label}
+                for i, label in enumerate(labels)
+            ]
+        return []
+
+    def visit(node: dict[str, Any]) -> None:
+        ctype = _ctype(node)
+        if ctype in COLLECTION_TYPES:
+            columns = headers_for(node)
+            rows = _collection_rows(node, COLLECTION_TYPES[ctype], columns, object_to_element)
+            if rows:
+                seen = len(rows)
+                collapsed_rows = sum(1 for row in rows if row.unvisited)
+                complete = not collapsed_rows
+                out.append(Collection(
+                    id=f"{COLLECTION_TYPES[ctype]}-{len(out) + 1}",
+                    kind=COLLECTION_TYPES[ctype],
+                    label=_name(node),
+                    columns=columns,
+                    rows=rows,
+                    coverage={"seen": seen, "total": seen + sum(r.unvisited or 0 for r in rows), "complete": complete, **({"collapsed_rows": collapsed_rows} if collapsed_rows else {})},
+                ))
+        for child in _children(node):
+            visit(child)
+
+    visit(root)
+    return out
+
+
+def page_from_tree(raw: dict[str, Any], page_id: str = "uia", site: str = "windows") -> Page:
+    """Convert one serialized UIA tree into a validated records.Page.
+
+    Accepted input is either a root node object or `{"window": node}`. Node fields use snake_case or
+    pywinauto-ish camelCase: `control_type`, `name`, `rect`, `enabled`, `patterns` and `children`.
+    """
+    root = raw.get("window") if isinstance(raw.get("window"), dict) else raw
+    if not isinstance(root, dict):
+        raise ValueError("UIA tree must be a node object or contain a window object")
+    rect = _rect(root, raw.get("rect", [0, 0, 1, 1]) if isinstance(raw, dict) else [0, 0, 1, 1])
+    width = max(1, int(rect[2] or 1))
+    height = max(1, int(rect[3] or 1))
+    elements, object_to_element = _flatten_tree(root, rect)
+    title = str(raw.get("title") or _name(root) or page_id)
+    return Page(
+        page_id=page_id,
+        url=f"uia://{site}",
+        site=site,
+        title=title,
+        viewport=[width, height],
+        doc_size=[width, height],
+        elements=elements,
+        collections=_collections(root, object_to_element),
+    )
+
+
+def _live_uia_patterns(info: Any) -> dict[str, dict[str, Any]]:
+    """Read supported UIA pattern state from a pywinauto element without making conversion Windows-only."""
+    element = getattr(info, "element", None)
+    if element is None:
+        return {}
+    uia_defs = None
+    try:
+        from pywinauto.windows import uia_defs as modern_uia_defs
+
+        uia_defs = modern_uia_defs
+    except Exception:
+        try:
+            from pywinauto import uia_defines as legacy_uia_defs
+
+            uia_defs = legacy_uia_defs
+        except Exception:
+            return {}
+
+    def interface(name: str) -> Any | None:
+        try:
+            return uia_defs.get_elem_interface(element, name)
+        except Exception:
+            return None
+
+    def current(iface: Any, *names: str) -> Any:
+        for name in names:
+            try:
+                value = getattr(iface, name)
+            except Exception:
+                continue
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                return value
+        return None
+
+    patterns: dict[str, dict[str, Any]] = {}
+    if interface("Invoke") is not None:
+        patterns["Invoke"] = {"present": True}
+    if (value := interface("Value")) is not None:
+        raw = current(value, "CurrentValue")
+        patterns["Value"] = {"value": "" if raw is None else str(raw), "readonly": bool(current(value, "CurrentIsReadOnly"))}
+    if (selection := interface("SelectionItem")) is not None:
+        patterns["SelectionItem"] = {"selected": bool(current(selection, "CurrentIsSelected"))}
+    if (toggle := interface("Toggle")) is not None:
+        patterns["Toggle"] = {"state": current(toggle, "CurrentToggleState")}
+    if (expand := interface("ExpandCollapse")) is not None:
+        patterns["ExpandCollapse"] = {"state": current(expand, "CurrentExpandCollapseState")}
+    if (range_value := interface("RangeValue")) is not None:
+        patterns["RangeValue"] = {
+            "value": current(range_value, "CurrentValue"),
+            "minimum": current(range_value, "CurrentMinimum"),
+            "maximum": current(range_value, "CurrentMaximum"),
+        }
+    if (scroll := interface("Scroll")) is not None:
+        patterns["Scroll"] = {
+            "vertical": bool(current(scroll, "CurrentVerticallyScrollable")),
+            "horizontal": bool(current(scroll, "CurrentHorizontallyScrollable")),
+        }
+    return patterns
+
+
+def shallow_uia_element(info: Any) -> dict[str, Any]:
+    """Serialize one pywinauto ElementInfo without children; shared by extraction and node resolution."""
+    def get(name: str, default: Any = None) -> Any:
+        try:
+            return getattr(info, name)
+        except Exception:
+            return default
+
+    rect = get("rectangle")
+    bounds = [0, 0, 0, 0]
+    if rect is not None:
+        try:
+            bounds = [int(rect.left), int(rect.top), int(rect.width()), int(rect.height())]
+        except Exception:
+            pass
+    return {
+        "control_type": str(get("control_type", "") or ""),
+        "name": str(get("name", "") or ""),
+        "automation_id": str(get("automation_id", "") or ""),
+        "runtime_id": str(get("runtime_id", "") or ""),
+        "rect": bounds,
+        "enabled": bool(get("enabled", True)),
+        "offscreen": not bool(get("visible", True)),
+        "patterns": _live_uia_patterns(info),
+        "children": [],
+    }
+
+
+def serialize_uia_element(info: Any, depth: int = 0, max_depth: int = 24) -> dict[str, Any]:
+    """Best-effort pywinauto ElementInfo serializer, kept dependency-free for non-Windows tests."""
+    node = shallow_uia_element(info)
+    if depth < max_depth:
+        try:
+            node["children"] = [serialize_uia_element(child, depth + 1, max_depth) for child in info.children()]
+        except Exception:
+            pass
+    return node
+
+
+def dump_focused_window() -> Page:
+    """Serialize the focused window through pywinauto on Windows and convert it to records.Page."""
+    if sys.platform != "win32":
+        raise RuntimeError("live UI Automation extraction requires Windows")
+    try:
+        from pywinauto import Desktop
+    except ImportError as exc:
+        raise RuntimeError("install the Windows-only extra: pip install tiny-grounder[windows]") from exc
+    desktop = Desktop(backend="uia")
+    window = None
+    for candidate in desktop.windows():
+        try:
+            if candidate.is_active():
+                window = candidate
+                break
+        except Exception:
+            continue
+    if window is None:
+        raise RuntimeError("no active UIA window")
+    raw = {"window": serialize_uia_element(window.element_info), "title": window.window_text()}
+    return page_from_tree(raw, page_id="uia-active", site=window.window_text() or "windows")
