@@ -275,14 +275,24 @@ def evidence_span(content: str, aliases: tuple[str, ...]) -> str:
     return re.sub(r"\s+", " ", content[start:end]).strip(" .")
 
 
+def preferred_author_normalization(author: str, wanted: set[str]) -> str:
+    """Choose an accepted reviewer spelling, preferring exact source text over duplicate-display cleanup."""
+    deduplicated = duplicate_display(author)
+    if norm(author) in wanted:
+        return author
+    if norm(deduplicated) in wanted:
+        return deduplicated
+    return author
+
+
 def review_entry(task_id: str, task: dict[str, Any], rows: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
     wanted = accepted_strings(answer_values(task))
     aspect, aliases = REVIEW_ASPECT_ALIASES[task_id]
     matches = {}
     for row in rows:
         author = str(row["cells"].get("author") or "")
-        normalized_author = duplicate_display(author)
-        if norm(author) in wanted or norm(normalized_author) in wanted:
+        normalized_author = preferred_author_normalization(author, wanted)
+        if norm(author) in wanted or norm(duplicate_display(author)) in wanted:
             content = str(row["cells"].get("content") or "")
             matches[row["key"]] = {
                 "include": True,
@@ -293,10 +303,16 @@ def review_entry(task_id: str, task: dict[str, Any], rows: list[dict[str, Any]])
                 "evidence_span": evidence_span(content, aliases),
                 "fields": {"author": {"exact": author, "normalized": normalized_author}},
             }
+    uses_cleanup = any(
+        str(item.get("fields", {}).get("author", {}).get("normalized")) != str(item.get("fields", {}).get("author", {}).get("exact"))
+        for item in matches.values()
+    )
+    author_shape = ("accepted reviewer author strings; use normalized author when it differs from exact source text"
+                    if uses_cleanup else "exact raw source author strings")
     spec = {
         "goal_regex": re.escape(str(task["intent"][:80])),
         "required_columns": ["author", "rating", "title", "content"],
-        "output_shape": {"retrieved_data": "exact raw source author strings"},
+        "output_shape": {"retrieved_data": author_shape},
         "population": {"required": True, "expected_cardinality": len(answer_values(task))},
         "collections": [{
             "match": {"label_regex": "Customer Reviews"},
@@ -307,9 +323,26 @@ def review_entry(task_id: str, task: dict[str, Any], rows: list[dict[str, Any]])
     return spec, {"gold_answer_entries": len(answer_values(task)), "accepted_reviewer_spellings": len(wanted), "joined_rows": len(matches), "extracted_rows": len(rows)}
 
 
+def review_rating_match(row: dict[str, Any], field: str, percent: float, raw_value: str, normalized_value: str) -> dict[str, Any]:
+    rating = row["cells"].get("rating")
+    return {
+        "include": True,
+        "reason_code": "requested_review_rating",
+        "reason": "review rating satisfies the requested star boundary",
+        "aspect": f"rating {percent / 20:g} of 5 stars",
+        "polarity": "affirmed",
+        "fields": {
+            field: {"exact": raw_value, "normalized": normalized_value},
+            "rating": {"exact": rating, "normalized": percent},
+            "dedupe_key": {"exact": norm(normalized_value), "normalized": norm(normalized_value)},
+        },
+    }
+
+
 def review_rating_entry(task_id: str, task: dict[str, Any], rows: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
     config = REVIEW_RATING_TASKS[task_id]
     field = str(config["field"])
+    wanted = accepted_strings(answer_values(task))
     matches = {}
     for row in rows:
         rating = row["cells"].get("rating")
@@ -321,19 +354,8 @@ def review_rating_entry(task_id: str, task: dict[str, Any], rows: list[dict[str,
         if "max_percent" in config and percent > int(config["max_percent"]):
             continue
         raw_value = str(row["cells"].get(field) or "")
-        normalized_value = duplicate_display(raw_value) if field == "author" else raw_value
-        matches[row["key"]] = {
-            "include": True,
-            "reason_code": "requested_review_rating",
-            "reason": "review rating satisfies the requested star boundary",
-            "aspect": f"rating {percent / 20:g} of 5 stars",
-            "polarity": "affirmed",
-            "fields": {
-                field: {"exact": raw_value, "normalized": normalized_value},
-                "rating": {"exact": rating, "normalized": percent},
-                "dedupe_key": {"exact": norm(normalized_value), "normalized": norm(normalized_value)},
-            },
-        }
+        normalized_value = preferred_author_normalization(raw_value, wanted) if field == "author" else raw_value
+        matches[row["key"]] = review_rating_match(row, field, percent, raw_value, normalized_value)
     unique_values = {norm(item["fields"][field]["normalized"]) for item in matches.values()}
     expected_values = accepted_strings(answer_values(task))
     spec = {

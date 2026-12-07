@@ -302,3 +302,47 @@ def test_oracle_expected_cardinality_counts_dedupe_units_not_duplicate_rows(tmp_
     enough = _population_with_sufficiency({"required": True, "expected_cardinality": 2}, rows, complete=False)
     assert enough["sufficient"] is True
     assert enough["sufficiency_basis"] == "expected_cardinality_observed"
+
+
+def test_review_aspect_normalization_prefers_exact_accepted_source_spelling():
+    from tools.build_gate2_labels import review_entry
+
+    task = {
+        "intent": "Get name(s) of reviewer(s) who mention complain of the customer service",
+        "eval": [{"evaluator": "AgentResponseEvaluator", "expected": {"retrieved_data": ["SynthAliceSynthAlice", "SynthRiley"]}}],
+    }
+    rows = [
+        {"key": "review_1", "cells": {"author": "SynthAliceSynthAlice", "content": "customer service did not help", "title": "", "rating": {}}},
+        {"key": "review_2", "cells": {"author": "SynthCaseySynthCasey", "content": "customer service", "title": "", "rating": {}}},
+    ]
+    spec, _derivation = review_entry("wa-26", task, rows)
+    labelled = spec["collections"][0]["rows"]
+    assert labelled["review_1"]["fields"]["author"]["normalized"] == "SynthAliceSynthAlice"
+    assert "review_2" not in labelled
+
+
+def test_review_aspect_normalization_prefers_exact_when_exact_and_cleanup_are_accepted():
+    from tools.build_gate2_labels import review_entry
+
+    task = {
+        "intent": "reviewers",
+        "eval": [{"evaluator": "AgentResponseEvaluator", "expected": {"retrieved_data": [["SynthCasey", "SynthCaseySynthCasey"]]}}],
+    }
+    rows = [{"key": "review_1", "cells": {"author": "SynthCaseySynthCasey", "content": "customer service", "title": "", "rating": {}}}]
+    spec, _derivation = review_entry("wa-26", task, rows)
+    normalized = spec["collections"][0]["rows"]["review_1"]["fields"]["author"]["normalized"]
+    assert normalized == "SynthCaseySynthCasey"
+
+
+def test_review_output_shape_admits_cleanup_only_when_exact_spelling_is_not_accepted():
+    from tools.build_gate2_labels import review_entry
+
+    task = {
+        "intent": "reviewers",
+        "eval": [{"evaluator": "AgentResponseEvaluator", "expected": {"retrieved_data": ["SynthCasey"]}}],
+    }
+    rows = [{"key": "review_1", "cells": {"author": "SynthCaseySynthCasey", "content": "customer service", "title": "", "rating": {}}}]
+    spec, _derivation = review_entry("wa-26", task, rows)
+    labelled = spec["collections"][0]["rows"]["review_1"]
+    assert labelled["fields"]["author"]["normalized"] == "SynthCasey"
+    assert "normalized author" in spec["output_shape"]["retrieved_data"]
