@@ -39,3 +39,15 @@ rating); control success; input tokens and calls.
   or catalog boundaries), otherwise defer.
 - Harm guard: if R or RO reduce control success by more than 5 pts vs A1, the rules/binder surface must be fixed before
   any shipping or training decision.
+
+## Amendment 1 (2026-12-07, after the first Gate-4 run, before Gate 4b)
+
+The first run triggered the harm guard (controls 100% → 88.9% in R and RO; one wa-274 failure each). Diagnosis
+(`gate4-diagnosis.md`): the control failures did not involve any read/rules/binder surface (navigation-settle and
+premature-done variance), and the rules underperformed partly because their output was serialized after large row
+payloads. Fix `1f8eb85` moves coverage/binding/answer_format ahead of rows and exposes direct preferred forms; it changes
+responses in all arms (coverage ordering affects A1 too).
+
+**Gate 4b:** rerun all three arms (A1, R, RO) on the same 15 tasks × 3 repeats = 135 attempts with the post-fix tool,
+`OUT_ROOT=runs/webarena/gate4b`, same agent, driver, chunking and infrastructure rules. The decision rules above apply
+to Gate 4b unchanged and Gate 4b is final for this gate; the first Gate-4 run is kept as a recorded pre-fix result.
