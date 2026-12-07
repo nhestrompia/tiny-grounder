@@ -188,7 +188,21 @@ The browser is the execution boundary for web pages. `run` is a QuickJS sandbox 
 
 ## Benchmarks
 
-### Results coming soon
+12 WebArena-Verified tasks (shopping and shopping-admin, retrieve and navigate), agent Claude Haiku, official
+WebArena-Verified scorer, site state reset before every attempt, each tool in its stock configuration attached to the
+same browser. Tokens, time and calls are per task, averaged over the 11 tasks other than one that no tool solved.
+
+| tool | success | input tokens | time | tool calls |
+|---|---:|---:|---:|---:|
+| **grounder-mcp** | **83%** (10/12) | **138k** | **37 s** | **10.0** |
+| Chrome DevTools MCP 1.15.0 | 67% (8/12) | 319k | 76 s | 14.0 |
+| Playwright MCP 0.0.86 | 58% (7/12) | 351k | 88 s | 12.5 |
+| Playwright MCP 0.0.86 (`--snapshot-mode none`) | 58% (7/12) | 209k | 45 s | 14.5 |
+| agent-browser 0.45.0 (MCP) | 58% (7/12) | 337k | 45 s | 12.9 |
+| WebdriverIO MCP 4.3.0 | 50% (6/12) | 262k | 43 s | 14.9 |
+
+Versus Playwright MCP: 61% fewer input tokens and 58% less time per task, with higher task success. One attempt per
+task per tool on a development task set; harness and task list are in `runs/webarena/compare/`.
 
 ## Development
 
