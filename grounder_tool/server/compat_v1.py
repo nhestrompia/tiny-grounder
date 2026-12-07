@@ -2,7 +2,7 @@
 
 The snapshot-first API is the primary API. These functions preserve the old positional
 `open(target, disposition)` and `act(surface, revision, action)` calling convention only for
-`grounder-mcp --compat-v1` and legacy regression tests. Their behavior is implemented by the
+`tiny-grounder --compat-v1` and legacy regression tests. Their behavior is implemented by the
 shared core internals (`_open_target` and `_act_target`); no separate navigation, revision,
 safety, or action pipeline exists here.
 """
