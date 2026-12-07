@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 
+pytest.importorskip("torch", reason="training tests require the optional torch dependency")
+
 from grounder.data import build
 from grounder.data.pages import load_examples, load_pages_from, write_examples, write_page
 from grounder.eval import evaluate, select_score, to_markdown

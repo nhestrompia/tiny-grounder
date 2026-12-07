@@ -311,7 +311,7 @@ def test_mcp_stdio_advertises_snapshot_first_tools_and_executes_end_to_end(nav_s
     try:
         tools_future = asyncio.run_coroutine_threadsafe(client.session.list_tools(), client.loop)
         tools = tools_future.result(timeout=10)
-        assert sorted(tool.name for tool in tools.tools) == ["act", "done", "find", "open", "read_rows", "run", "snapshot"]
+        assert sorted(tool.name for tool in tools.tools) == ["act", "context", "done", "find", "open", "read_rows", "run", "snapshot"]
         opened = call(client, "open", {"destination": f"{nav_server}/"})
         assert "error" not in opened, opened
         snap = call(client, "snapshot", {"text": "Beauty", "budget": 500})
@@ -345,7 +345,7 @@ def test_mcp_compat_v1_keeps_legacy_tool_names(nav_server):
         tools_future = asyncio.run_coroutine_threadsafe(client.session.list_tools(), client.loop)
         tools = tools_future.result(timeout=10)
         assert sorted(tool.name for tool in tools.tools) == [
-            "act", "done", "find", "observe", "open", "query", "surfaces", "wait_for",
+            "act", "context", "done", "find", "observe", "open", "query", "surfaces", "wait_for",
         ]
     finally:
         client.close()

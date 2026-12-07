@@ -5,6 +5,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+pytest.importorskip("torch", reason="training tests require the optional torch dependency")
+
 from grounder.baselines import tinybert
 from grounder.eval import evaluate, rank_with
 from grounder.records import Element, Example, Page

@@ -1,6 +1,9 @@
 
 
 def test_shares_words_and_overlap_split():
+    import pytest
+
+    pytest.importorskip("torch", reason="evaluation tests require the optional torch dependency")
     from grounder.eval import evaluate, shares_words
     from grounder.ranking import Ranked
     from grounder.records import Element, Example, Page

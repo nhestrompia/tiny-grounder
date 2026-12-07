@@ -1,0 +1,202 @@
+# grounder-mcp
+
+`grounder-mcp` is a structured, low-token browser tool for any MCP-capable agent. It reads web pages as typed navigation, controls and table collections instead of long accessibility dumps; reads rows with filters, aggregation or SQL; populates large static tables across pages; greps page content with `find`; and gives the agent stable, fail-closed refs for actions. It also supplies deterministic answer-format hints so final answers keep the units, exact strings and shapes found in the evidence.
+
+## Quick start
+
+Requires Python 3.12. The first command downloads Playwright's Chromium browser (not Google Chrome):
+
+```bash
+uvx grounder-mcp install-browser
+```
+
+Or, in a virtual environment:
+
+```bash
+pip install grounder-mcp
+grounder-mcp install-browser
+```
+
+The server speaks MCP over stdio. Configure one of the clients below, then ask the agent to open a page and call `snapshot`.
+
+### Claude Code
+
+```bash
+claude mcp add grounder -- uvx grounder-mcp
+```
+
+### Codex
+
+In `config.toml`:
+
+```toml
+[mcp_servers.grounder]
+command = "uvx"
+args = ["grounder-mcp"]
+```
+
+### Cursor or Claude Desktop
+
+In the client's MCP JSON configuration:
+
+```json
+{
+  "mcpServers": {
+    "grounder": {
+      "command": "uvx",
+      "args": ["grounder-mcp"]
+    }
+  }
+}
+```
+
+If `uvx` is not on the client's PATH, use the absolute path printed by `which uvx`, or install the package into a virtual environment and point `command` at that environment's `grounder-mcp` executable.
+
+## Tool reference
+
+Every successful call returns one compact JSON envelope with `surface`, `revision`, `kind` and `data`. Errors return a machine-readable `error` object, often with a copyable recovery call. Refs embed their surface and revision; after a stale-ref error, call `snapshot` again.
+
+### `snapshot`
+
+Capture the active page: visible navigation, controls, collection summaries, sample rows and fresh refs.
+
+```json
+{"text": "orders", "budget": 500}
+```
+
+`text` prioritizes matching content. `budget` bounds the approximate output size.
+
+### `context`
+
+Set session intent once. The answer-format analyzer uses the goal, output schema and current date; no model or network service is involved.
+
+```json
+{"goal": "Find the exact release date", "output_schema": {"date": "exact source date"}, "current_date": "2026-12-07"}
+```
+
+Pass `{"clear": true}` to clear the context.
+
+### `open`
+
+Open a URL or navigate visible UI paths. Destination paths use `A > B`; optional view state can request sort or filters.
+
+```json
+{"destination": "Beauty & Personal Care > Skin Care", "view": {"sort": {"field": "Price", "direction": "desc"}}}
+```
+
+A URL can be supplied directly:
+
+```json
+{"destination": "https://example.org/orders"}
+```
+
+### `find`
+
+Grep controls, navigation and rows on the current page. Results include refs or row handles and a suggested next call.
+
+```json
+{"text": "export csv", "k": 8}
+```
+
+### `act`
+
+Perform one typed action on a ref from the latest snapshot.
+
+```json
+{"action": {"op": "click", "ref": "web-1:r3:n12"}}
+```
+
+Other operations include `type`, batch `fill`, `select_option`, `set_checked`, `select`, `expand`, `key`, `back`, `scroll`, `hover` and, on desktop surfaces, scoped `menu` dispatch. Potentially destructive or account-changing actions are refused by default; see [SECURITY.md](SECURITY.md).
+
+### `read_rows`
+
+Read typed rows from a collection. Use columns, filters, sort, grouping/measures, limits, visible or traverse scope, and continuation cursors for large populations.
+
+```json
+{"collection": "Orders", "columns": ["Order", "Total", "Date"], "where": {"Total": ">100"}, "sort": "Date desc", "limit": 20}
+```
+
+It also accepts one read-only SQL `SELECT`. Collection handles (for example `C1`) and normalized titles are table names; normalized snake-case column names are SQL columns.
+
+```json
+{"collection": "Orders", "sql": "SELECT strftime('%m', date) AS month, SUM(total) AS total FROM orders GROUP BY month", "scope": "traverse"}
+```
+
+Static multi-page populations are fetched same-origin with byte, time, concurrency and row caps. Incomplete results include a continuation cursor.
+
+### `run`
+
+Run sandboxed async JavaScript for multi-step reads. The QuickJS sandbox has no filesystem, network, process or direct DOM mutation access. It exposes whitelisted `open()`, `snapshot()`, `rows()`, same-origin `fetchRows()`, `checkpoint()`, `timeLeft()`, fill-only `act()` and read-only `page.evaluate()`.
+
+```json
+{"script": "const r = await rows('Orders', {columns:['Order','Total'], limit:5}); return r.rows;"}
+```
+
+`run` is present in the default `full` profile and hidden in the `small` profile.
+
+### `done`
+
+Finish the host task exactly once with a tagged result.
+
+```json
+{"result": {"answered": 308}}
+```
+
+When an output schema is configured, `done` validates the shape and reports answer-format notes.
+
+## Defaults and configuration
+
+User-facing defaults are intentionally conservative and low-cost:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `--profile full|small` | `full` | `full` includes sandboxed `run`; `small` hides it for small local models. |
+| `--goal-context on|off` | `on` | Exposes `context` and seeds goal/schema context supplied by a harness. |
+| `--answer-format on|off` | `on` | Emits deterministic exact-value, unit and shape hints. This is local and free. |
+| `--binder none|oracle:<file>` | `none` | Evidence binder plug-in; off until the learned binder ships. |
+| `--allow-actions` | off | Disables default action-refusal rules. Only use for disposable benchmark surfaces. |
+| `--safety-policy <json>` | unset | Loads a policy that disables or extends named rules globally, per surface kind or per app. |
+| `--allow-schemes` | `http,https` | URL schemes `open` and clicks may navigate to. |
+| `--allow-origins` | empty | Optional comma-separated web origins scope; empty allows every enabled http(s) origin. |
+| `--no-redact-passwords` | off | Disables exact-value redaction for secrets typed through the server. DOM password values are never extracted. |
+| `--storage-state <json>` | unset | Loads a Playwright storage state into the browser context. |
+| `--no-desktop` | off | Exposes only web surfaces. |
+| `--headed` | off | Shows the Chromium window. |
+| `--settle-ms` | `150` | Post-navigation/input settle time. |
+| `--run-timeout-seconds` | `100` | Wall-clock cap for one `run` script. |
+
+Benchmark-only flags such as `--start-url`, `--goal`, `--check`, `--task-id`, `--log`, `--max-calls`, `--answer-regex`, `--answer-schema` and `--net-log` remain accepted for harness compatibility. Harnesses should pass explicit profile/context/answer-format flags rather than relying on defaults.
+
+## Platform support
+
+- Web/Chromium: supported on macOS, Linux and Windows.
+- macOS accessibility surfaces: preview.
+- Windows UI Automation surfaces: planned; the experimental adapter requires the `windows` extra on Windows.
+
+## Security model
+
+The browser is the execution boundary for web pages. `run` is a QuickJS sandbox with memory, stack, operation, output and wall-clock limits. Static row fetching is same-origin only, manually checks redirects, caps response size/time/concurrency, and sends only browser-cookie values that match the target domain, path and Secure rule. Conservative click/form rules are on unless `--allow-actions` is explicitly passed. There is no telemetry. See [SECURITY.md](SECURITY.md) for the full model and reporting instructions.
+
+## Limitations
+
+- Chromium must be installed once with `grounder-mcp install-browser` or `python -m playwright install chromium`.
+- Extraction is accessibility/DOM based; heavily canvas-rendered interfaces may expose little structure.
+- Same-origin iframes are extracted; cross-origin iframe detail is limited.
+- Desktop accessibility support is platform-dependent and currently less mature than web support.
+- SQL is deliberately read-only and is translated to the local collection query engine, not a general database.
+- The learned evidence binder and learned ranker weights are not part of the beta package.
+
+## Benchmarks
+
+### Results coming soon
+
+## Development
+
+```bash
+uv sync
+uv run playwright install chromium
+uv run pytest -q -k "not live"
+uv build
+```
+
+Research, training, conversion and benchmark dependencies live in optional extras (`model`, `train`, `datasets-convert`, `baselines`, `demo`) or development dependency groups; they are not installed by `pip install grounder-mcp`.

@@ -6,7 +6,8 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-import torch
+
+torch = pytest.importorskip("torch")
 
 from grounder.data.dataset import GrounderDataset, collate
 from grounder.eval import rank, rank_model

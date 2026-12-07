@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import Error as PlaywrightError, TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
 from grounder import playwright_helper as ph
@@ -475,7 +475,16 @@ class BrowserSession:
             if not element.enabled:
                 raise ToolError("refused: the element is disabled")
             probe = self._locate(element, click_action=True)
-        self._guard(lambda: self._click_at(probe))
+        navigates = bool(element.href and not element.href.startswith(("#", "javascript:")))
+        if navigates:
+            with self.overhead("settle_ms"):
+                try:
+                    with self.page.expect_navigation(wait_until="load", timeout=10_000):
+                        self._guard(lambda: self._click_at(probe))
+                except PlaywrightTimeoutError:
+                    pass
+        else:
+            self._guard(lambda: self._click_at(probe))
         self._settle()
         return element
 

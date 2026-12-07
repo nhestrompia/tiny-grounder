@@ -6,6 +6,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+pytest.importorskip("torch", reason="training tests require the optional torch dependency")
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from grounder.baselines import exact

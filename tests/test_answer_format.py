@@ -311,7 +311,7 @@ def test_wrong_rating_scale_gets_nonblocking_done_note():
     core.close()
 
 
-def test_server_flag_default_follows_goal_context_but_explicit_off_wins():
+def test_server_flag_default_is_on_and_explicit_off_wins():
     from grounder_tool.server.mcp_app import parse_args
 
     auto = parse_args(["--goal-context", "on"])
@@ -319,7 +319,7 @@ def test_server_flag_default_follows_goal_context_but_explicit_off_wins():
     plain = parse_args([])
     assert auto.answer_format == "on" and auto.goal_context == "on"
     assert off.answer_format == "off"
-    assert plain.answer_format == "off" and plain.goal_context == "off"
+    assert plain.answer_format == "on" and plain.goal_context == "on"
 
 
 def test_embedded_snake_case_unit_names_are_generic_cues():

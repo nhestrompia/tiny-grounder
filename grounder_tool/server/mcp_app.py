@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import signal
+import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -274,7 +275,7 @@ def build_mcp(
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="tiny-grounder revisioned MCP server (stdio)")
+    parser = argparse.ArgumentParser(description="grounder-mcp revisioned MCP server (stdio)")
     parser.add_argument("--headed", action="store_true", help="show the browser window")
     parser.add_argument("--storage-state", default="", help="Playwright storage state JSON to load into the browser context")
     parser.add_argument(
@@ -310,8 +311,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--profile", choices=("full", "small"), default="full", help="tool profile; small hides the JavaScript run tool for small local models")
     parser.add_argument("--edge-ranker", default="rules", help="navigation edge ranker: rules or ettin:<model-dir> (default rules)")
     parser.add_argument("--binder", default="none", help="evidence binder: none or oracle:<labels.json> (default none)")
-    parser.add_argument("--goal-context", choices=("on", "off"), default="off", help="expose context and seed it from benchmark goal/schema (default off)")
-    parser.add_argument("--answer-format", choices=("on", "off"), default=None, help="surface deterministic answer-form hints and done notes (default: on when goal context is on, otherwise off)")
+    parser.add_argument("--goal-context", choices=("on", "off"), default="on", help="expose context and seed it from benchmark goal/schema (default on)")
+    parser.add_argument("--answer-format", choices=("on", "off"), default=None, help="surface deterministic answer-form hints and done notes (default on)")
     parser.add_argument("--current-date", default="", help="optional session current date supplied by the host task")
 
     # Benchmark harness arguments. `--log` selects harness accounting; the first five mirror demo.mcp_server.
@@ -358,11 +359,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     except ValueError as exc:
         parser.error(str(exc))
     if args.answer_format is None:
-        args.answer_format = "on" if args.goal_context == "on" else "off"
+        args.answer_format = "on"
     return args
 
 
+def install_browser() -> int:
+    """Install the Chromium runtime used by Playwright (never Google Chrome)."""
+    return subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"], check=False).returncode
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["install-browser"]:
+        return install_browser()
     args = parse_args(argv)
     logging.basicConfig(level=logging.INFO)
     schemes = tuple(part.strip() for part in args.allow_schemes.split(",") if part.strip()) or ("http", "https")

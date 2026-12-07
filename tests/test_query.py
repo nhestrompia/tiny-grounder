@@ -447,6 +447,8 @@ def test_format_result_compacts_rows_within_the_same_token_estimator():
 
 def load_capture(task: int, shot: int) -> Page:
     path = Path("runs/evidence/pages-all") / str(task) / f"{shot}.json"
+    if not path.exists():
+        pytest.skip("requires ignored runs/evidence/pages-all captures")
     return Page.from_dict(json.loads(path.read_text()))
 
 

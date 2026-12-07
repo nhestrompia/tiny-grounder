@@ -2,6 +2,8 @@ import json
 import random
 from pathlib import Path
 
+import pytest
+
 from grounder.data.pages import load_examples, write_examples
 from grounder.records import Element, Example, Page
 from tools.agentq_leakage import EvalKeys, audit_examples, norm_query
@@ -151,6 +153,10 @@ def test_resolve_action_target_remaps_changed_ids_and_rejects_ambiguity() -> Non
 def test_agentq_eval_keys_cover_entire_webarena_benchmark() -> None:
     from tools.agentq_leakage import eval_keys
 
+    required = [Path("runs/grounding/webarena-dev-examples.jsonl"),
+                Path("runs/webarena/webarena-verified/assets/dataset/webarena-verified.json")]
+    if not all(path.exists() for path in required):
+        pytest.skip("requires ignored WebArena evaluation artifacts")
     keys = eval_keys()
     assert keys.counts["webarena-task-definitions"]["queries"] > 0
     assert keys.counts["webarena-verified-dataset"]["queries"] > 700

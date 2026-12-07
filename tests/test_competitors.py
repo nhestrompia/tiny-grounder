@@ -388,7 +388,10 @@ def test_wdio_and_cdt_tool_inventories():
 def test_chromedriver_binary_pinned_layout():
     from demo.competitors import chromedriver_binary
     from demo.competitor_specs import CHROMEDRIVER_VERSION
-    path = chromedriver_binary()
+    try:
+        path = chromedriver_binary()
+    except RuntimeError as exc:
+        pytest.skip(str(exc))
     assert CHROMEDRIVER_VERSION in str(path)
     assert ".cache/competitors/chromedriver" in str(path)
     assert path.exists()
@@ -398,6 +401,10 @@ def test_compare_tasks_frozen_dev_only():
     import yaml
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]
+    required = [root / "runs/webarena/compare/selection.json", root / "runs/webarena/compare/tasks.yaml",
+                root / "runs/webarena/explore128/tasks.yaml"]
+    if not all(path.exists() for path in required):
+        pytest.skip("requires ignored runs/webarena compare artifacts")
     selection = json.loads((root / "runs/webarena/compare/selection.json").read_text())
     assert selection["seed"] == 20261206
     picked = [t["id"] for t in selection["tasks"]]

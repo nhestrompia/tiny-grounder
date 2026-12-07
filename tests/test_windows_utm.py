@@ -13,6 +13,9 @@ UTM = ROOT / "runs" / "windows" / "utm"
 SHELL_SCRIPTS = [UTM / "_common.sh", UTM / "connect.sh", UTM / "sync.sh", UTM / "run.sh"]
 POWERSHELL_SCRIPTS = [UTM / "bootstrap.ps1", UTM / "sync-guest.ps1"]
 
+UTM_MISSING = not UTM.is_dir()
+utm_artifact = pytest.mark.skipif(UTM_MISSING, reason="requires ignored runs/windows/utm artifacts")
+
 
 def find_pwsh() -> str | None:
     pwsh = os.environ.get("PWSH") or shutil.which("pwsh")
@@ -22,10 +25,12 @@ def find_pwsh() -> str | None:
     return pwsh
 
 
+@utm_artifact
 def test_shell_scripts_have_valid_bash_syntax() -> None:
     subprocess.run(["bash", "-n", *map(str, SHELL_SCRIPTS)], check=True)
 
 
+@utm_artifact
 def test_shell_scripts_pass_shellcheck_when_available() -> None:
     shellcheck = shutil.which("shellcheck")
     if shellcheck is None:
@@ -33,6 +38,7 @@ def test_shell_scripts_pass_shellcheck_when_available() -> None:
     subprocess.run([shellcheck, *map(str, SHELL_SCRIPTS)], check=True)
 
 
+@utm_artifact
 def test_powershell_scripts_parse_with_real_powershell_when_available(tmp_path: Path) -> None:
     pwsh = find_pwsh()
     if pwsh is None:
@@ -54,6 +60,7 @@ if ($errors.Count -gt 0) {
         subprocess.run([pwsh, "-NoLogo", "-NoProfile", "-File", str(harness), "-Path", str(script)], check=True)
 
 
+@utm_artifact
 def test_sshd_config_insert_stays_global_before_match_and_is_idempotent(tmp_path: Path) -> None:
     pwsh = find_pwsh()
     if pwsh is None:
@@ -93,6 +100,7 @@ Write-Output 'sshd-config-helper-ok'
     assert "sshd-config-helper-ok" in completed.stdout
 
 
+@utm_artifact
 def test_bootstrap_pins_and_verifies_only_official_artifacts() -> None:
     script = (UTM / "bootstrap.ps1").read_text(encoding="utf-8")
     assert "https://www.python.org/ftp/python/$pythonVersion/python-$pythonVersion-arm64.exe" in script
@@ -117,6 +125,7 @@ def test_generated_key_directory_is_gitignored() -> None:
     assert "/runs/" in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
 
 
+@utm_artifact
 def test_readme_contains_exact_one_guest_command_and_agent_sequence() -> None:
     readme = (UTM / "README.md").read_text(encoding="utf-8")
     command = "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\tg-bootstrap\\bootstrap.ps1"
@@ -127,6 +136,7 @@ def test_readme_contains_exact_one_guest_command_and_agent_sequence() -> None:
     assert "VM_USER=invented-local-user-name" in readme
 
 
+@utm_artifact
 def test_guest_sync_fails_closed_outside_dedicated_target() -> None:
     script = (UTM / "sync-guest.ps1").read_text(encoding="utf-8")
     assert "OrdinalIgnoreCase" in script
@@ -185,6 +195,7 @@ def test_latency_percentile_interpolates_deterministically() -> None:
     assert uia_live_check.percentile([10, 20, 30, 40], 95) == 38.5
 
 
+@utm_artifact
 def test_vm_env_parser_accepts_spaces_and_environment_precedence(tmp_path: Path) -> None:
     config = tmp_path / "vm.env"
     config.write_text("VM_NAME=Windows 11 ARM64\nVM_IP=192.168.64.99\nVM_USER=Invented User\nVM_PORT=2222\n", encoding="utf-8")
