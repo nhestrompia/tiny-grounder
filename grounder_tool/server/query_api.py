@@ -66,6 +66,18 @@ def _sql_visible_columns(data: dict[str, Any], sql_text: str) -> set[str] | None
 MAX_RESULT_LINKS = 50
 
 
+def _evidence_surfaces_before_rows(data: dict[str, Any]) -> dict[str, Any]:
+    """Keep compact binding/form metadata ahead of potentially large row payloads in serialized responses."""
+    ordered = {}
+    for key in ("coverage", "partial", "answerability", "warnings", "binding", "answer_format"):
+        if key in data:
+            ordered[key] = data[key]
+    for key, value in data.items():
+        if key not in ordered:
+            ordered[key] = value
+    return ordered
+
+
 class QueryOperationsMixin:
     # ---- typed query and traversal ---------------------------------------------------------
 
@@ -444,6 +456,7 @@ class QueryOperationsMixin:
         answer_format = self._answer_format_for_collection(merged, data, visible_columns)
         if answer_format is not None:
             data["answer_format"] = answer_format
+        data = _evidence_surfaces_before_rows(data)
         next_cursor = self._continuation_cursor(state, request, canonical, merged, traversal, data)
         return self._envelope(request.surface, state.revision, "query", data, next_cursor)
 

@@ -141,6 +141,14 @@ def _cell_format(row_key: str, cell: Any, typed: TValue, info: ColumnInfo, cues:
     if len(out) == 3 and typed.kind != "string":
         return None
     structured_dimension = isinstance(out.get("dimension"), dict) and bool(out["dimension"].get("preferred"))
+    if structured_dimension:
+        out["preferred"] = out["dimension"]["preferred"]
+    elif isinstance(out.get("rating"), dict) and "preferred" in out["rating"]:
+        out["preferred"] = out["rating"]["preferred"]
+    elif isinstance(out.get("quantity"), dict) and out["quantity"].get("preferred"):
+        out["preferred"] = out["quantity"]["preferred"]
+    elif isinstance(out.get("date"), dict) and out["date"].get("preferred"):
+        out["preferred"] = out["date"]["preferred"]
     if cues.get("exact_strings") and typed.kind == "string" and not structured_dimension:
         out["preferred"] = exact
     return out

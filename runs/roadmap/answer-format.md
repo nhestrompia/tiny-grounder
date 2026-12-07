@@ -69,14 +69,14 @@ With no cue, output contains exact text and typed metadata where relevant, but n
 
 ### `read_rows` / query responses
 
-When enabled, structured query responses include an `answer_format` object beside the unchanged rows. SQL query responses use the same path after mapping visible SQL output names back to source columns where possible.
+When enabled, structured query responses include an `answer_format` object beside the unchanged rows. SQL query responses use the same path after mapping visible SQL output names back to source columns where possible. In serialized responses the compact binding/form metadata is ordered before the potentially large row payload; row order and row values are unchanged.
 
 The object is compact:
 
 - global non-sensitive cues (`unit`, `unit_required`, `rating`, `exact_strings`, `date_format`);
 - up to eight relevant columns;
 - at most two example cells per column, with `example_count` when more evidence exists;
-- per-cell `exact`, typed value metadata, canonical forms and any deterministic preferred form.
+- per-cell `exact`, typed value metadata, canonical forms and any deterministic preferred form. When a typed cell has one deterministic preferred form, that form is also available as the cell's top-level `preferred` value so agents do not need to rediscover it inside type-specific nested metadata.
 
 The cap prevents the assistant from becoming a hidden second copy of large result sets.
 

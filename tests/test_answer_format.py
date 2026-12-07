@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from grounder.records import Cell, Collection, Page, Row
 from grounder_tool.server.answer_cues import detect_format_cues
 from grounder_tool.server.answer_format import analyze_collection, compact_answer_format
@@ -81,6 +83,7 @@ def test_inches_requested_against_cm_source_offers_converted_dimension():
     assert dimension["width"]["forms"]["in"] == "16 in"
     assert dimension["height"]["forms"]["in"] == "24 in"
     assert dimension["preferred"] == {"width": "16 in", "height": "24 in"}
+    assert entry(analysis, "dimensions")["preferred"] == {"width": "16 in", "height": "24 in"}
 
 
 def test_in_abbreviation_dimensions_are_recognized():
@@ -146,6 +149,8 @@ def test_rating_percent_or_raw_scale_preference_follows_generic_cues():
     raw_analysis = analyze_collection(make_collection(), "What is the rating out of 5 stars?")
     assert entry(percent_analysis, "rating")["rating"]["preferred"] == 65
     assert entry(raw_analysis, "rating")["rating"]["preferred"] == {"value": 3.25, "scale": 5}
+    assert entry(percent_analysis, "rating")["preferred"] == 65
+    assert entry(raw_analysis, "rating")["preferred"] == {"value": 3.25, "scale": 5}
 
 
 def test_exact_option_string_is_preserved_and_shortening_is_flagged():
@@ -230,6 +235,18 @@ def test_structured_and_sql_reads_surface_hints_without_changing_rows():
     assert "answer_format" in sql["data"]
     assert structured["data"]["rows"] == [["40.64 cm x 60.96 cm"]]
     assert sql["data"]["rows"] == [["40.64 cm x 60.96 cm"]]
+    core.close()
+
+
+def test_answer_format_precedes_rows_in_serialized_read_response():
+    schema = dimension_schema()
+    core = core_for(make_collection(), goal="Return dimensions in inches", schema=schema)
+    out = core.read_rows("c1", columns=["dimensions"], scope="visible")
+    data = out["data"]
+    assert list(data)[:2] == ["coverage", "partial"]
+    assert list(data).index("answer_format") < list(data).index("rows")
+    serialized = json.dumps(out)
+    assert serialized.find('"answer_format"') < serialized.find('"rows"')
     core.close()
 
 
