@@ -23,8 +23,19 @@ def slim_collection(collection: dict[str, Any] | None) -> dict[str, Any] | None:
         "complete": collection.get("complete"),
         "fields": [field.get("label") or field.get("id") for field in (collection.get("fields") or [])[:5]],
         "sample_refs": sample_refs[:2],
-        "read_rows_example": collection.get("read_rows_example"),
     }
+
+
+def _slim_first_row(first: dict[str, Any]) -> dict[str, Any]:
+    cells: dict[str, Any] = {}
+    for key, value in list((first.get("cells") or {}).items())[:3]:
+        if isinstance(value, dict):
+            if value.get("currency_symbol") and value.get("value") is not None:
+                value = f"{value['currency_symbol']}{value['value']}"
+            else:
+                value = value.get("text", value.get("value"))
+        cells[key] = value
+    return {key: value for key, value in {"key": first.get("key"), "cells": cells}.items() if value not in (None, "", {}, [])}
 
 
 def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
@@ -46,7 +57,10 @@ def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
         "changed": changed,
         "collection": slim_collection(data.get("collection")),
         "handles": {
-            "collections": post.get("collections", [])[:3],
+            "collections": [
+                item for item in post.get("collections", [])
+                if item.get("handle") != (data.get("collection") or {}).get("handle")
+            ][:2],
             "navigation": post.get("navigation", [])[:4],
             "controls": post.get("controls", [])[:4],
         },
@@ -54,10 +68,8 @@ def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
     }
     first = data.get("first_relevant_row")
     if first:
-        out["first_relevant_row"] = {
-            key: first.get(key) for key in ("key", "cells", "refs", "action_refs") if first.get(key) not in (None, "", {}, [])
-        }
-    for key in ("next_call", "interpreted_as", "candidates", "suggested_action", "matched_destination"):
+        out["first_relevant_row"] = _slim_first_row(first)
+    for key in ("interpreted_as", "candidates", "suggested_action", "matched_destination"):
         if data.get(key) not in (None, "", [], {}):
             out[key] = data[key]
     if data.get("requested_predicates"):

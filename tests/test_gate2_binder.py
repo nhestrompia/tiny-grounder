@@ -117,7 +117,7 @@ def test_read_rows_surfaces_compact_binding_without_hiding_raw_rows(tmp_path):
     assert binding["matches"][0]["row_key"] == "p1"
     assert binding["matches"][0]["fields"]["title"]["exact"] == "Included brush head"
     assert binding["output_shape"]["names"] == "exact full source titles"
-    assert out["normalized_plan"]["subgoal"] == "select exact rows"
+    assert "normalized_plan" not in out
     core.close()
 
 

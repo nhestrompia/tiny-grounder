@@ -147,9 +147,10 @@ def test_read_rows_natural_sort_and_string_projection_are_interpreted(web_core, 
     web_core.open(f"{nav_server}/skin")
     out = web_core.read_rows("Products", columns="Name", sort={"Price": "desc"}, limit=1)
     assert "error" not in out, out
-    assert out["normalized_plan"]["columns"] == ["Name".casefold()] or out["normalized_plan"]["columns"] == ["name"]
-    assert out["normalized_plan"]["sort"] == [{"column": "price", "direction": "desc"}]
-    assert any(note.get("reason") == "natural column/direction object" for note in out["normalized_plan"]["interpreted_as"])
+    assert "normalized_plan" not in out
+    assert out["data"]["scope"]["columns"] == ["name"]
+    assert out["data"]["sort"] == [{"key": "price", "direction": "desc", "type": "column"}]
+    assert any(note.get("reason") == "natural column/direction object" for note in out["data"]["interpreted_as"])
 
 
 def test_conflicting_sort_column_spellings_are_rejected():
@@ -165,5 +166,6 @@ def test_single_where_triple_and_sort_pair_are_interpreted(web_core, nav_server)
     web_core.open(f"{nav_server}/skin")
     out = web_core.read_rows("Products", where=["Price", "<", 20], sort=["Price", "desc"], limit=1)
     assert "error" not in out, out
-    assert out["normalized_plan"]["where"] == [["price", "lt", 20]]
-    assert out["normalized_plan"]["sort"] == [{"column": "price", "direction": "desc"}]
+    assert "normalized_plan" not in out
+    assert out["data"]["filters"] == [{"column": "price", "op": "lt", "value": 20}]
+    assert out["data"]["sort"] == [{"key": "price", "direction": "desc", "type": "column"}]

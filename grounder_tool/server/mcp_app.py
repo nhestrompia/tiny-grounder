@@ -11,6 +11,7 @@ structured content and prose copies of the same payload.
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import logging
 import os
@@ -45,6 +46,28 @@ CHECK_KEYS = ("url_contains", "url_regex", "text_contains", "text_not_contains",
 
 def dumps(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def compact_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Remove schema metadata that does not change valid model calls."""
+    if isinstance(schema, list):
+        return [compact_input_schema(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    out: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key == "title" or (key == "default" and value is None):
+            continue
+        if key == "anyOf" and isinstance(value, list):
+            options = [compact_input_schema(item) for item in value if item != {"type": "null"}]
+            if len(options) == 1:
+                merged = {k: v for k, v in schema.items() if k not in {"anyOf", "title"} and not (k == "default" and v is None)}
+                merged.update(options[0])
+                return compact_input_schema(merged)
+            out[key] = options
+            continue
+        out[key] = compact_input_schema(value)
+    return out
 
 
 def legacy_answer_value(answer: Any, schema: dict[str, Any] | None = None) -> Any:
@@ -237,8 +260,12 @@ def build_mcp(
         tools = [item for item in tools if item[1] != "run"]
     elif profile != "full":
         raise ValueError("profile must be full or small")
+    unstructured = {"structured_output": False} if "structured_output" in inspect.signature(FastMCP.add_tool).parameters else {}
     for fn, name, description in tools:
-        mcp.add_tool(fn, name=name, description=description)
+        mcp.add_tool(fn, name=name, description=description, **unstructured)
+        tool = mcp._tool_manager.get_tool(name)
+        if tool is not None:
+            tool.parameters = compact_input_schema(tool.parameters)
     return mcp, pool
 
 
