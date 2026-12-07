@@ -378,6 +378,15 @@ STATIC_COLLECTIONS_JS = r"""async ({urls, concurrency, maxBytes, maxRows}) => {
     return m ? parseFloat(m[1]) : null;
   }
 
+  function staticReviewCount(item) {
+    const node = [...item.querySelectorAll('.reviews-actions a,a[href*="#reviews"],a[href*="/review/"]')]
+      .find((candidate) => !staticHidden(candidate) && /(\d+)\s+reviews?\b/i.test(textOf(candidate)));
+    if (!node) return null;
+    const text = textOf(node).replace(/\s+/g, " ");
+    const count = text.match(/(\d+)\s+reviews?\b/i);
+    return count ? { text, value: parseInt(count[1], 10) } : null;
+  }
+
   function staticHref(node, baseUrl) {
     if (!node) return "";
     try { return new URL(node.getAttribute("href"), baseUrl).href; }
@@ -414,6 +423,8 @@ STATIC_COLLECTIONS_JS = r"""async ({urls, concurrency, maxBytes, maxRows}) => {
         state: { percent, of: 5 },
       });
     }
+    const reviewCount = staticReviewCount(item);
+    if (reviewCount) add("review_count", "Review Count", reviewCount.text, { value: reviewCount.value, unit: "reviews" });
     const author = item.querySelector('[class*="author"],[itemprop="author"]');
     if (author && textOf(author)) add("author", "Author", textOf(author).replace(/^(reviewed?\s+by|by|author)\s*:?\s*/i, ""));
     const date = item.querySelector("time,[class*='date']");
