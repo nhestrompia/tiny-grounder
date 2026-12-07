@@ -71,9 +71,12 @@ class RowVerdict:
     polarity: str = ""
     evidence_span: str = ""
     fields: dict[str, Any] = field(default_factory=dict)
+    abstain: bool = False
 
     def to_dict(self, *, compact: bool = False) -> dict[str, Any]:
         data = {key: value for key, value in asdict(self).items() if value not in ("", {}, None)}
+        if not self.abstain:
+            data.pop("abstain", None)
         if compact:
             data.pop("fields", None)
         return data
@@ -239,25 +242,29 @@ def merge_binding_results(results: list[BindingResult]) -> BindingResult:
     if len(results) == 1:
         return results[0]
     positive = [result for result in results if not result.abstain]
-    if not positive:
-        return results[0]
     rows: list[RowVerdict] = []
     required_columns: list[str] = []
     confidences: list[float] = []
-    for result in positive:
+    for result in results:
         rows.extend(result.rows)
-        confidences.append(float(result.confidence))
         for column in result.required_columns:
             if column not in required_columns:
                 required_columns.append(column)
-    base = positive[0]
-    complete = all(bool(result.population.get("complete", True)) for result in positive)
+        if not result.abstain:
+            confidences.append(float(result.confidence))
+    base = positive[0] if positive else results[0]
+    complete = all(bool(result.population.get("complete", True)) for result in results)
     population = _population_with_sufficiency(base.population, rows, complete=complete)
     abstentions = len(results) - len(positive)
     if abstentions:
         population["batch_abstentions"] = abstentions
+        population["sufficient"] = False
+    row_abstentions = sum(1 for row in rows if row.abstain)
+    if row_abstentions:
+        population["row_abstentions"] = row_abstentions
+        population["sufficient"] = False
     return BindingResult(
-        False,
+        not positive,
         rows=rows,
         required_columns=required_columns,
         population=population,
@@ -269,13 +276,16 @@ def merge_binding_results(results: list[BindingResult]) -> BindingResult:
 
 
 def binder_from_spec(spec: str, *, task_id: str = "") -> Binder | None:
-    """Construct a binder from `none` or `oracle:<labels.json>`."""
+    """Construct a binder from `none`, `oracle:<labels.json>`, or `model:<model-dir>`."""
     value = str(spec or "none")
     if value in {"", "none"}:
         return None
     if value.startswith("oracle:") and len(value) > len("oracle:"):
         return OracleBinder(value.removeprefix("oracle:"), task_id=task_id)
-    raise ValueError("binder must be none or oracle:<labels.json>")
+    if value.startswith("model:") and len(value) > len("model:"):
+        from grounder_tool.server.model_binder import ModelBinder
+        return ModelBinder(value.removeprefix("model:"))
+    raise ValueError("binder must be none, oracle:<labels.json>, or model:<model-dir>")
 
 
 def compact_binding(result: BindingResult) -> dict[str, Any]:
@@ -283,7 +293,8 @@ def compact_binding(result: BindingResult) -> dict[str, Any]:
     data = result.to_dict()
     rows = [RowVerdict(**row) for row in data.pop("rows", [])]
     included = [row for row in rows if row.include]
-    excluded = [row for row in rows if not row.include]
+    abstained = [row for row in rows if row.abstain]
+    excluded = [row for row in rows if not row.include and not row.abstain]
     out = {
         "abstain": result.abstain,
         "confidence": result.confidence,
@@ -295,9 +306,12 @@ def compact_binding(result: BindingResult) -> dict[str, Any]:
         "matches": [row.to_dict() for row in included[:MAX_SURFACE_MATCHES]],
         "match_count": len(included),
         "excluded_count": len(excluded),
+        "abstained_count": len(abstained),
     }
     if len(included) > MAX_SURFACE_MATCHES:
         out["matches_truncated"] = len(included) - MAX_SURFACE_MATCHES
     if excluded:
         out["excluded_sample"] = [row.to_dict(compact=True) for row in excluded[:MAX_SURFACE_EXCLUSIONS]]
+    if abstained:
+        out["abstained_sample"] = [row.to_dict(compact=True) for row in abstained[:MAX_SURFACE_EXCLUSIONS]]
     return {key: value for key, value in out.items() if value not in ("", [], {}, None)}

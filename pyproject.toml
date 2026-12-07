@@ -15,6 +15,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+binder = [
+    "onnxruntime>=1.18",
+    "tokenizers>=0.19",
+]
 model = [
     "onnxruntime>=1.18",
     "tokenizers>=0.19",
@@ -23,6 +27,7 @@ train = [
     "onnxruntime>=1.18",
     "tokenizers>=0.19",
     "torch>=2.4",
+    "transformers>=4.40",
     "onnx>=1.16",
     "pyyaml>=6",
     "rank-bm25>=0.2.2",

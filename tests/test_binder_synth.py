@@ -11,7 +11,7 @@ def by_key(records):
 def test_catalog_hard_near_miss_labels_exact_by_construction():
     rows = by_key(catalog_case(random.Random(3), 0))
     assert rows["target"]["label"]["include"] is True
-    expected_false = {"compatible", "accessory", "bundle", "expensive", "low_rating"}
+    expected_false = {"compatible", "offbrand", "other_product", "accessory", "bundle", "expensive", "low_rating"}
     assert {key for key, rec in rows.items() if rec["label"]["include"] is False} == expected_false
     assert rows["compatible"]["near_miss_type"] == "genuine_brand_vs_compatible"
     assert rows["accessory"]["near_miss_type"] == "product_vs_accessory"
@@ -63,7 +63,7 @@ def test_synthetic_count_never_truncates_a_group():
     def expected_size(index: int) -> int:
         if index % 17 == 16:
             return 2
-        return [6, 5, 3, 4, 4][index % 5]
+        return [8, 5, 3, 4, 4][index % 5]
 
     for group_id, rows in groups.items():
         index = int(group_id.rsplit(":", 1)[1])

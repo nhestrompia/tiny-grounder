@@ -62,13 +62,19 @@ def catalog_rows(rng: random.Random, brand: str, product: str, price_cap: int, r
     noun, aliases = PRODUCTS[product]
     alias = rng.choice(aliases)
     price = price_cap - rng.randint(2, 8)
+    other_product = rng.choice([name for name in PRODUCTS if name != product])
+    other_alias = rng.choice(PRODUCTS[other_product][1])
+    other_brand = rng.choice([name for name in BRANDS if name != brand])
+    genuine = rng.choice(["Genuine ", ""])
     rows = [
-        row("target", {"title": f"Genuine {brand} {alias} 2m", "price": price, "rating": rating_min + 0.4, "type": noun}),
-        row("compatible", {"title": f"Compatible with {brand} {alias} 2m", "price": price - 3, "rating": 4.8, "type": noun}),
-        row("accessory", {"title": f"{brand} {alias} carrying case", "price": price - 1, "rating": 4.7, "type": "accessory"}),
-        row("bundle", {"title": f"{brand} {alias} 2m bundle of 3", "price": price - 2, "rating": 4.6, "type": "bundle"}),
-        row("expensive", {"title": f"Genuine {brand} {alias} premium", "price": price_cap + 5, "rating": 4.9, "type": noun}),
-        row("low_rating", {"title": f"Genuine {brand} {alias} basic", "price": price - 4, "rating": rating_min - 0.5, "type": noun}),
+        row("target", {"title": f"{genuine}{brand} {alias} 2m", "price": price, "rating": rating_min + 0.4}),
+        row("compatible", {"title": f"Compatible with {brand} {alias} 2m", "price": price - 3, "rating": 4.8}),
+        row("offbrand", {"title": f"{other_brand} {alias} 2m", "price": price - 1, "rating": rating_min + 0.3}),
+        row("other_product", {"title": f"{brand} {other_alias}", "price": price - 1, "rating": rating_min + 0.2}),
+        row("accessory", {"title": f"{brand} {alias} carrying case", "price": price - 1, "rating": 4.7}),
+        row("bundle", {"title": f"{brand} {alias} 2m bundle of 3", "price": price - 2, "rating": 4.6}),
+        row("expensive", {"title": f"{brand} {alias} premium", "price": price_cap + 5, "rating": 4.9}),
+        row("low_rating", {"title": f"{brand} {alias} basic", "price": price - 4, "rating": rating_min - 0.5}),
     ]
     rng.shuffle(rows)
     return rows
@@ -81,7 +87,7 @@ def catalog_case(rng: random.Random, index: int) -> list[dict[str, Any]]:
         f"Find genuine {brand} {product} under ${price_cap} with at least {rating_min} stars; exclude accessories, compatible-only items, and bundles.",
         f"Which single genuine {brand} {product} cost less than ${price_cap} and have a rating of {rating_min} stars or higher?",
     ])
-    collection = {"label": "Search results", "kind": "catalog", "columns": ["title", "price", "rating", "type"]}
+    collection = {"label": "Search results", "kind": "catalog", "columns": ["title", "price", "rating"]}
     base = base_record("catalog_boundary", goal, collection, f"synth:catalog:{index}")
     out = []
     for item in catalog_rows(rng, brand, product, price_cap, rating_min):
@@ -89,6 +95,8 @@ def catalog_case(rng: random.Random, index: int) -> list[dict[str, Any]]:
         labels = {
             "target": (True, REASON_INCLUDE, ""),
             "compatible": (False, "compatible_not_genuine", "genuine_brand_vs_compatible"),
+            "offbrand": (False, "brand_mismatch", "genuine_brand_vs_compatible"),
+            "other_product": (False, "product_type_mismatch", "product_type_boundary"),
             "accessory": (False, "product_vs_accessory", "product_vs_accessory"),
             "bundle": (False, "bundle_not_single", "bundle_vs_single"),
             "expensive": (False, "price_above_threshold", "price_threshold"),

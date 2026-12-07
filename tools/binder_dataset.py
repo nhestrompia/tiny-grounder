@@ -14,6 +14,10 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Iterable
 
+from grounder_tool.server.binder_render import (
+    MAX_COVERAGE_CHARS, MAX_FIELD_CHARS, MAX_FIELDS, MAX_RENDER_CHARS,
+    display_value, number_value, render_input,
+)
 from tools.webarena import DATASET
 from tools.webarena_explore128 import iter_allowed_tasks, load_dev_split
 
@@ -28,10 +32,6 @@ GATE_EVAL_TASKS = {
     "wa-146", "wa-147", "wa-148", "wa-149", "wa-150",
     "wa-279", "wa-280", "wa-281", "wa-282", "wa-386", "wa-387", "wa-388",
 }
-MAX_FIELD_CHARS = 256
-MAX_FIELDS = 24
-MAX_RENDER_CHARS = 2048
-MAX_COVERAGE_CHARS = 384
 GROUP_NEGATIVE_CAP = 64
 
 PROVENANCE_RISK_RE = re.compile(
@@ -187,16 +187,6 @@ def value_parts(value: Any) -> list[Any]:
     return [value]
 
 
-def number_value(value: Any) -> float | None:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    text = str(value or "").strip().replace(",", "")
-    match = re.fullmatch(r"[$€£]?(-?\d+(?:\.\d+)?)", text)
-    return float(match.group(1)) if match else None
-
-
 def scalar_match(answer: Any, cell: Any) -> tuple[str, float] | None:
     answer_number, cell_number = number_value(answer), number_value(cell)
     if answer_number is not None and cell_number is not None:
@@ -242,15 +232,6 @@ def disambiguate_matches(rows: list[dict[str, Any]], answers: list[dict[str, Any
         else:
             ambiguous.add(key)
     return positive, ambiguous
-
-
-def display_value(value: Any) -> str:
-    if isinstance(value, dict):
-        for key in ("raw", "text", "value", "percent"):
-            if value.get(key) not in (None, ""):
-                return str(value[key])
-        return json.dumps(value, sort_keys=True, ensure_ascii=False)
-    return "" if value is None else str(value)
 
 
 def reconstruct_rows(data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -474,79 +455,6 @@ def dedupe_teacher_records(records: list[dict[str, Any]], audit: dict[str, Any])
     audit["conflicting_duplicate_rows_dropped"] = len(conflicts)
     return kept, audit
 
-
-
-def typed_value_text(value: Any) -> tuple[str, list[str]]:
-    if not isinstance(value, dict):
-        return display_value(value), []
-    scalar = next((value.get(key) for key in ("value", "percent", "raw", "text") if value.get(key) not in (None, "")), None)
-    if scalar is None:
-        return json.dumps(value, sort_keys=True, ensure_ascii=False), []
-    extras = []
-    currency = value.get("currency") or value.get("currency_symbol")
-    if currency:
-        extras.append(f"currency={currency}")
-    if value.get("scale") not in (None, ""):
-        extras.append(f"scale={value['scale']}")
-    if value.get("percent") not in (None, "") and value.get("percent") != scalar:
-        extras.append(f"percent={value['percent']}")
-    return display_value(scalar), extras
-
-
-def with_metadata(text: str, extras: list[str]) -> str:
-    return f"{text} ({', '.join(extras)})" if extras else text
-
-def render_value(value: Any) -> str:
-    if isinstance(value, dict):
-        pieces = []
-        text_value = str(value.get("text") or "")
-        if text_value:
-            pieces.append(text_value)
-        base, extras = typed_value_text(value.get("value"))
-        if base:
-            same_number = number_value(base) is not None and number_value(base) == number_value(text_value)
-            if text_value and (base == text_value or same_number):
-                pieces[0] = with_metadata(text_value, extras)
-            else:
-                pieces.append(with_metadata(base, extras))
-        if value.get("unit") not in (None, ""):
-            pieces.append(f"unit={value['unit']}")
-        if value.get("state"):
-            pieces.append("state=" + json.dumps(value["state"], sort_keys=True, ensure_ascii=False))
-        text = "; ".join(pieces) if pieces else display_value(value)
-    else:
-        text = display_value(value)
-    return re.sub(r"\s+", " ", text).strip()[:MAX_FIELD_CHARS]
-
-
-
-def render_coverage(coverage: dict[str, Any], *, max_chars: int = MAX_COVERAGE_CHARS) -> str:
-    compact = {}
-    for key, value in sorted((coverage or {}).items()):
-        if key in {"end_evidence", "ui"} or not isinstance(value, (str, int, float, bool, type(None))):
-            continue
-        if len(str(value)) <= 80:
-            compact[key] = value
-    return json.dumps(compact, sort_keys=True, ensure_ascii=False)[:max_chars] if compact else ""
-
-def render_input(record: dict[str, Any], *, max_chars: int = MAX_RENDER_CHARS) -> str:
-    columns = record.get("collection", {}).get("columns") or []
-    column_names = [str(col.get("id") or col.get("label") or col) if isinstance(col, dict) else str(col) for col in columns]
-    schema = f"collection {record.get('collection', {}).get('label', '')} ({record.get('collection', {}).get('kind', '')}); columns: " + ", ".join(column_names)
-    fields_map = record.get("row", {}).get("fields") or {}
-    ordered_fields, seen = [], set()
-    for column in column_names:
-        if column in fields_map:
-            ordered_fields.append((column, fields_map[column]))
-            seen.add(column)
-    ordered_fields.extend((column, value) for column, value in fields_map.items() if column not in seen)
-    fields = [f"{column}: {render_value(value)}" for column, value in ordered_fields[:MAX_FIELDS]]
-    output_schema = json.dumps(record.get("output_schema"), sort_keys=True, ensure_ascii=False) if record.get("output_schema") else ""
-    coverage = render_coverage(record.get("coverage") or {})
-    parts = [f"goal: {record.get('goal', '')}", f"subgoal: {record.get('subgoal', '')}", f"schema: {output_schema}",
-             schema, f"coverage: {coverage}", f"row key: {record.get('row', {}).get('key', '')} | " + " | ".join(fields)]
-    text = " [SEP] ".join(part for part in parts if part.strip())
-    return text[:max_chars]
 
 
 def validate_record(record: dict[str, Any]) -> None:

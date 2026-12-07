@@ -647,7 +647,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--grounder-profile", choices=("full", "small"), default="full",
                    help="grounder-mcp tool profile; small matches the local small-model bench (no run tool)")
     p.add_argument("--edge-ranker", default="rules", help="grounder navigation edge ranker: rules or ettin:<model-dir> (default rules)")
-    p.add_argument("--grounder-binder", default="none", help="grounder evidence binder: none or oracle:<labels.json> (default none)")
+    p.add_argument("--grounder-binder", default="none", help="grounder evidence binder: none, oracle:<labels.json>, or model:<model-dir> (default none)")
     p.add_argument("--grounder-context", choices=("on", "off"), default="off", help="expose/seed session goal context in grounder-mcp (default off)")
     p.add_argument("--grounder-answer-format", choices=("on", "off"), default="off", help="deterministic answer-form hints in grounder-mcp (default off)")
     args = p.parse_args(argv)

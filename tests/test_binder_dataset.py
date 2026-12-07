@@ -204,7 +204,7 @@ def test_renderer_compacts_coverage_so_row_evidence_remains_visible():
     rec["coverage"] = {"complete": True, "seen": 351, "total": 351, "end_evidence": "x" * 1000,
                        "ui": {"url": "y" * 1000}, "state": "loaded"}
     rendered = render_input(rec)
-    assert '"seen": 351' in rendered
+    assert "seen=351" in rendered
     assert "end_evidence" not in rendered and "ui" not in rendered
     assert "row key: 1" in rendered
 
@@ -215,3 +215,10 @@ def test_renderer_orders_row_fields_by_collection_schema():
     rec["row"]["fields"] = {"title": {"text": "Title", "value": "Title"}, "rating": {"text": "4", "value": 4}}
     rendered = render_input(rec)
     assert rendered.index("rating: 4") < rendered.index("title: Title")
+
+
+def test_renderer_token_types_mark_row_payload_as_second_segment():
+    from grounder_tool.server.binder_render import row_segment_token_types
+    sep = 102
+    ids = [101, 11, sep, 12, sep, 13, sep, 14, sep, 15, sep, 16, 17, sep]
+    assert row_segment_token_types(ids, sep) == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1]

@@ -310,7 +310,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--compat-v1", action="store_true", help="advertise the legacy surfaces/open/observe/find/act/wait_for/query/done tool surface")
     parser.add_argument("--profile", choices=("full", "small"), default="full", help="tool profile; small hides the JavaScript run tool for small local models")
     parser.add_argument("--edge-ranker", default="rules", help="navigation edge ranker: rules or ettin:<model-dir> (default rules)")
-    parser.add_argument("--binder", default="none", help="evidence binder: none or oracle:<labels.json> (default none)")
+    parser.add_argument("--binder", default="none", help="evidence binder: none, oracle:<labels.json>, or model:<model-dir> (default none)")
     parser.add_argument("--goal-context", choices=("on", "off"), default="on", help="expose context and seed it from benchmark goal/schema (default on)")
     parser.add_argument("--answer-format", choices=("on", "off"), default=None, help="surface deterministic answer-form hints and done notes (default on)")
     parser.add_argument("--current-date", default="", help="optional session current date supplied by the host task")

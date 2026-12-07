@@ -47,7 +47,7 @@ collection <label> (<kind>); columns: ... [SEP] coverage: ... [SEP]
 row key: ... | column: value | column: value | ...
 ```
 
-The row shape mirrors `BindingRequest` in `grounder_tool/server/binder.py`: row key, key quality, and per-column `text`/`value`/`unit`/`state` fields. Inference batches remain bounded by `BINDER_ROW_BATCH = 256`; training records stay one row per example so row batches can be rebatched by sequence length. Renderer limits are deterministic: at most 24 columns, 256 characters per field, 384 characters for the compacted coverage summary, and 2048 characters total. The binder protocol itself does not truncate field text, so these caps are part of the training/inference encoder adapter and must be kept together.
+The row shape mirrors `BindingRequest` in `grounder_tool/server/binder.py`: row key, key quality, and per-column `text`/`value`/`unit`/`state` fields. Inference batches remain bounded by `BINDER_ROW_BATCH = 256`; training records stay one row per example so row batches can be rebatched by sequence length. Renderer limits are deterministic: at most 24 columns, 256 characters per field, 160 characters for the compacted coverage summary, 384 for the goal, 192 each for subgoal/compacted output schema, 256 for collection schema, and 2048 characters total. Output schemas are rendered as compact type summaries rather than raw JSON. The binder protocol itself does not truncate field text, so these caps are part of the training/inference encoder adapter and must be kept together. Encoder token types mark the row payload as segment 1 and all goal/schema/collection/coverage context as segment 0, matching the cross-encoder's query-passage pretraining format.
 
 The intended model output is row selection and evidence sufficiency, not final answer formatting:
 
@@ -112,12 +112,13 @@ uv run python tools/binder_dataset.py split
 uv run python tools/binder_dataset.py build --synth-count 1200 --seed 20261207
 ```
 
-Current totals: **1,526 records**, **327 groups**.
+Current totals: **21,551 records**, **985 split-level collection groups**.
 
 | source | include | exclude | abstain | total | groups |
 |---|---:|---:|---:|---:|---:|
 | teacher/compare traces | 50 | 272 | 0 | 322 | 45 |
-| synthetic | 372 | 800 | 32 | 1204 | 282 |
+| synthetic | 427 | 1,037 | 38 | 1,502 | 324 |
+| LLM-labelled crawl | 3,533 | 12,404 | 3,790 | 19,727 | 616 |
 
 Teacher family balance is intentionally reported rather than smoothed away:
 
@@ -137,20 +138,20 @@ Synthetic near-miss counts:
 
 | near miss | count |
 |---|---:|
-| genuine brand vs compatible-only | 54 |
-| product vs accessory | 54 |
-| bundle vs single | 54 |
-| price threshold | 54 |
-| rating threshold | 54 |
-| review negation | 53 |
-| duplicate review row | 53 |
-| product boundary in orders | 53 |
-| file type near miss | 53 |
-| size threshold | 53 |
-| date threshold | 53 |
-| settings name near miss | 53 |
-| settings scope | 53 |
-| boolean state | 53 |
+| genuine brand vs compatible-only or off-brand product | 122 |
+| product-type boundary in catalog and order rows | 122 |
+| product vs accessory | 61 |
+| bundle vs single | 61 |
+| price threshold | 61 |
+| rating threshold | 61 |
+| review negation | 61 |
+| duplicate review row | 61 |
+| file type near miss | 61 |
+| size threshold | 61 |
+| date threshold | 61 |
+| settings name near miss | 61 |
+| settings scope | 61 |
+| boolean state | 61 |
 
 Approximate encoder-input token lengths, using the dataset's regex token approximation rather than a model-specific tokenizer:
 
@@ -360,7 +361,7 @@ uv run python tools/binder_llm_label.py parse \
 uv run python tools/binder_dataset.py build --synth-count 1200 --seed 20261207
 ```
 
-`response` may be an object or a JSON string containing the same object. `binder_dataset.py build` automatically includes `runs/binder/llm-records.jsonl` when it exists. `--synth-count` is a minimum target rather than a hard row count: generation never truncates a collection group, so the current synthetic build has 1,204 synthetic rows.
+`response` may be an object or a JSON string containing the same object. `binder_dataset.py build` automatically includes `runs/binder/llm-records.jsonl` when it exists. `--synth-count` is a minimum target rather than a hard row count: generation never truncates a collection group, so the current synthetic build has 1,502 synthetic rows.
 
 ## wa-26 Gate-4b check
 
