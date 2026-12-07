@@ -42,6 +42,10 @@ def test_leakage_fence_blocks_heldout_family_and_unknown_task():
 
 
 def test_computed_split_contains_gate_and_local_eval_families():
+    from pathlib import Path
+
+    if not (Path(__file__).resolve().parents[1] / "runs/webarena/split/split.json").exists():
+        pytest.skip("needs the local WebArena dev split (gitignored runs/ artifact)")
     split = build_split()
     assert split["heldout_eval_tasks"]["wa-26"]["family"] == "222"
     assert split["heldout_eval_tasks"]["wa-386"]["family"] == "1355"
