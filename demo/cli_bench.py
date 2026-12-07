@@ -75,7 +75,7 @@ ARM_CONFIGS = (*BENCH_CONFIGS, GROUNDER_MCP_CONFIG)
 
 def grounder_mcp_executable() -> str:
     """The installed console entry point, falling back to the repository venv when PATH is minimal."""
-    return shutil.which("grounder-mcp") or str(REPO / ".venv/bin/grounder-mcp")
+    return shutil.which("tiny-grounder") or str(REPO / ".venv/bin/tiny-grounder")
 
 
 @dataclass(frozen=True)

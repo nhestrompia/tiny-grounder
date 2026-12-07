@@ -2,7 +2,7 @@
 
 ## Scope
 
-`grounder-mcp` gives an MCP client controlled access to a local Chromium browser, extracted page structure, typed table reads, bounded actions and a sandboxed JavaScript helper. It is a local tool server: it does not authenticate users or expose a network service.
+`tiny-grounder` gives an MCP client controlled access to a local Chromium browser, extracted page structure, typed table reads, bounded actions and a sandboxed JavaScript helper. It is a local tool server: it does not authenticate users or expose a network service.
 
 ## Browser and action safety
 

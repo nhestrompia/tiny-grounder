@@ -1,5 +1,5 @@
 [project]
-name = "grounder-mcp"
+name = "tiny-grounder"
 version = "0.1.0b1"
 license = "MIT"
 readme = "README.md"
@@ -64,7 +64,7 @@ windows = [
 
 [project.scripts]
 grounder-tool = "grounder_tool.mcp:main"
-grounder-mcp = "grounder_tool.server.mcp_app:main"
+tiny-grounder = "grounder_tool.server.mcp_app:main"
 
 [dependency-groups]
 dev = [

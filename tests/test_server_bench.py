@@ -47,7 +47,7 @@ def test_grounder_mcp_arm_is_neutral_and_uses_entry_point(tmp_path: Path) -> Non
     assert "recommended sequence" not in lowered and "best sequence" not in lowered
     assert "no particular sequence" not in lowered
     argv = server_argv(task, GROUNDER_MCP_CONFIG, "", tmp_path, tmp_path / "run.server.jsonl", 80, True)
-    assert argv[0].endswith("grounder-mcp") and "--config" not in argv
+    assert argv[0].endswith("tiny-grounder") and "--config" not in argv
     assert argv[argv.index("--answer-schema") + 1] == json.dumps(schema, separators=(",", ":"))
     assert argv[argv.index("--storage-state") + 1].endswith("data/webarena/state-shopping.json")
     assert argv[argv.index("--net-log") + 1].endswith("run.net.jsonl")

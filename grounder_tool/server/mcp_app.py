@@ -1,7 +1,7 @@
 """MCP stdio binding for the revisioned tiny-grounder server.
 
-    grounder-mcp                              # headless web adapter
-    grounder-mcp --storage-state state.json   # pre-authenticated browser context
+    tiny-grounder                             # headless web adapter
+    tiny-grounder --storage-state state.json  # pre-authenticated browser context
 
 Every tool returns one compact JSON envelope as text: `{surface,revision,kind,data,next?}` on success
 or `{surface,revision,error:{code,detail,recovery?}}` on failure. The server does not return parallel
@@ -275,7 +275,7 @@ def build_mcp(
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="grounder-mcp revisioned MCP server (stdio)")
+    parser = argparse.ArgumentParser(description="tiny-grounder revisioned MCP server (stdio)")
     parser.add_argument("--headed", action="store_true", help="show the browser window")
     parser.add_argument("--storage-state", default="", help="Playwright storage state JSON to load into the browser context")
     parser.add_argument(
