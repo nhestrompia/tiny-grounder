@@ -198,6 +198,12 @@ def test_gold_bestseller_product_uses_only_requested_period():
 
 
 def test_dev_task_loader_uses_ledger_dev_scope():
+    from pathlib import Path
+
+    import pytest
+
+    if not Path("runs/gaps/ledger.json").exists() or not Path("runs/webarena/webarena-verified/assets/dataset/webarena-verified.json").exists():
+        pytest.skip("requires ignored binding ledger and WebArena dataset artifacts")
     tasks = load_dev_tasks()
     assert len(tasks) == 87
     assert {0, 111, 292, 388} <= {item.task_id for item in tasks}

@@ -80,4 +80,6 @@ def test_results_generation_requires_and_renders_official_scoreboard(tmp_path: P
 
 
 def test_frozen_smoke16_official_totals_match_reviewed_truth():
+    if not Path("runs/webarena/smoke16/scores.jsonl").exists():
+        pytest.skip("requires ignored runs/webarena/smoke16 artifacts")
     assert smoke16_arm_totals(Path("runs/webarena/smoke16")) == EXPECTED_SMOKE16

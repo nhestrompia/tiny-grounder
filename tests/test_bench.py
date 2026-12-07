@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import pytest
+
+pytest.importorskip("torch", reason="training tests require the optional torch dependency")
+
 from grounder.export import export_model_dir
 from grounder.model import Grounder
 from tools import bench

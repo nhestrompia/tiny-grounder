@@ -73,8 +73,9 @@ def test_detector_targets_decode_back_to_boxes():
     import math
 
     import numpy as np
-    import torch
+    import pytest
 
+    torch = pytest.importorskip("torch")
     from tools import ui_detector as det
 
     boxes = np.array([[100, 40, 180, 64], [600, 600, 624, 624]], np.float32)
@@ -89,7 +90,9 @@ def test_detector_targets_decode_back_to_boxes():
 
 def test_letterbox_keeps_aspect_and_scales_long_side():
     from PIL import Image
+    import pytest
 
+    pytest.importorskip("torch")
     from tools import ui_detector as det
 
     img, scale = det.letterbox(Image.new("RGB", (2048, 1024)))

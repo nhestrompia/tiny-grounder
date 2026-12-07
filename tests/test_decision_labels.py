@@ -2,6 +2,9 @@
 import json
 from pathlib import Path
 from types import SimpleNamespace
+import pytest
+
+pytest.importorskip("torch", reason="training tests require the optional torch dependency")
 
 from grounder.records import Element, Example, Page
 from tools.decision_labels import (

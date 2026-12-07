@@ -1,5 +1,8 @@
 """Next-step evaluation uses actual digest ids, goal history and pre-action URLs."""
 import json
+import pytest
+
+pytest.importorskip("torch", reason="training tests require the optional torch dependency")
 
 import numpy as np
 

@@ -20,6 +20,10 @@ def test_logged_action_shorthand_dispatches_once_and_stale_dispatches_zero():
 
 
 def test_smoke16_replay_coverage_counts_are_stable():
+    import pytest
+
+    if not Path("runs/webarena/smoke16/logs").is_dir():
+        pytest.skip("requires ignored runs/webarena/smoke16 artifacts")
     calls = read_calls(Path("runs/webarena/smoke16/logs"))
     acts = [call for call in calls if call.name == "act"]
     queries = [call for call in calls if call.name == "query"]

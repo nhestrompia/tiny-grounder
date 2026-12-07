@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from tools.model_oracle import (
     MODEL_SAVABLE,
     NECESSARY,
@@ -100,6 +102,8 @@ def test_exact_same_page_repeat_is_navigator_savable() -> None:
 
 def test_frozen_explore128_labels_cover_official_call_counts() -> None:
     root = Path("runs/webarena/explore128")
+    if not (root / "logs").is_dir() or not (root / "scores.jsonl").exists():
+        pytest.skip("requires ignored runs/webarena/explore128 artifacts")
     rows = load_attempts(root / "logs", root / "scores.jsonl")
     counts = {arm: sum(len(r) for r in rows.values() if r[0]["arm"] == arm) for arm in {"grounder", "pw-mcp"}}
     assert counts == {"grounder": 871, "pw-mcp": 734}
