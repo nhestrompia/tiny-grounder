@@ -1,20 +1,20 @@
-# grounder-mcp
+# tiny-grounder
 
-`grounder-mcp` is a structured, low-token browser tool for any MCP-capable agent. It reads web pages as typed navigation, controls and table collections instead of long accessibility dumps; reads rows with filters, aggregation or SQL; populates large static tables across pages; greps page content with `find`; and gives the agent stable, fail-closed refs for actions. It also supplies deterministic answer-format hints so final answers keep the units, exact strings and shapes found in the evidence.
+`tiny-grounder` is a structured, low-token browser tool for any MCP-capable agent. It reads web pages as typed navigation, controls and table collections instead of long accessibility dumps; reads rows with filters, aggregation or SQL; populates large static tables across pages; greps page content with `find`; and gives the agent stable, fail-closed refs for actions. It also supplies deterministic answer-format hints so final answers keep the units, exact strings and shapes found in the evidence.
 
 ## Quick start
 
 Requires Python 3.12. The first command downloads Playwright's Chromium browser (not Google Chrome):
 
 ```bash
-uvx grounder-mcp install-browser
+uvx tiny-grounder install-browser
 ```
 
 Or, in a virtual environment:
 
 ```bash
-pip install grounder-mcp
-grounder-mcp install-browser
+pip install tiny-grounder
+tiny-grounder install-browser
 ```
 
 The server speaks MCP over stdio. Configure one of the clients below, then ask the agent to open a page and call `snapshot`.
@@ -22,7 +22,7 @@ The server speaks MCP over stdio. Configure one of the clients below, then ask t
 ### Claude Code
 
 ```bash
-claude mcp add grounder -- uvx grounder-mcp
+claude mcp add grounder -- uvx tiny-grounder
 ```
 
 ### Codex
@@ -32,7 +32,7 @@ In `config.toml`:
 ```toml
 [mcp_servers.grounder]
 command = "uvx"
-args = ["grounder-mcp"]
+args = ["tiny-grounder"]
 ```
 
 ### Cursor or Claude Desktop
@@ -44,13 +44,13 @@ In the client's MCP JSON configuration:
   "mcpServers": {
     "grounder": {
       "command": "uvx",
-      "args": ["grounder-mcp"]
+      "args": ["tiny-grounder"]
     }
   }
 }
 ```
 
-If `uvx` is not on the client's PATH, use the absolute path printed by `which uvx`, or install the package into a virtual environment and point `command` at that environment's `grounder-mcp` executable.
+If `uvx` is not on the client's PATH, use the absolute path printed by `which uvx`, or install the package into a virtual environment and point `command` at that environment's `tiny-grounder` executable.
 
 ## Tool reference
 
@@ -179,7 +179,7 @@ The browser is the execution boundary for web pages. `run` is a QuickJS sandbox 
 
 ## Limitations
 
-- Chromium must be installed once with `grounder-mcp install-browser` or `python -m playwright install chromium`.
+- Chromium must be installed once with `tiny-grounder install-browser` or `python -m playwright install chromium`.
 - Extraction is accessibility/DOM based; heavily canvas-rendered interfaces may expose little structure.
 - Same-origin iframes are extracted; cross-origin iframe detail is limited.
 - Desktop accessibility support is platform-dependent and currently less mature than web support.
@@ -194,7 +194,7 @@ same browser. Tokens, time and calls are per task, averaged over the 11 tasks ot
 
 | tool | success | input tokens | time | tool calls |
 |---|---:|---:|---:|---:|
-| **grounder-mcp** | **83%** (10/12) | **138k** | **37 s** | **10.0** |
+| **tiny-grounder** | **83%** (10/12) | **138k** | **37 s** | **10.0** |
 | Chrome DevTools MCP 1.15.0 | 67% (8/12) | 319k | 76 s | 14.0 |
 | Playwright MCP 0.0.86 | 58% (7/12) | 351k | 88 s | 12.5 |
 | Playwright MCP 0.0.86 (`--snapshot-mode none`) | 58% (7/12) | 209k | 45 s | 14.5 |
@@ -213,4 +213,4 @@ uv run pytest -q -k "not live"
 uv build
 ```
 
-Research, training, conversion and benchmark dependencies live in optional extras (`model`, `train`, `datasets-convert`, `baselines`, `demo`) or development dependency groups; they are not installed by `pip install grounder-mcp`.
+Research, training, conversion and benchmark dependencies live in optional extras (`model`, `train`, `datasets-convert`, `baselines`, `demo`) or development dependency groups; they are not installed by `pip install tiny-grounder`.
