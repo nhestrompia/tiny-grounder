@@ -82,6 +82,42 @@ def test_two_review_blocks_form_a_complete_typed_collection_with_lossless_conten
     assert cell(first, "date").text == "3/4/24"
 
 
+def test_product_review_counts_are_typed_and_break_rating_ties_in_sql(extract):
+    page = extract("collection_product_review_counts")
+    products = next(c for c in page.collections if c.kind == "cards")
+    rows = {cell(row, "title").text: row for row in products.rows}
+    beta_count = cell(rows["Beta Vest"], "review_count")
+    assert beta_count is not None
+    assert beta_count.value == 7
+    assert beta_count.unit == "reviews"
+    result = execute_sql(
+        products,
+        "SELECT title, review_count FROM c1 ORDER BY rating DESC, review_count DESC LIMIT 1",
+        handle="C1",
+        title=products.label,
+    )
+    assert result["rows"] == [["Beta Vest", 7]]
+
+
+def test_static_product_extraction_preserves_review_count_columns(browser_page):
+    from urllib.parse import quote
+
+    from grounder_tool.server.web_js import STATIC_COLLECTIONS_JS
+
+    html = (FIXTURES / "collection_product_review_counts.html").read_text(encoding="utf-8")
+    url = "data:text/html;charset=utf-8," + quote(html)
+    browser_page.goto("about:blank")
+    fetched = browser_page.evaluate(
+        STATIC_COLLECTIONS_JS,
+        {"urls": [url], "concurrency": 1, "maxBytes": 200_000, "maxRows": 100},
+    )
+    collection = fetched[0]["collections"][0]
+    beta = next(row for row in collection["rows"] if row["key"] == "202")
+    count = next(cell for cell in beta["cells"] if cell["column"] == "review_count")
+    assert count["value"] == 7
+    assert count["unit"] == "reviews"
+
+
 def test_sql_reads_do_not_truncate_long_cells():
     long_text = "x" * 900 + " exact-tail"
     collection = Collection(

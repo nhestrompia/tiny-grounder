@@ -252,3 +252,34 @@ def test_repeated_same_state_failure_becomes_unsupported_with_alternative():
     assert second["error"]["recovery"]["alternatives"]
     assert adapter.dispatch_count == 2
     core.close()
+
+
+def test_modal_block_is_undispatched_and_has_recovery_guidance():
+    class ModalAdapter(ActionAdapter):
+        def resolve(self, surface, node_id):
+            return {"enabled": True, "modal_owner": False, "visible": True}
+
+    adapter = ModalAdapter(action_page(), action_page())
+    core, ref, revision = core_and_ref(adapter)
+    result = compat_v1.act_action(core, "s-1", revision, {"click": ref})
+    assert result["error"]["code"] == "modal_blocked"
+    assert result["error"]["recovery"]["dispatched"] is False
+    assert "wait for it to close" in result["error"]["recovery"]["action"]
+    assert adapter.dispatch_count == 0
+
+
+def test_repeated_modal_block_is_marked_as_a_loop():
+    class ModalAdapter(ActionAdapter):
+        def resolve(self, surface, node_id):
+            return {"enabled": True, "modal_owner": False, "visible": True}
+
+    adapter = ModalAdapter(action_page(), action_page())
+    core, ref, revision = core_and_ref(adapter)
+    first = compat_v1.act_action(core, "s-1", revision, {"click": ref})
+    second = compat_v1.act_action(core, "s-1", revision, {"click": ref})
+    assert first["error"]["code"] == "modal_blocked"
+    assert second["error"]["code"] == "modal_blocked"
+    assert second["error"]["recovery"]["repeated_failure"] is True
+    assert second["error"]["recovery"]["failure_count"] == 2
+    assert "do not retry it unchanged" in second["error"]["recovery"]["action"]
+    assert adapter.dispatch_count == 0

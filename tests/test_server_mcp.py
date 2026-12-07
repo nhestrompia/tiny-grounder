@@ -288,6 +288,8 @@ def test_query_traverse_two_fixture_pages(mcp_client, fixture_server):
     assert data["coverage"]["pages"] == 2
     assert data["coverage"]["stop_reason"] == "no_next"
     assert data["coverage"]["complete"] is True
+    assert data["links"]["101"] == f"{fixture_server}/alpha.html"
+    assert data["links"]["102"] == f"{fixture_server}/beta.html"
 
 
 def test_query_continuation_max_pages_one_makes_progress(mcp_client, fixture_server):

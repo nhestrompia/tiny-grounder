@@ -320,6 +320,27 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         recovery["dispatched"] = False
         return ServerError(exc.code, exc.detail, recovery)
 
+    @staticmethod
+    def _validation_failure_key(surface: str, revision: int, action: dict[str, Any]) -> tuple[str, int, str]:
+        identity = json.dumps(action, sort_keys=True, default=str)
+        return surface, revision, f"validation:{identity}"
+
+    def _record_validation_failure(self, surface: str, revision: int, action: dict[str, Any], exc: ServerError) -> ServerError:
+        key = self._validation_failure_key(surface, revision, action)
+        previous = self._action_failures.get(key)
+        count = int((previous or {}).get("count", 0)) + 1
+        self._action_failures[key] = {"code": exc.code, "count": count}
+        if count < 2 or not previous or previous.get("code") != exc.code:
+            return exc
+        recovery = dict(exc.recovery) if isinstance(exc.recovery, dict) else {}
+        base_action = str(recovery.get("action") or "change strategy or report the step blocked")
+        recovery.update({
+            "repeated_failure": True,
+            "failure_count": count,
+            "action": f"{base_action}; the same validated action has already failed without dispatch, so do not retry it unchanged",
+        })
+        return ServerError(exc.code, exc.detail, recovery)
+
     def _refresh_action_page(self, state: SurfaceState, adapter: SurfaceAdapter) -> Page:
         """Extract the immediate pre-dispatch state without treating change itself as proof of target loss."""
         candidate = adapter.extract(state.id)
@@ -639,10 +660,12 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             try:
                 state, spec, before_page, adapter, node, resolution = self._prepare_action(surface, revision, action)
             except ServerError as exc:
-                raise self._undispatched_error(exc) from exc
+                undispatched = self._undispatched_error(exc)
+                raise self._record_validation_failure(surface, revision, action, undispatched) from exc
             except AdapterError as exc:
                 raise ServerError(exc.code, exc.detail, {"dispatched": False}) from exc
             outcome = self._dispatch_with_failure_accounting(state, adapter, spec, node, resolution)
+            self._action_failures.pop(self._validation_failure_key(surface, revision, action), None)
             page, surface_closed, pending = self._post_dispatch_page(surface, state, before_page, spec["op"])
             if pending is not None:
                 return pending

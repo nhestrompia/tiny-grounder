@@ -694,6 +694,15 @@
     return null;
   }
 
+  function reviewCountInfo(card) {
+    const node = [...card.querySelectorAll('.reviews-actions a,a[href*="#reviews"],a[href*="/review/"]')]
+      .find((candidate) => isVisible(candidate) && /(\d+)\s+reviews?\b/i.test(nodeText(candidate)));
+    if (!node) return null;
+    const text = nodeText(node).replace(/\s+/g, " ");
+    const count = text.match(/(\d+)\s+reviews?\b/i);
+    return count ? { node, text, value: parseInt(count[1], 10) } : null;
+  }
+
   function firstControl(root, selector) {
     return root.querySelector ? root.querySelector(selector) : null;
   }
@@ -1270,6 +1279,10 @@
     if (rating && (rating.value !== null || rating.text)) {
       const node = card.querySelector(".rating-result") || (radioGroupInfo(card) || { radios: [] }).radios[0] || card;
       add("rating", "Rating", node, rating.text, { value: rating.value, unit: "stars", state: rating.state });
+    }
+    const reviewCount = reviewCountInfo(card);
+    if (reviewCount) {
+      add("review_count", "Review Count", reviewCount.node, reviewCount.text, { value: reviewCount.value, unit: "reviews" });
     }
     const authorNode = card.querySelector('[class*="author"],[itemprop="author"]');
     if (authorNode && isVisible(authorNode)) {

@@ -6,6 +6,7 @@ import pytest
 
 from grounder.records import Cell, Collection, Element, Page, Row
 from grounder_tool.server.core import GrounderCore
+from grounder_tool.server.query_api import QueryOperationsMixin, QueryRequest
 from grounder_tool.server.traverse import rediscover_collection
 from grounder_tool.query import QueryError
 
@@ -494,3 +495,30 @@ def test_page_change_wait_tolerates_transient_document_before_collection_repaint
     assert result["data"]["coverage"]["complete"] is True
     assert result["data"]["coverage"]["seen"] == 6
     core.close()
+
+
+def test_incomplete_sql_traversal_returns_copyable_coverage_guidance():
+    adapter = ScriptedAdapter(positional_pages("cards"))
+    core = GrounderCore(adapter)
+    result = core.read_rows("Orders", sql="SELECT customer FROM orders", scope="traverse", max_pages=1)
+    assert "error" not in result, result
+    data = result["data"]
+    assert data["coverage"]["complete"] is False
+    guidance = data["coverage_guidance"]
+    call = guidance["next_call"]
+    assert call["tool"] == "read_rows"
+    assert call["arguments"]["cursor"] == guidance["cursor"] == data["continuation"]["cursor"]
+    assert call["arguments"]["sql"] == "SELECT customer FROM orders"
+    assert call["arguments"]["scope"] == "traverse"
+    assert "complete population coverage" in guidance["action"]
+    core.close()
+
+
+def test_broad_partial_coverage_guidance_recommends_narrowing_before_exhaustion():
+    request = QueryRequest(
+        surface="s-1", collection="Orders", columns=None, where=None, group_by=None, measures=None,
+        sort=None, limit=None, scope="traverse", cursor=None, max_pages=1, collection_match=None,
+    )
+    guidance = QueryOperationsMixin._continuation_guidance(request, "cursor-1", {"coverage": {"total": 100, "seen": 2}})
+    assert "narrow" in guidance["action"]
+    assert guidance["next_call"]["arguments"]["cursor"] == "cursor-1"

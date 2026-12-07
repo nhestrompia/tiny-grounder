@@ -6,7 +6,7 @@ import json
 import re
 from dataclasses import asdict, dataclass, replace
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from grounder.records import Collection, Page
 from grounder_tool.pager import pager_next, pager_prev
@@ -60,6 +60,9 @@ def _sql_visible_columns(data: dict[str, Any], sql_text: str) -> set[str] | None
         if str(column.get("sql") or "").casefold() in output_names or str(column.get("id") or "").casefold() in output_names
     }
     return visible or None
+
+
+MAX_RESULT_LINKS = 50
 
 
 class QueryOperationsMixin:
@@ -285,6 +288,26 @@ class QueryOperationsMixin:
         coverage["complete"] = bool(coverage.get("complete")) and bool(traversal.get("complete", True))
         return {key: value for key, value in coverage.items() if not key.startswith("_")}
 
+    @staticmethod
+    def _result_links(page: Page, merged: Collection, row_keys: list[Any]) -> dict[str, str]:
+        rows = {str(row.key): row for row in merged.rows}
+        links: dict[str, str] = {}
+        for item in row_keys:
+            if len(links) >= MAX_RESULT_LINKS:
+                break
+            keys = item if isinstance(item, list) else [item]
+            for key in keys:
+                if len(links) >= MAX_RESULT_LINKS:
+                    break
+                row = rows.get(str(key))
+                if row is None or str(key) in links:
+                    continue
+                title = next((cell for cell in row.cells if cell.column == "title" and cell.href), None)
+                cell = title or next((candidate for candidate in row.cells if candidate.href), None)
+                if cell is not None:
+                    links[str(key)] = urljoin(page.url, cell.href)
+        return links
+
     def _query_data(
         self,
         page: Page,
@@ -319,7 +342,32 @@ class QueryOperationsMixin:
         data["scope"]["max_pages"] = request.max_pages
         data["scope"]["traverse_row_limit"] = DEFAULT_TRAVERSE_ROW_LIMIT
         data["population"] = population_info(merged, result, traversal)
+        links = self._result_links(page, merged, result.row_keys)
+        if links:
+            data["links"] = links
+            if len(links) >= MAX_RESULT_LINKS:
+                data["links_note"] = "at most the first 50 returned row keys are linked; narrow or limit the query for complete row actions"
         return data
+
+    @staticmethod
+    def _continuation_guidance(request: QueryRequest, cursor: str, data: dict[str, Any]) -> dict[str, Any]:
+        coverage = data.get("coverage") or {}
+        total = coverage.get("total")
+        seen = coverage.get("seen", 0)
+        broad = isinstance(total, int) and isinstance(seen, int) and total > 0 and seen / total < 0.25
+        arguments = {"collection": request.collection, "scope": "traverse", "cursor": cursor, "max_pages": request.max_pages}
+        if request.sql:
+            arguments["sql"] = request.sql
+        for key in ("columns", "where", "group_by", "measures", "sort", "limit"):
+            value = getattr(request, key)
+            if value not in (None, [], {}):
+                arguments[key] = value
+        action = (
+            "the population is broad; narrow it with the site's filters or search before continuing unless the task requires exhaustive coverage"
+            if broad else
+            "continue this cursor only if the task requires complete population coverage; otherwise report that the evidence is non-definitive"
+        )
+        return {"cursor": cursor, "next_call": {"tool": "read_rows", "arguments": arguments}, "action": action}
 
     def _continuation_cursor(
         self,
@@ -342,6 +390,7 @@ class QueryOperationsMixin:
                 "created_revision": state.revision,
             })
             data["continuation"] = {"cursor": cursor, "reason": traversal.get("end_evidence")}
+            data["coverage_guidance"] = self._continuation_guidance(request, cursor, data)
             return cursor
         if request.cursor:
             self.cursors.discard(request.cursor)

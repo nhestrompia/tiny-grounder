@@ -234,7 +234,14 @@ def _validate_resolution(
     if not resolution.get("enabled", False):
         raise ServerError("disabled", "the target is disabled", {"action": "choose an enabled control"})
     if not resolution.get("modal_owner", True):
-        raise ServerError("modal_blocked", "a modal dialog owns input and does not contain this target")
+        raise ServerError(
+            "modal_blocked",
+            "a modal dialog owns input and does not contain this target",
+            {
+                "dispatched": False,
+                "action": "inspect the dialog with a fresh snapshot; use a control inside it, wait for it to close, or report the action blocked instead of retrying the same ref",
+            },
+        )
     return resolution
 
 
