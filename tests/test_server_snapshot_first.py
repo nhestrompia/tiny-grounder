@@ -172,7 +172,9 @@ def test_open_destination_path_applies_verified_sort_and_returns_fresh_row_ref(w
     sort = next(item for item in data["requested_predicates"] if item["type"] == "sort")
     assert sort["satisfied"] is True
     assert data["active_sort"] == ["Price desc"]
+    assert data["breadcrumb"] == ["Skin Care"]
     assert data["collection"]["name"] == "Products"
+    assert data["collection"]["headers"] == ["Name", "Price"]
     assert data["first_relevant_row"]["cells"]["Name"] == "Alpha"
     assert data["next_call"]["tool"] == "read_rows"
 

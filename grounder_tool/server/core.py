@@ -24,6 +24,8 @@ from grounder_tool.server.snapshot import compact_post_state
 from grounder_tool.server.snapshot_first import SnapshotOperationsMixin
 from grounder_tool.server.population_cache import StaticPopulationCache
 from grounder_tool.server.query_api import QueryOperationsMixin
+from grounder_tool.server.receipts import receipt_headers
+from grounder_tool.server.semantic import navigation_edges
 from grounder_tool.server.diff import diff_pages
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.find import FindService
@@ -301,6 +303,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             surface_info = next((item for item in self._sync_surfaces() if item["id"] == sid), {"id": sid})
             page = state.page
             destination = {"title": page.title if page else surface_info.get("title", ""), "url": page.url if page else surface_info.get("url", "")}
+            if page is not None:
+                destination.update(self._arrival_location(state, page, navigation_edges(page, state)))
+                if headers := receipt_headers(next(iter(page.collections), None)):
+                    destination["headers"] = headers
             return self._envelope(sid, state.revision, "open", {"surface": surface_info, "destination": destination, "view": view})
 
         return self._call("", impl)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 import threading
@@ -9,7 +10,9 @@ import pytest
 
 from demo.browser import Task
 from demo.cli_bench import GROUNDER_MCP_CONFIG, build_prompt, parse_arm, server_argv, server_log_has_summary
-from grounder_tool.server.mcp_app import parse_args
+from grounder_tool.server.core import GrounderCore
+from grounder_tool.server.errors import DONE_ARGUMENT_CONFLICT
+from grounder_tool.server.mcp_app import build_mcp, parse_args
 from test_server_mcp import FixtureHandler, SyncMCP, call
 
 
@@ -119,3 +122,99 @@ def test_benchmark_schema_rejection_is_logged_terminal(fixture_server, tmp_path:
     assert summary["reason"] == "done" and summary["done_called"] is True
     assert summary["answer_ok"] is False and summary["success"] is False
     assert json.loads(summary["answer"])["task_type"] == "NAVIGATE"
+
+
+class EmptyAdapter:
+    name = "web"
+    capabilities = {}
+    capability_notes = {}
+
+    def list_surfaces(self):
+        return []
+
+    def close(self):
+        return None
+
+
+def direct_call(name: str, arguments: dict) -> dict:
+    core = GrounderCore([EmptyAdapter()])
+    mcp, pool = build_mcp(core, profile="full")
+    try:
+        result = asyncio.run(mcp.call_tool(name, arguments))
+        blocks = result[0] if isinstance(result, tuple) else result
+        texts = [part.text for part in blocks if getattr(part, "type", "") == "text"]
+        assert len(texts) == 1
+        return json.loads(texts[0])
+    finally:
+        pool.shutdown()
+        core.close()
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        ({"answer": False}, {"type": "answered", "value": False}),
+        ({"result": {"completed": True}}, {"type": "completed"}),
+        (
+            {"answer": {"b": 2, "a": 1}, "result": {"type": "answered", "value": {"a": 1, "b": 2}}},
+            {"type": "answered", "value": {"a": 1, "b": 2}},
+        ),
+        (
+            {"answer": None, "result": {"answered": None}},
+            {"type": "answered", "value": None},
+        ),
+    ],
+)
+def test_done_accepts_single_or_exactly_agreeing_payloads(arguments: dict, expected: dict) -> None:
+    out = direct_call("done", arguments)
+    assert "error" not in out, out
+    assert out["data"]["result"] == expected
+
+
+@pytest.mark.parametrize(
+    ("answer", "result"),
+    [
+        (False, {"type": "answered", "value": 0}),
+        (True, {"type": "answered", "value": 1}),
+        ("correct", {"completed": True}),
+    ],
+)
+def test_done_rejects_conflicting_answer_and_result(answer, result) -> None:
+    out = direct_call("done", {"answer": answer, "result": result})
+    assert out["error"]["code"] == DONE_ARGUMENT_CONFLICT
+    assert out["error"]["recovery"]["retry"]["tool"] == "done"
+
+
+def test_done_explicit_null_answer_alone_remains_invalid() -> None:
+    out = direct_call("done", {"answer": None})
+    assert out["error"]["code"] == "invalid_result"
+
+
+def test_benchmark_done_argument_conflict_is_retryable_and_not_terminal(fixture_server, tmp_path: Path) -> None:
+    log = tmp_path / "conflict.server.jsonl"
+    args = (
+        "--start-url", f"{fixture_server}/collection_reviews.html", "--check", '{"url_regex":"."}',
+        "--log", str(log), "--no-desktop", "--settle-ms", "20",
+    )
+    client = SyncMCP(extra_args=args).start()
+    try:
+        conflict = call(client, "done", {"result": {"completed": True}, "answer": "correct"})
+        assert conflict["error"]["code"] == DONE_ARGUMENT_CONFLICT
+        retry = conflict["error"]["recovery"]["retry"]["arguments"]
+        assert retry == {"answer": "correct"}
+        ordinary = call(client, "snapshot")
+        assert "error" not in ordinary, ordinary
+        accepted = call(client, "done", retry)
+        assert "error" not in accepted, accepted
+        assert accepted["data"]["result"] == {"type": "answered", "value": "correct"}
+    finally:
+        client.close()
+    events = [json.loads(line) for line in log.read_text().splitlines()]
+    calls = [event for event in events if event["type"] == "call"]
+    summaries = [event for event in events if event["type"] == "summary"]
+    assert len(summaries) == 1
+    summary = summaries[0]
+    assert [event["name"] for event in calls] == ["done", "snapshot", "done"]
+    assert calls[0]["is_error"] is True
+    assert summary["reason"] == "done" and summary["done_called"] is True
+    assert json.loads(summary["answer"]) == "correct"

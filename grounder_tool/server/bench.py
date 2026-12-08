@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from grounder.records import Page
+from grounder_tool.server.errors import DONE_ARGUMENT_CONFLICT
 from grounder_tool.server.serialization import jsonable
 
 RESULT_LOG_CHARS = 4000
@@ -276,7 +277,7 @@ class BenchRecorder:
                 self.image_tokens += -(-image["width"] * image["height"] // IMAGE_PX_PER_TOKEN) if image["width"] else 0
                 event.update(image)
             self._log(event)
-            if name == "done":
+            if name == "done" and (payload.get("error") or {}).get("code") != DONE_ARGUMENT_CONFLICT:
                 self.done_called = True
                 self._record_done_answer(payload, args)
                 self.finish("done")
