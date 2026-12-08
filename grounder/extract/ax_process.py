@@ -153,17 +153,26 @@ class AXHelper:
 
     def run(self, target: list[str], binary: Path = AXDUMP, timeout: float = 30.0) -> dict[str, Any]:
         """Run one request through the persistent helper, falling back to a one-shot where safe."""
+        result, _metadata = self.run_detailed(target, binary=binary, timeout=timeout)
+        return result
+
+    def run_detailed(self, target: list[str], binary: Path = AXDUMP, timeout: float = 30.0) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Run one request and return `(result, helper metadata)`.
+
+        The metadata side channel carries cache generation/hit information without changing the JSON schema
+        of the underlying dump or action result. One-shot fallbacks have no persistent cache metadata.
+        """
         binary = binary or self.binary
         if binary != self.binary:
             # A caller overriding the binary gets the one-shot path; the helper is bound to its own binary.
-            return run_axdump(target, binary, timeout)
+            return run_axdump(target, binary, timeout), {}
         is_action = "--act" in target
         with self._lock:
             proc = self._proc if self._proc is not None and self._proc.poll() is None else None
             if proc is None:
                 proc = self._start_helper_locked(timeout)
             if proc is None:
-                return run_axdump(target, binary, timeout)
+                return run_axdump(target, binary, timeout), {}
 
             payload = json.dumps(target).encode("utf-8") + b"\n"
             deadline = time.monotonic() + timeout
@@ -188,9 +197,10 @@ class AXHelper:
                     ) from exc
                 # Nothing of this request reached the helper (or the operation is read-only), so a single
                 # one-shot retry cannot repeat a mutation.
-                return run_axdump(target, binary, timeout)
+                return run_axdump(target, binary, timeout), {}
 
             if reply["ok"] is True:
-                return reply["result"]
+                metadata = reply.get("cache")
+                return reply["result"], dict(metadata) if isinstance(metadata, dict) else {}
             # Ordinary structured application error: the helper is healthy and stays alive.
             raise AxdumpError(reply["error"], reply["code"])

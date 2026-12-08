@@ -72,6 +72,7 @@ def ax_action_arguments(
     expected: dict[str, Any] | None = None,
     window_title: str = "",
     pid: int | None = None,
+    cache_walk: str = "",
 ) -> list[str]:
     """Build the axdump action invocation for one already validated desktop action."""
     op = str(action.get("op", ""))
@@ -97,6 +98,8 @@ def ax_action_arguments(
         args.extend(["--window-title", window_title])
     if node_id:
         args.extend(["--node", node_id])
+    if cache_walk:
+        args.extend(["--cache-walk", cache_walk])
     expected = expected or {}
     if expected.get("tag") is not None:
         args.extend(["--expected-tag", str(expected.get("tag") or "")])
@@ -142,11 +145,12 @@ def run_ax_action(
     timeout: float = 10.0,
     window_title: str = "",
     pid: int | None = None,
+    cache_walk: str = "",
     *,
     runner: Callable[..., dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Perform one AX action through the Swift binary and return its small JSON result."""
-    target = ax_action_arguments(app, action, node_id, expected, window_title, pid)
+    target = ax_action_arguments(app, action, node_id, expected, window_title, pid, cache_walk)
     return (runner or run_axdump)(target, binary=binary, timeout=timeout)
 
 
