@@ -5,6 +5,7 @@ import json
 import re
 import tempfile
 from collections import Counter
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -210,7 +211,7 @@ LIVE_RETRIEVAL = {25: ("live-reviews", rating_limited_reviews), 43: ("live-grid"
 
 
 @contextmanager
-def prepare_web(task: Task, root: Path):
+def prepare_web(task: Task, root: Path, *, oracle_setup: Callable[[Path, dict[str, Any], Any], Path | None] | None = None):
     from playwright.sync_api import Error, sync_playwright
 
     tid = int(task.id.removeprefix("wa-"))
@@ -273,6 +274,7 @@ def prepare_web(task: Task, root: Path):
                 prompt, verify, oracle, "live-target" if expected_url else oracle_kind,
                 start_url=start_url, storage_state=storage,
                 start_attempt=Attempt(answer=negative, final_url=page.url, done=True),
+                relevance_oracle=oracle_setup(Path(temp), config, page) if oracle_setup else None,
             )
         finally:
             browser.close()

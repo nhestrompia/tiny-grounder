@@ -96,6 +96,7 @@ def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[s
     """Return compact matches and copyable next calls; near matches beat an empty answer."""
     query_text = str(text or "").strip()
     query = RelevanceQuery(query_text)
+    oracle = state.relevance_oracle.for_page(page) if state.relevance_oracle else None
     nav_edges = navigation_edges(page, state)
     entries = discover_paths(nav_edges)
     edge_by_node = {entry.edge.node_id: entry for entry in entries if entry.edge.node_id}
@@ -150,19 +151,27 @@ def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[s
     for source_order, (candidate, relevance) in enumerate(zip(candidates, scores)):
         aliases = candidate.aliases
         tier = max(relevance.tier, max((query.exact_tier(alias) for alias in aliases), default=0))
-        if not tier and not relevance.hits:
-            continue
-        strong = bool(tier >= 2 or relevance.label_hits or (candidate.row is not None and relevance.hits == len(query.terms)))
+        lexical = bool(tier or relevance.hits)
         element = candidate.element
+        cue = None if lexical else query_text
+        boosted = bool(oracle and (
+            (element is not None and oracle.element(element, query=cue))
+            or (candidate.entry is not None and oracle.edge(candidate.entry.edge, query=cue))
+            or (candidate.row is not None and candidate.collection is not None
+                and oracle.row(candidate.collection, candidate.row, query=cue))
+        ))
+        if not lexical and not boosted:
+            continue
+        strong = lexical and bool(tier >= 2 or relevance.label_hits or (candidate.row is not None and relevance.hits == len(query.terms)))
         focused = int(bool(element and element.focused))
         active_region = int(bool(element and element.active_region))
         interactive = int(bool(candidate.entry is not None or (element and element.enabled and element.role not in STATIC_ROLES)))
-        key = (-tier, -relevance.bm25, -int(strong), -focused, -active_region, -interactive, source_order)
+        key = (not boosted, -tier, -relevance.bm25, -int(strong), -focused, -active_region, -interactive, source_order)
         ranked.append((key, candidate, relevance, tier, strong))
 
     ranked.sort(key=lambda item: item[0])
     if any(strong for _key, _candidate, _relevance, _tier, strong in ranked):
-        ranked = [item for item in ranked if item[4] or item[3] > 0]
+        ranked = [item for item in ranked if not item[0][0] or item[4] or item[3] > 0]
 
     names = semantic_collection_names(page)
     handles = {collection_id: handle for handle, collection_id in state.handles.items()}

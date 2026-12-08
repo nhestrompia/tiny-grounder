@@ -28,6 +28,7 @@ from grounder_tool.server.navigation_model import (
     verify_destination,
 )
 from grounder_tool.server.refs import SurfaceState, fingerprint_page, ref_for_element
+from grounder_tool.server.relevance_oracle import RelevanceOracle
 from grounder_tool.server.safety import SafetyPolicy
 from grounder_tool.server.semantic import (
     NavigationEdge,
@@ -540,17 +541,20 @@ class DestinationNavigator:
         edges: list[NavigationEdge],
         path: tuple[str, ...],
         attempted: set[str],
+        oracle: RelevanceOracle | None = None,
     ) -> tuple[RankedEdge | None, list[RankedEdge], list[RankedEdge]]:
         unattempted = [item for item in self.ranker.rank(target, edges, path) if self._edge_key(item.edge) not in attempted]
         suggestions = [item for item in unattempted if not item.dispatchable][:MAX_AMBIGUITY_CANDIDATES]
         ranked = [item for item in unattempted if item.dispatchable]
         if not ranked:
             return None, [], suggestions
-        best_score = ranked[0].score
-        tied = [item for item in ranked if item.score == best_score]
+        preferred = [item for item in ranked if oracle and oracle.edge(item.edge)]
+        eligible = preferred or ranked
+        best_score = eligible[0].score
+        tied = [item for item in eligible if item.score == best_score]
         if len(tied) > 1 and not self._same_target_equivalent(tied):
             return None, tied[:MAX_AMBIGUITY_CANDIDATES], suggestions
-        return ranked[0], [], suggestions
+        return eligible[0], [], suggestions
 
     @staticmethod
     def _discovery_key(edge: NavigationEdge) -> tuple[str, str, str]:
@@ -854,11 +858,17 @@ class DestinationNavigator:
             ranking_edges = self._ranking_edges(edges, walk.active_scope)
             target = self._target_segment(effective_destination, ranking_edges)
             final_target = effective_destination.final if canonical_label(target) == effective_destination.canonical_final else target
-            chosen, ambiguous, suggestions = self._choose_edge(final_target, ranking_edges, effective_destination.path, walk.attempted)
+            oracle = state.relevance_oracle.for_page(walk.page) if state.relevance_oracle else None
+            chosen, ambiguous, suggestions = self._choose_edge(
+                final_target, ranking_edges, effective_destination.path, walk.attempted, oracle,
+            )
             if ambiguous:
                 return self._ambiguous_result(walk, arrival, ambiguous)
             if chosen is None:
                 exploration = self._exploration_edges(edges, walk.attempted, walk.page, effective_destination)
+                if oracle:
+                    query = " ".join(effective_destination.path)
+                    exploration.sort(key=lambda edge: not oracle.edge(edge, query=query))
                 if not exploration:
                     visible_matches = [edge for edge in edges if canonical_label(effective_destination.final) in edge.canonical]
                     candidate_edges = visible_matches or [item.edge for item in suggestions]

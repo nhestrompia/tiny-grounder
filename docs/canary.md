@@ -120,6 +120,43 @@ total input tokens and total wall time across successful and failed attempts by 
 `null` when the measurement is missing or no task passes. The wall clock covers the CLI attempt, not task setup
 or teardown. Dry runs report controls separately and never contribute to arm metrics.
 
+### Measure the relevance ceiling
+
+Use `--arm tiny-grounder-oracle` with the same agent, task IDs, time limit, and call limit as `tiny-grounder`.
+The oracle arm defaults to the nine annotated tasks. Use `--arm tiny-grounder-oracle --list` to get their IDs,
+then pass those IDs to the baseline run. For example, after the shop is free:
+
+```sh
+uv run python -m tools.canary --arm tiny-grounder-oracle --surface web \
+  --agent "$CANARY_AGENT" --webarena-root "$WEBARENA_ROOT"
+```
+
+The arm passes a private, temporary match file to the same server with `--relevance-oracle`. The server is
+unchanged when you omit this flag. The oracle retains matching items first in an over-budget `snapshot`,
+promotes observed matches in `find`, and prefers matching edges that `open` already allows. Rows can match
+in `snapshot` and `find`. The oracle does not change `read_rows` filters, sort order, or SQL results. It
+does not fill extraction gaps, change budgets or safety rules, or add answer text.
+
+Check matcher coverage separately from the verifier dry run. This command reports which targets the
+extractors expose at the start and on later read-only views. It does not start an agent, edit a document,
+or execute the fixture's menu command.
+
+```sh
+uv run python -m tools.canary_oracle --surface web --webarena-root "$WEBARENA_ROOT"
+uv run python -m tools.canary_oracle --surface macos
+```
+
+The coverage check accepts `--task`, `--axdump`, and `--fixture`. Keep the match file, WebArena reference
+values, and oracle traces out of git and out of training data. See the [leakage audit](leakage.md).
+
+For kill gate 1, compare the same completed attempt set in both arms. Success gain is the oracle success
+rate minus the baseline success rate, in percentage points. For each cost, compute
+`1 - oracle_cost_per_success / baseline_cost_per_success`. The gate passes if success rises by at least
+5 percentage points or if input tokens or wall time per verified success fall by at least 15%. The other
+metrics must not regress. A missing cost or a zero baseline cost cannot establish a reduction. If setup
+or verifier errors prevent a paired comparison, or a missing metric prevents the no-regression check,
+report the gate as inconclusive rather than a pass.
+
 For a failed attempt, inspect its local trace before assigning a root cause. The default class is provisional
 `action or planning error`. The other classes are `missing structure`, `bad budget compression`, and
 `paraphrase or icon miss`. Setup and verifier errors are separate from agent failures.

@@ -26,6 +26,7 @@ from grounder_tool.server.bench import BenchRecorder
 from grounder_tool.server.binder import GoalContext, binder_from_spec
 from grounder_tool.server import compat_v1 as compat_v1_ops
 from grounder_tool.server.core import GrounderCore, Safety
+from grounder_tool.server.relevance_oracle import RelevanceOracle
 from grounder_tool.server.safety import SafetyPolicy
 from grounder_tool.server.static_population import DEFAULT_POPULATION_TIME_BUDGET_SECONDS
 from grounder_tool.server.traverse import (
@@ -331,6 +332,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--compat-v1", action="store_true", help="advertise the legacy surfaces/open/observe/find/act/wait_for/query/done tool surface")
     parser.add_argument("--profile", choices=("full", "small"), default="full", help="tool profile; small hides the JavaScript run tool for small local models")
     parser.add_argument("--edge-ranker", default="rules", help="navigation edge ranker: rules or ettin:<model-dir> (default rules)")
+    parser.add_argument("--relevance-oracle", help="evaluation-only JSON file with relevance matchers")
     parser.add_argument("--binder", default="none", help="evidence binder: none, oracle:<labels.json>, or model:<model-dir> (default none)")
     parser.add_argument("--goal-context", choices=("on", "off"), default="on", help="expose context and seed it from benchmark goal/schema (default on)")
     parser.add_argument("--answer-format", choices=("on", "off"), default=None, help="surface deterministic answer-form hints and done notes (default on)")
@@ -448,6 +450,7 @@ def main(argv: list[str] | None = None) -> int:
         binder=binder,
         session_context=initial_context,
         answer_format=args.answer_format == "on",
+        relevance_oracle=RelevanceOracle.load(args.relevance_oracle),
     )
     recorder = None
     if args.log:

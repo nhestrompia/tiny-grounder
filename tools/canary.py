@@ -18,6 +18,8 @@ from typing import Any, Literal
 REPO = Path(__file__).resolve().parents[1]
 Failure = Literal["missing structure", "bad budget compression", "paraphrase or icon miss", "action or planning error"]
 FAILURE_CLASSES = ("missing structure", "bad budget compression", "paraphrase or icon miss", "action or planning error")
+ORACLE_ARM = "tiny-grounder-oracle"
+GROUNDER_ARMS = {"tiny-grounder", "grounder", ORACLE_ARM}
 
 
 @dataclass(frozen=True)
@@ -61,6 +63,7 @@ class Prepared:
     targets: tuple[Target, ...] = ()
     axdump: Path | None = None
     start_attempt: Attempt = Attempt()
+    relevance_oracle: Path | None = None
 
 
 class Unavailable(RuntimeError):
@@ -154,7 +157,7 @@ def run_arm(task: Task, ready: Prepared, *, arm: str, agent: Any, out: Path,
     from demo.browser import Task as BrowserTask
     from demo.mcp_server import CONFIG_HINTS
 
-    config = bench.GROUNDER_MCP_CONFIG if arm in {"tiny-grounder", "grounder"} else arm
+    config = bench.GROUNDER_MCP_CONFIG if arm in GROUNDER_ARMS else arm
     rid = bench.new_launch_id(bench.run_id(agent, config, task.id, 1, arm))
     log = out / f"{rid}.server.jsonl"
     with tempfile.TemporaryDirectory(prefix="canary-agent-") as temp:
@@ -187,6 +190,10 @@ def run_arm(task: Task, ready: Prepared, *, arm: str, agent: Any, out: Path,
             environment = "Use only the provided task windows. Do not open other documents or change preferences."
             environment += ' Use done(result={"completed": true}) after changing the task state.'
         hint = CONFIG_HINTS.get(config, "")
+        if arm == ORACLE_ARM:
+            if ready.relevance_oracle is None:
+                raise Unavailable("No relevance annotations for this task.")
+            argv += ["--relevance-oracle", str(ready.relevance_oracle)]
         prompt = (
             f"{ready.prompt}\n\n{environment}\n"
             f"Use only the tools from the {bench.SERVER_NAME} MCP server. Do not use other tools. {hint}"
@@ -239,15 +246,17 @@ def main(argv: list[str] | None = None) -> int:
     if argv[:1] == ["--serve-native"]:
         from tools.canary_desktop import serve_native
 
-        encoded, log, task_id, max_calls, axdump = argv[1:]
+        encoded, log, task_id, max_calls, axdump = argv[1:6]
+        native = argparse.ArgumentParser()
+        native.add_argument("--relevance-oracle", type=Path)
         serve_native(tuple(Target(**target) for target in json.loads(encoded)), Path(log), task_id, int(max_calls),
-                     Path(axdump) if axdump else None)
+                     Path(axdump) if axdump else None, native.parse_args(argv[6:]).relevance_oracle)
         return 0
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--surface", choices=("web", "macos", "windows"), action="append")
     parser.add_argument("--task", action="append", help="task ID, repeatable")
-    parser.add_argument("--arm", choices=("tiny-grounder", "grounder", *COMPETITOR_CONFIGS), default="tiny-grounder")
+    parser.add_argument("--arm", choices=("tiny-grounder", "grounder", ORACLE_ARM, *COMPETITOR_CONFIGS), default="tiny-grounder")
     parser.add_argument("--agent", help="claude:<model> or codex:<model>. Required outside dry runs.")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--list", action="store_true", help="list tasks without setup or agent access")
@@ -257,8 +266,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=int, default=360)
     parser.add_argument("--max-calls", type=int, default=60)
     args = parser.parse_args(argv)
+    oracle_enabled = args.arm == ORACLE_ARM
+    if oracle_enabled:
+        from tools.canary_oracle import ANNOTATED_TASKS, prepare_native_oracle, write_web_annotations
+
     tasks = [task for task in task_set()
-             if (not args.surface or task.surface in args.surface) and (not args.task or task.id in args.task)]
+             if (not args.surface or task.surface in args.surface) and (not args.task or task.id in args.task)
+             and (not oracle_enabled or task.id in ANNOTATED_TASKS)]
     if not tasks or (args.task and set(args.task) != {task.id for task in tasks}):
         parser.error("task selection contains an unknown or excluded ID")
     if args.list:
@@ -275,7 +289,7 @@ def main(argv: list[str] | None = None) -> int:
 
         if not args.agent:
             parser.error("--agent is required for an agent run")
-        if args.arm not in {"tiny-grounder", "grounder"} and any(task.surface != "web" for task in tasks):
+        if args.arm not in GROUNDER_ARMS and any(task.surface != "web" for task in tasks):
             parser.error("existing comparator arms support only web tasks; select --surface web")
         try:
             agent = parse_agent(args.agent)
@@ -290,8 +304,11 @@ def main(argv: list[str] | None = None) -> int:
 
     def setup(task: Task) -> AbstractContextManager[Prepared]:
         if task.surface == "web":
+            if oracle_enabled and not args.dry_run:
+                return prepare_web(task, args.webarena_root.resolve(), oracle_setup=write_web_annotations)
             return prepare_web(task, args.webarena_root.resolve())
-        return prepare_desktop(task, args.axdump, args.fixture)
+        prepared = prepare_desktop(task, args.axdump, args.fixture)
+        return prepare_native_oracle(task, prepared) if oracle_enabled and not args.dry_run else prepared
 
     parent = REPO / "runs" / "canary"
     parent.mkdir(exist_ok=True)
