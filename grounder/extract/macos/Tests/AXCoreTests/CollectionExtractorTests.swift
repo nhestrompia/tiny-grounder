@@ -152,3 +152,37 @@ final class CollectionExtractorTests: XCTestCase {
         XCTAssertEqual(state["checked"], .bool(true))
     }
 }
+
+extension CollectionExtractorTests {
+    /// Regression: base axdump resolved element-valued AXValue references when extracting cell
+    /// text (Notes exposes note cells this way). A cell whose only text lives behind an
+    /// element-valued AXValue must resolve to the referenced element's title/value, matching base.
+    func testCellTextResolvesElementValuedAXValue() {
+        let provider = FakeProvider()
+        let inner = FakeNode(["AXRole": "AXStaticText", "AXValue": "referenced note text",
+                              "AXChildren": [AnyObject]()])
+        let cell = FakeNode(["AXRole": "AXCell", "AXValue": inner, "AXChildren": [AnyObject]()])
+        let row = FakeNode(["AXRole": "AXRow", "AXChildren": [cell]])
+        let table = FakeNode(["AXRole": "AXTable", "AXRows": [row], "AXChildren": [row]])
+        let extractor = makeExtractor(provider)
+        let collection = extractor.extract(table, axRole: "AXTable", index: 0)
+        XCTAssertEqual(collection?.rows[0].cells[0].text, "referenced note text")
+    }
+
+    /// Regression: a static text element whose AXValue is an element reference resolves through
+    /// the reference, exactly as base valueString did; scalar AXValue still wins over AXTitle.
+    func testStaticTextElementValuedAndScalarPrecedence() {
+        let provider = FakeProvider()
+        let target = FakeNode(["AXRole": "AXStaticText", "AXTitle": "via reference",
+                               "AXChildren": [AnyObject]()])
+        let leafRef = FakeNode(["AXRole": "AXStaticText", "AXValue": target, "AXChildren": [AnyObject]()])
+        let leafScalar = FakeNode(["AXRole": "AXStaticText", "AXValue": "scalar wins",
+                                   "AXTitle": "title loses", "AXChildren": [AnyObject]()])
+        // nested 3 levels inside the cell, matching Notes interior structure
+        let group2 = FakeNode(["AXRole": "AXGroup", "AXChildren": [leafRef, leafScalar]])
+        let group1 = FakeNode(["AXRole": "AXGroup", "AXChildren": [group2]])
+        let cell = FakeNode(["AXRole": "AXCell", "AXChildren": [group1]])
+        let extractor = makeExtractor(provider)
+        XCTAssertEqual(extractor.cellText(cell), "via reference scalar wins")
+    }
+}

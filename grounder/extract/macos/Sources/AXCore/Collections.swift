@@ -34,9 +34,8 @@ public enum NodeAttrs {
 
     public static func children(_ attrs: [String: Any]) -> [AnyObject] { nodes(attrs, "AXChildren") }
 
-    /// String conversion matching the live valueString semantics: plain strings, attributed strings,
-    /// numbers, and — for element-valued attributes — the element's title or value is NOT resolved here
-    /// (the live walker resolves it through the provider; collection extraction never relies on it).
+    /// Scalar string conversion: plain strings, attributed strings and numbers. Element references
+    /// are resolved by CollectionExtractor.resolvedValueString, which needs provider access.
     public static func valueString(_ attrs: [String: Any], _ name: String) -> String? {
         guard let raw = attrs[name] else { return nil }
         if let value = raw as? String { return value }
@@ -105,6 +104,21 @@ public final class CollectionExtractor {
         return attrs
     }
 
+    /// Full base valueString semantics: scalars plus one-level resolution of element-valued
+    /// attributes through the referenced element's AXTitle or AXValue.
+    public func resolvedValueString(_ attrs: [String: Any], _ name: String) -> String? {
+        guard let raw = attrs[name] else { return nil }
+        if let value = raw as? String { return value }
+        if let value = raw as? NSAttributedString { return value.string }
+        if let value = raw as? NSNumber { return value.stringValue }
+        if let element = raw as? AnyObject, !(raw is NSNumber) && !(raw is NSString) {
+            let target = attrsOf(element)
+            if let title = NodeAttrs.string(target, "AXTitle") { return title }
+            return NodeAttrs.valueString(valueMergedAttrs(element), "AXValue")
+        }
+        return nil
+    }
+
     func isSecure(_ attrs: [String: Any]) -> Bool {
         isSecureTextRole(NodeAttrs.string(attrs, "AXRole"), subrole: NodeAttrs.string(attrs, "AXSubrole"))
     }
@@ -132,7 +146,7 @@ public final class CollectionExtractor {
         if isSecure(base) { return [] }
         if NodeAttrs.string(base, "AXRole") == "AXStaticText" {
             let attrs = valueMergedAttrs(node)
-            guard let text = NodeAttrs.valueString(attrs, "AXValue") ?? NodeAttrs.string(attrs, "AXTitle"), !text.isEmpty else { return [] }
+            guard let text = resolvedValueString(attrs, "AXValue") ?? NodeAttrs.string(attrs, "AXTitle"), !text.isEmpty else { return [] }
             return [collapse(text, limit: maxTextChars)]
         }
         return NodeAttrs.children(base).flatMap { staticTextPartsOf($0, depth: depth + 1) }
@@ -146,7 +160,7 @@ public final class CollectionExtractor {
 
     func labelOf(_ node: AnyObject) -> String {
         let base = attrsOf(node)
-        let text = joinedStaticTextOf(node) ?? NodeAttrs.valueString(valueMergedAttrs(node), "AXValue") ?? NodeAttrs.string(base, "AXTitle")
+        let text = joinedStaticTextOf(node) ?? resolvedValueString(valueMergedAttrs(node), "AXValue") ?? NodeAttrs.string(base, "AXTitle")
             ?? NodeAttrs.string(base, "AXDescription") ?? ""
         return collapse(text, limit: maxTextChars)
     }
@@ -225,7 +239,7 @@ public final class CollectionExtractor {
         if isSecure(base) { return nil }
         let role = NodeAttrs.string(base, "AXRole") ?? ""
         if ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXPopUpButton"].contains(role),
-           let value = NodeAttrs.valueString(valueMergedAttrs(node), "AXValue"), !value.isEmpty {
+           let value = resolvedValueString(valueMergedAttrs(node), "AXValue"), !value.isEmpty {
             return value
         }
         for child in NodeAttrs.children(base) {
@@ -240,7 +254,7 @@ public final class CollectionExtractor {
         if let text = joinedStaticTextOf(node), !text.isEmpty { return collapse(text, limit: maxValueChars) }
         if let value = descendantInputValue(node), !value.isEmpty { return collapse(value, limit: maxValueChars) }
         let base = attrsOf(node)
-        if !isSecure(base), let value = NodeAttrs.valueString(valueMergedAttrs(node), "AXValue"), !value.isEmpty {
+        if !isSecure(base), let value = resolvedValueString(valueMergedAttrs(node), "AXValue"), !value.isEmpty {
             return collapse(value, limit: maxValueChars)
         }
         if let title = NodeAttrs.string(base, "AXTitle"), !title.isEmpty { return collapse(title, limit: maxValueChars) }
@@ -284,7 +298,7 @@ public final class CollectionExtractor {
         let role = NodeAttrs.string(base, "AXRole") ?? ""
         if role.hasPrefix("AXMenuItem") {
             let marked = NodeAttrs.bool(base, "AXSelected") ?? ((NodeAttrs.intValue(valueMergedAttrs(node), "AXValue") ?? 0) == 1)
-            if marked { return NodeAttrs.string(base, "AXTitle") ?? NodeAttrs.valueString(valueMergedAttrs(node), "AXValue") }
+            if marked { return NodeAttrs.string(base, "AXTitle") ?? resolvedValueString(valueMergedAttrs(node), "AXValue") }
         }
         for child in NodeAttrs.children(base) {
             let childRole = NodeAttrs.string(attrsOf(child), "AXRole") ?? ""
@@ -297,10 +311,10 @@ public final class CollectionExtractor {
     func elementStateValueOf(_ node: AnyObject, attrs: [String: Any], axRole: String, secure: Bool) -> String? {
         guard !secure else { return nil }
         if ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(axRole) {
-            return cappedValue(NodeAttrs.valueString(attrs, "AXValue"))
+            return cappedValue(resolvedValueString(attrs, "AXValue"))
         }
         if axRole == "AXPopUpButton" {
-            return cappedValue(popupSelectedTitleOf(node) ?? NodeAttrs.valueString(attrs, "AXValue"))
+            return cappedValue(popupSelectedTitleOf(node) ?? resolvedValueString(attrs, "AXValue"))
         }
         return nil
     }

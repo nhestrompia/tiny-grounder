@@ -1457,6 +1457,48 @@ func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIEl
     }
 }
 
+// MARK: act phase timing
+
+/// Phase timing for the act path, compiled in always but costing nothing when disabled:
+/// the environment lookup runs once per process and every checkpoint is a no-op otherwise.
+/// Enable with AXDUMP_ACT_TIMING=1; the breakdown is printed to stderr as one JSON line.
+final class ActTimer {
+    static let enabled: Bool = ProcessInfo.processInfo.environment["AXDUMP_ACT_TIMING"] == "1"
+    private var marks: [(String, Double)] = []
+    private var open: (String, Double)?
+
+    func start(_ phase: String) {
+        guard ActTimer.enabled else { return }
+        open = (phase, ProcessInfo.processInfo.systemUptime)
+    }
+
+    func stop(_ phase: String) {
+        guard ActTimer.enabled, let current = open, current.0 == phase else { return }
+        marks.append((phase, (ProcessInfo.processInfo.systemUptime - current.1) * 1000))
+        open = nil
+    }
+
+    func measure<T>(_ phase: String, _ body: () throws -> T) rethrows -> T {
+        start(phase)
+        defer { stop(phase) }
+        return try body()
+    }
+
+    func emit(action: String, cacheHit: Bool) {
+        guard ActTimer.enabled else { return }
+        var object: [String: Any] = ["action": action, "cache_hit": cacheHit]
+        var total = 0.0
+        for (phase, ms) in marks {
+            object[phase] = (ms * 100).rounded() / 100
+            total += ms
+        }
+        object["total"] = (total * 100).rounded() / 100
+        guard let payload = try? JSONSerialization.data(withJSONObject: ["act_timing": object]) else { return }
+        FileHandle.standardError.write(payload)
+        FileHandle.standardError.write(Data("\n".utf8))
+    }
+}
+
 // MARK: main
 
 struct ActionResult: Encodable {
@@ -1498,6 +1540,8 @@ func runRequest(_ args: [String], cache: ActionElementCache) throws -> RequestOu
     var cachedFrame: [Double]?
     var cachedWindowState: WindowState?
     var cacheHit = false
+    let actTimer = ActTimer()
+    actTimer.start("validate")
     if let spec = opts.action, !spec.node.isEmpty, !spec.cacheWalk.isEmpty,
        let validated = try validatedCachedActionElement(
            spec, cache: cache, pid: pid, requestedWindowTitle: opts.windowTitle,
@@ -1506,6 +1550,7 @@ func runRequest(_ args: [String], cache: ActionElementCache) throws -> RequestOu
         cachedFrame = validated.frame
         cachedWindowState = validated.windowState
         cacheHit = true
+        actTimer.stop("validate")
         window = validated.snapshot.window
         windowFrame = validated.windowFrame
         title = validated.windowTitle
@@ -1576,14 +1621,25 @@ func runRequest(_ args: [String], cache: ActionElementCache) throws -> RequestOu
     }
     if let spec = opts.action {
         guard !spec.name.isEmpty else { throw RequestError(message: "invalid_argument: --act requires an action name", code: 4) }
-        let beforeWindow = cachedWindowState ?? readWindowState(app: app, window: window)
-        let result = try performSpecifiedAction(
-            spec, app: app, window: window, windowRect: windowFrame, walker: walker, pid: pid,
-            resolvedElement: cachedElement, resolvedFrame: cachedFrame)
-        let afterWindow = readWindowState(app: app, window: window)
-        var output = RequestOutput(data: try encoder.encode(ActionResult(
-            action: spec.name, method: result.method,
-            window_open: afterWindow.open, window_changed: windowStateChanged(beforeWindow, afterWindow))))
+        let timer = actTimer
+        let beforeWindow = timer.measure("before_window") {
+            cachedWindowState ?? readWindowState(app: app, window: window)
+        }
+        let result = try timer.measure("perform") {
+            try performSpecifiedAction(
+                spec, app: app, window: window, windowRect: windowFrame, walker: walker, pid: pid,
+                resolvedElement: cachedElement, resolvedFrame: cachedFrame)
+        }
+        let afterWindow = timer.measure("after_window") {
+            readWindowState(app: app, window: window)
+        }
+        let encoded = try timer.measure("encode") {
+            try encoder.encode(ActionResult(
+                action: spec.name, method: result.method,
+                window_open: afterWindow.open, window_changed: windowStateChanged(beforeWindow, afterWindow)))
+        }
+        timer.emit(action: spec.name, cacheHit: cacheHit)
+        var output = RequestOutput(data: encoded)
         output.cacheHit = cacheHit
         return output
     }

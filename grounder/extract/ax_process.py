@@ -70,18 +70,39 @@ class AXHelper:
 
     def _spawn_locked(self) -> subprocess.Popen[bytes]:
         self._kill_locked()
+        timing_enabled = os.environ.get("AXDUMP_ACT_TIMING") == "1"
         proc = subprocess.Popen(
             [str(self.binary), "--stdio"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            # act phase timing arrives as JSON lines on stderr when AXDUMP_ACT_TIMING=1; otherwise
+            # the pipe stays silent and the drain thread costs nothing beyond its spawn.
+            stderr=subprocess.PIPE if timing_enabled else subprocess.DEVNULL,
             bufsize=0,
         )
         self._proc = proc
+        if timing_enabled and proc.stderr is not None:
+            self._start_timing_drain(proc.stderr)
         assert proc.stdin is not None and proc.stdout is not None
         os.set_blocking(proc.stdin.fileno(), False)
         os.set_blocking(proc.stdout.fileno(), False)
         return proc
+
+    def _start_timing_drain(self, stream) -> None:
+        """Collect act_timing JSON lines off stderr on a daemon thread so the pipe never fills."""
+        def drain() -> None:
+            for raw in iter(stream.readline, b""):
+                try:
+                    payload = json.loads(raw)
+                except ValueError:
+                    continue
+                timing = payload.get("act_timing") if isinstance(payload, dict) else None
+                if isinstance(timing, dict):
+                    with self._lock:
+                        self.act_timings.append(timing)
+
+        self.act_timings = getattr(self, "act_timings", [])
+        threading.Thread(target=drain, daemon=True).start()
 
     # -- framed I/O ----------------------------------------------------------
 
