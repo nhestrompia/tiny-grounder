@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `act` takes `action` (one op object) or `actions` (an ordered batch of 1 to 16); passing both or neither returns a no-dispatch error with copyable retry calls. Tool schemas are flattened so OpenAPI-style clients (Gemini) accept them.
+- `done` requires a tagged `result` (`answered`, `completed`, `blocked` or `not_found`); the legacy `answer` argument remains only in the v1 compatibility profile.
+- `screenshot` returns MCP image content (resized and compressed, `max_side` default 1280) for web viewports and desktop windows. Web screenshots are visual reads only: coordinate `click_at` is removed on web and stays desktop-only, policy-gated and one-shot per full-window capture.
+- Snapshots are 15-36% smaller on recorded fixtures: controls omit `operations` when click is the only default action, and empty sections are dropped. Packing is incremental and byte-identical to the previous packer.
+- `read_rows` returns a compact result by default (`detail="full"` keeps diagnostics); omitting `max_pages` now uses full static indexing within the time budget.
+- macOS: batched attribute reads and a validated element cache make snapshots about 2.8x faster (52 ms vs 146 ms p50 on the fixture) and one full action about 2.5x faster (162 ms vs 409 ms); dumps stay byte-identical to the previous `axdump`.
+- macOS: `AXManualAccessibility` is enabled once per process launch by default so Electron and Chromium apps expose their accessibility trees (`--no-manual-accessibility` opts out).
 - Serve macOS accessibility extraction and actions through one persistent `axdump` helper process; transport failures never replay an action whose outcome is uncertain.
 - Accept an ordered list of 1 to 16 actions per `act` call on one surface, with strict ref identity, per-step receipts and one final record diff.
 - Add desktop window and element-crop screenshot reads on macOS AX and Windows UIA surfaces, scoped to one already-identified window.
