@@ -20,12 +20,16 @@ import signal
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+from typing import Annotated, Any
+
+from pydantic import Field
 
 from grounder_tool.server.bench import BenchRecorder
 from grounder_tool.server.binder import GoalContext, binder_from_spec
 from grounder_tool.server import compat_v1 as compat_v1_ops
+from grounder_tool.server.completion import normalise_done
 from grounder_tool.server.core import GrounderCore, Safety
+from grounder_tool.server.errors import DONE_ARGUMENT_CONFLICT, ServerError
 from grounder_tool.server.relevance_oracle import RelevanceOracle
 from grounder_tool.server.safety import SafetyPolicy
 from grounder_tool.server.static_population import DEFAULT_POPULATION_TIME_BUDGET_SECONDS
@@ -43,8 +47,12 @@ INSTRUCTIONS = (
     f"retrieval or one read-only SQL SELECT; aggregate reads default to traverse (up to {DEFAULT_TRAVERSE_MAX_PAGES} pages/{DEFAULT_TRAVERSE_ROW_LIMIT:,} rows), plain reads default to visible. "
     f"Large static populations are bounded by population_time_budget_seconds (default {DEFAULT_POPULATION_TIME_BUDGET_SECONDS:g}s); incomplete coverage includes a copyable continuation cursor. "
     "Refs are fail-closed: after a stale_ref error, call snapshot instead of reusing indices. "
-    "Call done exactly once with answered/completed/blocked/not_found when the host task is finished."
+    "Finish with tiny-grounder.done(result={\"answered\": value}). Use the host's qualified MCP name (mcp__ui__done if registered as ui). "
+    "Other result tags: completed, blocked, not_found."
 )
+
+_OMITTED = object()
+DONE_DESCRIPTION = "Use result for a tagged outcome or answer for a legacy raw answer. If you send both, they must match."
 
 CHECK_KEYS = ("url_contains", "url_regex", "text_contains", "text_not_contains", "text_regex")
 
@@ -237,14 +245,30 @@ def build_mcp(
         return invoke("run", core.run, args, script)
 
     def done(
-        result: dict[str, Any] | None = None,
+        result: Annotated[dict[str, Any] | None, Field(default_factory=lambda: _OMITTED, description="Tagged outcome: answered, completed, blocked, or not_found.")],
+        answer: Annotated[Any, Field(default_factory=lambda: _OMITTED, description="Legacy raw answer. Omit result.")],
         schema: dict[str, Any] | None = None,
-        answer: Any = None,
     ) -> str:
-        # Benchmark hosts inherited a done(answer) convention; the core contract remains the tagged result object.
         effective_schema = schema if schema is not None else default_done_schema
-        terminal = result if result is not None else ({"answered": legacy_answer_value(answer, effective_schema)} if answer is not None else {})
-        args = {"result": result, "schema": schema, "answer": answer}
+        answer_value = legacy_answer_value(answer, effective_schema) if answer is not _OMITTED else None
+        answer_terminal = {"answered": answer_value}
+        args = {"result": None if result is _OMITTED else result, "schema": schema, "answer": None if answer is _OMITTED else answer}
+        if result is not _OMITTED and answer is not _OMITTED:
+            try:
+                agree = json.dumps(normalise_done(result), sort_keys=True) == json.dumps(normalise_done(answer_terminal), sort_keys=True)
+            except ServerError:
+                agree = False
+            if not agree:
+                retry = {"answer": answer} if answer is not None else {"result": answer_terminal}
+                if schema is not None:
+                    retry["schema"] = schema
+                error = ServerError(
+                    DONE_ARGUMENT_CONFLICT,
+                    "Arguments 'answer' and 'result' conflict. Retry with one payload.",
+                    {"retry": {"tool": "done", "arguments": retry}},
+                )
+                return invoke("done", core._error_envelope, args, "", error)
+        terminal = args["result"] if args["result"] is not None else (answer_terminal if answer_value is not None else {})
         return invoke("done", core.done, args, terminal, effective_schema)
 
     if compat_v1:
@@ -256,7 +280,7 @@ def build_mcp(
             (act, "act", "Dispatch one v1 action at an explicit surface/revision. Example: act(surface='web-1', revision=3, action={'op':'click','ref':'web-1:r3:n12'})"),
             (wait_for, "wait_for", "Wait for text/ref/surface/revision state. Example: wait_for(surface='web-1', predicate={'text_contains':'Orders'}, timeout_ms=3000)"),
             (query, "query", "Execute a typed collection query. Example: query(surface='web-1', collection='C1', columns=['Name'], scope='visible')"),
-            (done, "done", "Validate and acknowledge the terminal result. Example: done(result={'answered': 42})"),
+            (done, "done", DONE_DESCRIPTION),
         ]
     else:
         tools = [
@@ -266,7 +290,7 @@ def build_mcp(
             (act_inferred_ref, "act", "Run one action or an ordered list of 1 to 16 actions on one surface. A batch stops at the first failure or target change."),
             (read_rows, "read_rows", f"""Read, filter, sort or aggregate rows, or run one read-only SQL SELECT over the extracted table. SQL table names are the collection handle (C1) and normalized title; columns are normalized snake_case keys. Example: read_rows(collection="Orders", sql="SELECT strftime('%m', date) month, SUM(total) total FROM orders GROUP BY month", scope="traverse", population_time_budget_seconds={DEFAULT_POPULATION_TIME_BUDGET_SECONDS:g})"""),
             (run_code, "run", "Run sandboxed async JavaScript with open(), snapshot(), rows(), same-origin static fetchRows(), checkpoint/timeLeft(), fill-only act() and read-only page.evaluate(). Example: return await rows('Orders', {columns:['Order','Total'], limit:5})"),
-            (done, "done", "Finish the task with a tagged result. Example: done(result={'answered': 308})"),
+            (done, "done", DONE_DESCRIPTION),
         ]
     from grounder_tool.server.adapter import DesktopAdapter
 

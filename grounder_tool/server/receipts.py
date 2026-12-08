@@ -2,7 +2,33 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Iterable
+
+from grounder.records import Collection
+
+
+def receipt_label(label: str, limit: int) -> str:
+    text = " ".join(label.split())
+    return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
+
+
+def bounded_receipt_labels(labels: Iterable[str], count: int, characters: int) -> list[str]:
+    out = []
+    for label in labels:
+        if len(out) == count or characters <= 3:
+            break
+        label = receipt_label(label, min(48, characters))
+        if label:
+            out.append(label)
+            characters -= len(label)
+    return out
+
+
+def receipt_headers(collection: Collection | None) -> list[str]:
+    if collection is None or collection.kind not in {"table", "grid"}:
+        return []
+    labels = (column.get("label", "") for column in collection.columns if not column.get("unnamed"))
+    return bounded_receipt_labels(labels, 12, 160)
 
 
 def slim_collection(collection: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -22,6 +48,7 @@ def slim_collection(collection: dict[str, Any] | None) -> dict[str, Any] | None:
         "total": collection.get("total"),
         "complete": collection.get("complete"),
         "fields": [field.get("label") or field.get("id") for field in (collection.get("fields") or [])[:5]],
+        **({"headers": collection["headers"]} if collection.get("headers") else {}),
         "sample_refs": sample_refs[:2],
     }
 
@@ -53,7 +80,8 @@ def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
         "status": data.get("status"),
         "url": identity.get("url") or post.get("url"),
         "title": identity.get("title") or post.get("title"),
-        "breadcrumb": data.get("breadcrumb") or post.get("breadcrumb") or [],
+        "breadcrumb": data.get("breadcrumb"),
+        "heading": data.get("heading"),
         "changed": changed,
         "collection": slim_collection(data.get("collection")),
         "handles": {

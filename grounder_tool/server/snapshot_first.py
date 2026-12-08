@@ -8,19 +8,23 @@ import time
 from typing import Any
 from urllib.parse import urlparse
 
+from grounder.records import Page
 from grounder_tool.server.actions import REF_ACTION_KEYS
+from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.find_text import find_text_data
 from grounder_tool.server.inputs import normalize_max_pages, normalize_read_rows_plan, resolve_collection_name
 from grounder_tool.server.navigation import DestinationNavigator, NavigationResult
 from grounder_tool.server.navigation_model import Arrival, Destination, classify_menu_path, parse_destination, parse_view
 from grounder_tool.server.recovery import enrich_error_payload
-from grounder_tool.server.receipts import compact_act_receipt, compact_open_receipt
+from grounder_tool.server.receipts import bounded_receipt_labels, compact_act_receipt, compact_open_receipt, receipt_headers, receipt_label
 from grounder_tool.server.refs import SurfaceState, fingerprint_page, parse_ref
 from grounder_tool.server.row_actions import action_needs_row_resolution, resolve_row_scoped_action
 from grounder_tool.server.semantic import (
+    NavigationEdge,
     active_view_state,
     canonical_label,
+    infer_breadcrumb,
     navigation_edges,
     semantic_collection_names,
 )
@@ -217,6 +221,8 @@ class SnapshotOperationsMixin:
                 if len(unique_lexical) == 1:
                     chosen = unique_lexical[0]
         summary = collection_snapshot(state, page, chosen, names[chosen.id])
+        if headers := receipt_headers(chosen):
+            summary["headers"] = headers
         return summary, summary.get("sample_row")
 
     @staticmethod
@@ -276,6 +282,26 @@ class SnapshotOperationsMixin:
             **({"filters": [{"field": f.field, "operator": f.operator, "value": f.value} for f in view_request.filters]} if view_request.filters else {}),
         }
 
+    def _arrival_location(self, state: SurfaceState, page: Page, edges: list[NavigationEdge]) -> dict[str, Any]:
+        current_ids = {item.id for item in page.elements if item.current}
+        labels = dict.fromkeys([
+            *infer_breadcrumb(page, edges),
+            *(edge.label for edge in edges if edge.element_id in current_ids and edge.kind in {"tab", "tree", "menu", "link"}),
+        ])
+        breadcrumb = bounded_receipt_labels(labels, 6, 100)
+        if breadcrumb:
+            return {"breadcrumb": breadcrumb}
+        heading = next((item.text for item in page.elements if item.text and (item.tag == "h1" or item.role == "heading")), "")
+        if not heading:
+            read_heading = getattr(self._adapter(state), "arrival_heading", None)
+            if read_heading is not None:
+                try:
+                    heading = read_heading(state.id)
+                except AdapterError:
+                    pass
+        label = receipt_label(heading, 80)
+        return {"heading": label} if label else {}
+
     def _open_receipt(self, state: SurfaceState, result: NavigationResult, destination: Destination, view_request: Any) -> dict[str, Any]:
         page = result.page
         edges = navigation_edges(page, state)
@@ -289,7 +315,7 @@ class SnapshotOperationsMixin:
         data = {
             "status": status,
             "identity": self._surface_identity(state, page),
-            "breadcrumb": [edge.label for edge in edges if edge.selected is True],
+            "breadcrumb": [], **self._arrival_location(state, page, edges),
             "selected_tab": next((edge.label for edge in edges if edge.kind == "tab" and edge.selected is True), None),
             "normalized_destination": {"path": list(destination.path), "kind": destination.kind},
             "normalized_view": self._normalized_open_view(view_request),

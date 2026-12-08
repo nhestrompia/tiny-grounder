@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+DONE_ARGUMENT_CONFLICT = "done_argument_conflict"
+
 
 class ServerError(Exception):
     """A contract-level failure with a stable machine-readable code and optional recovery payload."""

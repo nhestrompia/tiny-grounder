@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from grounder_tool.server.core import GrounderCore
-from grounder_tool.server.mcp_app import build_mcp
+from grounder_tool.server.mcp_app import INSTRUCTIONS, build_mcp
 
 
 class DummyAdapter:
@@ -78,10 +78,17 @@ def test_mcp_tools_use_unstructured_text_results() -> None:
         + compact_json_size(tool.outputSchema)
         for tool in tools
     )
-    assert advertised < 3_300
+    assert advertised < 3_450
     read_rows_schema = next(tool.inputSchema for tool in tools if tool.name == "read_rows")
     assert compact_json_size(read_rows_schema) < 850
     assert "title" not in json.dumps(read_rows_schema)
+    done_schema = next(tool.inputSchema for tool in tools if tool.name == "done")
+    properties = done_schema["properties"]
+    assert properties["result"]["description"] == "Tagged outcome: answered, completed, blocked, or not_found."
+    assert properties["answer"]["description"] == "Legacy raw answer. Omit result."
+    assert "default" not in properties["result"] and "default" not in properties["answer"]
+    assert 'tiny-grounder.done(result={"answered": value})' in INSTRUCTIONS
+    assert "mcp__ui__done" in INSTRUCTIONS
 
 
 def test_compact_open_keeps_one_next_hint_at_envelope_level() -> None:

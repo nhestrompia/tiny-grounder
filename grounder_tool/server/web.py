@@ -222,6 +222,13 @@ class WebAdapter:
         self.active_surface = sid
         return sid
 
+    def arrival_heading(self, surface: str) -> str:
+        """Read the visible arrival heading without changing extraction or navigation."""
+        page = self._page(surface)
+        return self._guard(lambda: page.locator('h1:visible, h2:visible, [role=heading]:visible').evaluate_all(
+            """(items) => ((items.find(item => item.matches('h1, [aria-level="1"]')) || items[0])?.innerText || '')"""
+        ))
+
     def _settle(self, page) -> None:
         started = time.perf_counter()
         try:
