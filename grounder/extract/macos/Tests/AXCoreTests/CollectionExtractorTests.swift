@@ -71,10 +71,11 @@ final class CollectionExtractorTests: XCTestCase {
         let collection = extractor.extract(table, axRole: "AXTable", index: 0)
         XCTAssertNotNil(collection)
         guard let collection else { return }
-        XCTAssertEqual(collection.id, "c0")
+        // Pre-refactor axdump semantics (verified byte-identical live on GrounderFixture): 1-based
+        // "mac-N" ids and the container's own AXTitle/AXDescription as the collection label.
+        XCTAssertEqual(collection.id, "mac-1")
         XCTAssertEqual(collection.kind, "table")
-        // Original label semantics: concatenated descendant static text wins over the container title.
-        XCTAssertTrue(collection.label.hasPrefix("Row 0 label"), collection.label)
+        XCTAssertEqual(collection.label, "Fixture table")
         XCTAssertEqual(collection.rows.count, 50)
         XCTAssertEqual(collection.columns.count, 2)
         XCTAssertEqual(collection.columns[0].label, "Name")

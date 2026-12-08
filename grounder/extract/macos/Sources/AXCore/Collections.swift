@@ -516,18 +516,20 @@ public final class CollectionExtractor {
         var totalOut = virtualizedRows ? nil : total
         if totalOut == nil, visibleOnly, !verticalScrollbar { totalOut = rows.count }
         let complete = !truncated && !visibleOnlyIncomplete && collapsedRows == 0
+        // Keys, ids and labels must stay byte-identical with the pre-refactor axdump output.
         var coverage: [String: JSONValue] = [
             "seen": .number(Double(rowsOut.count)),
+            "total": totalOut.map { JSONValue.number(Double($0)) } ?? .null,
             "complete": .bool(complete),
         ]
-        if let totalOut { coverage["total"] = .number(Double(totalOut)) }
         if truncated { coverage["truncated"] = .bool(true) }
+        if collapsedRows > 0 { coverage["collapsed_rows"] = .number(Double(collapsedRows)) }
         if visibleOnlyIncomplete { coverage["visible_only"] = .bool(true) }
-        if virtualizedRows { coverage["virtualized"] = .bool(true) }
-        if collapsedRows > 0 { coverage["collapsed"] = .number(Double(collapsedRows)) }
-        let label = labelOf(container)
+        let containerAttrs = attrsOf(container)
+        let label = collapse(NodeAttrs.string(containerAttrs, "AXTitle") ?? NodeAttrs.string(containerAttrs, "AXDescription") ?? "",
+                             limit: maxTextChars)
         return DumpCollection(
-            id: "c\(index)", kind: kind(for: axRole, columnCount: columns.count), label: label,
+            id: "mac-\(index + 1)", kind: kind(for: axRole, columnCount: columns.count), label: label,
             columns: columns, rows: rowsOut, coverage: coverage)
     }
 }

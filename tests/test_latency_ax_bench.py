@@ -23,6 +23,13 @@ def test_console_locked_reads_the_key():
     assert console_locked(ioreg_plist(None)) is True
 
 
+def test_console_locked_reads_real_ioreg_dict_shape():
+    # `ioreg -n Root -d1 -a` emits a single root dict, not a list.
+    assert console_locked(plistlib.dumps({"IOConsoleLocked": False})) is False
+    assert console_locked(plistlib.dumps({"IOConsoleLocked": True})) is True
+    assert console_locked(plistlib.dumps({})) is True
+
+
 def test_build_act_args_carries_full_identity_validation():
     args = build_act_args(
         42, "press", "ax3",

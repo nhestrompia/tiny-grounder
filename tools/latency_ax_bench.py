@@ -55,9 +55,12 @@ def console_locked(ioreg_output: bytes | None = None) -> bool:
                 return True
             ioreg_output = proc.stdout
         data = plistlib.loads(ioreg_output)
-        if not isinstance(data, list) or not data or not isinstance(data[0], dict):
+        if isinstance(data, list):
+            data = data[0] if data else None
+        if not isinstance(data, dict):
             return True
-        return bool(data[0].get("IOConsoleLocked", True))
+        value = data.get("IOConsoleLocked")
+        return value is not False
     except Exception:
         return True
 
@@ -127,7 +130,7 @@ def stats(values: list[float]) -> dict[str, Any]:
 def measure_raw(binary: Path, pid: int, samples: int) -> dict[str, Any]:
     helper = AXHelper(binary=binary)
     try:
-        first, _meta = helper.run_detailed(build_dump_args(pid), timeout=15)
+        first, _meta = helper.run_detailed(build_dump_args(pid), binary=binary, timeout=15)
         elements = first.get("elements") or []
         checkbox = find_checkbox(elements)
         if checkbox is None:
@@ -137,10 +140,10 @@ def measure_raw(binary: Path, pid: int, samples: int) -> dict[str, Any]:
         canonical = json.dumps(first, sort_keys=True)
 
         # One warmup sample, discarded; the extra press at the end restores the toggled state.
-        warm_args = build_act_args(pid, "press", node, expected, walk="")
+        warm_args = build_act_args(pid, "press", node, expected, cache_walk="")
         try:
-            helper.run_detailed(warm_args, timeout=15)
-            helper.run_detailed(warm_args, timeout=15)
+            helper.run_detailed(warm_args, binary=binary, timeout=15)
+            helper.run_detailed(warm_args, binary=binary, timeout=15)
         except Exception:
             pass
 
@@ -152,12 +155,12 @@ def measure_raw(binary: Path, pid: int, samples: int) -> dict[str, Any]:
             # Every sample re-snapshots first: the act then targets the generation that is actually
             # current, instead of a token rotated away by intervening dumps.
             start = time.perf_counter()
-            _dump, meta = helper.run_detailed(build_dump_args(pid), timeout=15)
+            _dump, meta = helper.run_detailed(build_dump_args(pid), binary=binary, timeout=15)
             snapshot_ms.append((time.perf_counter() - start) * 1000)
             walk = str(meta.get("walk") or "")
             args = build_act_args(pid, "press", node, expected, walk)
             start = time.perf_counter()
-            _result, act_meta = helper.run_detailed(args, timeout=15)
+            _result, act_meta = helper.run_detailed(args, binary=binary, timeout=15)
             single_ms.append((time.perf_counter() - start) * 1000)
             presses += 1
             if act_meta.get("hit") is True:
@@ -165,8 +168,8 @@ def measure_raw(binary: Path, pid: int, samples: int) -> dict[str, Any]:
         if presses % 2 == 1:
             # Restore the checkbox so the other arm's canonical dump sees the same static state.
             try:
-                _d, meta = helper.run_detailed(build_dump_args(pid), timeout=15)
-                helper.run_detailed(build_act_args(pid, "press", node, expected, str(meta.get("walk") or "")), timeout=15)
+                _d, meta = helper.run_detailed(build_dump_args(pid), binary=binary, timeout=15)
+                helper.run_detailed(build_act_args(pid, "press", node, expected, str(meta.get("walk") or "")), binary=binary, timeout=15)
             except Exception:
                 pass
 
