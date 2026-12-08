@@ -36,6 +36,7 @@ struct Options {
     var maxElements = 2000
     var timeout = 10.0
     var windowTitle = ""
+    var manualAccessibility = false
     var action: ActionSpec?
 }
 
@@ -71,6 +72,7 @@ func parseOptions(_ args: [String]) throws -> Options {
             let parsed = Double(try value()) ?? opts.timeout
             if parsed.isFinite, parsed > 0 { opts.timeout = parsed }
         case "--window-title": opts.windowTitle = try value()
+        case "--manual-accessibility": opts.manualAccessibility = true
         case "--act":
             var action = opts.action ?? ActionSpec()
             action.name = try value()
@@ -1245,6 +1247,9 @@ func runRequest(_ args: [String]) throws -> Data {
     let (pid, appName) = try findApp(opts)
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 1.0)
+    if opts.manualAccessibility {
+        AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, true as CFTypeRef)
+    }
     guard let window = pickWindow(app, title: opts.windowTitle), let windowFrame = frame(window) else {
         if opts.windowTitle.isEmpty {
             throw RequestError(message: "pid \(pid) has no accessible window (is it running, on screen and not minimised?)", code: 3)
@@ -1253,6 +1258,7 @@ func runRequest(_ args: [String]) throws -> Data {
     }
     let title = collapse(string(window, kAXTitleAttribute) ?? "", limit: maxContextChars)
     var walker = Walker(window: windowFrame, windowTitle: title, opts: opts, deadline: Date().addingTimeInterval(opts.timeout))
+    let walkStart = Date()
     if let action = opts.action, !action.node.isEmpty, let index = nodeIndex(action.node), index >= 0 {
         walker.stopAfterElement = index
     }
@@ -1307,7 +1313,8 @@ func runRequest(_ args: [String]) throws -> Data {
     }
     let size = [Int(windowFrame[2]), Int(windowFrame[3])]
     let dump = Dump(viewport: size, docSize: size, title: title, app: appName,
-                    origin: [windowFrame[0], windowFrame[1]], elements: walker.elements, collections: collections)
+                    origin: [windowFrame[0], windowFrame[1]], elements: walker.elements, collections: collections,
+                    walkMs: Date().timeIntervalSince(walkStart) * 1000)
     return try encoder.encode(dump)
 }
 

@@ -1,0 +1,34 @@
+{
+  "version": 2,
+  "registered_at": "2026-12-08",
+  "registration_note": "Registered before any application accessibility-tree or screenshot measurement. Inventory used only application bundle presence, not UI state.",
+  "apps": [
+    {"app": "Finder", "bundle_id": "com.apple.finder", "kind": "builtin", "electron": false, "required": true},
+    {"app": "TextEdit", "bundle_id": "com.apple.TextEdit", "kind": "builtin", "electron": false, "required": true},
+    {"app": "System Settings", "bundle_id": "com.apple.systempreferences", "kind": "builtin", "electron": false, "required": true},
+    {"app": "Calculator", "bundle_id": "com.apple.calculator", "kind": "builtin", "electron": false, "required": true},
+    {"app": "Notes", "bundle_id": "com.apple.Notes", "kind": "builtin", "electron": false, "required": true},
+    {"app": "Preview", "bundle_id": "com.apple.Preview", "kind": "builtin", "electron": false, "required": true},
+    {"app": "Safari", "bundle_id": "com.apple.Safari", "kind": "builtin", "electron": false, "required": true},
+    {"app": "Mail", "bundle_id": "com.apple.mail", "kind": "builtin", "electron": false, "required": false, "availability_rule": "measure only when already configured; never open a message"},
+    {"app": "Music", "bundle_id": "com.apple.Music", "kind": "builtin-optional", "electron": false, "required": false},
+    {"app": "Podcasts", "bundle_id": "com.apple.podcasts", "kind": "builtin-optional", "electron": false, "required": false},
+    {"app": "Visual Studio Code", "bundle_id": "com.microsoft.VSCode", "kind": "third-party", "electron": true, "required": true},
+    {"app": "Spotify", "bundle_id": "com.spotify.client", "kind": "third-party", "electron": false, "chromium_based": true, "required": true}
+  ],
+  "installed_third_party_excluded": [],
+  "missing_third_party_not_in_corpus": ["Slack", "Discord", "Obsidian", "Notion", "Figma", "Zoom", "LibreOffice", "GIMP", "Inkscape", "Microsoft Word", "Microsoft Excel", "Microsoft PowerPoint", "Microsoft Outlook"],
+  "actionable_tags": ["AXButton", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXLink", "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSlider", "AXIncrementor", "AXDisclosureTriangle", "AXSegmentedControl", "AXRow", "AXCell", "AXGroup", "AXUnknown", "AXMenuItem"],
+  "generic_text": ["", "button", "axbutton", "image", "icon"],
+  "visual_absent_heuristic": {
+    "zones": {
+      "toolbar": "24 <= center_y <= min(110, 22% of window height)",
+      "sidebar": "center_x <= min(320, 34% of window width) and center_y > max(48, 10% of window height)"
+    },
+    "ocr_candidate": "Vision OCR line in a zone, 8-24 logical px high and 12-220 logical px wide, whose centre is outside every actionable AX frame expanded by 2 px",
+    "icon_candidate": "high-contrast or saturated connected component in a zone after masking OCR boxes, 7-36 logical px wide/high and 12-800 logical px^2, whose centre is outside every actionable AX frame expanded by 2 px",
+    "deduplication": "merge text/icon candidates whose boxes intersect after 8 px horizontal and 4 px vertical padding; count each merged cluster once",
+    "p_absent": "absent_estimate / (actionable_controls + absent_estimate)",
+    "expected_error": "directional only, roughly +/-50% at app level: static labels and decorative glyphs can be false positives, while absent controls outside toolbar/sidebar zones or visually merged with content are false negatives"
+  }
+}
