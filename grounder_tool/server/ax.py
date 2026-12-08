@@ -148,6 +148,9 @@ class AXAdapter(DesktopAdapter):
             walk = metadata.get("walk")
             if isinstance(walk, str) and walk:
                 self._active_walk = walk
+            else:
+                # A walkless dump (error tolerance, partial result) leaves nothing verifiable behind.
+                self._active_walk = ""
         return result
 
     def _take_helper_cache(self) -> dict[str, Any]:

@@ -860,6 +860,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 # The cached fast path skipped the pre-action extraction, so a deterministic pre-dispatch
                 # failure never got the normal transparent re-resolution. Retry once through the
                 # conservative path: fresh extraction, strict target resolution, one dispatch.
+                if step is not None:
+                    step["dispatch_started"] = False
                 return self._execute_action(
                     surface, revision, action, step=step, window_identity=window_identity, use_cache=False,
                 )

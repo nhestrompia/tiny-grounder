@@ -136,9 +136,18 @@ def measure_raw(binary: Path, pid: int, samples: int) -> dict[str, Any]:
         expected = {"tag": FIXTURE_TAG, "label": FIXTURE_LABEL, "bounds": checkbox.get("abs_box") or checkbox.get("absBox")}
         canonical = json.dumps(first, sort_keys=True)
 
+        # One warmup sample, discarded; the extra press at the end restores the toggled state.
+        warm_args = build_act_args(pid, "press", node, expected, walk="")
+        try:
+            helper.run_detailed(warm_args, timeout=15)
+            helper.run_detailed(warm_args, timeout=15)
+        except Exception:
+            pass
+
         snapshot_ms: list[float] = []
         single_ms: list[float] = []
         hits = 0
+        presses = 0
         for _ in range(samples):
             # Every sample re-snapshots first: the act then targets the generation that is actually
             # current, instead of a token rotated away by intervening dumps.
@@ -150,8 +159,16 @@ def measure_raw(binary: Path, pid: int, samples: int) -> dict[str, Any]:
             start = time.perf_counter()
             _result, act_meta = helper.run_detailed(args, timeout=15)
             single_ms.append((time.perf_counter() - start) * 1000)
+            presses += 1
             if act_meta.get("hit") is True:
                 hits += 1
+        if presses % 2 == 1:
+            # Restore the checkbox so the other arm's canonical dump sees the same static state.
+            try:
+                _d, meta = helper.run_detailed(build_dump_args(pid), timeout=15)
+                helper.run_detailed(build_act_args(pid, "press", node, expected, str(meta.get("walk") or "")), timeout=15)
+            except Exception:
+                pass
 
         return {
             "binary_sha256": sha256(binary),
@@ -165,12 +182,22 @@ def measure_raw(binary: Path, pid: int, samples: int) -> dict[str, Any]:
 
 
 class PhaseRecorder:
-    """Wrap one adapter instance so extraction and dispatch time is recorded in order."""
+    """Wrap one adapter instance so extraction and dispatch time is recorded in order.
+
+    Used as a context manager so the wrapped callables are always restored, even when the act
+    raises. cache_hit is taken from the dispatch result of the timed action itself.
+    """
 
     def __init__(self, adapter: Any) -> None:
+        self.adapter = adapter
         self.events: list[tuple[str, float]] = []
-        original_dump = adapter.dumper
-        original_action = adapter._run_action
+        self.cache_hit: bool | None = None
+        self._original_dump = adapter.dumper
+        self._original_action = adapter._run_action
+
+    def __enter__(self) -> "PhaseRecorder":
+        original_dump = self._original_dump
+        original_action = self._original_action
 
         def timed_dump(**kwargs):
             start = time.perf_counter()
@@ -182,12 +209,20 @@ class PhaseRecorder:
         def timed_action(*args, **kwargs):
             start = time.perf_counter()
             try:
-                return original_action(*args, **kwargs)
+                result = original_action(*args, **kwargs)
+                if isinstance(result, dict) and "cache_hit" in result:
+                    self.cache_hit = bool(result["cache_hit"])
+                return result
             finally:
                 self.events.append(("dispatch", (time.perf_counter() - start) * 1000))
 
-        adapter.dumper = timed_dump
-        adapter._run_action = timed_action
+        self.adapter.dumper = timed_dump
+        self.adapter._run_action = timed_action
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.adapter.dumper = self._original_dump
+        self.adapter._run_action = self._original_action
 
     def phases(self) -> dict[str, float]:
         """Split the recorded act into pre-extract / dispatch / post-extract millisecond totals."""
@@ -204,46 +239,94 @@ class PhaseRecorder:
         return {"pre_extract": pre, "dispatch": dispatch, "post_extract": post}
 
 
-def measure_e2e(binary: Path, pid: int, samples: int, restore_checkbox: bool = True) -> dict[str, Any]:
+def find_focus_target(page_elements: list[Any]) -> Any | None:
+    """Harmless act target: the fixture text field (focus is a no-op state-wise), falling back to
+    the fixture checkbox, which the caller then toggles twice per sample to restore state."""
+    for element in page_elements:
+        if element.tag == "AXTextField":
+            return element
+    for element in page_elements:
+        if element.text == FIXTURE_LABEL and element.tag == FIXTURE_TAG:
+            return element
+    return None
+
+
+def measure_e2e(binary: Path, pid: int, samples: int) -> dict[str, Any]:
     from grounder_tool.server.ax import AXAdapter
     from grounder_tool.server.core import GrounderCore
 
     adapter = AXAdapter(axdump_binary=binary)
     core = GrounderCore(adapter)
     try:
-        try:
-            surface_id = adapter.open_target("app", "GrounderFixture")
-        except Exception as exc:
-            return {"error": f"could not open fixture surface: {exc}"}
+        # Bind the already-running fixture process directly (as canary_desktop does) instead of
+        # re-launching through open_target.
+        adapter.register_process(pid, "GrounderFixture", "GrounderFixture")
         core._sync_surfaces()
+        surface_id = next(
+            (sid for sid, surface in core.surfaces.items() if surface.get("kind") == "app"), None
+        )
+        if surface_id is None:
+            return {"error": "fixture surface not registered"}
         observed = core.observe(surface_id, budget=400)
         if "error" in observed:
             return {"error": f"could not observe fixture: {observed['error']}"}
         revision = observed["revision"]
         page = adapter._last_pages[surface_id]
-        checkbox = next(
-            (e for e in page.elements if e.text == FIXTURE_LABEL and e.tag == FIXTURE_TAG), None
-        )
-        if checkbox is None:
-            return {"error": f"fixture control {FIXTURE_LABEL!r} not found through the adapter"}
-        ref = f"{surface_id}:r{revision}:{checkbox.node_id}"
+        target = find_focus_target(page.elements)
+        if target is None:
+            return {"error": "no harmless act target (text field or fixture checkbox) in fixture page"}
+        toggling = target.tag == FIXTURE_TAG  # checkbox fallback: act twice per step to restore state
+
+        def current_ref(rev: int) -> str:
+            return f"{surface_id}:r{rev}:{target.node_id}"
+
+        def refresh_ref() -> int:
+            """Re-observe and return the current revision so refs always hit the fast path."""
+            seen = core.observe(surface_id, budget=400)
+            if "error" in seen:
+                raise RuntimeError(seen["error"])
+            return seen["revision"]
+
+        def act_focus(ref: str) -> list[dict[str, Any]]:
+            return [{"op": "focus", "ref": ref}] if not toggling else [
+                {"op": "press", "ref": ref}, {"op": "press", "ref": ref}]
+
+        # One warmup act, discarded: it primes the persistent helper, the element cache and the
+        # adapter state so measured samples reflect steady state.
+        revision = refresh_ref()
+        core.act(act_focus(current_ref(revision)))
 
         single: list[dict[str, float]] = []
+        single_wall: list[float] = []
         batch: list[dict[str, float]] = []
         batch_wall: list[float] = []
         hits: list[bool] = []
+        fast_path_seen = False
         for _ in range(samples):
-            recorder = PhaseRecorder(adapter)
-            acted = core.act({"op": "focus", "ref": ref})
+            revision = refresh_ref()
+            with PhaseRecorder(adapter) as recorder:
+                start = time.perf_counter()
+                acted = core.act(act_focus(current_ref(revision))[0])
+                single_wall.append((time.perf_counter() - start) * 1000)
             if "error" in acted:
-                return {"error": f"e2e focus action failed: {acted['error']}"}
+                return {"error": f"e2e act failed: {acted['error']}"}
+            if toggling:  # restore state
+                revision = refresh_ref()
+                core.act(act_focus(current_ref(revision))[1])
             single.append(recorder.phases())
-            hits.append(bool(acted.get("data", {}).get("cache_hit")))
+            hits.append(bool(recorder.cache_hit))
+            if acted.get("data", {}).get("cache_hit") or recorder.cache_hit:
+                fast_path_seen = True
 
-            recorder = PhaseRecorder(adapter)
-            start = time.perf_counter()
-            out = core.act([{"op": "focus", "ref": ref}] * 5)
-            batch_wall.append((time.perf_counter() - start) * 1000)
+            revision = refresh_ref()
+            ref = current_ref(revision)
+            steps = [{"op": "focus" if not toggling else "press", "ref": ref}] * (5 if not toggling else 4)
+            if toggling:
+                steps.append({"op": "press", "ref": ref})  # even count: net-zero state change
+            with PhaseRecorder(adapter) as recorder:
+                start = time.perf_counter()
+                out = core.act(steps)
+                batch_wall.append((time.perf_counter() - start) * 1000)
             if "error" in out:
                 return {"error": f"e2e batch failed: {out['error']}"}
             batch.append(recorder.phases())
@@ -254,15 +337,15 @@ def measure_e2e(binary: Path, pid: int, samples: int, restore_checkbox: bool = T
                 for phase in ("pre_extract", "dispatch", "post_extract")
             }
 
-        result: dict[str, Any] = {
+        return {
             "binary_sha256": sha256(binary),
             "single_act": merge(single),
             "batch_5": merge(batch),
             "batch_5_wall": stats(batch_wall),
-            "single_act_wall": stats([sum(row.values()) for row in single]),
+            "single_act_wall": stats(single_wall),
             "cache_hit_rate": sum(hits) / max(len(hits), 1),
+            "fast_path_seen": fast_path_seen,
         }
-        return result
     finally:
         core.close()
         adapter.close()
@@ -314,6 +397,9 @@ def main() -> int:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(payload + "\n", encoding="utf-8")
     print(payload)
+    for mode_report in (report.get("raw"), report.get("e2e")):
+        if mode_report and mode_report.get("dump_byte_identical") is False:
+            return 3
     return 0
 
 

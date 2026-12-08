@@ -170,18 +170,30 @@ func attributes(_ el: AXUIElement, names: [String]) -> [String: CFTypeRef] {
     }
     var values: CFArray?
     let error = AXUIElementCopyMultipleAttributeValues(el, names as CFArray, [], &values)
-    if error == .invalidUIElement || error == .cannotComplete || error == .apiDisabled { return [:] }
+    if error == .invalidUIElement || error == .apiDisabled { return [:] }
+    if error == .cannotComplete {
+        // The element may be dying or the application may just be overloaded: one cheap probe decides.
+        // A dead element abandons the read entirely; a live one falls through to per-attribute reads.
+        return attribute(el, kAXRoleAttribute) == nil ? [:] : perAttributeRead(el, names: names)
+    }
     if error == .success, let values {
         let objects = values as [AnyObject]
-        guard objects.count == names.count else { return [:] }
-        var out: [String: CFTypeRef] = [:]
-        for (name, value) in zip(names, objects) {
-            if CFGetTypeID(value) == CFNullGetTypeID() { continue }
-            if CFGetTypeID(value) == AXValueGetTypeID(), AXValueGetType(value as! AXValue) == .axError { continue }
-            out[name] = value
+        if objects.count == names.count {
+            var out: [String: CFTypeRef] = [:]
+            for (name, value) in zip(names, objects) {
+                if CFGetTypeID(value) == CFNullGetTypeID() { continue }
+                if CFGetTypeID(value) == AXValueGetTypeID(), AXValueGetType(value as! AXValue) == .axError { continue }
+                out[name] = value
+            }
+            return out
         }
-        return out
+        // A nonconforming app answered with the wrong count: fall through to the per-attribute loop,
+        // which is the semantics the batched path must never change.
     }
+    return perAttributeRead(el, names: names)
+}
+
+func perAttributeRead(_ el: AXUIElement, names: [String]) -> [String: CFTypeRef] {
     var out: [String: CFTypeRef] = [:]
     for name in names {
         if let value = attribute(el, name) { out[name] = value }
@@ -646,7 +658,11 @@ struct Walker {
         let secureRole = isSecureTextRole(axRole, subrole: axSubrole)
         let inActiveRegion = activeRegion || focusRegion == key || ["AXSheet", "AXDialog", "AXMenu"].contains(axRole)
         if isVolatileStatusChrome(axRole: axRole, identifier: attrs.string("AXIdentifier")) { return }
-        let acts = actions(el)
+        // Static text and editable fields never gain a role or kept-status from their action list,
+        // so the action-names read is provably unused for them.
+        let skipsActionRead = axRole == "AXStaticText"
+            || ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSecureTextField"].contains(axRole)
+        let acts = skipsActionRead ? [] : actions(el)
         var card = false
         var collectionRow = false
         if !isKept(axRole: axRole, actions: acts), inCollection, !insideCard,
@@ -737,7 +753,9 @@ struct Walker {
             nextRadioGroup = collapse(name, limit: maxTextChars)
             if nextRadioGroup.isEmpty { nextRadioGroup = "radio-group-\(radioGroupCounter)" }
         }
-        let kidTexts = siblingTexts(kids)
+        let lastDepth = depth + 1 > opts.maxDepth
+        let halting = stopAfterElement != nil && done
+        let kidTexts = (lastDepth || halting) ? [] : siblingTexts(kids)
         let kidsInCollection = inCollection || collectionRoles.contains(axRole)
         for kid in kids {
             visit(kid, parentRole: axRole, groupTitle: nextGroup, siblings: kidTexts, depth: depth + 1,
@@ -747,389 +765,50 @@ struct Walker {
     }
 }
 
+// MARK: live provider glue
+
+/// Normalize walker-cached CF attributes into the provider-independent representation: position and
+/// size become [Double] pairs, everything else passes through as the same object.
+func normalizeLiveAttrs(_ attrs: AXAttributes) -> [String: Any] {
+    var out: [String: Any] = [:]
+    for (name, raw) in attrs.values {
+        if name == kAXPositionAttribute || name == kAXSizeAttribute {
+            var point = CGPoint.zero, size = CGSize.zero
+            if CFGetTypeID(raw) == AXValueGetTypeID() {
+                if name == kAXPositionAttribute, AXValueGetValue(raw as! AXValue, .cgPoint, &point) {
+                    out[name] = [Double(point.x), Double(point.y)]
+                } else if name == kAXSizeAttribute, AXValueGetValue(raw as! AXValue, .cgSize, &size) {
+                    out[name] = [Double(size.width), Double(size.height)]
+                }
+            }
+            continue
+        }
+        if let elements = raw as? [AXUIElement] {
+            out[name] = elements.map { $0 as AnyObject }
+        } else {
+            out[name] = raw
+        }
+    }
+    return out
+}
+
+final class LiveAXProvider: AXNodeProvider {
+    // The provider is only ever handed AXUIElement-backed nodes in production; CF bridged casts are
+    // unconditional, so forced casts document that invariant.
+    func batchRead(_ node: AnyObject, names: [String]) -> [String: Any] {
+        normalizeLiveAttrs(AXAttributes(node as! AXUIElement, names: names))
+    }
+
+    func nodeEquals(_ a: AnyObject, _ b: AnyObject) -> Bool {
+        CFEqual(a as! AXUIElement, b as! AXUIElement)
+    }
+
+    func nodeHash(_ node: AnyObject) -> Int {
+        Int(bitPattern: CFHash(node))
+    }
+}
+
 // MARK: collections
-
-struct RowSnapshot {
-    let element: AXUIElement
-    let index: Int
-    let identifier: String?
-    let depth: Int?
-    let disclosedBy: AXUIElement?
-    let selected: Bool?
-    let expanded: Bool?
-    let unvisited: Int?
-    let cellElements: [AXUIElement]
-    let cellTexts: [String]
-}
-
-struct CollectionReader {
-    let elementIDs: [AXKey: Int]
-    let deadline: Date
-    let rowLimit: Int
-    var attrCache: [AXKey: AXAttributes] = [:]
-
-    /// Attributes for one collection node, reusing the walker's batched per-walk reads where possible
-    /// and otherwise fetching the same set in one batched call instead of many single IPCs. AXValue is
-    /// deliberately absent: it is merged lazily per non-secure element by valueMergedAttrs.
-    func attrsOf(_ el: AXUIElement) -> AXAttributes {
-        if let hit = attrCache[AXKey(element: el)] { return hit }
-        return AXAttributes(el, names: [
-            "AXSelected", "AXExpanded", "AXDisclosing", "AXIdentifier",
-            "AXDisclosureLevel", "AXDisclosedByRow", "AXOrientation", "AXHeader",
-            kAXChildrenAttribute, kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
-        ])
-    }
-
-    func isSecureAttrs(_ attrs: AXAttributes) -> Bool {
-        isSecureTextRole(attrs.string(kAXRoleAttribute), subrole: attrs.string(kAXSubroleAttribute))
-    }
-
-    /// attrsOf plus AXValue, fetched lazily at most once per non-secure element. Secure roles never
-    /// expose their value to this process.
-    func valueMergedAttrs(_ el: AXUIElement) -> AXAttributes {
-        let base = attrsOf(el)
-        if base.value(kAXValueAttribute) != nil || isSecureAttrs(base) { return base }
-        guard let raw = attribute(el, kAXValueAttribute) else { return base }
-        var merged = base.values
-        merged[kAXValueAttribute] = raw
-        return AXAttributes(values: merged)
-    }
-
-    func staticTextPartsOf(_ el: AXUIElement, depth: Int = 0) -> [String] {
-        if depth > 4 { return [] }
-        let base = attrsOf(el)
-        if isSecureAttrs(base) { return [] }
-        if base.string(kAXRoleAttribute) == "AXStaticText" {
-            let attrs = valueMergedAttrs(el)
-            guard let text = attrs.valueString(kAXValueAttribute) ?? attrs.string(kAXTitleAttribute), !text.isEmpty else { return [] }
-            return [collapse(text, limit: maxTextChars)]
-        }
-        return base.children().flatMap { staticTextPartsOf($0, depth: depth + 1) }
-    }
-
-    func joinedStaticTextOf(_ el: AXUIElement) -> String? {
-        var seen = Set<String>()
-        let parts = staticTextPartsOf(el).filter { seen.insert($0).inserted }
-        return parts.isEmpty ? nil : collapse(parts.joined(separator: " "), limit: maxValueChars)
-    }
-
-    func labelOf(_ el: AXUIElement) -> String {
-        let base = attrsOf(el)
-        let text = joinedStaticTextOf(el) ?? valueMergedAttrs(el).valueString(kAXValueAttribute) ?? base.string(kAXTitleAttribute)
-            ?? base.string(kAXDescriptionAttribute) ?? ""
-        return collapse(text, limit: maxTextChars)
-    }
-
-    func columnHeaderText(_ column: AXUIElement) -> String? {
-        guard let header = attrsOf(column).axElement("AXHeader") else { return nil }
-        let text = labelOf(header)
-        return text.isEmpty ? nil : text
-    }
-
-    func columns(container: AXUIElement, columnElements: [AXUIElement], count: Int, axRole: String) -> [DumpColumn] {
-        let headerElements = AXAttributes(container, names: ["AXColumnHeaderUIElements"]).axElements("AXColumnHeaderUIElements")
-        var labels: [String] = []
-        for index in 0..<count {
-            var label = ""
-            if index < columnElements.count, let header = columnHeaderText(columnElements[index]) { label = header }
-            if label.isEmpty, index < headerElements.count { label = labelOf(headerElements[index]) }
-            if label.isEmpty, index < columnElements.count {
-                label = collapse(attrsOf(columnElements[index]).string(kAXTitleAttribute) ?? "", limit: maxTextChars)
-            }
-            if label.isEmpty, count == 1 {
-                let containerAttrs = attrsOf(container)
-                label = collapse(containerAttrs.string(kAXTitleAttribute) ?? containerAttrs.string(kAXDescriptionAttribute) ?? "", limit: maxTextChars)
-            }
-            if label.isEmpty { label = count == 1 ? "Items" : "Column \(index + 1)" }
-            labels.append(label)
-        }
-        return zip(uniqueColumnIDs(labels), labels).map { DumpColumn(id: $0.0, label: $0.1) }
-    }
-
-    func isRowLike(_ el: AXUIElement) -> Bool {
-        let role = attrsOf(el).string(kAXRoleAttribute) ?? ""
-        return ["AXRow", "AXCell", "AXGroup", "AXUnknown", "AXStaticText"].contains(role)
-    }
-
-    func fallbackRows(_ container: AXUIElement, axRole: String) -> [AXUIElement] {
-        let direct = attrsOf(container).children()
-        if axRole == "AXBrowser" {
-            let browserColumns = direct.filter { attrsOf($0).string(kAXRoleAttribute) == "AXColumn" }
-            if !browserColumns.isEmpty {
-                return browserColumns.flatMap { attrsOf($0).children().filter(isRowLike) }
-            }
-        }
-        let rows = direct.filter { attrsOf($0).string(kAXRoleAttribute) == "AXRow" }
-        if !rows.isEmpty { return rows }
-        guard ["AXList", "AXGrid", "AXCollection", "AXCollectionView", "AXBrowser", "AXBrowserColumn"].contains(axRole) else { return [] }
-        return direct.filter { child in
-            let role = attrsOf(child).string(kAXRoleAttribute) ?? ""
-            return !["AXScrollBar", "AXColumn", "AXButton", "AXPopUpButton", "AXTextField", "AXSearchField"].contains(role) && isRowLike(child)
-        }
-    }
-
-    func rowElements(_ container: AXUIElement, axRole: String) -> (rows: [AXUIElement], total: Int?, visibleOnly: Bool, selectedRows: [AXUIElement], visibleCount: Int) {
-        let containerLists = AXAttributes(container, names: ["AXSelectedRows", "AXRows", "AXVisibleRows"])
-        let selectedRows = containerLists.axElements("AXSelectedRows")
-        let rows = containerLists.axElements("AXRows")
-        let visibleRows = containerLists.axElements("AXVisibleRows")
-        if !rows.isEmpty { return (rows, rows.count, false, selectedRows, visibleRows.count) }
-        if !visibleRows.isEmpty { return (visibleRows, nil, true, selectedRows, visibleRows.count) }
-        let fallback = fallbackRows(container, axRole: axRole)
-        return (fallback, fallback.isEmpty ? nil : fallback.count, true, selectedRows, 0)
-    }
-
-    func rowCellElements(_ row: AXUIElement, containerRole: String) -> [AXUIElement] {
-        if ["AXTable", "AXOutline"].contains(containerRole) {
-            let rowChildren = attrsOf(row).children()
-            let cells = rowChildren.filter { attrsOf($0).string(kAXRoleAttribute) == "AXCell" }
-            if !cells.isEmpty { return cells }
-            let usable = rowChildren.filter { child in
-                let role = attrsOf(child).string(kAXRoleAttribute) ?? ""
-                return role != "AXRow" && role != "AXDisclosureTriangle"
-            }
-            if !usable.isEmpty, usable.count > 1 { return usable }
-        }
-        return [row]
-    }
-
-    func descendantInputValue(_ el: AXUIElement, depth: Int = 0) -> String? {
-        if depth > 3 { return nil }
-        let base = attrsOf(el)
-        if isSecureAttrs(base) { return nil }
-        let role = base.string(kAXRoleAttribute) ?? ""
-        if ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXPopUpButton"].contains(role),
-           let value = valueMergedAttrs(el).valueString(kAXValueAttribute), !value.isEmpty {
-            return value
-        }
-        for child in base.children() {
-            if let value = descendantInputValue(child, depth: depth + 1), !value.isEmpty { return value }
-        }
-        return nil
-    }
-
-    /// Cell text priority is static text, then an editable descendant value (Finder uses text fields for file
-    /// names), then the cell's own AXValue and AXTitle. Secure values are skipped.
-    func cellText(_ el: AXUIElement) -> String {
-        if let text = joinedStaticTextOf(el), !text.isEmpty { return collapse(text, limit: maxValueChars) }
-        if let value = descendantInputValue(el), !value.isEmpty { return collapse(value, limit: maxValueChars) }
-        let base = attrsOf(el)
-        if !isSecureAttrs(base), let value = valueMergedAttrs(el).valueString(kAXValueAttribute), !value.isEmpty {
-            return collapse(value, limit: maxValueChars)
-        }
-        if let title = base.string(kAXTitleAttribute), !title.isEmpty { return collapse(title, limit: maxValueChars) }
-        return ""
-    }
-
-    func firstDisclosureTriangle(_ el: AXUIElement, depth: Int = 0) -> AXUIElement? {
-        if depth > 3 { return nil }
-        let base = attrsOf(el)
-        if base.string(kAXRoleAttribute) == "AXDisclosureTriangle" { return el }
-        for child in base.children() {
-            if let triangle = firstDisclosureTriangle(child, depth: depth + 1) { return triangle }
-        }
-        return nil
-    }
-
-    func snapshot(_ row: AXUIElement, index: Int, containerRole: String, selectedRows: [AXUIElement], allRows: [AXUIElement]) -> RowSnapshot {
-        let cellElements = rowCellElements(row, containerRole: containerRole)
-        let cellTexts = cellElements.map(cellText)
-        let rowAttrs = attrsOf(row)
-        var selected = rowAttrs.bool("AXSelected")
-        if selected == nil, !selectedRows.isEmpty {
-            selected = selectedRows.contains { CFEqual($0, row) }
-        }
-        var expanded = rowAttrs.bool("AXExpanded")
-        if expanded == nil, let triangle = firstDisclosureTriangle(row) {
-            expanded = expandedState(triangle, axRole: "AXDisclosureTriangle")
-        }
-        let childRows = rowAttrs.children().filter { attrsOf($0).string(kAXRoleAttribute) == "AXRow" }
-        let unreadChildRows = childRows.filter { child in !allRows.contains { CFEqual($0, child) } }
-        let unvisited = expanded == false && !unreadChildRows.isEmpty ? unreadChildRows.count : nil
-        return RowSnapshot(
-            element: row, index: index,
-            identifier: rowAttrs.string("AXIdentifier"),
-            depth: rowAttrs.intValue("AXDisclosureLevel"),
-            disclosedBy: rowAttrs.axElement("AXDisclosedByRow"),
-            selected: selected, expanded: expanded, unvisited: unvisited,
-            cellElements: cellElements, cellTexts: cellTexts)
-    }
-
-    func flatRef(_ el: AXUIElement, depth: Int = 0) -> Int? {
-        if let id = elementIDs[AXKey(element: el)] { return id }
-        guard depth < 4 else { return nil }
-        for child in attrsOf(el).children() {
-            if let id = flatRef(child, depth: depth + 1) { return id }
-        }
-        return nil
-    }
-
-    func flatRefs(in root: AXUIElement, depth: Int = 0, seen: inout Set<Int>, out: inout [Int]) {
-        if depth > 5 || Date() > deadline { return }
-        if let id = elementIDs[AXKey(element: root)], seen.insert(id).inserted { out.append(id) }
-        for child in attrsOf(root).children() {
-            flatRefs(in: child, depth: depth + 1, seen: &seen, out: &out)
-        }
-    }
-
-    func controlState(_ el: AXUIElement, depth: Int = 0) -> [String: JSONValue] {
-        if depth > 3 { return [:] }
-        let base = attrsOf(el)
-        let axRole = base.string(kAXRoleAttribute) ?? ""
-        let attrs = valueMergedAttrs(el)
-        var state: [String: JSONValue] = [:]
-        if let checked = checkedJSON(attrs, axRole: axRole) { state["checked"] = checked }
-        if let selected = attrs.bool("AXSelected") { state["selected"] = .bool(selected) }
-        if let expanded = expandedState(attrs, axRole: axRole) { state["expanded"] = .bool(expanded) }
-        if let value = elementStateValue(attrs, element: el, axRole: axRole, secure: isSecureAttrs(base)), !value.isEmpty {
-            state["value"] = .string(value)
-        }
-        for child in base.children() {
-            let childState = controlState(child, depth: depth + 1)
-            for (key, value) in childState where state[key] == nil { state[key] = value }
-        }
-        return state
-    }
-
-    func kind(for axRole: String, columnCount: Int) -> String {
-        switch axRole {
-        case "AXTable", "AXOutline": return columnCount > 1 ? "table" : "list"
-        case "AXGrid", "AXCollection", "AXCollectionView": return "cards"
-        default: return "list"
-        }
-    }
-
-    func scrollbarIsVertical(_ el: AXUIElement) -> Bool {
-        let attrs = attrsOf(el)
-        guard attrs.string(kAXRoleAttribute) == "AXScrollBar" else { return false }
-        let orientation = attrs.string("AXOrientation") ?? ""
-        if orientation == "AXVerticalOrientation" { return true }
-        if let rect = attrs.frame(), rect[3] > rect[2] { return true }
-        return false
-    }
-
-    /// Scrolling containers are nested inside an AXScrollArea; check its scroll bars directly instead
-    /// of walking every descendant of the collection.
-    func hasVerticalScrollbar(_ el: AXUIElement) -> Bool {
-        if scrollbarIsVertical(el) { return true }
-        var node: AXUIElement? = el
-        for _ in 0..<4 {
-            guard let current = node, let parent = parentElement(current) else { return false }
-            let parentAttrs = attrsOf(parent)
-            if parentAttrs.string(kAXRoleAttribute) == "AXScrollArea" {
-                if parentAttrs.children().contains(where: scrollbarIsVertical) { return true }
-                return parentAttrs.children().contains { child in
-                    attrsOf(child).children().contains(where: scrollbarIsVertical)
-                }
-            }
-            node = parent
-        }
-        return false
-    }
-
-    func extract(_ container: AXUIElement, axRole: String, index: Int) -> DumpCollection? {
-        if Date() > deadline { return nil }
-        if axRole == "AXBrowser", attrsOf(container).children().contains(where: { attrsOf($0).string(kAXRoleAttribute) == "AXColumn" }) {
-            return nil
-        }
-        let columnElements = AXAttributes(container, names: ["AXColumns"]).axElements("AXColumns")
-        let rowInfo = rowElements(container, axRole: axRole)
-        guard !rowInfo.rows.isEmpty else { return nil }
-
-        var snapshots: [RowSnapshot] = []
-        var truncated = false
-        for (position, row) in rowInfo.rows.enumerated() {
-            if position >= rowLimit || Date() > deadline {
-                truncated = true
-                break
-            }
-            snapshots.append(snapshot(row, index: position, containerRole: axRole, selectedRows: rowInfo.selectedRows, allRows: rowInfo.rows))
-        }
-        guard !snapshots.isEmpty else { return nil }
-
-        let maxRowCells = snapshots.map { $0.cellElements.count }.max() ?? 1
-        let columnCount = max(columnElements.count, max(1, maxRowCells))
-        let columns = columns(container: container, columnElements: columnElements, count: columnCount, axRole: axRole)
-
-        var usedKeys = Set<String>()
-        var keys: [String] = []
-        var qualities: [String] = []
-        for snap in snapshots {
-            var key = collapse(snap.identifier ?? "", limit: maxValueChars)
-            var quality = "source_id"
-            if key.isEmpty || usedKeys.contains(key) {
-                key = fallbackRowKey(firstText: snap.cellTexts.first ?? "", index: snap.index)
-                quality = "position"
-            }
-            while usedKeys.contains(key) { key += "-\(snap.index + 1)" }
-            usedKeys.insert(key)
-            keys.append(key)
-            qualities.append(quality)
-        }
-
-        var keyByElement: [AXKey: String] = [:]
-        for (snap, key) in zip(snapshots, keys) { keyByElement[AXKey(element: snap.element)] = key }
-        var parentKeys: [String?] = Array(repeating: nil, count: snapshots.count)
-        for (index, snap) in snapshots.enumerated() {
-            if let parent = snap.disclosedBy, let key = keyByElement[AXKey(element: parent)] {
-                parentKeys[index] = key
-            } else if let depth = snap.depth, depth > 0, index > 0 {
-                for prior in stride(from: index - 1, through: 0, by: -1) {
-                    if snapshots[prior].depth == depth - 1 {
-                        parentKeys[index] = keys[prior]
-                        break
-                    }
-                }
-            }
-        }
-
-        var rows: [DumpRow] = []
-        for (index, snap) in snapshots.enumerated() {
-            var cells: [DumpCell] = []
-            for columnIndex in 0..<columns.count {
-                let cellElement = columnIndex < snap.cellElements.count ? snap.cellElements[columnIndex] : nil
-                let text = cellElement == nil ? "" : snap.cellTexts[columnIndex]
-                let parsed = parseNumberUnit(text)
-                var state: [String: JSONValue] = [:]
-                var ref: Int?
-                if let cellElement {
-                    state = controlState(cellElement)
-                    ref = flatRef(cellElement)
-                }
-                cells.append(DumpCell(column: columns[columnIndex].id, text: text, value: parsed.value,
-                                      unit: parsed.unit, state: state, ref: ref))
-            }
-            var seenRefs = Set<Int>()
-            var refs: [Int] = []
-            flatRefs(in: snap.element, seen: &seenRefs, out: &refs)
-            rows.append(DumpRow(
-                key: keys[index], keyQuality: qualities[index], cells: cells, actions: refs,
-                depth: snap.depth, parentKey: parentKeys[index], selected: snap.selected,
-                expanded: snap.expanded, unvisited: snap.unvisited))
-        }
-
-        let collapsedRows = snapshots.filter { $0.expanded == false }.count
-        let verticalScrollbar = hasVerticalScrollbar(container)
-        let virtualizedRows = !rowInfo.visibleOnly && rowInfo.visibleCount == rowInfo.rows.count && verticalScrollbar
-        let visibleOnlyIncomplete = (rowInfo.visibleOnly || virtualizedRows) && verticalScrollbar
-        var total = virtualizedRows ? nil : rowInfo.total
-        if total == nil, rowInfo.visibleOnly, !verticalScrollbar { total = rowInfo.rows.count }
-        let complete = !truncated && !visibleOnlyIncomplete && collapsedRows == 0
-        var coverage: [String: JSONValue] = [
-            "seen": .number(Double(rows.count)),
-            "total": total.map { JSONValue.number(Double($0)) } ?? .null,
-            "complete": .bool(complete),
-        ]
-        if truncated { coverage["truncated"] = .bool(true) }
-        if collapsedRows > 0 { coverage["collapsed_rows"] = .number(Double(collapsedRows)) }
-        if visibleOnlyIncomplete { coverage["visible_only"] = .bool(true) }
-
-        let label = collapse(string(container, kAXTitleAttribute) ?? string(container, kAXDescriptionAttribute) ?? "", limit: maxTextChars)
-        return DumpCollection(
-            id: "mac-\(index + 1)", kind: kind(for: axRole, columnCount: columns.count), label: label,
-            columns: columns, rows: rows, coverage: coverage)
-    }
-}
 
 
 // MARK: native actions
@@ -1262,7 +941,9 @@ func validatedCachedActionElement(_ spec: ActionSpec, cache: ActionElementCache,
         // while that is still true.
         let focusedIsCached = state.focusedWindow.map { CFEqual($0, cachedWindow) } ?? false
         let mainIsCached = state.mainWindow.map { CFEqual($0, cachedWindow) } ?? false
-        guard cache.windowWasFocusedOrMain, focusedIsCached || mainIsCached else { return nil }
+        // Focused wins when anything is focused; main is the fallback identity only when nothing is.
+        guard cache.windowWasFocusedOrMain,
+              focusedIsCached || (state.focusedWindow == nil && mainIsCached) else { return nil }
     }
     let liveWindowTitle = collapse(windowAttrs.string(kAXTitleAttribute) ?? "", limit: maxContextChars)
     guard liveWindowTitle == cache.windowTitle else { return nil }
@@ -1800,6 +1481,11 @@ func runRequest(_ args: [String], cache: ActionElementCache) throws -> RequestOu
         enable the terminal app you run this from, then run axdump again.
         """, code: 2)
     }
+    if opts.action == nil {
+        // A full dump is the cache generation boundary: invalidate before any new binding work so a
+        // failure mid-way never leaves a generation pointing at the previous window's elements.
+        cache.invalidate()
+    }
     let (pid, appName) = try findApp(opts)
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 1.0)
@@ -1847,8 +1533,7 @@ func runRequest(_ args: [String], cache: ActionElementCache) throws -> RequestOu
             walker.stopAfterElement = index
         }
         if opts.action == nil {
-            // A full walk is the cache generation boundary even if extraction later fails or truncates.
-            cache.invalidate()
+            // (invalidation happens up front, before the app/window binding)
             let focus = focusedState(app: app, window: window, maxDepth: opts.maxDepth)
             walker.focusedElement = focus.focused
             walker.focusRegion = focus.region
@@ -1902,14 +1587,22 @@ func runRequest(_ args: [String], cache: ActionElementCache) throws -> RequestOu
         output.cacheHit = cacheHit
         return output
     }
-    let reader = CollectionReader(elementIDs: walker.elementIDs, deadline: walker.deadline,
-                                  rowLimit: max(1, opts.maxElements), attrCache: walker.attrCache)
+    let provider = LiveAXProvider()
+    let elementIDs = walker.elementIDs
+    let extractor = CollectionExtractor(provider: provider, deadline: walker.deadline,
+                                        rowLimit: max(1, opts.maxElements),
+                                        flatID: { node in
+                                            elementIDs[AXKey(element: node as! AXUIElement)]
+                                        })
+    for (key, attrs) in walker.attrCache {
+        extractor.seed(key.element as AnyObject, attrs: normalizeLiveAttrs(attrs))
+    }
     var collections: [DumpCollection] = []
     var seenContainers = Set<AXKey>()
     for container in walker.collectionContainers {
         if Date() > walker.deadline { break }
         guard seenContainers.insert(AXKey(element: container.element)).inserted else { continue }
-        if let collection = reader.extract(container.element, axRole: container.role, index: collections.count) {
+        if let collection = extractor.extract(container.element as AnyObject, axRole: container.role, index: collections.count) {
             collections.append(collection)
         }
     }
