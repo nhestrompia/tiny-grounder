@@ -216,3 +216,141 @@ def test_ax_window_surface_ids_survive_slug_collisions():
     second = adapter.open_target("window", "My-App::scratch")
     assert first != second
     assert {info["id"] for info in adapter.surfaces()} == {first, second}
+
+
+def _cached_ax_core(action_result=None):
+    dumps = {"count": 0}
+    calls = []
+
+    def fake_dump(**kwargs):
+        dumps["count"] += 1
+        return fixture_page()
+
+    def fake_action(**kwargs):
+        calls.append(kwargs)
+        return dict(action_result or {"ok": True, "method": "AXPress", "window_changed": False, "cache_hit": True})
+
+    adapter = AXAdapter(opener=lambda app: None, dumper=fake_dump, action_runner=fake_action, open_timeout=0.1)
+    surface = adapter.open_target("app", "Finder")
+    adapter.snapshot(surface)
+    adapter._surfaces[surface]["cache_walk"] = "walk-test"
+    core = GrounderCore(adapter)
+    core._sync_surfaces()
+    # Seed the core with exactly the adapter snapshot without spending another extraction.
+    state = core.states[surface]
+    page = adapter._last_pages[surface]
+    from grounder_tool.server.refs import commit_page
+    commit_page(state, page)
+    return core, adapter, surface, state, dumps, calls
+
+
+def test_current_revision_cached_ax_action_skips_pre_dispatch_extraction():
+    core, adapter, surface, state, dumps, calls = _cached_ax_core()
+    dumps["count"] = 0
+    revision = state.revision
+
+    acted = core.act({"op": "click", "ref": f"{surface}:r{revision}:ax1"})
+
+    assert "error" not in acted, acted
+    # Only the post-action extraction remains; the cached-element action path replaces the pre-dispatch dump.
+    assert dumps["count"] == 1
+    assert calls[0]["cache_walk"] == "walk-test"
+    core.close()
+
+
+def test_ax_action_without_cache_generation_keeps_conservative_pre_dispatch_extraction():
+    core, adapter, surface, state, dumps, calls = _cached_ax_core()
+    adapter._surfaces[surface].pop("cache_walk", None)
+    dumps["count"] = 0
+    revision = state.revision
+
+    acted = core.act({"op": "click", "ref": f"{surface}:r{revision}:ax1"})
+
+    assert "error" not in acted, acted
+    assert dumps["count"] == 2
+    assert "cache_walk" not in calls[0]
+    core.close()
+
+
+def test_ax_batch_defers_unchanged_window_extracts_and_commits_one_final_dump():
+    core, adapter, surface, state, dumps, calls = _cached_ax_core()
+    dumps["count"] = 0
+    revision = state.revision
+    ref = f"{surface}:r{revision}:ax1"
+
+    out = core.act([{"op": "click", "ref": ref}, {"op": "click", "ref": ref}])
+
+    assert "error" not in out, out
+    assert out["data"]["status"] == "completed"
+    assert dumps["count"] == 1
+    assert len(calls) == 2
+    assert all(call["cache_walk"] == "walk-test" for call in calls)
+    core.close()
+
+
+def test_ax_batch_extracts_at_step_when_native_window_changes():
+    core, adapter, surface, state, dumps, calls = _cached_ax_core(
+        {"ok": True, "method": "AXPress", "window_changed": True, "cache_hit": True}
+    )
+    dumps["count"] = 0
+    revision = state.revision
+    ref = f"{surface}:r{revision}:ax1"
+
+    # The fake dumper cannot emit helper cache metadata on its post-action extraction, so keep the
+    # cache availability probe pinned to model the real persistent-helper generation rotation.
+    adapter.cached_action_available = lambda _surface, _node: True
+    out = core.act([{"op": "click", "ref": ref}, {"op": "click", "ref": ref}])
+
+    assert "error" not in out, out
+    # Pre-dispatch extraction is cached, but every changing step still extracts immediately after dispatch.
+    assert dumps["count"] == 2
+    core.close()
+
+
+def test_default_ax_adapter_persistent_helper_threads_walk_token_into_action(tmp_path):
+    import stat
+    import sys
+
+    raw = {
+        "viewport": [800, 600], "doc_size": [800, 600], "title": "Fixture", "app": "Fixture",
+        "origin": [0, 0], "collections": [],
+        "elements": [{
+            "id": 0, "role": "button", "text": "Open", "context": "Fixture", "tag": "AXButton",
+            "box": [0.1, 0.1, 0.5, 0.04], "abs_box": [80.0, 60.0, 400.0, 24.0],
+            "in_viewport": True, "enabled": True,
+        }],
+    }
+    # Keep the script self-contained because it executes as the axdump binary.
+    script = '''#!{python}
+import json, sys
+raw = {raw!r}
+if "--stdio" in sys.argv:
+    print(json.dumps({{"protocol": 1}}), flush=True)
+    generation = 0
+    for line in sys.stdin:
+        args = json.loads(line)
+        if "--act" in args:
+            hit = "--cache-walk" in args
+            result = {{"ok": True, "action": "press", "method": "AXPress", "window_open": True, "window_changed": False}}
+            print(json.dumps({{"ok": True, "result": result, "cache": {{"hit": hit}}}}), flush=True)
+        else:
+            generation += 1
+            print(json.dumps({{"ok": True, "result": raw, "cache": {{"walk": "walk-" + str(generation)}}}}), flush=True)
+else:
+    print(json.dumps(raw))
+'''.format(python=sys.executable, raw=raw)
+    fake = tmp_path / "axdump-fake"
+    fake.write_text(script)
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    adapter = AXAdapter(opener=lambda app: None, axdump_binary=fake, open_timeout=0.1)
+    surface = adapter.open_target("app", "Fixture")
+    page = adapter.snapshot(surface)
+    assert page.elements[0].node_id == "ax0"
+    assert adapter._surfaces[surface]["cache_walk"].startswith("walk-")
+
+    outcome = adapter.act(surface, {"op": "click"}, "ax0")
+
+    assert outcome["method"] == "AXPress"
+    assert outcome["cache_hit"] is True
+    assert outcome["window_changed"] is False
+    adapter.close()

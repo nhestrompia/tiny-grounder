@@ -45,3 +45,19 @@ def test_dump_page_missing_binary_and_bad_arguments(tmp_path):
         ax.dump_page(app="Finder", binary=tmp_path / "nope" / "a" / "b" / "axdump")
     with pytest.raises(ValueError):
         ax.dump_page()
+
+
+def test_action_arguments_include_persistent_walk_token_only_when_present():
+    base = ax.ax_action_arguments(
+        "Fixture", {"op": "click"}, node_id="ax2",
+        expected={"tag": "AXButton", "label": "Open", "bounds": [1, 2, 3, 4]},
+        window_title="Fixture", pid=42,
+    )
+    assert "--cache-walk" not in base
+    cached = ax.ax_action_arguments(
+        "Fixture", {"op": "click"}, node_id="ax2",
+        expected={"tag": "AXButton", "label": "Open", "bounds": [1, 2, 3, 4]},
+        window_title="Fixture", pid=42, cache_walk="walk-1",
+    )
+    assert cached[cached.index("--cache-walk") + 1] == "walk-1"
+    assert cached[cached.index("--node") + 1] == "ax2"

@@ -150,3 +150,17 @@ def test_old_binary_without_stdio_falls_back_to_oneshot(tmp_path):
     result = h.run(["--app", "Finder"], binary=h.binary, timeout=5.0)
     assert result["oneshot"] is True
     h.close()
+
+
+def test_detailed_run_returns_cache_metadata_without_changing_result(tmp_path):
+    body = FAKE.replace(
+        'print(json.dumps({"ok": True, "result": result_for(args)}), flush=True)',
+        'print(json.dumps({"ok": True, "result": result_for(args), "cache": {"walk": "walk-1"}}), flush=True)',
+    )
+    h = helper(tmp_path, body)
+    result, metadata = h.run_detailed(["--app", "Finder"], binary=h.binary, timeout=5.0)
+    assert result["pid"]
+    assert metadata == {"walk": "walk-1"}
+    # The compatibility wrapper keeps returning only the result payload.
+    assert h.run(["--app", "Finder"], binary=h.binary, timeout=5.0)["pid"] == result["pid"]
+    h.close()
