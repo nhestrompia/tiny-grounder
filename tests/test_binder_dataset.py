@@ -249,6 +249,8 @@ def test_label_consistency_drops_contradictory_reason_codes():
 def test_legacy_listing_view_crawl_records_are_dropped_by_fence_cleaning():
     from tools.binder_dataset import drop_fenced_crawl_records
     from tools.binder_url_fence import load_fence, fence_url_reason, FENCE_PATH
+    if not FENCE_PATH.exists():
+        pytest.skip("requires the generated local binder evaluation URL fence")
     fence = load_fence(FENCE_PATH)
     fenced_url = None
     for url in fence["canonical_urls"]:

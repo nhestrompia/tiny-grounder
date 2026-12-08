@@ -100,6 +100,7 @@ def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
             "navigation": post.get("navigation", [])[:4],
             "controls": post.get("controls", [])[:4],
         }),
+        "detail": "compact",
     }
     first = data.get("first_relevant_row")
     if first:
@@ -143,6 +144,7 @@ def compact_act_receipt(data: dict[str, Any]) -> dict[str, Any]:
         "changed": _act_changes(data),
         "target_ref": target.get("ref"),
         "collections": data.get("collections", [])[:3],
+        "detail": "compact",
     }
     for key in ("interpreted_as", "resolution"):
         if data.get(key) not in (None, "", [], {}):
