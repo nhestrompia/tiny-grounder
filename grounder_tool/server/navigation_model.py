@@ -7,6 +7,7 @@ from typing import Any, Protocol
 from urllib.parse import urlparse
 
 from grounder.records import Page
+from grounder_tool.relevance import RelevanceQuery
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.inputs import normalize_operator
 from grounder_tool.server.natural_input import interpret_filter_value, natural_filter_entries
@@ -120,6 +121,7 @@ class RankedEdge:
     edge: NavigationEdge
     score: float
     reason: str
+    dispatchable: bool = True
 
 
 class EdgeRanker(Protocol):
@@ -132,10 +134,6 @@ class EdgeRanker(Protocol):
     def rank(self, target: str, edges: list[NavigationEdge], path: tuple[str, ...]) -> list[RankedEdge]: ...
 
 
-def _tokens(text: str) -> set[str]:
-    return set(canonical_label(text).split())
-
-
 class RulesEdgeRanker:
     """Default lexical/structural ranker used when no model edge ranker is configured."""
 
@@ -143,50 +141,27 @@ class RulesEdgeRanker:
 
     def rank(self, target: str, edges: list[NavigationEdge], path: tuple[str, ...]) -> list[RankedEdge]:
         wanted = canonical_label(target)
-        wanted_tokens = _tokens(target)
         parent = canonical_label(path[-2]) if len(path) > 1 else ""
-        ranked: list[RankedEdge] = []
-        for edge in edges:
-            score = 0.0
-            lexical_score = 0.0
-            reasons: list[str] = []
-            if edge.canonical == wanted:
-                score += 100.0
-                lexical_score += 100.0
-                reasons.append("exact label")
-            elif (
-                edge.canonical.startswith(wanted) and (len(edge.canonical) == len(wanted) or edge.canonical[len(wanted)] == " ")
-            ) or (
-                wanted.startswith(edge.canonical) and (len(wanted) == len(edge.canonical) or wanted[len(edge.canonical)] == " ")
-            ):
-                score += 62.0
-                lexical_score += 62.0
-                reasons.append("label prefix")
-            elif wanted and wanted in edge.canonical:
-                score += 48.0
-                lexical_score += 48.0
-                reasons.append("label contains")
-            overlap = wanted_tokens & set(edge.canonical.split())
-            if overlap:
-                score += 12.0 * len(overlap) / max(1, len(wanted_tokens))
-                lexical_score += 12.0 * len(overlap) / max(1, len(wanted_tokens))
-                reasons.append("token overlap")
-            parent_tokens = set(" ".join(edge.parent_path).split())
-            if parent and parent in canonical_label(" ".join(edge.parent_path)):
-                score += 24.0
-                reasons.append("requested parent scope")
-            elif parent_tokens & wanted_tokens:
-                score += 4.0
-            if edge.kind == "tab":
-                score += 4.0
-            elif edge.kind in {"menu", "tree"}:
-                score += 2.0
-            if edge.selected is True:
-                score += 1.0
-            if lexical_score > 0:
-                ranked.append(RankedEdge(edge, score, "+".join(reasons) or "lexical"))
-        ranked.sort(key=lambda item: (-item.score, self.kind_priority.get(item.edge.kind, 8), item.edge.element_id))
-        return ranked
+        scores = RelevanceQuery(target).score([(edge.label, ' '.join(edge.parent_path)) for edge in edges])
+        ranked: list[tuple[tuple[float, int, bool, int], RankedEdge]] = []
+        for order, (edge, relevance) in enumerate(zip(edges, scores)):
+            tier = 3 if wanted and edge.canonical == wanted else relevance.tier
+            if not tier and not relevance.hits:
+                continue
+            scoped = bool(parent and parent in {canonical_label(part) for part in edge.parent_path})
+            scaled = relevance.bm25 / (1 + relevance.bm25)
+            if tier == 3:
+                score, reason = 112.0 + 24.0 * scoped, 'exact label'
+            elif tier == 2:
+                score, reason = 64.0 + 20.0 * scaled + 24.0 * scoped, 'label phrase'
+            elif tier == 1:
+                score, reason = 32.0 + 14.0 * scaled + 12.0 * scoped, 'normalized label'
+            else:
+                score, reason = 25.0 * scaled + 5.0 * scoped, 'bm25 label' if relevance.label_hits else 'bm25 context'
+            item = RankedEdge(edge, score, reason, bool(tier or relevance.label_hits))
+            ranked.append(((-score, self.kind_priority.get(edge.kind, 8), edge.selected is not True, order), item))
+        return [item for _key, item in sorted(ranked, key=lambda pair: pair[0])]
+
 
 class TinyBertEdgeRanker:
     """Ettin/TinyBERT cross-encoder behind the EdgeRanker interface.

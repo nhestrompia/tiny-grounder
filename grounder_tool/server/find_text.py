@@ -2,32 +2,28 @@
 
 from __future__ import annotations
 
-from difflib import SequenceMatcher
+from dataclasses import dataclass
 from typing import Any
 
-from grounder.features import content_tokens, query_tokens
-from grounder.records import Element, Page
-from grounder_tool.server.destination_match import DiscoveredPath, discover_paths, nearest_path_matches
-from grounder_tool.server.records_view import row_score
+from grounder.records import Collection, Element, Page, Row
+from grounder_tool.relevance import RelevanceQuery
+from grounder_tool.server.destination_match import DiscoveredPath, discover_paths
+from grounder_tool.server.records_view import row_search_text
 from grounder_tool.server.refs import SurfaceState, make_ref, ref_for_element
 from grounder_tool.server.semantic import canonical_label, navigation_edges, semantic_collection_names
 
+STATIC_ROLES = {"text", "static", "image", "row", "cell"}
 
-def _text_score(query: str, text: str) -> float:
-    wanted = canonical_label(query)
-    haystack = canonical_label(text)
-    if not wanted or not haystack:
-        return 0.0
-    if wanted == haystack:
-        return 100.0
-    if wanted in haystack:
-        return 82.0 + min(10.0, len(wanted) / max(1, len(haystack)))
-    q_tokens = query_tokens(query)
-    overlap = q_tokens & content_tokens(text)
-    if overlap:
-        return 42.0 + 30.0 * len(overlap) / max(1, len(q_tokens))
-    ratio = SequenceMatcher(None, wanted, haystack).ratio()
-    return 25.0 * ratio if ratio >= 0.62 else 0.0
+
+@dataclass
+class _SearchCandidate:
+    label: str
+    context: str
+    element: Element | None = None
+    entry: DiscoveredPath | None = None
+    collection: Collection | None = None
+    row: Row | None = None
+    aliases: tuple[str, ...] = ()
 
 
 def _control_call(element: Element, ref: str) -> dict[str, Any]:
@@ -49,62 +45,18 @@ def _control_match(state: SurfaceState, element: Element, score: float) -> dict[
     }
 
 
-def _navigation_matches(state: SurfaceState, page: Page, text: str, limit: int) -> list[dict[str, Any]]:
-    entries = discover_paths(navigation_edges(page, state))
-    scored = []
-    for entry in entries:
-        haystack = " > ".join(entry.path)
-        leaf_score = _text_score(text, entry.path[-1])
-        path_score = _text_score(text, haystack) * 0.9
-        score = max(leaf_score, path_score) if ">" in text else leaf_score
-        if ">" not in text:
-            score = min(score, 89.0)
-        if not score and path_score:
-            score = min(35.0, path_score * 0.35)
-        if score:
-            scored.append((score, entry))
-    if not scored and entries:
-        near = nearest_path_matches((text,), entries, k=limit)
-        scored = [
-            (min(35.0, item.score * 0.5), DiscoveredPath(item.path, item.edge))
-            for item in near
-            if item.score >= 40.0 or item.leaf_score >= 0.5
-        ]
-    scored.sort(key=lambda item: (-item[0], len(item[1].path), item[1].path))
-    out = []
-    for score, entry in scored[:limit]:
-        ref = make_ref(state.id, state.revision, entry.edge.node_id) if entry.edge.node_id else ""
-        path = " > ".join(entry.path)
-        out.append({
-            "type": "navigation",
-            "text": entry.path[-1],
-            "parent": " > ".join(entry.path[:-1]),
-            "path": list(entry.path),
-            "ref": ref or None,
-            "score": round(score, 2),
-            "call": {"tool": "open", "arguments": {"destination": path}},
-        })
-    return out
-
-
-def _row_matches(state: SurfaceState, page: Page, text: str, limit: int) -> list[dict[str, Any]]:
-    names = semantic_collection_names(page)
-    handles = {collection_id: handle for handle, collection_id in state.handles.items()}
-    by_id = {element.id: element for element in page.elements}
-    scored = []
-    for collection in page.collections:
-        for row in collection.rows:
-            raw_score = row_score(text, collection, row)
-            score = min(90.0, raw_score / 10.0) if raw_score > 0 else 0.0
-            row_text = " ".join(cell.text for cell in row.cells)
-            if canonical_label(text) and canonical_label(text) in canonical_label(row_text):
-                score = max(score, 95.0)
-            if score <= 0:
-                score = max((_text_score(text, cell.text) for cell in row.cells), default=0.0)
-            if score > 0:
-                scored.append((score, collection, row))
-    scored.sort(key=lambda item: (-item[0], item[1].id, item[2].key))
-    return [_row_match(state, names, handles, by_id, item, text) for item in scored[:limit]]
+def _navigation_match(state: SurfaceState, entry: DiscoveredPath, score: float) -> dict[str, Any]:
+    ref = make_ref(state.id, state.revision, entry.edge.node_id) if entry.edge.node_id else ""
+    path = " > ".join(entry.path)
+    return {
+        "type": "navigation",
+        "text": entry.path[-1],
+        "parent": " > ".join(entry.path[:-1]),
+        "path": list(entry.path),
+        "ref": ref or None,
+        "score": round(score, 2),
+        "call": {"tool": "open", "arguments": {"destination": path}},
+    }
 
 
 def _row_match(state: SurfaceState, names: dict[str, str], handles: dict[str, str], by_id: dict[int, Element], item: tuple[float, Any, Any], text: str) -> dict[str, Any]:
@@ -131,36 +83,111 @@ def _row_match(state: SurfaceState, names: dict[str, str], handles: dict[str, st
     }
 
 
-def _control_score(query: str, element: Element) -> float:
-    """Score the control's own label first; ancestry is only weak supporting evidence."""
-    label_score = _text_score(query, element.text)
-    if label_score:
-        return label_score
-    return min(35.0, _text_score(query, element.context) * 0.35)
+def _display_score(tier: int, strong: bool, bm25: float) -> float:
+    if tier == 3:
+        return 100.0
+    if tier == 2:
+        return 85.0
+    base = 65.0 if tier == 1 and strong else 40.0 if strong else 12.0
+    return base + 24.0 * bm25 / (1.0 + bm25)
 
 
 def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[str, Any]:
     """Return compact matches and copyable next calls; near matches beat an empty answer."""
-    query = str(text or "").strip()
-    controls = []
+    query_text = str(text or "").strip()
+    query = RelevanceQuery(query_text)
+    nav_edges = navigation_edges(page, state)
+    entries = discover_paths(nav_edges)
+    edge_by_node = {entry.edge.node_id: entry for entry in entries if entry.edge.node_id}
+    entry_path_by_edge_key = {
+        (entry.edge.canonical, entry.edge.href, tuple(canonical_label(part) for part in entry.edge.parent_path), entry.edge.kind): entry.path
+        for entry in entries
+    }
+    nav_edge_by_node = {edge.node_id: edge for edge in nav_edges if edge.node_id}
+    candidates: list[_SearchCandidate] = []
+
     for element in page.elements:
-        score = _control_score(query, element)
-        if score:
-            match = _control_match(state, element, score)
-            if match is not None:
-                controls.append(match)
-    navigation = _navigation_matches(state, page, query, max(3, k // 2))
-    rows = _row_matches(state, page, query, k)
-    type_rank = {"control": 0, "row": 1, "navigation": 2}
-    ranked = sorted(
-        [*controls, *navigation, *rows],
-        key=lambda item: (-float(item["score"]), type_rank.get(str(item["type"]), 3), str(item.get("text") or "")),
-    )
-    ranked = [item for item in ranked if float(item["score"]) >= 12.0]
-    strong = [item for item in ranked if float(item["score"]) >= 40]
-    matches = (strong or ranked)[:k]
-    status = "ok" if strong else "near_matches" if matches else "absent"
-    data = {"status": status, "query": query, "matches": matches}
-    if strong:
-        data["next_call"] = matches[0]["call"]
+        if not element.node_id:
+            continue
+        entry = edge_by_node.pop(element.node_id, None)
+        if entry is None and element.node_id in nav_edge_by_node:
+            nav_edge = nav_edge_by_node[element.node_id]
+            label = nav_edge.label or element.text
+            edge_key = (nav_edge.canonical, nav_edge.href, tuple(canonical_label(part) for part in nav_edge.parent_path), nav_edge.kind)
+            entry = DiscoveredPath(entry_path_by_edge_key.get(edge_key, (*nav_edge.parent_path, label)), nav_edge)
+        if entry is not None:
+            label = element.text or entry.path[-1]
+            context = " ".join(part for part in (element.context, " ".join(entry.path[:-1])) if part)
+            aliases = []
+            if entry.path[-1] != label:
+                aliases.append(entry.path[-1])
+            if ">" in query_text:
+                aliases.append(" ".join(entry.path))
+            candidates.append(_SearchCandidate(label, context, element=element, entry=entry, aliases=tuple(aliases)))
+        else:
+            candidates.append(_SearchCandidate(element.text, element.context, element=element))
+
+    for entry in edge_by_node.values():
+        aliases = tuple(filter(None, (
+            entry.path[-1],
+            " ".join(entry.path) if ">" in query_text else "",
+        )))
+        candidates.append(_SearchCandidate(entry.path[-1], " ".join(entry.path[:-1]), entry=entry, aliases=aliases))
+
+    for collection in page.collections:
+        for row in collection.rows:
+            label = " ".join(cell.text for cell in row.cells if cell.text)
+            candidates.append(_SearchCandidate(
+                label,
+                row_search_text(collection, row),
+                collection=collection,
+                row=row,
+                aliases=tuple(cell.text for cell in row.cells if cell.text),
+            ))
+
+    scores = query.score([(candidate.label, candidate.context) for candidate in candidates])
+    ranked = []
+    for source_order, (candidate, relevance) in enumerate(zip(candidates, scores)):
+        aliases = candidate.aliases
+        tier = max(relevance.tier, max((query.exact_tier(alias) for alias in aliases), default=0))
+        if not tier and not relevance.hits:
+            continue
+        strong = bool(tier >= 2 or relevance.label_hits or (candidate.row is not None and relevance.hits == len(query.terms)))
+        element = candidate.element
+        focused = int(bool(element and element.focused))
+        active_region = int(bool(element and element.active_region))
+        interactive = int(bool(candidate.entry is not None or (element and element.enabled and element.role not in STATIC_ROLES)))
+        key = (-tier, -relevance.bm25, -int(strong), -focused, -active_region, -interactive, source_order)
+        ranked.append((key, candidate, relevance, tier, strong))
+
+    ranked.sort(key=lambda item: item[0])
+    if any(strong for _key, _candidate, _relevance, _tier, strong in ranked):
+        ranked = [item for item in ranked if item[4] or item[3] > 0]
+
+    names = semantic_collection_names(page)
+    handles = {collection_id: handle for handle, collection_id in state.handles.items()}
+    by_id = {element.id: element for element in page.elements}
+    selected = []
+    strong_matches = []
+    for _key, candidate, relevance, tier, strong in ranked[:k]:
+        score = _display_score(tier, strong, relevance.bm25)
+        if candidate.row is not None and candidate.collection is not None:
+            match = _row_match(state, names, handles, by_id, (score, candidate.collection, candidate.row), query_text)
+        elif candidate.entry is not None:
+            match = _navigation_match(state, candidate.entry, score)
+        elif candidate.element is not None:
+            match = _control_match(state, candidate.element, score)
+        else:
+            continue
+        if match is None:
+            continue
+        selected.append((match, strong))
+        if strong:
+            strong_matches.append(match)
+
+    matches = [match for match, _strong in selected]
+    status = "ok" if strong_matches else "near_matches" if matches else "absent"
+    data = {"status": status, "query": query_text, "matches": matches}
+    if strong_matches:
+        data["next_call"] = strong_matches[0]["call"]
     return data

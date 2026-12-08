@@ -540,15 +540,17 @@ class DestinationNavigator:
         edges: list[NavigationEdge],
         path: tuple[str, ...],
         attempted: set[str],
-    ) -> tuple[RankedEdge | None, list[RankedEdge]]:
-        ranked = [item for item in self.ranker.rank(target, edges, path) if self._edge_key(item.edge) not in attempted]
+    ) -> tuple[RankedEdge | None, list[RankedEdge], list[RankedEdge]]:
+        unattempted = [item for item in self.ranker.rank(target, edges, path) if self._edge_key(item.edge) not in attempted]
+        suggestions = [item for item in unattempted if not item.dispatchable][:MAX_AMBIGUITY_CANDIDATES]
+        ranked = [item for item in unattempted if item.dispatchable]
         if not ranked:
-            return None, []
+            return None, [], suggestions
         best_score = ranked[0].score
         tied = [item for item in ranked if item.score == best_score]
         if len(tied) > 1 and not self._same_target_equivalent(tied):
-            return None, tied[:MAX_AMBIGUITY_CANDIDATES]
-        return ranked[0], []
+            return None, tied[:MAX_AMBIGUITY_CANDIDATES], suggestions
+        return ranked[0], [], suggestions
 
     @staticmethod
     def _discovery_key(edge: NavigationEdge) -> tuple[str, str, str]:
@@ -852,14 +854,15 @@ class DestinationNavigator:
             ranking_edges = self._ranking_edges(edges, walk.active_scope)
             target = self._target_segment(effective_destination, ranking_edges)
             final_target = effective_destination.final if canonical_label(target) == effective_destination.canonical_final else target
-            chosen, ambiguous = self._choose_edge(final_target, ranking_edges, effective_destination.path, walk.attempted)
+            chosen, ambiguous, suggestions = self._choose_edge(final_target, ranking_edges, effective_destination.path, walk.attempted)
             if ambiguous:
                 return self._ambiguous_result(walk, arrival, ambiguous)
             if chosen is None:
                 exploration = self._exploration_edges(edges, walk.attempted, walk.page, effective_destination)
                 if not exploration:
                     visible_matches = [edge for edge in edges if canonical_label(effective_destination.final) in edge.canonical]
-                    walk.candidates = [edge_public(edge) for edge in visible_matches[:MAX_AMBIGUITY_CANDIDATES]]
+                    candidate_edges = visible_matches or [item.edge for item in suggestions]
+                    walk.candidates = [edge_public(edge) for edge in candidate_edges[:MAX_AMBIGUITY_CANDIDATES]]
                     walk.failures.append("no visible safe navigation edge reaches the destination")
                     break
                 edge = exploration[0]
