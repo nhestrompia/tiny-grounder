@@ -14,6 +14,7 @@ from grounder_tool.server.adapter import DesktopAdapter, SurfaceAdapter
 from grounder_tool.server.control_ops import control_descriptor
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.ref_identity import best_identity_candidate, identity_metadata
+from grounder_tool.server.relevance_oracle import RelevanceOracle
 
 REF_RE = re.compile(r"^(?P<surface>[^:\s]+):r(?P<revision>\d+):(?P<node>[^:\s]+)$")
 MAX_REF_HISTORY = 2_000
@@ -40,6 +41,7 @@ class SurfaceState:
     collection_history: dict[str, object] = field(default_factory=dict)
     image_revision: int | None = None
     image_frame: dict[str, Any] | None = None
+    relevance_oracle: RelevanceOracle | None = None
 
 
 def make_ref(surface: str, revision: int, node_id: str) -> str:

@@ -96,6 +96,7 @@ def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[s
     """Return compact matches and copyable next calls; near matches beat an empty answer."""
     query_text = str(text or "").strip()
     query = RelevanceQuery(query_text)
+    oracle = state.relevance_oracle.for_page(page) if state.relevance_oracle else None
     nav_edges = navigation_edges(page, state)
     entries = discover_paths(nav_edges)
     edge_by_node = {entry.edge.node_id: entry for entry in entries if entry.edge.node_id}
@@ -152,27 +153,35 @@ def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[s
     for source_order, (candidate, relevance) in enumerate(zip(candidates, scores)):
         aliases = candidate.aliases
         tier = max(relevance.tier, max((query.exact_tier(alias) for alias in aliases), default=0))
-        if not use_relevance and not tier and not relevance.hits:
-            continue
-        strong = bool(tier >= 2 or relevance.label_hits or (candidate.row is not None and relevance.hits == len(query.terms)))
+        lexical = bool(tier or relevance.hits)
         element = candidate.element
+        cue = None if lexical else query_text
+        boosted = bool(oracle and (
+            (element is not None and oracle.element(element, query=cue))
+            or (candidate.entry is not None and oracle.edge(candidate.entry.edge, query=cue))
+            or (candidate.row is not None and candidate.collection is not None
+                and oracle.row(candidate.collection, candidate.row, query=cue))
+        ))
+        if not use_relevance and not lexical and not boosted:
+            continue
+        strong = lexical and bool(tier >= 2 or relevance.label_hits or (candidate.row is not None and relevance.hits == len(query.terms)))
         focused = int(bool(element and element.focused))
         active_region = int(bool(element and element.active_region))
         interactive = int(bool(candidate.entry is not None or (element and element.enabled and element.role not in STATIC_ROLES)))
-        key = (-tier, -relevance.bm25, -int(strong), -focused, -active_region, -interactive, source_order)
+        key = (not boosted, -tier, -relevance.bm25, -int(strong), -focused, -active_region, -interactive, source_order)
         item = (key, candidate, relevance, tier, strong)
         if use_relevance:
             lexical_info.append(item)
-        if tier or relevance.hits:
+        if lexical or boosted:
             ranked.append(item)
 
     ranked.sort(key=lambda item: item[0])
     has_strong = any(strong for _key, _candidate, _relevance, _tier, strong in ranked)
     if has_strong:
-        ranked = [item for item in ranked if item[4] or item[3] > 0]
+        ranked = [item for item in ranked if not item[0][0] or item[4] or item[3] > 0]
 
     model_scores: dict[int, float] = {}
-    if use_relevance and not has_strong:
+    if use_relevance and not has_strong and not oracle:
         model_candidates = [
             RelevanceCandidate(
                 candidate.label,
@@ -185,7 +194,7 @@ def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[s
             item[0][-1]
             for item in sorted(
                 lexical_info,
-                key=lambda entry: (entry[0][0], entry[0][1], entry[0][3], entry[0][4], entry[0][5], entry[0][6]),
+                key=lambda entry: (entry[0][1], entry[0][2], entry[0][4], entry[0][5], entry[0][6], entry[0][7]),
             )
         ]
         accepted = rerank_relevance(

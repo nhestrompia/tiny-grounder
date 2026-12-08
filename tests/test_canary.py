@@ -103,13 +103,19 @@ def test_arm_error_cleans_up_and_does_not_leak_exception_message():
     assert row["verified_success"] is None
 
 
-@pytest.mark.parametrize("arm,module", [("tiny-grounder", "grounder_tool.server.mcp_app"), ("pw-mcp", "demo.mcp_server")])
+@pytest.mark.parametrize("arm,module", [
+    ("tiny-grounder", "grounder_tool.server.mcp_app"), ("pw-mcp", "demo.mcp_server"),
+    ("tiny-grounder-oracle", "grounder_tool.server.mcp_app"),
+])
 def test_web_arm_reads_cli_usage_and_server_receipt_without_launching_a_cli(tmp_path, monkeypatch, arm, module):
     from demo import cli_bench
+
+    oracle_path = tmp_path / "relevance-oracle.json"
 
     def fake_agent(command, _cwd, _timeout, _env, log):
         assert command[0] == "codex"
         assert any(module in arg for arg in command)
+        assert any("--relevance-oracle" in arg and str(oracle_path) in arg for arg in command) == (arm == canary.ORACLE_ARM)
         log.write_text(json.dumps({
             "type": "summary", "done_called": True, "answer_ok": True, "calls": 3,
             "final_url": "http://localhost:7770/example", "answer": "fake result",
@@ -122,7 +128,8 @@ def test_web_arm_reads_cli_usage_and_server_receipt_without_launching_a_cli(tmp_
 
     monkeypatch.setattr(cli_bench, "run_agent", fake_agent)
     task = Task("fake", "web", "fake", "fake")
-    prepared = Prepared("prompt", lambda _: False, lambda: Attempt(), "fake", start_url="http://localhost:7770/")
+    prepared = Prepared("prompt", lambda _: False, lambda: Attempt(), "fake",
+                        start_url="http://localhost:7770/", relevance_oracle=oracle_path)
     attempt = canary.run_arm(task, prepared, arm=arm, agent=cli_bench.parse_agent("codex:fake"), out=tmp_path,
                              timeout=1, max_calls=5)
     assert (attempt.valid, attempt.done, attempt.answer) == (True, True, "fake result")

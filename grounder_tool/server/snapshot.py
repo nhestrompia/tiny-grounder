@@ -191,6 +191,7 @@ class _Candidate:
     value: Any
     collection: int | None = None
     count: int = 1
+    boosted: bool = False
 
 
 def _estimate(state: SurfaceState, data: dict[str, Any], redact: Callable[[Any], Any] | None = None) -> int:
@@ -262,6 +263,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     if view_service is not None:
         view_service.remember_handles(state, page, "")
     scoped = view_service.scoped_page(state, page, root) if root and view_service is not None else page
+    oracle = state.relevance_oracle.for_page(page) if state.relevance_oracle else None
     edges = navigation_edges(scoped, state)
     names = semantic_collection_names(scoped)
     active_filters, active_sort = active_view_state(scoped)
@@ -305,6 +307,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
             _priority(score.tier, score.bm25, attention, 1, current, order, 1),
             'navigation',
             edge_public(edge),
+            boosted=bool(oracle and (oracle.edge(edge) or (backing is not None and oracle.element(backing)))),
         )
         if backing is not None:
             projections[id(candidate)] = node_key(backing)
@@ -324,6 +327,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
             _priority(score.tier, score.bm25, _attention(element), int(bool(element.enabled)), _current_signal(element), order, 2),
             'other_controls',
             payload,
+            boosted=bool(oracle and oracle.element(element)),
         )
         projections[id(candidate)] = node_key(element)
         candidates.append(candidate)
@@ -355,6 +359,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
                 _priority(score.tier, score.bm25, _attention(element), interactive, _current_signal(element, edge_kind_by_node.get(element.node_id, '')), order, 0),
                 'find_matches',
                 payload,
+                boosted=bool(oracle and oracle.element(element)),
             )
             projections[id(candidate)] = node_key(element)
             candidates.append(candidate)
@@ -393,6 +398,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
                 _priority(tier, score.bm25, attention, 0, current, order, 0),
                 'find_matches',
                 payload,
+                boosted=bool(oracle and oracle.row(collection, row)),
             )
             projections[id(candidate)] = ('row', f'{collection.id}:{row.key}:{row_index}')
             candidates.append(candidate)
@@ -423,6 +429,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
                 _priority(score.tier, score.bm25, _attention(backing), 1, _current_signal(backing, edge.kind), order, 0),
                 'find_matches',
                 payload,
+                boosted=bool(oracle and oracle.edge(edge)),
             )
             projections[id(candidate)] = node_key(backing)
             candidates.append(candidate)
@@ -450,11 +457,14 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         tier = max(query.exact_tier(full['name']), query.exact_tier(full.get('label') or ''))
         summary = {**full, 'fields': [], 'sample_row': None}
         summaries[collection_index] = summary
+        collection_boost = bool(oracle and oracle.collection(collection))
+        sample_boost = bool(oracle and collection.rows and oracle.row(collection, collection.rows[0]))
         candidates.append(_Candidate(
             _priority(tier, 0, _attention(backing), 2, _current_signal(backing), order, 1),
             'collections',
             summary,
             collection_index,
+            boosted=collection_boost or sample_boost,
         ))
         detail_order = after_elements + 1000 + collection_index * 2
         fields = full.get('fields') or []
@@ -465,6 +475,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
                 fields,
                 collection_index,
                 len(fields),
+                boosted=collection_boost,
             ))
         if full.get('sample_row') is not None:
             candidates.append(_Candidate(
@@ -473,6 +484,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
                 full['sample_row'],
                 collection_index,
                 1,
+                boosted=sample_boost,
             ))
 
     # View metadata is useful when relevant, but irrelevant metadata must not displace exact content.
@@ -534,6 +546,8 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     full_tokens = _estimate(state, full_data, redact)
     if full_tokens <= budget:
         return full_data
+    if oracle:
+        ranked.sort(key=lambda candidate: not candidate.boosted)
 
     if query.words and relevance_enabled() and not any(c.priority[0] <= -2 for c in ranked):
         projection_keys: list[tuple[str, str]] = []
@@ -631,7 +645,9 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
 
     def rebuild_output() -> None:
         def ordered(section: str) -> list[Any]:
-            return [c.value for c in sorted((c for c in accepted if c.section == section), key=lambda c: c.priority[5])]
+            return [c.value for c in sorted(
+                (c for c in accepted if c.section == section), key=lambda c: (not c.boosted, c.priority[5])
+            )]
 
         data['breadcrumb'] = ordered('breadcrumb')
         data['navigation'] = ordered('navigation')
@@ -668,7 +684,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
             and id(candidate) in projections
             and projections[id(candidate)] in accepted_projections
         )
-        if tier >= 2 and not duplicate_with_projection:
+        if not candidate.boosted and tier >= 2 and not duplicate_with_projection:
             blocking_tier = max(blocking_tier, tier)
 
     rebuild_output()

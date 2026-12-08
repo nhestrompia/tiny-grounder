@@ -540,13 +540,15 @@ class ScopedUIA(UIAutomationAdapter):
         return super().act(surface, action, node_id)
 
 
-def serve_native(targets: tuple[Target, ...], log: Path, task_id: str, max_calls: int, axdump: Path | None) -> None:
+def serve_native(targets: tuple[Target, ...], log: Path, task_id: str, max_calls: int, axdump: Path | None,
+                 relevance_oracle: Path | None = None) -> None:
     from grounder_tool.server.bench import BenchRecorder
     from grounder_tool.server.core import GrounderCore
     from grounder_tool.server.mcp_app import build_mcp
+    from grounder_tool.server.relevance_oracle import RelevanceOracle
 
     adapter = ScopedUIA(targets) if sys.platform == "win32" else ScopedAX(targets, axdump or AXDUMP)
-    core = GrounderCore(adapter)
+    core = GrounderCore(adapter, relevance_oracle=RelevanceOracle.load(relevance_oracle))
     recorder = BenchRecorder(core, log_path=log, task_id=task_id, goal="", check={}, max_calls=max_calls)
     mcp, pool = build_mcp(core, recorder=recorder, profile="small")
     recorder.ready()

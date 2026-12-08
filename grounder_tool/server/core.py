@@ -39,6 +39,7 @@ from grounder_tool.server.refs import (
 )
 from grounder_tool.server.row_actions import action_needs_row_resolution
 from grounder_tool.server.recovery import enrich_error_payload
+from grounder_tool.server.relevance_oracle import RelevanceOracle
 from grounder_tool.server.redaction import Safety
 from grounder_tool.server.safety import SafetyPolicy
 from grounder_tool.server.serialization import jsonable
@@ -67,6 +68,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         binder: Binder | None = None,
         session_context: GoalContext | None = None,
         answer_format: bool = False,
+        relevance_oracle: RelevanceOracle | None = None,
     ) -> None:
         if hasattr(adapters, "extract"):
             adapters = [adapters]  # type: ignore[list-item]
@@ -79,6 +81,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self.allowed_schemes = set(allowed_schemes)
         self.instrument_timing = instrument_timing
         self.edge_ranker = edge_ranker
+        self.relevance_oracle = relevance_oracle
         self.code_timeout_seconds = None if code_timeout_seconds is None else float(code_timeout_seconds)
         self.states: dict[str, SurfaceState] = {}
         self.cursors = CursorStore(max_size=max_cursors)
@@ -227,7 +230,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 info["adapter"] = adapter.name
                 out.append(info)
                 if sid not in self.states:
-                    self.states[sid] = SurfaceState(sid, adapter.name, str(info.get("kind", "surface")))
+                    self.states[sid] = SurfaceState(
+                        sid, adapter.name, str(info.get("kind", "surface")), relevance_oracle=self.relevance_oracle,
+                    )
         return out
 
     def _state(self, surface: str) -> SurfaceState:
