@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from grounder.records import Element, Page
-from grounder_tool.server.adapter import SurfaceAdapter
+from grounder_tool.server.adapter import DesktopAdapter, SurfaceAdapter
 from grounder_tool.server.control_ops import control_descriptor
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.ref_identity import best_identity_candidate, identity_metadata
@@ -228,7 +228,11 @@ def _validate_resolution(
     stale: Element,
     recovery: Callable[[Element | None], dict[str, Any]],
 ) -> dict[str, Any]:
-    resolution = adapter.resolve(state.id, node)
+    resolution = (
+        adapter.resolve_page(state.page, node)
+        if isinstance(adapter, DesktopAdapter) and state.page is not None
+        else adapter.resolve(state.id, node)
+    )
     if resolution is None:
         raise ServerError("stale_ref", "the backing node no longer exists", recovery(stale))
     if not resolution.get("enabled", False):
@@ -281,11 +285,35 @@ def _raise_stale_rebind_error(
     )
 
 
+def _strict_row_identity_match(old_row: dict[str, Any] | None, new_row: dict[str, Any] | None) -> bool:
+    """Stable row membership for strict batch re-resolution.
+
+    Compares collection identity and the stable row key, falling back to row text only when the key is
+    empty and to the row index only when both key and text are absent — positions shift under sorting,
+    so an index is evidence of last resort, never a primary key.
+    """
+    if not old_row and not new_row:
+        return True
+    if not old_row or not new_row:
+        return False
+    if old_row.get("collection") != new_row.get("collection"):
+        return False
+    if old_row.get("collection_label") != new_row.get("collection_label"):
+        return False
+    if old_row.get("row_key") or new_row.get("row_key"):
+        return old_row.get("row_key") == new_row.get("row_key")
+    if old_row.get("row_text") or new_row.get("row_text"):
+        return old_row.get("row_text") == new_row.get("row_text")
+    return old_row.get("row") == new_row.get("row")
+
+
 def validate_ref(
     state: SurfaceState,
     adapter: SurfaceAdapter,
     ref: str,
     recovery: Callable[[Element | None], dict[str, Any]],
+    *,
+    strict: bool = False,
 ) -> tuple[Element, dict[str, Any], str]:
     """Validate a live ref, safely rebinding an old revision only to the same unambiguous entity.
 
@@ -304,7 +332,24 @@ def validate_ref(
         detail = f"reference {ref!r} is not live at revision {state.revision} and its original identity is unknown"
         raise ServerError("stale_ref", detail, recovery(None))
     metadata = state.ref_identities.get(ref) or identity_metadata(None, stale)
-    candidates, fuzzy, ranked, candidate_payloads = _stale_rebind_candidates(state, adapter, stale, metadata)
+    if strict:
+        # Batch steps must never rebind to a lookalike: exactly one identity match at the original node id,
+        # with stable row membership when the control belongs to a collection row.
+        matches = identity_candidates(state.page, stale)
+        if len(matches) == 1:
+            fresh_metadata = identity_metadata(state.page, matches[0])
+            strict_ok = matches[0].node_id == node and _strict_row_identity_match(metadata.get("row"), fresh_metadata.get("row"))
+        else:
+            strict_ok = False
+        if not strict_ok:
+            raise ServerError(
+                "stale_ref",
+                "the batch reference no longer identifies the same unique element",
+                {"action": "capture a fresh snapshot before continuing"},
+            )
+        candidates, fuzzy, ranked, candidate_payloads = matches, None, [], []
+    else:
+        candidates, fuzzy, ranked, candidate_payloads = _stale_rebind_candidates(state, adapter, stale, metadata)
     if len(candidates) != 1:
         _raise_stale_rebind_error(state, stale, ref_revision, candidates, ranked, candidate_payloads, recovery)
 

@@ -64,6 +64,7 @@ class SafetyPolicy:
     surface_disabled: dict[str, frozenset[str]] = field(default_factory=dict)
     app_disabled: dict[str, frozenset[str]] = field(default_factory=dict)
     additional_rules: tuple[SafetyRule, ...] = ()
+    allow_desktop_click_at: bool = False
 
     @classmethod
     def default(cls) -> SafetyPolicy:
@@ -96,6 +97,7 @@ class SafetyPolicy:
                 for app, ids in dict(raw.get("app_disabled", {})).items()
             },
             additional_rules=tuple(parse_rule(item) for item in raw.get("additional_rules", [])),
+            allow_desktop_click_at=raw.get("allow_desktop_click_at") is True,
         )
 
     @classmethod

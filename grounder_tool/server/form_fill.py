@@ -102,12 +102,14 @@ def resolve_fill_fields(
     adapter: SurfaceAdapter,
     fields: list[dict[str, Any]],
     recovery: Callable[[Element | None], dict[str, Any]],
+    *,
+    strict: bool = False,
 ) -> list[dict[str, Any]]:
     """Resolve every batch entry before dispatch, so name/ref errors never partially mutate the form."""
     resolved: list[dict[str, Any]] = []
     for index, item in enumerate(fields):
         if item.get("ref"):
-            element, resolution, node = validate_ref(state, adapter, str(item["ref"]), recovery)
+            element, resolution, node = validate_ref(state, adapter, str(item["ref"]), recovery, strict=strict)
         else:
             element = _resolve_named_field(state, page, adapter, item, index)
             node = element.node_id

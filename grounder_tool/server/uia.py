@@ -7,8 +7,11 @@ pattern-selection logic without importing pywinauto.
 
 from __future__ import annotations
 
+import math
+import os
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from typing import Any, ClassVar
@@ -23,8 +26,15 @@ from grounder.extract.uia import (
 )
 from grounder.records import Element, Page
 from grounder_tool.server.adapter import AdapterError, DesktopAdapter
-from grounder_tool.server.desktop import enforce_desktop_safety, resolve_declared_app
+from grounder_tool.server.desktop import (
+    coordinate_target,
+    enforce_coordinate_safety,
+    enforce_desktop_safety,
+    frame_screen_point,
+    resolve_declared_app,
+)
 from grounder_tool.server.safety import CreatedDocumentRegistry, SafetyPolicy
+from grounder_tool.server.visual import load_window_png
 from grounder_tool.server.waits import wait_until
 
 UIA_CAPABILITIES: dict[str, bool] = {
@@ -35,7 +45,7 @@ UIA_CAPABILITIES: dict[str, bool] = {
     "open_menu": True,
     "open_surface": True,
     "extract": True,
-    "screenshot": False,
+    "screenshot": True,
     "click": True,
     "type": True,
     "select_option": False,
@@ -44,7 +54,7 @@ UIA_CAPABILITIES: dict[str, bool] = {
     "expand": True,
     "menu": True,
     "focus": True,
-    "key": False,
+    "key": True,
     "back": False,
     "scroll": True,
     "click_at": False,
@@ -57,12 +67,102 @@ UIA_CAPABILITIES: dict[str, bool] = {
 UIA_SURFACE_POLL_INTERVAL_SECONDS = 0.05
 
 UIA_CAPABILITY_NOTES: dict[str, str] = {
-    "screenshot": "screenshot capture is not implemented in the UIA adapter yet",
     "select_option": "use select for SelectionItem controls; combo-box option enumeration is not implemented",
-    "key": "raw keyboard input is not exposed by the UIA adapter; text uses the Value pattern",
-    "click_at": "coordinate input is deliberately not exposed on privacy-sensitive native surfaces",
+    "click_at": "coordinate input is gated behind the allow_desktop_click_at safety policy",
     "modal_ownership": "UIA modal ownership is not normalised yet",
 }
+
+UIA_KEY_MODIFIERS = {
+    "CTRL": "^",
+    "CONTROL": "^",
+    "CONTROLORMETA": "^",
+    "ALT": "%",
+    "OPTION": "%",
+    "SHIFT": "+",
+}
+
+UIA_NAMED_KEYS = {
+    "ENTER": "{ENTER}",
+    "TAB": "{TAB}",
+    "ESC": "{ESC}",
+    "ESCAPE": "{ESC}",
+    "SPACE": "{SPACE}",
+    "BACKSPACE": "{BACKSPACE}",
+    "DELETE": "{DELETE}",
+    "INSERT": "{INSERT}",
+    "HOME": "{HOME}",
+    "END": "{END}",
+    "PGUP": "{PGUP}",
+    "PGDN": "{PGDN}",
+    "PAGEUP": "{PGUP}",
+    "PAGEDOWN": "{PGDN}",
+    "UP": "{UP}",
+    "DOWN": "{DOWN}",
+    "LEFT": "{LEFT}",
+    "RIGHT": "{RIGHT}",
+    **{f"F{index}": f"{{F{index}}}" for index in range(1, 13)},
+}
+
+
+def uia_key_sequence(chord: str) -> str:
+    """Translate one key chord into a pywinauto type_keys sequence, refusing focus-global input.
+
+    Modifiers map to pywinauto's ^/%/+ prefixes; literals are single ASCII letters/digits or explicitly
+    named keys. The Windows/Meta key and the global focus-sensitive chords Alt+Tab, Alt+Escape and
+    Ctrl+Esc are never generated.
+    """
+    tokens = [token.strip().upper() for token in str(chord or "").split("+")]
+    if not tokens or any(not token for token in tokens):
+        raise AdapterError("invalid_argument", f"malformed key chord {chord!r}")
+    modifiers: list[str] = []
+    seen_modifiers: set[str] = set()
+    key_parts: list[str] = []
+    for token in tokens:
+        if token in {"META", "WIN", "WINDOWS", "CMD", "COMMAND", "SUPER"}:
+            raise AdapterError("invalid_argument", "the Windows/Meta key is not supported in key chords")
+        if token in UIA_KEY_MODIFIERS:
+            if key_parts:
+                raise AdapterError("invalid_argument", f"modifier {token!r} must precede the key in {chord!r}")
+            canonical = UIA_KEY_MODIFIERS[token]
+            if canonical in seen_modifiers:
+                raise AdapterError("invalid_argument", f"duplicate modifier in key chord {chord!r}")
+            seen_modifiers.add(canonical)
+            modifiers.append(canonical)
+            continue
+        if len(token) == 1 and token.isascii() and token.isalnum():
+            key_parts.append(token.lower())
+        elif token in UIA_NAMED_KEYS:
+            key_parts.append(UIA_NAMED_KEYS[token])
+        else:
+            raise AdapterError("invalid_argument", f"unsupported key token {token!r} in chord {chord!r}")
+    if len(key_parts) != 1:
+        raise AdapterError("invalid_argument", f"key chord {chord!r} must end in exactly one key")
+    key = key_parts[0]
+    if "%" in seen_modifiers and key in {"{TAB}", "{ESC}"}:
+        raise AdapterError("invalid_argument", "Alt+Tab and Alt+Escape switch global focus and are refused")
+    if "^" in seen_modifiers and key == "{ESC}":
+        raise AdapterError("invalid_argument", "Ctrl+Esc opens the system menu and is refused")
+    return "".join(modifiers) + key
+
+
+def foreground_window_handle() -> int | None:
+    """The current Win32 foreground window handle, isolated for tests to patch."""
+    try:
+        import win32gui
+
+        return int(win32gui.GetForegroundWindow())
+    except Exception:
+        return None
+
+
+def window_from_point_ancestor(point: tuple[int, int]) -> int | None:
+    """The GA_ROOT ancestor of whatever window covers one screen point, isolated for tests to patch."""
+    try:
+        import win32gui
+
+        return int(win32gui.GetAncestor(win32gui.WindowFromPoint(point), 2))
+    except Exception:
+        return None
 
 
 def _pattern(control: Any, name: str) -> Any:
@@ -186,6 +286,16 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
         (control or window).set_focus()
         return {"method": "SetFocus"}
 
+    if op == "key":
+        # Validate the chord before touching focus: an invalid chord must never move input focus.
+        keys = uia_key_sequence(str(action.get("chord", "")))
+        (control or window).set_focus()
+        handle = _window_handle(window)
+        if handle is None or foreground_window_handle() != handle:
+            raise AdapterError("unavailable", "the target window did not receive foreground focus; key input is refused")
+        window.type_keys(keys, set_foreground=False, vk_packet=False, turn_off_numlock=False)
+        return {"method": "SendInput"}
+
     raise AdapterError("unsupported", f"UIA action {op!r} is not implemented")
 
 
@@ -269,6 +379,7 @@ class UIAutomationAdapter(DesktopAdapter):
         self.declared_apps = {str(app) for app in declared_apps if str(app).strip()}
         self.safety_policy = safety_policy or SafetyPolicy.default()
         self.created_documents = CreatedDocumentRegistry()
+        self.capabilities = dict(self.capabilities, click_at=self.safety_policy.allow_desktop_click_at)
 
     def _windows(self) -> list[Any]:
         try:
@@ -392,8 +503,9 @@ class UIAutomationAdapter(DesktopAdapter):
         return element
 
     def act(self, surface: str, action: dict[str, Any], node_id: str | None = None) -> dict[str, Any]:
-        if not self.capabilities.get(str(action.get("op", ""))):
-            raise AdapterError("unsupported", self.capability_notes.get(str(action.get("op", "")), "unsupported UIA action"))
+        op = str(action.get("op", ""))
+        if not self.capabilities.get(op):
+            raise AdapterError("unsupported", self.capability_notes.get(op, "unsupported UIA action"))
         window = self._window_for(surface)
         info = self._surfaces.get(surface, {})
         element = self._element_for_action(surface, node_id)
@@ -405,17 +517,19 @@ class UIAutomationAdapter(DesktopAdapter):
             window_title=str(info.get("title") or info.get("window_title") or ""),
             created_documents=self.created_documents,
         )
-        resolve_declared_app(str(info.get("app", "")), action, self.declared_apps)
         control = None
-        if node_id is not None:
-            located = locate_uia_control(window, node_id)
-            if element is not None:
-                validate_live_node(located.node, element)
-            control = located.control
+        if op != "click_at":
+            # coordinate_target already rejects app overrides, so coordinates skip cross-app resolution.
+            resolve_declared_app(str(info.get("app", "")), action, self.declared_apps)
+            if node_id is not None:
+                located = locate_uia_control(window, node_id)
+                if element is not None:
+                    validate_live_node(located.node, element)
+                control = located.control
         before_page = self._last_pages.get(surface)
         before = {"title": before_page.title if before_page else window.window_text(), "url": before_page.url if before_page else ""}
         try:
-            result = perform_uia_action(window, control, action, element)
+            result = self._click_at(window, surface, action) if op == "click_at" else perform_uia_action(window, control, action, element)
             if action.get("discard_created_document") is True:
                 self.created_documents.discard(str(info.get("app", "")), str(info.get("title") or info.get("window_title") or ""))
         except AdapterError:
@@ -428,3 +542,112 @@ class UIAutomationAdapter(DesktopAdapter):
         page = self._last_pages.get(surface) or self.snapshot(surface)
         element = next((e for e in page.elements if e.node_id == node_id), None)
         return list(element.abs_box) if element is not None else None
+
+    # ---- window-bound visual reads and coordinate input --------------------------------
+
+    @staticmethod
+    def _uia_window_info(window: Any) -> dict[str, Any]:
+        """Fresh binding facts for one window: handle, pid and `[x, y, w, h]` screen-pixel bounds."""
+        import win32gui
+        import win32process
+
+        handle = _window_handle(window)
+        if handle is None or not win32gui.IsWindow(handle) or not win32gui.IsWindowVisible(handle) or win32gui.IsIconic(handle):
+            raise AdapterError("unavailable", "the target window is gone, hidden or minimised")
+        pid = int(win32process.GetWindowThreadProcessId(handle)[1])
+        left, top, right, bottom = win32gui.GetWindowRect(handle)
+        return {"handle": handle, "pid": pid, "bounds": [float(left), float(top), float(right - left), float(bottom - top)]}
+
+    @staticmethod
+    def _require_same_uia_window(before: dict[str, Any], after: dict[str, Any]) -> None:
+        same = (
+            before["handle"] == after["handle"] and before["pid"] == after["pid"]
+            and all(abs(a - b) <= 1.0 for a, b in zip(before["bounds"], after["bounds"]))
+        )
+        if not same:
+            raise AdapterError("stale_ref", "the window changed while it was being captured")
+
+    def _crop_for_window(self, surface: str, window: Any, node_id: str) -> list[float]:
+        """The exact screen-space rectangle of one live crop element, revalidated against the snapshot."""
+        element = self._element_for_action(surface, node_id)
+        located = locate_uia_control(window, node_id)
+        if element is not None:
+            validate_live_node(located.node, element)
+        rect = located.node.get("rect") or []
+        if len(rect) != 4 or float(rect[2]) <= 0 or float(rect[3]) <= 0:
+            raise AdapterError("invalid_bounds", "the crop element did not produce a window frame")
+        return [float(v) for v in rect]
+
+    def screenshot(self, surface: str, node_id: str | None = None) -> tuple[bytes, dict[str, Any]]:
+        window = self._window_for(surface)
+        before = self._uia_window_info(window)
+        crop = None
+        if node_id is not None:
+            crop = self._crop_for_window(surface, window, node_id)
+        fd, raw_path = tempfile.mkstemp(suffix=".png", prefix="grounder-capture-")
+        os.close(fd)
+        try:
+            try:
+                proc = subprocess.run(
+                    [sys.executable, "-m", "grounder_tool.server.uia_capture", str(before["handle"]), str(before["pid"]), raw_path],
+                    capture_output=True, text=True, timeout=8,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise AdapterError("timeout", "the UIA capture helper did not finish within 8s") from exc
+            if proc.returncode != 0:
+                raise AdapterError("unavailable", f"window capture failed: {proc.stderr.strip() or proc.returncode}")
+            after = self._uia_window_info(window)
+            self._require_same_uia_window(before, after)
+            if node_id is not None and self._crop_for_window(surface, window, node_id) != crop:
+                raise AdapterError("stale_ref", "the crop element moved while the window was being captured")
+            return load_window_png(
+                raw_path, before["bounds"], crop, units="screen_pixels",
+                pid=before["pid"], window_id=before["handle"],
+            )
+        finally:
+            try:
+                os.unlink(raw_path)
+            except OSError:
+                pass
+
+    def _click_at(self, window: Any, surface: str, action: dict[str, Any]) -> dict[str, Any]:
+        """One validated coordinate click: fresh binding must match the captured frame exactly."""
+        frame, x, y = coordinate_target(action)
+        info = self._surfaces.get(surface, {})
+        page = self._last_pages.get(surface) or self.snapshot(surface)
+        px, py = frame_screen_point(frame, x, y)
+        int_x, int_y = math.floor(px), math.floor(py)
+        # The click lands on the floored pixel: run the label-safety scan at that exact snapped point by
+        # converting it back into frame coordinates, so a boundary rounding can never dodge a blocked label.
+        bx, by, bw, bh = (float(v) for v in frame["window_bounds"])
+        vw, vh = (float(v) for v in frame["viewport"])
+        snapped_x = (int_x - bx) * (vw / bw)
+        snapped_y = (int_y - by) * (vh / bh)
+        enforce_coordinate_safety(
+            page, frame, snapped_x, snapped_y, self.safety_policy,
+            app=str(info.get("app", "")), window_title=str(info.get("title") or info.get("window_title") or ""),
+            created_documents=self.created_documents,
+        )
+        fresh = self._uia_window_info(window)
+        bounds = frame.get("window_bounds") or []
+        same = (
+            int(frame.get("pid") or -1) == fresh["pid"]
+            and int(frame.get("window_id") or -1) == fresh["handle"]
+            and len(bounds) == 4 and all(abs(float(a) - float(b)) <= 1.0 for a, b in zip(bounds, fresh["bounds"]))
+        )
+        if not same:
+            raise AdapterError("stale_ref", "the window changed since the screenshot was captured")
+        handle = fresh["handle"]
+        if foreground_window_handle() != handle:
+            raise AdapterError("unavailable", "the captured window is not the foreground window")
+        if window_from_point_ancestor((int_x, int_y)) != handle:
+            raise AdapterError("invalid_bounds", "the target pixel is covered by another window")
+        try:
+            from pywinauto import mouse
+
+            mouse.click(coords=(int_x, int_y))
+        except AdapterError:
+            raise
+        except Exception as exc:
+            raise AdapterError("action_failed", str(exc)) from exc
+        return {"method": "SendInput click"}

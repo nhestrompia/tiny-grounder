@@ -415,6 +415,13 @@ class SnapshotOperationsMixin:
         if op in REF_ACTION_KEYS:
             raise ServerError("invalid_argument", f"act operation {op!r} requires a ref from the latest snapshot")
         state = self._resolve_surface(action.get("surface"))
+        if op == "click_at" and action.get("revision") is not None:
+            # Coordinate tokens are revisioned: never silently substitute the latest revision for an
+            # explicit (possibly stale) screenshot revision the caller supplied.
+            revision = action["revision"]
+            if isinstance(revision, bool) or not isinstance(revision, int):
+                raise ServerError("invalid_argument", "revision must be the integer revision returned with the screenshot")
+            return clean, state.id, revision
         return clean, state.id, state.revision
 
     def _finish_act_receipt(self, out: dict[str, Any], clean: dict[str, Any], notes: list[dict[str, Any]], detail: str) -> dict[str, Any]:
@@ -431,8 +438,10 @@ class SnapshotOperationsMixin:
             out["data"] = compact_act_receipt(out["data"])
         return out
 
-    def act(self, action: dict[str, Any], detail: str = "full") -> dict[str, Any]:
+    def act(self, action: dict[str, Any] | list[dict[str, Any]], detail: str = "full") -> dict[str, Any]:
         def impl():
+            if isinstance(action, list):
+                return self._act_batch(action)
             effective_action, action_notes = self._effective_action(action)
             clean, surface_id, revision = self._action_target(effective_action)
             out = self._act_target(surface_id, revision, clean)

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 from typing import Any
 
-from grounder.records import Element
+from grounder.records import Element, Page
 from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.safety import (
     CreatedDocumentRegistry,
@@ -42,6 +43,8 @@ def enforce_desktop_safety(
     """
     policy = policy or SafetyPolicy.default()
     op = str(action.get("op", ""))
+    if op == "click_at" and not policy.allow_desktop_click_at:
+        raise AdapterError("risky_action", "desktop click_at is disabled by policy")
     labels: list[str] = []
     if element is not None:
         labels.extend((element.text, element.context))
@@ -57,6 +60,73 @@ def enforce_desktop_safety(
         if discard_exception and rule.id in CREATED_DOCUMENT_DISCARD_RULES:
             continue
         raise AdapterError("risky_action", policy.refusal_detail(op, rule))
+
+
+def coordinate_target(action: dict[str, Any]) -> tuple[dict[str, Any], float, float]:
+    """Extract the internal captured-window frame and a validated finite in-viewport coordinate.
+
+    `_coordinate_frame` is attached by the core exactly once per fresh full-window screenshot; a missing or
+    malformed frame means the coordinate token is absent or was never authorized.
+    """
+    frame = action.get("_coordinate_frame")
+    if not isinstance(frame, dict):
+        raise AdapterError("invalid_argument", "click_at requires the coordinate frame of a fresh full-window screenshot")
+    if frame.get("scope") != "window":
+        raise AdapterError("invalid_argument", "click_at requires a full-window coordinate frame; cropped reads never authorize coordinates")
+    if action.get("app") or action.get("target_app"):
+        raise AdapterError("invalid_argument", "click_at does not accept app overrides; act on the captured window's own surface")
+    viewport = frame.get("viewport")
+    bounds = frame.get("window_bounds")
+    malformed = (
+        not isinstance(viewport, list) or len(viewport) != 2
+        or not isinstance(bounds, list) or len(bounds) != 4
+        or not all(math.isfinite(float(v)) for v in (*viewport, *bounds))
+    )
+    if malformed:
+        raise AdapterError("invalid_argument", "the coordinate frame is malformed")
+    try:
+        x = float(action.get("x"))
+        y = float(action.get("y"))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise AdapterError("invalid_bounds", "click_at coordinates must be finite numbers") from exc
+    if not math.isfinite(x) or not math.isfinite(y):
+        raise AdapterError("invalid_bounds", "click_at coordinates must be finite numbers")
+    vw, vh = float(viewport[0]), float(viewport[1])
+    if vw <= 0 or vh <= 0 or not (0 <= x < vw and 0 <= y < vh):
+        raise AdapterError("invalid_bounds", f"coordinates ({x:g}, {y:g}) are outside the captured window viewport")
+    return frame, x, y
+
+
+def frame_screen_point(frame: dict[str, Any], x: float, y: float) -> tuple[float, float]:
+    """Map frame viewport coordinates onto the screen point inside the captured window bounds."""
+    bx, by, bw, bh = (float(v) for v in frame["window_bounds"])
+    vw, vh = (float(v) for v in frame["viewport"])
+    return bx + x * (bw / vw), by + y * (bh / vh)
+
+
+def enforce_coordinate_safety(
+    page: Page | None,
+    frame: dict[str, Any],
+    x: float,
+    y: float,
+    policy: SafetyPolicy | None = None,
+    **scope: Any,
+) -> None:
+    """Apply the label-based desktop refusal rules to every visible element under the coordinate.
+
+    Coordinate input carries no ref identity, so the safety scan uses geometry: any known blocked label
+    intersecting the target pixel refuses the click exactly as a referenced click on it would.
+    """
+    px, py = frame_screen_point(frame, x, y)
+    enforce_desktop_safety(None, {"op": "click_at"}, policy, **scope)
+    if page is None:
+        return
+    for element in page.elements:
+        if not element.in_viewport or len(element.abs_box) != 4:
+            continue
+        ex, ey, ew, eh = (float(v) for v in element.abs_box)
+        if ex <= px < ex + ew and ey <= py < ey + eh:
+            enforce_desktop_safety(element, {"op": "click_at"}, policy, **scope)
 
 
 def resolve_declared_app(
