@@ -52,6 +52,7 @@ from typing import Any
 
 from demo.browser import Task, load_tasks
 from demo.mcp_server import BENCH_CONFIGS, CONFIG_HINTS, SERVER_NAME, tools_for
+from tools.devin_agent import devin_command, find_devin, parse_devin, prepare_devin
 
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_TIMEOUT_S = 360
@@ -80,7 +81,7 @@ def grounder_mcp_executable() -> str:
 
 @dataclass(frozen=True)
 class Agent:
-    kind: str  # "claude" | "codex"
+    kind: str  # "claude" | "codex" | "devin"
     model: str
 
     @property
@@ -90,8 +91,8 @@ class Agent:
 
 def parse_agent(spec: str) -> Agent:
     kind, _, model = spec.partition(":")
-    if kind not in ("claude", "codex") or not model:
-        raise ValueError(f"agent must look like claude:<model> or codex:<model>, got {spec!r}")
+    if kind not in ("claude", "codex", "devin") or not model:
+        raise ValueError(f"agent must look like claude:<model>, codex:<model>, or devin:<model>, got {spec!r}")
     return Agent(kind, model)
 
 
@@ -542,6 +543,23 @@ def run_path(out: Path, rid: str) -> Path:
     return out / LOGS_DIR / f"{rid}.json"
 
 
+def run_devin(agent: Agent, prompt: str, argv: list[str], workdir: Path, timeout: int, log: Path):
+    export = log.with_name(log.name.removesuffix(".server.jsonl") + ".agent.atif.json").resolve()
+    env = dict(os.environ)
+    binary = find_devin(Path(env["HOME"]))
+    cwd, config, clean_env = prepare_devin(workdir, SERVER_NAME, argv, REPO, env)
+    prompt += (
+        f"\nUse mcp_list_tools for {SERVER_NAME}. For each task tool, call mcp_call_tool with "
+        f"server_name={SERVER_NAME}, tool_name set to the tool's name, and arguments set to its parameters. "
+        "Do not call an unqualified tool name or a built-in tool."
+    )
+    command = devin_command(binary, agent.model, config, export, prompt)
+    stdout, stderr, code, timed_out = run_agent(command, cwd, timeout, clean_env, log)
+    parsed = parse_devin(export.read_text(encoding="utf-8") if export.is_file() else "", SERVER_NAME, agent.model)
+    (export.parent / export.name.replace(".atif.json", ".stderr")).write_text(stderr, encoding="utf-8")
+    return stdout, stderr, code, timed_out, parsed
+
+
 def execute(agent: Agent, task: Task, config: str, repeat: int, out: Path, ranker: str, model_dir: Path,
             timeout: int, max_calls: int, observe: bool, effort: str | None, *, arm: str | None = None,
             live: bool = False, replay_miss: str = "stub", edge_ranker: str = "rules",
@@ -571,14 +589,17 @@ def execute(agent: Agent, task: Task, config: str, repeat: int, out: Path, ranke
             cfg = workdir.parent / f"{workdir.name}.mcp.json"
             cfg.write_text(json.dumps(claude_mcp_config(argv)), encoding="utf-8")
             cmd = claude_command(agent, prompt, cfg, effort)
+        elif agent.kind == "devin":
+            stdout, stderr, code, timed_out, parsed = run_devin(agent, prompt, argv, workdir, timeout, server_log)
         else:
             cmd = codex_command(agent, prompt, argv, workdir, effort)
-        stdout, stderr, code, timed_out = run_agent(cmd, workdir, timeout, env, server_log)
+        if agent.kind != "devin":
+            stdout, stderr, code, timed_out = run_agent(cmd, workdir, timeout, env, server_log)
+            parsed = parse_claude(stdout) if agent.kind == "claude" else parse_codex(stdout)
         if agent.kind == "claude":
             cfg.unlink(missing_ok=True)
     wall = time.perf_counter() - started
     (logs / f"{launch_id}.agent.jsonl").write_text(stdout, encoding="utf-8")
-    parsed = parse_claude(stdout) if agent.kind == "claude" else parse_codex(stdout)
     summary, calls = read_server_log(server_log)
     ready_at = server_ready_at(server_log)
     cold_start_failure = ready_at is None
@@ -589,6 +610,10 @@ def execute(agent: Agent, task: Task, config: str, repeat: int, out: Path, ranke
                    "tool_chars": sum(c.get("chars", 0) for c in calls), "image_bytes": 0, "images": 0, "errors": 0}
         parsed["agent_error"] = parsed.get("agent_error") or f"no server summary; stderr: {stderr.strip()[-300:]}"
     tools_used = parsed.pop("agent_tools", [])
+    foreign_tools = foreign(tools_used)
+    success = bool(summary["success"])
+    if agent.kind == "devin":
+        success = success and code == 0 and not (timed_out or foreign_tools or parsed.get("agent_error"))
     tool_chars = summary["tool_chars"]
     image_tokens = summary.get("image_tokens_est") or sum(
         -(-c["width"] * c["height"] // 750) for c in calls if c.get("width") and c.get("height"))
@@ -600,7 +625,7 @@ def execute(agent: Agent, task: Task, config: str, repeat: int, out: Path, ranke
         "agent": agent.name, "agent_kind": agent.kind, "model": agent.model, "config": config, "arm": arm,
         "task_id": task.id, "site": task.site or site_of(task.start_url), "family": task.family, "tags": list(task.tags), "repeat": repeat, "ranker": ranker,
         "grounder_binder": grounder_binder, "grounder_context": grounder_context, "grounder_answer_format": grounder_answer_format,
-        "success": bool(summary["success"]), "check_ok": bool(summary.get("check_ok", summary["success"])),
+        "success": success, "check_ok": bool(summary.get("check_ok", summary["success"])),
         "answer_ok": bool(summary.get("answer_ok", True)), "done_called": bool(summary["done_called"]),
         "replay": bool(summary.get("replay")), "replay_requests": summary.get("replay_requests", 0),
         "replay_misses": summary.get("replay_misses", 0), "replay_network_failures": summary.get("replay_network_failures", 0),
@@ -612,7 +637,7 @@ def execute(agent: Agent, task: Task, config: str, repeat: int, out: Path, ranke
         "grounding_ms": sum(c.get("extract_ms", 0) + c.get("rank_ms", 0) for c in calls),
         "tool_calls": summary["calls"], "steps": summary["steps"], "tool_errors": summary.get("errors", 0),
         "tool_chars": summary["tool_chars"], "image_bytes": summary.get("image_bytes", 0), "images": summary.get("images", 0),
-        "timed_out": timed_out, "returncode": code, "agent_tools": tools_used, FOREIGN_NOTE: foreign(tools_used),
+        "timed_out": timed_out, "returncode": code, "agent_tools": tools_used, FOREIGN_NOTE: foreign_tools,
         "mcp_ready": ready_at is not None, "cold_start_failure": cold_start_failure,
         "server_log": server_log.name, "agent_log": f"{launch_id}.agent.jsonl",
         **parsed,
@@ -628,7 +653,7 @@ def load_runs(out: str | Path) -> list[dict[str, Any]]:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--out", required=True)
-    p.add_argument("--agents", nargs="+", required=True, help="claude:<model> / codex:<model>")
+    p.add_argument("--agents", nargs="+", required=True, help="claude:<model> / codex:<model> / devin:<model>")
     p.add_argument("--configs", nargs="+", choices=ARM_CONFIGS, default=None,
                    help="tool configurations (all ranked ones use --ranker); default: all, unless --arms is given")
     p.add_argument("--arms", nargs="+", help="config or config@ranker, e.g. a11y-cap vision find@exact find@blend:dist/xs-s0:8")

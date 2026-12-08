@@ -107,7 +107,14 @@ window. The guest commands, oracles, and agent launcher still need live validati
 ## Schedule a named arm
 
 Use `--surface` to select a platform. Use repeatable `--task` options for a smaller set. Outside `--dry-run`,
-the runner requires `--agent claude:<model>` or `--agent codex:<model>` and starts the named agent CLI.
+the runner requires `--agent claude:<model>`, `--agent codex:<model>`, or `--agent devin:<model>`.
+
+On Apple Silicon, the Devin arm uses the newest executable T3 Devin CLI installed under `~/.t3/tools/devin/`.
+Sign in to Devin before running the canary. Each attempt uses print mode, a new workspace and home, and a copy
+of the CLI sign-in file when present. The attempt loads only the selected arm's MCP server. It disables config
+imports and plugin discovery, denies built-in tools, and enables the CLI's exec sandbox. Some built-in tools
+still appear in the tool list. The runner marks an attempt invalid if the Agent Trajectory Interchange Format
+(ATIF) export records a tool call outside the arm, even if Devin denied the call.
 
 `tiny-grounder` is the default arm. `grounder` is an alias. The web comparator names match the existing
 [competitor setup](competitors.md): `pw-mcp`, `pw-mcp-compact`, `agent-browser`, `wdio-mcp`, `cdt-mcp`, and
@@ -119,6 +126,10 @@ verified success, input tokens, wall time in seconds, MCP tool calls, and the fa
 total input tokens and total wall time across successful and failed attempts by verified successes. It reports
 `null` when the measurement is missing or no task passes. The wall clock covers the CLI attempt, not task setup
 or teardown. Dry runs report controls separately and never contribute to arm metrics.
+
+Devin rows also include cached input tokens, output tokens, the final answer, and the number of calls in the
+CLI export. The export call count includes MCP discovery. When the export omits token counts, use the UTF-8
+byte count of its MCP observations. This is an export size, not a token estimate.
 
 ### Measure the relevance ceiling
 
@@ -159,7 +170,8 @@ report the gate as inconclusive rather than a pass.
 
 For a failed attempt, inspect its local trace before assigning a root cause. The default class is provisional
 `action or planning error`. The other classes are `missing structure`, `bad budget compression`, and
-`paraphrase or icon miss`. Setup and verifier errors are separate from agent failures.
+`paraphrase or icon miss`. An invalid Devin attempt uses `harness or isolation`. Setup and verifier errors
+are separate from agent failures.
 
 ## Expand to the 57-task milestone
 
