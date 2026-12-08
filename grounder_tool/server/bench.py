@@ -222,7 +222,7 @@ class BenchRecorder:
         data = payload.get("data") or {}
         image_meta = data.get("image") if isinstance(data.get("image"), dict) else {}
         size = image_meta.get("size") if isinstance(image_meta.get("size"), list) else []
-        if str(data.get("mime_type", "")).startswith("image/") and len(size) == 2:
+        if str(image_meta.get("mime_type", "")).startswith("image/") and len(size) == 2:
             try:
                 width, height = int(size[0]), int(size[1])
                 raw_len = int(image_meta.get("bytes") or 0)

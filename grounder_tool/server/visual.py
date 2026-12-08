@@ -34,21 +34,36 @@ class ImageToolResult:
 
 
 def _finite4(values: list[float]) -> bool:
-    return len(values) == 4 and all(math.isfinite(float(v)) for v in values)
+    try:
+        return len(values) == 4 and all(not isinstance(v, bool) and math.isfinite(float(v)) for v in values)
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 
 def _finite2(values: list[float]) -> bool:
-    return len(values) == 2 and all(math.isfinite(float(v)) for v in values)
+    try:
+        return len(values) == 2 and all(not isinstance(v, bool) and math.isfinite(float(v)) for v in values)
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _validate_image_header(source: Any) -> None:
+    width, height = int(source.width), int(source.height)
+    if width <= 0 or height <= 0 or width * height > MAX_IMAGE_PIXELS:
+        raise AdapterError("image_too_large", f"the capture is {width}x{height}, above the {MAX_IMAGE_PIXELS}-pixel cap")
 
 
 def _decode_png(png: bytes):
     from PIL import Image
 
+    if len(png) > MAX_PNG_BYTES:
+        raise AdapterError("image_too_large", f"the capture is {len(png)} bytes, above the {MAX_PNG_BYTES}-byte cap")
     try:
         with Image.open(BytesIO(png), formats=["PNG"]) as source:
-            image = source.copy()
-            image.load()
-            return image
+            _validate_image_header(source)
+            return source.copy()
+    except AdapterError:
+        raise
     except (Image.UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
         raise AdapterError("action_failed", "the capture did not contain a readable PNG") from exc
 
@@ -109,7 +124,7 @@ def window_png(
         scope = "element"
         origin = "element_top_left"
         region = [right - left, bottom - top]
-        capture_offset = [left - bx, top - by]
+        capture_offset = [px_left / x_ratio, px_top / y_ratio]
         cropped = True
 
     if cropped or encoded is None:
@@ -165,8 +180,8 @@ def load_window_png(
         with open(path, "rb") as handle:
             encoded = handle.read()
         with Image.open(BytesIO(encoded), formats=["PNG"]) as source:
+            _validate_image_header(source)
             image = source.copy()
-            image.load()
         return window_png(image, bounds, crop, units=units, pid=pid, window_id=window_id, encoded=encoded)
     except AdapterError:
         raise
@@ -225,6 +240,11 @@ def _encode_jpeg(image: Any, quality: int) -> bytes:
     return buffer.getvalue()
 
 
+def validate_mcp_max_side(max_side: Any) -> None:
+    if isinstance(max_side, bool) or not isinstance(max_side, int) or not 1 <= max_side <= 8192:
+        raise AdapterError("invalid_argument", "max_side must be an integer from 1 to 8192")
+
+
 def prepare_mcp_image(
     png: bytes,
     frame: dict[str, Any],
@@ -238,8 +258,7 @@ def prepare_mcp_image(
     from frame units (CSS pixels or screen points) to delivered image pixels; agents divide observed image
     pixel coordinates by that scale before sending `click_at` coordinates.
     """
-    if isinstance(max_side, bool) or not isinstance(max_side, int) or not 1 <= max_side <= 8192:
-        raise AdapterError("invalid_argument", "max_side must be an integer from 1 to 8192")
+    validate_mcp_max_side(max_side)
     from PIL import Image as PILImage
 
     image = _decode_png(png)
@@ -251,16 +270,23 @@ def prepare_mcp_image(
         max(1, int(round(original_height * resize_ratio))),
     )
 
-    if resize_ratio == 1.0 and len(png) <= max_bytes:
+    jpeg_candidate = b""
+    rgb = _jpeg_ready(image)
+    if resize_ratio == 1.0:
+        jpeg_candidate = _encode_jpeg(rgb, 85)
+    if resize_ratio == 1.0 and len(png) <= max_bytes and (len(png) <= 128 * 1024 or len(png) <= len(jpeg_candidate)):
         data = png
         mime_type = "image/png"
         out_width, out_height = original_width, original_height
     else:
         working = image.resize(target_size, resample=PILImage.Resampling.LANCZOS) if target_size != image.size else image.copy()
         rgb = _jpeg_ready(working)
-        data = b""
+        data = jpeg_candidate if resize_ratio == 1.0 else b""
         for quality in (85, 70, 55, 40):
-            candidate = _encode_jpeg(rgb, quality)
+            if resize_ratio == 1.0 and quality == 85:
+                candidate = jpeg_candidate
+            else:
+                candidate = _encode_jpeg(rgb, quality)
             if not data or len(candidate) < len(data):
                 data = candidate
             if len(data) <= max_bytes:
@@ -306,6 +332,7 @@ def ocr_box_in_frame_units(box: Any, frame: dict[str, Any]) -> list[float] | Non
             isinstance(image_size, list) and _finite2(image_size)
             and isinstance(viewport, list) and _finite2(viewport)
             and float(image_size[0]) > 0 and float(image_size[1]) > 0
+            and float(viewport[0]) > 0 and float(viewport[1]) > 0
         ):
             return None
         scale = [float(image_size[0]) / float(viewport[0]), float(image_size[1]) / float(viewport[1])]

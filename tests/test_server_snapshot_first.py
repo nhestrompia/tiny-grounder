@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import dataclasses
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,6 +16,7 @@ from grounder.records import Cell, Collection, Element, Page, Row
 from grounder_tool.server.ax import AXAdapter
 from grounder_tool.server.core import GrounderCore
 from grounder_tool.server.refs import SurfaceState, commit_page
+from grounder_tool.server.safety import SafetyPolicy
 from grounder_tool.server.semantic import navigation_edges, semantic_collection_names
 from grounder_tool.server.web import WebAdapter
 from tests.test_server_mcp import SyncMCP, call
@@ -60,6 +62,11 @@ PRODUCT_HTML = """<!doctype html><title>Alpha Product</title><main><h1>Alpha Pro
 <section id="panel" hidden><table aria-label="Product reviews"><thead><tr><th>Review</th><th>Rating</th></tr></thead><tbody><tr><td>Great</td><td>5</td></tr></tbody></table></section>
 <script>reviews.onclick=()=>{panel.hidden=false;reviews.setAttribute('aria-selected','true');document.querySelector('[role=tab]').setAttribute('aria-selected','false')}</script></main>"""
 
+DANGER_HTML = """<!doctype html><title>Danger</title><main>
+<button id="danger" style="position:fixed;left:100px;top:100px;width:220px;height:56px">Delete Account</button>
+</main>"""
+
+
 AMBIGUOUS_HTML = """<!doctype html><title>Ambiguous</title><main>
 <nav aria-label="Product"><a href="/product/reviews">Reviews</a></nav>
 <nav aria-label="Customer"><a href="/customer/reviews">Reviews</a></nav>
@@ -93,6 +100,8 @@ class NavigationHandler(BaseHTTPRequestHandler):
             body = AMBIGUOUS_HTML
         elif self.path.startswith("/options"):
             body = OPTIONS_HTML
+        elif self.path.startswith("/danger"):
+            body = DANGER_HTML
         else:
             body = HOME_HTML
         payload = body.encode("utf-8")
@@ -541,3 +550,32 @@ def test_semantic_collection_name_wins_over_shared_raw_labels() -> None:
 
     assert resolve_collection_name(page, "Bestsellers Report")[0] == "table-1"
     assert resolve_collection_name(page, "Bestsellers Report / Products")[0] == "cards-1"
+
+
+def _open_danger(core: GrounderCore, base: str) -> tuple[str, int]:
+    out = core.open(f"{base}/danger")
+    assert "error" not in out, out
+    surface = out["surface"]
+    envelope, _image, _mime = core.screenshot_image(surface)
+    assert "error" not in envelope, envelope
+    return surface, int(envelope["revision"])
+
+
+def test_web_click_at_is_refused_by_default_policy(web_core, nav_server):
+    surface, revision = _open_danger(web_core, nav_server)
+    result = web_core.act({"op": "click_at", "x": 150, "y": 120, "surface": surface, "revision": revision})
+    assert result["error"]["code"] == "risky_action"
+    assert "disabled by policy" in result["error"]["detail"]
+
+
+def test_enabled_web_click_at_hit_test_refuses_blocked_button(nav_server):
+    policy = dataclasses.replace(SafetyPolicy.default(), allow_desktop_click_at=True)
+    adapter = WebAdapter(headless=True, settle_ms=20, safety_policy=policy)
+    core = GrounderCore(adapter, safety_policy=policy)
+    try:
+        surface, revision = _open_danger(core, nav_server)
+        result = core.act({"op": "click_at", "x": 150, "y": 120, "surface": surface, "revision": revision})
+        assert result["error"]["code"] == "risky_action"
+        assert "delete account" in result["error"]["detail"].lower() or "rule" in result["error"]["detail"].lower()
+    finally:
+        core.close()

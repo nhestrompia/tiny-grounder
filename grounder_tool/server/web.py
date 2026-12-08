@@ -22,7 +22,7 @@ from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.safety import SafetyPolicy
 from grounder_tool.server.netlog import NetLog
 from grounder_tool.server.static_http import fetch_html_documents
-from grounder_tool.server.web_js import META_JS, NODE_PROBE_JS, NODE_STATE_JS, STATIC_PARSE_COLLECTIONS_JS
+from grounder_tool.server.web_js import CLICK_AT_HIT_JS, META_JS, NODE_PROBE_JS, NODE_STATE_JS, STATIC_PARSE_COLLECTIONS_JS
 
 VIEWPORT = {"width": 1280, "height": 800}
 NAV_TIMEOUT_MS = 30_000
@@ -361,6 +361,26 @@ class WebAdapter:
         if rule is not None:
             raise AdapterError("risky_action", self.safety_policy.refusal_detail(str(op), rule))
 
+    def _enforce_click_at_target(self, page, x: float, y: float) -> None:
+        """Safety-check the live interactive ancestor under one coordinate before physical input."""
+        if not self.safety_policy.allow_desktop_click_at:
+            raise AdapterError("risky_action", "click_at is disabled by policy")
+        try:
+            state = page.evaluate(CLICK_AT_HIT_JS, {"x": x, "y": y})
+        except PlaywrightError as exc:
+            raise AdapterError("browser_error", str(exc).splitlines()[0]) from exc
+        if state.get("reason"):
+            raise AdapterError("not_actionable", str(state["reason"]))
+        if not state.get("found"):
+            return
+        if state.get("enabled") is False:
+            raise AdapterError("not_actionable", "the element at the coordinate is disabled")
+        self._enforce_safety(state, "click_at")
+        href = str(state.get("href") or "")
+        scheme = urlparse(href).scheme
+        if href and scheme and scheme not in self.allowed_schemes:
+            raise AdapterError("navigation_refused", f"target navigates to disallowed scheme {scheme!r}")
+
     def _probe_click(self, page, node_id: str) -> dict[str, Any]:
         try:
             probe = page.evaluate(NODE_PROBE_JS, node_id)
@@ -543,7 +563,9 @@ class WebAdapter:
         def perform() -> None:
             nonlocal field_receipts
             if op == "click_at":
-                page.mouse.click(float(action["x"]), float(action["y"]))
+                x, y = float(action["x"]), float(action["y"])
+                self._enforce_click_at_target(page, x, y)
+                page.mouse.click(x, y)
                 return
             if op == "key":
                 if node_id:

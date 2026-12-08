@@ -163,7 +163,7 @@ User-facing defaults are intentionally conservative and low-cost:
 | `--answer-format on|off` | `on` | Emits deterministic exact-value, unit and shape hints. This is local and free. |
 | `--binder none|oracle:<file>` | `none` | Evidence binder plug-in; off until the learned binder ships. |
 | `--allow-actions` | off | Disables default action-refusal rules. Only use for disposable benchmark surfaces. |
-| `--allow-desktop-click-at` | off | Enables coordinate `click_at` on desktop windows, bound to a fresh full-window screenshot. Independent of `--allow-actions`. |
+| `--allow-desktop-click-at` | off | Enables coordinate `click_at` for fresh full-viewport web screenshots and full-window desktop screenshots/OCR reads. Independent of `--allow-actions`. |
 | `--safety-policy <json>` | unset | Loads a policy that disables or extends named rules globally, per surface kind or per app. |
 | `--allow-schemes` | `http,https` | URL schemes `open` and clicks may navigate to. |
 | `--allow-origins` | empty | Optional comma-separated web origins scope; empty allows every enabled http(s) origin. |

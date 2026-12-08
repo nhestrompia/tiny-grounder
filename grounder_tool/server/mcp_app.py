@@ -57,19 +57,15 @@ _OMITTED = object()
 DONE_DESCRIPTION = "Finish with result tagged exactly once: {'answered': value}, {'completed': true}, {'blocked': reason}, or {'not_found': reason}."
 DONE_COMPAT_DESCRIPTION = "Finish with tagged result. Legacy answer/schema are accepted only for compatibility; non-null answer and result must not conflict."
 ACTION_DESCRIPTION = (
-    "Run one action object or a batch list of 1-16; batching stops at the first failure or target change. "
-    "Examples: click {\"op\":\"click\",\"ref\":\"R\"}; type {\"op\":\"type\",\"ref\":\"R\",\"text\":\"hi\"}; "
-    "fill {\"op\":\"fill\",\"fields\":[{\"ref\":\"R\",\"text\":\"hi\"}]}; select {\"op\":\"select_option\",\"ref\":\"R\",\"values\":[\"s\"]}; "
-    "press {\"op\":\"key\",\"chord\":\"ENTER\"}; scroll {\"op\":\"scroll\",\"direction\":\"down\"}; "
-    "check {\"op\":\"set_checked\",\"ref\":\"R\",\"checked\":true}; "
-    "batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]."
+    "Run one op object or a batch of 1-16; batches stop at the first failure or target change. "
+    "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]."
 )
 ACTION_OPERATIONS = [
     "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
     "key", "back", "scroll", "click_at", "hover",
 ]
 ACTION_PROPERTIES = {
-    "op": {"enum": ACTION_OPERATIONS},
+    "op": {"type": "string", "enum": ACTION_OPERATIONS},
     "ref": {"type": "string"},
     "text": {"type": "string"},
     "replace": {"type": "boolean"},
@@ -80,26 +76,41 @@ ACTION_PROPERTIES = {
     "expanded": {"type": "boolean"},
     "path": {"type": "array", "items": {"type": "string"}},
     "chord": {"type": "string"},
-    "direction": {"enum": ["up", "down", "left", "right"]},
-    "pages": {"type": "number", "minimum": 0},
+    "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
+    "pages": {"type": "number", "description": "positive page count greater than 0"},
     "x": {"type": "number"},
     "y": {"type": "number"},
 }
-ACTION_INPUT_SCHEMA = {
-    "description": "One canonical op object, or an ordered batch array.",
-    "type": ["object", "array"],
-    "properties": ACTION_PROPERTIES,
-    "required": ["op"],
-    "additionalProperties": True,
-    "items": {
-        "type": "object",
-        "properties": {"op": {"enum": ACTION_OPERATIONS}},
-        "required": ["op"],
-        "additionalProperties": True,
-    },
-    "minItems": 1,
-    "maxItems": 16,
+ACTION_OPERATION_PROPERTIES = {
+    "click": {"ref"}, "type": {"ref", "text", "replace", "submit"}, "fill": {"fields"},
+    "select_option": {"ref", "values"}, "set_checked": {"ref", "checked"}, "select": {"ref"},
+    "expand": {"ref", "expanded"}, "menu": {"path"}, "focus": {"ref"}, "key": {"ref", "chord"},
+    "back": set(), "scroll": {"ref", "direction", "pages"}, "click_at": {"x", "y"}, "hover": {"ref"},
 }
+
+
+def action_input_schema(operations: list[str]) -> dict[str, Any]:
+    """Build the advertised action union using only scalar OpenAPI-compatible schema types."""
+    properties = {"op": {"type": "string", "enum": operations}}
+    needed = set().union(*(ACTION_OPERATION_PROPERTIES.get(op, set()) for op in operations)) if operations else set()
+    properties.update({key: copy.deepcopy(ACTION_PROPERTIES[key]) for key in ACTION_PROPERTIES if key != "op" and key in needed})
+    return {
+        "description": "One canonical op object, or an ordered batch array.",
+        "anyOf": [
+            {"type": "object", "properties": properties, "required": ["op"], "additionalProperties": True},
+            {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 16,
+                "items": {
+                    "type": "object",
+                    "properties": {"op": {"type": "string"}},
+                    "required": ["op"],
+                    "additionalProperties": True,
+                },
+            },
+        ],
+    }
 
 CHECK_KEYS = ("url_contains", "url_regex", "text_contains", "text_not_contains", "text_regex")
 
@@ -123,22 +134,6 @@ def compact_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
             if len(options) == 1:
                 merged = {k: v for k, v in schema.items() if k not in {"anyOf", "title"} and not (k == "default" and v is None)}
                 merged.update(options[0])
-                return compact_input_schema(merged)
-            simple = all(isinstance(item, dict) and set(item) <= {"type", "items", "additionalProperties"} for item in options)
-            if simple and all(isinstance(item.get("type"), str) for item in options):
-                types = list(dict.fromkeys(str(item["type"]) for item in options))
-                merged_option: dict[str, Any] = {"type": types[0] if len(types) == 1 else types}
-                array_option = next((item for item in options if item.get("type") == "array"), None)
-                object_option = next((item for item in options if item.get("type") == "object"), None)
-                if array_option is not None and "items" in array_option:
-                    merged_option["items"] = array_option["items"]
-                if object_option is not None and "additionalProperties" in object_option:
-                    merged_option["additionalProperties"] = object_option["additionalProperties"]
-                if len(types) != len(options):
-                    out[key] = options
-                    continue
-                merged = {k: v for k, v in schema.items() if k not in {"anyOf", "title"} and not (k == "default" and v is None)}
-                merged.update(merged_option)
                 return compact_input_schema(merged)
             out[key] = options
             continue
@@ -325,7 +320,8 @@ def build_mcp(
         answer_value = legacy_answer_value(answer, effective_schema) if answer_supplied else None
         answer_terminal = {"answered": answer_value}
         args = {"result": None if result is _OMITTED else result, "schema": schema, "answer": None if answer is _OMITTED else answer}
-        if result is not _OMITTED and answer_supplied and answer is not None:
+        result_supplied = result is not _OMITTED and result is not None
+        if result_supplied and answer_supplied and answer is not None:
             try:
                 agree = json.dumps(normalise_done(result), sort_keys=True) == json.dumps(normalise_done(answer_terminal), sort_keys=True)
             except ServerError:
@@ -340,7 +336,7 @@ def build_mcp(
                     {"retry": {"tool": "done", "arguments": retry}},
                 )
                 return invoke("done", core._error_envelope, args, "", error)
-        if result is not _OMITTED:
+        if result_supplied:
             terminal = result
         elif answer_supplied and answer is not None:
             terminal = answer_terminal
@@ -402,7 +398,13 @@ def build_mcp(
         if tool is not None:
             tool.parameters = compact_input_schema(tool.parameters)
             if fn is act_inferred_ref:
-                tool.parameters.setdefault("properties", {})["action"] = copy.deepcopy(ACTION_INPUT_SCHEMA)
+                operations = [
+                    op for op in ACTION_OPERATIONS
+                    if any(getattr(adapter, "capabilities", {}).get(op) for adapter in core.adapters.values())
+                ]
+                if not core.safety_policy.allow_desktop_click_at:
+                    operations = [op for op in operations if op != "click_at"]
+                tool.parameters.setdefault("properties", {})["action"] = action_input_schema(operations)
             elif fn is done:
                 tool.parameters["required"] = ["result"]
             elif fn is screenshot:
@@ -439,7 +441,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--allow-desktop-click-at",
         action="store_true",
-        help="enable coordinate click_at on desktop surfaces captured by a fresh full-window screenshot (not implied by --allow-actions)",
+        help="enable coordinate click_at for fresh full-viewport web screenshots and full-window desktop screenshots/OCR reads (not implied by --allow-actions)",
     )
     parser.add_argument(
         "--no-redact-passwords",

@@ -204,7 +204,7 @@ def build_prompt(task: Task, config: str, grounder_profile: str = "full", ground
         completion = (
             "Work efficiently. When the goal is reached, you MUST call done with result={\"answered\": <final JSON response>} "
             "exactly as specified in the goal; if the goal cannot be reached, call done with a blocked or not_found result "
-            "and the reason."
+            "using the response status and reason specified there."
             if task.answer_schema else
             "Work efficiently. When the goal is reached, you MUST call done with result={\"answered\": \"<short answer>\"}; "
             "if the goal cannot be reached, call done with a blocked or not_found result and the reason."

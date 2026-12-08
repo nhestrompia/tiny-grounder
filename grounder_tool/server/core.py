@@ -48,7 +48,7 @@ from grounder_tool.server.safety import SafetyPolicy
 from grounder_tool.server.serialization import jsonable
 from grounder_tool.server.traverse import CursorStore
 from grounder_tool.server.view import ViewService
-from grounder_tool.server.visual import crop_viewport_png, desktop_image_data, prepare_mcp_image
+from grounder_tool.server.visual import crop_viewport_png, desktop_image_data, prepare_mcp_image, validate_mcp_max_side
 from grounder_tool.server.waitops import normalise_predicate, wait_match
 from grounder_tool.server.waits import wait_until
 
@@ -413,19 +413,26 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         client actually received.
         """
         def impl():
+            validate_mcp_max_side(max_side)
             state, adapter, node = self._visual_target(surface, ref, "screenshot")
             full_window = node is None
             png, frame = self._capture_visual(state, adapter, node)
             image, mime_type, visual = prepare_mcp_image(png, frame, max_side=max_side)
             coordinate_frame = visual["coordinate_frame"]
+            public_frame = dict(coordinate_frame)
+            public_frame.pop("image_size", None)
             units = coordinate_frame.get("units", "viewport units")
+            coordinate_use = (
+                f"click_at uses {units} within coordinate_frame.viewport; divide image pixels by image.scale"
+                if full_window else
+                "cropped element read; does not authorize click_at (take a full screenshot for click_at)"
+            )
             data = {
                 "view": "image",
-                "mime_type": mime_type,
                 "revision": state.revision,
-                "coordinate_frame": coordinate_frame,
+                "coordinate_frame": public_frame,
                 "image": visual["image"],
-                "coordinate_use": f"click_at uses {units} within coordinate_frame.viewport; divide image pixels by image.scale",
+                "coordinate_use": coordinate_use,
             }
             if full_window:
                 state.image_revision = state.revision
@@ -546,6 +553,12 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
     @staticmethod
     def _validate_click_at(state: SurfaceState, revision: int, spec: dict[str, Any]) -> None:
+        if state.revision != revision:
+            raise ServerError(
+                "stale_revision",
+                f"revision {revision} is stale; current revision is {state.revision}",
+                {"action": "capture a fresh image and click within that revision"},
+            )
         if state.image_revision != revision:
             raise ServerError(
                 "unsupported",
@@ -566,6 +579,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 f"coordinates ({x:g}, {y:g}) are outside the image viewport {viewport}",
                 {"action": "capture a fresh image and choose coordinates inside its viewport"},
             )
+        # One coordinate attempt per full image, whether adapter validation or dispatch later fails.
+        state.image_frame = None
+        state.image_revision = None
 
     def _validate_desktop_click_at(self, state: SurfaceState, revision: int, spec: dict[str, Any]) -> None:
         """One-shot coordinate token: policy first, exact current revision, full-window frame, then geometry."""
@@ -588,9 +604,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             raise ServerError("invalid_argument", "click_at does not accept app overrides; act on the captured window's own surface")
         self._validate_click_at(state, revision, spec)
         spec["_coordinate_frame"] = dict(frame)
-        # One attempt per screenshot: the token is burned whether or not the dispatch later succeeds.
-        state.image_frame = None
-        state.image_revision = None
 
     def _validate_action_target(self, spec: dict[str, Any], resolution: dict[str, Any] | None) -> None:
         if spec["op"] == "click" and resolution is not None:
@@ -636,9 +649,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 {"action": "capture a fresh snapshot before continuing", "dispatched": False},
             )
         self._validate_committed_revision(revision, state)
-        # Desktop coordinate validation runs before the generic capability check so a policy-disabled
+        # Coordinate validation runs before the generic capability check so a policy-disabled
         # click_at reports risky_action rather than a bare unsupported.
         desktop_click_at = spec["op"] == "click_at" and isinstance(adapter, DesktopAdapter)
+        if spec["op"] == "click_at" and not self.safety_policy.allow_desktop_click_at:
+            raise ServerError("risky_action", "click_at is disabled by policy")
         if desktop_click_at:
             self._validate_desktop_click_at(state, revision, spec)
         if not adapter.capabilities.get(spec["op"]):

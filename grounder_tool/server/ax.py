@@ -437,10 +437,12 @@ class AXAdapter(DesktopAdapter):
                 pass
         raw_lines = raw.get("lines", []) if isinstance(raw.get("lines", []), list) else []
         lines = ocr_lines_in_frame_units(raw_lines, frame)
+        frame = dict(frame, box_origin="window_top_left")
         return {
             "coordinate_frame": frame,
+            "box_origin": "window_top_left",
             "lines": lines[:200],
-            "truncated": len(raw_lines) > 200,
+            "truncated": len(lines) > 200,
         }
 
     def close(self) -> None:

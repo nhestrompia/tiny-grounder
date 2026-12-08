@@ -90,6 +90,37 @@ NODE_PROBE_JS = r"""(uid) => {
   return { ok: true, x, y };
 }"""
 
+
+CLICK_AT_HIT_JS = r"""(point) => {
+  const flat = (s) => (s || "").replace(/\s+/g, " ").trim();
+  const x = Number(point && point.x), y = Number(point && point.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return { found: false, reason: "coordinates are not finite" };
+  const hits = document.elementsFromPoint(x, y);
+  const hit = hits && hits.length ? hits[0] : null;
+  if (!hit) return { found: false, reason: "no element is at the coordinate" };
+  const selector = "a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=menuitem],[role=option],[role=tab],[role=checkbox],[role=radio],[role=switch],[onclick],[tabindex]";
+  const el = hit.closest ? hit.closest(selector) : null;
+  if (!el) return { found: false, tag: hit.tagName ? hit.tagName.toLowerCase() : "" };
+  const type = (el.getAttribute("type") || "").toLowerCase();
+  const labels = el.labels ? [...el.labels].map((label) => flat(label.innerText || label.textContent)).filter(Boolean).join(" ") : "";
+  const own = flat(el.innerText !== undefined ? el.innerText : el.textContent);
+  const label = flat(el.getAttribute("aria-label")) || labels || flat(el.getAttribute("placeholder")) ||
+    flat(el.getAttribute("title")) || own || flat(el.getAttribute("value"));
+  const submitsForm = el.matches("input[type=submit],input[type=image]") ||
+    (el.tagName === "BUTTON" && !!el.form && el.type === "submit");
+  return {
+    found: true,
+    tag: el.tagName.toLowerCase(),
+    type,
+    role: flat(el.getAttribute("role")).split(" ")[0] || "",
+    text: label.slice(0, 160),
+    enabled: !el.matches(":disabled") && !el.closest('[aria-disabled="true"],[disabled]'),
+    href: el.href || el.getAttribute("href") || (el.form && el.form.action) || "",
+    submits_form: submitsForm,
+  };
+}"""
+
+
 META_JS = r"""() => {
   const flat = (s) => (s || "").replace(/\s+/g, " ").trim();
   const visible = (node) => {

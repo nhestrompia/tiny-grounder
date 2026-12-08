@@ -26,12 +26,16 @@ from grounder_tool.server.desktop import coordinate_target, enforce_coordinate_s
 from grounder_tool.server.mcp_app import build_mcp
 from grounder_tool.server.safety import SafetyPolicy
 from grounder_tool.server.uia import perform_uia_action, uia_key_sequence
+from grounder_tool.server.bench import BenchRecorder, IMAGE_PX_PER_TOKEN
 from grounder_tool.server.visual import (
+    ImageToolResult,
     MAX_IMAGE_PIXELS,
     MAX_INLINE_BYTES,
     desktop_image_data,
     load_window_png,
+    crop_viewport_png,
     ocr_lines_in_frame_units,
+    prepare_mcp_image,
     window_png,
 )
 
@@ -253,7 +257,8 @@ def test_mcp_screenshot_returns_compressed_image_content_and_coordinate_metadata
         assert "error" not in envelope, envelope
         data = envelope["data"]
         assert "path" not in data and "image_base64" not in data
-        assert data["mime_type"] == "image/jpeg"
+        assert data["image"]["mime_type"] == "image/jpeg"
+        assert "mime_type" not in data and "image_size" not in data["coordinate_frame"]
         assert data["image"]["size"] == [1280, 720]
         assert data["image"]["scale"] == [0.8, 0.8]
         assert data["coordinate_frame"]["units"] == "screen_points"
@@ -775,3 +780,97 @@ def test_uia_screenshot_refuses_moved_crop_after_capture(monkeypatch):
         adapter.screenshot("fake-surface", "n1")
     # Either the live-node validation or the exact crop equality check refuses the moved element.
     assert excinfo.value.code in {"stale_ref", "invalid_bounds"}
+
+
+def test_web_crop_viewport_uses_clipped_pixel_origin_with_scroll_and_dpr():
+    # A 100x100 CSS-pixel viewport backed by a 200x200 screenshot (DPR 2). The target's document
+    # position [510,310] with scroll [500,300] becomes viewport crop [10,10,20,10].
+    image = Image.new("RGB", (200, 200), (200, 0, 0))
+    for x in range(20, 60):
+        for y in range(20, 40):
+            image.putpixel((x, y), (0, 200, 0))
+    png = png_bytes(image)
+    frame = {
+        "units": "css_pixels",
+        "viewport": [100.0, 100.0],
+        "scroll": [500.0, 300.0],
+        "device_pixel_ratio": 2.0,
+        "origin": "viewport_top_left",
+    }
+    target_abs = [510.0, 310.0, 20.0, 10.0]
+    crop = [target_abs[0] - frame["scroll"][0], target_abs[1] - frame["scroll"][1], target_abs[2], target_abs[3]]
+    cropped, cropped_frame = crop_viewport_png(png, frame, crop)
+    assert cropped_frame["backing_scale"] == [2.0, 2.0]
+    assert cropped_frame["capture_offset"] == [10.0, 10.0]
+    assert cropped_frame["image_size"] == [40, 20]
+    decoded = Image.open(io.BytesIO(cropped)).convert("RGB")
+    assert decoded.size == (40, 20)
+    assert all(pixel == (0, 200, 0) for pixel in decoded.getdata())
+
+
+def test_prepare_mcp_image_downscales_noisy_rgba_until_under_cap():
+    raw = os.urandom(1600 * 1000 * 4)
+    image = Image.frombytes("RGBA", (1600, 1000), raw)
+    png = png_bytes(image)
+    assert len(png) > 1024 * 1024
+    data, mime_type, meta = prepare_mcp_image(png, {"units": "css_pixels", "viewport": [1600.0, 1000.0]}, max_side=1600, max_bytes=128 * 1024)
+    assert mime_type == "image/jpeg"
+    assert len(data) <= 128 * 1024
+    assert meta["image"]["bytes"] == len(data)
+    assert max(meta["image"]["size"]) < 1600
+    decoded = Image.open(io.BytesIO(data))
+    assert decoded.mode == "RGB"
+
+
+def test_prepare_mcp_image_validates_max_side_before_decode():
+    with pytest.raises(AdapterError) as excinfo:
+        prepare_mcp_image(b"not a png", {}, max_side=0)
+    assert excinfo.value.code == "invalid_argument"
+
+
+def test_bench_recorder_accounts_image_tool_result(tmp_path):
+    recorder = BenchRecorder(
+        type("Core", (), {"adapters": {}, "states": {}})(),
+        log_path=tmp_path / "bench.jsonl",
+        task_id="visual-test",
+        goal="capture",
+        check={},
+    )
+    try:
+        envelope = {
+            "surface": "web-1",
+            "revision": 1,
+            "kind": "screenshot",
+            "data": {
+                "image": {"mime_type": "image/jpeg", "bytes": 1234, "size": [100, 50]},
+            },
+        }
+        text = json.dumps(envelope, separators=(",", ":"))
+        result = recorder.invoke("screenshot", lambda: ImageToolResult(text, b"jpeg", "image/jpeg"), {"surface": "web-1"})
+        assert isinstance(result, ImageToolResult)
+        assert recorder.images == 1
+        assert recorder.image_bytes == 1234
+        assert recorder.image_tokens == -(-100 * 50 // IMAGE_PX_PER_TOKEN)
+        event = json.loads((tmp_path / "bench.jsonl").read_text().splitlines()[0])
+        assert event["image_bytes"] == 1234 and event["width"] == 100 and event["height"] == 50
+    finally:
+        recorder.finish("test")
+
+
+def test_cropped_ocr_burns_prior_full_window_coordinate_token():
+    core, adapter = make_core(policy=dataclasses.replace(SafetyPolicy.default(), allow_desktop_click_at=True))
+    try:
+        surface = open_surface(core)
+        full = core.ocr(surface)
+        assert "error" not in full, full
+        state = core.states[surface]
+        assert state.image_frame is not None
+        ref = ref_for_node(core, surface, "n1")
+        cropped = core.ocr(surface, ref=ref)
+        assert "error" not in cropped, cropped
+        assert state.image_frame is None and state.image_revision is None
+        clicked = core.act({"op": "click_at", "x": 16, "y": 7, "surface": surface, "revision": full["revision"]})
+        assert "error" in clicked
+        assert adapter.acts == []
+    finally:
+        core.close()
