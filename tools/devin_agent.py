@@ -18,6 +18,8 @@ DENY_TOOLS = (
     "find_file_by_name", "notebook_read", "notebook_edit", "Read(/**)", "Write(/**)",
     "web_search", "webfetch", "Fetch(*)", "browser_preview", "close_browser_preview", "read_page_content",
     "request_scope", "skill", "run_subagent", "read_subagent", "ask_user_question", "todo_write",
+    "computer", "computer_use", "screenshot", "click", "type", "browser", "browser_*", "preview_*",
+    "html_preview", "html_render", "shell_*", "filesystem_*", "delegate_task", "t3_*",
 )
 
 

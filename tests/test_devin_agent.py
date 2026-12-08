@@ -57,7 +57,7 @@ def test_isolated_home_contains_only_arm_config_and_auth(tmp_path):
     assert not any(settings["read_config_from"].values())
     assert settings["subagents_enabled"] is False
     assert settings["permissions"]["allow"] == ["mcp__ui__*"]
-    assert {"exec", "read", "write", "web_search", "webfetch", "browser_preview"} <= set(settings["permissions"]["deny"])
+    assert {"exec", "read", "write", "web_search", "webfetch", "browser_preview", "computer", "computer_use", "screenshot"} <= set(settings["permissions"]["deny"])
     assert json.loads(config.with_name("mcp_config.json").read_text()) == {
         "mcpServers": {"ui": {"command": "server", "args": ["--local"], "env": {"PYTHONPATH": str(tmp_path)}}},
     }

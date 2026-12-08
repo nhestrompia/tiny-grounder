@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import random
 import subprocess
 import sys
 import tempfile
@@ -17,15 +19,20 @@ from typing import Any, Literal
 
 REPO = Path(__file__).resolve().parents[1]
 Failure = Literal[
-    "missing structure", "bad budget compression", "paraphrase or icon miss", "action or planning error",
+    "missing structure", "missing structure (absent from AX)", "unnamed control",
+    "bad budget compression", "paraphrase or icon miss", "action or planning error",
     "harness or isolation",
 ]
 FAILURE_CLASSES = (
-    "missing structure", "bad budget compression", "paraphrase or icon miss", "action or planning error",
+    "missing structure", "missing structure (absent from AX)", "unnamed control",
+    "bad budget compression", "paraphrase or icon miss", "action or planning error",
     "harness or isolation",
 )
 ORACLE_ARM = "tiny-grounder-oracle"
-GROUNDER_ARMS = {"tiny-grounder", "grounder", ORACLE_ARM}
+VISUAL_ARM = "tiny-grounder-visual"
+SCREENSHOT_ARM = "screenshot-only"
+GROUNDER_ARMS = {"tiny-grounder", "grounder", ORACLE_ARM, VISUAL_ARM}
+NATIVE_ARMS = GROUNDER_ARMS | {SCREENSHOT_ARM}
 
 
 @dataclass(frozen=True)
@@ -35,6 +42,7 @@ class Task:
     app: str
     check: str
     status: str = "ready"
+    ax_gap_slice: bool = False
 
 
 @dataclass(frozen=True)
@@ -54,6 +62,9 @@ class Attempt:
     final_answer: str | None = None
     agent_error: str | None = None
     foreign_tools: tuple[str, ...] = ()
+    screenshot_calls: int | None = None
+    screenshot_image_bytes: int | None = None
+    screenshot_tokens_est: int | None = None
 
 
 @dataclass(frozen=True)
@@ -77,6 +88,8 @@ class Prepared:
     axdump: Path | None = None
     start_attempt: Attempt = Attempt()
     relevance_oracle: Path | None = None
+    prompt_answer: str | None = None
+    allowed_origins: tuple[str, ...] | None = None
 
 
 class Unavailable(RuntimeError):
@@ -92,7 +105,7 @@ def run_task(task: Task, setup: Setup, run_arm: RunArm | None, arm: str) -> dict
     row: dict[str, Any] = {
         "type": "task", "task_id": task.id, "surface": task.surface, "app": task.app, "arm": arm,
         "mode": "dry-run" if run_arm is None else "agent",
-        "status": "error", "verified_success": None, "input_tokens": None,
+        "status": "error", "verified_success": None, "input_tokens": None, "ax_gap_slice": task.ax_gap_slice,
         "input_tokens_per_success": None, "wall_seconds": None, "tool_calls": None, "failure_class": None,
     }
     if task.status == "pending":
@@ -120,6 +133,8 @@ def run_task(task: Task, setup: Setup, run_arm: RunArm | None, arm: str) -> dict
                     output_tokens=attempt.output_tokens, tool_response_bytes=attempt.tool_response_bytes,
                     agent_tool_calls=attempt.agent_tool_calls, final_answer=attempt.final_answer,
                     agent_error=attempt.agent_error, foreign_tools=attempt.foreign_tools,
+                    screenshot_calls=attempt.screenshot_calls, screenshot_image_bytes=attempt.screenshot_image_bytes,
+                    screenshot_tokens_est=attempt.screenshot_tokens_est,
                 )
     except Exception as exc:
         row.update(
@@ -142,6 +157,9 @@ def summarize(rows: list[dict[str, Any]], arm: str) -> dict[str, Any]:
         if successes and all(count is not None for count in counts) else None,
         "wall_seconds_per_success": round(sum(times) / successes, 3)
         if successes and all(seconds is not None for seconds in times) else None,
+        "screenshot_calls": sum(row.get("screenshot_calls") or 0 for row in attempts),
+        "screenshot_image_bytes": sum(row.get("screenshot_image_bytes") or 0 for row in attempts),
+        "screenshot_tokens_est": sum(row.get("screenshot_tokens_est") or 0 for row in attempts),
         "failure_classes": {name: sum(row["failure_class"] == name for row in attempts) for name in FAILURE_CLASSES},
     }
 
@@ -174,7 +192,7 @@ def run_arm(task: Task, ready: Prepared, *, arm: str, agent: Any, out: Path,
     from demo.browser import Task as BrowserTask
     from demo.mcp_server import CONFIG_HINTS
 
-    config = bench.GROUNDER_MCP_CONFIG if arm in GROUNDER_ARMS else arm
+    config = bench.GROUNDER_MCP_CONFIG if arm in GROUNDER_ARMS else "vision" if arm == SCREENSHOT_ARM else arm
     rid = bench.new_launch_id(bench.run_id(agent, config, task.id, 1, arm))
     log = out / f"{rid}.server.jsonl"
     with tempfile.TemporaryDirectory(prefix="canary-agent-") as temp:
@@ -184,7 +202,8 @@ def run_arm(task: Task, ready: Prepared, *, arm: str, agent: Any, out: Path,
                 argv = [
                     sys.executable, "-m", "grounder_tool.server.mcp_app", "--start-url", ready.start_url,
                     "--task-id", task.id, "--log", str(log), "--max-calls", str(max_calls),
-                    "--no-desktop", "--allow-origins", "http://localhost:7770,http://localhost:7780",
+                    "--no-desktop", "--allow-origins",
+                    ",".join(ready.allowed_origins or ("http://localhost:7770", "http://localhost:7780")),
                     "--profile", "small", "--goal-context", "off", "--answer-format", "off",
                 ]
                 if ready.storage_state:
@@ -200,19 +219,34 @@ def run_arm(task: Task, ready: Prepared, *, arm: str, agent: Any, out: Path,
             from dataclasses import asdict
 
             targets = json.dumps([asdict(target) for target in ready.targets])
-            argv = [
-                sys.executable, "-m", "tools.canary", "--serve-native", targets,
-                str(log), task.id, str(max_calls), str(ready.axdump or ""),
-            ]
+            if arm == SCREENSHOT_ARM:
+                argv = [
+                    sys.executable, "-m", "tools.canary_vision_mcp", targets,
+                    str(log), task.id, str(max_calls), str(ready.axdump or ""),
+                ]
+            else:
+                argv = [
+                    sys.executable, "-m", "tools.canary", "--serve-native", targets,
+                    str(log), task.id, str(max_calls), str(ready.axdump or ""),
+                ]
+                if arm == VISUAL_ARM:
+                    argv.append("--visual-fallback")
             environment = "Use only the provided task windows. Do not open other documents or change preferences."
             environment += ' Use done(result={"completed": true}) after changing the task state.'
+            if arm == VISUAL_ARM:
+                environment += " If structure is missing or a control is unnamed, use screenshot(), ocr(), then click_at as a visual fallback."
+            elif arm == SCREENSHOT_ARM:
+                environment += " Use only screenshot(), click_at(x, y), and type_text(text); no accessibility tree or structured refs are available."
         hint = CONFIG_HINTS.get(config, "")
+        if task.surface != "web" and arm == SCREENSHOT_ARM:
+            hint = ""
         if arm == ORACLE_ARM:
             if ready.relevance_oracle is None:
                 raise Unavailable("No relevance annotations for this task.")
             argv += ["--relevance-oracle", str(ready.relevance_oracle)]
+        prompt_text = ready.prompt if config == bench.GROUNDER_MCP_CONFIG else (ready.prompt_answer or ready.prompt)
         prompt = (
-            f"{ready.prompt}\n\n{environment}\n"
+            f"{prompt_text}\n\n{environment}\n"
             f"Use only the tools from the {bench.SERVER_NAME} MCP server. Do not use other tools. {hint}"
         )
         if agent.kind == "devin":
@@ -252,6 +286,8 @@ def run_arm(task: Task, ready: Prepared, *, arm: str, agent: Any, out: Path,
         cached_input_tokens=parsed.get("cached_input_tokens"), output_tokens=parsed.get("output_tokens"),
         tool_response_bytes=parsed.get("tool_response_bytes"), agent_tool_calls=parsed.get("agent_tool_calls"),
         final_answer=parsed.get("final_answer"), agent_error=agent_error, foreign_tools=tuple(sorted(foreign)),
+        screenshot_calls=summary.get("images"), screenshot_image_bytes=summary.get("image_bytes"),
+        screenshot_tokens_est=summary.get("image_tokens_est"),
     )
 
 
@@ -268,6 +304,14 @@ def append(path: Path, rows: Iterator[dict[str, Any]]) -> list[dict[str, Any]]:
     return result
 
 
+def shuffled_arm_order(seed: int, agent: str, task_id: str, arms: tuple[str, ...]) -> list[str]:
+    """Per-(agent, task) arm order, stable for one seed without being fixed across tasks."""
+    order = list(arms)
+    key = int.from_bytes(hashlib.sha256(f"{seed}:{agent}:{task_id}".encode()).digest()[:8], "big")
+    random.Random(key).shuffle(order)
+    return order
+
+
 def main(argv: list[str] | None = None) -> int:
     from demo.competitor_specs import COMPETITOR_CONFIGS
 
@@ -278,14 +322,21 @@ def main(argv: list[str] | None = None) -> int:
         encoded, log, task_id, max_calls, axdump = argv[1:6]
         native = argparse.ArgumentParser()
         native.add_argument("--relevance-oracle", type=Path)
+        native.add_argument("--visual-fallback", action="store_true")
+        native_args = native.parse_args(argv[6:])
         serve_native(tuple(Target(**target) for target in json.loads(encoded)), Path(log), task_id, int(max_calls),
-                     Path(axdump) if axdump else None, native.parse_args(argv[6:]).relevance_oracle)
+                     Path(axdump) if axdump else None, native_args.relevance_oracle,
+                     visual_fallback=native_args.visual_fallback)
         return 0
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--surface", choices=("web", "macos", "windows"), action="append")
     parser.add_argument("--task", action="append", help="task ID, repeatable")
-    parser.add_argument("--arm", choices=("tiny-grounder", "grounder", ORACLE_ARM, *COMPETITOR_CONFIGS), default="tiny-grounder")
+    parser.add_argument(
+        "--arm", choices=("tiny-grounder", "grounder", ORACLE_ARM, VISUAL_ARM, SCREENSHOT_ARM, *COMPETITOR_CONFIGS),
+        action="append", help="arm to run; repeat for a paired randomized-order run",
+    )
+    parser.add_argument("--arm-seed", type=int, default=20261207, help="recorded seed for per-task arm order")
     parser.add_argument("--agent", help="claude:<model>, codex:<model>, or devin:<model>. Required outside dry runs.")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--list", action="store_true", help="list tasks without setup or agent access")
@@ -295,7 +346,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=int, default=360)
     parser.add_argument("--max-calls", type=int, default=60)
     args = parser.parse_args(argv)
-    oracle_enabled = args.arm == ORACLE_ARM
+    arms = tuple(dict.fromkeys(args.arm or ("tiny-grounder",)))
+    oracle_enabled = ORACLE_ARM in arms
     if oracle_enabled:
         from tools.canary_oracle import ANNOTATED_TASKS, prepare_native_oracle, write_web_annotations
 
@@ -312,47 +364,70 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--timeout and --max-calls must be positive")
     if args.dry_run and args.agent:
         parser.error("--dry-run does not accept an agent")
-    arm: RunArm | None = None
+    if args.dry_run and len(arms) != 1:
+        parser.error("--dry-run accepts exactly one arm; arm order is an agent-run concern")
+
+    agent = None
     if not args.dry_run:
         from demo.cli_bench import parse_agent
 
         if not args.agent:
             parser.error("--agent is required for an agent run")
-        if args.arm not in GROUNDER_ARMS and any(task.surface != "web" for task in tasks):
-            parser.error("existing comparator arms support only web tasks; select --surface web")
         try:
             agent = parse_agent(args.agent)
         except ValueError as exc:
             parser.error(str(exc))
-
-        def arm(task: Task, ready: Prepared) -> Attempt:
-            return run_arm(task, ready, arm=args.arm, agent=agent, out=out, timeout=args.timeout, max_calls=args.max_calls)
+        for arm_name in arms:
+            if arm_name not in NATIVE_ARMS and any(task.surface != "web" for task in tasks):
+                parser.error("existing comparator arms support only web tasks; select --surface web")
+        if VISUAL_ARM in arms and any(task.surface == "web" for task in tasks):
+            parser.error("tiny-grounder-visual is a native visual-fallback arm; select --surface macos or windows")
 
     from tools.canary_desktop import prepare_desktop
     from tools.canary_web import prepare_web
 
-    def setup(task: Task) -> AbstractContextManager[Prepared]:
+    def setup_for(task: Task, arm_name: str) -> AbstractContextManager[Prepared]:
+        use_oracle = arm_name == ORACLE_ARM and not args.dry_run
         if task.surface == "web":
-            if oracle_enabled and not args.dry_run:
+            if use_oracle:
                 return prepare_web(task, args.webarena_root.resolve(), oracle_setup=write_web_annotations)
             return prepare_web(task, args.webarena_root.resolve())
         prepared = prepare_desktop(task, args.axdump, args.fixture)
-        return prepare_native_oracle(task, prepared) if oracle_enabled and not args.dry_run else prepared
+        return prepare_native_oracle(task, prepared) if use_oracle else prepared
 
     parent = REPO / "runs" / "canary"
     parent.mkdir(exist_ok=True)
     out = Path(tempfile.mkdtemp(prefix="run-", dir=parent))
     path = out / "results.jsonl"
 
+    runners: dict[str, RunArm] = {}
+    if agent is not None:
+        def make_runner(arm_name: str) -> RunArm:
+            def run(task: Task, ready: Prepared) -> Attempt:
+                return run_arm(task, ready, arm=arm_name, agent=agent, out=out,
+                               timeout=args.timeout, max_calls=args.max_calls)
+            return run
+
+        runners = {arm_name: make_runner(arm_name) for arm_name in arms}
+
     def records() -> Iterator[dict[str, Any]]:
         rows = []
         for task in tasks:
-            row = run_task(task, setup, arm, args.arm)
-            if args.agent:
-                row["agent"] = args.agent
-            rows.append(row)
-            yield row
-        yield summarize(rows, args.arm)
+            order = list(arms) if agent is None else shuffled_arm_order(args.arm_seed, args.agent or "", task.id, arms)
+            for index, arm_name in enumerate(order):
+                row = run_task(
+                    task, lambda selected, arm_name=arm_name: setup_for(selected, arm_name),
+                    runners.get(arm_name), arm_name,
+                )
+                if args.agent:
+                    row["agent"] = args.agent
+                    row["arm_order"] = order
+                    row["arm_order_seed"] = args.arm_seed
+                    row["arm_order_index"] = index
+                rows.append(row)
+                yield row
+        for arm_name in arms:
+            yield summarize([row for row in rows if row["arm"] == arm_name], arm_name)
 
     rows = append(path, records())
     print(path)
