@@ -398,7 +398,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     "coordinate_frame": frame,
                 }
             data["revision"] = state.revision
-            if full_window:
+            if full_window and isinstance(adapter, DesktopAdapter):
                 state.image_revision = state.revision
                 state.image_frame = frame
             return self._envelope(state.id, state.revision, "screenshot", data)
@@ -422,11 +422,14 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             public_frame = dict(coordinate_frame)
             public_frame.pop("image_size", None)
             units = coordinate_frame.get("units", "viewport units")
-            coordinate_use = (
-                f"click_at uses {units} within coordinate_frame.viewport; divide image pixels by image.scale"
-                if full_window else
-                "cropped element read; does not authorize click_at (take a full screenshot for click_at)"
-            )
+            if not full_window:
+                coordinate_use = "cropped element read; does not authorize click_at (take a full screenshot for click_at)"
+            elif not isinstance(adapter, DesktopAdapter):
+                coordinate_use = "visual read only; act with refs"
+            elif not self.safety_policy.allow_desktop_click_at:
+                coordinate_use = "visual read only; desktop click_at is disabled by policy"
+            else:
+                coordinate_use = f"click_at uses {units} within coordinate_frame.viewport; divide image pixels by image.scale"
             data = {
                 "view": "image",
                 "revision": state.revision,
@@ -434,7 +437,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 "image": visual["image"],
                 "coordinate_use": coordinate_use,
             }
-            if full_window:
+            if full_window and isinstance(adapter, DesktopAdapter):
                 state.image_revision = state.revision
                 state.image_frame = coordinate_frame
             return self._envelope(state.id, state.revision, "screenshot", data), image, mime_type
@@ -567,13 +570,21 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             )
         frame = state.image_frame or {}
         viewport = frame.get("viewport") or []
+        if not isinstance(viewport, list) or len(viewport) != 2 or any(isinstance(item, bool) for item in viewport):
+            raise ServerError("invalid_bounds", "the image coordinate frame has no valid positive viewport")
+        try:
+            viewport_width, viewport_height = float(viewport[0]), float(viewport[1])
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ServerError("invalid_bounds", "the image coordinate frame has no valid positive viewport") from exc
+        if not math.isfinite(viewport_width) or not math.isfinite(viewport_height) or viewport_width <= 0 or viewport_height <= 0:
+            raise ServerError("invalid_bounds", "the image coordinate frame has no valid positive viewport")
         try:
             x, y = float(spec["x"]), float(spec["y"])
         except (TypeError, ValueError, OverflowError) as exc:
             raise ServerError("invalid_bounds", "click_at coordinates must be finite numbers") from exc
         if not math.isfinite(x) or not math.isfinite(y):
             raise ServerError("invalid_bounds", "click_at coordinates must be finite numbers")
-        if len(viewport) == 2 and not (0 <= x < float(viewport[0]) and 0 <= y < float(viewport[1])):
+        if not (0 <= x < viewport_width and 0 <= y < viewport_height):
             raise ServerError(
                 "invalid_bounds",
                 f"coordinates ({x:g}, {y:g}) are outside the image viewport {viewport}",
@@ -652,6 +663,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         # Coordinate validation runs before the generic capability check so a policy-disabled
         # click_at reports risky_action rather than a bare unsupported.
         desktop_click_at = spec["op"] == "click_at" and isinstance(adapter, DesktopAdapter)
+        if spec["op"] == "click_at" and not desktop_click_at:
+            raise ServerError("unsupported", "click_at is desktop-only; use a ref from snapshot/find")
         if spec["op"] == "click_at" and not self.safety_policy.allow_desktop_click_at:
             raise ServerError("risky_action", "click_at is disabled by policy")
         if desktop_click_at:
@@ -723,6 +736,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     ) -> dict[str, Any]:
         op = spec["op"]
         failure_key = self._failure_key(state, spec, node)
+        # Any action that reaches dispatch invalidates prior image-coordinate authority, even if the
+        # adapter then reports an unknown/failed outcome.
+        state.image_revision = None
+        state.image_frame = None
         try:
             outcome = adapter.dispatch(state.id, spec, node)
         except AdapterError as exc:

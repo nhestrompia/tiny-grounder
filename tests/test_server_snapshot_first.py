@@ -564,18 +564,36 @@ def _open_danger(core: GrounderCore, base: str) -> tuple[str, int]:
 def test_web_click_at_is_refused_by_default_policy(web_core, nav_server):
     surface, revision = _open_danger(web_core, nav_server)
     result = web_core.act({"op": "click_at", "x": 150, "y": 120, "surface": surface, "revision": revision})
-    assert result["error"]["code"] == "risky_action"
-    assert "disabled by policy" in result["error"]["detail"]
+    assert result["error"]["code"] == "unsupported"
+    assert "desktop-only" in result["error"]["detail"]
 
 
-def test_enabled_web_click_at_hit_test_refuses_blocked_button(nav_server):
+def test_web_click_at_refused_and_screenshot_never_authorizes_when_policy_enabled(nav_server):
     policy = dataclasses.replace(SafetyPolicy.default(), allow_desktop_click_at=True)
     adapter = WebAdapter(headless=True, settle_ms=20, safety_policy=policy)
     core = GrounderCore(adapter, safety_policy=policy)
     try:
         surface, revision = _open_danger(core, nav_server)
+        state = core.states[surface]
+        assert state.image_revision is None and state.image_frame is None
+        envelope, _image, _mime = core.screenshot_image(surface)
+        assert envelope["data"]["coordinate_use"] == "visual read only; act with refs"
+        assert state.image_revision is None and state.image_frame is None
         result = core.act({"op": "click_at", "x": 150, "y": 120, "surface": surface, "revision": revision})
-        assert result["error"]["code"] == "risky_action"
-        assert "delete account" in result["error"]["detail"].lower() or "rule" in result["error"]["detail"].lower()
+        assert result["error"]["code"] == "unsupported"
+        assert "desktop-only" in result["error"]["detail"]
+        with pytest.raises(Exception, match="desktop-only"):
+            adapter.dispatch(surface, {"op": "click_at", "x": 150, "y": 120})
     finally:
         core.close()
+
+
+
+def test_compat_style_web_image_observe_clears_prior_coordinate_authority(web_core, nav_server):
+    open_home(web_core, nav_server)
+    state = next(iter(web_core.states.values()))
+    state.image_revision = state.revision
+    state.image_frame = {"scope": "window", "viewport": [1, 1]}
+    result = web_core.observe(state.id, view="image")
+    assert "error" not in result, result
+    assert state.image_revision is None and state.image_frame is None

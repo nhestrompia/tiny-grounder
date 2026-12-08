@@ -116,14 +116,14 @@ def window_png(
         px_top = math.floor((top - by) * y_ratio)
         px_right = math.ceil((right - bx) * x_ratio)
         px_bottom = math.ceil((bottom - by) * y_ratio)
-        px_left = min(max(px_left, 0), width)
-        px_top = min(max(px_top, 0), height)
+        px_left = min(max(px_left, 0), width - 1)
+        px_top = min(max(px_top, 0), height - 1)
         px_right = min(max(px_right, px_left + 1), width)
         px_bottom = min(max(px_bottom, px_top + 1), height)
         working = image.crop((px_left, px_top, px_right, px_bottom))
         scope = "element"
         origin = "element_top_left"
-        region = [right - left, bottom - top]
+        region = [(px_right - px_left) / x_ratio, (px_bottom - px_top) / y_ratio]
         capture_offset = [px_left / x_ratio, px_top / y_ratio]
         cropped = True
 
@@ -270,20 +270,25 @@ def prepare_mcp_image(
         max(1, int(round(original_height * resize_ratio))),
     )
 
+    direct_png = False
     jpeg_candidate = b""
-    rgb = _jpeg_ready(image)
-    if resize_ratio == 1.0:
-        jpeg_candidate = _encode_jpeg(rgb, 85)
-    if resize_ratio == 1.0 and len(png) <= max_bytes and (len(png) <= 128 * 1024 or len(png) <= len(jpeg_candidate)):
+    if resize_ratio == 1.0 and len(png) <= max_bytes:
+        if len(png) <= 128 * 1024:
+            direct_png = True
+        else:
+            # Encode the q85 comparison only when the PNG is large enough for the comparison to matter.
+            jpeg_candidate = _encode_jpeg(_jpeg_ready(image), 85)
+            direct_png = len(png) <= len(jpeg_candidate)
+    if direct_png:
         data = png
         mime_type = "image/png"
         out_width, out_height = original_width, original_height
     else:
         working = image.resize(target_size, resample=PILImage.Resampling.LANCZOS) if target_size != image.size else image.copy()
         rgb = _jpeg_ready(working)
-        data = jpeg_candidate if resize_ratio == 1.0 else b""
+        data = jpeg_candidate
         for quality in (85, 70, 55, 40):
-            if resize_ratio == 1.0 and quality == 85:
+            if resize_ratio == 1.0 and quality == 85 and jpeg_candidate:
                 candidate = jpeg_candidate
             else:
                 candidate = _encode_jpeg(rgb, quality)

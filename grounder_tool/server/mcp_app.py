@@ -45,7 +45,7 @@ INSTRUCTIONS = (
     "Start with snapshot: it returns navigation, controls, named collections with one fresh sample row, and refs. "
     "Use open for URLs/apps/windows or a destination path ('A > B'); it performs bounded visible navigation and returns an arrival receipt. "
     "Native menu dispatch is limited to deterministic navigation items, never commands. Use find(text) to grep controls, navigation and rows. "
-    "Use act with one action object or a list of up to 16 actions; use refs from the latest snapshot because surface and revision are embedded in them. "
+    "Use act with action as one op object or actions as a list of up to 16; use refs from the latest snapshot because surface and revision are embedded in them. "
     "Use read_rows for typed retrieval or one read-only SQL SELECT; aggregate reads default to traverse "
     f"(up to {DEFAULT_TRAVERSE_MAX_PAGES} pages/{DEFAULT_TRAVERSE_ROW_LIMIT:,} rows), plain reads to visible. "
     f"Static population coverage is bounded by population_time_budget_seconds (default {DEFAULT_POPULATION_TIME_BUDGET_SECONDS:g}s); incomplete coverage returns a copyable cursor. "
@@ -57,7 +57,7 @@ _OMITTED = object()
 DONE_DESCRIPTION = "Finish with result tagged exactly once: {'answered': value}, {'completed': true}, {'blocked': reason}, or {'not_found': reason}."
 DONE_COMPAT_DESCRIPTION = "Finish with tagged result. Legacy answer/schema are accepted only for compatibility; non-null answer and result must not conflict."
 ACTION_DESCRIPTION = (
-    "Run one op object or a batch of 1-16; batches stop at the first failure or target change. "
+    "Run action as one op object or actions as a batch of 1-16; batches stop at the first failure or target change. "
     "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]."
 )
 ACTION_OPERATIONS = [
@@ -70,14 +70,25 @@ ACTION_PROPERTIES = {
     "text": {"type": "string"},
     "replace": {"type": "boolean"},
     "submit": {"type": "boolean"},
-    "fields": {"type": "array", "items": {"type": "object", "additionalProperties": True}},
+    "fields": {
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "ref": {"type": "string"},
+                "name": {"type": "string"},
+                "text": {"type": "string"},
+                "value": {},
+            },
+        },
+    },
     "values": {"type": "array", "items": {"type": "string"}},
     "checked": {"type": "boolean"},
     "expanded": {"type": "boolean"},
     "path": {"type": "array", "items": {"type": "string"}},
     "chord": {"type": "string"},
     "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
-    "pages": {"type": "number", "description": "positive page count greater than 0"},
+    "pages": {"type": "number"},
     "x": {"type": "number"},
     "y": {"type": "number"},
 }
@@ -89,28 +100,30 @@ ACTION_OPERATION_PROPERTIES = {
 }
 
 
-def action_input_schema(operations: list[str]) -> dict[str, Any]:
-    """Build the advertised action union using only scalar OpenAPI-compatible schema types."""
-    properties = {"op": {"type": "string", "enum": operations}}
-    needed = set().union(*(ACTION_OPERATION_PROPERTIES.get(op, set()) for op in operations)) if operations else set()
+def action_object_schema(operations: list[str]) -> dict[str, Any]:
+    """Build the advertised single-op object using scalar OpenAPI-compatible schema types."""
+    op: dict[str, Any] = {"type": "string"}
+    if operations:
+        op["enum"] = operations
+    properties = {"op": op}
+    needed = set().union(*(ACTION_OPERATION_PROPERTIES.get(op_name, set()) for op_name in operations)) if operations else set()
     properties.update({key: copy.deepcopy(ACTION_PROPERTIES[key]) for key in ACTION_PROPERTIES if key != "op" and key in needed})
+    return {"type": "object", "properties": properties, "required": ["op"]}
+
+
+def done_result_schema() -> dict[str, Any]:
+    """Advertise the optional tagged keys accepted by the strict done validator."""
     return {
-        "description": "One canonical op object, or an ordered batch array.",
-        "anyOf": [
-            {"type": "object", "properties": properties, "required": ["op"], "additionalProperties": True},
-            {
-                "type": "array",
-                "minItems": 1,
-                "maxItems": 16,
-                "items": {
-                    "type": "object",
-                    "properties": {"op": {"type": "string"}},
-                    "required": ["op"],
-                    "additionalProperties": True,
-                },
-            },
-        ],
+        "type": "object",
+        "description": "Tagged outcome: answered, completed, blocked, or not_found.",
+        "properties": {
+            "answered": {"description": "final answer value"},
+            "completed": {"type": "boolean"},
+            "blocked": {"type": "string"},
+            "not_found": {"type": "string"},
+        },
     }
+
 
 CHECK_KEYS = ("url_contains", "url_regex", "text_contains", "text_not_contains", "text_regex")
 
@@ -127,17 +140,23 @@ def compact_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
         return schema
     out: dict[str, Any] = {}
     for key, value in schema.items():
-        if key == "title" or (key == "default" and value is None):
+        if key in {"title", "default", "additionalProperties"}:
             continue
         if key == "anyOf" and isinstance(value, list):
             options = [compact_input_schema(item) for item in value if item != {"type": "null"}]
+            merged = {k: v for k, v in schema.items() if k not in {"anyOf", "title"} and not (k == "default" and v is None)}
             if len(options) == 1:
-                merged = {k: v for k, v in schema.items() if k not in {"anyOf", "title"} and not (k == "default" and v is None)}
                 merged.update(options[0])
-                return compact_input_schema(merged)
-            out[key] = options
+            # Multi-type unions cannot be represented in OpenAPI 3.0 protobuf schemas. Advertise the
+            # shared metadata without a type constraint; the server remains permissive and validates semantics.
+            return compact_input_schema(merged)
+        if key in {"oneOf", "allOf"}:
             continue
         out[key] = compact_input_schema(value)
+    if out.get("type") == "object" and not out.get("properties"):
+        # OpenAPI protobuf translators treat a bare object as an empty schema in inconsistent ways.
+        # Leave permissive free-form values untyped instead.
+        out.pop("type", None)
     return out
 
 
@@ -205,9 +224,20 @@ def build_mcp(
         args = {"text": text, "surface": surface, "k": k, "subgoal": subgoal}
         return invoke("find", core.find_text, args, text, surface, k, subgoal)
 
-    def act_inferred_ref(action: dict[str, Any] | list[dict[str, Any]], detail: str = "compact") -> str:
-        args = {"action": action, "detail": detail}
-        return invoke("act", core.act, args, action, detail)
+    def act_inferred_ref(
+        action: dict[str, Any] | list[dict[str, Any]] | None = None,
+        actions: list[dict[str, Any]] | None = None,
+        detail: str = "compact",
+    ) -> str:
+        args = {"action": action, "actions": actions, "detail": detail}
+        if action is not None and actions is not None:
+            error = ServerError("invalid_argument", "pass either action or actions, not both")
+            return invoke("act", core._error_envelope, args, "", error)
+        if action is None and actions is None:
+            error = ServerError("invalid_argument", "pass one action object or an actions batch")
+            return invoke("act", core._error_envelope, args, "", error)
+        effective = actions if actions is not None else action
+        return invoke("act", core.act, args, effective, detail)
 
     def screenshot(surface: str | None = None, ref: str | None = None, max_side: int = 1280):
         args = {"surface": surface, "ref": ref, "max_side": max_side}
@@ -369,19 +399,19 @@ def build_mcp(
         ]
     else:
         tools = [
-            (snapshot_, "snapshot", "Capture current navigation, controls, collections and fresh refs. Example: snapshot(text='Orders', budget=500)"),
-            (open_destination, "open", "Open a URL/app/window or visible destination path, optionally with sort/filter view state. Example: open(destination='Beauty & Personal Care > Skin Care', view={'sort':{'field':'Price','direction':'desc'}})"),
-            (find_text, "find", "Grep controls, navigation and rows; returns matches with refs/handles and a copyable next call. Example: find(text='orders')"),
+            (snapshot_, "snapshot", "Capture navigation, controls, collections and fresh refs. Example: snapshot(text='Orders')"),
+            (open_destination, "open", "Open one URL/app/window or visible destination path. Example: open(destination='Beauty > Skin Care')"),
+            (find_text, "find", "Grep controls, navigation and rows; returns refs/handles and a copyable next call. Example: find(text='orders')"),
             (act_inferred_ref, "act", ACTION_DESCRIPTION),
-            (read_rows, "read_rows", f"""Read/filter/sort/aggregate rows or run one read-only SELECT. Tables are the collection handle (C1) or normalized title; columns are snake_case. Example: read_rows(collection="Orders", sql="SELECT status, COUNT(*) n FROM orders GROUP BY status", scope="traverse")"""),
-            (run_code, "run", "Run sandboxed async JS with open(), snapshot(), rows(), static fetchRows(), checkpoint/timeLeft(), fill-only act() and read-only evaluate. Example: return await rows('Orders', {columns:['Order','Total'], limit:5})"),
+            (read_rows, "read_rows", "Read/filter/sort/aggregate rows or run one read-only SELECT. Example: read_rows(collection='Orders', columns=['status'], scope='traverse')"),
+            (run_code, "run", "Run sandboxed async JS with open/snapshot/rows/fetchRows/checkpoint/timeLeft, fill-only act and read-only evaluate."),
             (done, "done", DONE_DESCRIPTION),
         ]
     from grounder_tool.server.adapter import DesktopAdapter
 
     desktop_adapters = [adapter for adapter in core.adapters.values() if isinstance(adapter, DesktopAdapter)]
     if any(getattr(adapter, "capabilities", {}).get("screenshot") for adapter in core.adapters.values()):
-        tools.append((screenshot, "screenshot", "Capture the active or named web/desktop view as an image; ref crops to one element. Coordinates use the unscaled frame units. Example: screenshot(ref='web-1:r2:n5', max_side=1280)"))
+        tools.append((screenshot, "screenshot", "Capture a web viewport or desktop window as an image; ref crops one element. Example: screenshot(ref='web-1:r2:n5')"))
     if any(adapter.capabilities.get("ocr") for adapter in desktop_adapters):
         tools.append((ocr, "ocr", "Read desktop text lines with native OCR. Boxes/centers use click_at screen-point coordinates; full-window reads carry the same policy-gated coordinate authority. Example: ocr(ref='ax-app:r2:n5')"))
     if context_enabled:
@@ -404,9 +434,20 @@ def build_mcp(
                 ]
                 if not core.safety_policy.allow_desktop_click_at:
                     operations = [op for op in operations if op != "click_at"]
-                tool.parameters.setdefault("properties", {})["action"] = action_input_schema(operations)
-            elif fn is done:
-                tool.parameters["required"] = ["result"]
+                single = action_object_schema(operations)
+                properties = tool.parameters.setdefault("properties", {})
+                properties["action"] = dict(single, description="One canonical op object.")
+                properties["actions"] = {
+                    "type": "array",
+                    "description": "Ordered batch of 1-16 canonical op objects.",
+                    "minItems": 1,
+                    "maxItems": 16,
+                    "items": copy.deepcopy(single),
+                }
+            elif fn in {done, done_compat}:
+                tool.parameters.setdefault("properties", {})["result"] = done_result_schema()
+                if fn is done:
+                    tool.parameters["required"] = ["result"]
             elif fn is screenshot:
                 properties = tool.parameters.setdefault("properties", {})
                 if isinstance(properties.get("max_side"), dict):
@@ -441,7 +482,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--allow-desktop-click-at",
         action="store_true",
-        help="enable coordinate click_at for fresh full-viewport web screenshots and full-window desktop screenshots/OCR reads (not implied by --allow-actions)",
+        help="enable desktop coordinate click_at for fresh full-window screenshots/OCR reads (not implied by --allow-actions)",
     )
     parser.add_argument(
         "--no-redact-passwords",

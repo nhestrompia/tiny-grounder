@@ -262,7 +262,7 @@ def test_mcp_screenshot_returns_compressed_image_content_and_coordinate_metadata
         assert data["image"]["size"] == [1280, 720]
         assert data["image"]["scale"] == [0.8, 0.8]
         assert data["coordinate_frame"]["units"] == "screen_points"
-        assert "divide image pixels" in data["coordinate_use"]
+        assert data["coordinate_use"] == "visual read only; desktop click_at is disabled by policy"
         mime_type = getattr(image_part, "mimeType", getattr(image_part, "mime_type", ""))
         assert mime_type == "image/jpeg"
         decoded = Image.open(io.BytesIO(base64.b64decode(image_part.data)))
@@ -328,6 +328,34 @@ def test_ocr_lines_convert_backing_pixels_into_frame_units():
     fallback = {"viewport": [100.0, 50.0], "image_size": [200, 100], "capture_offset": [10.0, 5.0]}
     assert ocr_lines_in_frame_units([{"text": "Open", "box": [20, 10, 40, 20]}], fallback)[0]["box"] == [20.0, 10.0, 20.0, 10.0]
     assert ocr_lines_in_frame_units([{"text": "Bad", "box": [0, 0, 0, 4]}], frame) == []
+
+
+def test_enabled_desktop_screenshot_coordinate_use_mentions_click_at():
+    core, _adapter = make_core(policy=dataclasses.replace(SafetyPolicy.default(), allow_desktop_click_at=True))
+    try:
+        surface = open_surface(core)
+        result = core.screenshot_image(surface)
+        envelope = result[0] if isinstance(result, tuple) else result
+        assert "divide image pixels" in envelope["data"]["coordinate_use"]
+    finally:
+        core.close()
+
+
+def test_dispatched_ref_action_clears_desktop_coordinate_authority():
+    core, adapter = make_core(policy=dataclasses.replace(SafetyPolicy.default(), allow_desktop_click_at=True))
+    try:
+        surface = open_surface(core)
+        full = core.screenshot(surface)
+        assert "error" not in full, full
+        state = core.states[surface]
+        assert state.image_frame is not None
+        ref = ref_for_node(core, surface, "n1")
+        acted = core.act({"op": "click", "ref": ref})
+        assert "error" not in acted, acted
+        assert adapter.acts
+        assert state.image_frame is None and state.image_revision is None
+    finally:
+        core.close()
 
 
 def test_core_full_window_ocr_authorizes_policy_gated_click_at():
@@ -442,6 +470,21 @@ def test_click_at_outside_viewport_rejected():
         shot = core.screenshot(surface)
         revision = shot["data"]["revision"]
         result = core.act({"op": "click_at", "x": 99999, "y": 20, "surface": surface, "revision": revision})
+        assert result.get("error", {}).get("code") == "invalid_bounds"
+        assert adapter.acts == []
+    finally:
+        core.close()
+
+
+def test_click_at_fails_closed_when_image_viewport_is_malformed():
+    core, adapter = make_core(policy=dataclasses.replace(SafetyPolicy.default(), allow_desktop_click_at=True))
+    try:
+        surface = open_surface(core)
+        shot = core.screenshot(surface)
+        revision = shot["data"]["revision"]
+        state = core.states[surface]
+        state.image_frame = dict(state.image_frame or {}, viewport=[])
+        result = core.act({"op": "click_at", "x": 20, "y": 20, "surface": surface, "revision": revision})
         assert result.get("error", {}).get("code") == "invalid_bounds"
         assert adapter.acts == []
     finally:
@@ -805,7 +848,7 @@ def test_web_crop_viewport_uses_clipped_pixel_origin_with_scroll_and_dpr():
     assert cropped_frame["image_size"] == [40, 20]
     decoded = Image.open(io.BytesIO(cropped)).convert("RGB")
     assert decoded.size == (40, 20)
-    assert all(pixel == (0, 200, 0) for pixel in decoded.getdata())
+    assert decoded.tobytes() == bytes((0, 200, 0)) * (40 * 20)
 
 
 def test_prepare_mcp_image_downscales_noisy_rgba_until_under_cap():

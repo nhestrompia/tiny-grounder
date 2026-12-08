@@ -103,22 +103,29 @@ def test_mcp_tools_use_unstructured_text_results() -> None:
     assert "the host may prefix its name" in INSTRUCTIONS
     assert "tiny-grounder.done" not in INSTRUCTIONS and "mcp__ui__done" not in INSTRUCTIONS
     act_schema = next(tool.inputSchema for tool in tools if tool.name == "act")
-    action = act_schema["properties"]["action"]
-    assert "anyOf" not in act_schema and "oneOf" not in act_schema
-    object_branch, array_branch = action["anyOf"]
-    assert object_branch["type"] == "object" and array_branch["type"] == "array"
-    assert array_branch["maxItems"] == 16 and array_branch["minItems"] == 1
-    ops = object_branch["properties"]["op"]["enum"]
-    assert object_branch["properties"]["op"]["type"] == "string"
+    act_properties = act_schema["properties"]
+    assert "action" in act_properties and "actions" in act_properties
+    assert "action" not in act_schema.get("required", []) and "actions" not in act_schema.get("required", [])
+    action = act_properties["action"]
+    actions = act_properties["actions"]
+    assert action["type"] == "object" and action["required"] == ["op"]
+    assert actions["type"] == "array" and actions["minItems"] == 1 and actions["maxItems"] == 16
+    ops = action["properties"]["op"]["enum"]
+    assert action["properties"]["op"]["type"] == "string"
+    assert actions["items"]["properties"]["op"]["enum"] == ops
     assert "click" in ops and "click_at" not in ops and "menu" not in ops
-    assert "x" not in object_branch["properties"] and "path" not in object_branch["properties"]
-    assert array_branch["items"]["properties"]["op"] == {"type": "string"}
+    assert "x" not in action["properties"] and "path" not in action["properties"]
+    field_properties = action["properties"]["fields"]["items"]["properties"]
+    assert {"ref", "name", "text", "value"} <= set(field_properties)
 
     def walk(node, path="schema"):
         if isinstance(node, dict):
+            assert "anyOf" not in node and "oneOf" not in node and "allOf" not in node, f"combinator at {path}"
             assert not isinstance(node.get("type"), list), f"list-valued type at {path}"
             if "enum" in node:
                 assert node.get("type") == "string", f"enum without scalar string type at {path}"
+            if node.get("type") == "object":
+                assert node.get("properties"), f"object without properties at {path}"
             for key, value in node.items():
                 walk(value, f"{path}.{key}")
         elif isinstance(node, list):
@@ -126,7 +133,6 @@ def test_mcp_tools_use_unstructured_text_results() -> None:
                 walk(value, f"{path}[{index}]")
 
     for tool in tools:
-        assert "anyOf" not in tool.inputSchema and "oneOf" not in tool.inputSchema
         walk(tool.inputSchema, tool.name)
 
 
@@ -147,7 +153,7 @@ def test_compact_open_keeps_one_next_hint_at_envelope_level() -> None:
     assert compact_json_size(envelope) <= compact_json_size(duplicated) - compact_json_size(example) * 2
 
 
-def test_enabled_click_at_policy_advertises_coordinate_action() -> None:
+def test_enabled_click_at_policy_still_does_not_advertise_web_coordinate_action() -> None:
     core = GrounderCore([DummyAdapter()], safety_policy=dataclasses.replace(SafetyPolicy.default(), allow_desktop_click_at=True))
     mcp, pool = build_mcp(core, profile="full")
     try:
@@ -155,6 +161,20 @@ def test_enabled_click_at_policy_advertises_coordinate_action() -> None:
     finally:
         pool.shutdown()
     action = next(tool.inputSchema for tool in tools if tool.name == "act")["properties"]["action"]
-    object_branch = action["anyOf"][0]
-    assert "click_at" in object_branch["properties"]["op"]["enum"]
-    assert {"x", "y"} <= set(object_branch["properties"])
+    assert "click_at" not in action["properties"]["op"]["enum"]
+    assert "x" not in action["properties"] and "y" not in action["properties"]
+
+
+
+def test_act_rejects_action_and_actions_together() -> None:
+    core = make_core()
+    mcp, pool = build_mcp(core, profile="full")
+    try:
+        result = asyncio.run(mcp.call_tool("act", {"action": {"op": "back"}, "actions": [{"op": "back"}]}))
+    finally:
+        pool.shutdown()
+    blocks = result[0] if isinstance(result, tuple) else result
+    text = blocks[0].text
+    envelope = json.loads(text)
+    assert envelope["error"]["code"] == "invalid_argument"
+    assert "not both" in envelope["error"]["detail"]

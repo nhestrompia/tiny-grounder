@@ -112,7 +112,7 @@ Other operations include `type`, batch `fill`, `select_option`, `set_checked`, `
 
 ### `screenshot` / `ocr`
 
-`screenshot` captures the active web viewport or exactly one registered desktop window — or the element behind a ref — and returns MCP image content compressed as JPEG or PNG. The longest delivered side is 1280 pixels by default; `max_side` changes it. A small JSON text part reports the image scale and the coordinate frame: `click_at` coordinates use unscaled CSS pixels on web surfaces and screen points on desktop surfaces, not resized image pixels.
+`screenshot` captures the active web viewport or exactly one registered desktop window — or the element behind a ref — and returns MCP image content compressed as JPEG or PNG. The longest delivered side is 1280 pixels by default; `max_side` changes it. Web screenshots are visual reads only: web actions use DOM refs from snapshot/find. On desktop, `click_at` coordinates use unscaled screen points, not resized image pixels.
 
 `ocr` reads text lines from a captured macOS window with the bundled Vision helper (not available on UIA). OCR boxes and centers use the same screen-point coordinates as `click_at`. On desktop surfaces, a full-window screenshot or full-window OCR read at the current revision is the coordinate token for policy-gated `click_at`; cropped reads never authorize coordinates.
 
@@ -163,7 +163,7 @@ User-facing defaults are intentionally conservative and low-cost:
 | `--answer-format on|off` | `on` | Emits deterministic exact-value, unit and shape hints. This is local and free. |
 | `--binder none|oracle:<file>` | `none` | Evidence binder plug-in; off until the learned binder ships. |
 | `--allow-actions` | off | Disables default action-refusal rules. Only use for disposable benchmark surfaces. |
-| `--allow-desktop-click-at` | off | Enables coordinate `click_at` for fresh full-viewport web screenshots and full-window desktop screenshots/OCR reads. Independent of `--allow-actions`. |
+| `--allow-desktop-click-at` | off | Enables desktop coordinate `click_at` for fresh full-window desktop screenshots/OCR reads. Independent of `--allow-actions`. |
 | `--safety-policy <json>` | unset | Loads a policy that disables or extends named rules globally, per surface kind or per app. |
 | `--allow-schemes` | `http,https` | URL schemes `open` and clicks may navigate to. |
 | `--allow-origins` | empty | Optional comma-separated web origins scope; empty allows every enabled http(s) origin. |
