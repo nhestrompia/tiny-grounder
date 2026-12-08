@@ -1,6 +1,7 @@
-"""Deterministic offline token/latency measurement for compact tool outputs.
+"""Offline token/latency measurement on recorded fixtures.
 
-Uses synthetic scripted pages only. Token counts are bytes/4 unless tiktoken is available.
+The web fixtures are extracted with headless Chromium directly from tests/fixtures; desktop fixtures are
+serialized AX/UIA trees. No network or shared benchmark site is used. Token counts are exact tiktoken counts.
 """
 from __future__ import annotations
 
@@ -14,112 +15,149 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+import tiktoken
+
+from grounder.extract.ax import page_from_dump
+from grounder.extract.uia import page_from_tree
+from grounder.extract.web import extract_page_sync
 from grounder_tool.server.core import GrounderCore
-from grounder_tool.server.receipts import compact_act_receipt, compact_open_receipt
 from grounder_tool.server.refs import SurfaceState, commit_page
 from grounder_tool.server.snapshot import snapshot_data
-from tests.test_server_query_traversal import ScriptedAdapter, positional_pages
-from tests.test_snapshot_budget import web_page
+from tests.test_server_query_traversal import ScriptedAdapter
 
+FIXTURES = REPO / "tests" / "fixtures"
+WEB_FIXTURES = [
+    "collection_products.html",
+    "collection_admin_grid.html",
+    "collection_multipage_page1.html",
+    "collection_multipage_page2.html",
+    "collection_multipage_page3.html",
+    "agent_form.html",
+]
+CL100K = tiktoken.get_encoding("cl100k_base")
 try:
-    import tiktoken
-except Exception:  # pragma: no cover - optional measurement dependency
-    tiktoken = None
-
-_ENCODER = tiktoken.get_encoding("cl100k_base") if tiktoken is not None else None
+    O200K = tiktoken.get_encoding("o200k_base")
+except Exception:
+    O200K = None
 
 
-def compact_bytes(value) -> int:
-    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8"))
+def compact_json(value) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
 
 
-def tokens(value) -> float:
-    raw = json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")
-    if _ENCODER is not None:
-        return len(_ENCODER.encode(raw.decode("utf-8")))
-    return len(raw) / 4
+def token_counts(value) -> dict[str, int | None]:
+    text = compact_json(value)
+    return {
+        "bytes": len(text.encode()),
+        "cl100k": len(CL100K.encode(text)),
+        "o200k": len(O200K.encode(text)) if O200K is not None else None,
+    }
 
 
-def measure_read_rows() -> dict[str, float]:
-    core = GrounderCore(ScriptedAdapter(positional_pages("table")))
+def web_pages() -> dict[str, object]:
+    from playwright.sync_api import sync_playwright
+
+    pages = {}
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 1280, "height": 800})
+        for name in WEB_FIXTURES:
+            page.goto((FIXTURES / name).as_uri())
+            pages[name] = extract_page_sync(page)
+        browser.close()
+    return pages
+
+
+def desktop_pages() -> dict[str, object]:
+    ax_raw = json.loads((FIXTURES / "desktop" / "font_book_window.json").read_text())
+    uia_raw = json.loads((FIXTURES / "uia" / "explorer_details.json").read_text())
+    return {
+        "font_book_window.json": page_from_dump(ax_raw, "ax-font-book", "fixture"),
+        "explorer_details.json": page_from_tree(uia_raw, "uia-explorer", "fixture"),
+    }
+
+
+def envelope(core: GrounderCore, kind: str, data) -> dict:
+    return {"surface": next(iter(core.surfaces), "s"), "revision": 1, "kind": kind, "data": data}
+
+
+def measure() -> dict:
+    pages = web_pages()
+    pages.update(desktop_pages())
+    out: dict[str, object] = {"token_metric": "tiktoken cl100k/o200k", "fixtures": sorted(pages)}
+    snapshot_full = {}
+    snapshot_budget = {}
+    snapshot_times = {}
+    read_rows = {}
+    finds = {}
+
+    for name, page in pages.items():
+        state = SurfaceState(f"s-{name}", "test", "window")
+        commit_page(state, page)
+        full = snapshot_data(state, page, budget=1_000_000)
+        packed = snapshot_data(state, page, budget=500)
+        full_counts = token_counts({"surface": state.id, "revision": 1, "kind": "snapshot", "data": full})
+        packed_counts = token_counts({"surface": state.id, "revision": 1, "kind": "snapshot", "data": packed})
+        snapshot_full[name] = full_counts
+        total_items = sum(len(full.get(key, [])) for key in ("navigation", "other_controls", "collections", "breadcrumb", "active_filters", "active_sort"))
+        packed_items = sum(len(packed.get(key, [])) for key in ("navigation", "other_controls", "collections", "breadcrumb", "active_filters", "active_sort"))
+        packed_items += len(packed.get("find", {}).get("matches", []))
+        snapshot_budget[name] = {**packed_counts, "items": packed_items, "available_items": total_items}
+        times = []
+        for _ in range(5):
+            started = time.perf_counter()
+            snapshot_data(state, page, budget=500)
+            times.append(time.perf_counter() - started)
+        snapshot_times[name] = {"median_ms": round(statistics.median(times) * 1000, 3), "min_ms": round(min(times) * 1000, 3)}
+
+    # read_rows uses the real three-page collection fixture replayed through the scripted offline adapter.
+    sequence = [pages[f"collection_multipage_page{i}.html"] for i in (1, 2, 3)]
+    core = GrounderCore(ScriptedAdapter(sequence))
     try:
-        out = core.read_rows("grid-1", columns=["customer"], scope="traverse", max_pages=3)
-        return {"bytes": compact_bytes(out), "tokens": tokens(out)}
+        rows_env = core.read_rows("Products", scope="traverse", max_pages=3)
+        if "error" in rows_env:
+            rows_env = core.read_rows(next(iter(sequence[0].collections), None).id if sequence[0].collections else "collection", scope="traverse", max_pages=3)
+        read_rows["collection_multipage"] = token_counts(rows_env)
+        find_env = core.find_text("Alpha", k=5) if "error" not in rows_env else {"error": rows_env["error"]}
+        finds["collection_multipage"] = token_counts(find_env)
     finally:
         core.close()
 
+    # Populated compact receipts built from the real product collection snapshot.
+    from grounder_tool.server.receipts import compact_act_receipt, compact_open_receipt
+    from grounder_tool.server.snapshot import collection_snapshot
+    from grounder_tool.server.semantic import semantic_collection_names
 
-def measure_snapshot_and_find() -> dict[str, dict[str, float]]:
-    page = web_page()
-    core = GrounderCore(ScriptedAdapter([page]))
-    try:
-        snap = core.snapshot(text="Café", budget=2000)
-        find = core.find_text("Café", k=5)
-    finally:
-        core.close()
-    return {
-        "snapshot": {"bytes": compact_bytes(snap), "tokens": tokens(snap)},
-        "find": {"bytes": compact_bytes(find), "tokens": tokens(find)},
+    product_page = pages["collection_products.html"]
+    state = SurfaceState("s-products", "test", "window")
+    commit_page(state, product_page)
+    collection = product_page.collections[0]
+    names = semantic_collection_names(product_page)
+    collection_data = collection_snapshot(state, product_page, collection, names[collection.id])
+    open_data = {
+        "status": "arrived", "identity": {"url": product_page.url, "title": product_page.title},
+        "breadcrumb": [product_page.title], "collection": collection_data,
+        "first_relevant_row": collection_data.get("sample_row"), "post_state": {},
     }
-
-
-def open_receipt_input() -> dict:
-    return {
-        "status": "arrived",
-        "identity": {"url": "https://shop.test/cat", "title": "Products"},
-        "post_state": {"url": "https://shop.test/cat", "title": "Products", "collections": [], "navigation": [], "controls": []},
-        "path_taken": [],
-        "breadcrumb": [],
-        "heading": "Products",
-        "collection": {
-            "handle": "C1", "name": "Products", "kind": "cards", "state": "loaded", "ready": None,
-            "visible": 12, "total": 120, "complete": False,
-            "fields": [{"id": "title", "label": "Title"}, {"id": "price", "label": "Price"}],
-            "sample_refs": [],
-        },
-        "first_relevant_row": {"key": "p1", "cells": {"title": {"text": "Alpha"}, "price": {"value": 10, "currency_symbol": "$"}}},
+    act_data = {
+        "status": "done", "dispatched": True, "normalized_action": {"op": "click", "ref": "s-products:r1:n1"},
+        "target": {"ref": "s-products:r1:n1", "label": "Next"}, "post_state": {},
     }
-
-
-def act_receipt_input() -> dict:
-    return {
-        "status": "done", "action": {"op": "click", "ref": "web-1:e2"}, "dispatched": True,
-        "url": "https://shop.test/cat", "title": "Products", "url_changed": False,
-        "target": {"ref": "web-1:e2"}, "collections": [],
-        "post_state": {"collections": [], "navigation": [], "controls": []},
+    receipts = {
+        "open": token_counts({"surface": state.id, "revision": 1, "kind": "open", "data": compact_open_receipt(open_data)}),
+        "act": token_counts({"surface": state.id, "revision": 1, "kind": "act", "data": compact_act_receipt(act_data)}),
     }
-
-
-def measure_receipts() -> dict[str, dict[str, float]]:
-    open_out = compact_open_receipt(open_receipt_input())
-    act_out = compact_act_receipt(act_receipt_input())
-    return {
-        "open": {"bytes": compact_bytes(open_out), "tokens": tokens(open_out)},
-        "act": {"bytes": compact_bytes(act_out), "tokens": tokens(act_out)},
-    }
-
-
-def measure_snapshot_time() -> dict[str, float]:
-    page = web_page()
-    state = SurfaceState("s", "test", "window")
-    commit_page(state, page)
-    times = []
-    for _ in range(5):
-        started = time.perf_counter()
-        snapshot_data(state, page, text="Café", budget=2000)
-        times.append(time.perf_counter() - started)
-    return {"median_ms": statistics.median(times) * 1000, "min_ms": min(times) * 1000}
+    out["receipts"] = receipts
+    out["snapshot_full_fit"] = snapshot_full
+    out["snapshot_500_token_budget"] = snapshot_budget
+    out["snapshot_data_time"] = snapshot_times
+    out["read_rows"] = read_rows
+    out["find"] = finds
+    return out
 
 
 def main() -> int:
-    measurements = {
-        "read_rows": measure_read_rows(),
-        **measure_snapshot_and_find(),
-        "receipts": measure_receipts(),
-        "snapshot_data_time": measure_snapshot_time(),
-        "token_metric": "cl100k" if _ENCODER is not None else "bytes/4",
-    }
-    print(json.dumps(measurements, indent=2, sort_keys=True))
+    print(json.dumps(measure(), indent=2, sort_keys=True))
     return 0
 
 

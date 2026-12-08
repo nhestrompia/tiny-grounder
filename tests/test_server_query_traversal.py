@@ -546,8 +546,10 @@ def test_read_rows_compact_default_keeps_operational_shape_and_full_keeps_diagno
     assert compact["next"]
     for key in ("scope", "population", "answerability", "row_keys", "coverage_guidance"):
         assert key not in data
-    for key in ("end_evidence", "ui", "cache_reused"):
+    assert "end_evidence" in data["coverage"]
+    for key in ("ui", "cache_reused"):
         assert key not in data["coverage"]
+    assert data["continuation_action"]
 
     resumed = core.read_rows("grid-1", **args, cursor=compact["next"])
     assert "error" not in resumed, resumed
@@ -558,4 +560,51 @@ def test_read_rows_compact_default_keeps_operational_shape_and_full_keeps_diagno
     assert "population" in full["data"]
     assert "scope" in full["data"]
     assert "ui" in full["data"]["coverage"]
+    core.close()
+
+
+def test_compact_read_rows_sql_source_filter_and_limit_trust_signals():
+    core = GrounderCore(ScriptedAdapter(positional_pages("table")))
+    sql = core.read_rows("grid-1", sql="SELECT customer FROM orders LIMIT 1", scope="traverse", max_pages=1)
+    assert "error" not in sql, sql
+    assert sql["data"]["row_count"] == 1
+    assert sql["data"]["columns"] == ["customer"]
+    assert sql["data"]["warnings"]
+    assert sql["data"]["continuation_action"]
+    assert "answerability" not in sql["data"]
+
+    page = positional_pages("table")[0]
+    page.collections[0].filter = {"field": "status", "op": "eq", "value": "open"}
+    filtered = GrounderCore(ScriptedAdapter([page])).read_rows("grid-1", columns=["customer"])
+    assert filtered["data"]["scope"] == {"source_filter": {"field": "status", "op": "eq", "value": "open"}}
+    core.close()
+
+
+def test_compact_read_rows_grouped_ties_nulls_and_conditional_truncation():
+    rows = [
+        row("r1", "Alice", 10), row("r2", "Bob", 10), row("r3", "Cara", 8),
+    ]
+    rows[0].cells[1].value = None
+    page = grid_page("", rows, total=3)
+    page.collections[0].coverage["complete"] = True
+    page.collections[0].pager = None
+    core = GrounderCore(ScriptedAdapter([page]))
+    out = core.read_rows(
+        "grid-1", group_by=["total"], measures=[{"op": "count", "as": "n"}], sort=[("n", "desc")], limit=1,
+    )
+    assert "error" not in out, out
+    assert out["data"]["truncated"] is True
+    assert out["data"]["coverage"]["matched"] == 3
+    assert "row_keys" not in out["data"]
+    assert not any(isinstance(item, dict) and item.get("href") for item in out["data"].get("links", []))
+    core.close()
+
+
+def test_core_read_rows_full_detail_round_trips_diagnostics():
+    core = GrounderCore(ScriptedAdapter(positional_pages("table")))
+    out = core.read_rows("grid-1", columns=["customer"], scope="traverse", max_pages=1, detail="full")
+    assert "error" not in out, out
+    assert "row_keys" in out["data"]
+    assert "population" in out["data"]
+    assert "answerability" in out["data"]
     core.close()

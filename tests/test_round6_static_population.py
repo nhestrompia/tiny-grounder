@@ -345,3 +345,92 @@ def test_static_cache_reuse_still_respects_a_smaller_fresh_page_bound():
     assert resumed["data"]["coverage"]["seen"] == 2
     assert len(resumed["data"]["rows"]) == 2
     core.close()
+
+
+def test_default_static_indexing_is_not_capped_at_twenty_pages():
+    from grounder_tool.server.core import GrounderCore
+
+    for total in (25, 120):
+        adapter = StaticScriptedAdapter(static_page_fixture(total=total))
+        core = GrounderCore(adapter)
+        out = core.read_rows(
+            "Products", scope="traverse", measures=[{"op": "max", "column": "price", "as": "best"}],
+        )
+        assert "error" not in out, out
+        assert out["data"]["coverage"]["complete"] is True
+        assert out["data"]["coverage"]["pages"] == total
+        assert out["data"]["coverage"]["seen"] == total
+        core.close()
+
+
+def test_explicit_page_bound_does_not_mask_static_time_budget(monkeypatch):
+    from grounder_tool.server.core import GrounderCore
+    import grounder_tool.server.static_population as static_population
+
+    monkeypatch.setattr(static_population, "STATIC_POPULATION_BATCH_SIZE", 2)
+    adapter = StaticScriptedAdapter(static_page_fixture(total=30), delay=0.6)
+    core = GrounderCore(adapter)
+    out = core.read_rows(
+        "Products", columns=["title"], scope="traverse", max_pages=5, population_time_budget_seconds=1,
+    )
+    assert "error" not in out, out
+    assert out["data"]["coverage"]["stop_reason"] == "time_budget"
+    assert out["data"]["coverage"]["pages"] < 5
+    core.close()
+
+
+def test_static_page_bound_counts_successful_pages_when_a_fetch_fails():
+    from grounder_tool.server.core import GrounderCore
+
+    class FailingAdapter(StaticScriptedAdapter):
+        def fetch_static_collections(self, surface, urls, **kwargs):
+            out = super().fetch_static_collections(surface, urls, **kwargs)
+            for item in out:
+                if "p=2" in item["url"]:
+                    item["ok"] = False
+                    item["error"] = "boom"
+                    item["collections"] = []
+            return out
+
+    adapter = FailingAdapter(static_page_fixture(total=10))
+    core = GrounderCore(adapter)
+    out = core.read_rows("Products", columns=["title"], scope="traverse", max_pages=3, detail="full")
+    assert "error" not in out, out
+    coverage = out["data"]["coverage"]
+    assert coverage["stop_reason"] == "page_bound"
+    assert coverage["pages"] == 2
+    assert coverage["static_index"]["pages_attempted"] == 3
+    assert coverage["seen"] == 2
+    core.close()
+
+
+def test_static_cursor_resume_reuses_warm_cache_without_refetching():
+    from grounder_tool.server.core import GrounderCore
+
+    adapter = StaticScriptedAdapter(static_page_fixture(total=10))
+    core = GrounderCore(adapter)
+    warm = core.read_rows("Products", columns=["title"], scope="traverse", max_pages=3)
+    assert warm["data"]["coverage"]["pages"] == 3
+    bounded = core.read_rows("Products", columns=["title"], scope="traverse", max_pages=1)
+    calls = sum(len(call) for call in adapter.fetch_calls)
+    resumed = core.read_rows("Products", columns=["title"], scope="traverse", max_pages=1, cursor=bounded["next"])
+    assert resumed["data"]["coverage"]["pages"] == 2
+    assert len(resumed["data"]["rows"]) == 2
+    assert sum(len(call) for call in adapter.fetch_calls) == calls
+    core.close()
+
+
+def test_code_mode_rows_exposes_and_resumes_compact_cursor():
+    from grounder_tool.server.core import GrounderCore
+
+    adapter = StaticScriptedAdapter(static_page_fixture(total=10))
+    core = GrounderCore(adapter)
+    script = (
+        "const a = await rows('Products', {columns:['title'], scope:'traverse', max_pages:1});"
+        "const b = await rows('Products', {columns:['title'], scope:'traverse', max_pages:1, cursor:a.next});"
+        "return {aNext:!!a.next, aRows:a.rows.length, bRows:b.rows.length, bSeen:b.coverage.seen};"
+    )
+    out = core.run(script)
+    assert "error" not in out, out
+    assert out["data"]["returned"] == {"aNext": True, "aRows": 1, "bRows": 2, "bSeen": 2}
+    core.close()

@@ -265,7 +265,17 @@ class SnapshotOperationsMixin:
     @staticmethod
     def _open_next_call(status: str, state: SurfaceState, destination: Destination, collection: dict[str, Any] | None) -> dict[str, Any] | None:
         if status == "arrived" and collection is not None:
-            return collection.get("read_rows_example")
+            fields = []
+            for spec in (collection.get("fields") or [])[:2]:
+                fields.append(str(spec if isinstance(spec, str) else spec.get("label") or spec.get("id") or ""))
+            arguments = {
+                "collection": collection.get("name") or collection.get("handle"),
+                **({"columns": [field for field in fields if field]} if any(fields) else {}),
+            }
+            coverage = collection.get("coverage") or {}
+            if coverage.get("complete") is False or (isinstance(coverage.get("total"), int) and coverage.get("total") > len(collection.get("rows") or [])):
+                arguments["scope"] = "traverse"
+            return {"tool": "read_rows", "arguments": arguments}
         if status == "ambiguous":
             return {"tool": "open", "arguments": {"destination": {"path": [destination.final], "kind": destination.kind}, "note": "choose a candidate ref/parent before retrying"}}
         if status in {"partial", "pending"}:
@@ -310,7 +320,7 @@ class SnapshotOperationsMixin:
         self.views.remember_handles(state, page, "")
         collection, first_row = self._collection_receipt(state, page, destination)
         status = result.status
-        if status == "arrived" and collection is not None and not collection.get("ready"):
+        if status == "arrived" and collection is not None and not collection.get("ready", True):
             status = "pending"
         data = {
             "status": status,

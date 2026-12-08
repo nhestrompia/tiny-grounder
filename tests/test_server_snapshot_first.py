@@ -136,12 +136,14 @@ def test_snapshot_is_navigation_first_semantic_budgeted_and_echoes_surface(web_c
     assert "error" not in snap, snap
     assert snap["kind"] == "snapshot"
     data = snap["data"]
-    assert list(data)[:5] == ["surface", "breadcrumb", "navigation", "active_filters", "active_sort"]
+    canonical = ["surface", "breadcrumb", "navigation", "active_filters", "active_sort", "collections", "other_controls", "find", "root", "budget"]
+    positions = [canonical.index(key) for key in data if key in canonical]
+    assert positions == sorted(positions)
     assert data["surface"]["id"] == snap["surface"]
     assert data["navigation"][0]["label"] == "Beauty & Personal Care"
     assert data["find"]["matches"]
     assert data["budget"]["estimated_tokens"] <= 500
-    assert data["budget"]["exceeded"] is False
+    assert "exceeded" not in data["budget"]
 
 
 def test_snapshot_never_fails_when_the_minimum_exceeds_the_budget(web_core, nav_server):
@@ -151,7 +153,7 @@ def test_snapshot_never_fails_when_the_minimum_exceeds_the_budget(web_core, nav_
     assert "error" not in snap, snap
     budget = snap["data"]["budget"]
     assert budget["requested"] == 80
-    if budget["exceeded"]:
+    if budget.get("exceeded"):
         assert budget["estimated_tokens"] > 80 and "root=" in budget["note"]
     else:
         assert budget["estimated_tokens"] <= 80
@@ -462,7 +464,7 @@ def test_batch_fill_custom_option_and_operation_examples_have_verified_receipts(
     assert period["example"]["op"] == "type"
     option_edge = next(item for item in snap["data"]["navigation"] if item["label"] == "M")
     assert "select" in option_edge["operations"]
-    assert option_edge["example"]["op"] == "select"
+    assert "example" not in option_edge
 
     filled = web_core.act({"op": "fill", "fields": {"Period": "Winter", "From": "01/01/2024", "To": "02/01/2024"}})
     assert "error" not in filled, filled

@@ -43,7 +43,12 @@ function __grounderCheck(envelope, op) {
     err.op = op;
     throw err;
   }
-  return envelope && Object.prototype.hasOwnProperty.call(envelope, 'data') ? envelope.data : envelope;
+  if (envelope && Object.prototype.hasOwnProperty.call(envelope, 'data')) {
+    const data = envelope.data;
+    if (data && typeof data === 'object' && envelope.next) data.next = envelope.next;
+    return data;
+  }
+  return envelope;
 }
 function __grounderCall(op, args) {
   return __grounderCheck(JSON.parse(__grounderHost(op, JSON.stringify(args || []))), op);

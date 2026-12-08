@@ -55,7 +55,7 @@ def slim_collection(collection: dict[str, Any] | None) -> dict[str, Any] | None:
         "visible": collection.get("visible", collection.get("rows_visible")),
         "total": collection.get("total"),
         "complete": collection.get("complete"),
-        "fields": [field.get("label") or field.get("id") for field in (collection.get("fields") or [])[:5]],
+        "fields": [(field if isinstance(field, str) else field.get("label") or field.get("id")) for field in (collection.get("fields") or [])[:5]],
         **({"headers": collection["headers"]} if collection.get("headers") else {}),
         "sample_refs": sample_refs[:2],
     })

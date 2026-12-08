@@ -77,6 +77,9 @@ def _compact_coverage(coverage: dict[str, Any]) -> dict[str, Any]:
     out = {key: coverage[key] for key in COMPACT_COVERAGE_KEYS if coverage.get(key) is not None}
     if coverage.get("stop_reason") == "row_bound" and coverage.get("row_limit") is not None:
         out["row_limit"] = coverage["row_limit"]
+    for key in ("unvisited", "collapsed_rows"):
+        if coverage.get(key):
+            out[key] = coverage[key]
     return out
 
 
@@ -92,7 +95,9 @@ def _compact_row_links(data: dict[str, Any]) -> list[dict[str, Any]]:
         return []
     compact = []
     for index, item in enumerate(data.get("row_keys") or []):
-        keys = item if isinstance(item, list) else [item]
+        if isinstance(item, list):
+            continue
+        keys = [item]
         href = next((links[str(key)] for key in keys if str(key) in links), None)
         if href:
             compact.append({"row": index, "href": href})
@@ -101,7 +106,8 @@ def _compact_row_links(data: dict[str, Any]) -> list[dict[str, Any]]:
 
 def compact_query_data(data: dict[str, Any]) -> dict[str, Any]:
     """Project a query result to the operational default while `detail="full"` retains diagnostics."""
-    coverage = _compact_coverage(dict(data.get("coverage") or {}))
+    full_coverage = dict(data.get("coverage") or {})
+    coverage = _compact_coverage(full_coverage)
     compact: dict[str, Any] = {"coverage": coverage, "partial": bool(data.get("partial"))}
     for key in ("warnings", "binding", "answer_format", "interpreted_as"):
         if _present(data.get(key)):
@@ -115,16 +121,46 @@ def compact_query_data(data: dict[str, Any]) -> dict[str, Any]:
     elif _present(data.get("columns")):
         compact["columns"] = data["columns"]
     rows = data.get("rows") or []
-    compact["row_count"] = len(rows)
+    row_count = len(rows)
+    compact["row_count"] = row_count
     compact["rows"] = rows
-    if data.get("truncated") is True:
+    matched = full_coverage.get("matched")
+    if isinstance(matched, int) and (matched != coverage.get("seen") or matched != row_count):
+        coverage["matched"] = matched
+    if data.get("truncated") is True or (isinstance(matched, int) and matched > row_count):
         compact["truncated"] = True
+    for key in ("unvisited", "collapsed_rows"):
+        if coverage.get(key):
+            coverage[key] = coverage[key]
+    static_index = full_coverage.get("static_index") if isinstance(full_coverage.get("static_index"), dict) else {}
+    error_count = len(data.get("errors") or [])
+    if not error_count:
+        error_count = len(static_index.get("errors") or [])
+    incomplete = not bool(coverage.get("complete", True))
+    if incomplete or error_count:
+        evidence = str(full_coverage.get("end_evidence") or "")
+        if evidence:
+            coverage["end_evidence"] = evidence[:180]
+        if error_count:
+            coverage["error_count"] = error_count
+        compact["continuation_action"] = (
+            "resume the top-level next cursor only if complete coverage is required"
+            if data.get("continuation") else
+            "narrow the query or inspect coverage before treating rows as definitive"
+        )
     ties = _compact_ties(dict(data.get("ties") or {}))
     if ties is not None:
         compact["ties"] = ties
     null_counts = {key: value for key, value in (data.get("null_counts") or {}).items() if value}
     if null_counts:
         compact["null_counts"] = null_counts
+    scope = data.get("scope") or {}
+    source_scope = {
+        key: scope[key] for key in ("source_filter", "source_sort")
+        if _present(scope.get(key))
+    }
+    if source_scope:
+        compact["scope"] = source_scope
     if _present(data.get("measure_meta")):
         compact["measure_meta"] = data["measure_meta"]
     if _present(data.get("continuation_hint")):
@@ -325,7 +361,7 @@ class QueryOperationsMixin:
                         cache=self.static_population_cache,
                         cursor_state=cursor_state if static_cursor else None,
                         time_budget_seconds=float(request.population_time_budget_seconds),
-                        max_pages=request.max_pages,
+                        max_pages=request.max_pages if request.max_pages < DEFAULT_TRAVERSE_MAX_PAGES else None,
                     )
                 except (AdapterError, ServerError):
                     if static_cursor:
@@ -417,6 +453,8 @@ class QueryOperationsMixin:
         if result.partial or not coverage["complete"]:
             partial = bool(result.measures) or partial
         data = {"coverage": coverage, "partial": partial}
+        if isinstance(coverage.get("matched"), int) and coverage["matched"] > len(raw_data.get("rows") or []):
+            data["truncated"] = True
         for key, value in raw_data.items():
             if key not in data:
                 data[key] = value
@@ -504,6 +542,8 @@ class QueryOperationsMixin:
         coverage.setdefault("complete", True)
         data["coverage"] = coverage
         data["partial"] = not bool(coverage.get("complete", True))
+        if data["partial"]:
+            data["warnings"] = ["partial coverage: SQL rows are evidence only, not a definitive population result"]
         data["answerability"] = {
             "definitive": bool(coverage.get("complete", True)),
             "winner_definitive": bool(coverage.get("complete", True)),
@@ -574,7 +614,7 @@ class QueryOperationsMixin:
         subgoal: str = "",
         population_time_budget_seconds: float = DEFAULT_POPULATION_TIME_BUDGET_SECONDS,
         cursor: str | None = None,
-        detail: str = "compact",
+        detail: str = "full",
         use_static_index: bool = False,
     ) -> dict[str, Any]:
         request = QueryRequest(
