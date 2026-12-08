@@ -4,13 +4,25 @@
 
 ## Quick start
 
-Requires Python 3.12. The first command downloads Playwright's Chromium browser (not Google Chrome):
+Requires Python 3.12. Pick one install method; `install-browser` downloads Playwright's Chromium once (not Google
+Chrome).
+
+Run without installing (uv):
 
 ```bash
 uvx tiny-grounder install-browser
 ```
 
-Or, in a virtual environment:
+Install as a persistent command (uv):
+
+```bash
+uv tool install tiny-grounder
+tiny-grounder install-browser
+```
+
+Upgrade later with `uv tool upgrade tiny-grounder`.
+
+Or with pip, in a virtual environment:
 
 ```bash
 pip install tiny-grounder
@@ -50,7 +62,9 @@ In the client's MCP JSON configuration:
 }
 ```
 
-If `uvx` is not on the client's PATH, use the absolute path printed by `which uvx`, or install the package into a virtual environment and point `command` at that environment's `tiny-grounder` executable.
+If you installed with `uv tool install` or pip, you can use `"command": "tiny-grounder"` with no `args` (and
+`claude mcp add grounder -- tiny-grounder`). If `uvx` or `tiny-grounder` is not on the client's PATH, use the absolute
+path printed by `which uvx` or `which tiny-grounder`.
 
 ## Tool reference
 
