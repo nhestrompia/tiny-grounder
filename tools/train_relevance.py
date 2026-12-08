@@ -6,6 +6,7 @@ import argparse
 import random
 import shutil
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from grounder_tool.relevance import (
     RELEVANCE_MAX_LENGTH,
@@ -14,7 +15,7 @@ from grounder_tool.relevance import (
     RelevanceQuery,
     relevance_passage,
 )
-from tools.relevance_data import CLAUDE_MODEL, SEED, candidate_key, read_json, source_groups, source_manifest, write_json
+from tools.relevance_data import CLAUDE_MODEL, SEED, candidate_key, read_json, source_manifest, write_json
 
 MODEL_ID = "jhu-clsp/ettin-encoder-17m"
 MODEL_REVISION = "987607455c61e7a5bbc85f7758e0512ea6d0ae4c"
@@ -22,31 +23,46 @@ BATCH_SIZE = 32
 TEMPERATURE = 0.07
 
 
-def load_labels(directory: Path) -> tuple[list[dict], list[dict]]:
+def load_labels(directory: Path, *, protocol: str = "v1") -> tuple[list[dict], list[dict]]:
     partitions: dict[str, list[dict]] = {"train": [], "validation": []}
-    groups = source_groups()
-    manifest = source_manifest()
+    if protocol == "v2":
+        from tools.label_relevance_v2 import WRITERS, label_manifest
+
+        sources = label_manifest()
+        writers = set(WRITERS)
+    else:
+        sources = {source: (split, urlsplit(source).hostname, page_id)
+                   for source, (split, page_id) in source_manifest().items()}
+        writers = {CLAUDE_MODEL}
     seen = set()
     for path in sorted(directory.glob("*.json")):
         page = read_json(path)
         split = page["split"]
-        if (split not in partitions or groups.get(page["site"]) != split
-                or manifest.get(page["source"]) != (split, page["page_id"]) or page["model"] != CLAUDE_MODEL
+        if (split not in partitions
+                or sources.get(page["source"]) != (split, page["site"], page["page_id"])
+                or page["model"] not in writers
                 or page["page_id"] in seen):
             raise ValueError(f"Invalid site split or query writer in {path.name}.")
         seen.add(page["page_id"])
-        ids = {item["id"] for item in page["pool"]}
+        pool = {item["id"]: item for item in page["pool"]}
         for row in page["queries"]:
             if row["id"] is None:
                 if split != "validation" or row["negatives"]:
                     raise ValueError("Only validation may have absent queries.")
-            elif row["id"] not in ids or not set(row["negatives"]) <= ids - {row["id"]}:
+            elif row["id"] not in pool or not set(row["negatives"]) <= pool.keys() - {row["id"]}:
                 raise ValueError(f"Unknown or conflicting candidate IDs in {path.name}.")
+            elif protocol == "v2" and (
+                len(set(row["negatives"])) != 2
+                or any(candidate_key(pool[i]) == candidate_key(pool[row["id"]]) for i in row["negatives"])
+            ):
+                raise ValueError(f"V2 needs two distinct same-page hard negatives in {path.name}.")
         partitions[split].append(page)
     if len({p["site"] for p in partitions["train"]}) < 2 or not partitions["validation"]:
         raise ValueError("Training needs at least two training sites and a separate validation site.")
     if not any(row["id"] is None for page in partitions["validation"] for row in page["queries"]):
         raise ValueError("Validation needs absent queries.")
+    if protocol == "v2" and {p["model"] for p in partitions["train"] if p["queries"]} != writers:
+        raise ValueError("V2 training requires queries from both requested model families.")
     return partitions["train"], partitions["validation"]
 
 
@@ -224,13 +240,14 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, default=Path("runs/relevance-finetune"))
+    parser.add_argument("--protocol", choices=("v1", "v2"), default="v1")
     parser.add_argument("--checkpoint", type=Path, help="Local copy of the pinned pretrained Ettin checkpoint.")
     parser.add_argument("--device", choices=("mps", "cpu"), default="mps" if torch.backends.mps.is_available() else "cpu")
     parser.add_argument("--epochs", type=int, default=3)
     args = parser.parse_args()
     if args.epochs < 1:
         parser.error("--epochs must be positive")
-    train, validation = load_labels(args.work / "labels")
+    train, validation = load_labels(args.work / "labels", protocol=args.protocol)
     src = args.checkpoint or Path(snapshot_download(
         MODEL_ID, revision=MODEL_REVISION, local_files_only=True,
     ))

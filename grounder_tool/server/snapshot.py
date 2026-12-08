@@ -7,7 +7,16 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from grounder.records import Collection, ColumnSpec, Page
-from grounder_tool.relevance import Relevance, RelevanceCandidate, RelevanceQuery, normalized_label, relevance_enabled, rerank_relevance
+from grounder_tool.relevance import (
+    Relevance,
+    RelevanceCandidate,
+    RelevanceQuery,
+    normalized_label,
+    relevance_enabled,
+    relevance_fusion_enabled,
+    rerank_fusion,
+    rerank_relevance,
+)
 from grounder_tool.server.control_ops import control_descriptor
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.records_view import row_search_text
@@ -535,7 +544,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     if full_tokens <= budget:
         return full_data
 
-    if query.words and relevance_enabled() and not any(c.priority[0] <= -2 for c in ranked):
+    if query.words and relevance_enabled() and (relevance_fusion_enabled() or not any(c.priority[0] <= -2 for c in ranked)):
         projection_keys: list[tuple[str, str]] = []
         model_candidates: list[RelevanceCandidate] = []
         seen_projections: set[tuple[str, str]] = set()
@@ -554,13 +563,16 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
                 value.get('parent') or value.get('collection') or ' '.join(value.get('path', [])[:-1]),
             ))
         order = list(range(len(model_candidates)))
-        accepted = rerank_relevance(
-            text or '',
-            model_candidates,
-            order,
-            confident=False,
-            revision=(state.id, state.revision),
-        )
+        if relevance_fusion_enabled():
+            accepted = rerank_fusion(text or '', model_candidates, revision=(state.id, state.revision))
+        else:
+            accepted = rerank_relevance(
+                text or '',
+                model_candidates,
+                order,
+                confident=False,
+                revision=(state.id, state.revision),
+            )
         promoted = {
             projection_keys[index]: position
             for position, (index, _score) in enumerate(accepted)

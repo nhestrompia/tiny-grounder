@@ -7,7 +7,14 @@ from typing import Any, Protocol
 from urllib.parse import urlparse
 
 from grounder.records import Page
-from grounder_tool.relevance import RelevanceCandidate, RelevanceQuery, relevance_enabled, rerank_relevance
+from grounder_tool.relevance import (
+    RelevanceCandidate,
+    RelevanceQuery,
+    relevance_enabled,
+    relevance_fusion_enabled,
+    rerank_fusion,
+    rerank_relevance,
+)
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.inputs import normalize_operator
 from grounder_tool.server.natural_input import interpret_filter_value, natural_filter_entries
@@ -174,9 +181,26 @@ class RulesEdgeRanker:
             item = RankedEdge(edge, score, reason, bool(tier or relevance.label_hits))
             ranked.append(((-score, self.kind_priority.get(edge.kind, 8), edge.selected is not True, order), item))
         result = [item for _key, item in sorted(ranked, key=lambda pair: pair[0])]
-        if not collect_model_keys or any(item.dispatchable for item in result):
+        if not collect_model_keys:
             return result
         candidates = [RelevanceCandidate(edge.label, edge.kind, ' '.join(edge.parent_path)) for edge in edges]
+        if relevance_fusion_enabled():
+            # Fusion never reorders dispatchable edges and never makes model-only suggestions dispatchable.
+            fused = rerank_fusion(target, candidates, revision=revision)
+            if not fused:
+                return result
+            dispatchable = [item for item in result if item.dispatchable]
+            dispatchable_ids = {id(item.edge) for item in dispatchable}
+            promoted = [
+                RankedEdge(edges[index], score, 'relevance model suggestion', dispatchable=False)
+                for index, score in fused
+                if score is not None and id(edges[index]) not in dispatchable_ids
+            ]
+            promoted_ids = {id(item.edge) for item in promoted}
+            tail = [item for item in result if not item.dispatchable and id(item.edge) not in promoted_ids]
+            return dispatchable + promoted + tail
+        if any(item.dispatchable for item in result):
+            return result
         order = [index for index, _key in sorted(enumerate(lexical_keys), key=lambda pair: pair[1])]
         accepted = rerank_relevance(target, candidates, order, confident=False, revision=revision)
         if not accepted:

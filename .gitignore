@@ -2,7 +2,10 @@
 __pycache__/
 *.pyc
 /data/
-/runs/
+/runs/*
+!/runs/roadmap/
+/runs/roadmap/*
+!/runs/roadmap/relevance-finetune-v2.md
 *.onnx
 .pytest_cache/
 /dist/
