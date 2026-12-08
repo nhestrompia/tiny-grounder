@@ -8,6 +8,7 @@ from typing import Any
 from grounder.features import content_tokens, query_tokens
 from grounder.records import Element, Page
 from grounder_tool.rankers import Ranker
+from grounder_tool.relevance import RelevanceCandidate, relevance_enabled, rerank_relevance
 from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.records_view import (
@@ -17,6 +18,7 @@ from grounder_tool.server.records_view import (
     row_for_element,
     row_record,
     row_score,
+    row_search_text,
 )
 from grounder_tool.server.refs import SurfaceState, ref_for_element
 from grounder_tool.server.view import ViewService
@@ -88,16 +90,22 @@ class FindService:
             if len(results) >= k:
                 break
 
+        use_relevance = relevance_enabled()
         row_hits = []
+        model_rows = [] if use_relevance and len(results) < k else None
+        full_overlap = False
         for collection in scoped.collections:
             for row in collection.rows:
                 score = row_score(subgoal, collection, row)
-                if score > 0 and (collection.id, row.key) not in rows_emitted:
+                full_overlap = full_overlap or score >= 900
+                already_emitted = (collection.id, row.key) in rows_emitted
+                if score > 0 and not already_emitted:
                     row_hits.append((score, collection, row))
+                if model_rows is not None and not already_emitted:
+                    model_rows.append((score, collection, row))
         row_hits.sort(key=lambda item: (-item[0], item[1].id, item[2].key))
-        for score, collection, row in row_hits:
-            if len(results) >= k:
-                break
+
+        def add_row_result(score: float, collection: Any, row: Any) -> None:
             record = row_record(scoped, collection, row, ref)
             first_ref = (record["action_refs"] or list(record["refs"].values()) or [None])[0]
             title_field = next(
@@ -117,6 +125,40 @@ class FindService:
                 "destination": None,
                 "record": record,
             })
+            rows_emitted.add((collection.id, row.key))
+
+        for score, collection, row in row_hits:
+            if len(results) >= k:
+                break
+            add_row_result(score, collection, row)
+
+        if use_relevance and model_rows and len(results) < k:
+            model_rows = [
+                item for item in model_rows
+                if (item[1].id, item[2].key) not in rows_emitted
+            ]
+        if use_relevance and model_rows and len(results) < k:
+            ordered_rows = sorted(model_rows, key=lambda item: (-item[0], item[1].id, item[2].key))
+            candidates = [
+                RelevanceCandidate(
+                    next((cell.text for cell in row.cells if cell.text), row.key),
+                    'row',
+                    row_search_text(collection, row),
+                )
+                for _score, collection, row in ordered_rows
+            ]
+            accepted = rerank_relevance(
+                subgoal,
+                candidates,
+                list(range(len(ordered_rows))),
+                confident=full_overlap,
+                revision=(state.id, state.revision),
+            )
+            for index, cosine in accepted:
+                if len(results) >= k:
+                    break
+                _row_score, collection, row = ordered_rows[index]
+                add_row_result(1 + max(0, cosine), collection, row)
 
         results.sort(key=lambda item: -float(item["score"]))
         results = results[:k]

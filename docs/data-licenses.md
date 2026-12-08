@@ -19,3 +19,21 @@ measured on them is published, the data never reaches the weights and is never r
 DeskForge screenshots show third-party application interfaces, themes and icons that remain their owners' property; only the accessibility-tree text of a sample is converted, never a screenshot.
 Mind2Web asks that the unzipped test files are not redistributed; the release ships none of them.
 No dataset is redistributed in this repository; `data/` is gitignored and each converter downloads from the source.
+
+## Ettin relevance experiment
+
+This experiment keeps its captures, query files, and weights out of git. The original licences apply to the sources.
+
+| Source | Licence and credit | Split |
+|---|---|---|
+| The Rust Programming Language and Cargo Book | MIT or Apache-2.0. [Rust Project Developers, Rust Book](https://github.com/rust-lang/book/blob/main/COPYRIGHT) and [Cargo](https://github.com/rust-lang/cargo/tree/master/src/doc). | Train |
+| The Go Programming Language documentation | CC BY 4.0 for text and BSD for code. [The Go Authors](https://go.dev/copyright). | Train |
+| PostgreSQL documentation | [PostgreSQL Licence](https://www.postgresql.org/about/licence/). PostgreSQL Global Development Group and the Regents of the University of California. | Train |
+| Kubernetes documentation | CC BY 4.0 for documentation. [Kubernetes website contributors](https://github.com/kubernetes/website/blob/main/LICENSE). | Train |
+| Django and Sphinx documentation | [BSD-3-Clause, Django Software Foundation and contributors](https://github.com/django/django/blob/main/LICENSE), and [BSD-2-Clause, the Sphinx team](https://github.com/sphinx-doc/sphinx/blob/master/LICENSE.rst). | Validation |
+| pandas and Flask documentation | [BSD-3-Clause, pandas contributors](https://github.com/pandas-dev/pandas/blob/main/LICENSE), and [BSD-3-Clause, Pallets](https://flask.palletsprojects.com/en/stable/license/). | Fresh evaluation |
+| Frozen relevance probe | Wikipedia [CC BY-SA](https://en.wikipedia.org/wiki/Wikipedia:Copyrights), Python [PSF licence](https://docs.python.org/3/license.html), SQLite [public domain](https://sqlite.org/copyright.html), MDN [CC BY-SA](https://developer.mozilla.org/en-US/docs/MDN/Writing_guidelines/Attrib_copyright_license), and pre-existing repo fixtures. | Frozen evaluation |
+| Ettin-17M pretrained encoder | [Apache-2.0, Johns Hopkins CLSP](https://huggingface.co/jhu-clsp/ettin-encoder-17m). | Encoder initialization |
+
+The Git reference manuals use the [GPL](https://git-scm.com/site). They are outside the train, validation, and
+evaluation sets. This experiment does not use Mind2Web, ESCI, or WebArena data.

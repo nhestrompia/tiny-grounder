@@ -7,7 +7,7 @@ from typing import Any, Protocol
 from urllib.parse import urlparse
 
 from grounder.records import Page
-from grounder_tool.relevance import RelevanceQuery
+from grounder_tool.relevance import RelevanceCandidate, RelevanceQuery, relevance_enabled, rerank_relevance
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.inputs import normalize_operator
 from grounder_tool.server.natural_input import interpret_filter_value, natural_filter_entries
@@ -139,13 +139,26 @@ class RulesEdgeRanker:
 
     kind_priority = {"tab": 0, "menu": 1, "tree": 2, "link": 3, "option": 4}
 
-    def rank(self, target: str, edges: list[NavigationEdge], path: tuple[str, ...]) -> list[RankedEdge]:
+    def rank(
+        self,
+        target: str,
+        edges: list[NavigationEdge],
+        path: tuple[str, ...],
+        *,
+        revision: tuple[str, int] | None = None,
+        use_relevance: bool = True,
+    ) -> list[RankedEdge]:
         wanted = canonical_label(target)
         parent = canonical_label(path[-2]) if len(path) > 1 else ""
-        scores = RelevanceQuery(target).score([(edge.label, ' '.join(edge.parent_path)) for edge in edges])
+        query = RelevanceQuery(target)
+        scores = query.score([(edge.label, ' '.join(edge.parent_path)) for edge in edges])
         ranked: list[tuple[tuple[float, int, bool, int], RankedEdge]] = []
+        collect_model_keys = use_relevance and relevance_enabled()
+        lexical_keys = []
         for order, (edge, relevance) in enumerate(zip(edges, scores)):
             tier = 3 if wanted and edge.canonical == wanted else relevance.tier
+            if collect_model_keys:
+                lexical_keys.append((-tier, -relevance.bm25, self.kind_priority.get(edge.kind, 8), edge.selected is not True, order))
             if not tier and not relevance.hits:
                 continue
             scoped = bool(parent and parent in {canonical_label(part) for part in edge.parent_path})
@@ -160,7 +173,21 @@ class RulesEdgeRanker:
                 score, reason = 25.0 * scaled + 5.0 * scoped, 'bm25 label' if relevance.label_hits else 'bm25 context'
             item = RankedEdge(edge, score, reason, bool(tier or relevance.label_hits))
             ranked.append(((-score, self.kind_priority.get(edge.kind, 8), edge.selected is not True, order), item))
-        return [item for _key, item in sorted(ranked, key=lambda pair: pair[0])]
+        result = [item for _key, item in sorted(ranked, key=lambda pair: pair[0])]
+        if not collect_model_keys or any(item.dispatchable for item in result):
+            return result
+        candidates = [RelevanceCandidate(edge.label, edge.kind, ' '.join(edge.parent_path)) for edge in edges]
+        order = [index for index, _key in sorted(enumerate(lexical_keys), key=lambda pair: pair[1])]
+        accepted = rerank_relevance(target, candidates, order, confident=False, revision=revision)
+        if not accepted:
+            return result
+        promoted_ids = {id(edges[index]) for index, _score in accepted}
+        promoted = [
+            RankedEdge(edges[index], score, 'relevance model suggestion', dispatchable=False)
+            for index, score in accepted
+        ]
+        tail = [item for item in result if id(item.edge) not in promoted_ids]
+        return promoted + tail
 
 
 class TinyBertEdgeRanker:
@@ -207,7 +234,11 @@ class TinyBertEdgeRanker:
         return " | ".join([edge.kind, edge.label, " > ".join(edge.parent_path)])
 
     def rank(self, target: str, edges: list[NavigationEdge], path: tuple[str, ...]) -> list[RankedEdge]:
-        ruled = self.rules.rank(target, edges, path)
+        ruled = (
+            self.rules.rank(target, edges, path, use_relevance=False)
+            if type(self.rules) is RulesEdgeRanker
+            else self.rules.rank(target, edges, path)
+        )
         if ruled:
             top = ruled[0].score
             second = ruled[1].score if len(ruled) > 1 else 0.0

@@ -540,8 +540,10 @@ class DestinationNavigator:
         edges: list[NavigationEdge],
         path: tuple[str, ...],
         attempted: set[str],
+        revision: tuple[str, int] | None = None,
     ) -> tuple[RankedEdge | None, list[RankedEdge], list[RankedEdge]]:
-        unattempted = [item for item in self.ranker.rank(target, edges, path) if self._edge_key(item.edge) not in attempted]
+        rank_kwargs = {"revision": revision} if type(self.ranker) is RulesEdgeRanker else {}
+        unattempted = [item for item in self.ranker.rank(target, edges, path, **rank_kwargs) if self._edge_key(item.edge) not in attempted]
         suggestions = [item for item in unattempted if not item.dispatchable][:MAX_AMBIGUITY_CANDIDATES]
         ranked = [item for item in unattempted if item.dispatchable]
         if not ranked:
@@ -854,7 +856,8 @@ class DestinationNavigator:
             ranking_edges = self._ranking_edges(edges, walk.active_scope)
             target = self._target_segment(effective_destination, ranking_edges)
             final_target = effective_destination.final if canonical_label(target) == effective_destination.canonical_final else target
-            chosen, ambiguous, suggestions = self._choose_edge(final_target, ranking_edges, effective_destination.path, walk.attempted)
+            revision = (state.id, state.revision) if type(self.ranker) is RulesEdgeRanker else None
+            chosen, ambiguous, suggestions = self._choose_edge(final_target, ranking_edges, effective_destination.path, walk.attempted, revision=revision)
             if ambiguous:
                 return self._ambiguous_result(walk, arrival, ambiguous)
             if chosen is None:

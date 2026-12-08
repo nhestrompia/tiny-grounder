@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
+import os
 import re
 import unicodedata
 from functools import lru_cache
 from math import log1p
+from pathlib import Path
 from typing import NamedTuple, Sequence
 
 from grounder.features import STOP_WORDS, stem
@@ -115,3 +118,56 @@ class RelevanceQuery:
             for index, tier, length, label_hits in group:
                 results[index] = Relevance(tier, weight / (0.55 + 0.45 * length / mean), label_hits, len(hits))
         return results
+
+
+logger = logging.getLogger(__name__)
+
+RELEVANCE_TOP_K = 32
+RELEVANCE_MAX_LENGTH = 32
+
+
+class RelevanceCandidate(NamedTuple):
+    label: str
+    role: str
+    context: str
+
+
+def relevance_passage(candidate: RelevanceCandidate) -> str:
+    return f'{candidate.role} | {candidate.label[:300]} | {candidate.context[:240]}'
+
+
+def relevance_enabled() -> bool:
+    return bool(os.environ.get('TINY_GROUNDER_RELEVANCE_MODEL'))
+
+
+@lru_cache(maxsize=1)
+def _configured_relevance_model(path: str):
+    try:
+        from grounder_tool.relevance_model import RelevanceEncoder
+
+        return RelevanceEncoder.from_bundle(Path(path))
+    except Exception:
+        logger.exception('Failed to load relevance model bundle at %s; relevance fallback disabled.', path)
+        return None
+
+
+def rerank_relevance(
+    query: str,
+    candidates: Sequence[RelevanceCandidate],
+    order: Sequence[int],
+    *,
+    confident: bool,
+    revision: tuple[str, int] | None = None,
+) -> list[tuple[int, float]]:
+    if confident or not query.strip() or not order or not (path := os.environ.get('TINY_GROUNDER_RELEVANCE_MODEL')):
+        return []
+    try:
+        model = _configured_relevance_model(path)
+        if model is None:
+            return []
+        return [(index, score) for index, score in model.score(query, candidates, order, revision)
+                if score >= model.threshold]
+    except Exception:
+        # Optional model errors cannot block the deterministic tool path.
+        logger.exception('Relevance reranking failed; using deterministic ranking.')
+        return []

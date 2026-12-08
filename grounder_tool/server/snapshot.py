@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from grounder.records import Collection, ColumnSpec, Page
-from grounder_tool.relevance import Relevance, RelevanceQuery, normalized_label
+from grounder_tool.relevance import Relevance, RelevanceCandidate, RelevanceQuery, normalized_label, relevance_enabled, rerank_relevance
 from grounder_tool.server.control_ops import control_descriptor
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.records_view import row_search_text
@@ -534,6 +534,44 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     full_tokens = _estimate(state, full_data, redact)
     if full_tokens <= budget:
         return full_data
+
+    if query.words and relevance_enabled() and not any(c.priority[0] <= -2 for c in ranked):
+        projection_keys: list[tuple[str, str]] = []
+        model_candidates: list[RelevanceCandidate] = []
+        seen_projections: set[tuple[str, str]] = set()
+        for candidate in ranked:
+            projection = projections.get(id(candidate))
+            if projection is None or projection in seen_projections or candidate.section not in ('find_matches', 'navigation', 'other_controls'):
+                continue
+            value = candidate.value
+            if not isinstance(value, dict):
+                continue
+            seen_projections.add(projection)
+            projection_keys.append(projection)
+            model_candidates.append(RelevanceCandidate(
+                value.get('label') or value.get('text') or '',
+                value.get('role') or value.get('kind') or ('row' if 'row_key' in value else 'link'),
+                value.get('parent') or value.get('collection') or ' '.join(value.get('path', [])[:-1]),
+            ))
+        order = list(range(len(model_candidates)))
+        accepted = rerank_relevance(
+            text or '',
+            model_candidates,
+            order,
+            confident=False,
+            revision=(state.id, state.revision),
+        )
+        promoted = {
+            projection_keys[index]: position
+            for position, (index, _score) in enumerate(accepted)
+            if index < len(projection_keys)
+        }
+        if promoted:
+            ranked.sort(key=lambda c: (
+                projections.get(id(c)) not in promoted,
+                promoted.get(projections.get(id(c)), 0),
+                c.priority,
+            ))
 
     totals = {
         'find_matches': sum(1 for c in candidates if c.section == 'find_matches'),

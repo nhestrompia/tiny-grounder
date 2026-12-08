@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from grounder.records import Collection, Element, Page, Row
-from grounder_tool.relevance import RelevanceQuery
+from grounder_tool.relevance import RelevanceCandidate, RelevanceQuery, relevance_enabled, rerank_relevance
 from grounder_tool.server.destination_match import DiscoveredPath, discover_paths
 from grounder_tool.server.records_view import row_search_text
 from grounder_tool.server.refs import SurfaceState, make_ref, ref_for_element
@@ -146,11 +146,13 @@ def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[s
             ))
 
     scores = query.score([(candidate.label, candidate.context) for candidate in candidates])
+    use_relevance = relevance_enabled()
     ranked = []
+    lexical_info = []
     for source_order, (candidate, relevance) in enumerate(zip(candidates, scores)):
         aliases = candidate.aliases
         tier = max(relevance.tier, max((query.exact_tier(alias) for alias in aliases), default=0))
-        if not tier and not relevance.hits:
+        if not use_relevance and not tier and not relevance.hits:
             continue
         strong = bool(tier >= 2 or relevance.label_hits or (candidate.row is not None and relevance.hits == len(query.terms)))
         element = candidate.element
@@ -158,19 +160,64 @@ def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[s
         active_region = int(bool(element and element.active_region))
         interactive = int(bool(candidate.entry is not None or (element and element.enabled and element.role not in STATIC_ROLES)))
         key = (-tier, -relevance.bm25, -int(strong), -focused, -active_region, -interactive, source_order)
-        ranked.append((key, candidate, relevance, tier, strong))
+        item = (key, candidate, relevance, tier, strong)
+        if use_relevance:
+            lexical_info.append(item)
+        if tier or relevance.hits:
+            ranked.append(item)
 
     ranked.sort(key=lambda item: item[0])
-    if any(strong for _key, _candidate, _relevance, _tier, strong in ranked):
+    has_strong = any(strong for _key, _candidate, _relevance, _tier, strong in ranked)
+    if has_strong:
         ranked = [item for item in ranked if item[4] or item[3] > 0]
+
+    model_scores: dict[int, float] = {}
+    if use_relevance and not has_strong:
+        model_candidates = [
+            RelevanceCandidate(
+                candidate.label,
+                candidate.element.role if candidate.element else 'row' if candidate.row else 'link',
+                candidate.context,
+            )
+            for _key, candidate, _relevance, _tier, _strong in lexical_info
+        ]
+        order = [
+            item[0][-1]
+            for item in sorted(
+                lexical_info,
+                key=lambda entry: (entry[0][0], entry[0][1], entry[0][3], entry[0][4], entry[0][5], entry[0][6]),
+            )
+        ]
+        accepted = rerank_relevance(
+            query_text,
+            model_candidates,
+            order,
+            confident=False,
+            revision=(state.id, state.revision),
+        )
+        if accepted:
+            by_source = {item[0][-1]: item for item in lexical_info}
+            promoted = []
+            for source_order, score in accepted:
+                item = by_source.get(source_order)
+                if item is None:
+                    continue
+                model_scores[source_order] = score
+                promoted.append(item)
+            ranked = promoted + [item for item in ranked if item[0][-1] not in model_scores]
 
     names = semantic_collection_names(page)
     handles = {collection_id: handle for handle, collection_id in state.handles.items()}
     by_id = {element.id: element for element in page.elements}
     selected = []
     strong_matches = []
-    for _key, candidate, relevance, tier, strong in ranked[:k]:
-        score = _display_score(tier, strong, relevance.bm25)
+    for key, candidate, relevance, tier, strong in ranked[:k]:
+        source_order = key[-1]
+        if source_order in model_scores:
+            score = 12 + 24 * max(0, model_scores[source_order])
+            strong = False
+        else:
+            score = _display_score(tier, strong, relevance.bm25)
         if candidate.row is not None and candidate.collection is not None:
             match = _row_match(state, names, handles, by_id, (score, candidate.collection, candidate.row), query_text)
         elif candidate.entry is not None:
