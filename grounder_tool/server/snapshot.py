@@ -8,7 +8,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from grounder.records import Collection, Page
+from grounder.records import Collection, ColumnSpec, Page
 from grounder_tool.server.control_ops import control_descriptor
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.refs import SurfaceState, ref_for_element
@@ -27,12 +27,16 @@ from grounder_tool.views import est_tokens
 DEFAULT_SNAPSHOT_BUDGET = 500
 
 
-def _field_specs(collection: Collection) -> list[dict[str, str]]:
-    specs: dict[str, dict[str, str]] = {}
+def _field_specs(collection: Collection) -> list[ColumnSpec]:
+    specs: dict[str, ColumnSpec] = {}
     for spec in collection.columns:
         ident = str(spec.get("id") or "")
         if ident and ident not in specs:
-            specs[ident] = {"id": ident, "label": str(spec.get("label") or ident)}
+            specs[ident] = {
+                "id": ident,
+                "label": str(spec.get("label") or ident),
+                **({"unnamed": True} if spec.get("unnamed") is True else {}),
+            }
     for row in collection.rows:
         for cell in row.cells:
             if cell.column not in specs:
@@ -44,7 +48,7 @@ def _sample_text(text: str, limit: int = 180) -> tuple[str, bool]:
     return (text, False) if len(text) <= limit else (text[:limit] + "…", True)
 
 
-def _sample_row(state: SurfaceState, page: Page, collection: Collection, fields: list[dict[str, str]]) -> dict[str, Any] | None:
+def _sample_row(state: SurfaceState, page: Page, collection: Collection, fields: list[ColumnSpec]) -> dict[str, Any] | None:
     if not collection.rows:
         return None
     row = collection.rows[0]
