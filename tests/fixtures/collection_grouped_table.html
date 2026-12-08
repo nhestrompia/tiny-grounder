@@ -1,0 +1,30 @@
+<!doctype html><meta charset="utf-8"><title>Grouped table</title>
+<style>body{font:16px sans-serif;margin:16px}table{border-collapse:collapse}td,th{border:1px solid #ddd;padding:5px}.spacer td{height:4px;padding:0;border:0}</style>
+<main><h1>Grouped fixture heading</h1>
+<table>
+<caption>Inventory</caption>
+<thead><tr><th scope="col">Name</th><th scope="col">Section</th><th scope="col">Value</th></tr></thead>
+<tbody>
+<tr><td colspan="3">Finished goods</td></tr>
+<tr><td>Chair</td><td>Furniture</td><td>10</td></tr>
+<tr class="spacer"><td></td><td></td><td></td></tr>
+<tr><td></td><td><strong>Fragile</strong></td><td></td></tr>
+<tr><td>Vase</td><td>Glass</td><td>20</td></tr>
+<tr><th scope="col">Name</th><th scope="col">Section</th><th scope="col">Value</th></tr>
+<tr><td>Plate</td><td>Glass</td><td>30</td></tr>
+</tbody>
+<tbody>
+<tr><td>Loose part</td><td>Hardware</td><td>40</td></tr>
+</tbody>
+</table>
+<table aria-label="Row keyed details"><tbody>
+<tr><th scope="row">Material</th><td>Steel</td></tr>
+<tr><th scope="row">Weight</th><td>2 kg</td></tr>
+</tbody></table>
+<table><thead>
+<tr><th colspan="2"><a href="/about">Actual two column</a></th></tr>
+<tr><th>Name</th><th>Value</th></tr>
+</thead><tbody>
+<tr><td>Alpha</td><td>1</td></tr><tr><td>Beta</td><td>2</td></tr>
+</tbody></table>
+</main>

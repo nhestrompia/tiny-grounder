@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import asdict, dataclass, field
-from typing import Any, Iterable, Literal
+from typing import Any, Iterable, Literal, NotRequired, TypedDict
 
 ROLES: tuple[str, ...] = (
     "button", "link", "textbox", "searchbox", "checkbox", "radio", "switch",
@@ -195,6 +195,12 @@ def _coverage_from_dict(d: dict[str, Any] | None) -> dict[str, Any]:
     return raw
 
 
+class ColumnSpec(TypedDict):
+    id: str
+    label: str
+    unnamed: NotRequired[bool]
+
+
 @dataclass
 class Collection:
     """A table, grid, card list or list whose rows survive compression as tuples."""
@@ -202,7 +208,7 @@ class Collection:
     id: str
     kind: Literal["table", "grid", "cards", "list", "key_value"]
     label: str = ""
-    columns: list[dict[str, str]] = field(default_factory=list)
+    columns: list[ColumnSpec] = field(default_factory=list)
     rows: list[Row] = field(default_factory=list)
     coverage: dict[str, Any] = field(default_factory=lambda: {"seen": 0, "total": None, "complete": True})
     pager: dict[str, Any] | None = None
@@ -221,7 +227,11 @@ class Collection:
             kind=kind if kind in ("table", "grid", "cards", "list", "key_value") else "list",
             label=str(d.get("label", "")),
             columns=[
-                {"id": str(c.get("id", "")), "label": str(c.get("label", ""))}
+                {
+                    "id": str(c.get("id", "")),
+                    "label": str(c.get("label", "")),
+                    **({"unnamed": True} if c.get("unnamed") is True else {}),
+                }
                 for c in d.get("columns", [])
                 if isinstance(c, dict)
             ],

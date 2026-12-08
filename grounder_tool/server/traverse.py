@@ -694,16 +694,17 @@ def population_info(collection: Collection, result: Any, traversal: dict[str, An
         for cell in row.cells:
             if cell.unit:
                 units.setdefault(cell.column, set()).add(cell.unit)
-    labels = {spec.get("id", ""): spec.get("label", spec.get("id", "")) for spec in collection.columns}
+    metadata = {str(spec.get("id", "")): dict(spec) for spec in collection.columns}
     column_ids = [spec.get("id", "") for spec in collection.columns]
     if not column_ids:
         column_ids = sorted({cell.column for row in collection.rows for cell in row.cells})
     fields = [
         {
             "id": column,
-            "label": labels.get(column, column),
+            "label": metadata.get(column, {}).get("label", column),
             "type": result.column_types.get(column),
             "units": sorted(units.get(column, set())),
+            **({"unnamed": True} if metadata.get(column, {}).get("unnamed") is True else {}),
         }
         for column in column_ids
     ]
