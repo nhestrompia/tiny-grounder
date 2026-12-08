@@ -270,16 +270,22 @@ def check_web(config: dict, page, oracle: RelevanceOracle, order: LatestOrder | 
             local_visit(page, href)
     elif tid in {43, 204}:
         menu = "marketing" if tid == 43 else "sales"
+        link = "Search Terms" if order is None else "Orders"
         page.locator(f"#nav li.item-{menu} > a").first.click(timeout=10_000)
+        page.locator("#nav a:visible").filter(
+            has_text=re.compile(rf"^\s*{link}\s*$"),
+        ).first.click(trial=True, timeout=10_000)
         observe(later)
-        local_visit(page, admin_link(page, "Search Terms") if order is None else order.list_url)
+        local_visit(page, admin_link(page, link) if order is None else order.list_url)
         if order is None:
             page.get_by_role("columnheader", name="Uses", exact=True).wait_for(timeout=15_000)
         else:
             page.locator(".data-row").first.wait_for(state="visible", timeout=15_000)
+            page.locator("th.data-grid-th:visible").filter(has_text="Purchase Date").first.wait_for(timeout=15_000)
         observe(later)
         if order:
             local_visit(page, order.href)
+            page.locator("table.edit-order-table tbody tr").first.wait_for(timeout=15_000)
             observe(later)
     else:
         if tid == 269:
