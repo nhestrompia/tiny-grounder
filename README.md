@@ -100,10 +100,10 @@ Grep controls, navigation and rows on the current page. Results include refs or 
 
 ### `act`
 
-Run one typed action or pass a list of 1 to 16 actions on one surface.
+Run one typed action with `action` or pass 1 to 16 actions with `actions` on one surface.
 
 ```json
-{"action": [{"op": "click", "ref": "web-1:r3:n12"}, {"op": "click", "ref": "web-1:r3:n15"}]}
+{"actions": [{"op": "click", "ref": "web-1:r3:n12"}, {"op": "click", "ref": "web-1:r3:n15"}]}
 ```
 
 A batch returns per-step receipts in `steps` plus one final `record_diff`; it stops at the first failure or target change, does not roll back completed steps, and requires a fresh ref from a new snapshot before continuing. Every entry still goes through the individual action safety checks.

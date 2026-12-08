@@ -255,8 +255,8 @@ def prepare_mcp_image(
     """Resize/compress one PNG capture for MCP ImageContent without altering its coordinate semantics.
 
     The returned metadata distinguishes image pixels from frame units. `image.scale` is the multiplier
-    from frame units (CSS pixels or screen points) to delivered image pixels; agents divide observed image
-    pixel coordinates by that scale before sending `click_at` coordinates.
+    from frame units (CSS pixels or screen points) to delivered image pixels. Web captures are visual
+    reads only; only policy-enabled full-window desktop captures can supply `click_at` frame units.
     """
     validate_mcp_max_side(max_side)
     from PIL import Image as PILImage

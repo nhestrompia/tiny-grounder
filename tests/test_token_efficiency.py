@@ -118,13 +118,15 @@ def test_mcp_tools_use_unstructured_text_results() -> None:
     field_properties = action["properties"]["fields"]["items"]["properties"]
     assert {"ref", "name", "text", "value"} <= set(field_properties)
 
-    def walk(node, path="schema"):
+    def walk(node, path="schema", *, root: bool = False):
         if isinstance(node, dict):
             assert "anyOf" not in node and "oneOf" not in node and "allOf" not in node, f"combinator at {path}"
             assert not isinstance(node.get("type"), list), f"list-valued type at {path}"
             if "enum" in node:
                 assert node.get("type") == "string", f"enum without scalar string type at {path}"
-            if node.get("type") == "object":
+            if "properties" in node:
+                assert node.get("type") == "object", f"properties without object type at {path}"
+            if node.get("type") == "object" and not root:
                 assert node.get("properties"), f"object without properties at {path}"
             for key, value in node.items():
                 walk(value, f"{path}.{key}")
@@ -132,8 +134,21 @@ def test_mcp_tools_use_unstructured_text_results() -> None:
             for index, value in enumerate(node):
                 walk(value, f"{path}[{index}]")
 
-    for tool in tools:
-        walk(tool.inputSchema, tool.name)
+    def assert_compatible(schemas):
+        for name, schema in schemas:
+            assert schema.get("type") == "object", f"root type missing for {name}"
+            walk(schema, name, root=True)
+
+    assert_compatible([(tool.name, tool.inputSchema) for tool in tools])
+
+    compat_core = make_core()
+    compat_mcp, compat_pool = build_mcp(compat_core, profile="full", compat_v1=True)
+    try:
+        compat_tools = asyncio.run(compat_mcp.list_tools())
+    finally:
+        compat_pool.shutdown()
+    assert "surfaces" in {tool.name for tool in compat_tools}
+    assert_compatible([(tool.name, tool.inputSchema) for tool in compat_tools])
 
 
 def test_compact_open_keeps_one_next_hint_at_envelope_level() -> None:
@@ -166,15 +181,29 @@ def test_enabled_click_at_policy_still_does_not_advertise_web_coordinate_action(
 
 
 
-def test_act_rejects_action_and_actions_together() -> None:
+def test_act_missing_and_conflicting_inputs_include_retry_recovery() -> None:
     core = make_core()
     mcp, pool = build_mcp(core, profile="full")
     try:
-        result = asyncio.run(mcp.call_tool("act", {"action": {"op": "back"}, "actions": [{"op": "back"}]}))
+        missing_result = asyncio.run(mcp.call_tool("act", {}))
+        both_result = asyncio.run(mcp.call_tool("act", {"action": {"op": "back"}, "actions": [{"op": "back"}]}))
     finally:
         pool.shutdown()
-    blocks = result[0] if isinstance(result, tuple) else result
-    text = blocks[0].text
-    envelope = json.loads(text)
-    assert envelope["error"]["code"] == "invalid_argument"
-    assert "not both" in envelope["error"]["detail"]
+
+    envelopes = []
+    for result in (missing_result, both_result):
+        blocks = result[0] if isinstance(result, tuple) else result
+        envelopes.append(json.loads(blocks[0].text))
+
+    assert envelopes[0]["error"]["detail"] == "pass one action object or an actions batch"
+    assert envelopes[1]["error"]["detail"] == "pass either action or actions, not both"
+    for envelope in envelopes:
+        assert envelope["surface"] == "" and envelope["revision"] == 0
+        assert envelope["error"]["code"] == "invalid_argument"
+        recovery = envelope["error"]["recovery"]
+        assert recovery["dispatched"] is False
+        single = recovery["retry"]["single"]
+        batch = recovery["retry"]["batch"]
+        assert single == {"tool": "act", "arguments": {"action": {"op": "click", "ref": "<ref from snapshot>"}}}
+        assert batch == {"tool": "act", "arguments": {"actions": [{"op": "click", "ref": "<ref from snapshot>"}]}}
+        assert "operations" in envelope["error"]["valid_options"]

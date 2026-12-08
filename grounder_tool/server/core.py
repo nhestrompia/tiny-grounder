@@ -422,12 +422,12 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             public_frame = dict(coordinate_frame)
             public_frame.pop("image_size", None)
             units = coordinate_frame.get("units", "viewport units")
-            if not full_window:
-                coordinate_use = "cropped element read; does not authorize click_at (take a full screenshot for click_at)"
-            elif not isinstance(adapter, DesktopAdapter):
+            if not isinstance(adapter, DesktopAdapter):
                 coordinate_use = "visual read only; act with refs"
             elif not self.safety_policy.allow_desktop_click_at:
                 coordinate_use = "visual read only; desktop click_at is disabled by policy"
+            elif not full_window:
+                coordinate_use = "cropped element read; does not authorize click_at (take a full screenshot for click_at)"
             else:
                 coordinate_use = f"click_at uses {units} within coordinate_frame.viewport; divide image pixels by image.scale"
             data = {
@@ -665,15 +665,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         desktop_click_at = spec["op"] == "click_at" and isinstance(adapter, DesktopAdapter)
         if spec["op"] == "click_at" and not desktop_click_at:
             raise ServerError("unsupported", "click_at is desktop-only; use a ref from snapshot/find")
-        if spec["op"] == "click_at" and not self.safety_policy.allow_desktop_click_at:
-            raise ServerError("risky_action", "click_at is disabled by policy")
         if desktop_click_at:
             self._validate_desktop_click_at(state, revision, spec)
         if not adapter.capabilities.get(spec["op"]):
             raise ServerError("unsupported", f"adapter {adapter.name} does not implement {spec['op']}")
         spec, node, resolution = self._resolve_action_target(state, adapter, before_page, spec, strict_refs=strict_refs)
-        if spec["op"] == "click_at" and not desktop_click_at:
-            self._validate_click_at(state, revision, spec)
         self._validate_action_target(spec, resolution)
         self._remember_action_secrets(state, adapter, spec, resolution)
         return state, spec, before_page, adapter, node, resolution

@@ -568,6 +568,20 @@ def test_web_click_at_is_refused_by_default_policy(web_core, nav_server):
     assert "desktop-only" in result["error"]["detail"]
 
 
+def test_cropped_web_screenshot_image_is_visual_only(web_core, nav_server):
+    open_home(web_core, nav_server)
+    snap = web_core.snapshot()
+    assert "error" not in snap, snap
+    ref = snap["data"]["navigation"][0]["ref"]
+    surface = snap["surface"]
+    envelope, _image, _mime = web_core.screenshot_image(surface, ref)
+    assert "error" not in envelope, envelope
+    assert envelope["data"]["coordinate_frame"]["scope"] == "element"
+    assert envelope["data"]["coordinate_use"] == "visual read only; act with refs"
+    state = web_core.states[surface]
+    assert state.image_revision is None and state.image_frame is None
+
+
 def test_web_click_at_refused_and_screenshot_never_authorizes_when_policy_enabled(nav_server):
     policy = dataclasses.replace(SafetyPolicy.default(), allow_desktop_click_at=True)
     adapter = WebAdapter(headless=True, settle_ms=20, safety_policy=policy)

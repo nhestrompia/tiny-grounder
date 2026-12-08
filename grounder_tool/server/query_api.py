@@ -100,6 +100,8 @@ class QueryOperationsMixin:
         scheme = urlparse(href).scheme
         if href and scheme and scheme not in self.allowed_schemes:
             raise ServerError("navigation_refused", f"pager navigates to disallowed scheme {scheme!r}")
+        state.image_revision = None
+        state.image_frame = None
         adapter.dispatch(state.id, {"op": "click"}, element.node_id)
 
     def _click_collection_next(self, state: SurfaceState, page: Page, collection: Collection) -> None:

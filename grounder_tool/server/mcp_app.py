@@ -28,6 +28,7 @@ from pydantic import Field
 from grounder_tool.server.bench import BenchRecorder
 from grounder_tool.server.binder import GoalContext, binder_from_spec
 from grounder_tool.server import compat_v1 as compat_v1_ops
+from grounder_tool.server.adapter import DesktopAdapter
 from grounder_tool.server.completion import normalise_done
 from grounder_tool.server.core import GrounderCore, Safety
 from grounder_tool.server.errors import DONE_ARGUMENT_CONFLICT, ServerError
@@ -125,6 +126,23 @@ def done_result_schema() -> dict[str, Any]:
     }
 
 
+def act_shape_error(detail: str) -> ServerError:
+    """Build the no-dispatch recovery for malformed action/actions tool input."""
+    click = {"op": "click", "ref": "<ref from snapshot>"}
+    return ServerError(
+        "invalid_argument",
+        detail,
+        {
+            "action": "pass exactly one of action or actions",
+            "dispatched": False,
+            "retry": {
+                "single": {"tool": "act", "arguments": {"action": dict(click)}},
+                "batch": {"tool": "act", "arguments": {"actions": [dict(click)]}},
+            },
+        },
+    )
+
+
 CHECK_KEYS = ("url_contains", "url_regex", "text_contains", "text_not_contains", "text_regex")
 
 
@@ -132,7 +150,7 @@ def dumps(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
-def compact_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
+def compact_input_schema(schema: dict[str, Any], *, root: bool = False) -> dict[str, Any]:
     """Remove schema metadata that does not change valid model calls."""
     if isinstance(schema, list):
         return [compact_input_schema(item) for item in schema]
@@ -144,7 +162,7 @@ def compact_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
             continue
         if key == "anyOf" and isinstance(value, list):
             options = [compact_input_schema(item) for item in value if item != {"type": "null"}]
-            merged = {k: v for k, v in schema.items() if k not in {"anyOf", "title"} and not (k == "default" and v is None)}
+            merged = {k: v for k, v in schema.items() if k not in {"anyOf", "title"}}
             if len(options) == 1:
                 merged.update(options[0])
             # Multi-type unions cannot be represented in OpenAPI 3.0 protobuf schemas. Advertise the
@@ -153,10 +171,12 @@ def compact_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
         if key in {"oneOf", "allOf"}:
             continue
         out[key] = compact_input_schema(value)
-    if out.get("type") == "object" and not out.get("properties"):
+    if not root and out.get("type") == "object" and not out.get("properties"):
         # OpenAPI protobuf translators treat a bare object as an empty schema in inconsistent ways.
         # Leave permissive free-form values untyped instead.
         out.pop("type", None)
+        if out.get("properties") == {}:
+            out.pop("properties", None)
     return out
 
 
@@ -231,11 +251,11 @@ def build_mcp(
     ) -> str:
         args = {"action": action, "actions": actions, "detail": detail}
         if action is not None and actions is not None:
-            error = ServerError("invalid_argument", "pass either action or actions, not both")
-            return invoke("act", core._error_envelope, args, "", error)
+            error = act_shape_error("pass either action or actions, not both")
+            return invoke("act", core._error_envelope, args, "", error, tool="act", arguments=args)
         if action is None and actions is None:
-            error = ServerError("invalid_argument", "pass one action object or an actions batch")
-            return invoke("act", core._error_envelope, args, "", error)
+            error = act_shape_error("pass one action object or an actions batch")
+            return invoke("act", core._error_envelope, args, "", error, tool="act", arguments=args)
         effective = actions if actions is not None else action
         return invoke("act", core.act, args, effective, detail)
 
@@ -426,11 +446,15 @@ def build_mcp(
         mcp.add_tool(fn, name=name, description=description, **unstructured)
         tool = mcp._tool_manager.get_tool(name)
         if tool is not None:
-            tool.parameters = compact_input_schema(tool.parameters)
+            tool.parameters = compact_input_schema(tool.parameters, root=True)
             if fn is act_inferred_ref:
                 operations = [
                     op for op in ACTION_OPERATIONS
-                    if any(getattr(adapter, "capabilities", {}).get(op) for adapter in core.adapters.values())
+                    if any(
+                        getattr(adapter, "capabilities", {}).get(op)
+                        and (op != "click_at" or isinstance(adapter, DesktopAdapter))
+                        for adapter in core.adapters.values()
+                    )
                 ]
                 if not core.safety_policy.allow_desktop_click_at:
                     operations = [op for op in operations if op != "click_at"]

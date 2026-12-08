@@ -52,7 +52,7 @@ WEB_CAPABILITIES: dict[str, bool] = {
 }
 
 CAPABILITY_NOTES: dict[str, str] = {
-    "frames": "same-origin frames are extracted; coordinate input inside nested frames is best-effort",
+    "frames": "same-origin frames are extracted; actions inside frames use refs rather than coordinates",
 }
 
 
