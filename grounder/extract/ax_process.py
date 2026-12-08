@@ -70,18 +70,39 @@ class AXHelper:
 
     def _spawn_locked(self) -> subprocess.Popen[bytes]:
         self._kill_locked()
+        timing_enabled = os.environ.get("AXDUMP_ACT_TIMING") == "1"
         proc = subprocess.Popen(
             [str(self.binary), "--stdio"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
+            # act phase timing arrives as JSON lines on stderr when AXDUMP_ACT_TIMING=1; otherwise
+            # the pipe stays silent and the drain thread costs nothing beyond its spawn.
+            stderr=subprocess.PIPE if timing_enabled else subprocess.DEVNULL,
             bufsize=0,
         )
         self._proc = proc
+        if timing_enabled and proc.stderr is not None:
+            self._start_timing_drain(proc.stderr)
         assert proc.stdin is not None and proc.stdout is not None
         os.set_blocking(proc.stdin.fileno(), False)
         os.set_blocking(proc.stdout.fileno(), False)
         return proc
+
+    def _start_timing_drain(self, stream) -> None:
+        """Collect act_timing JSON lines off stderr on a daemon thread so the pipe never fills."""
+        def drain() -> None:
+            for raw in iter(stream.readline, b""):
+                try:
+                    payload = json.loads(raw)
+                except ValueError:
+                    continue
+                timing = payload.get("act_timing") if isinstance(payload, dict) else None
+                if isinstance(timing, dict):
+                    with self._lock:
+                        self.act_timings.append(timing)
+
+        self.act_timings = getattr(self, "act_timings", [])
+        threading.Thread(target=drain, daemon=True).start()
 
     # -- framed I/O ----------------------------------------------------------
 
@@ -153,17 +174,26 @@ class AXHelper:
 
     def run(self, target: list[str], binary: Path = AXDUMP, timeout: float = 30.0) -> dict[str, Any]:
         """Run one request through the persistent helper, falling back to a one-shot where safe."""
+        result, _metadata = self.run_detailed(target, binary=binary, timeout=timeout)
+        return result
+
+    def run_detailed(self, target: list[str], binary: Path = AXDUMP, timeout: float = 30.0) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Run one request and return `(result, helper metadata)`.
+
+        The metadata side channel carries cache generation/hit information without changing the JSON schema
+        of the underlying dump or action result. One-shot fallbacks have no persistent cache metadata.
+        """
         binary = binary or self.binary
         if binary != self.binary:
             # A caller overriding the binary gets the one-shot path; the helper is bound to its own binary.
-            return run_axdump(target, binary, timeout)
+            return run_axdump(target, binary, timeout), {}
         is_action = "--act" in target
         with self._lock:
             proc = self._proc if self._proc is not None and self._proc.poll() is None else None
             if proc is None:
                 proc = self._start_helper_locked(timeout)
             if proc is None:
-                return run_axdump(target, binary, timeout)
+                return run_axdump(target, binary, timeout), {}
 
             payload = json.dumps(target).encode("utf-8") + b"\n"
             deadline = time.monotonic() + timeout
@@ -188,9 +218,10 @@ class AXHelper:
                     ) from exc
                 # Nothing of this request reached the helper (or the operation is read-only), so a single
                 # one-shot retry cannot repeat a mutation.
-                return run_axdump(target, binary, timeout)
+                return run_axdump(target, binary, timeout), {}
 
             if reply["ok"] is True:
-                return reply["result"]
+                metadata = reply.get("cache")
+                return reply["result"], dict(metadata) if isinstance(metadata, dict) else {}
             # Ordinary structured application error: the helper is healthy and stays alive.
-            raise AxdumpError(reply["error"], reply["code"])
+            raise AxdumpError(reply["error"], reply["code"], pre_dispatch=reply.get("pre_dispatch") is True)

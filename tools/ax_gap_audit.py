@@ -626,8 +626,8 @@ def mail_configured() -> bool | None:
 
 def axdump_once(axdump: Path, app: str, timeout: float, manual: bool = False) -> tuple[dict[str, Any] | None, str]:
     args = [str(axdump), "--app", app, "--timeout", str(timeout)]
-    if manual:
-        args.append("--manual-accessibility")
+    # axdump enables AXManualAccessibility by default; the default-state measurement must opt out.
+    args.append("--manual-accessibility" if manual else "--no-manual-accessibility")
     started = time.perf_counter()
     try:
         proc = run_process(args, timeout + 4)
@@ -659,8 +659,8 @@ def wait_for_dump(axdump: Path, app: str, timeout: float, manual: bool = False, 
 
 def window_info(axdump: Path, app: str, manual: bool = False) -> dict[str, Any]:
     args = [str(axdump), "--app", app, "--timeout", "3", "--act", "window-info"]
-    if manual:
-        args.append("--manual-accessibility")
+    # axdump enables AXManualAccessibility by default; the default-state measurement must opt out.
+    args.append("--manual-accessibility" if manual else "--no-manual-accessibility")
     proc = run_process(args, 8)
     if proc.returncode != 0:
         raise LiveAuditError(proc.stderr.strip() or f"window-info exited with {proc.returncode}")

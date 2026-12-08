@@ -10,7 +10,6 @@ import sys
 import tempfile
 import time
 from contextlib import ExitStack, contextmanager, suppress
-from functools import partial
 from pathlib import Path
 from typing import ClassVar
 
@@ -629,8 +628,8 @@ def prepare_desktop(task: Task, axdump: Path | None, fixture: Path | None):
 
 class ScopedAX(AXAdapter):
     def __init__(self, targets: tuple[Target, ...], binary: Path):
-        super().__init__(dumper=partial(dump_page, binary=binary),
-                         action_runner=partial(run_ax_action, binary=binary))
+        # No injected one-shot runners: extraction and actions share AXAdapter's persistent axdump helper.
+        super().__init__(axdump_binary=binary)
         self.targets = {self._register(target.app, target.title, target.pid): target for target in targets}
 
     def open_target(self, kind, target, disposition="current"):
@@ -703,10 +702,7 @@ class ScopedUIA(UIAutomationAdapter):
         if target is None or action.get("target_app") or action.get("app"):
             raise AdapterError("unsupported", "Cross-app actions are disabled for the canary.")
         op = action.get("op")
-        node = None
-        if node_id:
-            page = self.snapshot(surface)
-            node = next((node for node in page.elements if node.node_id == node_id), None)
+        node = self._element_for_action(surface, node_id) if node_id else None
         label = node.text.casefold() if node else ""
         if target.read_only and op not in {"focus", "scroll"} and (
             label not in {"about", "system"} or op not in {"click", "select"}

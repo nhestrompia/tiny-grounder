@@ -20,9 +20,12 @@ SCREENSHOT_RETENTION_LIMIT = 16
 class AdapterError(Exception):
     """A live adapter operation failed. `code` is stable enough for the core to return to clients."""
 
-    def __init__(self, code: str, detail: str) -> None:
+    def __init__(self, code: str, detail: str, pre_dispatch: bool = False) -> None:
         self.code = code
         self.detail = detail
+        # True only when the adapter proves the failure happened before any mutation: the action
+        # deterministically never dispatched. Everything else keeps "dispatched unknown" semantics.
+        self.pre_dispatch = pre_dispatch
         super().__init__(f"{code}: {detail}")
 
 
