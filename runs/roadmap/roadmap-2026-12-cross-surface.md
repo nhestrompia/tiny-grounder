@@ -114,3 +114,18 @@ before acceptance.
 - **Catalog LLM labelling: paused** at 52 of 213 prompts. The completed responses are frozen as a future evaluation
   slice. ESCI covers e-commerce supervision if needed.
 - **Multi-head model suites, from-scratch pretraining, and Magento-specific heuristics: stopped.**
+
+## Decision log
+
+### 2026-12-08: text relevance scorer stopped for web (kill gates 1 and 2)
+
+- **Offline gate (gate 2): FAIL three times.**
+  - Zero-shot Ettin and MiniLM (`relevance-probe.md`).
+  - Fine-tuned Ettin v1 with a rules-first gate (`relevance-finetune.md`).
+  - Score fusion on v1 and a retrained v2 on 8,048 two-family queries (`relevance-finetune-v2.md`). No call site reached +8 pts. `open` came closest at +4.4.
+- **Oracle gate (gate 1): FAIL** on the 5-task web canary (`canary-run-2-oracle.md`).
+  - A perfect relevance scorer gave Sonnet no change and Gemini 17% fewer tokens and less time.
+  - GPT oracle attempts lost on the `done` answer/result bug, which confounds that family.
+  - Canary run 1 had zero failures from missing structure, budget compression or paraphrase misses.
+- **Shipped instead:** deterministic Exact + BM25 ranking (paraphrase recall@5 28% → 51% on the probe). The model code stays opt-in behind `TINY_GROUNDER_RELEVANCE_MODEL` and is off by default.
+- **Next model bet:** the Phase 3 visual AX-gap detector. It is gated on the macOS and Windows canary failure mix: missing structure must account for at least 15% of desktop failures.
