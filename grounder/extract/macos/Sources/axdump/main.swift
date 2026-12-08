@@ -806,6 +806,10 @@ final class LiveAXProvider: AXNodeProvider {
     func nodeHash(_ node: AnyObject) -> Int {
         Int(bitPattern: CFHash(node))
     }
+
+    func isNode(_ value: Any) -> Bool {
+        CFGetTypeID(value as CFTypeRef) == AXUIElementGetTypeID()
+    }
 }
 
 // MARK: collections

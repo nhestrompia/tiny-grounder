@@ -11,6 +11,9 @@ public protocol AXNodeProvider: AnyObject {
     func batchRead(_ node: AnyObject, names: [String]) -> [String: Any]
     func nodeEquals(_ a: AnyObject, _ b: AnyObject) -> Bool
     func nodeHash(_ node: AnyObject) -> Int
+    /// True only for values that are themselves AX nodes (an AXUIElement in production); arrays,
+    /// AXValue geometry and other CF values must never be treated as nodes.
+    func isNode(_ value: Any) -> Bool
 }
 
 public enum NodeAttrs {
@@ -111,10 +114,11 @@ public final class CollectionExtractor {
         if let value = raw as? String { return value }
         if let value = raw as? NSAttributedString { return value.string }
         if let value = raw as? NSNumber { return value.stringValue }
-        if let element = raw as? AnyObject, !(raw is NSNumber) && !(raw is NSString) {
-            let target = attrsOf(element)
-            if let title = NodeAttrs.string(target, "AXTitle") { return title }
-            return NodeAttrs.valueString(valueMergedAttrs(element), "AXValue")
+        if provider.isNode(raw) {
+            // Base axdump: string(title) ?? string(value) on the referenced element, one level deep.
+            let element = raw as AnyObject
+            if let title = NodeAttrs.string(attrsOf(element), "AXTitle") { return title }
+            return NodeAttrs.string(valueMergedAttrs(element), "AXValue")
         }
         return nil
     }

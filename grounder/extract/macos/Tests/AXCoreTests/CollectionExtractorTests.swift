@@ -25,6 +25,7 @@ final class FakeProvider: AXNodeProvider {
 
     func nodeEquals(_ a: AnyObject, _ b: AnyObject) -> Bool { a === b }
     func nodeHash(_ node: AnyObject) -> Int { ObjectIdentifier(node).hashValue }
+    func isNode(_ value: Any) -> Bool { value is FakeNode }
 }
 
 private func fakeStatic(_ text: String, position: [Double] = [0, 0], size: [Double] = [80, 20]) -> FakeNode {
@@ -184,5 +185,18 @@ extension CollectionExtractorTests {
         let cell = FakeNode(["AXRole": "AXCell", "AXChildren": [group1]])
         let extractor = makeExtractor(provider)
         XCTAssertEqual(extractor.cellText(cell), "via reference scalar wins")
+    }
+
+    func testNonElementReferenceValuesAreNotResolvedAsNodes() {
+        let provider = FakeProvider()
+        let extractor = makeExtractor(provider)
+        // An array (or other non-node CF value) in AXValue must not be treated as an element reference.
+        let arrayValued = ["AXValue": [FakeNode(["AXRole": "AXStaticText", "AXTitle": "x"])]] as [String: Any]
+        XCTAssertNil(extractor.resolvedValueString(arrayValued, "AXValue"))
+        // Base semantics: the referenced element's AXTitle, else its AXValue only when it is a string.
+        let numericTarget = FakeNode(["AXRole": "AXStaticText", "AXValue": NSNumber(value: 3)])
+        XCTAssertNil(extractor.resolvedValueString(["AXValue": numericTarget], "AXValue"))
+        let titled = FakeNode(["AXRole": "AXStaticText", "AXTitle": "Ref title", "AXValue": "v"])
+        XCTAssertEqual(extractor.resolvedValueString(["AXValue": titled], "AXValue"), "Ref title")
     }
 }
