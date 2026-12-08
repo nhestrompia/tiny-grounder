@@ -106,6 +106,26 @@ def _compact_row_links(data: dict[str, Any]) -> list[dict[str, Any]]:
     return compact
 
 
+def _project_binding_rows(binding: dict[str, Any], row_keys: list[Any]) -> dict[str, Any]:
+    """Attach projected row positions so compact consumers need neither verbose row_keys nor positional guesses."""
+    projected = {
+        str(key): index for index, key in enumerate(row_keys)
+        if not isinstance(key, list)
+    }
+    out = dict(binding)
+    for section in ("matches", "excluded_sample", "abstained_sample"):
+        entries = []
+        for entry in binding.get(section) or []:
+            item = dict(entry)
+            index = projected.get(str(item.get("row_key") or ""))
+            if index is not None:
+                item["row"] = index
+            entries.append(item)
+        if entries:
+            out[section] = entries
+    return out
+
+
 def compact_query_data(data: dict[str, Any]) -> dict[str, Any]:
     """Project a query result to the operational default while `detail="full"` retains diagnostics."""
     full_coverage = dict(data.get("coverage") or {})
@@ -164,6 +184,8 @@ def compact_query_data(data: dict[str, Any]) -> dict[str, Any]:
         compact["measure_meta"] = data["measure_meta"]
     if _present(data.get("continuation_hint")):
         compact["continuation_hint"] = data["continuation_hint"]
+    if isinstance(compact.get("binding"), dict):
+        compact["binding"] = _project_binding_rows(compact["binding"], data.get("row_keys") or [])
     row_links = _compact_row_links(data)
     if row_links:
         compact["row_links"] = row_links
@@ -593,16 +615,17 @@ class QueryOperationsMixin:
         subgoal: str = "",
         population_time_budget_seconds: float = DEFAULT_POPULATION_TIME_BUDGET_SECONDS,
         detail: str = "full",
-        use_static_index: bool = False,
+        use_static_index: bool | None = None,
         static_max_pages: int | None = None,
         max_pages_explicit: bool = True,
     ) -> dict[str, Any]:
+        resolved_static_index = max_pages >= DEFAULT_TRAVERSE_MAX_PAGES if use_static_index is None else bool(use_static_index)
         request = QueryRequest(
             surface, collection, columns, where, group_by, measures, sort,
             limit, scope, cursor, max_pages, collection_match, subgoal=subgoal,
             population_time_budget_seconds=population_time_budget_seconds,
             detail=detail,
-            use_static_index=use_static_index,
+            use_static_index=resolved_static_index,
             static_max_pages=static_max_pages,
             max_pages_explicit=max_pages_explicit,
         )
@@ -620,16 +643,17 @@ class QueryOperationsMixin:
         population_time_budget_seconds: float = DEFAULT_POPULATION_TIME_BUDGET_SECONDS,
         cursor: str | None = None,
         detail: str = "full",
-        use_static_index: bool = False,
+        use_static_index: bool | None = None,
         static_max_pages: int | None = None,
         max_pages_explicit: bool = True,
     ) -> dict[str, Any]:
+        resolved_static_index = max_pages >= DEFAULT_TRAVERSE_MAX_PAGES if use_static_index is None else bool(use_static_index)
         request = QueryRequest(
             surface, collection, None, None, None, None, None,
             None, scope, cursor, max_pages, collection_match, sql, subgoal,
             population_time_budget_seconds=population_time_budget_seconds,
             detail=detail,
-            use_static_index=use_static_index,
+            use_static_index=resolved_static_index,
             static_max_pages=static_max_pages,
             max_pages_explicit=max_pages_explicit,
         )

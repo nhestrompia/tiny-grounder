@@ -644,3 +644,36 @@ def test_core_read_rows_full_detail_round_trips_diagnostics():
     assert "population" in out["data"]
     assert "answerability" in out["data"]
     core.close()
+
+
+def test_compact_binding_verdicts_include_projected_row_positions():
+    from grounder_tool.server.binder import BindingResult, RowVerdict
+
+    class DummyBinder:
+        def bind(self, request):
+            return BindingResult(
+                False,
+                rows=[
+                    RowVerdict("r1", True, 0.9, "test_include"),
+                    RowVerdict("r2", False, 0.8, "test_exclude"),
+                    RowVerdict("r3", False, 0.1, "test_abstain", abstain=True),
+                ],
+            )
+
+    rows = [row("r1", "Alice", 10), row("r2", "Bob", 20), row("r3", "Cara", 30)]
+    page = grid_page("", rows, total=3)
+    page.collections[0].coverage["complete"] = True
+    page.collections[0].pager = None
+    core = GrounderCore(ScriptedAdapter([page]))
+    core.binder = DummyBinder()
+    out = core.read_rows("grid-1", columns=["customer"], limit=2, subgoal="bind rows")
+    assert "error" not in out, out
+    binding = out["data"]["binding"]
+    assert binding["matches"][0]["row_key"] == "r1"
+    assert binding["matches"][0]["row"] == 0
+    assert binding["excluded_sample"][0]["row_key"] == "r2"
+    assert binding["excluded_sample"][0]["row"] == 1
+    assert binding["abstained_sample"][0]["row_key"] == "r3"
+    assert "row" not in binding["abstained_sample"][0]
+    assert "row_keys" not in out["data"]
+    core.close()

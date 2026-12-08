@@ -1,4 +1,4 @@
-# Token cuts phase 0c — review round 2
+# Token cuts phase 0c — review round 3
 
 Offline measurements only. No live/shared-shop benchmark or WebArena TEST data was used. `scripts/measure_token_cuts.py` extracts the real recorded fixtures (`collection_products.html`, `collection_admin_grid.html`, `collection_multipage_page1..3.html`, `agent_form.html`, `desktop/font_book_window.json`, and `uia/explorer_details.json`) and reports exact `tiktoken` counts. The tables below use `cl100k`; the harness also emits `o200k`. “Before” is the archived base commit `7e485c6`; “after” is this working branch. Both sides ran the same harness copy, so changed measurement scenarios are directly comparable.
 
@@ -71,11 +71,14 @@ Timing medians are five-run local measurements and are secondary to the exact-ou
 - Compact query tests now exercise real row links, boundary ties, null counts, unvisited/collapsed rows, source sort/filter, error counts, SQL, aggregates, limits, and code-mode cursor resume.
 - Internal diagnostic tools request `detail="full"` when they consume verbose diagnostics.
 - Compact static error counts use the total number of errors, not only the five-error display cap.
+- Code-mode `rows()` now passes omitted/null `max_pages` through as omitted and lets core validation reject booleans.
+- Compact binder verdicts carry projected row positions, so compact consumers can join verdicts without verbose `row_keys`.
+- Direct `query()`/`sql_query()` compatibility calls restore static indexing by default for default-sized traversals; `read_rows` continues to opt in explicitly.
 
 ## MCP follow-up
 
-`grounder_tool/server/mcp_app.py` remains untouched. To expose full diagnostics, add `detail: str = "compact"` to its `read_rows` wrapper signature, include `"detail": detail` in the argument echo, and pass `detail` as the final positional argument after `population_time_budget_seconds` in the `invoke(..., core.read_rows, ...)` call.
+`grounder_tool/server/mcp_app.py` remains untouched. To expose full diagnostics, add `detail: str = "compact"` to its `read_rows` wrapper signature, include `"detail": detail` in the argument echo, pass `detail` as the final positional argument after `population_time_budget_seconds` in the `invoke(..., core.read_rows, ...)` call, and change the wrapper default to `max_pages: int | None = None` so omitted means full static indexing. Also add this instruction sentence: “Control refs are clickable by default even when `operations` is omitted; `operations` lists only additional or non-default actions. `read_rows` is compact by default; pass `detail="full"` for diagnostic metadata.”
 
 ## Verification
 
-Directly affected regression modules: **115 passed**. Full train-extra suite: `uv run --extra train python -m pytest -q` — **1600 passed, 59 skipped, 1 warning in 407.67s**.
+Directly affected regression modules for round 3: **65 passed**. Full train-extra suite: `uv run --extra train python -m pytest -q` — **1605 passed, 59 skipped, 1 warning in 398.71s**.

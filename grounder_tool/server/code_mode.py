@@ -340,7 +340,7 @@ class _HostBridge:
             limit=options.get("limit"),
             scope=options.get("scope"),
             cursor=options.get("cursor"),
-            max_pages=int(options.get("max_pages", 20)),
+            max_pages=options.get("max_pages"),
             population_time_budget_seconds=float(options.get("population_time_budget_seconds", DEFAULT_POPULATION_TIME_BUDGET_SECONDS)),
             detail=str(options.get("detail") or "compact"),
         )

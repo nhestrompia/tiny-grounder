@@ -170,7 +170,10 @@ def _population_entry(
         resume_attempted_pages = max(1, int(resume.get("next_url_index") or 0) + 1)
         if cached is not None and cached.next_index + 1 >= resume_attempted_pages:
             return cached, True
-        return _entry_from_cursor(resume_key, cursor_state), False
+        entry = _entry_from_cursor(resume_key, cursor_state)
+        if cache is not None:
+            cache.put(entry)
+        return entry, False
     cached = cache.get(key) if cache is not None else None
     if cached is not None:
         return cached, True

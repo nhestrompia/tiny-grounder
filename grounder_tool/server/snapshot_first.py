@@ -560,7 +560,7 @@ class SnapshotOperationsMixin:
         )
         return out, normalized
 
-    def _execute_read_rows(self, state: Any, page: Any, request: dict[str, Any], cursor: str | None, max_pages: int) -> tuple[dict[str, Any], dict[str, Any]]:
+    def _execute_read_rows(self, state: Any, page: Any, request: dict[str, Any], cursor: str | None, max_pages: int | None) -> tuple[dict[str, Any], dict[str, Any]]:
         notes = []
         normalized_max_pages = normalize_max_pages(max_pages, notes)
         max_pages_explicit = normalized_max_pages is not None

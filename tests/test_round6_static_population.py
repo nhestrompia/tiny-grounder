@@ -379,7 +379,7 @@ def test_explicit_page_bound_does_not_mask_static_time_budget(monkeypatch):
     core.close()
 
 
-def test_static_page_bound_counts_successful_pages_when_a_fetch_fails():
+def test_static_page_bound_uses_attempted_pages_when_a_fetch_fails():
     from grounder_tool.server.core import GrounderCore
 
     class FailingAdapter(StaticScriptedAdapter):
@@ -523,3 +523,47 @@ def test_explicit_static_max_pages_above_default_is_honored_and_errors_are_count
 
     unbounded = GrounderCore(StaticScriptedAdapter(static_page_fixture(total=30))).read_rows("Products", columns=["title"], scope="traverse")
     assert unbounded["data"]["coverage"]["pages"] == 30
+
+
+def test_direct_query_and_sql_query_restore_static_indexing_compat_default():
+    from grounder_tool.server.core import GrounderCore
+
+    core = GrounderCore(StaticScriptedAdapter(static_page_fixture(total=25)))
+    structured = core.query("s-1", "Products", columns=["title"], scope="traverse")
+    assert "error" not in structured, structured
+    assert structured["data"]["coverage"]["complete"] is True
+    assert structured["data"]["coverage"]["seen"] == 25
+
+    sql = core.sql_query("s-1", "Products", "SELECT title FROM products", scope="traverse")
+    assert "error" not in sql, sql
+    assert sql["data"]["coverage"]["complete"] is True
+    assert len(sql["data"]["rows"]) == 25
+    core.close()
+
+
+def test_static_compact_error_count_is_uncapped_when_seven_pages_fail():
+    from grounder_tool.server.core import GrounderCore
+
+    class MostlyFailingAdapter(StaticScriptedAdapter):
+        def fetch_static_collections(self, surface, urls, **kwargs):
+            out = super().fetch_static_collections(surface, urls, **kwargs)
+            for item in out:
+                page_no = int(item["url"].rsplit("p=", 1)[1].split("&", 1)[0])
+                if 2 <= page_no <= 8:
+                    item["ok"] = False
+                    item["error"] = "boom"
+                    item["collections"] = []
+            return out
+
+    core = GrounderCore(MostlyFailingAdapter(static_page_fixture(total=10)))
+    out = core.read_rows("Products", columns=["title"], scope="traverse", max_pages=8, detail="full")
+    assert "error" not in out, out
+    static = out["data"]["coverage"]["static_index"]
+    assert len(static["errors"]) == 5
+    assert static["error_count"] == 7
+
+    compact_core = GrounderCore(MostlyFailingAdapter(static_page_fixture(total=10)))
+    compact = compact_core.read_rows("Products", columns=["title"], scope="traverse", max_pages=8)
+    assert compact["data"]["coverage"]["error_count"] == 7
+    core.close()
+    compact_core.close()
