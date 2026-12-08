@@ -86,3 +86,17 @@ def test_gate_rejects_missing_cohorts_and_requires_uncached_routed_latency():
     assert not result["latency_pass"]
     assert result["cohorts"]["literal"]["recall5"]["pass"]
     assert not result["cohorts"]["snapshot_over_budget"]["recall5"]["pass"]
+
+
+def test_parse_queries_filters_label_echoing_agent_style():
+    from tools.label_relevance_v2 import parse_queries
+    rows = parse_queries(
+        '{"queries":[["p","Edit address","Change where mail goes","Where can I update my shipping destination?","Edit address now"]]}',
+        [item("p", "Edit address")],
+        False,
+    )
+    assert rows == [
+        {"query": "Edit address", "id": "p", "style": "literal"},
+        {"query": "Change where mail goes", "id": "p", "style": "paraphrase"},
+        {"query": "Where can I update my shipping destination?", "id": "p", "style": "goal"},
+    ]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -138,6 +139,91 @@ def relevance_passage(candidate: RelevanceCandidate) -> str:
 
 def relevance_enabled() -> bool:
     return bool(os.environ.get('TINY_GROUNDER_RELEVANCE_MODEL'))
+
+
+class FusionConfig(NamedTuple):
+    method: str
+    top_k: int
+    model_weight: float
+    threshold: float
+
+    @classmethod
+    def from_dict(cls, raw: dict) -> 'FusionConfig':
+        config = cls(raw['method'], raw['top_k'], float(raw['model_weight']), float(raw['threshold']))
+        if (config.method not in {'rrf', 'linear'} or type(config.top_k) is not int or config.top_k not in {32, 64}
+                or not 0 < config.model_weight <= 1 or not -1 <= config.threshold <= 1.001):
+            raise ValueError('Invalid relevance fusion configuration.')
+        return config
+
+
+class FusionPlan(NamedTuple):
+    pins: tuple[int, ...]
+    lexical: tuple[int, ...]
+    zero: tuple[int, ...]
+    scores: tuple[Relevance, ...]
+
+    def model_order(self, top_k: int) -> tuple[int, ...]:
+        return self.lexical[:top_k] + self.zero
+
+
+def plan_fusion(query: str, candidates: Sequence[RelevanceCandidate], *,
+                pins: Sequence[int] = ()) -> FusionPlan:
+    scores = tuple(RelevanceQuery(query).score([(c.label, c.context) for c in candidates]))
+    pinned = tuple(dict.fromkeys((*pins, *(i for i, score in enumerate(scores) if score.tier == 3))))
+    excluded = set(pinned)
+    lexical = tuple(sorted((i for i, s in enumerate(scores) if s.bm25 > 0 and i not in excluded),
+                           key=lambda i: -scores[i].bm25))
+    zero = tuple(i for i, s in enumerate(scores) if s.bm25 == 0 and i not in excluded)
+    return FusionPlan(pinned, lexical, zero, scores)
+
+
+def fuse_relevance(plan: FusionPlan, ranked: Sequence[tuple[int, float]], config: FusionConfig
+                   ) -> list[tuple[int, float | None]]:
+    shortlist = plan.lexical[:config.top_k]
+    signal = [(i, score) for i, score in ranked if score >= config.threshold]
+    if not signal:
+        return []
+    lexical = {i: (1 / (60 + rank) if config.method == 'rrf' else plan.scores[i].bm25 / (1 + plan.scores[i].bm25))
+               for rank, i in enumerate(shortlist, 1)}
+    model = {i: (1 / (60 + rank) if config.method == 'rrf' else (score - config.threshold) / max(1e-6, 1 - config.threshold))
+             for rank, (i, score) in enumerate(signal, 1)}
+    scores = dict(signal)
+    order = sorted(dict.fromkeys((*shortlist, *model)),
+                   key=lambda i: -((1 - config.model_weight) * lexical.get(i, 0.0)
+                                   + config.model_weight * model.get(i, 0.0)))
+    return [(i, None) for i in plan.pins] + [(i, scores.get(i)) for i in order]
+
+
+@lru_cache(maxsize=1)
+def _configured_fusion(path: str) -> FusionConfig | None:
+    try:
+        data = json.loads((Path(path) / 'relevance.json').read_text())
+        raw = data.get('fusion') if isinstance(data, dict) else None
+        return FusionConfig.from_dict(raw) if raw is not None else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def relevance_fusion_enabled() -> bool:
+    path = os.environ.get('TINY_GROUNDER_RELEVANCE_MODEL')
+    return bool(path and _configured_fusion(path) is not None)
+
+
+def rerank_fusion(query: str, candidates: Sequence[RelevanceCandidate], *,
+                  pins: Sequence[int] = (), revision: tuple[str, int] | None = None
+                  ) -> list[tuple[int, float | None]]:
+    path = os.environ.get('TINY_GROUNDER_RELEVANCE_MODEL')
+    if not path or not (config := _configured_fusion(path)) or not normalized_label(query):
+        return []
+    try:
+        model = _configured_relevance_model(path)
+        if model is None:
+            return []
+        plan = plan_fusion(query, candidates, pins=pins)
+        return fuse_relevance(plan, model.score_all(query, candidates, plan.model_order(config.top_k), revision), config)
+    except Exception:
+        logger.exception('Relevance fusion failed; using deterministic ranking.')
+        return []
 
 
 @lru_cache(maxsize=1)

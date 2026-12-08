@@ -122,7 +122,9 @@ def test_bootstrap_pins_and_verifies_only_official_artifacts() -> None:
 
 
 def test_generated_key_directory_is_gitignored() -> None:
-    assert "/runs/" in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert subprocess.run(["git", "check-ignore", "--no-index", "-q", "--", "runs/windows/ssh/id_ed25519"], cwd=ROOT).returncode == 0
+    assert subprocess.run(["git", "check-ignore", "--no-index", "-q", "--", "runs/relevance-finetune-v2/captures/attempts.jsonl"], cwd=ROOT).returncode == 0
+    assert subprocess.run(["git", "check-ignore", "--no-index", "-q", "--", "runs/roadmap/relevance-finetune-v2.md"], cwd=ROOT).returncode == 1
 
 
 @utm_artifact

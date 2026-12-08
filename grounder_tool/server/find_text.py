@@ -6,7 +6,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from grounder.records import Collection, Element, Page, Row
-from grounder_tool.relevance import RelevanceCandidate, RelevanceQuery, relevance_enabled, rerank_relevance
+from grounder_tool.relevance import (
+    RelevanceCandidate,
+    RelevanceQuery,
+    relevance_enabled,
+    relevance_fusion_enabled,
+    rerank_fusion,
+    rerank_relevance,
+)
 from grounder_tool.server.destination_match import DiscoveredPath, discover_paths
 from grounder_tool.server.records_view import row_search_text
 from grounder_tool.server.refs import SurfaceState, make_ref, ref_for_element
@@ -181,7 +188,8 @@ def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[s
         ranked = [item for item in ranked if not item[0][0] or item[4] or item[3] > 0]
 
     model_scores: dict[int, float] = {}
-    if use_relevance and not has_strong and not oracle:
+    fusion = use_relevance and relevance_fusion_enabled()
+    if use_relevance and not oracle and (fusion or not has_strong):
         model_candidates = [
             RelevanceCandidate(
                 candidate.label,
@@ -190,30 +198,46 @@ def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[s
             )
             for _key, candidate, _relevance, _tier, _strong in lexical_info
         ]
-        order = [
-            item[0][-1]
-            for item in sorted(
-                lexical_info,
-                key=lambda entry: (entry[0][1], entry[0][2], entry[0][4], entry[0][5], entry[0][6], entry[0][7]),
+        if fusion:
+            pins = [item[0][-1] for item in ranked if item[3] == 3]
+            accepted = rerank_fusion(query_text, model_candidates, pins=pins, revision=(state.id, state.revision))
+        else:
+            order = [
+                item[0][-1]
+                for item in sorted(
+                    lexical_info,
+                    key=lambda entry: (entry[0][1], entry[0][2], entry[0][4], entry[0][5], entry[0][6], entry[0][7]),
+                )
+            ]
+            accepted = rerank_relevance(
+                query_text,
+                model_candidates,
+                order,
+                confident=False,
+                revision=(state.id, state.revision),
             )
-        ]
-        accepted = rerank_relevance(
-            query_text,
-            model_candidates,
-            order,
-            confident=False,
-            revision=(state.id, state.revision),
-        )
         if accepted:
             by_source = {item[0][-1]: item for item in lexical_info}
+            ranked_sources = {item[0][-1] for item in ranked}
             promoted = []
+            seen = set()
             for source_order, score in accepted:
+                if source_order in seen:
+                    continue
                 item = by_source.get(source_order)
                 if item is None:
                     continue
-                model_scores[source_order] = score
+                if fusion and score is None and source_order not in ranked_sources:
+                    continue
+                seen.add(source_order)
+                if fusion:
+                    # Native strong candidates keep their display score and next_call; model-only stays weak.
+                    if score is not None and (not item[4] or source_order not in ranked_sources):
+                        model_scores[source_order] = score
+                else:
+                    model_scores[source_order] = score
                 promoted.append(item)
-            ranked = promoted + [item for item in ranked if item[0][-1] not in model_scores]
+            ranked = promoted + [item for item in ranked if item[0][-1] not in seen]
 
     names = semantic_collection_names(page)
     handles = {collection_id: handle for handle, collection_id in state.handles.items()}

@@ -68,7 +68,16 @@ class RelevanceEncoder:
         order: Sequence[int],
         revision: tuple[str, int] | None = None,
     ) -> list[tuple[int, float]]:
-        indices = list(order[:RELEVANCE_TOP_K])
+        return self.score_all(query, candidates, order[:RELEVANCE_TOP_K], revision)
+
+    def score_all(
+        self,
+        query: str,
+        candidates: Sequence[RelevanceCandidate],
+        order: Sequence[int],
+        revision: tuple[str, int] | None = None,
+    ) -> list[tuple[int, float]]:
+        indices = list(order)
         if not indices:
             return []
         passages = [relevance_passage(candidates[i]) for i in indices]
@@ -80,6 +89,9 @@ class RelevanceEncoder:
                     self._vectors.clear()
                     self._revision = revision
                 cache = self._vectors
+            if len(dict.fromkeys(passages)) > _CACHE_LIMIT:
+                # Oversized requests score through a local scratch without evicting the revision cache.
+                cache = {}
             missing = list(dict.fromkeys(p for p in passages if p not in cache))
             if missing:
                 if len(cache) + len(missing) > _CACHE_LIMIT:

@@ -37,3 +37,26 @@ This experiment keeps its captures, query files, and weights out of git. The ori
 
 The Git reference manuals use the [GPL](https://git-scm.com/site). They are outside the train, validation, and
 evaluation sets. This experiment does not use Mind2Web, ESCI, or WebArena data.
+
+### V2 source allowlist
+
+These terms cover the named source material, not every asset on each site. The
+collector keeps only local UI records. It excludes sign-in, submissions, third-party
+subresources, and pages that the site's robots policy does not allow. It does not
+redistribute the records. The run report lists the sources that passed collection.
+
+| Source | License or reuse terms | Assigned split |
+|---|---|---|
+| Rust, Go, PostgreSQL, Kubernetes, Django, Sphinx, pandas, and Flask docs | See the V1 source entries. V2 assigns its own site splits and does not reuse the V1 fresh test set. | Train |
+| NumPy, SciPy, Matplotlib, and DuckDB docs | [NumPy BSD-3-Clause](https://numpy.org/doc/stable/license.html), [SciPy BSD-3-Clause](https://github.com/scipy/scipy/blob/main/LICENSE.txt), [Matplotlib PSF-based license](https://matplotlib.org/stable/project/license.html), and [DuckDB MIT](https://github.com/duckdb/duckdb/blob/main/LICENSE). | Train |
+| Selected crate docs on docs.rs | MIT or Apache-2.0 crate terms, for Serde, Tokio, Rayon, Clap, Anyhow, Regex, Thiserror, and Reqwest. See the license fields on the [crate listings](https://docs.rs/). | Train |
+| Bootstrap docs and form examples | [CC BY 3.0 for docs and MIT for code](https://getbootstrap.com/docs/5.3/about/license/). | Train |
+| U.S. Web Design System and Digital.gov | [USWDS public domain and CC0](https://designsystem.digital.gov/about/), and [Digital.gov content policy](https://digital.gov/terms/). | Train |
+| U.S. Census, USGS, and NASA | U.S. government material, subject to third-party exceptions. [Census reuse](https://www.census.gov/about/policies/quality/standards/standardg1.html), [USGS copyright](https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits), and [NASA media terms](https://www.nasa.gov/nasa-brand-center/images-and-media/). | Train |
+| GOV.UK | [Open Government Licence v3.0](https://www.gov.uk/help/terms-conditions) unless stated otherwise. Credit: UK Crown. | Train |
+| CodeMirror and Mermaid Live | [CodeMirror MIT](https://github.com/codemirror/website/blob/main/LICENSE), and [Mermaid Live Editor MIT](https://github.com/mermaid-js/mermaid-live-editor/blob/develop/LICENSE). | Train |
+| htmx, National Weather Service, and Astro docs | [htmx BSD-2-Clause](https://github.com/bigskysoftware/htmx/blob/master/LICENSE), [NWS disclaimer](https://www.weather.gov/disclaimer), and [Astro Docs MIT](https://github.com/withastro/docs/blob/main/LICENSE). | Validation |
+| Wikipedia and MDN | See the V1 source entries for both CC BY-SA licenses. V2 uses separate annotations. | Evaluation only |
+| GitHub issue, pull request, and release lists | [GitHub policies](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service). Reuse rights can differ by contributor. No repository license is assumed for user-submitted text. | Evaluation only |
+| Data.gov and OpenStreetMap | [Data.gov reuse](https://data.gov/privacy-policy/), and [OpenStreetMap ODbL and attribution](https://www.openstreetmap.org/copyright). | Evaluation only |
+| Saved repo AX and UIA fixtures | The repository license covers fixture code and original fixture text. Application labels retain their owners' rights. The run does not open live apps or include the secure-field fixture. | By app |
