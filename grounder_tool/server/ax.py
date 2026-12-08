@@ -7,17 +7,23 @@ stale reference instead of acting on whatever happens to occupy the old ordinal 
 
 from __future__ import annotations
 
+import json
+import os
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Iterable
+from functools import partial
 from typing import Any, ClassVar
 
-from grounder.extract.ax import AxdumpError, dump_page, run_ax_action
+from grounder.extract.ax import AXDUMP, AxdumpError, dump_page, run_ax_action
+from grounder.extract.ax_process import AXHelper
 from grounder.records import Element, Page
 from grounder_tool.server.adapter import AdapterError, DesktopAdapter
-from grounder_tool.server.desktop import enforce_desktop_safety, resolve_declared_app
+from grounder_tool.server.desktop import coordinate_target, enforce_coordinate_safety, enforce_desktop_safety, resolve_declared_app
 from grounder_tool.server.safety import CreatedDocumentRegistry, SafetyPolicy
+from grounder_tool.server.visual import load_window_png
 from grounder_tool.server.waits import wait_until
 
 AX_CAPABILITIES: dict[str, bool] = {
@@ -28,7 +34,8 @@ AX_CAPABILITIES: dict[str, bool] = {
     "open_menu": True,
     "open_surface": True,
     "extract": True,
-    "screenshot": False,
+    "screenshot": True,
+    "ocr": True,
     "click": True,
     "type": True,
     "select_option": False,
@@ -51,10 +58,9 @@ AX_OPEN_POLL_INTERVAL_SECONDS = 0.15
 
 AX_CAPABILITY_NOTES: dict[str, str] = {
     "open_document": "macOS can open documents, but document targets are not yet attributed to one safe window",
-    "screenshot": "native screenshot capture is intentionally not wired into the privacy-sensitive adapter yet",
     "select_option": "use select for native rows/items or menu for menu paths; popup option enumeration is not implemented",
     "modal_ownership": "axdump does not yet expose modal ownership",
-    "click_at": "coordinate input is deliberately not exposed on privacy-sensitive native surfaces",
+    "click_at": "coordinate input is gated behind the allow_desktop_click_at safety policy",
 }
 
 
@@ -70,7 +76,8 @@ def _error_from_axdump(exc: AxdumpError) -> AdapterError:
     prefix, sep, rest = detail.partition(":")
     known = {
         "stale_ref", "invalid_bounds", "disabled", "not_actionable", "not_found", "invalid_argument",
-        "unsupported", "unavailable", "action_failed", "password_refused",
+        "unsupported", "unavailable", "action_failed", "password_refused", "timeout", "transport_error",
+        "permission_denied", "image_too_large",
     }
     if sep and prefix in known:
         return AdapterError(prefix, rest.strip() or detail)
@@ -97,14 +104,15 @@ class AXAdapter(DesktopAdapter):
         self,
         *,
         opener: Callable[[str], None] | None = None,
-        dumper: Callable[..., Page] = dump_page,
+        dumper: Callable[..., Page] | None = None,
         action_runner: Callable[..., dict[str, Any]] | None = None,
         declared_apps: Iterable[str] = (),
         open_timeout: float = 5.0,
         safety_policy: SafetyPolicy | None = None,
     ) -> None:
         self.opener = opener
-        self.dumper = dumper
+        self._helper = AXHelper()
+        self.dumper = dumper if dumper is not None else partial(dump_page, runner=self._helper.run)
         self.action_runner = action_runner
         self.declared_apps = {str(app) for app in declared_apps if str(app).strip()}
         self.open_timeout = open_timeout
@@ -113,6 +121,7 @@ class AXAdapter(DesktopAdapter):
         self._last_pages: dict[str, Page] = {}
         self.safety_policy = safety_policy or SafetyPolicy.default()
         self.created_documents = CreatedDocumentRegistry()
+        self.capabilities = dict(self.capabilities, click_at=self.safety_policy.allow_desktop_click_at)
 
     def _open_mac_app(self, app: str) -> None:
         if self.opener is not None:
@@ -275,7 +284,8 @@ class AXAdapter(DesktopAdapter):
         if sys.platform != "darwin":
             raise AdapterError("unsupported", "the AX adapter requires macOS")
         try:
-            return run_ax_action(app, action, node_id=node_id, expected=expected, window_title=window_title, pid=pid)
+            return run_ax_action(app, action, node_id=node_id, expected=expected, window_title=window_title, pid=pid,
+                                 runner=self._helper.run)
         except AxdumpError as exc:
             raise _error_from_axdump(exc) from exc
 
@@ -295,10 +305,22 @@ class AXAdapter(DesktopAdapter):
             window_title=str(info.get("window_title") or ""),
             created_documents=self.created_documents,
         )
+        if op == "click_at":
+            frame, x, y = coordinate_target(action)
+            page = self._last_pages.get(surface) or self.snapshot(surface)
+            enforce_coordinate_safety(
+                page, frame, x, y, self.safety_policy,
+                app=str(info["app"]), window_title=str(info.get("window_title") or ""),
+                created_documents=self.created_documents,
+            )
         target_app = resolve_declared_app(str(info["app"]), action, self.declared_apps)
         before_page = self._last_pages.get(surface)
         before = {"title": before_page.title if before_page else info.get("title", ""), "url": before_page.url if before_page else ""}
         window_title = str(info.get("window_title") or "") if target_app == str(info["app"]) else ""
+        if op == "click_at" and not window_title and before_page is not None and before_page.title:
+            # The Swift side verifies pid/id/bounds/focus regardless; the exact extracted title additionally
+            # prevents acting on an anonymous sibling that happens to be focused.
+            window_title = str(before_page.title)
         pid = int(info["pid"]) if info.get("pid") and target_app == str(info["app"]) else None
         result = self._run_action(target_app, action, node_id, element, window_title, pid)
         if action.get("discard_created_document") is True:
@@ -315,3 +337,114 @@ class AXAdapter(DesktopAdapter):
         page = self._last_pages.get(surface) or self.snapshot(surface)
         element = next((e for e in page.elements if e.node_id == node_id), None)
         return list(element.abs_box) if element is not None else None
+
+    # ---- window-bound visual reads -----------------------------------------------------
+
+    def _window_info(self, surface: str, node_id: str | None = None) -> dict[str, Any]:
+        """Bind the exact capture target through the Swift helper: pid, CG window id, bounds and crop.
+
+        The exact window title is always passed when known — either the registered title or the last
+        extracted one — so a sibling window that happens to become focused is never captured instead.
+        """
+        info = self._surfaces.get(surface)
+        if info is None:
+            raise AdapterError("unknown_surface", f"unknown AX surface {surface!r}")
+        element = self._element_for_action(surface, node_id) if node_id else None
+        window_title = str(info.get("window_title") or "")
+        if not window_title:
+            page = self._last_pages.get(surface)
+            window_title = str(page.title) if page is not None and page.title else ""
+        if not window_title:
+            raise AdapterError(
+                "unavailable",
+                "the exact window title is unknown; refusing to bind a capture target that could be an anonymous sibling",
+            )
+        pid = int(info["pid"]) if info.get("pid") else None
+        result = self._run_action(str(info["app"]), {"op": "window_info"}, node_id, element, window_title, pid)
+        if not isinstance(result.get("window_id"), int) or not isinstance(result.get("bounds"), list):
+            raise AdapterError("action_failed", f"window-info returned an unexpected payload: {result!r}")
+        return result
+
+    @staticmethod
+    def _require_same_window(before: dict[str, Any], after: dict[str, Any]) -> None:
+        same = (
+            before.get("pid") == after.get("pid")
+            and before.get("window_id") == after.get("window_id")
+            and all(abs(float(a) - float(b)) <= 0.5 for a, b in zip(before.get("bounds") or [], after.get("bounds") or []))
+            and len(before.get("bounds") or []) == len(after.get("bounds") or []) == 4
+            and before.get("crop") == after.get("crop")
+        )
+        if not same:
+            raise AdapterError("stale_ref", "the window changed while it was being captured")
+
+    def screenshot(self, surface: str, node_id: str | None = None) -> tuple[bytes, dict[str, Any]]:
+        if sys.platform != "darwin":
+            raise AdapterError("unsupported", "the AX adapter requires macOS")
+        before = self._window_info(surface, node_id)
+        crop = before.get("crop")
+        if node_id is not None and not (isinstance(crop, list) and len(crop) == 4):
+            raise AdapterError("invalid_bounds", "the crop element did not produce a window frame")
+        window_id = int(before["window_id"])
+        pid = int(before["pid"])
+        bounds = [float(v) for v in before["bounds"]]
+        fd, raw_path = tempfile.mkstemp(suffix=".png", prefix="grounder-capture-")
+        os.close(fd)
+        try:
+            try:
+                proc = subprocess.run(
+                    ["/usr/sbin/screencapture", "-x", "-o", "-t", "png", f"-l{window_id}", raw_path],
+                    capture_output=True, text=True, timeout=8,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise AdapterError("timeout", "screencapture did not finish within 8s") from exc
+            if proc.returncode != 0:
+                detail = proc.stderr.strip() or f"exit code {proc.returncode}"
+                raise AdapterError("unavailable", f"screencapture failed for window {window_id}: {detail}")
+            after = self._window_info(surface, node_id)
+            self._require_same_window(before, after)
+            return load_window_png(raw_path, bounds, list(crop) if node_id else None, units="screen_points", pid=pid, window_id=window_id)
+        finally:
+            try:
+                os.unlink(raw_path)
+            except OSError:
+                pass
+
+    def ocr(self, surface: str, node_id: str | None = None) -> dict[str, Any]:
+        if sys.platform != "darwin":
+            raise AdapterError("unsupported", "the AX adapter requires macOS")
+        binary = AXDUMP.parent / "ocrlines"
+        if not binary.exists():
+            raise AdapterError("unsupported", f"{binary} not found: run `swift build -c release` in {binary.parents[2]}")
+        png, frame = self.screenshot(surface, node_id)
+        fd, ocr_path = tempfile.mkstemp(suffix=".png", prefix="grounder-ocr-")
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(png)
+            try:
+                proc = subprocess.run([str(binary), ocr_path], capture_output=True, text=True, timeout=10)
+            except subprocess.TimeoutExpired as exc:
+                raise AdapterError("timeout", "ocrlines did not finish within 10s") from exc
+            if proc.returncode != 0:
+                raise AdapterError("action_failed", f"ocrlines failed: {proc.stderr.strip() or proc.returncode}")
+            try:
+                raw = json.loads(proc.stdout)
+            except json.JSONDecodeError as exc:
+                raise AdapterError("action_failed", "ocrlines returned malformed output") from exc
+        finally:
+            try:
+                os.unlink(ocr_path)
+            except OSError:
+                pass
+        lines = [
+            {"text": str(line.get("text", ""))[:300], "box": line.get("box")}
+            for line in raw.get("lines", [])
+        ]
+        return {
+            "coordinate_frame": frame,
+            "lines": lines[:200],
+            "truncated": len(lines) > 200,
+        }
+
+    def close(self) -> None:
+        self._helper.close()
+        super().close()

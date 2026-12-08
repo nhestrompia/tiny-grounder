@@ -1,7 +1,7 @@
 """Privacy-scoped live macOS AX tests.
 
 The only application targets are the repository-owned GrounderFixture process and one Finder window on a
-project scratch folder. The tests never capture screenshots and skip when the console is locked.
+project scratch folder. The image test captures only the fixture window; tests skip when the console is locked.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import plistlib
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from contextlib import suppress
@@ -30,7 +31,7 @@ from grounder_tool.server import compat_v1
 REPO = Path(__file__).resolve().parents[1]
 RUNS = REPO / "runs" / "desktop-act"
 SCRATCH = RUNS / "scratch"
-LATENCIES = RUNS / "live-action-latencies.json"
+LATENCIES = REPO / "grounder" / "extract" / "macos" / ".build" / "live-action-latencies.json"
 FIXTURE_PACKAGE = REPO / "grounder" / "extract" / "macos" / "Fixtures" / "GrounderFixture"
 FIXTURE_BINARY = FIXTURE_PACKAGE / ".build" / "release" / "GrounderFixture"
 FIXTURE_BUNDLE_BINARY = FIXTURE_PACKAGE / ".build" / "release" / "GrounderFixture.app" / "Contents" / "MacOS" / "GrounderFixture"
@@ -66,7 +67,7 @@ def require_unlocked_console():
 def latency_report():
     data: dict[str, list[float]] = {}
     yield data
-    RUNS.mkdir(parents=True, exist_ok=True)
+    LATENCIES.parent.mkdir(parents=True, exist_ok=True)
     LATENCIES.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
@@ -79,7 +80,7 @@ def fixture_binary() -> Path:
         timeout=FIXTURE_BUILD_TIMEOUT_SECONDS,
     )
     bundle_contents = FIXTURE_BUNDLE_BINARY.parent.parent
-    bundle_contents.mkdir(parents=True, exist_ok=True)
+    FIXTURE_BUNDLE_BINARY.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(FIXTURE_BINARY, FIXTURE_BUNDLE_BINARY)
     shutil.copy2(FIXTURE_INFO_PLIST, bundle_contents / "Info.plist")
     return FIXTURE_BUNDLE_BINARY
@@ -222,6 +223,7 @@ def test_live_finder_selects_scratch_row(latency_report):
             with suppress(Exception):
                 adapter.act(surface, {"op": "focus"}, None)
                 adapter.act(surface, {"op": "menu", "path": ["File", "Close Window"]}, None)
+        core.close()
         for name in names:
             try:
                 (SCRATCH / name).unlink()
@@ -416,4 +418,58 @@ def test_live_fixture_exercises_every_native_action(latency_report, fixture_bina
         exercise_fixture_modal_sheet(core, latency_report, adapter, surface)
         exercise_fixture_menu(core, latency_report, adapter, surface)
     finally:
+        core.close()
+        stop_fixture(proc)
+
+
+def test_live_fixture_window_visual_reads(fixture_binary, monkeypatch):
+    """Fixture-only window capture: full screenshot, element crop and OCR of known visible text.
+
+    Never synthesizes clicks on the host; skips with details when Screen Recording permission is missing.
+    Capture temporaries stay inside the ignored fixture .build tree; adapters remove them after use.
+    """
+    capture_dir = REPO / "grounder" / "extract" / "macos" / ".build" / "test-images"
+    capture_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(capture_dir))
+    proc = launch_fixture(fixture_binary)
+    adapter = AXAdapter(opener=lambda app: None, open_timeout=0.5)
+    core = GrounderCore(adapter)
+    try:
+        surface = adapter.register_process(proc.pid, FIXTURE_APP, FIXTURE_TITLE)
+        ready = wait_for(lambda: snapshot_if(adapter, surface, lambda page: bool(page.elements)), timeout=8)
+        assert ready is not None, "fixture process did not expose its accessible window"
+        wait_stable_snapshot(adapter, surface)
+        shot = core.screenshot(surface)
+        if shot.get("error", {}).get("code") == "permission_denied":
+            pytest.skip(f"screen recording permission is not granted: {shot['error']}")
+        assert "error" not in shot, shot
+        data = shot["data"]
+        assert str(data.get("path", "")).endswith(".png"), data
+        frame = data["coordinate_frame"]
+        assert frame["scope"] == "window"
+        assert frame["pid"] == proc.pid
+        width, height = frame["viewport"]
+        assert width > 0 and height > 0
+
+        page = adapter.snapshot(surface)
+        target = single_element(page, lambda element: element.text == "Open Fixture Sheet", "the sheet button")
+        state = core.states[surface]
+        ref = next((ref for ref, element in state.refs.items() if getattr(element, "node_id", None) == target.node_id), None)
+        assert ref, f"no live ref for {target.node_id}"
+        crop = core.screenshot(surface, ref=ref)
+        if crop.get("error", {}).get("code") == "permission_denied":
+            pytest.skip(f"screen recording permission is not granted: {crop['error']}")
+        assert "error" not in crop, crop
+        crop_frame = crop["data"]["coordinate_frame"]
+        assert crop_frame["scope"] == "element"
+        assert crop_frame["viewport"][0] < width and crop_frame["viewport"][1] < height
+
+        ocr = core.ocr(surface)
+        if ocr.get("error", {}).get("code") == "permission_denied":
+            pytest.skip(f"screen recording permission is not granted: {ocr['error']}")
+        assert "error" not in ocr, ocr
+        lines = [str(line.get("text", "")) for line in ocr["data"]["lines"]]
+        assert any("Open Fixture Sheet" in line for line in lines), f"fixture label missing from OCR lines: {lines!r}"
+    finally:
+        core.close()
         stop_fixture(proc)

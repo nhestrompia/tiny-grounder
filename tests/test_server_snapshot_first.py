@@ -307,7 +307,7 @@ def test_act_infers_surface_revision_and_exact_stale_ref_rebinds(web_core, nav_s
 
 
 def test_mcp_stdio_advertises_snapshot_first_tools_and_executes_end_to_end(nav_server):
-    client = SyncMCP().start()
+    client = SyncMCP(extra_args=("--no-desktop",)).start()
     try:
         tools_future = asyncio.run_coroutine_threadsafe(client.session.list_tools(), client.loop)
         tools = tools_future.result(timeout=10)
@@ -340,7 +340,7 @@ def test_mcp_stdio_advertises_snapshot_first_tools_and_executes_end_to_end(nav_s
 
 
 def test_mcp_compat_v1_keeps_legacy_tool_names(nav_server):
-    client = SyncMCP(extra_args=("--compat-v1",)).start()
+    client = SyncMCP(extra_args=("--compat-v1", "--no-desktop")).start()
     try:
         tools_future = asyncio.run_coroutine_threadsafe(client.session.list_tools(), client.loop)
         tools = tools_future.result(timeout=10)

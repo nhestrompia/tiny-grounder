@@ -2,11 +2,13 @@
 
 ## Snapshot-first tool surface
 
-The MCP server advertises five tools by default, identical across web, AX and UIA because they execute against the shared core rather than adapter branches:
+Web, AX, and UIA use the same MCP actions and reads. The server exposes native visual reads only when the desktop adapter supports them:
 
 - `snapshot(surface?, text?, root?, budget?)` — read the active window/tab as ordered surface identity, navigation landmarks (menus, tabs with selected state, sidebars, category trees), active filters/sort, semantically named collections (visible/total, ready state, fields, one sample row with refs, one executable `read_rows` example) and other controls. No surface argument is required; `text` folds in the old `find`; `root` scopes a subtree. The budget covers the whole reply.
 - `open(destination, view?)` — open a URL/app/window/document, or navigate to a named destination through a bounded (≤6 hop) deterministic search over visible safe navigation edges with menu/hover expansion, loop protection, deterministic arrival verification and at most 3 ambiguity candidates. `view` applies sort/filter settings only through visible safe controls. The receipt reports status, identity+revision, requested predicates vs observed values, path and side effects, active view state, collection readiness/coverage, the first relevant row with a fresh ref and a valid next call.
-- `act(action)` — one discriminated-union action on a ref from the latest snapshot; surface and revision are inferred from the ref and stale refs fail closed.
+- `act(action)` — one discriminated-union action on a ref from the latest snapshot, or an ordered list of 1 to 16 actions on one surface. A batch stops at the first failure or target change, returns per-step receipts plus one final `record_diff`, and never rolls back completed steps; surface and revision are inferred from the ref and stale refs fail closed with strict identity.
+- `screenshot(surface?, ref?, inline?)` — desktop only: capture exactly one registered window, or the element behind a ref, as PNG. Returns a private file path by default; `inline=true` inlines base64 only for images up to 64 KiB.
+- `ocr(surface?, ref?)` — desktop only on macOS: read text lines from the captured window with the bundled Vision helper. Not available on UIA.
 - `read_rows(collection, ...)` — typed row reads (visible preview by default) and aggregates (full-population traversal by default) with forgiving normalization: operator aliases (`=`, `==`, `!=`, `>=`, `<=`, `>`, `<`), measure `count`, and collection resolution by semantic name, label or unique kind. The normalized plan is echoed in the reply.
 - `done(result?)` — validate and acknowledge the terminal result.
 
@@ -48,7 +50,19 @@ AX concepts map directly onto the shared model: `AXTable`/outline rows become co
 | `scroll(ref|page,direction,pages)` | CGEvent scroll after the owning window is raised and verified frontmost |
 | `key(chord)` | CGEvent key chord after the owning window is raised and verified frontmost |
 
+### AX visual reads and coordinate input
+
+`screenshot` captures only the registered window through `screencapture -l<window id>`. The Swift helper checks the process ID, window ID, and bounds before and after capture. The frame reports `units: screen_points`. To convert a screenshot pixel to a click coordinate, use `x = pixel_x * viewport[0] / image_size[0]` and the equivalent formula for `y`. `ocr` runs the bundled Vision `ocrlines` helper and returns text lines with boxes in image pixels. By default, captures go to private temporary files. The server keeps up to 16 files and removes them on close. `inline=true` returns base64 instead for PNGs up to 64 KiB.
+
+`click_at` is disabled unless `--allow-desktop-click-at` (or `allow_desktop_click_at: true` in a policy file) is passed. It requires a fresh full-window screenshot at the exact current revision — crops never authorize coordinates — and is verified against pid, window id, bounds, frontmost application, focused window and occlusion before one CGEvent click is posted without changing focus:
+
+```json
+{"action": {"op": "click_at", "surface": "ax-fixture", "revision": 2, "x": 100, "y": 85}}
+```
+
 Window targets use `App::exact window title` (for example `Finder::scratch`) when a task must constrain action to one window. Opening waits until that exact window is observable rather than treating process launch as proof that the window exists. Internally a caller can also register an already isolated pid with `register_process`; all extraction and action invocations then carry both pid and window title. This avoids falling back to another window of the same application.
+
+Extraction and actions run through one persistent `axdump --stdio` helper process per adapter. If the helper crashes or times out, read-only calls fall back once to a one-shot invocation, but an action whose request bytes were already written is never replayed: the outcome is unknown and the error says so. Malformed protocol frames are treated as transport failures, not healthy responses.
 
 Every element-targeted action revalidates the revisioned ref, then sends the expected AX role/tag, label and screen-space bounds to `axdump`. The helper re-resolves the node in a fresh traversal and fails closed with `stale_ref` or `invalid_bounds` if identity or position changed. After dispatch the shared core performs the same deterministic record diff used for web actions; adapters do not duplicate diff logic. If a successful native action closes its own window, the action result is terminal success with `surface_closed=true` and all prior records reported as removed rather than a spurious extraction error. `crop_bounds` returns `[x, y, width, height]` in screen points with a top-left origin for visual fallback.
 
@@ -93,8 +107,12 @@ The extra uses the official `pywinauto` distribution with a `sys_platform == 'wi
 | `menu(path)` | pywinauto exact `menu_select` with `->` path segments |
 | `focus()` / `focus(ref)` | window/control `set_focus` |
 | `scroll(ref|page,direction,pages)` | UIA scroll support exposed by the control or window |
+| `key(chord)` | validated pywinauto `type_keys` sequence after foreground-focus verification; global chords (Alt+Tab, Ctrl+Esc, Windows/Meta) are refused |
+| `click_at` | policy-gated coordinate click bound to a fresh full-window capture, with foreground and covered-pixel checks |
 
 Live node resolution walks the same filtered preorder and deterministic id allocation as extraction. Before dispatch it checks control type, label and bounds against the referenced element; mismatch is `stale_ref` or `invalid_bounds`. The Windows-only pywinauto import is confined to the live adapter, while `perform_uia_action` is duck-typed and unit-tested with fakes on every platform.
+
+UIA `screenshot` captures one window in a subprocess (`grounder_tool.server.uia_capture`) through GDI `PrintWindow(PW_RENDERFULLCONTENT)` into a ctypes DIB section, validating pid, visibility and bounds before and after — never a desktop grab, so covered pixels of other applications cannot leak into the capture. Some applications render blank or partial content through PrintWindow; that is a known platform limitation and the blank capture is not an error. Frames use `units: screen_pixels`. The Windows capture, coordinate click and key paths are so far exercised only through cross-platform fakes, not on a live Windows VM; the guest checker described below covers the older operations only.
 
 The serialized-tree schema is JSON and intentionally small:
 
@@ -182,9 +200,10 @@ cd grounder/extract/macos/Fixtures/GrounderFixture && swift build -c release
 
 `tests/test_desktop_live.py` uses only this fixture process and a Finder window on `runs/desktop-act/scratch`.
 The live tests exercise focus, type, key, set-checked on checkbox and radio controls, row selection, outline
-expansion, scrolling and a menu action, and write raw end-to-end action timings to
-`runs/desktop-act/live-action-latencies.json`. They skip cleanly when the console is locked, when not on
-macOS, or when the release `axdump` helper is absent.
+expansion, scrolling and a menu action, plus an opt-in fixture-window screenshot/crop/OCR read, and write raw
+end-to-end action timings to the ignored `grounder/extract/macos/.build/live-action-latencies.json`. They skip
+cleanly when the console is locked, when not on macOS, when Screen Recording permission is missing, or when the
+release `axdump` helper is absent.
 
 ## Windows fixture application
 
@@ -208,6 +227,6 @@ bash runs/windows/utm/sync.sh --build-fixture
 bash runs/windows/utm/run.sh --check
 ```
 
-The guest-side checker is `python C:\tg\tools\uia_live_check.py`. It uses only disposable or repository-owned targets: a new Notepad document with invented text closed without saving, an Explorer window on invented files under `C:\tg-scratch`, Settings read-only pages, and `GrounderFixture`. It exercises every supported UIA action (`click`, `type`, `select`, `set_checked`, `expand`, `menu`, `focus` and `scroll`), waits, explicit and snapshot-navigated `open()` targets, collection extraction and readback. It prints exactly one JSON report with per-check latency plus p50/p95 latency; host-side stdout, stderr and metadata are written under `runs/windows/results/`.
+The guest-side checker is `python C:\tg\tools\uia_live_check.py`. It uses only disposable or repository-owned targets: a new Notepad document with invented text closed without saving, an Explorer window on invented files under `C:\tg-scratch`, Settings read-only pages, and `GrounderFixture`. It exercises the older supported UIA actions (`click`, `type`, `select`, `set_checked`, `expand`, `menu`, `focus` and `scroll`), waits, explicit and snapshot-navigated `open()` targets, collection extraction and readback. It does not yet cover the newer `key`, `screenshot` or `click_at` operations. It prints exactly one JSON report with per-check latency plus p50/p95 latency; host-side stdout, stderr and metadata are written under `runs/windows/results/`.
 
 WindowsAgentArena is a useful second environment because it already drives Windows UI Automation, but it is heavier than a local VM and should not replace the small fixture suite.

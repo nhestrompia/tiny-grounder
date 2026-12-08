@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Iterable
 from dataclasses import replace
 from typing import Any
@@ -14,7 +15,7 @@ from grounder_tool.rankers import ExactRanker, Ranker
 from grounder_tool.server.actions import action_alternatives, REF_ACTION_KEYS, normalise_action
 from grounder_tool.server.answer_format import analyze_collection, compact_answer_format, result_row_keys
 from grounder_tool.server.answer_notes import answer_format_notes
-from grounder_tool.server.adapter import AdapterError, SurfaceAdapter
+from grounder_tool.server.adapter import AdapterError, DesktopAdapter, SurfaceAdapter
 from grounder_tool.server.binder import BINDER_ROW_BATCH, Binder, BindingRequest, GoalContext, compact_binding, merge_binding_results
 from grounder_tool.server.collection_identity import remember_collection_aliases
 from grounder_tool.server.code_mode import run_script
@@ -29,18 +30,21 @@ from grounder_tool.server.find import FindService
 from grounder_tool.server.form_fill import resolve_fill_fields
 from grounder_tool.server.refs import (
     SurfaceState,
+    parse_ref,
     ref_for_element,
     commit_page,
     fingerprint_page,
     stale_recovery,
     validate_ref,
 )
+from grounder_tool.server.row_actions import action_needs_row_resolution
 from grounder_tool.server.recovery import enrich_error_payload
 from grounder_tool.server.redaction import Safety
 from grounder_tool.server.safety import SafetyPolicy
 from grounder_tool.server.serialization import jsonable
 from grounder_tool.server.traverse import CursorStore
 from grounder_tool.server.view import ViewService
+from grounder_tool.server.visual import desktop_image_data
 from grounder_tool.server.waitops import normalise_predicate, wait_match
 from grounder_tool.server.waits import wait_until
 
@@ -314,6 +318,62 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
         return self._call(surface, impl)
 
+    # ---- desktop visual reads -----------------------------------------------------------
+
+    def _desktop_visual_target(self, surface: str | None, ref: str | None, capability: str):
+        """Resolve one desktop surface plus optional ref crop target for a visual read.
+
+        Reads never use the action ref validation: cropping a disabled or otherwise non-actionable element
+        is legitimate. The ref must still be a live member of the current committed revision.
+        """
+        ref_surface = None
+        node = None
+        if ref:
+            ref_surface, ref_revision, node = parse_ref(str(ref))
+        else:
+            ref_revision = None
+        if surface and ref_surface and str(surface) != ref_surface:
+            raise ServerError("wrong_surface", f"reference {ref!r} belongs to {ref_surface}, not {surface}")
+        state = self._resolve_surface(surface or ref_surface)
+        adapter = self._adapter(state)
+        if not isinstance(adapter, DesktopAdapter) or not adapter.capabilities.get(capability):
+            raise ServerError("unsupported", f"adapter {adapter.name} does not implement {capability}")
+        self._extract(state)
+        if ref:
+            if ref_revision != state.revision or str(ref) not in state.refs:
+                raise ServerError(
+                    "stale_ref",
+                    f"reference {ref!r} is not part of the current revision {state.revision}",
+                    {"action": "capture a fresh snapshot and use a fresh ref"},
+                )
+        return state, adapter, node
+
+    def screenshot(self, surface: str | None = None, ref: str | None = None, inline: bool = False) -> dict[str, Any]:
+        def impl():
+            state, adapter, node = self._desktop_visual_target(surface, ref, "screenshot")
+            full_window = node is None
+            # Invalidate any previous coordinate token before attempting the next capture, including crops:
+            # a crop after a full capture at the same revision must not retain coordinate authority.
+            state.image_revision = None
+            state.image_frame = None
+            png, frame = adapter.screenshot(state.id, node)
+            data = desktop_image_data(adapter, png, frame, inline=bool(inline))
+            data["revision"] = state.revision
+            if full_window:
+                state.image_revision = state.revision
+                state.image_frame = frame
+            return self._envelope(state.id, state.revision, "screenshot", data)
+
+        return self._call(str(surface or ""), impl, tool="screenshot", arguments={"surface": surface, "ref": ref, "inline": inline})
+
+    def ocr(self, surface: str | None = None, ref: str | None = None) -> dict[str, Any]:
+        def impl():
+            state, adapter, node = self._desktop_visual_target(surface, ref, "ocr")
+            data = adapter.ocr(state.id, node)
+            return self._envelope(state.id, state.revision, "ocr", data)
+
+        return self._call(str(surface or ""), impl, tool="ocr", arguments={"surface": surface, "ref": ref})
+
     # ---- actions ----------------------------------------------------------------------
 
     @staticmethod
@@ -371,6 +431,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         adapter: SurfaceAdapter,
         before_page: Page,
         spec: dict[str, Any],
+        *,
+        strict_refs: bool = False,
     ) -> tuple[dict[str, Any], str | None, dict[str, Any] | None]:
         node = None
         resolution = None
@@ -381,6 +443,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 adapter,
                 spec["fields"],
                 lambda stale: self._stale_recovery(state, stale),
+                strict=strict_refs,
             )
             spec = dict(spec)
             spec["fields"] = resolved_fields
@@ -390,6 +453,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 adapter,
                 str(spec["ref"]),
                 lambda stale: self._stale_recovery(state, stale),
+                strict=strict_refs,
             )
             if resolution.get("re_resolved"):
                 spec = dict(spec)
@@ -404,18 +468,48 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if state.image_revision != revision:
             raise ServerError(
                 "unsupported",
-                "coordinate actions require the revision returned by observe(view=image)",
+                "coordinate actions require the revision returned by a full image capture",
                 {"action": "capture a fresh image and click within that revision"},
             )
         frame = state.image_frame or {}
         viewport = frame.get("viewport") or []
-        x, y = float(spec["x"]), float(spec["y"])
+        try:
+            x, y = float(spec["x"]), float(spec["y"])
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ServerError("invalid_bounds", "click_at coordinates must be finite numbers") from exc
+        if not math.isfinite(x) or not math.isfinite(y):
+            raise ServerError("invalid_bounds", "click_at coordinates must be finite numbers")
         if len(viewport) == 2 and not (0 <= x < float(viewport[0]) and 0 <= y < float(viewport[1])):
             raise ServerError(
                 "invalid_bounds",
                 f"coordinates ({x:g}, {y:g}) are outside the image viewport {viewport}",
                 {"action": "capture a fresh image and choose coordinates inside its viewport"},
             )
+
+    def _validate_desktop_click_at(self, state: SurfaceState, revision: int, spec: dict[str, Any]) -> None:
+        """One-shot coordinate token: policy first, exact current revision, full-window frame, then geometry."""
+        if not self.safety_policy.allow_desktop_click_at:
+            raise ServerError("risky_action", "desktop click_at is disabled by policy")
+        if state.revision != revision:
+            raise ServerError(
+                "stale_revision",
+                f"revision {revision} is stale; current revision is {state.revision}",
+                {"action": "capture a fresh screenshot and click within that revision"},
+            )
+        frame = state.image_frame or {}
+        if frame.get("scope") != "window":
+            raise ServerError(
+                "invalid_argument",
+                "desktop click_at requires the coordinate frame of a full-window screenshot; cropped reads never authorize coordinates",
+                {"action": "capture a full-window screenshot and click within that revision"},
+            )
+        if spec.get("app") or spec.get("target_app"):
+            raise ServerError("invalid_argument", "click_at does not accept app overrides; act on the captured window's own surface")
+        self._validate_click_at(state, revision, spec)
+        spec["_coordinate_frame"] = dict(frame)
+        # One attempt per screenshot: the token is burned whether or not the dispatch later succeeds.
+        state.image_frame = None
+        state.image_revision = None
 
     def _validate_action_target(self, spec: dict[str, Any], resolution: dict[str, Any] | None) -> None:
         if spec["op"] == "click" and resolution is not None:
@@ -440,17 +534,36 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     if target_resolution and target_resolution.get("password"):
                         self.safety.remember(str(item.get("text", "")))
 
-    def _prepare_action(self, surface: str, revision: int, action: dict[str, Any]):
+    def _prepare_action(
+        self,
+        surface: str,
+        revision: int,
+        action: dict[str, Any],
+        *,
+        strict_refs: bool = False,
+        window_identity: tuple[str, str] | None = None,
+    ):
         state = self._state(surface)
         spec = normalise_action(action)
         self._validate_revision_type(revision)
         adapter = self._adapter(state)
         before_page = self._refresh_action_page(state, adapter)
+        if window_identity is not None and (before_page.url, before_page.title) != window_identity:
+            raise ServerError(
+                "stale_ref",
+                "the surface window changed since the batch started",
+                {"action": "capture a fresh snapshot before continuing", "dispatched": False},
+            )
         self._validate_committed_revision(revision, state)
+        # Desktop coordinate validation runs before the generic capability check so a policy-disabled
+        # click_at reports risky_action rather than a bare unsupported.
+        desktop_click_at = spec["op"] == "click_at" and isinstance(adapter, DesktopAdapter)
+        if desktop_click_at:
+            self._validate_desktop_click_at(state, revision, spec)
         if not adapter.capabilities.get(spec["op"]):
             raise ServerError("unsupported", f"adapter {adapter.name} does not implement {spec['op']}")
-        spec, node, resolution = self._resolve_action_target(state, adapter, before_page, spec)
-        if spec["op"] == "click_at":
+        spec, node, resolution = self._resolve_action_target(state, adapter, before_page, spec, strict_refs=strict_refs)
+        if spec["op"] == "click_at" and not desktop_click_at:
             self._validate_click_at(state, revision, spec)
         self._validate_action_target(spec, resolution)
         self._remember_action_secrets(state, adapter, spec, resolution)
@@ -561,10 +674,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             return None, False, self._envelope(surface, state.revision, "act", data)
 
     @staticmethod
-    def _action_readback(adapter: SurfaceAdapter, state: SurfaceState, node: str | None, surface_closed: bool) -> dict[str, Any]:
+    def _action_readback(adapter: SurfaceAdapter, state: SurfaceState, node: str | None, page: Page, surface_closed: bool) -> dict[str, Any]:
         readback: dict[str, Any] = {}
         if node and not surface_closed:
-            now = adapter.resolve(state.id, node)
+            now = adapter.resolve_page(page, node) if isinstance(adapter, DesktopAdapter) else adapter.resolve(state.id, node)
             if now:
                 for key in ("checked", "selected", "expanded", "value", "enabled"):
                     if now.get(key) is not None and not (key == "value" and now.get("password")):
@@ -592,7 +705,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             "title": page.title,
             "record_diff": record_diff,
             "change_hint": "records changed" if record_diff["changed"] else "same revision content; no record changes observed",
-            "readback": self._action_readback(adapter, state, node, surface_closed),
+            "readback": self._action_readback(adapter, state, node, page, surface_closed),
             "selected_elements": self._selected_elements(state, page),
             "view": text,
             "view_tokens": tokens,
@@ -657,30 +770,215 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         data["post_state"] = compact_post_state(state, page, before_page)
         return data
 
-    def _act_target(self, surface: str, revision: int, action: dict[str, Any]) -> dict[str, Any]:
-        def impl():
-            try:
-                state, spec, before_page, adapter, node, resolution = self._prepare_action(surface, revision, action)
-            except ServerError as exc:
-                undispatched = self._undispatched_error(exc)
-                raise self._record_validation_failure(surface, revision, action, undispatched) from exc
-            except AdapterError as exc:
-                raise ServerError(exc.code, exc.detail, {"dispatched": False}) from exc
-            outcome = self._dispatch_with_failure_accounting(state, adapter, spec, node, resolution)
-            self._action_failures.pop(self._validation_failure_key(surface, revision, action), None)
-            page, surface_closed, pending = self._post_dispatch_page(surface, state, before_page, spec["op"])
-            if pending is not None:
-                return pending
-            data = self._act_receipt(state, adapter, spec, node, before_page, page, outcome, surface_closed)
-            if resolution and resolution.get("re_resolved"):
-                data["resolution"] = {
-                    "re_resolved": True,
-                    "identity_match": resolution.get("identity_match"),
-                    "original_ref": resolution.get("original_ref"),
-                }
+    def _execute_action(
+        self,
+        surface: str,
+        revision: int,
+        action: dict[str, Any],
+        *,
+        step: dict[str, Any] | None = None,
+        window_identity: tuple[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Run one preflight/dispatch/post-extract cycle. `step` marks compact batch execution: strict ref
+        validation, internal before/after metadata capture, and a compact settled receipt without the
+        per-step diff/view the full single-action receipt carries."""
+        try:
+            state, spec, before_page, adapter, node, resolution = self._prepare_action(
+                surface, revision, action, strict_refs=step is not None, window_identity=window_identity,
+            )
+        except ServerError as exc:
+            undispatched = self._undispatched_error(exc)
+            raise self._record_validation_failure(surface, revision, action, undispatched) from exc
+        except AdapterError as exc:
+            raise ServerError(exc.code, exc.detail, {"dispatched": False}) from exc
+        if step is not None:
+            step["before"] = before_page
+            step["dispatch_started"] = True
+        outcome = self._dispatch_with_failure_accounting(state, adapter, spec, node, resolution)
+        self._action_failures.pop(self._validation_failure_key(surface, revision, action), None)
+        page, surface_closed, pending = self._post_dispatch_page(surface, state, before_page, spec["op"])
+        if step is not None:
+            step["before_meta"] = outcome.get("before", {})
+            step["after_meta"] = outcome.get("after", {})
+        if pending is not None:
+            return pending
+        if step is not None:
+            data = {
+                "status": "settled",
+                "action": spec["op"],
+                "dispatched": True,
+                "surface_closed": surface_closed,
+                "readback": self._action_readback(adapter, state, node, page, surface_closed),
+            }
+            self._add_outcome_receipts(data, outcome, spec, node)
             return self._envelope(surface, state.revision, "act", data)
+        data = self._act_receipt(state, adapter, spec, node, before_page, page, outcome, surface_closed)
+        if resolution and resolution.get("re_resolved"):
+            data["resolution"] = {
+                "re_resolved": True,
+                "identity_match": resolution.get("identity_match"),
+                "original_ref": resolution.get("original_ref"),
+            }
+        return self._envelope(surface, state.revision, "act", data)
 
-        return self._call(surface, impl, tool="act", arguments={"action": action})
+    def _act_target(self, surface: str, revision: int, action: dict[str, Any]) -> dict[str, Any]:
+        return self._call(
+            surface,
+            lambda: self._execute_action(surface, revision, action),
+            tool="act",
+            arguments={"action": action},
+        )
+
+    def _batch_step_route(
+        self,
+        raw: dict[str, Any],
+        pinned_surface: str | None,
+        index: int,
+    ) -> tuple[str, int, dict[str, Any]]:
+        """Canonicalize one batch step and decide its surface/revision at step time.
+
+        Steps are pinned to the first step's surface: ref-less later steps without an explicit surface
+        inherit it instead of recomputing active focus, and any step resolving elsewhere is a wrong_surface
+        step error before dispatch.
+        """
+        if action_needs_row_resolution(raw):
+            raise ServerError(
+                "invalid_argument",
+                "row-scoped shorthand is not supported in action batches; use a ref from a snapshot for each target",
+            )
+        clean = normalise_action({key: value for key, value in raw.items() if key not in {"surface", "revision"}})
+        if clean.get("app") or clean.get("target_app"):
+            raise ServerError(
+                "invalid_argument",
+                "explicit app/target_app routing is not supported in action batches; perform cross-app actions as individual actions",
+            )
+        if clean.get("op") == "fill":
+            fields = clean.get("fields") or []
+            if any(not isinstance(item, dict) or not item.get("ref") for item in fields):
+                raise ServerError(
+                    "invalid_argument",
+                    "batch fill fields must each name a ref; use a ref from a snapshot for each target",
+                )
+        routed = dict(clean)
+        for key in ("surface", "revision"):
+            if raw.get(key) is not None:
+                routed[key] = raw[key]
+        if routed.get("surface") is None:
+            first_field = (clean.get("fields") or [{}])[0] if clean.get("op") == "fill" else {}
+            if isinstance(first_field, dict) and first_field.get("ref"):
+                field_surface, _field_revision, _field_node = parse_ref(str(first_field["ref"]))
+                routed["surface"] = field_surface
+            elif pinned_surface is not None:
+                routed["surface"] = pinned_surface
+        _payload, surface_id, revision = self._action_target(routed)
+        if pinned_surface is not None and surface_id != pinned_surface:
+            raise ServerError(
+                "wrong_surface",
+                f"batch step {index} targets surface {surface_id!r} but the batch is pinned to {pinned_surface!r}",
+            )
+        return surface_id, revision, clean
+
+    def _act_batch(self, actions: list[dict[str, Any]]) -> dict[str, Any]:
+        """Run an ordered batch of 1-16 actions on one pinned surface, stopping at the first failure or
+        target change. Steps validate refs strictly: a batch never rebinds to a lookalike element."""
+        if not 1 <= len(actions) <= 16 or any(not isinstance(item, dict) for item in actions):
+            raise ServerError("invalid_argument", "action list must contain 1 to 16 action objects")
+
+        steps: list[dict[str, Any]] = []
+        pinned_surface: str | None = None
+        identity: tuple[str, str] | None = None
+        first_before: Page | None = None
+        first_before_meta: dict[str, Any] | None = None
+        last_after_meta: dict[str, Any] | None = None
+        initial_page: Page | None = None
+        stopped_at: int | None = None
+        diff_complete = True
+
+        for index, raw in enumerate(actions):
+            details: dict[str, Any] = {}
+            routing: dict[str, Any] = {}
+
+            def run_step(raw=raw, index=index, details=details, routing=routing):
+                surface_id, revision, clean = self._batch_step_route(raw, pinned_surface, index)
+                routing["surface"] = surface_id
+                if index == 0:
+                    state = self.states.get(surface_id)
+                    routing["initial_page"] = state.page if state is not None else None
+                return self._execute_action(
+                    surface_id, revision, clean, step=details,
+                    window_identity=identity if index > 0 else None,
+                )
+
+            out = self._call(pinned_surface or "", run_step, tool="act", arguments={"action": raw})
+            if pinned_surface is None and routing.get("surface"):
+                pinned_surface = str(routing["surface"])
+                initial_page = routing.get("initial_page")
+
+            if "error" in out:
+                steps.append({
+                    "index": index,
+                    "revision": out.get("revision", 0),
+                    "status": "failed",
+                    "error": out["error"],
+                })
+                stopped_at = index
+                recovery = out["error"].get("recovery") if isinstance(out["error"], dict) else None
+                undispatched = isinstance(recovery, dict) and recovery.get("dispatched") is False
+                if not undispatched and details.get("dispatch_started"):
+                    diff_complete = False
+                break
+
+            data = out["data"]
+            steps.append({"index": index, "revision": out.get("revision", 0), **data})
+            if first_before is None and details.get("before") is not None:
+                first_before = details["before"]
+                first_before_meta = details.get("before_meta")
+            if details.get("after_meta") is not None:
+                last_after_meta = details["after_meta"]
+            if index == 0 and identity is None and details.get("before") is not None:
+                before = details["before"]
+                identity = (before.url, before.title)
+
+            if data.get("result_pending") or data.get("status") == "sent_result_pending":
+                diff_complete = False
+                stopped_at = index
+                break
+            verification = data.get("verification")
+            if isinstance(verification, dict) and (verification.get("ok") is False or verification.get("satisfied") is False):
+                stopped_at = index
+                break
+            receipts = data.get("field_receipts")
+            if isinstance(receipts, list) and any(isinstance(item, dict) and item.get("ok") is False for item in receipts):
+                stopped_at = index
+                break
+            if data.get("surface_closed") and index < len(actions) - 1:
+                stopped_at = index
+                break
+
+        state = self.states.get(pinned_surface) if pinned_surface else None
+        last_committed = state.page if state is not None else None
+        base_page = first_before if first_before is not None else initial_page
+        final_diff = None
+        if base_page is not None and last_committed is not None:
+            final_diff = diff_pages(
+                base_page, last_committed, cap=8,
+                before_meta=first_before_meta, after_meta=last_after_meta,
+            )
+        data: dict[str, Any] = {
+            "status": "stopped" if stopped_at is not None else "completed",
+            "steps": steps,
+            "record_diff": final_diff,
+        }
+        if stopped_at is not None:
+            data["stopped_at"] = stopped_at
+        if not diff_complete:
+            data["diff_complete"] = False
+        return self._envelope(
+            pinned_surface or "",
+            state.revision if state is not None else 0,
+            "act",
+            data,
+        )
 
     # ---- wait ----------------------------------------------------------------------------
 

@@ -15,6 +15,7 @@ import argparse
 import json
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -53,7 +54,12 @@ def run_axdump(target: list[str], binary: Path = AXDUMP, timeout: float = 30.0) 
     """
     if not binary.exists():
         raise AxdumpError(f"{binary} not found: run `swift build -c release` in {binary.parents[2]}")
-    proc = subprocess.run([str(binary), *target], capture_output=True, text=True, timeout=timeout)
+    try:
+        proc = subprocess.run([str(binary), *target], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        raise AxdumpError(f"timeout: axdump did not finish within {timeout:g}s") from exc
+    except OSError as exc:
+        raise AxdumpError(f"transport_error: could not run {binary}: {exc}") from exc
     if proc.returncode != 0:
         raise AxdumpError(proc.stderr.strip() or f"axdump exited with {proc.returncode}", proc.returncode)
     return json.loads(proc.stdout)
@@ -79,6 +85,10 @@ def ax_action_arguments(
         "focus": "focus",
         "scroll": "scroll",
         "key": "key",
+        # Internal operations, never user-facing actions: window-info binds a capture target,
+        # click-at is the gated coordinate input carrying its screenshot-time window identity.
+        "window_info": "window-info",
+        "click_at": "click-at",
     }
     if op not in cli_ops:
         raise ValueError(f"unsupported AX action {op!r}")
@@ -110,6 +120,16 @@ def ax_action_arguments(
         args.extend(["--direction", str(action.get("direction", "down")), "--pages", str(action.get("pages", 1))])
     elif op == "key":
         args.extend(["--text", str(action.get("chord", ""))])
+    elif op == "click_at":
+        frame = action.get("_coordinate_frame") or {}
+        args.extend(["--x", str(float(action.get("x", 0.0))), "--y", str(float(action.get("y", 0.0)))])
+        if frame.get("pid") is not None:
+            args.extend(["--expected-pid", str(int(frame["pid"]))])
+        if frame.get("window_id") is not None:
+            args.extend(["--expected-window-id", str(int(frame["window_id"]))])
+        bounds = frame.get("window_bounds")
+        if isinstance(bounds, (list, tuple)) and len(bounds) == 4:
+            args.extend(["--expected-window-bounds", ",".join(f"{float(v):.3f}" for v in bounds)])
     return args
 
 
@@ -122,9 +142,12 @@ def run_ax_action(
     timeout: float = 10.0,
     window_title: str = "",
     pid: int | None = None,
+    *,
+    runner: Callable[..., dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Perform one AX action through the Swift binary and return its small JSON result."""
-    return run_axdump(ax_action_arguments(app, action, node_id, expected, window_title, pid), binary=binary, timeout=timeout)
+    target = ax_action_arguments(app, action, node_id, expected, window_title, pid)
+    return (runner or run_axdump)(target, binary=binary, timeout=timeout)
 
 
 def dump_page(
@@ -133,6 +156,8 @@ def dump_page(
     binary: Path = AXDUMP,
     timeout: float = 30.0,
     window_title: str = "",
+    *,
+    runner: Callable[..., dict[str, Any]] | None = None,
 ) -> Page:
     """Dump one app window (by app/pid, optionally constrained to an exact window title)."""
     if (app is None) == (pid is None):
@@ -141,7 +166,7 @@ def dump_page(
     if window_title:
         target.extend(["--window-title", window_title])
     site = app or f"pid-{pid}"
-    return page_from_dump(run_axdump(target, binary, timeout), f"ax-{site}", site.lower())
+    return page_from_dump((runner or run_axdump)(target, binary=binary, timeout=timeout), f"ax-{site}", site.lower())
 
 
 def main(argv: list[str] | None = None) -> int:

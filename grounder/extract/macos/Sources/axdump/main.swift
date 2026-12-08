@@ -21,6 +21,11 @@ struct ActionSpec {
     var expectedTag = ""
     var expectedLabel = ""
     var expectedBounds: [Double] = []
+    var x: Double?
+    var y: Double?
+    var expectedPid: pid_t?
+    var expectedWindowId: CGWindowID?
+    var expectedWindowBounds: [Double] = []
 }
 
 struct Options {
@@ -34,9 +39,9 @@ struct Options {
     var action: ActionSpec?
 }
 
-func fail(_ message: String, code: Int32) -> Never {
-    FileHandle.standardError.write(Data((message + "\n").utf8))
-    exit(code)
+struct RequestError: Error {
+    let message: String
+    let code: Int32
 }
 
 func parseBool(_ text: String, fallback: Bool) -> Bool {
@@ -47,52 +52,66 @@ func parseBool(_ text: String, fallback: Bool) -> Bool {
     }
 }
 
-func parseOptions(_ args: [String]) -> Options {
+func parseOptions(_ args: [String]) throws -> Options {
     var opts = Options()
     var i = 0
-    func value() -> String {
+    func value() throws -> String {
         i += 1
-        guard i < args.count else { fail("missing value for \(args[i - 1])", code: 1) }
+        guard i < args.count else { throw RequestError(message: "missing value for \(args[i - 1])", code: 1) }
         return args[i]
     }
     while i < args.count {
         switch args[i] {
-        case "--pid": opts.pid = pid_t(value())
-        case "--app": opts.appName = value()
+        case "--pid": opts.pid = pid_t(try value())
+        case "--app": opts.appName = try value()
         case "--frontmost": opts.frontmost = true
-        case "--max-depth": opts.maxDepth = Int(value()) ?? opts.maxDepth
-        case "--max-elements": opts.maxElements = Int(value()) ?? opts.maxElements
-        case "--timeout": opts.timeout = Double(value()) ?? opts.timeout
-        case "--window-title": opts.windowTitle = value()
+        case "--max-depth": opts.maxDepth = Int(try value()) ?? opts.maxDepth
+        case "--max-elements": opts.maxElements = Int(try value()) ?? opts.maxElements
+        case "--timeout":
+            let parsed = Double(try value()) ?? opts.timeout
+            if parsed.isFinite, parsed > 0 { opts.timeout = parsed }
+        case "--window-title": opts.windowTitle = try value()
         case "--act":
             var action = opts.action ?? ActionSpec()
-            action.name = value()
+            action.name = try value()
             opts.action = action
-        case "--node": opts.action?.node = value()
-        case "--text": opts.action?.text = value()
-        case "--replace": opts.action?.replace = parseBool(value(), fallback: true)
-        case "--checked": opts.action?.checked = parseBool(value(), fallback: false)
-        case "--expanded": opts.action?.expanded = parseBool(value(), fallback: false)
-        case "--path": opts.action?.path = value()
-        case "--direction": opts.action?.direction = value()
-        case "--pages": opts.action?.pages = Double(value()) ?? 1.0
-        case "--expected-tag": opts.action?.expectedTag = value()
-        case "--expected-label": opts.action?.expectedLabel = value()
+        case "--node": opts.action?.node = try value()
+        case "--text": opts.action?.text = try value()
+        case "--replace": opts.action?.replace = parseBool(try value(), fallback: true)
+        case "--checked": opts.action?.checked = parseBool(try value(), fallback: false)
+        case "--expanded": opts.action?.expanded = parseBool(try value(), fallback: false)
+        case "--path": opts.action?.path = try value()
+        case "--direction": opts.action?.direction = try value()
+        case "--pages":
+            let parsed = Double(try value()) ?? 1.0
+            if parsed.isFinite { opts.action?.pages = parsed }
+        case "--expected-tag": opts.action?.expectedTag = try value()
+        case "--expected-label": opts.action?.expectedLabel = try value()
         case "--expected-bounds":
-            opts.action?.expectedBounds = value().split(separator: ",").compactMap { Double($0) }
-        default: fail("usage: axdump --pid <pid> | --app <name> | --frontmost [--max-depth N] [--max-elements N] [--timeout SECONDS] [--act ACTION options]", code: 1)
+            opts.action?.expectedBounds = try value().split(separator: ",").compactMap { Double($0) }
+        case "--x":
+            let parsed = Double(try value())
+            if let parsed, parsed.isFinite { opts.action?.x = parsed }
+        case "--y":
+            let parsed = Double(try value())
+            if let parsed, parsed.isFinite { opts.action?.y = parsed }
+        case "--expected-pid": opts.action?.expectedPid = pid_t(try value())
+        case "--expected-window-id": opts.action?.expectedWindowId = CGWindowID(try value())
+        case "--expected-window-bounds":
+            opts.action?.expectedWindowBounds = try value().split(separator: ",").compactMap { Double($0) }
+        default: throw RequestError(message: "usage: axdump --pid <pid> | --app <name> | --frontmost [--max-depth N] [--max-elements N] [--timeout SECONDS] [--act ACTION options]", code: 1)
         }
         i += 1
     }
     if [opts.pid != nil, opts.appName != nil, opts.frontmost].filter({ $0 }).count != 1 {
-        fail("give exactly one of --pid, --app or --frontmost", code: 1)
+        throw RequestError(message: "give exactly one of --pid, --app or --frontmost", code: 1)
     }
     return opts
 }
 
-func findApp(_ opts: Options) -> (pid: pid_t, name: String) {
+func findApp(_ opts: Options) throws -> (pid: pid_t, name: String) {
     if opts.frontmost {
-        guard let app = NSWorkspace.shared.frontmostApplication else { fail("no frontmost application", code: 3) }
+        guard let app = NSWorkspace.shared.frontmostApplication else { throw RequestError(message: "no frontmost application", code: 3) }
         return (app.processIdentifier, app.localizedName ?? "")
     }
     if let pid = opts.pid {
@@ -102,7 +121,7 @@ func findApp(_ opts: Options) -> (pid: pid_t, name: String) {
     let match = NSWorkspace.shared.runningApplications.first {
         $0.localizedName?.lowercased() == name || $0.bundleIdentifier?.lowercased() == name
     }
-    guard let app = match else { fail("no running app named '\(opts.appName!)'", code: 3) }
+    guard let app = match else { throw RequestError(message: "no running app named '\(opts.appName!)'", code: 3) }
     return (app.processIdentifier, app.localizedName ?? "")
 }
 
@@ -294,8 +313,13 @@ struct Walker {
     var collectionContainers: [(element: AXUIElement, role: String)] = []
     var visited = Set<AXKey>()
     var radioGroupCounter = 0
+    /// Action dispatches only need the preorder prefix up to the referenced ordinal: once the target
+    /// element has been appended, later siblings/descendants cannot change its identity or resolution.
+    var stopAfterElement: Int? = nil
 
-    var done: Bool { elements.count >= opts.maxElements || Date() > deadline }
+    var done: Bool {
+        elements.count >= opts.maxElements || Date() > deadline || stopAfterElement.map { elements.count > $0 } == true
+    }
 
     /// Text of the static-text children of `parent`, used as sibling context.
     func siblingTexts(_ kids: [AXUIElement]) -> [String] {
@@ -328,7 +352,7 @@ struct Walker {
             let secure = isSecureText(el)
             let title = string(el, kAXTitleAttribute)
             let description = string(el, kAXDescriptionAttribute)
-            let value = string(el, kAXValueAttribute)
+            let value = secure ? nil : string(el, kAXValueAttribute)
             let help = string(el, kAXHelpAttribute)
             let placeholder = string(el, "AXPlaceholderValue")
             let associatedLabel = staticLabelText(el) ?? ((card || ["AXRow", "AXCell"].contains(axRole)) ? rowStaticText(el) : nil)
@@ -352,6 +376,9 @@ struct Walker {
                 expanded: expandedState(el, axRole: axRole),
                 group: axRole == "AXRadioButton" ? radioGroup : ""))
             elementIDs[AXKey(element: el)] = id
+            // Preorder ordinals are fixed at append time: once the referenced element is recorded there
+            // is nothing left to learn from its descendants or later siblings for an action dispatch.
+            if done { return }
         }
         if collectionRoles.contains(axRole), collectionContainers.count < 200 {
             collectionContainers.append((element: el, role: axRole))
@@ -703,21 +730,6 @@ struct CollectionReader {
 
 // MARK: native actions
 
-func jsonEscaped(_ text: String) -> String {
-    var out = ""
-    for scalar in text.unicodeScalars {
-        switch scalar {
-        case "\"": out += "\\\""
-        case "\\": out += "\\\\"
-        case "\n": out += "\\n"
-        case "\r": out += "\\r"
-        case "\t": out += "\\t"
-        default: out.unicodeScalars.append(scalar)
-        }
-    }
-    return out
-}
-
 func isSettable(_ el: AXUIElement, _ name: String) -> Bool {
     var settable = DarwinBoolean(false)
     return AXUIElementIsAttributeSettable(el, name as CFString, &settable) == .success && settable.boolValue
@@ -747,9 +759,9 @@ func boundsMatch(_ lhs: [Double], _ rhs: [Double], tolerance: Double = 3.0) -> B
     return zip(lhs, rhs).allSatisfy { abs($0 - $1) <= tolerance }
 }
 
-func resolveActionElement(_ spec: ActionSpec, walker: Walker) -> AXUIElement {
+func resolveActionElement(_ spec: ActionSpec, walker: Walker, requireEnabled: Bool = true) throws -> AXUIElement {
     guard let index = nodeIndex(spec.node), index >= 0, index < walker.elements.count else {
-        fail("stale_ref: node \(spec.node) is absent from the fresh AX traversal", code: 5)
+        throw RequestError(message: "stale_ref: node \(spec.node) is absent from the fresh AX traversal", code: 5)
     }
     var found: AXUIElement?
     for (key, elementIndex) in walker.elementIDs where elementIndex == index {
@@ -757,22 +769,23 @@ func resolveActionElement(_ spec: ActionSpec, walker: Walker) -> AXUIElement {
         break
     }
     guard let element = found else {
-        fail("stale_ref: node \(spec.node) has no backing accessibility element", code: 5)
+        throw RequestError(message: "stale_ref: node \(spec.node) has no backing accessibility element", code: 5)
     }
     let dumped = walker.elements[index]
     let axRole = string(element, kAXRoleAttribute) ?? ""
     if !spec.expectedTag.isEmpty && axRole != spec.expectedTag {
-        fail("stale_ref: fresh role \(axRole) does not match expected \(spec.expectedTag)", code: 5)
+        throw RequestError(message: "stale_ref: fresh role \(axRole) does not match expected \(spec.expectedTag)", code: 5)
     }
     if dumped.text != spec.expectedLabel {
-        fail("stale_ref: fresh label does not match the referenced element", code: 5)
+        throw RequestError(message: "stale_ref: fresh label does not match the referenced element", code: 5)
     }
-    if !spec.expectedBounds.isEmpty,
-       let current = frame(element), !boundsMatch(current, spec.expectedBounds) {
-        fail("invalid_bounds: the referenced element moved since the revision was captured", code: 5)
+    if !spec.expectedBounds.isEmpty {
+        guard let current = frame(element), boundsMatch(current, spec.expectedBounds) else {
+            throw RequestError(message: "invalid_bounds: the referenced element moved since the revision was captured", code: 5)
+        }
     }
-    if bool(element, kAXEnabledAttribute) == false {
-        fail("disabled: the target is disabled", code: 4)
+    if requireEnabled && bool(element, kAXEnabledAttribute) == false {
+        throw RequestError(message: "disabled: the target is disabled", code: 4)
     }
     return element
 }
@@ -868,9 +881,9 @@ func postUnicodeText(_ text: String, to pid: pid_t) {
     }
 }
 
-func typeText(_ spec: ActionSpec, element: AXUIElement, pid: pid_t) -> String {
+func typeText(_ spec: ActionSpec, element: AXUIElement, pid: pid_t) throws -> String {
     if isSecureText(element) {
-        fail("password_refused: secure text fields are never written through this adapter", code: 6)
+        throw RequestError(message: "password_refused: secure text fields are never written through this adapter", code: 6)
     }
     let desired: String
     if spec.replace {
@@ -883,19 +896,19 @@ func typeText(_ spec: ActionSpec, element: AXUIElement, pid: pid_t) -> String {
         return "AXValue"
     }
     guard activateAndWait(pid: pid) else {
-        fail("action_failed: the target application did not become frontmost for keyboard input", code: 6)
+        throw RequestError(message: "action_failed: the target application did not become frontmost for keyboard input", code: 6)
     }
     guard focusElement(element) else {
-        fail("not_actionable: the text element cannot be focused for keyboard input", code: 6)
+        throw RequestError(message: "not_actionable: the text element cannot be focused for keyboard input", code: 6)
     }
     if spec.replace, !postKey("command+a", to: pid) {
-        fail("action_failed: could not select existing text for replacement", code: 6)
+        throw RequestError(message: "action_failed: could not select existing text for replacement", code: 6)
     }
     postUnicodeText(spec.text, to: pid)
     return "keyboard"
 }
 
-func selectElement(_ element: AXUIElement) -> String {
+func selectElement(_ element: AXUIElement) throws -> String {
     if isSettable(element, "AXSelected"), setAttribute(element, "AXSelected", true as CFBoolean) {
         return "AXSelected"
     }
@@ -910,19 +923,19 @@ func selectElement(_ element: AXUIElement) -> String {
         ancestor = parentElement(container)
     }
     if performAXAction(element, "AXPress") { return "AXPress" }
-    fail("not_actionable: the row or item does not support selection", code: 6)
+    throw RequestError(message: "not_actionable: the row or item does not support selection", code: 6)
 }
 
-func setChecked(_ spec: ActionSpec, element: AXUIElement) -> String {
-    guard let desired = spec.checked else { fail("invalid_argument: set_checked requires a boolean", code: 4) }
+func setChecked(_ spec: ActionSpec, element: AXUIElement) throws -> String {
+    guard let desired = spec.checked else { throw RequestError(message: "invalid_argument: set_checked requires a boolean", code: 4) }
     let role = string(element, kAXRoleAttribute) ?? ""
     let current = intAttribute(element, kAXValueAttribute)
     if current == (desired ? 1 : 0) { return "already-set" }
     if role == "AXRadioButton", !desired {
-        fail("unsupported: a checked radio button cannot be unchecked directly", code: 4)
+        throw RequestError(message: "unsupported: a checked radio button cannot be unchecked directly", code: 4)
     }
     guard performAXAction(element, "AXPress") else {
-        fail("not_actionable: the checkbox or radio button does not support AXPress", code: 6)
+        throw RequestError(message: "not_actionable: the checkbox or radio button does not support AXPress", code: 6)
     }
     return "AXPress"
 }
@@ -936,8 +949,8 @@ func firstDisclosureTriangle(in element: AXUIElement, depth: Int = 0) -> AXUIEle
     return nil
 }
 
-func setExpanded(_ spec: ActionSpec, element: AXUIElement) -> String {
-    guard let desired = spec.expanded else { fail("invalid_argument: expand requires a boolean expanded value", code: 4) }
+func setExpanded(_ spec: ActionSpec, element: AXUIElement) throws -> String {
+    guard let desired = spec.expanded else { throw RequestError(message: "invalid_argument: expand requires a boolean expanded value", code: 4) }
     let role = string(element, kAXRoleAttribute) ?? ""
     if expandedState(element, axRole: role) == desired { return "already-set" }
     if isSettable(element, "AXExpanded"), setAttribute(element, "AXExpanded", desired as CFBoolean) {
@@ -948,7 +961,7 @@ func setExpanded(_ spec: ActionSpec, element: AXUIElement) -> String {
     }
     let triangle = role == "AXDisclosureTriangle" ? element : firstDisclosureTriangle(in: element)
     if let triangle, performAXAction(triangle, "AXPress") { return "AXPress disclosure" }
-    fail("not_actionable: the row does not expose expansion through AX", code: 6)
+    throw RequestError(message: "not_actionable: the row does not expose expansion through AX", code: 6)
 }
 
 func isMenuItem(_ element: AXUIElement) -> Bool {
@@ -967,14 +980,14 @@ func menuTitle(_ element: AXUIElement) -> String {
     collapse(string(element, kAXTitleAttribute) ?? valueString(element, kAXValueAttribute) ?? "", limit: maxTextChars)
 }
 
-func pickMenuItem(app: AXUIElement, path: String) -> String {
+func pickMenuItem(app: AXUIElement, path: String) throws -> String {
     let normalisedPath = path.replacingOccurrences(of: "->", with: ">")
     let parts = normalisedPath.split(separator: ">", omittingEmptySubsequences: false)
         .map { $0.trimmingCharacters(in: .whitespaces) }
         .filter { !$0.isEmpty }
-    guard !parts.isEmpty else { fail("invalid_argument: menu path is empty", code: 4) }
+    guard !parts.isEmpty else { throw RequestError(message: "invalid_argument: menu path is empty", code: 4) }
     guard let bar = axElement(app, "AXMenuBar") else {
-        fail("unavailable: the application has no accessible menu bar", code: 6)
+        throw RequestError(message: "unavailable: the application has no accessible menu bar", code: 6)
     }
     var choices = children(bar).filter { string($0, kAXRoleAttribute) == "AXMenuBarItem" }
     var current: AXUIElement?
@@ -989,16 +1002,16 @@ func pickMenuItem(app: AXUIElement, path: String) -> String {
         }
         current = choices.first { menuTitle($0).caseInsensitiveCompare(part) == .orderedSame }
         guard current != nil else {
-            fail("not_found: menu path component '\(part)' was not found", code: 4)
+            throw RequestError(message: "not_found: menu path component '\(part)' was not found", code: 4)
         }
     }
-    guard let item = current else { fail("not_found: menu item was not found", code: 4) }
+    guard let item = current else { throw RequestError(message: "not_found: menu item was not found", code: 4) }
     if bool(item, kAXEnabledAttribute) == false {
-        fail("disabled: the menu item is disabled in the current application state", code: 6)
+        throw RequestError(message: "disabled: the menu item is disabled in the current application state", code: 6)
     }
     if performAXAction(item, "AXPick") { return "AXPick menu" }
     if performAXAction(item, "AXPress") { return "AXPress menu" }
-    fail("not_actionable: the menu item does not support AXPick or AXPress", code: 6)
+    throw RequestError(message: "not_actionable: the menu item does not support AXPick or AXPress", code: 6)
 }
 
 func centre(of rect: [Double]) -> CGPoint {
@@ -1012,7 +1025,8 @@ func postMouseMove(_ point: CGPoint) {
 }
 
 func scrollAt(point: CGPoint, direction: String, pages: Double, windowRect: [Double]) -> Bool {
-    let amount = max(1.0, pages) * max(windowRect[3], windowRect[2], 100.0)
+    guard pages.isFinite else { return false }
+    let amount = min(max(1.0, pages) * max(windowRect[3], windowRect[2], 100.0), Double(Int32.max) - 1)
     var vertical: Int32 = 0
     var horizontal: Int32 = 0
     switch direction.lowercased() {
@@ -1032,111 +1046,290 @@ func scrollAt(point: CGPoint, direction: String, pages: Double, windowRect: [Dou
     return true
 }
 
-func focusTarget(window: AXUIElement, element: AXUIElement?, pid: pid_t) -> String {
+func focusTarget(window: AXUIElement, element: AXUIElement?, pid: pid_t) throws -> String {
     guard activateAndWait(pid: pid) else {
-        fail("action_failed: the target application did not become frontmost", code: 6)
+        throw RequestError(message: "action_failed: the target application did not become frontmost", code: 6)
     }
     _ = performAXAction(window, "AXRaise")
     if isSettable(window, kAXMainAttribute) { _ = setAttribute(window, kAXMainAttribute, true as CFBoolean) }
     if isSettable(window, kAXFocusedAttribute) { _ = setAttribute(window, kAXFocusedAttribute, true as CFBoolean) }
     if let element {
         guard focusElement(element) else {
-            fail("not_actionable: the target element does not accept AX focus", code: 6)
+            throw RequestError(message: "not_actionable: the target element does not accept AX focus", code: 6)
         }
         return "AXRaise window and AXFocused element"
     }
     return "AXRaise window"
 }
 
-func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, windowRect: [Double], walker: Walker, pid: pid_t) -> (method: String, nodeUsed: Bool) {
-    let needsNode = !["menu", "focus", "key"].contains(spec.name) || !spec.node.isEmpty
-    let element = needsNode ? resolveActionElement(spec, walker: walker) : nil
+// MARK: visual window binding
+
+struct VisualWindow: Encodable {
+    let pid: pid_t
+    let window_id: CGWindowID
+    let bounds: [Double]
+    let crop: [Double]?
+}
+
+struct OnScreenWindow {
+    let id: CGWindowID
+    let pid: pid_t
+    let layer: Int
+    let rect: CGRect
+}
+
+/// Front-to-back on-screen windows from the window server. Metadata (bounds/pid/layer) is available
+/// without Screen Recording permission; only pixel capture needs it.
+func onScreenWindows() -> [OnScreenWindow] {
+    guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
+    var out: [OnScreenWindow] = []
+    for entry in list {
+        guard let idNumber = entry[kCGWindowNumber as String] as? NSNumber,
+              let pidNumber = entry[kCGWindowOwnerPID as String] as? NSNumber,
+              let layerNumber = entry[kCGWindowLayer as String] as? NSNumber,
+              let boundsDict = entry[kCGWindowBounds as String] as? [String: Any],
+              let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary)
+        else { continue }
+        out.append(OnScreenWindow(id: CGWindowID(idNumber.uint32Value), pid: pid_t(pidNumber.int32Value), layer: layerNumber.intValue, rect: rect))
+    }
+    return out
+}
+
+/// The CG window id backing one AX window: the unique on-screen layer-0 window of the same process whose
+/// bounds match the AX frame within 2pt. Ambiguity or absence fails closed — capture or coordinate input
+/// must never silently bind to a sibling window.
+func cgWindowID(forPID pid: pid_t, axBounds: [Double]) throws -> CGWindowID {
+    guard axBounds.count == 4 else {
+        throw RequestError(message: "invalid_bounds: the AX window frame is missing", code: 5)
+    }
+    let matches = onScreenWindows().filter { candidate in
+        candidate.pid == pid && candidate.layer == 0
+            && abs(Double(candidate.rect.origin.x) - axBounds[0]) <= 2
+            && abs(Double(candidate.rect.origin.y) - axBounds[1]) <= 2
+            && abs(Double(candidate.rect.width) - axBounds[2]) <= 2
+            && abs(Double(candidate.rect.height) - axBounds[3]) <= 2
+    }
+    guard matches.count == 1, let match = matches.first else {
+        throw RequestError(message: "invalid_bounds: no unique on-screen window matches the AX window frame", code: 5)
+    }
+    return match.id
+}
+
+/// One validated coordinate click inside the captured window. Every binding check compares against the
+/// screenshot-time identity handed back in `--expected-*`: pid, window id and window bounds within half a
+/// point. The event is posted without focusing or raising anything.
+func clickAtPoint(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, windowRect: [Double], pid: pid_t) throws -> String {
+    guard let x = spec.x, let y = spec.y, x.isFinite, y.isFinite else {
+        throw RequestError(message: "invalid_bounds: click-at requires finite --x and --y", code: 4)
+    }
+    guard x >= 0, y >= 0, x < windowRect[2], y < windowRect[3] else {
+        throw RequestError(message: "invalid_bounds: coordinates (\(x), \(y)) are outside the captured window", code: 4)
+    }
+    guard let expectedPid = spec.expectedPid, expectedPid == pid else {
+        throw RequestError(message: "stale_ref: the captured window belongs to a different process", code: 5)
+    }
+    guard let expectedId = spec.expectedWindowId else {
+        throw RequestError(message: "invalid_argument: click-at requires --expected-window-id from a fresh screenshot", code: 4)
+    }
+    guard spec.expectedWindowBounds.count == 4,
+          zip(spec.expectedWindowBounds, windowRect).allSatisfy({ abs($0 - $1) <= 0.5 }) else {
+        throw RequestError(message: "invalid_bounds: the window moved or resized since the screenshot was captured", code: 5)
+    }
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+        throw RequestError(message: "unavailable: the captured window's application is not frontmost", code: 3)
+    }
+    guard let focused = axElement(app, kAXFocusedWindowAttribute), CFEqual(focused, window) else {
+        throw RequestError(message: "unavailable: the captured window is no longer the focused window", code: 3)
+    }
+    let windowId = try cgWindowID(forPID: pid, axBounds: windowRect)
+    guard windowId == expectedId else {
+        throw RequestError(message: "stale_ref: the on-screen window changed since the screenshot was captured", code: 5)
+    }
+    let point = CGPoint(x: windowRect[0] + x, y: windowRect[1] + y)
+    // CGWindowListCopyWindowInfo is ordered front-to-back: the first window covering the target pixel
+    // must be the captured one, otherwise the click would land on whatever occludes it.
+    let covering = onScreenWindows().filter { $0.layer >= 0 && $0.rect.contains(point) }
+    guard covering.first?.id == windowId else {
+        throw RequestError(message: "invalid_bounds: the target pixel is covered by another window", code: 5)
+    }
+    guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
+          let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) else {
+        throw RequestError(message: "action_failed: could not create the click event", code: 6)
+    }
+    down.post(tap: .cghidEventTap)
+    up.post(tap: .cghidEventTap)
+    return "CGEvent click"
+}
+
+func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, windowRect: [Double], walker: Walker, pid: pid_t) throws -> (method: String, nodeUsed: Bool) {
+    let element: AXUIElement? = spec.node.isEmpty ? nil : try resolveActionElement(spec, walker: walker)
     switch spec.name {
     case "press":
-        guard let element else { fail("invalid_argument: press requires --node", code: 4) }
+        guard let element else { throw RequestError(message: "invalid_argument: press requires --node", code: 4) }
         if performAXAction(element, "AXPress") { return ("AXPress", true) }
         if performAXAction(element, "AXConfirm") { return ("AXConfirm", true) }
-        fail("not_actionable: the element does not support AXPress", code: 6)
+        throw RequestError(message: "not_actionable: the element does not support AXPress", code: 6)
     case "type":
-        guard let element else { fail("invalid_argument: type requires --node", code: 4) }
-        return (typeText(spec, element: element, pid: pid), true)
+        guard let element else { throw RequestError(message: "invalid_argument: type requires --node", code: 4) }
+        return (try typeText(spec, element: element, pid: pid), true)
     case "select":
-        guard let element else { fail("invalid_argument: select requires --node", code: 4) }
-        return (selectElement(element), true)
+        guard let element else { throw RequestError(message: "invalid_argument: select requires --node", code: 4) }
+        return (try selectElement(element), true)
     case "set-checked":
-        guard let element else { fail("invalid_argument: set_checked requires --node", code: 4) }
-        return (setChecked(spec, element: element), true)
+        guard let element else { throw RequestError(message: "invalid_argument: set_checked requires --node", code: 4) }
+        return (try setChecked(spec, element: element), true)
     case "expand":
-        guard let element else { fail("invalid_argument: expand requires --node", code: 4) }
-        return (setExpanded(spec, element: element), true)
+        guard let element else { throw RequestError(message: "invalid_argument: expand requires --node", code: 4) }
+        return (try setExpanded(spec, element: element), true)
     case "menu":
-        _ = focusTarget(window: window, element: nil, pid: pid)
-        return (pickMenuItem(app: app, path: spec.path), false)
+        _ = try focusTarget(window: window, element: nil, pid: pid)
+        return (try pickMenuItem(app: app, path: spec.path), false)
     case "focus":
-        return (focusTarget(window: window, element: element, pid: pid), element != nil)
+        return (try focusTarget(window: window, element: element, pid: pid), element != nil)
     case "scroll":
-        _ = focusTarget(window: window, element: nil, pid: pid)
+        _ = try focusTarget(window: window, element: nil, pid: pid)
         let rect = element.flatMap(frame) ?? windowRect
         guard scrollAt(point: centre(of: rect), direction: spec.direction, pages: spec.pages, windowRect: windowRect) else {
-            fail("invalid_argument: scroll direction must be up, down, left or right", code: 4)
+            throw RequestError(message: "invalid_argument: scroll direction must be up, down, left or right", code: 4)
         }
         return ("CGEvent scroll", element != nil)
     case "key":
-        _ = focusTarget(window: window, element: element, pid: pid)
-        guard postKey(spec.text, to: pid) else { fail("invalid_argument: unsupported key chord \(spec.text)", code: 4) }
+        _ = try focusTarget(window: window, element: element, pid: pid)
+        guard postKey(spec.text, to: pid) else { throw RequestError(message: "invalid_argument: unsupported key chord \(spec.text)", code: 4) }
         return ("CGEvent key", element != nil)
+    case "click-at":
+        return (try clickAtPoint(spec, app: app, window: window, windowRect: windowRect, pid: pid), false)
     default:
-        fail("unsupported: unknown AX action '\(spec.name)'", code: 4)
+        throw RequestError(message: "unsupported: unknown AX action '\(spec.name)'", code: 4)
     }
-}
-
-func printActionResult(action: String, method: String) {
-    let json = "{\"ok\":true,\"action\":\"\(jsonEscaped(action))\",\"method\":\"\(jsonEscaped(method))\"}"
-    FileHandle.standardOutput.write(Data((json + "\n").utf8))
 }
 
 // MARK: main
 
-let opts = parseOptions(Array(CommandLine.arguments.dropFirst()))
-guard AXIsProcessTrusted() else {
-    fail("""
-    axdump needs the Accessibility permission. Open System Settings > Privacy & Security > Accessibility, \
-    enable the terminal app you run this from, then run axdump again.
-    """, code: 2)
+struct ActionResult: Encodable {
+    let ok = true
+    let action: String
+    let method: String
 }
-let (pid, appName) = findApp(opts)
-let app = AXUIElementCreateApplication(pid)
-AXUIElementSetMessagingTimeout(app, 1.0)
-guard let window = pickWindow(app, title: opts.windowTitle), let windowFrame = frame(window) else {
-    if opts.windowTitle.isEmpty {
-        fail("pid \(pid) has no accessible window (is it running, on screen and not minimised?)", code: 3)
+
+func runRequest(_ args: [String]) throws -> Data {
+    let opts = try parseOptions(args)
+    guard AXIsProcessTrusted() else {
+        throw RequestError(message: """
+        axdump needs the Accessibility permission. Open System Settings > Privacy & Security > Accessibility, \
+        enable the terminal app you run this from, then run axdump again.
+        """, code: 2)
     }
-    fail("pid \(pid) has no accessible window titled '\(opts.windowTitle)'", code: 3)
+    let (pid, appName) = try findApp(opts)
+    let app = AXUIElementCreateApplication(pid)
+    AXUIElementSetMessagingTimeout(app, 1.0)
+    guard let window = pickWindow(app, title: opts.windowTitle), let windowFrame = frame(window) else {
+        if opts.windowTitle.isEmpty {
+            throw RequestError(message: "pid \(pid) has no accessible window (is it running, on screen and not minimised?)", code: 3)
+        }
+        throw RequestError(message: "pid \(pid) has no accessible window titled '\(opts.windowTitle)'", code: 3)
+    }
+    let title = collapse(string(window, kAXTitleAttribute) ?? "", limit: maxContextChars)
+    var walker = Walker(window: windowFrame, windowTitle: title, opts: opts, deadline: Date().addingTimeInterval(opts.timeout))
+    if let action = opts.action, !action.node.isEmpty, let index = nodeIndex(action.node), index >= 0 {
+        walker.stopAfterElement = index
+    }
+    if opts.action == nil || opts.action?.node.isEmpty == false {
+        walker.visit(window, parentRole: nil, groupTitle: "", siblings: [], depth: 0)
+    }
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    if let spec = opts.action, spec.name == "window-info" || spec.name == "click-at", !opts.windowTitle.isEmpty {
+        // Same-title siblings make the window binding ambiguous: never capture or click whichever one
+        // happened to be focused.
+        let matching = axElements(app, kAXWindowsAttribute).filter { usableWindow($0) && windowMatches($0, title: opts.windowTitle) }
+        if matching.count > 1 {
+            throw RequestError(message: "invalid_argument: multiple windows titled '\(opts.windowTitle)' are open; visual reads and coordinate input require a unique exact title", code: 4)
+        }
+    }
+    if let spec = opts.action, spec.name == "window-info" {
+        guard CGPreflightScreenCaptureAccess() else {
+            throw RequestError(message: "permission_denied: axdump needs Screen Recording permission for window capture", code: 2)
+        }
+        var crop: [Double]? = nil
+        if !spec.node.isEmpty {
+            let element = try resolveActionElement(spec, walker: walker, requireEnabled: false)
+            guard let elementFrame = frame(element) else {
+                throw RequestError(message: "invalid_bounds: the crop element has no frame", code: 5)
+            }
+            crop = elementFrame
+        }
+        let windowId = try cgWindowID(forPID: pid, axBounds: windowFrame)
+        return try encoder.encode(VisualWindow(pid: pid, window_id: windowId, bounds: windowFrame, crop: crop))
+    }
+    if let spec = opts.action {
+        guard !spec.name.isEmpty else { throw RequestError(message: "invalid_argument: --act requires an action name", code: 4) }
+        let result = try performSpecifiedAction(spec, app: app, window: window, windowRect: windowFrame, walker: walker, pid: pid)
+        return try encoder.encode(ActionResult(action: spec.name, method: result.method))
+    }
+    let reader = CollectionReader(elementIDs: walker.elementIDs, deadline: walker.deadline,
+                                  rowLimit: max(1, opts.maxElements))
+    var collections: [DumpCollection] = []
+    var seenContainers = Set<AXKey>()
+    for container in walker.collectionContainers {
+        if Date() > walker.deadline { break }
+        guard seenContainers.insert(AXKey(element: container.element)).inserted else { continue }
+        if let collection = reader.extract(container.element, axRole: container.role, index: collections.count) {
+            collections.append(collection)
+        }
+    }
+    let size = [Int(windowFrame[2]), Int(windowFrame[3])]
+    let dump = Dump(viewport: size, docSize: size, title: title, app: appName,
+                    origin: [windowFrame[0], windowFrame[1]], elements: walker.elements, collections: collections)
+    return try encoder.encode(dump)
 }
-let title = collapse(string(window, kAXTitleAttribute) ?? "", limit: maxContextChars)
-var walker = Walker(window: windowFrame, windowTitle: title, opts: opts, deadline: Date().addingTimeInterval(opts.timeout))
-walker.visit(window, parentRole: nil, groupTitle: "", siblings: [], depth: 0)
-if let spec = opts.action {
-    guard !spec.name.isEmpty else { fail("invalid_argument: --act requires an action name", code: 4) }
-    let result = performSpecifiedAction(spec, app: app, window: window, windowRect: windowFrame, walker: walker, pid: pid)
-    printActionResult(action: spec.name, method: result.method)
+
+func errorFrame(code: Int32, message: String) -> Data {
+    let object: [String: Any] = ["ok": false, "code": Int(code), "error": message]
+    return (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]))
+        ?? Data("{\"code\":6,\"error\":\"encoding error\",\"ok\":false}".utf8)
+}
+
+func successFrame(_ result: Data) -> Data {
+    var frame = Data("{\"ok\":true,\"result\":".utf8)
+    frame.append(result)
+    frame.append(Data("}".utf8))
+    return frame
+}
+
+let arguments = Array(CommandLine.arguments.dropFirst())
+if arguments == ["--stdio"] {
+    FileHandle.standardOutput.write(Data("{\"protocol\":1}\n".utf8))
+    while let line = readLine() {
+        autoreleasepool {
+            let frame: Data
+            if let lineData = line.data(using: .utf8),
+               let parsed = try? JSONSerialization.jsonObject(with: lineData),
+               let args = parsed as? [String] {
+                do {
+                    frame = successFrame(try runRequest(args))
+                } catch let error as RequestError {
+                    frame = errorFrame(code: error.code, message: error.message)
+                } catch {
+                    frame = errorFrame(code: 6, message: "encoding error: \(error.localizedDescription)")
+                }
+            } else {
+                frame = errorFrame(code: 1, message: "invalid request: expected a JSON array of argument strings")
+            }
+            FileHandle.standardOutput.write(frame)
+            FileHandle.standardOutput.write(Data("\n".utf8))
+        }
+    }
     exit(0)
 }
-let reader = CollectionReader(elementIDs: walker.elementIDs, deadline: walker.deadline,
-                              rowLimit: max(1, opts.maxElements))
-var collections: [DumpCollection] = []
-var seenContainers = Set<AXKey>()
-for container in walker.collectionContainers {
-    if Date() > walker.deadline { break }
-    guard seenContainers.insert(AXKey(element: container.element)).inserted else { continue }
-    if let collection = reader.extract(container.element, axRole: container.role, index: collections.count) {
-        collections.append(collection)
-    }
+do {
+    let data = try runRequest(arguments)
+    FileHandle.standardOutput.write(data)
+    FileHandle.standardOutput.write(Data("\n".utf8))
+} catch let error as RequestError {
+    FileHandle.standardError.write(Data((error.message + "\n").utf8))
+    exit(error.code)
+} catch {
+    FileHandle.standardError.write(Data(("encoding error: \(error.localizedDescription)\n").utf8))
+    exit(6)
 }
-let size = [Int(windowFrame[2]), Int(windowFrame[3])]
-let dump = Dump(viewport: size, docSize: size, title: title, app: appName,
-                origin: [windowFrame[0], windowFrame[1]], elements: walker.elements, collections: collections)
-let encoder = JSONEncoder()
-encoder.outputFormatting = [.sortedKeys]
-FileHandle.standardOutput.write(try encoder.encode(dump))
-FileHandle.standardOutput.write(Data("\n".utf8))

@@ -11,6 +11,7 @@ structured content and prose copies of the same payload.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import inspect
 import json
 import logging
@@ -137,9 +138,17 @@ def build_mcp(
         args = {"text": text, "surface": surface, "k": k, "subgoal": subgoal}
         return invoke("find", core.find_text, args, text, surface, k, subgoal)
 
-    def act_inferred_ref(action: dict[str, Any], detail: str = "compact") -> str:
+    def act_inferred_ref(action: dict[str, Any] | list[dict[str, Any]], detail: str = "compact") -> str:
         args = {"action": action, "detail": detail}
         return invoke("act", core.act, args, action, detail)
+
+    def screenshot(surface: str | None = None, ref: str | None = None, inline: bool = False) -> str:
+        args = {"surface": surface, "ref": ref, "inline": inline}
+        return invoke("screenshot", core.screenshot, args, surface, ref, inline)
+
+    def ocr(surface: str | None = None, ref: str | None = None) -> str:
+        args = {"surface": surface, "ref": ref}
+        return invoke("ocr", core.ocr, args, surface, ref)
 
     def read_rows(
         collection: str,
@@ -253,11 +262,18 @@ def build_mcp(
             (snapshot_, "snapshot", "Capture current page state: navigation, controls, collections and refs. Example: snapshot(text='Orders', budget=500)"),
             (open_destination, "open", "Open a URL/app/window or navigate the visible UI to a destination, optionally with sort/filter view state. Returns a compact receipt unless detail='full'. Example: open(destination='Beauty & Personal Care > Skin Care', view={'sort':{'field':'Price','direction':'desc'}})"),
             (find_text, "find", "Grep the current page across controls, navigation paths and collection rows; returns compact matches with refs/handles and a copyable next call. Example: find(text='orders')"),
-            (act_inferred_ref, "act", "Perform one action on a ref from the latest snapshot. Returns a compact receipt unless detail='full'. Example: act(action={'op':'click','ref':'web-1:r3:n12'})"),
+            (act_inferred_ref, "act", "Run one action or an ordered list of 1 to 16 actions on one surface. A batch stops at the first failure or target change."),
             (read_rows, "read_rows", f"""Read, filter, sort or aggregate rows, or run one read-only SQL SELECT over the extracted table. SQL table names are the collection handle (C1) and normalized title; columns are normalized snake_case keys. Example: read_rows(collection="Orders", sql="SELECT strftime('%m', date) month, SUM(total) total FROM orders GROUP BY month", scope="traverse", population_time_budget_seconds={DEFAULT_POPULATION_TIME_BUDGET_SECONDS:g})"""),
             (run_code, "run", "Run sandboxed async JavaScript with open(), snapshot(), rows(), same-origin static fetchRows(), checkpoint/timeLeft(), fill-only act() and read-only page.evaluate(). Example: return await rows('Orders', {columns:['Order','Total'], limit:5})"),
             (done, "done", "Finish the task with a tagged result. Example: done(result={'answered': 308})"),
         ]
+    from grounder_tool.server.adapter import DesktopAdapter
+
+    desktop_adapters = [adapter for adapter in core.adapters.values() if isinstance(adapter, DesktopAdapter)]
+    if any(adapter.capabilities.get("screenshot") for adapter in desktop_adapters):
+        tools.append((screenshot, "screenshot", "Capture one desktop window (or the element behind a ref) as a PNG. Returns a private file path unless inline=true. Example: screenshot(ref='ax-app:r2:n5')"))
+    if any(adapter.capabilities.get("ocr") for adapter in desktop_adapters):
+        tools.append((ocr, "ocr", "Read text lines from one desktop window (or the element behind a ref) with native OCR. Example: ocr(ref='ax-app:r2:n5')"))
     if context_enabled:
         insert_at = 1 if compat_v1 else 1
         tools.insert(insert_at, (context, "context", "Set or echo session goal, output schema/units and current date for evidence binding. Example: context(goal='find exact rows', output_schema={'names':'exact source strings'})"))
@@ -297,6 +313,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--allow-actions",
         action="store_true",
         help="disable the conservative default action-refusal rules for a disposable benchmark surface",
+    )
+    parser.add_argument(
+        "--allow-desktop-click-at",
+        action="store_true",
+        help="enable coordinate click_at on desktop surfaces captured by a fresh full-window screenshot (not implied by --allow-actions)",
     )
     parser.add_argument(
         "--no-redact-passwords",
@@ -382,6 +403,8 @@ def main(argv: list[str] | None = None) -> int:
         safety_policy = SafetyPolicy(rules=())
     else:
         safety_policy = SafetyPolicy.default()
+    if args.allow_desktop_click_at:
+        safety_policy = dataclasses.replace(safety_policy, allow_desktop_click_at=True)
     adapters = [WebAdapter(
         headless=not args.headed,
         storage_state=args.storage_state or None,

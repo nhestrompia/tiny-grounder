@@ -37,6 +37,12 @@ The MCP server sends no telemetry, analytics, crash reports or remote diagnostic
 
 Research dataset/download modules in the source repository can access their respective public datasets when explicitly run, but they are not invoked by the MCP server.
 
+## Desktop screenshots and coordinate input
+
+Desktop visual reads capture only the one registered window the caller asked for — never the whole desktop — but a window image can still contain secrets even when the accessibility tree omits them, and no redaction is applied to pixels. Captures are written to private per-session temporary files (at most 16 retained, removed when the session closes). Screenshot and OCR output can reach a remote MCP client or model whenever the client chooses to send it, and `--log` or client-side logs can contain that output if enabled. Do not capture windows of sensitive applications.
+
+Coordinate `click_at` on desktop surfaces is off by default and is enabled only by `--allow-desktop-click-at` or `allow_desktop_click_at: true` in a safety policy file; `--allow-actions` alone never enables it. Every coordinate click requires a fresh full-window screenshot at the current surface revision and is refused when the window's pid, identity or bounds changed, when the target pixel is covered by another window or the window is not focused/frontmost, and when a known blocked label sits under the target pixel. Unlabeled pixels cannot be checked, so use coordinate input only on scoped test targets you control.
+
 ## Reporting a vulnerability
 
 Please do not open a public issue for a vulnerability. Contact the maintainers privately through the repository owner's security contact or GitHub private vulnerability reporting when enabled. Include the affected version, platform, client, a minimal HTML fixture or reproducing steps, and whether any safety policy or `--allow-actions` setting was active.
