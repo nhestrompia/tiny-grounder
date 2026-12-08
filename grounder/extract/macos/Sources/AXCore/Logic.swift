@@ -238,8 +238,9 @@ public func isVisible(_ rect: [Double], window: [Double]) -> Bool {
 /// Whether an element may use the cached-element fast path at all. Borrowed-label elements (collection
 /// rows, cells, cards and their descendants) are excluded because their visible text cannot be
 /// revalidated exactly with one batched read; they always fall back to the fresh walk.
-public func cacheableOwnText(ownText: String, inCollectionContext: Bool) -> Bool {
-    !ownText.isEmpty && !inCollectionContext
+public func cacheableOwnText(ownText: String, inCollectionContext: Bool, secure: Bool = false) -> Bool {
+    // Secure text is never cache-eligible: validating the hit would require reading the protected value.
+    !ownText.isEmpty && !inCollectionContext && !secure
 }
 
 /// Exact own-text comparison for a cache hit, with no empty escape: a cleared or changed label
@@ -279,3 +280,12 @@ public func cachedEnabledDecision(current: Bool?, recorded: Bool, requireEnabled
     if requireEnabled && !value { return .failDisabled }
     return value == recorded ? .proceed : .rejectMismatch
 }
+
+/// Attributes re-read in one batched IPC when validating a cached element before dispatch. AXIdentifier
+/// is part of the identity: an element whose identifier appears, disappears or changes is not the same
+/// target, so it must always be in this list.
+public let cacheValidationAttributeNames = [
+    "AXRole", "AXSubrole", "AXIdentifier", "AXTitle", "AXDescription",
+    "AXValue", "AXHelp", "AXPlaceholderValue",
+    "AXPosition", "AXSize", "AXEnabled", "AXWindow",
+]

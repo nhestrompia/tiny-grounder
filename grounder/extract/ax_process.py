@@ -203,4 +203,4 @@ class AXHelper:
                 metadata = reply.get("cache")
                 return reply["result"], dict(metadata) if isinstance(metadata, dict) else {}
             # Ordinary structured application error: the helper is healthy and stays alive.
-            raise AxdumpError(reply["error"], reply["code"])
+            raise AxdumpError(reply["error"], reply["code"], pre_dispatch=reply.get("pre_dispatch") is True)

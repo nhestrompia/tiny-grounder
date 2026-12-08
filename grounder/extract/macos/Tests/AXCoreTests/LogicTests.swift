@@ -175,6 +175,7 @@ final class CacheValidationLogicTests: XCTestCase {
         // Cleared or absent own label: no cache hit, so recycled rows and empty-label controls re-walk.
         XCTAssertFalse(cacheableOwnText(ownText: "", inCollectionContext: false))
         XCTAssertFalse(cacheableOwnText(ownText: "Save", inCollectionContext: true))
+        XCTAssertFalse(cacheableOwnText(ownText: "secret", inCollectionContext: false, secure: true))
     }
 
     func testCachedTextMatchesIsExactWithNoEmptyEscape() {
@@ -207,5 +208,18 @@ final class CacheValidationLogicTests: XCTestCase {
         XCTAssertEqual(cachedEnabledDecision(current: false, recorded: true, requireEnabled: true), .failDisabled)
         XCTAssertEqual(cachedEnabledDecision(current: true, recorded: false, requireEnabled: true), .rejectMismatch)
         XCTAssertEqual(cachedEnabledDecision(current: false, recorded: false, requireEnabled: false), .proceed)
+    }
+}
+
+
+final class CacheValidationAttributeTests: XCTestCase {
+    func testValidationNamesIncludeIdentifierAndIdentitySet() {
+        // Regression: a missing AXIdentifier made every identified element miss the cache and let
+        // nil->non-nil identifier drift pass validation.
+        XCTAssertTrue(cacheValidationAttributeNames.contains("AXIdentifier"))
+        for required in ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXPosition", "AXSize", "AXEnabled", "AXWindow"] {
+            XCTAssertTrue(cacheValidationAttributeNames.contains(required), required)
+        }
+        XCTAssertEqual(Set(cacheValidationAttributeNames).count, cacheValidationAttributeNames.count, "no duplicate fetches")
     }
 }

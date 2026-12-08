@@ -677,12 +677,14 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         try:
             outcome = adapter.dispatch(state.id, spec, node)
         except AdapterError as exc:
-            if exc.code in PRE_DISPATCH_FAILURE_CODES:
-                # The helper threw before performing anything: the action deterministically did not
-                # dispatch, so this is a validation failure, not an unknown outcome.
+            if exc.code in PRE_DISPATCH_FAILURE_CODES and getattr(exc, "pre_dispatch", False):
+                # The helper tagged this as raised before any mutation: the action deterministically
+                # did not dispatch, so this is a validation failure, not an unknown outcome. Mid-action
+                # failures (partial fills, menu traversal) never carry the flag and stay unknown.
                 raise ServerError(
                     exc.code, exc.detail,
-                    {"dispatched": False, "action": "capture a fresh snapshot and retry with a current ref"},
+                    {"dispatched": False, "pre_dispatch": True,
+                     "action": "capture a fresh snapshot and retry with a current ref"},
                 ) from exc
             previous = self._action_failures.get(failure_key)
             count = int((previous or {}).get("count", 0)) + 1
@@ -853,7 +855,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         try:
             outcome = self._dispatch_with_failure_accounting(state, adapter, spec, node, resolution)
         except ServerError as exc:
-            if used_cached and exc.code in PRE_DISPATCH_FAILURE_CODES:
+            if (used_cached and exc.code in PRE_DISPATCH_FAILURE_CODES
+                    and isinstance(exc.recovery, dict) and exc.recovery.get("pre_dispatch") is True):
                 # The cached fast path skipped the pre-action extraction, so a deterministic pre-dispatch
                 # failure never got the normal transparent re-resolution. Retry once through the
                 # conservative path: fresh extraction, strict target resolution, one dispatch.
@@ -867,6 +870,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         defer_extract = (
             step is not None
             and outcome.get("window_changed") is False
+            and outcome.get("window_open") is not False
             and spec["op"] not in BATCH_STRUCTURE_MUTATING_OPS
         )
         if defer_extract:

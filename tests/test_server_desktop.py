@@ -405,7 +405,80 @@ def test_ax_batch_structure_mutating_ops_do_not_defer_extraction():
 
     assert "error" not in out, out
     steps = out["data"]["steps"]
-    assert steps[0].get("readback_deferred") is not True or "readback" in steps[0]
-    # expand extracts per step; only the trailing click may defer, and the final extraction then commits.
-    assert dumps["count"] >= 1
+    # expand is structure-mutating: it extracts immediately and reports a real readback.
+    assert "readback" in steps[0]
+    assert "readback_deferred" not in steps[0]
+    # the trailing click on an unchanged window defers: no extraction, no fake readback.
+    assert steps[1].get("readback_deferred") is True
+    assert "readback" not in steps[1]
+    # exactly three extractions: the expand step's post-action dump, the second step's conservative
+    # pre-dispatch dump (the fake dumper cannot emit a fresh helper generation, unlike the real one)
+    # and the batch-end commit.
+    assert dumps["count"] == 3
+    core.close()
+
+
+def test_cached_fast_path_pre_dispatch_error_retries_through_conservative_path():
+    core, adapter, surface, state, dumps, calls = _cached_ax_core()
+    revision = state.revision
+    ref = f"{surface}:r{revision}:ax1"
+    attempts = []
+    original_dispatch = adapter.dispatch
+
+    def fail_first(surface_id, spec, node):
+        attempts.append((spec["op"], node))
+        if len(attempts) == 1:
+            raise AdapterError("stale_ref", "node ax1 is absent from the fresh AX traversal", pre_dispatch=True)
+        return original_dispatch(surface_id, spec, node)
+
+    adapter.dispatch = fail_first  # type: ignore[method-assign]
+    dumps["count"] = 0
+
+    acted = core.act({"op": "click", "ref": ref})
+
+    assert "error" not in acted, acted
+    # Two dispatch attempts: the failed pre-dispatch validation and the retry after refresh.
+    assert len(attempts) == 2
+    # The retry went through the conservative path: pre-action extraction plus post-action extraction.
+    assert dumps["count"] == 2
+    core.close()
+
+
+def test_pre_dispatch_error_without_flag_stays_dispatched_unknown():
+    core, adapter, surface, state, dumps, calls = _cached_ax_core()
+    revision = state.revision
+    ref = f"{surface}:r{revision}:ax1"
+
+    def fail_mid_action(surface_id, spec, node):
+        # No pre_dispatch flag: like a web fill that mutates field 0 and then hits a stale ref,
+        # the outcome is genuinely unknown and must not be reported as undispatched.
+        raise AdapterError("stale_ref", "node ax1 is absent from the fresh AX traversal")
+
+    adapter.dispatch = fail_mid_action  # type: ignore[method-assign]
+
+    acted = core.act({"op": "click", "ref": ref})
+
+    assert "error" in acted
+    assert acted["error"]["code"] == "stale_ref"
+    assert acted["error"]["recovery"]["dispatched"] == "unknown"
+    core.close()
+
+
+def test_pre_dispatch_error_with_flag_surfaces_dispatched_false():
+    core, adapter, surface, state, dumps, calls = _cached_ax_core()
+    adapter._surfaces[surface].pop("cache_walk", None)
+    adapter._active_walk = ""
+    revision = state.revision
+    ref = f"{surface}:r{revision}:ax1"
+
+    def fail_before_mutation(surface_id, spec, node):
+        raise AdapterError("stale_ref", "node ax1 is absent from the fresh AX traversal", pre_dispatch=True)
+
+    adapter.dispatch = fail_before_mutation  # type: ignore[method-assign]
+
+    acted = core.act({"op": "click", "ref": ref})
+
+    assert "error" in acted
+    assert acted["error"]["code"] == "stale_ref"
+    assert acted["error"]["recovery"]["dispatched"] is False
     core.close()

@@ -14,8 +14,17 @@ static state.
 ```bash
 uv run python tools/latency_ax_bench.py \
   --before-binary <base-7e485c6-axdump> --after-binary grounder/extract/macos/.build/release/axdump \
-  --fixture GrounderFixture --samples 20 --out runs/roadmap/latency-phase0c.json
+  --samples 20 --mode both --out runs/roadmap/latency-phase0c.json
 ```
+
+The tool launches the built fixture binary (`grounder/extract/macos/Fixtures/GrounderFixture/.build/release/GrounderFixture`,
+build it with `swift build -c release` in that package) and runs two modes: `raw` times the axdump
+binaries directly — every action sample re-snapshots first so the cache token is current, then presses
+the "Enable fixture mode" checkbox with full `--node/--expected-tag/--expected-label/--expected-bounds`
+validation on both arms — while `e2e` times GrounderCore/AXAdapter act calls with a pre-extract /
+dispatch / post-extract phase split. `AXDUMP_COUNT_IPC=1` makes axdump print its per-run AX round-trip
+tally to stderr for offline IPC verification. The console-lock check fails closed: any uncertainty
+exits before measuring.
 
 ## Status
 

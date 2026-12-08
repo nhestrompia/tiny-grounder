@@ -28,9 +28,12 @@ AXDUMP = Path(__file__).parent / "macos" / ".build" / "release" / "axdump"
 class AxdumpError(RuntimeError):
     """axdump failed; the message is its own explanation (missing permission, unknown app, ...)."""
 
-    def __init__(self, message: str, returncode: int | None = None) -> None:
+    def __init__(self, message: str, returncode: int | None = None, pre_dispatch: bool = False) -> None:
         super().__init__(message)
         self.returncode = returncode  # axdump's exit code: 2 = no Accessibility permission, 3 = no app or window
+        # True only when axdump tagged the failure as raised before any mutation (resolution-phase
+        # validation); mid-action failures never carry it.
+        self.pre_dispatch = pre_dispatch
 
 
 def page_from_dump(raw: dict[str, Any], page_id: str, site: str) -> Page:
@@ -61,7 +64,12 @@ def run_axdump(target: list[str], binary: Path = AXDUMP, timeout: float = 30.0) 
     except OSError as exc:
         raise AxdumpError(f"transport_error: could not run {binary}: {exc}") from exc
     if proc.returncode != 0:
-        raise AxdumpError(proc.stderr.strip() or f"axdump exited with {proc.returncode}", proc.returncode)
+        stderr = proc.stderr.strip()
+        pre_dispatch = False
+        if stderr.startswith("pre_dispatch: true"):
+            pre_dispatch = True
+            stderr = stderr.split("\n", 1)[-1].strip()
+        raise AxdumpError(stderr or f"axdump exited with {proc.returncode}", proc.returncode, pre_dispatch=pre_dispatch)
     return json.loads(proc.stdout)
 
 

@@ -44,6 +44,9 @@ struct Options {
 struct RequestError: Error {
     let message: String
     let code: Int32
+    /// True only when the error was raised during pre-dispatch validation, before any mutation of the
+    /// target application: the action deterministically never happened.
+    var preDispatch: Bool = false
 }
 
 func parseBool(_ text: String, fallback: Bool) -> Bool {
@@ -131,7 +134,26 @@ func findApp(_ opts: Options) throws -> (pid: pid_t, name: String) {
 
 // MARK: attribute access
 
+/// Offline instrumentation: every AX IPC round trip is counted when AXDUMP_COUNT_IPC=1, so the effect
+/// of batching can be measured without a profiler. Batched copies count as one round trip each.
+enum IPCCounter {
+    static var enabled = ProcessInfo.processInfo.environment["AXDUMP_COUNT_IPC"] == "1"
+    static var singleReads = 0
+    static var batchedReads = 0
+    static var batchedAttributes = 0
+    static var actionNameReads = 0
+
+    static var totalRoundTrips: Int { singleReads + batchedReads + actionNameReads }
+
+    static func report() {
+        guard enabled else { return }
+        let line = "ipc: single=\(singleReads) batched=\(batchedReads) batchedAttributes=\(batchedAttributes) actionNames=\(actionNameReads) total=\(totalRoundTrips)\n"
+        FileHandle.standardError.write(Data(line.utf8))
+    }
+}
+
 func attribute(_ el: AXUIElement, _ name: String) -> CFTypeRef? {
+    if IPCCounter.enabled { IPCCounter.singleReads += 1 }
     var value: CFTypeRef?
     return AXUIElementCopyAttributeValue(el, name as CFString, &value) == .success ? value : nil
 }
@@ -142,6 +164,10 @@ func attribute(_ el: AXUIElement, _ name: String) -> CFTypeRef? {
 /// per-attribute path so a nonconforming app never changes extraction semantics.
 func attributes(_ el: AXUIElement, names: [String]) -> [String: CFTypeRef] {
     guard !names.isEmpty else { return [:] }
+    if IPCCounter.enabled {
+        IPCCounter.batchedReads += 1
+        IPCCounter.batchedAttributes += names.count
+    }
     var values: CFArray?
     let error = AXUIElementCopyMultipleAttributeValues(el, names as CFArray, [], &values)
     if error == .invalidUIElement || error == .cannotComplete || error == .apiDisabled { return [:] }
@@ -254,6 +280,7 @@ func axElements(_ el: AXUIElement, _ name: String) -> [AXUIElement] {
 }
 
 func actions(_ el: AXUIElement) -> [String] {
+    if IPCCounter.enabled { IPCCounter.actionNameReads += 1 }
     var names: CFArray?
     return AXUIElementCopyActionNames(el, &names) == .success ? (names as? [String]) ?? [] : []
 }
@@ -261,6 +288,13 @@ func actions(_ el: AXUIElement) -> [String] {
 /// Visible text of a separate static label element associated through AXTitleUIElement, when present.
 func staticLabelText(_ el: AXUIElement) -> String? {
     guard let label = axElement(el, "AXTitleUIElement") else { return nil }
+    return string(label, kAXValueAttribute) ?? string(label, kAXTitleAttribute)
+}
+
+/// Same lookup over an already-fetched batched attribute set: the AXTitleUIElement reference itself
+/// costs no extra IPC, only the label element's own text does.
+func staticLabelText(_ attrs: AXAttributes) -> String? {
+    guard let label = attrs.axElement("AXTitleUIElement") else { return nil }
     return string(label, kAXValueAttribute) ?? string(label, kAXTitleAttribute)
 }
 
@@ -418,6 +452,10 @@ struct CachedElementSnapshot {
 
 final class ActionElementCache {
     let session = UUID().uuidString
+    /// AXManualAccessibility attempts keyed by (pid, launch date). Only terminal answers are memoized —
+    /// success or a definite rejection — so transient failures are retried on the next request and a
+    /// relaunched application always gets a fresh attempt.
+    var manualAccessibilityMemo: [String: Bool] = [:]
     var generation = 0
     var token = ""
     var pid: pid_t = 0
@@ -426,10 +464,12 @@ final class ActionElementCache {
     var windowFrame: [Double] = []
     var window: AXUIElement?
     var sheetCount = 0
+    var windowCount = 0
+    var windowWasFocusedOrMain = false
     var elements: [Int: CachedElementSnapshot] = [:]
 
     func store(pid: pid_t, requestedWindowTitle: String, windowTitle: String, windowFrame: [Double],
-                        window: AXUIElement, sheetCount: Int, walker: Walker) -> String {
+                        window: AXUIElement, windowState: WindowState, walker: Walker) -> String {
         generation += 1
         token = "\(session)-\(generation)"
         self.pid = pid
@@ -437,7 +477,10 @@ final class ActionElementCache {
         self.windowTitle = windowTitle
         self.windowFrame = windowFrame
         self.window = window
-        self.sheetCount = sheetCount
+        sheetCount = windowState.sheetCount
+        windowCount = windowState.windowCount
+        windowWasFocusedOrMain = windowState.focused
+            || (windowState.mainWindow.map { CFEqual($0, window) } ?? false)
         elements = walker.elementSnapshots
         return token
     }
@@ -450,6 +493,8 @@ final class ActionElementCache {
         windowFrame = []
         window = nil
         sheetCount = 0
+        windowCount = 0
+        windowWasFocusedOrMain = false
         elements = [:]
     }
 
@@ -457,6 +502,23 @@ final class ActionElementCache {
         guard !walk.isEmpty, walk == token, self.pid == pid, self.requestedWindowTitle == requestedWindowTitle,
               let index = nodeIndex(node), index >= 0 else { return nil }
         return elements[index]
+    }
+
+    /// Electron and some cross-platform applications expose a useful tree only after this opt-in.
+    /// Rejection is harmless and intentionally ignored: the ordinary walk is the fallback.
+    func applyManualAccessibilityOnce(_ app: AXUIElement, pid: pid_t, enabled: Bool) {
+        guard enabled else { return }
+        let key = launchDateKey(pid)
+        guard manualAccessibilityMemo[key] == nil else { return }
+        let error = AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, true as CFBoolean)
+        switch error {
+        case .success, .attributeUnsupported, .illegalArgument, .notImplemented:
+            if manualAccessibilityMemo.count >= 128 { manualAccessibilityMemo.removeAll(keepingCapacity: true) }
+            manualAccessibilityMemo[key] = true
+        default:
+            // Transient failure (timeout, cannotComplete, invalid element): do not memoize, retry next time.
+            break
+        }
     }
 }
 
@@ -468,7 +530,7 @@ let walkerNodeAttributeNames = [
     kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute, "AXPlaceholderValue",
     kAXEnabledAttribute, "AXSelected", "AXExpanded", "AXDisclosing",
     kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute,
-    "AXDisclosureLevel", "AXDisclosedByRow", "AXTitleUIElement",
+    "AXDisclosureLevel", "AXDisclosedByRow", "AXTitleUIElement", "AXOrientation", "AXHeader",
 ]
 
 func checkedJSON(_ attrs: AXAttributes, axRole: String) -> JSONValue? {
@@ -526,11 +588,51 @@ struct Walker {
         elements.count >= opts.maxElements || Date() > deadline || stopAfterElement.map { elements.count > $0 } == true
     }
 
-    /// Text of the static-text children of `parent`, used as sibling context.
-    func siblingTexts(_ kids: [AXUIElement]) -> [String] {
+    /// Lazily merge AXValue into a cached attribute set for one non-secure element, so the value is
+    /// paid for at most once per element per walk and secure roles never expose it.
+    mutating func valueMergedAttrs(_ el: AXUIElement, base: AXAttributes, secure: Bool) -> AXAttributes {
+        if secure || base.value(kAXValueAttribute) != nil { return base }
+        guard let raw = attribute(el, kAXValueAttribute) else { return base }
+        var merged = base.values
+        merged[kAXValueAttribute] = raw
+        let out = AXAttributes(values: merged)
+        attrCache[AXKey(element: el)] = out
+        return out
+    }
+
+    /// Text of the static-text children of `parent`, used as sibling context. Each child's hot attribute
+    /// set is fetched once here and reused when visit() reaches the child moments later, so the sibling
+    /// scan is amortised into the per-node batched read the walk would have paid anyway.
+    mutating func siblingTexts(_ kids: [AXUIElement]) -> [String] {
         kids.compactMap { kid in
-            string(kid, kAXRoleAttribute) == "AXStaticText" ? (string(kid, kAXValueAttribute) ?? string(kid, kAXTitleAttribute)) : nil
+            let attrs = attrsFor(kid)
+            guard attrs.string(kAXRoleAttribute) == "AXStaticText" else { return nil }
+            let merged = valueMergedAttrs(kid, base: attrs, secure: false)
+            return merged.string(kAXValueAttribute) ?? merged.string(kAXTitleAttribute)
         }
+    }
+
+    /// Batched attributes for one node, reused across the whole walk once fetched.
+    mutating func attrsFor(_ el: AXUIElement) -> AXAttributes {
+        let key = AXKey(element: el)
+        if let hit = attrCache[key] { return hit }
+        let attrs = AXAttributes(el, names: walkerNodeAttributeNames)
+        attrCache[key] = attrs
+        return attrs
+    }
+
+    /// rowStaticText mirrored over batched attribute sets: children arrays come from the parent's
+    /// already-fetched attributes and each descendant pays at most one batched read.
+    mutating func rowStaticTextWalking(_ attrs: AXAttributes, element el: AXUIElement, depth: Int = 0) -> String? {
+        if depth > 3 { return nil }
+        if attrs.string(kAXRoleAttribute) == "AXStaticText" {
+            let merged = valueMergedAttrs(el, base: attrs, secure: false)
+            return merged.string(kAXValueAttribute) ?? merged.string(kAXTitleAttribute)
+        }
+        for child in attrs.children() {
+            if let text = rowStaticTextWalking(attrsFor(child), element: child, depth: depth + 1), !text.isEmpty { return text }
+        }
+        return nil
     }
 
     mutating func visit(_ el: AXUIElement, parentRole: String?, groupTitle: String, siblings: [String], depth: Int,
@@ -538,7 +640,7 @@ struct Walker {
         if done || depth > opts.maxDepth { return }
         let key = AXKey(element: el)
         guard visited.insert(key).inserted else { return }
-        let attrs = AXAttributes(el, names: walkerNodeAttributeNames)
+        let attrs = attrsFor(el)
         let axRole = attrs.string(kAXRoleAttribute) ?? ""
         let axSubrole = attrs.string(kAXSubroleAttribute)
         let secureRole = isSecureTextRole(axRole, subrole: axSubrole)
@@ -549,7 +651,7 @@ struct Walker {
         var collectionRow = false
         if !isKept(axRole: axRole, actions: acts), inCollection, !insideCard,
            let rect = attrs.frame(), isVisible(rect, window: window) {
-            let rowText = attrs.string(kAXDescriptionAttribute) ?? rowStaticText(el) ?? attrs.string(kAXTitleAttribute) ?? (secureRole ? nil : valueString(el, kAXValueAttribute)) ?? ""
+            let rowText = attrs.string(kAXDescriptionAttribute) ?? rowStaticTextWalking(attrs, element: el) ?? attrs.string(kAXTitleAttribute) ?? (secureRole ? nil : valueMergedAttrs(el, base: attrs, secure: false).valueString(kAXValueAttribute)) ?? ""
             collectionRow = isCollectionRow(axRole: axRole, inCollection: inCollection, text: rowText, rect: rect)
             if cardRoles.contains(axRole) {
                 card = isCollectionCard(axRole: axRole, actions: acts, inCollection: inCollection, insideCard: insideCard,
@@ -562,16 +664,14 @@ struct Walker {
             let secure = secureRole
             // Fetch AXValue only here, only for non-secure elements: non-kept nodes never pay for it
             // and secure fields never expose a value to this process.
-            var mergedValues = attrs.values
-            if !secure, let rawValue = attribute(el, kAXValueAttribute) { mergedValues[kAXValueAttribute] = rawValue }
-            let attrs = AXAttributes(values: mergedValues)
+            let attrs = valueMergedAttrs(el, base: attrs, secure: secure)
             attrCache[key] = attrs
             let title = attrs.string(kAXTitleAttribute)
             let description = attrs.string(kAXDescriptionAttribute)
             let value = secure ? nil : attrs.string(kAXValueAttribute)
             let help = attrs.string(kAXHelpAttribute)
             let placeholder = attrs.string("AXPlaceholderValue")
-            let associatedLabel = staticLabelText(el) ?? ((card || ["AXRow", "AXCell"].contains(axRole)) ? rowStaticText(el) : nil)
+            let associatedLabel = staticLabelText(attrs) ?? ((card || ["AXRow", "AXCell"].contains(axRole)) ? rowStaticTextWalking(attrs, element: el) : nil)
             var text = pickText(title: title, description: description, value: value, help: help,
                                 placeholder: placeholder, isSecure: secure)
             let ownText = text
@@ -602,13 +702,12 @@ struct Walker {
                     identifier: attrs.string("AXIdentifier"), title: title,
                     elementDescription: description, frame: rect,
                     enabled: attrs.bool(kAXEnabledAttribute) ?? true, window: snapshotWindow,
-                    ownTextCacheable: !ownText.isEmpty && !inCollectionContext)
+                    ownTextCacheable: cacheableOwnText(ownText: ownText, inCollectionContext: inCollectionContext, secure: secure))
             }
             // Preorder ordinals are fixed at append time: once the referenced element is recorded there
             // is nothing left to learn from its descendants or later siblings for an action dispatch.
             if done { return }
         }
-        if attrCache[key] == nil { attrCache[key] = attrs }
         if collectionRoles.contains(axRole), collectionContainers.count < 200 {
             collectionContainers.append((element: el, role: axRole))
         }
@@ -670,40 +769,76 @@ struct CollectionReader {
     var attrCache: [AXKey: AXAttributes] = [:]
 
     /// Attributes for one collection node, reusing the walker's batched per-walk reads where possible
-    /// and otherwise fetching the same set in one batched call instead of many single IPCs.
+    /// and otherwise fetching the same set in one batched call instead of many single IPCs. AXValue is
+    /// deliberately absent: it is merged lazily per non-secure element by valueMergedAttrs.
     func attrsOf(_ el: AXUIElement) -> AXAttributes {
         if let hit = attrCache[AXKey(element: el)] { return hit }
         return AXAttributes(el, names: [
             "AXSelected", "AXExpanded", "AXDisclosing", "AXIdentifier",
-            "AXDisclosureLevel", "AXDisclosedByRow",
-            kAXChildrenAttribute, kAXRoleAttribute, kAXValueAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
+            "AXDisclosureLevel", "AXDisclosedByRow", "AXOrientation", "AXHeader",
+            kAXChildrenAttribute, kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
         ])
     }
 
+    func isSecureAttrs(_ attrs: AXAttributes) -> Bool {
+        isSecureTextRole(attrs.string(kAXRoleAttribute), subrole: attrs.string(kAXSubroleAttribute))
+    }
+
+    /// attrsOf plus AXValue, fetched lazily at most once per non-secure element. Secure roles never
+    /// expose their value to this process.
+    func valueMergedAttrs(_ el: AXUIElement) -> AXAttributes {
+        let base = attrsOf(el)
+        if base.value(kAXValueAttribute) != nil || isSecureAttrs(base) { return base }
+        guard let raw = attribute(el, kAXValueAttribute) else { return base }
+        var merged = base.values
+        merged[kAXValueAttribute] = raw
+        return AXAttributes(values: merged)
+    }
+
+    func staticTextPartsOf(_ el: AXUIElement, depth: Int = 0) -> [String] {
+        if depth > 4 { return [] }
+        let base = attrsOf(el)
+        if isSecureAttrs(base) { return [] }
+        if base.string(kAXRoleAttribute) == "AXStaticText" {
+            let attrs = valueMergedAttrs(el)
+            guard let text = attrs.valueString(kAXValueAttribute) ?? attrs.string(kAXTitleAttribute), !text.isEmpty else { return [] }
+            return [collapse(text, limit: maxTextChars)]
+        }
+        return base.children().flatMap { staticTextPartsOf($0, depth: depth + 1) }
+    }
+
+    func joinedStaticTextOf(_ el: AXUIElement) -> String? {
+        var seen = Set<String>()
+        let parts = staticTextPartsOf(el).filter { seen.insert($0).inserted }
+        return parts.isEmpty ? nil : collapse(parts.joined(separator: " "), limit: maxValueChars)
+    }
+
     func labelOf(_ el: AXUIElement) -> String {
-        let text = joinedStaticText(el) ?? valueString(el, kAXValueAttribute) ?? string(el, kAXTitleAttribute)
-            ?? string(el, kAXDescriptionAttribute) ?? ""
+        let base = attrsOf(el)
+        let text = joinedStaticTextOf(el) ?? valueMergedAttrs(el).valueString(kAXValueAttribute) ?? base.string(kAXTitleAttribute)
+            ?? base.string(kAXDescriptionAttribute) ?? ""
         return collapse(text, limit: maxTextChars)
     }
 
     func columnHeaderText(_ column: AXUIElement) -> String? {
-        guard let header = axElement(column, "AXHeader") else { return nil }
+        guard let header = attrsOf(column).axElement("AXHeader") else { return nil }
         let text = labelOf(header)
         return text.isEmpty ? nil : text
     }
 
     func columns(container: AXUIElement, columnElements: [AXUIElement], count: Int, axRole: String) -> [DumpColumn] {
-        let headerElements = axElements(container, "AXColumnHeaderUIElements")
+        let headerElements = AXAttributes(container, names: ["AXColumnHeaderUIElements"]).axElements("AXColumnHeaderUIElements")
         var labels: [String] = []
         for index in 0..<count {
             var label = ""
             if index < columnElements.count, let header = columnHeaderText(columnElements[index]) { label = header }
             if label.isEmpty, index < headerElements.count { label = labelOf(headerElements[index]) }
             if label.isEmpty, index < columnElements.count {
-                label = collapse(string(columnElements[index], kAXTitleAttribute) ?? "", limit: maxTextChars)
+                label = collapse(attrsOf(columnElements[index]).string(kAXTitleAttribute) ?? "", limit: maxTextChars)
             }
             if label.isEmpty, count == 1 {
-                label = collapse(string(container, kAXTitleAttribute) ?? string(container, kAXDescriptionAttribute) ?? "", limit: maxTextChars)
+                let containerAttrs = attrsOf(container)
+                label = collapse(containerAttrs.string(kAXTitleAttribute) ?? containerAttrs.string(kAXDescriptionAttribute) ?? "", limit: maxTextChars)
             }
             if label.isEmpty { label = count == 1 ? "Items" : "Column \(index + 1)" }
             labels.append(label)
@@ -712,31 +847,32 @@ struct CollectionReader {
     }
 
     func isRowLike(_ el: AXUIElement) -> Bool {
-        let role = string(el, kAXRoleAttribute) ?? ""
+        let role = attrsOf(el).string(kAXRoleAttribute) ?? ""
         return ["AXRow", "AXCell", "AXGroup", "AXUnknown", "AXStaticText"].contains(role)
     }
 
     func fallbackRows(_ container: AXUIElement, axRole: String) -> [AXUIElement] {
-        let direct = children(container)
+        let direct = attrsOf(container).children()
         if axRole == "AXBrowser" {
-            let browserColumns = direct.filter { string($0, kAXRoleAttribute) == "AXColumn" }
+            let browserColumns = direct.filter { attrsOf($0).string(kAXRoleAttribute) == "AXColumn" }
             if !browserColumns.isEmpty {
-                return browserColumns.flatMap { children($0).filter(isRowLike) }
+                return browserColumns.flatMap { attrsOf($0).children().filter(isRowLike) }
             }
         }
-        let rows = direct.filter { string($0, kAXRoleAttribute) == "AXRow" }
+        let rows = direct.filter { attrsOf($0).string(kAXRoleAttribute) == "AXRow" }
         if !rows.isEmpty { return rows }
         guard ["AXList", "AXGrid", "AXCollection", "AXCollectionView", "AXBrowser", "AXBrowserColumn"].contains(axRole) else { return [] }
         return direct.filter { child in
-            let role = string(child, kAXRoleAttribute) ?? ""
+            let role = attrsOf(child).string(kAXRoleAttribute) ?? ""
             return !["AXScrollBar", "AXColumn", "AXButton", "AXPopUpButton", "AXTextField", "AXSearchField"].contains(role) && isRowLike(child)
         }
     }
 
     func rowElements(_ container: AXUIElement, axRole: String) -> (rows: [AXUIElement], total: Int?, visibleOnly: Bool, selectedRows: [AXUIElement], visibleCount: Int) {
-        let selectedRows = axElements(container, "AXSelectedRows")
-        let rows = axElements(container, "AXRows")
-        let visibleRows = axElements(container, "AXVisibleRows")
+        let containerLists = AXAttributes(container, names: ["AXSelectedRows", "AXRows", "AXVisibleRows"])
+        let selectedRows = containerLists.axElements("AXSelectedRows")
+        let rows = containerLists.axElements("AXRows")
+        let visibleRows = containerLists.axElements("AXVisibleRows")
         if !rows.isEmpty { return (rows, rows.count, false, selectedRows, visibleRows.count) }
         if !visibleRows.isEmpty { return (visibleRows, nil, true, selectedRows, visibleRows.count) }
         let fallback = fallbackRows(container, axRole: axRole)
@@ -745,10 +881,11 @@ struct CollectionReader {
 
     func rowCellElements(_ row: AXUIElement, containerRole: String) -> [AXUIElement] {
         if ["AXTable", "AXOutline"].contains(containerRole) {
-            let cells = children(row).filter { string($0, kAXRoleAttribute) == "AXCell" }
+            let rowChildren = attrsOf(row).children()
+            let cells = rowChildren.filter { attrsOf($0).string(kAXRoleAttribute) == "AXCell" }
             if !cells.isEmpty { return cells }
-            let usable = children(row).filter { child in
-                let role = string(child, kAXRoleAttribute) ?? ""
+            let usable = rowChildren.filter { child in
+                let role = attrsOf(child).string(kAXRoleAttribute) ?? ""
                 return role != "AXRow" && role != "AXDisclosureTriangle"
             }
             if !usable.isEmpty, usable.count > 1 { return usable }
@@ -757,13 +894,15 @@ struct CollectionReader {
     }
 
     func descendantInputValue(_ el: AXUIElement, depth: Int = 0) -> String? {
-        if depth > 3 || isSecureText(el) { return nil }
-        let role = string(el, kAXRoleAttribute) ?? ""
+        if depth > 3 { return nil }
+        let base = attrsOf(el)
+        if isSecureAttrs(base) { return nil }
+        let role = base.string(kAXRoleAttribute) ?? ""
         if ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXPopUpButton"].contains(role),
-           let value = valueString(el, kAXValueAttribute), !value.isEmpty {
+           let value = valueMergedAttrs(el).valueString(kAXValueAttribute), !value.isEmpty {
             return value
         }
-        for child in children(el) {
+        for child in base.children() {
             if let value = descendantInputValue(child, depth: depth + 1), !value.isEmpty { return value }
         }
         return nil
@@ -772,19 +911,21 @@ struct CollectionReader {
     /// Cell text priority is static text, then an editable descendant value (Finder uses text fields for file
     /// names), then the cell's own AXValue and AXTitle. Secure values are skipped.
     func cellText(_ el: AXUIElement) -> String {
-        if let text = joinedStaticText(el), !text.isEmpty { return collapse(text, limit: maxValueChars) }
+        if let text = joinedStaticTextOf(el), !text.isEmpty { return collapse(text, limit: maxValueChars) }
         if let value = descendantInputValue(el), !value.isEmpty { return collapse(value, limit: maxValueChars) }
-        if !isSecureText(el), let value = valueString(el, kAXValueAttribute), !value.isEmpty {
+        let base = attrsOf(el)
+        if !isSecureAttrs(base), let value = valueMergedAttrs(el).valueString(kAXValueAttribute), !value.isEmpty {
             return collapse(value, limit: maxValueChars)
         }
-        if let title = string(el, kAXTitleAttribute), !title.isEmpty { return collapse(title, limit: maxValueChars) }
+        if let title = base.string(kAXTitleAttribute), !title.isEmpty { return collapse(title, limit: maxValueChars) }
         return ""
     }
 
     func firstDisclosureTriangle(_ el: AXUIElement, depth: Int = 0) -> AXUIElement? {
         if depth > 3 { return nil }
-        if string(el, kAXRoleAttribute) == "AXDisclosureTriangle" { return el }
-        for child in children(el) {
+        let base = attrsOf(el)
+        if base.string(kAXRoleAttribute) == "AXDisclosureTriangle" { return el }
+        for child in base.children() {
             if let triangle = firstDisclosureTriangle(child, depth: depth + 1) { return triangle }
         }
         return nil
@@ -817,7 +958,7 @@ struct CollectionReader {
     func flatRef(_ el: AXUIElement, depth: Int = 0) -> Int? {
         if let id = elementIDs[AXKey(element: el)] { return id }
         guard depth < 4 else { return nil }
-        for child in children(el) {
+        for child in attrsOf(el).children() {
             if let id = flatRef(child, depth: depth + 1) { return id }
         }
         return nil
@@ -826,22 +967,24 @@ struct CollectionReader {
     func flatRefs(in root: AXUIElement, depth: Int = 0, seen: inout Set<Int>, out: inout [Int]) {
         if depth > 5 || Date() > deadline { return }
         if let id = elementIDs[AXKey(element: root)], seen.insert(id).inserted { out.append(id) }
-        for child in children(root) {
+        for child in attrsOf(root).children() {
             flatRefs(in: child, depth: depth + 1, seen: &seen, out: &out)
         }
     }
 
     func controlState(_ el: AXUIElement, depth: Int = 0) -> [String: JSONValue] {
         if depth > 3 { return [:] }
-        let axRole = string(el, kAXRoleAttribute) ?? ""
+        let base = attrsOf(el)
+        let axRole = base.string(kAXRoleAttribute) ?? ""
+        let attrs = valueMergedAttrs(el)
         var state: [String: JSONValue] = [:]
-        if let checked = checkedJSON(el, axRole: axRole) { state["checked"] = checked }
-        if let selected = bool(el, "AXSelected") { state["selected"] = .bool(selected) }
-        if let expanded = expandedState(el, axRole: axRole) { state["expanded"] = .bool(expanded) }
-        if let value = elementStateValue(el, axRole: axRole, secure: isSecureText(el)), !value.isEmpty {
+        if let checked = checkedJSON(attrs, axRole: axRole) { state["checked"] = checked }
+        if let selected = attrs.bool("AXSelected") { state["selected"] = .bool(selected) }
+        if let expanded = expandedState(attrs, axRole: axRole) { state["expanded"] = .bool(expanded) }
+        if let value = elementStateValue(attrs, element: el, axRole: axRole, secure: isSecureAttrs(base)), !value.isEmpty {
             state["value"] = .string(value)
         }
-        for child in children(el) {
+        for child in base.children() {
             let childState = controlState(child, depth: depth + 1)
             for (key, value) in childState where state[key] == nil { state[key] = value }
         }
@@ -856,22 +999,40 @@ struct CollectionReader {
         }
     }
 
-    func hasVerticalScrollbar(_ el: AXUIElement, depth: Int = 0) -> Bool {
-        if depth > 4 { return false }
-        if string(el, kAXRoleAttribute) == "AXScrollBar" {
-            let orientation = string(el, "AXOrientation") ?? ""
-            if orientation == "AXVerticalOrientation" { return true }
-            if let rect = frame(el), rect[3] > rect[2] { return true }
+    func scrollbarIsVertical(_ el: AXUIElement) -> Bool {
+        let attrs = attrsOf(el)
+        guard attrs.string(kAXRoleAttribute) == "AXScrollBar" else { return false }
+        let orientation = attrs.string("AXOrientation") ?? ""
+        if orientation == "AXVerticalOrientation" { return true }
+        if let rect = attrs.frame(), rect[3] > rect[2] { return true }
+        return false
+    }
+
+    /// Scrolling containers are nested inside an AXScrollArea; check its scroll bars directly instead
+    /// of walking every descendant of the collection.
+    func hasVerticalScrollbar(_ el: AXUIElement) -> Bool {
+        if scrollbarIsVertical(el) { return true }
+        var node: AXUIElement? = el
+        for _ in 0..<4 {
+            guard let current = node, let parent = parentElement(current) else { return false }
+            let parentAttrs = attrsOf(parent)
+            if parentAttrs.string(kAXRoleAttribute) == "AXScrollArea" {
+                if parentAttrs.children().contains(where: scrollbarIsVertical) { return true }
+                return parentAttrs.children().contains { child in
+                    attrsOf(child).children().contains(where: scrollbarIsVertical)
+                }
+            }
+            node = parent
         }
-        return children(el).contains { hasVerticalScrollbar($0, depth: depth + 1) }
+        return false
     }
 
     func extract(_ container: AXUIElement, axRole: String, index: Int) -> DumpCollection? {
         if Date() > deadline { return nil }
-        if axRole == "AXBrowser", children(container).contains(where: { string($0, kAXRoleAttribute) == "AXColumn" }) {
+        if axRole == "AXBrowser", attrsOf(container).children().contains(where: { attrsOf($0).string(kAXRoleAttribute) == "AXColumn" }) {
             return nil
         }
-        let columnElements = axElements(container, "AXColumns")
+        let columnElements = AXAttributes(container, names: ["AXColumns"]).axElements("AXColumns")
         let rowInfo = rowElements(container, axRole: axRole)
         guard !rowInfo.rows.isEmpty else { return nil }
 
@@ -1002,11 +1163,9 @@ func boundsMatch(_ lhs: [Double], _ rhs: [Double], tolerance: Double = 3.0) -> B
     return zip(lhs, rhs).allSatisfy { abs($0 - $1) <= tolerance }
 }
 
-let cachedElementValidationNames = [
-    kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
-    kAXValueAttribute, kAXHelpAttribute, "AXPlaceholderValue",
-    kAXPositionAttribute, kAXSizeAttribute, kAXEnabledAttribute, kAXWindowAttribute,
-]
+// The authoritative list lives in AXCore (cacheValidationAttributeNames) so the identity contract is
+// unit-testable; the kAX constants are the same strings.
+let cachedElementValidationNames = cacheValidationAttributeNames
 
 struct ValidatedCachedElement {
     let snapshot: CachedElementSnapshot
@@ -1014,6 +1173,9 @@ struct ValidatedCachedElement {
     let frame: [Double]
     let windowFrame: [Double]
     let windowTitle: String
+    /// The state read performed during validation, reused as the action's beforeWindow so the
+    /// before/after comparison does not pay for a second set of IPCs.
+    let windowState: WindowState
 }
 
 let cachedWindowValidationNames = [
@@ -1024,15 +1186,9 @@ func liveSheetsCount(_ window: AXUIElement) -> Int {
     (attribute(window, "AXSheets") as? [AXUIElement])?.count ?? 0
 }
 
-// AXManualAccessibility only needs to be requested once per application lifetime; the helper memoizes
-// the attempt (success or rejection) so cached actions and repeated requests do not pay for it.
-var manualAccessibilityMemo: [pid_t: Bool] = [:]
-
-func applyManualAccessibilityOnce(_ app: AXUIElement, pid: pid_t, enabled: Bool) {
-    guard enabled, manualAccessibilityMemo[pid] == nil else { return }
-    if manualAccessibilityMemo.count >= 128 { manualAccessibilityMemo.removeAll(keepingCapacity: true) }
-    manualAccessibilityMemo[pid] = true
-    setAttribute(app, "AXManualAccessibility", true as CFBoolean)
+func launchDateKey(_ pid: pid_t) -> String {
+    let launch = NSRunningApplication(processIdentifier: pid)?.launchDate?.timeIntervalSince1970 ?? 0
+    return "\(pid)-\(launch)"
 }
 
 func sheetsCount(_ attrs: AXAttributes) -> Int {
@@ -1064,6 +1220,7 @@ func validatedCachedActionElement(_ spec: ActionSpec, cache: ActionElementCache,
     else { return nil }
     guard snapshot.record.text == spec.expectedLabel else { return nil }
     let secure = isSecureTextRole(attributes.string(kAXRoleAttribute), subrole: attributes.string(kAXSubroleAttribute))
+    if secure { return nil }
     let freshText = pickText(
         title: attributes.string(kAXTitleAttribute),
         description: attributes.string(kAXDescriptionAttribute),
@@ -1072,13 +1229,13 @@ func validatedCachedActionElement(_ spec: ActionSpec, cache: ActionElementCache,
         placeholder: attributes.string("AXPlaceholderValue"),
         isSecure: secure)
     // Exact own-text equality with no empty escape: a cleared or changed label invalidates the hit.
-    guard freshText == snapshot.record.text else { return nil }
+    guard cachedTextMatches(freshText: freshText, recordedText: snapshot.record.text) else { return nil }
     if !spec.expectedTag.isEmpty, attributes.string(kAXRoleAttribute) != spec.expectedTag { return nil }
     if !spec.expectedBounds.isEmpty, !boundsMatch(currentFrame, spec.expectedBounds) { return nil }
     // Missing AXEnabled means enabled, matching the walker's extraction default.
     switch cachedEnabledDecision(current: attributes.bool(kAXEnabledAttribute), recorded: snapshot.enabled, requireEnabled: requireEnabled) {
     case .failDisabled:
-        throw RequestError(message: "disabled: the target is disabled", code: 4)
+        throw RequestError(message: "disabled: the target is disabled", code: 4, preDispatch: true)
     case .rejectMismatch:
         return nil
     case .proceed:
@@ -1086,21 +1243,33 @@ func validatedCachedActionElement(_ spec: ActionSpec, cache: ActionElementCache,
     }
 
     // Live window validation: a hit is only valid while the exact same window is present, unminimized,
-    // unmoved, same-titled and carrying the same number of sheets.
+    // unmoved, same-titled, carrying the same number of sheets, inside an unchanged window set and —
+    // when no explicit title constrained the pick — still the focused or main window.
     let windowAttrs = AXAttributes(cachedWindow, names: cachedWindowValidationNames)
+    let app = AXUIElementCreateApplication(pid)
+    let appAttrs = AXAttributes(app, names: appWindowAttributeNames)
+    let state = windowState(window: cachedWindow, windowAttrs: windowAttrs, appAttrs: appAttrs)
     guard windowAttrs.string(kAXRoleAttribute) == "AXWindow",
           windowAttrs.bool("AXMinimized") != true,
           let liveWindowFrame = windowAttrs.frame(),
           liveWindowFrame[2] >= 2, liveWindowFrame[3] >= 2,
           boundsMatch(liveWindowFrame, cache.windowFrame, tolerance: 0.5),
-          sheetsCount(windowAttrs) == cache.sheetCount
+          sheetsCount(windowAttrs) == cache.sheetCount,
+          state.windowCount == cache.windowCount
     else { return nil }
+    if requestedWindowTitle.isEmpty {
+        // The cached window was picked as the focused or main window; a hit is only the same target
+        // while that is still true.
+        let focusedIsCached = state.focusedWindow.map { CFEqual($0, cachedWindow) } ?? false
+        let mainIsCached = state.mainWindow.map { CFEqual($0, cachedWindow) } ?? false
+        guard cache.windowWasFocusedOrMain, focusedIsCached || mainIsCached else { return nil }
+    }
     let liveWindowTitle = collapse(windowAttrs.string(kAXTitleAttribute) ?? "", limit: maxContextChars)
     guard liveWindowTitle == cache.windowTitle else { return nil }
     if !requestedWindowTitle.isEmpty && windowAttrs.string(kAXTitleAttribute) != requestedWindowTitle
         && liveWindowTitle != requestedWindowTitle { return nil }
     return ValidatedCachedElement(snapshot: snapshot, attributes: attributes, frame: currentFrame,
-                                  windowFrame: liveWindowFrame, windowTitle: liveWindowTitle)
+                                  windowFrame: liveWindowFrame, windowTitle: liveWindowTitle, windowState: state)
 }
 
 struct WindowState {
@@ -1111,17 +1280,26 @@ struct WindowState {
     let windowCount: Int
     let sheetCount: Int
     let focusedWindow: AXUIElement?
+    let mainWindow: AXUIElement?
+}
+
+let appWindowAttributeNames = [kAXFocusedWindowAttribute, kAXMainWindowAttribute, kAXWindowsAttribute]
+
+func windowState(window: AXUIElement, windowAttrs: AXAttributes, appAttrs: AXAttributes) -> WindowState {
+    let currentFrame = windowAttrs.frame() ?? []
+    let focusedWindow = appAttrs.axElement(kAXFocusedWindowAttribute)
+    let focused = focusedWindow.map { CFEqual($0, window) } ?? false
+    return WindowState(open: windowAttrs.string(kAXRoleAttribute) == "AXWindow" && currentFrame.count == 4,
+                       title: windowAttrs.string(kAXTitleAttribute) ?? "", frame: currentFrame, focused: focused,
+                       windowCount: appAttrs.axElements(kAXWindowsAttribute).count,
+                       sheetCount: sheetsCount(windowAttrs), focusedWindow: focusedWindow,
+                       mainWindow: appAttrs.axElement(kAXMainWindowAttribute))
 }
 
 func readWindowState(app: AXUIElement, window: AXUIElement) -> WindowState {
     let attributes = AXAttributes(window, names: [kAXRoleAttribute, kAXTitleAttribute, kAXPositionAttribute, kAXSizeAttribute, "AXSheets"])
-    let currentFrame = attributes.frame() ?? []
-    let focusedWindow = axElement(app, kAXFocusedWindowAttribute)
-    let focused = focusedWindow.map { CFEqual($0, window) } ?? false
-    return WindowState(open: attributes.string(kAXRoleAttribute) == "AXWindow" && currentFrame.count == 4,
-                       title: attributes.string(kAXTitleAttribute) ?? "", frame: currentFrame, focused: focused,
-                       windowCount: axElements(app, kAXWindowsAttribute).count,
-                       sheetCount: sheetsCount(attributes), focusedWindow: focusedWindow)
+    let appAttributes = AXAttributes(app, names: appWindowAttributeNames)
+    return windowState(window: window, windowAttrs: attributes, appAttrs: appAttributes)
 }
 
 func focusedWindowIdentityChanged(_ before: AXUIElement?, _ after: AXUIElement?) -> Bool {
@@ -1133,8 +1311,9 @@ func focusedWindowIdentityChanged(_ before: AXUIElement?, _ after: AXUIElement?)
 }
 
 func windowStateChanged(_ before: WindowState, _ after: WindowState) -> Bool {
-    // Gaining focus on the same window is the expected result of activating the captured target.
-    // A different focused window, a new window or a changed sheet count is always drift.
+    // Any change of the focused window identity is drift, including focus appearing or disappearing:
+    // activation can legitimately move focus to the target window, but the signal deliberately stays
+    // conservative and lets the caller decide rather than guessing which focus moves are benign.
     let focusLost = before.focused && !after.focused
     return focusedWindowIdentityChanged(before.focusedWindow, after.focusedWindow)
         || windowDrifted(openBefore: before.open, openAfter: after.open,
@@ -1146,7 +1325,7 @@ func windowStateChanged(_ before: WindowState, _ after: WindowState) -> Bool {
 
 func resolveActionElement(_ spec: ActionSpec, walker: Walker, requireEnabled: Bool = true) throws -> AXUIElement {
     guard let index = nodeIndex(spec.node), index >= 0, index < walker.elements.count else {
-        throw RequestError(message: "stale_ref: node \(spec.node) is absent from the fresh AX traversal", code: 5)
+        throw RequestError(message: "stale_ref: node \(spec.node) is absent from the fresh AX traversal", code: 5, preDispatch: true)
     }
     var found: AXUIElement?
     for (key, elementIndex) in walker.elementIDs where elementIndex == index {
@@ -1154,23 +1333,23 @@ func resolveActionElement(_ spec: ActionSpec, walker: Walker, requireEnabled: Bo
         break
     }
     guard let element = found else {
-        throw RequestError(message: "stale_ref: node \(spec.node) has no backing accessibility element", code: 5)
+        throw RequestError(message: "stale_ref: node \(spec.node) has no backing accessibility element", code: 5, preDispatch: true)
     }
     let dumped = walker.elements[index]
     let axRole = string(element, kAXRoleAttribute) ?? ""
     if !spec.expectedTag.isEmpty && axRole != spec.expectedTag {
-        throw RequestError(message: "stale_ref: fresh role \(axRole) does not match expected \(spec.expectedTag)", code: 5)
+        throw RequestError(message: "stale_ref: fresh role \(axRole) does not match expected \(spec.expectedTag)", code: 5, preDispatch: true)
     }
     if dumped.text != spec.expectedLabel {
-        throw RequestError(message: "stale_ref: fresh label does not match the referenced element", code: 5)
+        throw RequestError(message: "stale_ref: fresh label does not match the referenced element", code: 5, preDispatch: true)
     }
     if !spec.expectedBounds.isEmpty {
         guard let current = frame(element), boundsMatch(current, spec.expectedBounds) else {
-            throw RequestError(message: "invalid_bounds: the referenced element moved since the revision was captured", code: 5)
+            throw RequestError(message: "invalid_bounds: the referenced element moved since the revision was captured", code: 5, preDispatch: true)
         }
     }
     if requireEnabled && bool(element, kAXEnabledAttribute) == false {
-        throw RequestError(message: "disabled: the target is disabled", code: 4)
+        throw RequestError(message: "disabled: the target is disabled", code: 4, preDispatch: true)
     }
     return element
 }
@@ -1547,7 +1726,7 @@ func clickAtPoint(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, win
 }
 
 func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, windowRect: [Double], walker: Walker, pid: pid_t,
-                            resolvedElement: AXUIElement? = nil) throws -> (method: String, nodeUsed: Bool) {
+                            resolvedElement: AXUIElement? = nil, resolvedFrame: [Double]? = nil) throws -> (method: String, nodeUsed: Bool) {
     let element: AXUIElement?
     if spec.node.isEmpty {
         element = nil
@@ -1581,7 +1760,7 @@ func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIEl
         return (try focusTarget(window: window, element: element, pid: pid), element != nil)
     case "scroll":
         _ = try focusTarget(window: window, element: nil, pid: pid)
-        let rect = element.flatMap(frame) ?? windowRect
+        let rect = element.flatMap { resolvedFrame ?? frame($0) } ?? windowRect
         guard scrollAt(point: centre(of: rect), direction: spec.direction, pages: spec.pages, windowRect: windowRect) else {
             throw RequestError(message: "invalid_argument: scroll direction must be up, down, left or right", code: 4)
         }
@@ -1624,15 +1803,14 @@ func runRequest(_ args: [String], cache: ActionElementCache) throws -> RequestOu
     let (pid, appName) = try findApp(opts)
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 1.0)
-    // Electron and some cross-platform applications expose a useful tree only after this opt-in.
-    // Rejection is harmless and intentionally ignored; the attempt is memoized per pid.
-    applyManualAccessibilityOnce(app, pid: pid, enabled: opts.manualAccessibility)
+    cache.applyManualAccessibilityOnce(app, pid: pid, enabled: opts.manualAccessibility)
 
     var window: AXUIElement?
     var windowFrame: [Double]?
     var title = ""
     var cachedElement: AXUIElement?
     var cachedFrame: [Double]?
+    var cachedWindowState: WindowState?
     var cacheHit = false
     if let spec = opts.action, !spec.node.isEmpty, !spec.cacheWalk.isEmpty,
        let validated = try validatedCachedActionElement(
@@ -1640,6 +1818,7 @@ func runRequest(_ args: [String], cache: ActionElementCache) throws -> RequestOu
            requireEnabled: spec.name != "window-info") {
         cachedElement = validated.snapshot.element
         cachedFrame = validated.frame
+        cachedWindowState = validated.windowState
         cacheHit = true
         window = validated.snapshot.window
         windowFrame = validated.windowFrame
@@ -1712,10 +1891,10 @@ func runRequest(_ args: [String], cache: ActionElementCache) throws -> RequestOu
     }
     if let spec = opts.action {
         guard !spec.name.isEmpty else { throw RequestError(message: "invalid_argument: --act requires an action name", code: 4) }
-        let beforeWindow = readWindowState(app: app, window: window)
+        let beforeWindow = cachedWindowState ?? readWindowState(app: app, window: window)
         let result = try performSpecifiedAction(
             spec, app: app, window: window, windowRect: windowFrame, walker: walker, pid: pid,
-            resolvedElement: cachedElement)
+            resolvedElement: cachedElement, resolvedFrame: cachedFrame)
         let afterWindow = readWindowState(app: app, window: window)
         var output = RequestOutput(data: try encoder.encode(ActionResult(
             action: spec.name, method: result.method,
@@ -1740,12 +1919,13 @@ func runRequest(_ args: [String], cache: ActionElementCache) throws -> RequestOu
     var output = RequestOutput(data: try encoder.encode(dump))
     output.cacheWalk = cache.store(
         pid: pid, requestedWindowTitle: opts.windowTitle, windowTitle: title,
-        windowFrame: windowFrame, window: window, sheetCount: liveSheetsCount(window), walker: walker)
+        windowFrame: windowFrame, window: window, windowState: readWindowState(app: app, window: window), walker: walker)
     return output
 }
 
-func errorFrame(code: Int32, message: String) -> Data {
-    let object: [String: Any] = ["ok": false, "code": Int(code), "error": message]
+func errorFrame(code: Int32, message: String, preDispatch: Bool = false) -> Data {
+    var object: [String: Any] = ["ok": false, "code": Int(code), "error": message]
+    if preDispatch { object["pre_dispatch"] = true }
     return (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]))
         ?? Data("{\"code\":6,\"error\":\"encoding error\",\"ok\":false}".utf8)
 }
@@ -1777,7 +1957,7 @@ if arguments == ["--stdio"] {
                 do {
                     frame = successFrame(try runRequest(args, cache: stdioCache))
                 } catch let error as RequestError {
-                    frame = errorFrame(code: error.code, message: error.message)
+                    frame = errorFrame(code: error.code, message: error.message, preDispatch: error.preDispatch)
                 } catch {
                     frame = errorFrame(code: 6, message: "encoding error: \(error.localizedDescription)")
                 }
@@ -1794,7 +1974,11 @@ do {
     let output = try runRequest(arguments, cache: ActionElementCache())
     FileHandle.standardOutput.write(output.data)
     FileHandle.standardOutput.write(Data("\n".utf8))
+    IPCCounter.report()
 } catch let error as RequestError {
+    if error.preDispatch {
+        FileHandle.standardError.write(Data("pre_dispatch: true\n".utf8))
+    }
     FileHandle.standardError.write(Data((error.message + "\n").utf8))
     exit(error.code)
 } catch {

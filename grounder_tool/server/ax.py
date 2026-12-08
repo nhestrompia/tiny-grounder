@@ -82,7 +82,7 @@ def _error_from_axdump(exc: AxdumpError) -> AdapterError:
         "permission_denied", "image_too_large",
     }
     if sep and prefix in known:
-        return AdapterError(prefix, rest.strip() or detail)
+        return AdapterError(prefix, rest.strip() or detail, pre_dispatch=getattr(exc, "pre_dispatch", False))
     if exc.returncode == 2:
         return AdapterError("permission_denied", detail)
     if exc.returncode == 3:
@@ -142,6 +142,12 @@ class AXAdapter(DesktopAdapter):
         """Run one helper request and retain the cache side channel whose operation unwraps it."""
         result, metadata = self._helper.run_detailed(target, binary=binary, timeout=timeout)
         self._helper_cache_local.metadata = metadata
+        # Every successful non-act dump rotates the helper generation, including the readiness probes
+        # inside open_target; keep the active walk in sync here so it never goes stale between snapshots.
+        if "--act" not in target:
+            walk = metadata.get("walk")
+            if isinstance(walk, str) and walk:
+                self._active_walk = walk
         return result
 
     def _take_helper_cache(self) -> dict[str, Any]:
@@ -274,6 +280,8 @@ class AXAdapter(DesktopAdapter):
         try:
             page = self.dumper(**kwargs)
         except AxdumpError as exc:
+            # A failed dump exports no generation; any previously recorded walk is unverifiable now.
+            self._active_walk = ""
             raise _error_from_axdump(exc) from exc
         walk = self._take_helper_cache().get("walk")
         if isinstance(walk, str) and walk:
@@ -328,7 +336,8 @@ class AXAdapter(DesktopAdapter):
         try:
             result = run_ax_action(
                 app, action, node_id=node_id, expected=expected, window_title=window_title, pid=pid,
-                cache_walk=cache_walk, binary=self.axdump_binary, runner=self._helper_run_capture,
+                cache_walk=cache_walk, manual_accessibility=self.manual_accessibility,
+                binary=self.axdump_binary, runner=self._helper_run_capture,
             )
             action_metadata = self._take_helper_cache()
             if "hit" in action_metadata:

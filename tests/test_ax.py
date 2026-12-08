@@ -61,3 +61,31 @@ def test_action_arguments_include_persistent_walk_token_only_when_present():
     )
     assert cached[cached.index("--cache-walk") + 1] == "walk-1"
     assert cached[cached.index("--node") + 1] == "ax2"
+
+
+def test_manual_accessibility_false_adds_opt_out_flag_to_action_args():
+    args = ax.ax_action_arguments(
+        "Finder", {"op": "click"}, node_id="ax1", manual_accessibility=False,
+    )
+    assert "--no-manual-accessibility" in args
+
+
+def test_manual_accessibility_default_omits_opt_out_flag():
+    args = ax.ax_action_arguments("Finder", {"op": "click"}, node_id="ax1")
+    assert "--no-manual-accessibility" not in args
+
+
+def test_manual_accessibility_false_reaches_dump_and_action_runner():
+    captured = []
+
+    def runner(target, **kwargs):
+        captured.append(target)
+        return {"elements": [], "viewport": [0, 0], "doc_size": [0, 0], "title": "", "app": "x", "origin": [0, 0]}
+
+    ax.dump_page(app="Finder", runner=runner, manual_accessibility=False)
+    assert "--no-manual-accessibility" in captured[-1]
+    try:
+        ax.run_ax_action("Finder", {"op": "click"}, node_id="ax1", runner=runner, manual_accessibility=False)
+    except Exception:
+        pass
+    assert "--no-manual-accessibility" in captured[-1]
