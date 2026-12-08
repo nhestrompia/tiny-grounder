@@ -29,9 +29,11 @@ FAILURE_CLASSES = (
 )
 ORACLE_ARM = "tiny-grounder-oracle"
 VISUAL_ARM = "tiny-grounder-visual"
+LABEL_ORACLE_ARM = "tiny-grounder-label-oracle"
 SCREENSHOT_ARM = "screenshot-only"
-GROUNDER_ARMS = {"tiny-grounder", "grounder", ORACLE_ARM, VISUAL_ARM}
+GROUNDER_ARMS = {"tiny-grounder", "grounder", ORACLE_ARM, VISUAL_ARM, LABEL_ORACLE_ARM}
 NATIVE_ARMS = GROUNDER_ARMS | {SCREENSHOT_ARM}
+AX_ONLY_ARMS = {"tiny-grounder", "grounder", ORACLE_ARM, LABEL_ORACLE_ARM}
 
 
 @dataclass(frozen=True)
@@ -65,6 +67,7 @@ class Attempt:
     screenshot_calls: int | None = None
     screenshot_image_bytes: int | None = None
     screenshot_tokens_est: int | None = None
+    risky_action_refusal: bool = False
 
 
 @dataclass(frozen=True)
@@ -104,14 +107,17 @@ def save_native_ax_snapshot(ready: Prepared, run_dir: Path | None, name: str) ->
     """Save an unbudgeted raw scoped axdump diagnostic; this is never exposed to the agent."""
     if run_dir is None or sys.platform != "darwin" or ready.axdump is None:
         return None
-    from grounder.extract.ax import dump_page
+    from grounder.extract.ax import run_axdump
     from grounder_tool.server.serialization import jsonable
 
     snapshots = {}
     for index, target in enumerate(ready.targets):
         surface = f"s{index}"
         try:
-            snapshots[surface] = jsonable(dump_page(pid=target.pid, window_title=target.title, binary=ready.axdump, timeout=8))
+            snapshots[surface] = run_axdump(
+                ["--pid", str(target.pid), "--window-title", target.title, "--timeout", "8"],
+                binary=ready.axdump, timeout=10,
+            )
         except Exception as exc:
             snapshots[surface] = {"error": type(exc).__name__, "target": jsonable(target)}
     path = run_dir / f"axdiag-{name}.json"
@@ -127,23 +133,54 @@ def _ax_elements(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
-def pre_tag_ax_failure(task: Task, snapshot: dict[str, Any]) -> str | None:
-    """Deterministically pre-tag fixture AX-gap failures from raw AX evidence."""
-    if not task.ax_gap_slice or not task.gap_type:
+def pre_tag_ax_failure(task: Task, snapshot: dict[str, Any], *, risky_action_refusal: bool = False) -> str | None:
+    """Deterministically pre-tag a target-control fixture AX failure when state is known not reached.
+
+    Callers must restrict this to AX-only arms and valid failed attempts; the latter condition establishes
+    that the expected terminal state was not reached. A risky-action refusal means the task may never have
+    reached the mechanism under test, so no AX-gap attribution is made.
+    """
+    if not task.ax_gap_slice or not task.gap_type or risky_action_refusal:
         return None
     elements = _ax_elements(snapshot)
+    key = task.id.rsplit("-", 1)[-1]
     if task.gap_type == "unnamed":
-        buttons = [element for element in elements if element.get("tag") == "AXButton"]
-        generic = {"", "button", "axbutton", "image"}
-        unnamed = [element for element in buttons if str(element.get("text") or "").strip().casefold() in generic]
-        return "unnamed control" if len(unnamed) >= 4 else None
-    if task.gap_type == "absent":
-        key = task.id.rsplit("-", 1)[-1]
-        labelled = [element for element in elements if key in str(element.get("text") or "").casefold()]
-        buttons = [element for element in elements if element.get("tag") == "AXButton" and key in str(element.get("text") or "").casefold()]
-        return "missing structure (absent from AX)" if not labelled and not buttons else None
-    return None
+        from tools.canary_desktop import FIXTURE_ICON_VISUAL_ORDER
 
+        buttons = sorted(
+            (
+                element for element in elements
+                if element.get("tag") == "AXButton"
+                and len(element.get("abs_box") or []) == 4
+                and float((element.get("abs_box") or [0, 0, 0, 0])[2]) >= 20
+                and float((element.get("abs_box") or [0, 0, 0, 0])[3]) >= 20
+            ),
+            key=lambda element: (
+                float((element.get("abs_box") or [0, 0, 0, 0])[0]),
+                float((element.get("abs_box") or [0, 0, 0, 0])[1]),
+                str(element.get("node_id") or ""),
+            ),
+        )
+        try:
+            index = FIXTURE_ICON_VISUAL_ORDER.index(key)
+        except ValueError:
+            return None
+        if index >= len(buttons):
+            return None
+        target = buttons[index]
+        generic = {"", "button", "axbutton", "image"}
+        text = str(target.get("text") or "").strip().casefold()
+        return "unnamed control" if text in generic else None
+    if task.gap_type == "absent":
+        # The target hit region must itself have no corresponding node. Merely finding the word elsewhere
+        # (status/oracle/menu structure) is not evidence that the clickable canvas region is represented.
+        interactive = [
+            element for element in elements
+            if element.get("tag") in {"AXButton", "AXImage", "AXGroup"}
+            and key in str(element.get("text") or "").casefold()
+        ]
+        return "missing structure (absent from AX)" if not interactive else None
+    return None
 
 def run_task(task: Task, setup: Setup, run_arm: RunArm | None, arm: str, run_dir: Path | None = None, repeat_index: int = 0) -> dict[str, Any]:
     start = time.perf_counter()
@@ -169,16 +206,20 @@ def run_task(task: Task, setup: Setup, run_arm: RunArm | None, arm: str, run_dir
                 arm_start = time.perf_counter()
                 attempt = run_arm(task, ready)
                 row["wall_seconds"] = round(time.perf_counter() - arm_start, 3)
-                verified = attempt.valid and attempt.done and ready.verify(attempt)
+                # Do not invoke task verification for harness-invalid attempts: verification can be stateful
+                # and an invalid receipt must never be accepted by side effect. AX pre-tagging below is also
+                # restricted to valid attempts, so False is only a conservative placeholder here.
+                state_reached = ready.verify(attempt) if attempt.valid else False
+                verified = attempt.valid and attempt.done and state_reached
                 failure_class = attempt.failure_class
                 failure_source = "reviewed" if attempt.failure_class else "provisional"
-                if attempt.valid and not verified and task.ax_gap_slice and ready.axdump is not None:
+                if attempt.valid and not state_reached and task.ax_gap_slice and ready.axdump is not None and arm in AX_ONLY_ARMS:
                     failure_snapshot = save_native_ax_snapshot(ready, run_dir, f"{task.id}-{arm}-r{repeat_index}-failure")
                     if failure_snapshot:
                         row["ax_snapshot_failure"] = failure_snapshot
                         try:
                             raw = json.loads((run_dir / failure_snapshot).read_text(encoding="utf-8")) if run_dir else {}
-                            tagged = pre_tag_ax_failure(task, raw)
+                            tagged = pre_tag_ax_failure(task, raw, risky_action_refusal=attempt.risky_action_refusal)
                             if tagged:
                                 failure_class = tagged
                                 failure_source = "deterministic-pre-tag"
@@ -188,8 +229,7 @@ def run_task(task: Task, setup: Setup, run_arm: RunArm | None, arm: str, run_dir
                     failure_class = "harness or isolation"
                     failure_source = "deterministic"
                 row.update(
-                    status="invalid" if not attempt.valid and attempt.failure_class == "harness or isolation"
-                    else "passed" if verified else "failed", verified_success=verified,
+                    status="invalid" if not attempt.valid else "passed" if verified else "failed", verified_success=verified,
                     input_tokens=attempt.input_tokens, tool_calls=attempt.tool_calls,
                     input_tokens_per_success=attempt.input_tokens if verified else None,
                     failure_class=None if verified else (failure_class or "action or planning error"),
@@ -212,10 +252,15 @@ def run_task(task: Task, setup: Setup, run_arm: RunArm | None, arm: str, run_dir
 
 
 def summarize(rows: list[dict[str, Any]], arm: str) -> dict[str, Any]:
-    attempts = [row for row in rows if row["verified_success"] is not None]
-    successes = sum(row["verified_success"] for row in attempts)
-    counts = [row["input_tokens"] for row in attempts]
-    times = [row["wall_seconds"] for row in attempts]
+    agent_rows = [row for row in rows if row.get("mode") == "agent"]
+    invalid_rows = [row for row in agent_rows if row.get("status") == "invalid"]
+    attempts = [
+        row for row in agent_rows
+        if row.get("status") != "invalid" and row.get("verified_success") is not None
+    ]
+    successes = sum(bool(row["verified_success"]) for row in attempts)
+    counts = [row.get("input_tokens") for row in attempts]
+    times = [row.get("wall_seconds") for row in attempts]
 
     def strata(key: str) -> dict[str, dict[str, int]]:
         grouped: dict[str, dict[str, int]] = {}
@@ -227,19 +272,51 @@ def summarize(rows: list[dict[str, Any]], arm: str) -> dict[str, Any]:
             grouped[label]["valid_failures"] += int(row["verified_success"] is False)
         return grouped
 
+    failure_classes: dict[str, dict[str, int]] = {}
+    for row in attempts:
+        if row.get("verified_success") is not False:
+            continue
+        stratum = f"{row.get('surface')}:{'ax-gap' if row.get('ax_gap_slice') else 'general'}"
+        counts_by_class = failure_classes.setdefault(stratum, {name: 0 for name in FAILURE_CLASSES})
+        failure = row.get("failure_class") or "action or planning error"
+        counts_by_class[failure] = counts_by_class.get(failure, 0) + 1
+
+    input_per_success = (
+        sum(counts) / successes if successes and all(count is not None for count in counts) else None
+    )
+    wall_per_success = (
+        round(sum(times) / successes, 3) if successes and all(seconds is not None for seconds in times) else None
+    )
+    success_rate = successes / len(attempts) if attempts else None
     return {
         "type": "summary", "arm": arm, "attempts": len(attempts), "verified_successes": successes,
+        "invalid_attempts": len(invalid_rows), "success_rate": success_rate,
         "by_surface": strata("surface"), "by_ax_gap_slice": strata("ax_gap_slice"),
-        "input_tokens_per_success": sum(counts) / successes
-        if successes and all(count is not None for count in counts) else None,
-        "wall_seconds_per_success": round(sum(times) / successes, 3)
-        if successes and all(seconds is not None for seconds in times) else None,
+        "input_tokens_per_success": input_per_success,
+        "wall_seconds_per_success": wall_per_success,
         "screenshot_calls": sum(row.get("screenshot_calls") or 0 for row in attempts),
         "screenshot_image_bytes": sum(row.get("screenshot_image_bytes") or 0 for row in attempts),
         "screenshot_tokens_est": sum(row.get("screenshot_tokens_est") or 0 for row in attempts),
-        "failure_classes": {name: sum(row["failure_class"] == name for row in attempts) for name in FAILURE_CLASSES},
+        "failure_classes": failure_classes,
+        "gate_inputs": {
+            "real_app_prevalence": {
+                "external_tool": "tools/ax_gap_audit.py",
+                "required_metrics": ["p_unnamed_real", "p_absent_real"],
+                "failure_classes_by_surface_ax_gap_slice": failure_classes,
+                "valid_failures": sum(row.get("verified_success") is False for row in attempts),
+            },
+            "fixture_mechanism": {
+                "success_rate": success_rate,
+                "input_tokens_per_success": input_per_success,
+                "wall_seconds_per_success": wall_per_success,
+                "comparison_unit": "same task and repeat across valid attempts only",
+            },
+            "combined": {
+                "decision_rule": "build the icon labeller only when real-app prevalence/attribution and fixture mechanism both pass",
+                "absent_from_ax_supports_labeller": False,
+            },
+        },
     }
-
 
 def task_set() -> tuple[Task, ...]:
     from tools.canary_desktop import TASKS as desktop
@@ -308,12 +385,14 @@ def run_arm(task: Task, ready: Prepared, *, arm: str, agent: Any, out: Path,
                 ]
                 if arm == VISUAL_ARM:
                     argv.append("--visual-fallback")
+                if arm == LABEL_ORACLE_ARM:
+                    argv.append("--label-oracle")
             environment = "Use only the provided task windows. Do not open other documents or change preferences."
             environment += ' Use done(result={"completed": true}) after changing the task state.'
             if arm == VISUAL_ARM:
                 environment += ' If structure is missing or a control is unnamed, use screenshot(), ocr(), then act(action={"op":"click_at","x":X,"y":Y,"surface":S,"revision":R}) as a visual fallback.'
             elif arm == SCREENSHOT_ARM:
-                environment += " Use only screenshot(surface=None), focus(surface), click_at(x, y, surface, revision), type_text(text, surface, revision, press_enter=False), and done(result); no accessibility tree or structured refs are available."
+                environment += " Use only screenshot(surface=None), focus(surface), click_at(x, y, surface, revision), key(chord, surface, revision), type_text(text, surface, revision, press_enter=False), and done(result); no accessibility tree or structured refs are available."
         hint = CONFIG_HINTS.get(config, "")
         if task.surface != "web" and arm == SCREENSHOT_ARM:
             hint = ""
@@ -349,11 +428,13 @@ def run_arm(task: Task, ready: Prepared, *, arm: str, agent: Any, out: Path,
             "Devin CLI timed out" if timed_out else f"Devin CLI exited with status {code}" if code != 0
             else agent_error or ("missing MCP server summary" if summary is None else None)
         )
+    missing_summary = summary is None
+    risky_refusal = any("risky_action" in str(call.get("result", "")) for call in calls)
     summary = summary or {}
     foreign = set(bench.foreign(parsed["agent_tools"])) - {
         "mcp:codex.list_mcp_resources", "mcp:codex.list_mcp_resource_templates",
     }
-    valid = code == 0 and not timed_out and not foreign and not agent_error
+    valid = code == 0 and not timed_out and not foreign and not agent_error and not missing_summary
     return Attempt(
         answer=summary.get("answer"), final_url=summary.get("final_url") or "",
         done=bool(summary.get("done_called") and summary.get("answer_ok", True)),
@@ -364,7 +445,7 @@ def run_arm(task: Task, ready: Prepared, *, arm: str, agent: Any, out: Path,
         tool_response_bytes=parsed.get("tool_response_bytes"), agent_tool_calls=parsed.get("agent_tool_calls"),
         final_answer=parsed.get("final_answer"), agent_error=agent_error, foreign_tools=tuple(sorted(foreign)),
         screenshot_calls=summary.get("images"), screenshot_image_bytes=summary.get("image_bytes"),
-        screenshot_tokens_est=summary.get("image_tokens_est"),
+        screenshot_tokens_est=summary.get("image_tokens_est"), risky_action_refusal=risky_refusal,
     )
 
 
@@ -381,21 +462,32 @@ def append(path: Path, rows: Iterator[dict[str, Any]]) -> list[dict[str, Any]]:
     return result
 
 
-def balanced_arm_order(seed: int, agent: str, slice_key: str, arms: tuple[str, ...], repeat_index: int = 0) -> list[str]:
-    """Counterbalanced order per (agent, slice), Latin-rotation style and flipped on odd repeats."""
+def balanced_arm_order(
+    seed: int, agent: str, slice_key: str, arms: tuple[str, ...], repeat_index: int = 0,
+    task_index_in_slice: int = 0,
+) -> list[str]:
+    """Latin-style counterbalanced order; repeat rotations do not cancel for two or three arms."""
     order = list(arms)
     if len(order) < 2:
         return order
     key = int.from_bytes(hashlib.sha256(f"{seed}:{agent}:{slice_key}".encode()).digest()[:8], "big")
-    offset = (key + repeat_index) % len(order)
-    order = order[offset:] + order[:offset]
-    if repeat_index % 2:
-        order.reverse()
-    return order
+    offset = (key + task_index_in_slice + repeat_index) % len(order)
+    return order[offset:] + order[:offset]
 
 
 def shuffled_arm_order(seed: int, agent: str, task_id: str, arms: tuple[str, ...]) -> list[str]:
     return balanced_arm_order(seed, agent, task_id, arms, 0)
+
+
+def applicable_arms(task: Task, arms: tuple[str, ...]) -> tuple[str, ...]:
+    """Per-task arm applicability independent of CLI surface validation."""
+    applicable = arms
+    if SCREENSHOT_ARM in applicable and task.id == "mac-fixture":
+        # Its terminal state is menu-only; a window-scoped screenshot baseline cannot faithfully perform it.
+        applicable = tuple(arm for arm in applicable if arm != SCREENSHOT_ARM)
+    if LABEL_ORACLE_ARM in applicable and not (task.ax_gap_slice and task.surface == "macos"):
+        applicable = tuple(arm for arm in applicable if arm != LABEL_ORACLE_ARM)
+    return applicable
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -409,17 +501,18 @@ def main(argv: list[str] | None = None) -> int:
         native = argparse.ArgumentParser()
         native.add_argument("--relevance-oracle", type=Path)
         native.add_argument("--visual-fallback", action="store_true")
+        native.add_argument("--label-oracle", action="store_true")
         native_args = native.parse_args(argv[6:])
         serve_native(tuple(Target(**target) for target in json.loads(encoded)), Path(log), task_id, int(max_calls),
                      Path(axdump) if axdump else None, native_args.relevance_oracle,
-                     visual_fallback=native_args.visual_fallback)
+                     visual_fallback=native_args.visual_fallback, label_oracle=native_args.label_oracle)
         return 0
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--surface", choices=("web", "macos", "windows"), action="append")
     parser.add_argument("--task", action="append", help="task ID, repeatable")
     parser.add_argument(
-        "--arm", choices=("tiny-grounder", "grounder", ORACLE_ARM, VISUAL_ARM, SCREENSHOT_ARM, *COMPETITOR_CONFIGS),
+        "--arm", choices=("tiny-grounder", "grounder", ORACLE_ARM, VISUAL_ARM, LABEL_ORACLE_ARM, SCREENSHOT_ARM, *COMPETITOR_CONFIGS),
         action="append", help="arm to run; repeat for a paired randomized-order run",
     )
     parser.add_argument("--arm-seed", type=int, default=20261207, help="recorded seed for per-task arm order")
@@ -497,13 +590,19 @@ def main(argv: list[str] | None = None) -> int:
 
         runners = {arm_name: make_runner(arm_name) for arm_name in arms}
 
+
     def records() -> Iterator[dict[str, Any]]:
         rows = []
+        slice_counts: dict[str, int] = {}
         for task in tasks:
             slice_key = f"{task.surface}:{'ax-gap' if task.ax_gap_slice else 'general'}"
+            task_index_in_slice = slice_counts.get(slice_key, 0)
+            slice_counts[slice_key] = task_index_in_slice + 1
             for repeat_index in range(args.repeats):
-                order = list(arms) if agent is None else balanced_arm_order(
-                    args.arm_seed, args.agent or "", slice_key, arms, repeat_index,
+                task_arms = applicable_arms(task, arms)
+                order = list(task_arms) if agent is None else balanced_arm_order(
+                    args.arm_seed, args.agent or "", slice_key, task_arms, repeat_index,
+                    task_index_in_slice=task_index_in_slice,
                 )
                 for index, arm_name in enumerate(order):
                     row = run_task(

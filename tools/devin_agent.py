@@ -92,13 +92,13 @@ def _nonnegative_int(value: Any) -> int | None:
 
 def _audit_context(steps: list, server: str) -> str | None:
     servers = []
-    skills_seen = False
     for step in steps:
         if step.get("source") not in {"system", "user"}:
             continue
         message = step.get("message") or ""
-        if re.search(r"## Available MCP Servers", message):
-            listing_match = re.search(r"(?m)^\{.*\}$", message)
+        header = re.search(r"## Available MCP Servers", message)
+        if header:
+            listing_match = re.search(r"(?m)^\{.*\}$", message[header.end():])
             if step.get("source") != "system" or not listing_match:
                 return "Devin export exposed MCP server context in a user step"
             try:
@@ -106,7 +106,6 @@ def _audit_context(steps: list, server: str) -> str | None:
             except (KeyError, TypeError, ValueError):
                 return "Devin export MCP server listing was malformed"
         if re.search(r"<available_skills>", message):
-            skills_seen = True
             if step.get("source") != "system":
                 return "Devin export exposed skill context in a user step"
             for name, source in re.findall(r"^- \*\*(.+?)\*\*: .* \(source: (.+?)\)$", message, re.M):

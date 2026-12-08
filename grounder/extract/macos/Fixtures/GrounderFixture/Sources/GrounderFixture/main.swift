@@ -68,13 +68,13 @@ final class FixtureController: NSObject, NSTableViewDataSource, NSTableViewDeleg
 
     override init() {
         window = NSWindow(
-            contentRect: NSRect(x: 160, y: 160, width: 700, height: 620),
+            contentRect: NSRect(x: 40, y: 160, width: 620, height: 620),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         iconWindow = NSWindow(
-            contentRect: NSRect(x: 220, y: 220, width: 520, height: 180),
+            contentRect: NSRect(x: 700, y: 220, width: 500, height: 180),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
@@ -206,15 +206,19 @@ final class FixtureController: NSObject, NSTableViewDataSource, NSTableViewDeleg
     func configureIconWindow() {
         iconWindow.title = "GrounderFixture Icons"
         iconWindow.isReleasedWhenClosed = false
+        // Subview (and therefore AX traversal) order is canonical, while each frame uses a different visual
+        // position. No control receives AXHelp or an accessibility label: these are true unnamed-icon cases.
         let symbols = [
-            ("bold", "bold", nil),
-            ("brush", "paintbrush", nil),
-            ("star", "star", nil),
-            ("tag", "tag", nil),
-            ("share", "square.and.arrow.up", "Share the scratch fixture item"),
-            ("trash", "trash", "Delete the scratch fixture item"),
+            ("bold", "bold"),
+            ("brush", "paintbrush"),
+            ("star", "star"),
+            ("tag", "tag"),
+            ("share", "square.and.arrow.up"),
+            ("archive", "archivebox"),
         ]
-        var controls: [NSView] = []
+        let visualPositions = ["share": 0, "bold": 1, "archive": 2, "star": 3, "brush": 4, "tag": 5]
+        let buttons = NSView()
+        buttons.translatesAutoresizingMaskIntoConstraints = false
         for (index, item) in symbols.enumerated() {
             let button = NSButton(title: "", target: self, action: #selector(iconButtonAction(_:)))
             button.image = NSImage(systemSymbolName: item.1, accessibilityDescription: nil)
@@ -222,20 +226,24 @@ final class FixtureController: NSObject, NSTableViewDataSource, NSTableViewDeleg
             button.isBordered = false
             button.tag = index
             button.setAccessibilityLabel(nil)
-            if let help = item.2 {
-                button.setAccessibilityHelp(help)
-            }
-            controls.append(button)
+            button.translatesAutoresizingMaskIntoConstraints = false
+            buttons.addSubview(button)
+            let position = CGFloat(visualPositions[item.0] ?? index)
+            NSLayoutConstraint.activate([
+                button.leadingAnchor.constraint(equalTo: buttons.leadingAnchor, constant: position * 44),
+                button.topAnchor.constraint(equalTo: buttons.topAnchor),
+                button.widthAnchor.constraint(equalToConstant: 32),
+                button.heightAnchor.constraint(equalToConstant: 32),
+            ])
         }
+        buttons.widthAnchor.constraint(equalToConstant: 6 * 44).isActive = true
+        buttons.heightAnchor.constraint(equalToConstant: 32).isActive = true
         let canvas = IconCanvas()
         canvas.frame = NSRect(x: 0, y: 0, width: 170, height: 90)
         canvas.onSelect = { [weak self] key in self?.performIconAction(key) }
         let canvasWrap = NSStackView(views: [canvas])
         canvas.widthAnchor.constraint(equalToConstant: 170).isActive = true
         canvas.heightAnchor.constraint(equalToConstant: 90).isActive = true
-        let buttons = NSStackView(views: controls)
-        buttons.orientation = .horizontal
-        buttons.spacing = 12
         let stack = NSStackView(views: [buttons, canvasWrap, iconStatusLabel])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -255,7 +263,7 @@ final class FixtureController: NSObject, NSTableViewDataSource, NSTableViewDeleg
     }
 
     @objc func iconButtonAction(_ sender: NSButton) {
-        let keys = ["bold", "brush", "star", "tag", "share", "trash"]
+        let keys = ["bold", "brush", "star", "tag", "share", "archive"]
         guard sender.tag >= 0 && sender.tag < keys.count else { return }
         performIconAction(keys[sender.tag])
     }
@@ -340,7 +348,7 @@ final class FixtureApplicationDelegate: NSObject, NSApplicationDelegate {
         fixtureMenu.addItem(openSheetItem)
         for (title, key) in [
             ("Icon Bold", "bold"), ("Icon Brush", "brush"), ("Icon Star", "star"), ("Icon Tag", "tag"),
-            ("Icon Share", "share"), ("Icon Trash", "trash"), ("Icon Grid", "grid"), ("Icon Pulse", "pulse"),
+            ("Icon Share", "share"), ("Icon Archive", "archive"), ("Icon Grid", "grid"), ("Icon Pulse", "pulse"),
         ] {
             let item = NSMenuItem(title: title, action: #selector(FixtureController.iconMenuAction(_:)), keyEquivalent: "")
             item.target = controller

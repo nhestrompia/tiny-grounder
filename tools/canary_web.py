@@ -380,7 +380,17 @@ def submission_rows(page) -> list[dict[str, str]]:
         if not link.count():
             continue
         title = " ".join((link.text_content() or "").split())
-        href = link.get_attribute("href") or ""
+        href = ""
+        # Link submissions use `.submission-link` for the external destination. The thread oracle needs
+        # the local comments/permalink URL instead, so prefer explicit local permalink anchors in page order.
+        for anchor in row.locator("a").all():
+            candidate = anchor.get_attribute("href") or ""
+            if candidate.startswith("/f/") and "/user/" not in candidate:
+                href = candidate
+                break
+        if not href:
+            candidate = link.get_attribute("href") or ""
+            href = candidate if candidate.startswith("/") else ""
         author = row.locator(".submission-user, .submission-author, a[href^='/user/']").first
         author_text = " ".join((author.text_content() or "").split()) if author.count() else ""
         if title:
@@ -422,9 +432,9 @@ def reddit_thread_expected(page) -> dict[str, Any]:
         href = base + href
     visit(page, href)
     comments = comment_rows(page)
-    if len(comments) != 3:
-        raise Unavailable("The first Postmill thread does not expose exactly three comments.")
-    return {"forum": forum, "post_title": rows[0]["title"], "comments": comments}
+    if len(comments) < 3:
+        raise Unavailable("The first Postmill thread does not expose at least three comments.")
+    return {"forum": forum, "post_title": rows[0]["title"], "comments": comments[:3]}
 
 
 CMU = (40.4442, -79.9427)
@@ -520,7 +530,7 @@ CUSTOM_WEB = {
     "web-reddit-thread": {
         "site": "reddit", "start": "/forums", "oracle": reddit_thread_expected,
         "intent": "Open the first forum directory row on the Postmill forums page (not /f/all), choose New, open the first post, and report exactly "
-                  "these keys: forum, post_title, and comments. comments must contain exactly three comments, each with author and body_prefix "
+                  "these keys: forum, post_title, and comments. comments must contain exactly the first three comments in page order, each with author and body_prefix "
                   "(the normalized whitespace body prefix, maximum 200 characters).",
     },
     "web-map-route": {

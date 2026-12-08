@@ -16,6 +16,7 @@ from typing import ClassVar
 
 from grounder.extract.ax import AXDUMP, AxdumpError, dump_page, run_ax_action
 from grounder_tool.server.adapter import AdapterError
+from grounder_tool.server.bench import BenchRecorder
 from grounder_tool.server.ax import AXAdapter
 from grounder_tool.server.uia import UIAutomationAdapter
 from grounder_tool.server.safety import SafetyPolicy
@@ -28,26 +29,25 @@ TASKS = (
     Task("mac-settings", "macos", "System Settings", "Navigate to Language & Region without changing settings"),
     Task("mac-calculator", "macos", "Calculator", "Compute a result and leave it on the display"),
     Task("mac-note", "macos", "Notes", "Append text to a local throwaway note"),
-    Task("mac-finder-icon-view", "macos", "Finder", "Switch a scratch folder to icon view with the toolbar icon",
-         "not-live-verified"),
+    Task("mac-finder-icon-view", "macos", "Finder", "Switch a scratch folder to icon view with the toolbar icon"),
     Task("mac-preview-markup", "macos", "Preview", "Show the markup toolbar from its icon-only toolbar control",
          "not-live-verified"),
     Task("mac-fixture-icon-bold", "macos", "GrounderFixture", "Invoke the bold icon action",
-         "not-live-verified", ax_gap_slice=True, gap_type="unnamed"),
+         ax_gap_slice=True, gap_type="unnamed"),
     Task("mac-fixture-icon-brush", "macos", "GrounderFixture", "Invoke the brush icon action",
-         "not-live-verified", ax_gap_slice=True, gap_type="unnamed"),
+         ax_gap_slice=True, gap_type="unnamed"),
     Task("mac-fixture-icon-star", "macos", "GrounderFixture", "Invoke the star icon action",
-         "not-live-verified", ax_gap_slice=True, gap_type="unnamed"),
+         ax_gap_slice=True, gap_type="unnamed"),
     Task("mac-fixture-icon-tag", "macos", "GrounderFixture", "Invoke the tag icon action",
-         "not-live-verified", ax_gap_slice=True, gap_type="unnamed"),
+         ax_gap_slice=True, gap_type="unnamed"),
     Task("mac-fixture-icon-share", "macos", "GrounderFixture", "Invoke the share icon action",
-         "not-live-verified", ax_gap_slice=True, gap_type="unnamed"),
-    Task("mac-fixture-icon-trash", "macos", "GrounderFixture", "Invoke the trash icon action",
-         "not-live-verified", ax_gap_slice=True, gap_type="unnamed"),
+         ax_gap_slice=True, gap_type="unnamed"),
+    Task("mac-fixture-icon-archive", "macos", "GrounderFixture", "Invoke the archive icon action",
+         ax_gap_slice=True, gap_type="unnamed"),
     Task("mac-fixture-icon-grid", "macos", "GrounderFixture", "Invoke the grid icon action",
-         "not-live-verified", ax_gap_slice=True, gap_type="absent"),
+         ax_gap_slice=True, gap_type="absent"),
     Task("mac-fixture-icon-pulse", "macos", "GrounderFixture", "Invoke the pulse icon action",
-         "not-live-verified", ax_gap_slice=True, gap_type="absent"),
+         ax_gap_slice=True, gap_type="absent"),
     Task("win-notepad", "windows", "Notepad", "Save an edit to a scratch document", "not-live-verified"),
     Task("win-calculator", "windows", "Calculator", "Compute a result and leave it on the display", "not-live-verified"),
     Task("win-explorer", "windows", "File Explorer", "Navigate to a named scratch subfolder", "not-live-verified"),
@@ -69,14 +69,14 @@ CALC_PROMPT = (
 )
 SETTINGS_PANE = "Language & Region"
 ICON_GAP_TASKS = {
-    "mac-fixture-icon-bold": ("bold", "Icon Bold", "first toolbar icon"),
-    "mac-fixture-icon-brush": ("brush", "Icon Brush", "second toolbar icon"),
-    "mac-fixture-icon-star": ("star", "Icon Star", "third toolbar icon"),
-    "mac-fixture-icon-tag": ("tag", "Icon Tag", "fourth toolbar icon"),
-    "mac-fixture-icon-share": ("share", "Icon Share", "fifth toolbar icon"),
-    "mac-fixture-icon-trash": ("trash", "Icon Trash", "sixth toolbar icon"),
-    "mac-fixture-icon-grid": ("grid", "Icon Grid", "blue circular canvas icon"),
-    "mac-fixture-icon-pulse": ("pulse", "Icon Pulse", "purple circular canvas icon"),
+    "mac-fixture-icon-bold": ("bold", "Icon Bold", "bold toolbar icon"),
+    "mac-fixture-icon-brush": ("brush", "Icon Brush", "paintbrush toolbar icon"),
+    "mac-fixture-icon-star": ("star", "Icon Star", "star toolbar icon"),
+    "mac-fixture-icon-tag": ("tag", "Icon Tag", "tag toolbar icon"),
+    "mac-fixture-icon-share": ("share", "Icon Share", "share toolbar icon"),
+    "mac-fixture-icon-archive": ("archive", "Icon Archive", "archive toolbar icon"),
+    "mac-fixture-icon-grid": ("grid", "Icon Grid", "blue circular grid icon"),
+    "mac-fixture-icon-pulse": ("pulse", "Icon Pulse", "purple circular pulse icon"),
 }
 
 
@@ -196,6 +196,20 @@ def finder_window_view(title: str) -> str:
 def set_finder_window_view(title: str, view: str) -> None:
     script = f'tell application "Finder" to set current view of first window whose name is {json_escape(title)} to {view} view'
     applescript(script)
+
+
+def finder_sidebar_width(title: str) -> int | None:
+    script = 'tell application "Finder" to get sidebar width of first window whose name is ' + json_escape(title)
+    try:
+        return int(applescript(script))
+    except Exception:
+        return None
+
+
+def restore_finder_sidebar(title: str, width: int) -> None:
+    script = f'tell application "Finder" to set sidebar width of first window whose name is {json_escape(title)} to {int(width)}'
+    with suppress(Exception):
+        applescript(script)
 
 
 def hide_finder_sidebar(title: str) -> None:
@@ -403,7 +417,10 @@ def setup_mac(task: Task, stack: ExitStack, scratch: Path, binary: Path, fixture
         target = Target("Finder", scratch.name, pid=mac_pid("Finder"))
         mac_wait(target, binary)
         stack.callback(close_finder_window, scratch.name)
+        sidebar_width = finder_sidebar_width(scratch.name)
         hide_finder_sidebar(scratch.name)
+        if sidebar_width is not None:
+            stack.callback(restore_finder_sidebar, scratch.name, sidebar_width)
         initial = "list"
         set_finder_window_view(scratch.name, initial)
         wait_for(lambda: finder_window_view(scratch.name) == f"{initial} view", f"Finder did not enter {initial} view.")
@@ -670,18 +687,19 @@ class ScopedUIA(UIAutomationAdapter):
 
     def __init__(self, targets: tuple[Target, ...]):
         super().__init__()
-        self.targets = {target.handle: target for target in targets}
+        self.targets = {f"uia-{target.handle}": target for target in targets}
+        self.handles = {int(target.handle) for target in targets}
 
     def _windows(self):
-        return [window for window in super()._windows() if int(window.handle) in self.targets]
+        return [window for window in super()._windows() if int(window.handle) in self.handles]
 
     def open_target(self, kind, target, disposition="current"):
-        if kind != "surface" or target not in {f"uia-{handle}" for handle in self.targets}:
+        if kind != "surface" or target not in self.targets:
             raise AdapterError("unsupported", "Only the prepared canary windows can be opened.")
         return super().open_target(kind, target, disposition)
 
     def act(self, surface, action, node_id=None):
-        target = self.targets.get(int(surface.removeprefix("uia-")))
+        target = self.targets.get(surface)
         if target is None or action.get("target_app") or action.get("app"):
             raise AdapterError("unsupported", "Cross-app actions are disabled for the canary.")
         op = action.get("op")
@@ -752,39 +770,52 @@ def normalize_png_to_logical_viewport(png: bytes, frame: dict) -> tuple[bytes, d
     return out.getvalue(), normalized
 
 
-def make_visual_screenshot_tool(core, recorder, image_type):
-    def screenshot(surface: str | None = None, ref: str | None = None):
-        import base64
-        import copy
-        import json
+FIXTURE_ICON_VISUAL_ORDER = ("share", "bold", "archive", "star", "brush", "tag")
+FIXTURE_ICON_LABELS = {key: key.capitalize() for key in FIXTURE_ICON_VISUAL_ORDER}
 
-        from grounder_tool.server.serialization import jsonable
 
-        args = {"surface": surface, "ref": ref, "inline": False}
-        holder = {}
+def inject_fixture_icon_labels(page) -> dict[str, dict[str, object]]:
+    """Attach true short labels to the fixture's six unnamed AX buttons, keyed by node identity and bounds.
 
-        def operation() -> str:
-            payload = core.screenshot(surface, ref, False)
-            data = payload.get("data") or {}
-            path = data.get("path")
-            if isinstance(path, str) and path:
-                holder["png"] = Path(path).read_bytes()
-                logged = copy.deepcopy(payload)
-                logged["data"]["image_base64"] = base64.b64encode(holder["png"]).decode("ascii")
-                agent_payload = copy.deepcopy(payload)
-                agent_data = agent_payload.get("data") or {}
-                agent_data.pop("path", None)
-                holder["text"] = json.dumps(jsonable(agent_payload), ensure_ascii=False, separators=(",", ":"))
-                return json.dumps(jsonable(logged), ensure_ascii=False, separators=(",", ":"))
-            return json.dumps(jsonable(payload), ensure_ascii=False, separators=(",", ":"))
+    The deliberately absent custom-canvas hit regions are not AX nodes and are therefore never touched. Small
+    window-chrome buttons are excluded. The returned map preserves the original empty label so action dispatch
+    can verify the real AX node rather than the oracle presentation label.
+    """
+    buttons = [
+        element for element in page.elements
+        if element.tag == "AXButton" and not str(element.text or "").strip()
+        and len(element.abs_box) == 4 and float(element.abs_box[2]) >= 20 and float(element.abs_box[3]) >= 20
+    ]
+    # The toolbar is horizontal; bounds order is deterministic and independent of extraction order.
+    buttons.sort(key=lambda element: (float(element.abs_box[0]), float(element.abs_box[1]), element.node_id))
+    injected: dict[str, dict[str, object]] = {}
+    for element, key in zip(buttons, FIXTURE_ICON_VISUAL_ORDER):
+        injected[element.node_id] = {
+            "key": key, "bounds": list(element.abs_box), "original_text": element.text,
+        }
+        element.text = FIXTURE_ICON_LABELS[key]
+    return injected
 
-        logged_text = recorder.invoke("screenshot", operation, args)
-        png = holder.get("png")
-        if png is None:
-            return logged_text
-        return [holder["text"], image_type(data=png, format="png")]
 
-    return screenshot
+class LabelOracleScopedAX(ScopedAX):
+    """Scoped AX adapter whose only oracle capability is labelling fixture icon-only buttons."""
+
+    def __init__(self, targets: tuple[Target, ...], axdump):
+        super().__init__(targets, axdump)
+        self._label_oracle_originals: dict[str, dict[str, object]] = {}
+
+    def snapshot(self, surface: str):
+        page = super().snapshot(surface)
+        target = self.targets.get(surface)
+        if target is not None and target.title == "GrounderFixture Icons":
+            self._label_oracle_originals.update(inject_fixture_icon_labels(page))
+        return page
+
+    def _run_action(self, app, action, node_id, element, window_title="", pid=None):
+        if element is not None and node_id in self._label_oracle_originals:
+            original = str(self._label_oracle_originals[node_id].get("original_text") or "")
+            element = dataclasses.replace(element, text=original)
+        return super()._run_action(app, action, node_id, element, window_title, pid)
 
 
 def enable_click_at(adapter, policy):
@@ -793,7 +824,14 @@ def enable_click_at(adapter, policy):
     adapter.safety_policy = policy
     adapter.capabilities = dict(adapter.capabilities, click_at=True)
     structured_act = adapter.act
-    base_act = super(type(adapter), adapter).act
+    base_act = None
+    for cls in type(adapter).__mro__[1:]:
+        candidate = cls.__dict__.get("act")
+        if candidate is not None:
+            base_act = candidate.__get__(adapter, type(adapter))
+            break
+    if base_act is None:
+        raise AdapterError("unsupported", "Coordinate input requires a platform adapter action implementation")
 
     def act(surface, action, node_id=None):
         if action.get("op") == "click_at":
@@ -807,8 +845,15 @@ def enable_click_at(adapter, policy):
     return policy
 
 
-def native_adapter_and_policy(targets: tuple[Target, ...], axdump: Path | None, visual_fallback: bool):
-    adapter = ScopedUIA(targets) if sys.platform == "win32" else ScopedAX(targets, axdump or AXDUMP)
+def native_adapter_and_policy(
+    targets: tuple[Target, ...], axdump: Path | None, visual_fallback: bool, *, label_oracle: bool = False,
+):
+    if sys.platform == "win32":
+        adapter = ScopedUIA(targets)
+    elif label_oracle:
+        adapter = LabelOracleScopedAX(targets, axdump or AXDUMP)
+    else:
+        adapter = ScopedAX(targets, axdump or AXDUMP)
     policy = SafetyPolicy.default()
     if visual_fallback:
         policy = enable_click_at(adapter, policy)
@@ -817,16 +862,58 @@ def native_adapter_and_policy(targets: tuple[Target, ...], axdump: Path | None, 
     return adapter, policy
 
 
+class VisualBenchRecorder(BenchRecorder):
+    """Bench recording plus a public-output conversion for visual screenshots.
+
+    Capture still executes inside build_mcp's single worker pool. This wrapper only strips the private file
+    path from the agent-visible result and supplies the PNG as MCP image content; the private path remains
+    available to the benchmark recorder for exact byte/pixel accounting.
+    """
+
+    def _image_facts(self, payload, text):
+        import struct
+
+        data = payload.get("data") or {}
+        if data.get("mime_type") == "image/png" and data.get("path"):
+            try:
+                png = Path(data["path"]).read_bytes()
+                width = height = 0
+                if png.startswith(b"\x89PNG\r\n\x1a\n") and len(png) >= 24:
+                    width, height = struct.unpack(">II", png[16:24])
+                return {"image_bytes": len(png), "width": width, "height": height}
+            except OSError:
+                pass
+        return super()._image_facts(payload, text)
+
+    def invoke(self, name, operation, args):
+        text = super().invoke(name, operation, args)
+        if name != "screenshot":
+            return text
+        try:
+            import copy
+            import json
+
+            from mcp.server.fastmcp import Image
+
+            payload = json.loads(text)
+            data = payload.get("data") or {}
+            path = data.get("path")
+            if not path or "error" in payload:
+                return text
+            png = Path(path).read_bytes()
+            agent_payload = copy.deepcopy(payload)
+            (agent_payload.get("data") or {}).pop("path", None)
+            return [json.dumps(agent_payload, ensure_ascii=False, separators=(",", ":")), Image(data=png, format="png")]
+        except (OSError, ValueError, TypeError):
+            return text
+
+
 def serve_native(targets: tuple[Target, ...], log: Path, task_id: str, max_calls: int, axdump: Path | None,
-                 relevance_oracle: Path | None = None, *, visual_fallback: bool = False) -> None:
-    from grounder_tool.server.bench import BenchRecorder
+                 relevance_oracle: Path | None = None, *, visual_fallback: bool = False, label_oracle: bool = False) -> None:
     from grounder_tool.server.core import GrounderCore
     from grounder_tool.server.mcp_app import build_mcp
     from grounder_tool.server.relevance_oracle import RelevanceOracle
-    adapter, policy = native_adapter_and_policy(targets, axdump, visual_fallback)
-    core = GrounderCore(adapter, safety_policy=policy, relevance_oracle=RelevanceOracle.load(relevance_oracle))
-    recorder = BenchRecorder(core, log_path=log, task_id=task_id, goal="", check={}, max_calls=max_calls)
-    mcp, pool = build_mcp(core, recorder=recorder, profile="small")
+    adapter, policy = native_adapter_and_policy(targets, axdump, visual_fallback, label_oracle=label_oracle)
     if visual_fallback:
         original_capture = adapter.screenshot
 
@@ -835,16 +922,10 @@ def serve_native(targets: tuple[Target, ...], log: Path, task_id: str, max_calls
             return normalize_png_to_logical_viewport(png, frame)
 
         adapter.screenshot = capture_for_fallback
-        screenshot_tool = mcp._tool_manager.get_tool("screenshot")
-        if screenshot_tool is not None:
-            from mcp.server.fastmcp import Image
-            from mcp.server.fastmcp.tools.base import Tool
-
-            replacement = Tool.from_function(
-                make_visual_screenshot_tool(core, recorder, Image), name="screenshot",
-                description="Capture one prepared window as a PNG image with its coordinate frame.",
-            )
-            mcp._tool_manager._tools["screenshot"] = replacement
+    core = GrounderCore(adapter, safety_policy=policy, relevance_oracle=RelevanceOracle.load(relevance_oracle))
+    recorder_cls = VisualBenchRecorder if visual_fallback else BenchRecorder
+    recorder = recorder_cls(core, log_path=log, task_id=task_id, goal="", check={}, max_calls=max_calls)
+    mcp, pool = build_mcp(core, recorder=recorder, profile="small")
     recorder.ready()
 
     def finish(_signum, _frame):

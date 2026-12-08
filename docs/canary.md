@@ -22,21 +22,21 @@ uv run python -m tools.canary --list
 | `web-reddit-posts` | Web | Reddit (Postmill) | — | First forum directory row, New sort, and exactly three post titles/authors | Not live-verified: container absent |
 | `web-reddit-thread` | Web | Reddit (Postmill) | — | First forum/post and exactly three comment author/body prefixes | Not live-verified: container absent |
 | `web-map-route` | Web | Map | — | Numeric pinned-route distance and duration within tolerance | Not live-verified: container absent |
-| `mac-fixture` | macOS | GrounderFixture | — | AX checkbox is enabled and the status is ready | Passed in earlier live verifier run; current console is locked |
-| `mac-document` | macOS | Finder and TextEdit | — | The scratch file has the exact saved edit | Passed in earlier live verifier run; current console is locked |
-| `mac-settings` | macOS | System Settings | — | AX window and pane markers identify General > Language & Region | Passed in earlier live verifier run; current console is locked |
-| `mac-calculator` | macOS | Calculator | — | AX display shows the result | Passed in earlier live verifier run; current console is locked |
+| `mac-fixture` | macOS | GrounderFixture | — | AX checkbox is enabled and the status is ready | Passed in the current live verifier dry run |
+| `mac-document` | macOS | Finder and TextEdit | — | The scratch file has the exact saved edit | Passed in the current live verifier dry run |
+| `mac-settings` | macOS | System Settings | — | AX window and pane markers identify General > Language & Region | Passed in the current live verifier dry run |
+| `mac-calculator` | macOS | Calculator | — | AX display shows the result | Passed in the current live verifier dry run |
 | `mac-note` | macOS | Notes | — | The body of the newly created local note contains the requested line | Not live-verified in the current Notes account/console state |
-| `mac-finder-icon-view` | macOS | Finder | — | AppleScript reports the uniquely named scratch window in icon view | Not live-verified; ordinary task, not an AX-gap claim |
-| `mac-preview-markup` | macOS | Preview | — | View menu state changes to Hide Markup Toolbar and setup restores its initial state | Not live-verified; ordinary task, not an AX-gap claim |
-| `mac-fixture-icon-bold` | macOS | GrounderFixture | unnamed | Status is `bold-done` | Fixture-verifiable by construction; live run blocked by locked console |
-| `mac-fixture-icon-brush` | macOS | GrounderFixture | unnamed | Status is `brush-done` | Fixture-verifiable by construction; live run blocked by locked console |
-| `mac-fixture-icon-star` | macOS | GrounderFixture | unnamed | Status is `star-done` | Fixture-verifiable by construction; live run blocked by locked console |
-| `mac-fixture-icon-tag` | macOS | GrounderFixture | unnamed | Status is `tag-done` | Fixture-verifiable by construction; live run blocked by locked console |
-| `mac-fixture-icon-share` | macOS | GrounderFixture | unnamed | Status is `share-done`; the button has AXHelp but no AX label | Fixture-verifiable by construction; live run blocked by locked console |
-| `mac-fixture-icon-trash` | macOS | GrounderFixture | unnamed | Status is `trash-done`; the button has AXHelp but no AX label | Fixture-verifiable by construction; live run blocked by locked console |
-| `mac-fixture-icon-grid` | macOS | GrounderFixture | absent | Status is `grid-done` for a hit region drawn inside one custom view | Fixture-verifiable by construction; live run blocked by locked console |
-| `mac-fixture-icon-pulse` | macOS | GrounderFixture | absent | Status is `pulse-done` for a hit region drawn inside one custom view | Fixture-verifiable by construction; live run blocked by locked console |
+| `mac-finder-icon-view` | macOS | Finder | — | AppleScript reports the uniquely named scratch window in icon view | Passed in the current live verifier dry run; ordinary task, not an AX-gap claim |
+| `mac-preview-markup` | macOS | Preview | — | View menu state changes to Hide Markup Toolbar and setup restores its initial state | Unavailable in the current dry run because Preview was already open; ordinary task, not an AX-gap claim |
+| `mac-fixture-icon-bold` | macOS | GrounderFixture | unnamed | Status is `bold-done` | Passed in the current live verifier dry run |
+| `mac-fixture-icon-brush` | macOS | GrounderFixture | unnamed | Status is `brush-done` | Passed in the current live verifier dry run |
+| `mac-fixture-icon-star` | macOS | GrounderFixture | unnamed | Status is `star-done` | Passed in the current live verifier dry run |
+| `mac-fixture-icon-tag` | macOS | GrounderFixture | unnamed | Status is `tag-done` | Passed in the current live verifier dry run |
+| `mac-fixture-icon-share` | macOS | GrounderFixture | unnamed | Status is `share-done`; the button has no AX label, description, value, or AXHelp | Passed in the current live verifier dry run |
+| `mac-fixture-icon-archive` | macOS | GrounderFixture | unnamed | Status is `archive-done`; the archive action uses a safe non-destructive control with no AX label, description, value, or AXHelp | Passed in the current live verifier dry run |
+| `mac-fixture-icon-grid` | macOS | GrounderFixture | absent | Status is `grid-done` for a hit region drawn inside one custom view | Passed in the current live verifier dry run |
+| `mac-fixture-icon-pulse` | macOS | GrounderFixture | absent | Status is `pulse-done` for a hit region drawn inside one custom view | Passed in the current live verifier dry run |
 | `win-notepad` | Windows | Notepad | — | The scratch file has the exact saved edit | Not live-verified |
 | `win-calculator` | Windows | Calculator | — | UI Automation reports the expected display value | Not live-verified |
 | `win-explorer` | Windows | File Explorer | — | UI Automation address bar shows the scratch subfolder | Not live-verified |
@@ -125,10 +125,12 @@ task requires permission for Notes automation and an enabled **On My Mac** accou
 synced account. It deletes only the note it creates. If the note does not open in a window with an exact title
 match, the canary stops instead of exposing the main Notes window to an agent.
 
-The fixture icon window is deterministic and contains no user data. Six image-only `NSButton`s have no
-accessibility label; two of them expose only AXHelp. Two circular hit regions are drawn inside one custom
-`NSView`, so the individual grid/pulse controls are absent from AX by construction. The agent prompt names the
-visual position/color and forbids the Fixture menu; the programmatic oracle uses the menu only as an independent
+The fixture icon window is deterministic and contains no user data. It does not overlap the main fixture window.
+Six image-only `NSButton`s have no accessibility label and no AXHelp fallback; `axdump pickText` therefore leaves
+them unnamed. The former destructive trash action was replaced with a safe archive action. Two circular hit
+regions are drawn inside one custom `NSView`, so the individual grid/pulse controls are absent from AX by
+construction. Agent prompts name only semantic visual properties such as the star or blue grid icon, never
+ordinal positions, and forbid the Fixture menu; the programmatic oracle uses the menu only as an independent
 control.
 
 ### Windows
@@ -172,15 +174,24 @@ rows, OCR, scroll, or navigation tools. Exact tool signatures are documented in 
 screenshot(surface=None)
 focus(surface)
 click_at(x, y, surface, revision)
+key(chord, surface, revision)
 type_text(text, surface, revision, press_enter=False)
 done(result={"completed": true})
 ```
 
 `screenshot` focuses the target surface and returns the logical-viewport PNG plus the prepared `{surface,title}`
-list. `click_at` returns only `{surface, revision, clicked: true}` or an error; it never returns an AX action
-receipt. `type_text` requires the target surface and current revision, rejects read-only windows, focuses the
-prepared window, uses the scoped AX/UIA text path rather than unscoped keyboard scripting, treats CRLF as one
-Enter, and fails if no focused editable text control exists.
+list. `click_at` returns only `{surface, revision, clicked: true}` or an error, where `revision` is the new
+post-click payload revision; it never returns an AX action receipt. `key` sends one chord through the same
+ScopedAX/ScopedUIA chord allowlists as the structured native arms. `type_text` requires the target surface and
+current revision, rejects read-only windows, focuses the prepared window, uses the scoped AX/UIA text path rather
+than unscoped keyboard scripting, treats CRLF as one Enter, and fails if no focused editable text control exists.
+`mac-fixture` is excluded from this arm in code because its terminal state is menu-only and a window-scoped
+screenshot baseline cannot faithfully operate the menu bar.
+
+`tiny-grounder-label-oracle` is a fixture-mechanism arm, not the relevance oracle. It injects true short labels
+only onto unnamed `AXButton` nodes in the `GrounderFixture Icons` window. Injection is keyed by node identity and
+bounds order, preserves the real empty AX label for action verification, and never creates nodes for the absent
+grid/pulse hit regions. The arm is applicable only to macOS `ax_gap_slice` tasks.
 
 Web comparator arms are `pw-mcp`, `pw-mcp-compact`, `agent-browser`, `pw-mcp+observe`, `wdio-mcp`, and `cdt-mcp`.
 They are web-only. Comparator `BrowserTask.goal` uses the legacy answer-oriented prompt text; the grounder MCP
@@ -189,10 +200,12 @@ uses `done(result={"answered": ...})`, while comparators keep their own `done(an
 ## Repeats, ordering, power, and cost
 
 Use `--repeats R` for repeated measurements. Arm order is counterbalanced per `(agent, surface slice)` where the
-slice is `general` or `ax-gap`: a deterministic Latin-style rotation is selected from `--arm-seed`, odd repeats
-flip that order, and rows record `arm_order`, `arm_order_seed`, `arm_order_index`, and `repeat_index`. This avoids
-the fixed baseline-then-oracle prompt-cache confound while keeping schedules reproducible. Run the baseline and
-oracle in one invocation, for example:
+slice is `general` or `ax-gap`: the offset is `(seed key + task index in slice + repeat index) modulo arm count`.
+There is no reverse pass, so two- and three-arm schedules do not cancel positionally. Over `R=len(arms)` repeats
+each arm occupies each position exactly once for a task, while the task-index term varies schedules across tasks.
+Rows record `arm_order`, `arm_order_seed`, `arm_order_index`, and `repeat_index`. Run the baseline, visual arm,
+and label-oracle in one invocation for the fixture mechanism gate; run the relevance oracle in the same
+invocation when measuring the relevance ceiling, subject to its annotated-task coverage.
 
 ```sh
 uv run python -m tools.canary --surface web --repeats 3 \
@@ -209,9 +222,9 @@ expand with locked WebArena TEST data or real-user application state.
 
 Arm-applicability-aware attempt counts per repeat and model are:
 
-- core cross-surface matrix: `30 + 9 oracle + 20 native visual + 30 screenshot-only = 89 attempts`
-- full matrix including six web comparators: `89 + 6×10 = 149 attempts`
-- `R=3`: 267 core attempts or 447 full attempts per model
+- core cross-surface matrix: `30 + 9 relevance-oracle + 20 native visual + 29 screenshot-only + 8 label-oracle = 96 attempts`
+- full matrix including six web comparators: `96 + 6×10 = 156 attempts`
+- `R=3`: 288 core attempts or 468 full attempts per model
 
 Prior measured paid-model matrices cost about `$0.09–$0.12` per attempt, but visual and screenshot-only arms are
 expected to cost more because they send image tokens. Until those arms have measured cost history, budget roughly
@@ -228,9 +241,12 @@ directory. They are diagnostics, never agent input and never counted in tool-res
 Attempt rows contain verified success, input tokens, wall time in seconds, MCP tool calls, failure class,
 screenshot call count, image bytes, and estimated screenshot tokens. `BenchRecorder` derives width and height
 from the actual PNG bytes (using the recorded image size as a fallback), not the viewport. The image-token
-estimate uses width × height / 750, the same rule as the existing benchmark log. Summaries divide total input
-tokens and total wall time across successful and failed attempts by verified successes, sum screenshot accounting,
-and are stratified by `surface` and by `ax_gap_slice`.
+estimate uses width × height / 750, the same rule as the existing benchmark log. Every attempt with
+`attempt.valid == false` has row status `invalid` for every agent kind, including a missing MCP server summary.
+Summaries count only valid attempts in attempts, valid failures, success rate, token denominators, wall-time
+denominators, and screenshot accounting. They report `invalid_attempts` separately and report failure classes per
+`(surface, ax_gap_slice)` stratum with keys such as `macos:ax-gap` and `web:general`. Each summary also exposes `gate_inputs`: success rate, input tokens per verified
+success, wall seconds per verified success, the valid-only comparison unit, and stratified failure attribution.
 
 The bare class `missing structure` is retired. Use this decision tree:
 
@@ -238,7 +254,9 @@ The bare class `missing structure` is retired. Use this decision tree:
    AX-gap denominator.
 2. If setup, task availability, verifier control failure, or missing metrics prevent a valid paired attempt,
    report it separately; do not count it as an agent failure.
-3. For a valid failed attempt on an `ax_gap_slice` task, inspect the deterministic raw-AX pre-tag:
+3. For a valid failed attempt on an `ax_gap_slice` task in an AX-only arm (`tiny-grounder`, `grounder`,
+   `tiny-grounder-oracle`, or `tiny-grounder-label-oracle`), inspect the deterministic raw-AX pre-tag only when
+   the expected terminal state was not reached and the log contains no `risky_action` refusal:
    - if the target hit region/control has no corresponding AX node, classify `missing structure (absent from AX)`;
    - if the target control is present as an AX control but its label is empty or generic, classify
      `unnamed control`;
@@ -248,7 +266,7 @@ The bare class `missing structure` is retired. Use this decision tree:
 The exact model-gate denominator is **valid failures on `ax_gap_slice` attempts, stratified per surface**.
 Invalid attempts, unavailable tasks, setup/verifier errors, and non-AX-gap tasks are excluded. In the current
 macOS fixture slice, the absent cases are the custom-canvas grid/pulse hit regions; the unnamed cases are the six
-image-only buttons, including the two AXHelp-only buttons.
+image-only buttons, with no AXHelp fallback.
 
 Devin rows also include cached input tokens, output tokens, the final answer, and the number of calls in the CLI
 export. The export call count includes MCP discovery. When the export omits token counts, use the UTF-8 byte count
@@ -270,6 +288,69 @@ The ATIF audit is the hard isolation boundary. It scans both system and user ste
 `## Available MCP Servers` anywhere in the message, requires exactly the selected server, rejects non-bundled
 skills or user-step context leaks, and marks an attempt invalid if the export records a tool call outside the arm,
 even if Devin denied the call.
+
+## Icon-labeller decision gate
+
+The icon-labeller gate is deliberately not circular. Fixture success alone cannot justify a model, and an
+`absent from AX` control never justifies a labeller: a labeller cannot name a node that does not exist. Evaluate
+three sub-gates independently and build the icon model only when both empirical sub-gates hold.
+
+### Sub-gate 1: real-app prevalence and attribution
+
+Run the read-only prevalence audit before looking at fixture outcomes:
+
+```sh
+uv run python -m tools.ax_gap_audit --corpus runs/canary/preregistered-ax-corpus.json
+```
+
+The corpus must be pre-registered before measurement. `tools/ax_gap_audit.py` reports `p_unnamed_real` after the
+same `pickText` fallback order as axdump (title, description, non-secret value, help, placeholder), so an
+AXHelp-only control is not counted as unnamed. It reports `p_absent_real` separately, and only for visible
+controls declared as probes in the pre-registered corpus. Saved dumps can be evaluated with `--dump` for
+reviewable fixtures. The audit never clicks, types, uses a model, or reads user documents.
+
+The prevalence sub-gate additionally requires real-app failure attribution on non-fixture tasks. Use the
+stratified `failure_classes` in arm summaries: count only valid failures, keep `(surface, ax_gap_slice)` strata
+separate, and do not convert harness/isolation rows into AX evidence. The sub-gate passes only when the measured
+real-app unnamed-control prevalence is materially nonzero and valid real-app failures are actually attributable
+to unnamed controls rather than merely correlated with icon use. Absent-from-AX prevalence is reported as a
+separate mechanism and can motivate structure extraction research, never the labeller.
+
+### Sub-gate 2: fixture mechanism and ceiling
+
+Run `tiny-grounder`, `tiny-grounder-visual`, and `tiny-grounder-label-oracle` on the same fixture AX-gap tasks,
+agent, repeats, time limit, and call limit:
+
+```sh
+uv run python -m tools.canary --surface macos --repeats 3 \
+  --task mac-fixture-icon-bold --task mac-fixture-icon-brush --task mac-fixture-icon-star \
+  --task mac-fixture-icon-tag --task mac-fixture-icon-share --task mac-fixture-icon-archive \
+  --task mac-fixture-icon-grid --task mac-fixture-icon-pulse \
+  --arm tiny-grounder --arm tiny-grounder-visual --arm tiny-grounder-label-oracle \
+  --agent "$CANARY_AGENT"
+```
+
+Use valid paired attempts only: same task and repeat, with invalid attempts excluded and reported. The mechanism
+sub-gate passes only when the label oracle both:
+
+1. beats plain `tiny-grounder` substantially on the controlled unnamed-button tasks; and
+2. beats `tiny-grounder-visual` on verified success or on input tokens/time per verified success.
+
+Exactly what "substantially" means must be pre-registered with the powered expansion. Until then, report the
+comparison as directional rather than passing the gate. Label-oracle gains on the absent grid/pulse tasks are
+impossible by construction and must not be interpreted as labeller evidence.
+
+### Combined decision
+
+Build the icon-labelling model only if sub-gates 1 and 2 both pass. If prevalence is real but the label oracle
+does not beat the visual arm, coordinate vision is already the cheaper sufficient mechanism. If the fixture oracle
+wins but real-app prevalence or valid failure attribution is absent, the fixture result is a ceiling artifact.
+If either side lacks paired valid attempts or cost data, the combined gate is inconclusive, not a pass.
+
+Arm summaries expose the inputs needed for this decision: `success_rate`, `input_tokens_per_success`,
+`wall_seconds_per_success`, `invalid_attempts`, valid-only stratum counts, and `failure_classes` per
+`(surface, ax_gap_slice)`. The prevalence audit supplies the real-app numerator and denominator. Do not combine
+those denominators.
 
 ## Measure the relevance ceiling
 

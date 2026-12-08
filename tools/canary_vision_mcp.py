@@ -143,9 +143,27 @@ def make_screenshot_only_tools(adapter, core, recorder, Image) -> dict[str, Any]
             payload = core.act(action)
             if "error" in payload:
                 return payload
-            return {"surface": surface, "revision": revision, "clicked": True}
+            return {"surface": surface, "revision": payload.get("revision", revision), "clicked": True}
 
         return simple("act", args, operation)
+
+    def key(chord: str, surface: str, revision: int) -> str:
+        args = {"chord": chord, "surface": surface, "revision": revision}
+        action = {"op": "key", "chord": chord, "surface": surface, "revision": revision}
+
+        def operation() -> dict[str, Any]:
+            target = adapter.targets.get(surface)
+            state = core.states.get(surface)
+            if target is None:
+                raise ValueError("unknown prepared surface")
+            if state is None or state.revision != revision:
+                raise ValueError("key requires the current revision from a fresh screenshot")
+            payload = core.act(action)
+            if "error" in payload:
+                return payload
+            return {"surface": surface, "revision": payload.get("revision", revision), "keyed": True}
+
+        return simple("key", args, operation)
 
     def type_text(text: str, surface: str, revision: int, press_enter: bool = False) -> str:
         args = {"text": text, "surface": surface, "revision": revision, "press_enter": press_enter}
@@ -172,7 +190,7 @@ def make_screenshot_only_tools(adapter, core, recorder, Image) -> dict[str, Any]
     def done(result: dict[str, Any]) -> str:
         return simple("done", {"result": result}, lambda: core.done(result))
 
-    return {"focus": focus, "screenshot": screenshot, "click_at": click_at, "type_text": type_text, "done": done}
+    return {"focus": focus, "screenshot": screenshot, "click_at": click_at, "key": key, "type_text": type_text, "done": done}
 
 
 def serve(targets: tuple[Target, ...], log: Path, task_id: str, max_calls: int, axdump: Path | None) -> None:
@@ -191,7 +209,7 @@ def serve(targets: tuple[Target, ...], log: Path, task_id: str, max_calls: int, 
     recorder = BenchRecorder(core, log_path=log, task_id=task_id, goal="", check={}, max_calls=max_calls)
     instructions = (
         "Tools and exact signatures: screenshot(surface=None); focus(surface); "
-        "click_at(x, y, surface, revision); type_text(text, surface, revision, press_enter=False); "
+        "click_at(x, y, surface, revision); key(chord, surface, revision); type_text(text, surface, revision, press_enter=False); "
         "done(result={'completed': true}). Use coordinates in the logical viewport of the fresh screenshot. "
         "No accessibility tree, structured refs, OCR, scroll, or navigation tools are available."
     )
@@ -200,6 +218,7 @@ def serve(targets: tuple[Target, ...], log: Path, task_id: str, max_calls: int, 
     mcp.add_tool(tools["screenshot"], name="screenshot", description="screenshot(surface=None) -> focused window PNG plus prepared surface list.")
     mcp.add_tool(tools["focus"], name="focus", description="focus(surface) -> focus one prepared window.")
     mcp.add_tool(tools["click_at"], name="click_at", description="click_at(x, y, surface, revision) -> click logical viewport coordinates.")
+    mcp.add_tool(tools["key"], name="key", description="key(chord, surface, revision) -> send one scoped allowed chord.")
     mcp.add_tool(tools["type_text"], name="type_text", description="type_text(text, surface, revision, press_enter=False) -> type into the focused editable control.")
     mcp.add_tool(tools["done"], name="done", description="done(result={'completed': true}) -> finish, or use blocked/not_found.")
     recorder.ready()

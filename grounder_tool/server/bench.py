@@ -229,7 +229,6 @@ class BenchRecorder:
         except (TypeError, ValueError, IndexError):
             width = height = 0
         try:
-            import base64
             import struct
 
             png = base64.b64decode(data["image_base64"])
