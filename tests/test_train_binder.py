@@ -221,7 +221,7 @@ def test_catalog_v2_and_noisy_llm_catalog_weights_are_tunable():
 
 
 def test_include_binary_loss_ignores_abstain_and_rewards_margin():
-    import torch
+    torch = pytest.importorskip("torch")
     from tools.train_binder import include_binary_loss
     logits = torch.tensor([[0.0, 3.0, 0.0], [3.0, 0.0, 0.0], [0.0, 2.0, 4.0]], requires_grad=True)
     labels = torch.tensor([1, 0, 1])

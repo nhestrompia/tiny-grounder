@@ -343,14 +343,18 @@ def batch_server():
     server.server_close()
 
 
-def test_mcp_stdio_act_schema_is_a_union_and_one_list_call_succeeds(batch_server):
+def test_mcp_stdio_act_schema_split_and_batch_calls_succeed(batch_server):
     client = SyncMCP().start()
     try:
         tools_future = asyncio.run_coroutine_threadsafe(client.session.list_tools(), client.loop)
         tools = tools_future.result(timeout=10)
         act_tool = next(tool for tool in tools.tools if tool.name == "act")
         schema_text = json.dumps(act_tool.inputSchema)
-        assert "anyOf" in schema_text or "array" in schema_text  # object-or-list union on `action`
+        assert "anyOf" not in schema_text
+        properties = act_tool.inputSchema["properties"]
+        assert properties["action"]["type"] == "object"
+        assert properties["actions"]["type"] == "array"
+        assert properties["actions"]["minItems"] == 1 and properties["actions"]["maxItems"] == 16
 
         opened = call(client, "open", {"destination": f"{batch_server}/"})
         assert "error" not in opened, opened
@@ -364,5 +368,9 @@ def test_mcp_stdio_act_schema_is_a_union_and_one_list_call_succeeds(batch_server
         assert "error" not in out, out
         assert out["data"]["status"] == "completed"
         assert [step["status"] for step in out["data"]["steps"]] == ["settled", "settled"]
+
+        batch = call(client, "act", {"actions": [{"op": "key", "chord": "TAB"}]})
+        assert "error" not in batch, batch
+        assert batch["data"]["status"] == "completed"
     finally:
         client.close()

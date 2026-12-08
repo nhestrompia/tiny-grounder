@@ -42,9 +42,9 @@ def test_grounder_mcp_arm_is_neutral_and_uses_entry_point(tmp_path: Path) -> Non
     )
     assert parse_arm(GROUNDER_MCP_CONFIG).config == GROUNDER_MCP_CONFIG
     prompt = build_prompt(task, GROUNDER_MCP_CONFIG)
-    assert "final JSON response exactly as specified" in prompt
+    assert 'result={"answered": <final JSON response>}' in prompt
     listed = prompt.split("MCP server (", 1)[1].split(")", 1)[0]
-    assert listed == "snapshot, open, act, read_rows, find, run, done"
+    assert listed == "snapshot, open, act, read_rows, find, run, screenshot, done"
     lowered = prompt.casefold()
     assert "use query" not in lowered and "traverse" not in lowered
     assert "recommended sequence" not in lowered and "best sequence" not in lowered
@@ -138,13 +138,30 @@ class EmptyAdapter:
 
 def direct_call(name: str, arguments: dict) -> dict:
     core = GrounderCore([EmptyAdapter()])
-    mcp, pool = build_mcp(core, profile="full")
+    mcp, pool = build_mcp(core, profile="full", compat_v1=True)
     try:
         result = asyncio.run(mcp.call_tool(name, arguments))
         blocks = result[0] if isinstance(result, tuple) else result
         texts = [part.text for part in blocks if getattr(part, "type", "") == "text"]
         assert len(texts) == 1
         return json.loads(texts[0])
+    finally:
+        pool.shutdown()
+        core.close()
+
+
+def test_noncompat_done_exposes_and_accepts_only_the_tagged_result() -> None:
+    core = GrounderCore([EmptyAdapter()])
+    mcp, pool = build_mcp(core, profile="full")
+    try:
+        tool = next(tool for tool in asyncio.run(mcp.list_tools()) if tool.name == "done")
+        assert list(tool.inputSchema["properties"]) == ["result"]
+        assert tool.inputSchema["required"] == ["result"]
+        result = asyncio.run(mcp.call_tool("done", {"result": {"answered": "42"}}))
+        blocks = result[0] if isinstance(result, tuple) else result
+        payload = json.loads(blocks[0].text)
+        assert "error" not in payload, payload
+        assert payload["data"]["result"] == {"type": "answered", "value": "42"}
     finally:
         pool.shutdown()
         core.close()
@@ -162,6 +179,10 @@ def direct_call(name: str, arguments: dict) -> dict:
         (
             {"answer": None, "result": {"answered": None}},
             {"type": "answered", "value": None},
+        ),
+        (
+            {"answer": None, "result": {"answered": "real"}},
+            {"type": "answered", "value": "real"},
         ),
     ],
 )
@@ -194,7 +215,7 @@ def test_benchmark_done_argument_conflict_is_retryable_and_not_terminal(fixture_
     log = tmp_path / "conflict.server.jsonl"
     args = (
         "--start-url", f"{fixture_server}/collection_reviews.html", "--check", '{"url_regex":"."}',
-        "--log", str(log), "--no-desktop", "--settle-ms", "20",
+        "--log", str(log), "--no-desktop", "--settle-ms", "20", "--compat-v1",
     )
     client = SyncMCP(extra_args=args).start()
     try:
@@ -202,7 +223,7 @@ def test_benchmark_done_argument_conflict_is_retryable_and_not_terminal(fixture_
         assert conflict["error"]["code"] == DONE_ARGUMENT_CONFLICT
         retry = conflict["error"]["recovery"]["retry"]["arguments"]
         assert retry == {"answer": "correct"}
-        ordinary = call(client, "snapshot")
+        ordinary = call(client, "surfaces")
         assert "error" not in ordinary, ordinary
         accepted = call(client, "done", retry)
         assert "error" not in accepted, accepted
@@ -214,7 +235,7 @@ def test_benchmark_done_argument_conflict_is_retryable_and_not_terminal(fixture_
     summaries = [event for event in events if event["type"] == "summary"]
     assert len(summaries) == 1
     summary = summaries[0]
-    assert [event["name"] for event in calls] == ["done", "snapshot", "done"]
+    assert [event["name"] for event in calls] == ["done", "surfaces", "done"]
     assert calls[0]["is_error"] is True
     assert summary["reason"] == "done" and summary["done_called"] is True
     assert json.loads(summary["answer"]) == "correct"

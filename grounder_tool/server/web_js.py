@@ -90,6 +90,7 @@ NODE_PROBE_JS = r"""(uid) => {
   return { ok: true, x, y };
 }"""
 
+
 META_JS = r"""() => {
   const flat = (s) => (s || "").replace(/\s+/g, " ").trim();
   const visible = (node) => {
