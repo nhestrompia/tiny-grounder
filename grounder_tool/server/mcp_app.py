@@ -11,6 +11,7 @@ structured content and prose copies of the same payload.
 from __future__ import annotations
 
 import argparse
+import copy
 import dataclasses
 import inspect
 import json
@@ -38,21 +39,67 @@ from grounder_tool.server.traverse import (
     DEFAULT_TRAVERSE_ROW_LIMIT,
 )
 from grounder_tool.server.web import WebAdapter
+from grounder_tool.server.visual import ImageToolResult
 
 INSTRUCTIONS = (
-    "Start with snapshot; it returns the active surface, visible navigation, active view state, named collections "
-    "with one fresh sample row and refs, and bounded controls. Use open for URLs/apps/windows or named destinations; "
-    "open performs a bounded visible-navigation search and returns an arrival receipt. Destination paths use 'A > B'; native menu dispatch is limited to deterministically navigation-classified items, never commands. Pass one action object with a ref "
-    "from the latest snapshot to act; surface and revision are embedded in the ref. Use find(text) to grep controls, navigation and rows. Use read_rows for typed collection "
-    f"retrieval or one read-only SQL SELECT; aggregate reads default to traverse (up to {DEFAULT_TRAVERSE_MAX_PAGES} pages/{DEFAULT_TRAVERSE_ROW_LIMIT:,} rows), plain reads default to visible. "
-    f"Large static populations are bounded by population_time_budget_seconds (default {DEFAULT_POPULATION_TIME_BUDGET_SECONDS:g}s); incomplete coverage includes a copyable continuation cursor. "
-    "Refs are fail-closed: after a stale_ref error, call snapshot instead of reusing indices. "
-    "Finish with tiny-grounder.done(result={\"answered\": value}). Use the host's qualified MCP name (mcp__ui__done if registered as ui). "
-    "Other result tags: completed, blocked, not_found."
+    "Start with snapshot: it returns navigation, controls, named collections with one fresh sample row, and refs. "
+    "Use open for URLs/apps/windows or a destination path ('A > B'); it performs bounded visible navigation and returns an arrival receipt. "
+    "Native menu dispatch is limited to deterministic navigation items, never commands. Use find(text) to grep controls, navigation and rows. "
+    "Use act with one action object or a list of up to 16 actions; use refs from the latest snapshot because surface and revision are embedded in them. "
+    "Use read_rows for typed retrieval or one read-only SQL SELECT; aggregate reads default to traverse "
+    f"(up to {DEFAULT_TRAVERSE_MAX_PAGES} pages/{DEFAULT_TRAVERSE_ROW_LIMIT:,} rows), plain reads to visible. "
+    f"Static population coverage is bounded by population_time_budget_seconds (default {DEFAULT_POPULATION_TIME_BUDGET_SECONDS:g}s); incomplete coverage returns a copyable cursor. "
+    "Refs are fail-closed: after stale_ref, call snapshot instead of reusing indices. "
+    "Finish by calling the done tool (the host may prefix its name) with result={\"answered\": value}; other tags are completed, blocked and not_found."
 )
 
 _OMITTED = object()
-DONE_DESCRIPTION = "Use result for a tagged outcome or answer for a legacy raw answer. If you send both, they must match."
+DONE_DESCRIPTION = "Finish with result tagged exactly once: {'answered': value}, {'completed': true}, {'blocked': reason}, or {'not_found': reason}."
+DONE_COMPAT_DESCRIPTION = "Finish with tagged result. Legacy answer/schema are accepted only for compatibility; non-null answer and result must not conflict."
+ACTION_DESCRIPTION = (
+    "Run one action object or a batch list of 1-16; batching stops at the first failure or target change. "
+    "Examples: click {\"op\":\"click\",\"ref\":\"R\"}; type {\"op\":\"type\",\"ref\":\"R\",\"text\":\"hi\"}; "
+    "fill {\"op\":\"fill\",\"fields\":[{\"ref\":\"R\",\"text\":\"hi\"}]}; select {\"op\":\"select_option\",\"ref\":\"R\",\"values\":[\"s\"]}; "
+    "press {\"op\":\"key\",\"chord\":\"ENTER\"}; scroll {\"op\":\"scroll\",\"direction\":\"down\"}; "
+    "check {\"op\":\"set_checked\",\"ref\":\"R\",\"checked\":true}; "
+    "batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]."
+)
+ACTION_OPERATIONS = [
+    "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
+    "key", "back", "scroll", "click_at", "hover",
+]
+ACTION_PROPERTIES = {
+    "op": {"enum": ACTION_OPERATIONS},
+    "ref": {"type": "string"},
+    "text": {"type": "string"},
+    "replace": {"type": "boolean"},
+    "submit": {"type": "boolean"},
+    "fields": {"type": "array", "items": {"type": "object", "additionalProperties": True}},
+    "values": {"type": "array", "items": {"type": "string"}},
+    "checked": {"type": "boolean"},
+    "expanded": {"type": "boolean"},
+    "path": {"type": "array", "items": {"type": "string"}},
+    "chord": {"type": "string"},
+    "direction": {"enum": ["up", "down", "left", "right"]},
+    "pages": {"type": "number", "minimum": 0},
+    "x": {"type": "number"},
+    "y": {"type": "number"},
+}
+ACTION_INPUT_SCHEMA = {
+    "description": "One canonical op object, or an ordered batch array.",
+    "type": ["object", "array"],
+    "properties": ACTION_PROPERTIES,
+    "required": ["op"],
+    "additionalProperties": True,
+    "items": {
+        "type": "object",
+        "properties": {"op": {"enum": ACTION_OPERATIONS}},
+        "required": ["op"],
+        "additionalProperties": True,
+    },
+    "minItems": 1,
+    "maxItems": 16,
+}
 
 CHECK_KEYS = ("url_contains", "url_regex", "text_contains", "text_not_contains", "text_regex")
 
@@ -76,6 +123,22 @@ def compact_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
             if len(options) == 1:
                 merged = {k: v for k, v in schema.items() if k not in {"anyOf", "title"} and not (k == "default" and v is None)}
                 merged.update(options[0])
+                return compact_input_schema(merged)
+            simple = all(isinstance(item, dict) and set(item) <= {"type", "items", "additionalProperties"} for item in options)
+            if simple and all(isinstance(item.get("type"), str) for item in options):
+                types = list(dict.fromkeys(str(item["type"]) for item in options))
+                merged_option: dict[str, Any] = {"type": types[0] if len(types) == 1 else types}
+                array_option = next((item for item in options if item.get("type") == "array"), None)
+                object_option = next((item for item in options if item.get("type") == "object"), None)
+                if array_option is not None and "items" in array_option:
+                    merged_option["items"] = array_option["items"]
+                if object_option is not None and "additionalProperties" in object_option:
+                    merged_option["additionalProperties"] = object_option["additionalProperties"]
+                if len(types) != len(options):
+                    out[key] = options
+                    continue
+                merged = {k: v for k, v in schema.items() if k not in {"anyOf", "title"} and not (k == "default" and v is None)}
+                merged.update(merged_option)
                 return compact_input_schema(merged)
             out[key] = options
             continue
@@ -106,7 +169,7 @@ def build_mcp(
     profile: str = "full",
     context_enabled: bool = False,
 ):
-    from mcp.server.fastmcp import FastMCP
+    from mcp.server.fastmcp import FastMCP, Image
 
     mcp = FastMCP("tiny-grounder", instructions=INSTRUCTIONS)
     pool = ThreadPoolExecutor(max_workers=1)
@@ -151,9 +214,21 @@ def build_mcp(
         args = {"action": action, "detail": detail}
         return invoke("act", core.act, args, action, detail)
 
-    def screenshot(surface: str | None = None, ref: str | None = None, inline: bool = False) -> str:
-        args = {"surface": surface, "ref": ref, "inline": inline}
-        return invoke("screenshot", core.screenshot, args, surface, ref, inline)
+    def screenshot(surface: str | None = None, ref: str | None = None, max_side: int = 1280):
+        args = {"surface": surface, "ref": ref, "max_side": max_side}
+
+        def capture():
+            out = core.screenshot_image(surface, ref, max_side)
+            if isinstance(out, tuple) and len(out) == 3:
+                envelope, image, mime_type = out
+                return ImageToolResult(dumps(envelope), image, mime_type)
+            return dumps(out)
+
+        operation = lambda: pool.submit(capture).result()
+        result = operation() if recorder is None else recorder.invoke("screenshot", operation, args)
+        if isinstance(result, ImageToolResult):
+            return (result.text, Image(data=result.data, format=result.mime_type.removeprefix("image/")))
+        return result
 
     def ocr(surface: str | None = None, ref: str | None = None) -> str:
         args = {"surface": surface, "ref": ref}
@@ -244,22 +319,19 @@ def build_mcp(
         args = {"script": script}
         return invoke("run", core.run, args, script)
 
-    def done(
-        result: Annotated[dict[str, Any] | None, Field(default_factory=lambda: _OMITTED, description="Tagged outcome: answered, completed, blocked, or not_found.")],
-        answer: Annotated[Any, Field(default_factory=lambda: _OMITTED, description="Legacy raw answer. Omit result.")],
-        schema: dict[str, Any] | None = None,
-    ) -> str:
+    def finish_done(result: Any, answer: Any = _OMITTED, schema: dict[str, Any] | None = None) -> str:
         effective_schema = schema if schema is not None else default_done_schema
-        answer_value = legacy_answer_value(answer, effective_schema) if answer is not _OMITTED else None
+        answer_supplied = answer is not _OMITTED
+        answer_value = legacy_answer_value(answer, effective_schema) if answer_supplied else None
         answer_terminal = {"answered": answer_value}
         args = {"result": None if result is _OMITTED else result, "schema": schema, "answer": None if answer is _OMITTED else answer}
-        if result is not _OMITTED and answer is not _OMITTED:
+        if result is not _OMITTED and answer_supplied and answer is not None:
             try:
                 agree = json.dumps(normalise_done(result), sort_keys=True) == json.dumps(normalise_done(answer_terminal), sort_keys=True)
             except ServerError:
                 agree = False
             if not agree:
-                retry = {"answer": answer} if answer is not None else {"result": answer_terminal}
+                retry = {"answer": answer}
                 if schema is not None:
                     retry["schema"] = schema
                 error = ServerError(
@@ -268,8 +340,25 @@ def build_mcp(
                     {"retry": {"tool": "done", "arguments": retry}},
                 )
                 return invoke("done", core._error_envelope, args, "", error)
-        terminal = args["result"] if args["result"] is not None else (answer_terminal if answer_value is not None else {})
+        if result is not _OMITTED:
+            terminal = result
+        elif answer_supplied and answer is not None:
+            terminal = answer_terminal
+        else:
+            terminal = {}
         return invoke("done", core.done, args, terminal, effective_schema)
+
+    def done(
+        result: Annotated[dict[str, Any] | None, Field(default_factory=lambda: _OMITTED, description="Tagged outcome: answered, completed, blocked, or not_found.")],
+    ) -> str:
+        return finish_done(result)
+
+    def done_compat(
+        result: Annotated[dict[str, Any] | None, Field(default_factory=lambda: _OMITTED, description="Tagged outcome: answered, completed, blocked, or not_found.")],
+        answer: Annotated[Any, Field(default_factory=lambda: _OMITTED, description="Legacy raw answer. Omit result.")],
+        schema: dict[str, Any] | None = None,
+    ) -> str:
+        return finish_done(result, answer, schema)
 
     if compat_v1:
         tools = [
@@ -280,28 +369,28 @@ def build_mcp(
             (act, "act", "Dispatch one v1 action at an explicit surface/revision. Example: act(surface='web-1', revision=3, action={'op':'click','ref':'web-1:r3:n12'})"),
             (wait_for, "wait_for", "Wait for text/ref/surface/revision state. Example: wait_for(surface='web-1', predicate={'text_contains':'Orders'}, timeout_ms=3000)"),
             (query, "query", "Execute a typed collection query. Example: query(surface='web-1', collection='C1', columns=['Name'], scope='visible')"),
-            (done, "done", DONE_DESCRIPTION),
+            (done_compat, "done", DONE_COMPAT_DESCRIPTION),
         ]
     else:
         tools = [
-            (snapshot_, "snapshot", "Capture current page state: navigation, controls, collections and refs. Example: snapshot(text='Orders', budget=500)"),
-            (open_destination, "open", "Open a URL/app/window or navigate the visible UI to a destination, optionally with sort/filter view state. Returns a compact receipt unless detail='full'. Example: open(destination='Beauty & Personal Care > Skin Care', view={'sort':{'field':'Price','direction':'desc'}})"),
-            (find_text, "find", "Grep the current page across controls, navigation paths and collection rows; returns compact matches with refs/handles and a copyable next call. Example: find(text='orders')"),
-            (act_inferred_ref, "act", "Run one action or an ordered list of 1 to 16 actions on one surface. A batch stops at the first failure or target change."),
-            (read_rows, "read_rows", f"""Read, filter, sort or aggregate rows, or run one read-only SQL SELECT over the extracted table. SQL table names are the collection handle (C1) and normalized title; columns are normalized snake_case keys. Example: read_rows(collection="Orders", sql="SELECT strftime('%m', date) month, SUM(total) total FROM orders GROUP BY month", scope="traverse", population_time_budget_seconds={DEFAULT_POPULATION_TIME_BUDGET_SECONDS:g})"""),
-            (run_code, "run", "Run sandboxed async JavaScript with open(), snapshot(), rows(), same-origin static fetchRows(), checkpoint/timeLeft(), fill-only act() and read-only page.evaluate(). Example: return await rows('Orders', {columns:['Order','Total'], limit:5})"),
+            (snapshot_, "snapshot", "Capture current navigation, controls, collections and fresh refs. Example: snapshot(text='Orders', budget=500)"),
+            (open_destination, "open", "Open a URL/app/window or visible destination path, optionally with sort/filter view state. Example: open(destination='Beauty & Personal Care > Skin Care', view={'sort':{'field':'Price','direction':'desc'}})"),
+            (find_text, "find", "Grep controls, navigation and rows; returns matches with refs/handles and a copyable next call. Example: find(text='orders')"),
+            (act_inferred_ref, "act", ACTION_DESCRIPTION),
+            (read_rows, "read_rows", f"""Read/filter/sort/aggregate rows or run one read-only SELECT. Tables are the collection handle (C1) or normalized title; columns are snake_case. Example: read_rows(collection="Orders", sql="SELECT status, COUNT(*) n FROM orders GROUP BY status", scope="traverse")"""),
+            (run_code, "run", "Run sandboxed async JS with open(), snapshot(), rows(), static fetchRows(), checkpoint/timeLeft(), fill-only act() and read-only evaluate. Example: return await rows('Orders', {columns:['Order','Total'], limit:5})"),
             (done, "done", DONE_DESCRIPTION),
         ]
     from grounder_tool.server.adapter import DesktopAdapter
 
     desktop_adapters = [adapter for adapter in core.adapters.values() if isinstance(adapter, DesktopAdapter)]
-    if any(adapter.capabilities.get("screenshot") for adapter in desktop_adapters):
-        tools.append((screenshot, "screenshot", "Capture one desktop window (or the element behind a ref) as a PNG. Returns a private file path unless inline=true. Example: screenshot(ref='ax-app:r2:n5')"))
+    if any(getattr(adapter, "capabilities", {}).get("screenshot") for adapter in core.adapters.values()):
+        tools.append((screenshot, "screenshot", "Capture the active or named web/desktop view as an image; ref crops to one element. Coordinates use the unscaled frame units. Example: screenshot(ref='web-1:r2:n5', max_side=1280)"))
     if any(adapter.capabilities.get("ocr") for adapter in desktop_adapters):
-        tools.append((ocr, "ocr", "Read text lines from one desktop window (or the element behind a ref) with native OCR. Example: ocr(ref='ax-app:r2:n5')"))
+        tools.append((ocr, "ocr", "Read desktop text lines with native OCR. Boxes/centers use click_at screen-point coordinates; full-window reads carry the same policy-gated coordinate authority. Example: ocr(ref='ax-app:r2:n5')"))
     if context_enabled:
         insert_at = 1 if compat_v1 else 1
-        tools.insert(insert_at, (context, "context", "Set or echo session goal, output schema/units and current date for evidence binding. Example: context(goal='find exact rows', output_schema={'names':'exact source strings'})"))
+        tools.insert(insert_at, (context, "context", "Set or echo session goal, output schema/units and current date. Example: context(goal='find exact rows')"))
     if profile == "small" and not compat_v1:
         tools = [item for item in tools if item[1] != "run"]
     elif profile != "full":
@@ -312,6 +401,14 @@ def build_mcp(
         tool = mcp._tool_manager.get_tool(name)
         if tool is not None:
             tool.parameters = compact_input_schema(tool.parameters)
+            if fn is act_inferred_ref:
+                tool.parameters.setdefault("properties", {})["action"] = copy.deepcopy(ACTION_INPUT_SCHEMA)
+            elif fn is done:
+                tool.parameters["required"] = ["result"]
+            elif fn is screenshot:
+                properties = tool.parameters.setdefault("properties", {})
+                if isinstance(properties.get("max_side"), dict):
+                    properties["max_side"]["description"] = "longest delivered image side in pixels"
     return mcp, pool
 
 

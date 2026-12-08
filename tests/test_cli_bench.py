@@ -410,7 +410,7 @@ def test_grounder_prompt_names_exactly_the_exposed_tool_surface() -> None:
     prompt = cli_bench.build_prompt(task(), cli_bench.GROUNDER_MCP_CONFIG)
     listed = re.search(r"MCP server \(([^)]+)\)", prompt)
     assert listed is not None
-    assert listed.group(1) == "snapshot, open, act, read_rows, find, run, done"
+    assert listed.group(1) == "snapshot, open, act, read_rows, find, run, screenshot, done"
     for legacy in ("surfaces", "observe", "wait_for", "query"):
         assert f"mcp__ui__{legacy}" not in prompt
     assert "locating controls" not in prompt and "no particular sequence" not in prompt
@@ -470,9 +470,9 @@ def test_grounder_profile_controls_server_flag_and_prompt_tool_list(tmp_path: Pa
                                  True, grounder_profile="small")
     assert grounder_parse_args(argv[1:]).profile == "small"
     small = cli_bench.build_prompt(task(), cli_bench.GROUNDER_MCP_CONFIG, "small")
-    assert "snapshot, open, act, read_rows, find, done" in small and "run" not in small.split("(")[1].split(")")[0]
+    assert "snapshot, open, act, read_rows, find, screenshot, done" in small and "run" not in small.split("(")[1].split(")")[0]
     full = cli_bench.build_prompt(task(), cli_bench.GROUNDER_MCP_CONFIG)
-    assert "find, run, done" in full
+    assert "find, run, screenshot, done" in full
 
 
 def test_grounder_binder_context_flags_and_prompt_tool_list(tmp_path: Path) -> None:
@@ -486,7 +486,7 @@ def test_grounder_binder_context_flags_and_prompt_tool_list(tmp_path: Path) -> N
     prompt = cli_bench.build_prompt(task(), cli_bench.GROUNDER_MCP_CONFIG, "small", "on")
     listed = re.search(r"MCP server \(([^)]+)\)", prompt)
     assert listed is not None
-    assert listed.group(1) == "snapshot, context, open, act, read_rows, find, done"
+    assert listed.group(1) == "snapshot, context, open, act, read_rows, find, screenshot, done"
 
 
 def test_oracle_binder_labels_path_is_made_absolute_for_the_agent_launched_server(tmp_path: Path) -> None:

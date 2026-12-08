@@ -110,9 +110,11 @@ A batch returns per-step receipts in `steps` plus one final `record_diff`; it st
 
 Other operations include `type`, batch `fill`, `select_option`, `set_checked`, `select`, `expand`, `key`, `back`, `scroll`, `hover` and, on desktop surfaces, scoped `menu` dispatch. Potentially destructive or account-changing actions are refused by default; see [SECURITY.md](SECURITY.md).
 
-### Desktop `screenshot` / `ocr`
+### `screenshot` / `ocr`
 
-On desktop surfaces (macOS AX preview, Windows UIA experimental), `screenshot` captures exactly one registered window — or the element behind a ref — as PNG and returns a private file path by default; `inline: true` inlines base64 only for images up to 64 KiB. `ocr` reads text lines from a captured macOS window with the bundled Vision helper (not available on UIA). A full-window screenshot at the current revision is also the coordinate token for policy-gated `click_at`; cropped reads never authorize coordinates.
+`screenshot` captures the active web viewport or exactly one registered desktop window — or the element behind a ref — and returns MCP image content compressed as JPEG or PNG. The longest delivered side is 1280 pixels by default; `max_side` changes it. A small JSON text part reports the image scale and the coordinate frame: `click_at` coordinates use unscaled CSS pixels on web surfaces and screen points on desktop surfaces, not resized image pixels.
+
+`ocr` reads text lines from a captured macOS window with the bundled Vision helper (not available on UIA). OCR boxes and centers use the same screen-point coordinates as `click_at`. On desktop surfaces, a full-window screenshot or full-window OCR read at the current revision is the coordinate token for policy-gated `click_at`; cropped reads never authorize coordinates.
 
 ### `read_rows`
 

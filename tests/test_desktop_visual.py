@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
+import json
 import os
 import sys
 from pathlib import Path
@@ -21,12 +23,15 @@ from grounder_tool.server import compat_v1
 from grounder_tool.server.adapter import AdapterError, DesktopAdapter
 from grounder_tool.server.core import GrounderCore
 from grounder_tool.server.desktop import coordinate_target, enforce_coordinate_safety, frame_screen_point
+from grounder_tool.server.mcp_app import build_mcp
 from grounder_tool.server.safety import SafetyPolicy
 from grounder_tool.server.uia import perform_uia_action, uia_key_sequence
 from grounder_tool.server.visual import (
     MAX_IMAGE_PIXELS,
     MAX_INLINE_BYTES,
     desktop_image_data,
+    load_window_png,
+    ocr_lines_in_frame_units,
     window_png,
 )
 
@@ -50,6 +55,8 @@ def test_window_png_full_frame_keys_and_units():
         "units": "screen_points",
         "viewport": [200.0, 100.0],
         "image_size": [200, 100],
+        "backing_scale": [1.0, 1.0],
+        "capture_offset": [0.0, 0.0],
         "window_bounds": [10.0, 20.0, 200.0, 100.0],
         "pid": 42,
         "window_id": 7,
@@ -69,9 +76,24 @@ def test_window_png_crop_clips_inside_window_and_scales_to_image_pixels():
     assert frame["origin"] == "element_top_left"
     assert frame["viewport"] == [40.0, 20.0]
     assert frame["image_size"] == [80, 40]
+    assert frame["backing_scale"] == [2.0, 2.0]
+    assert frame["capture_offset"] == [10.0, 5.0]
     decoded = Image.open(io.BytesIO(png))
     # crop scaled by 2x: left 20, top 10, right 100, bottom 50 → 80x40 pixels
     assert decoded.size == (80, 40)
+
+
+def test_load_window_png_reuses_encoded_bytes_for_uncropped_capture(tmp_path):
+    image = make_image(64, 64)
+    image.putdata([(x % 256, (x * 3) % 256, (x * 7) % 256) for x in range(64 * 64)])
+    encoded = io.BytesIO()
+    image.save(encoded, format="PNG", compresslevel=1)
+    raw = encoded.getvalue()
+    path = tmp_path / "capture.png"
+    path.write_bytes(raw)
+    png, frame = load_window_png(str(path), [0, 0, 64, 64], None, units="screen_points", pid=1, window_id=2)
+    assert png == raw
+    assert frame["image_size"] == [64, 64]
 
 
 def test_window_png_crop_outside_window_is_empty_intersection():
@@ -144,7 +166,7 @@ class FakeDesktopAdapter(DesktopAdapter):
     def ocr(self, surface, node_id=None):
         self.ocr_calls.append(node_id)
         _, frame = self.screenshot(surface, node_id)
-        return {"coordinate_frame": frame, "lines": [{"text": "Fixture text", "box": [1, 2, 30, 10]}], "truncated": False}
+        return {"coordinate_frame": frame, "lines": [{"text": "Fixture text", "box": [1, 2, 30, 10], "center": [16.0, 7.0]}], "truncated": False}
 
 
 def fake_page() -> Page:
@@ -218,6 +240,33 @@ def test_core_screenshot_inline_small_image():
         core.close()
 
 
+def test_mcp_screenshot_returns_compressed_image_content_and_coordinate_metadata():
+    core, _adapter = make_core(image_size=(1600, 900))
+    mcp, pool = build_mcp(core)
+    try:
+        surface = open_surface(core)
+        result = asyncio.run(mcp.call_tool("screenshot", {"surface": surface, "max_side": 1280}))
+        blocks = result[0] if isinstance(result, tuple) else result
+        assert [getattr(part, "type", "") for part in blocks] == ["text", "image"]
+        text, image_part = blocks
+        envelope = json.loads(text.text)
+        assert "error" not in envelope, envelope
+        data = envelope["data"]
+        assert "path" not in data and "image_base64" not in data
+        assert data["mime_type"] == "image/jpeg"
+        assert data["image"]["size"] == [1280, 720]
+        assert data["image"]["scale"] == [0.8, 0.8]
+        assert data["coordinate_frame"]["units"] == "screen_points"
+        assert "divide image pixels" in data["coordinate_use"]
+        mime_type = getattr(image_part, "mimeType", getattr(image_part, "mime_type", ""))
+        assert mime_type == "image/jpeg"
+        decoded = Image.open(io.BytesIO(base64.b64decode(image_part.data)))
+        assert decoded.size == (1280, 720)
+    finally:
+        pool.shutdown()
+        core.close()
+
+
 def test_core_screenshot_ref_crop_does_not_authorize_click():
     core, adapter = make_core(policy=dataclasses.replace(SafetyPolicy.default(), allow_desktop_click_at=True))
     try:
@@ -255,8 +304,67 @@ def test_core_ocr_invokes_adapter_and_supports_crop():
         assert "error" not in result, result
         assert result["kind"] == "ocr"
         assert adapter.ocr_calls == ["n1"]
-        assert result["data"]["lines"] == [{"text": "Fixture text", "box": [1, 2, 30, 10]}]
+        assert result["data"]["lines"] == [{"text": "Fixture text", "box": [1, 2, 30, 10], "center": [16.0, 7.0]}]
         assert result["data"]["truncated"] is False
+    finally:
+        core.close()
+
+
+def test_ocr_lines_convert_backing_pixels_into_frame_units():
+    frame = {
+        "viewport": [100.0, 50.0],
+        "image_size": [200, 100],
+        "backing_scale": [2.0, 2.0],
+        "capture_offset": [10.0, 5.0],
+    }
+    assert ocr_lines_in_frame_units([{"text": "Open", "box": [20, 10, 40, 20]}], frame) == [
+        {"text": "Open", "box": [20.0, 10.0, 20.0, 10.0], "center": [30.0, 15.0]}
+    ]
+    fallback = {"viewport": [100.0, 50.0], "image_size": [200, 100], "capture_offset": [10.0, 5.0]}
+    assert ocr_lines_in_frame_units([{"text": "Open", "box": [20, 10, 40, 20]}], fallback)[0]["box"] == [20.0, 10.0, 20.0, 10.0]
+    assert ocr_lines_in_frame_units([{"text": "Bad", "box": [0, 0, 0, 4]}], frame) == []
+
+
+def test_core_full_window_ocr_authorizes_policy_gated_click_at():
+    core, adapter = make_core(policy=dataclasses.replace(SafetyPolicy.default(), allow_desktop_click_at=True))
+    try:
+        surface = open_surface(core)
+        result = core.ocr(surface)
+        assert "error" not in result, result
+        revision = result["revision"]
+        x, y = result["data"]["lines"][0]["center"]
+        clicked = core.act({"op": "click_at", "x": x, "y": y, "surface": surface, "revision": revision})
+        assert "error" not in clicked, clicked
+        assert len(adapter.acts) == 1
+    finally:
+        core.close()
+
+
+def test_core_full_window_ocr_still_requires_click_at_policy():
+    core, adapter = make_core()
+    try:
+        surface = open_surface(core)
+        result = core.ocr(surface)
+        assert "error" not in result, result
+        x, y = result["data"]["lines"][0]["center"]
+        clicked = core.act({"op": "click_at", "x": x, "y": y, "surface": surface, "revision": result["revision"]})
+        assert clicked.get("error", {}).get("code") == "risky_action"
+        assert adapter.acts == []
+    finally:
+        core.close()
+
+
+def test_core_cropped_ocr_does_not_authorize_click_at():
+    core, adapter = make_core(policy=dataclasses.replace(SafetyPolicy.default(), allow_desktop_click_at=True))
+    try:
+        surface = open_surface(core)
+        snap = core.snapshot(surface)
+        ref = ref_for_node(core, surface, "n1")
+        result = core.ocr(surface, ref=ref)
+        assert "error" not in result, result
+        clicked = core.act({"op": "click_at", "x": 16, "y": 7, "surface": surface, "revision": result["revision"]})
+        assert "error" in clicked
+        assert adapter.acts == []
     finally:
         core.close()
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import math
 from collections.abc import Iterable
@@ -47,7 +48,7 @@ from grounder_tool.server.safety import SafetyPolicy
 from grounder_tool.server.serialization import jsonable
 from grounder_tool.server.traverse import CursorStore
 from grounder_tool.server.view import ViewService
-from grounder_tool.server.visual import desktop_image_data
+from grounder_tool.server.visual import crop_viewport_png, desktop_image_data, prepare_mcp_image
 from grounder_tool.server.waitops import normalise_predicate, wait_match
 from grounder_tool.server.waits import wait_until
 
@@ -329,10 +330,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
         return self._call(surface, impl)
 
-    # ---- desktop visual reads -----------------------------------------------------------
+    # ---- visual reads -----------------------------------------------------------------
 
-    def _desktop_visual_target(self, surface: str | None, ref: str | None, capability: str):
-        """Resolve one desktop surface plus optional ref crop target for a visual read.
+    def _visual_target(self, surface: str | None, ref: str | None, capability: str):
+        """Resolve one surface plus optional ref crop target for a visual read.
 
         Reads never use the action ref validation: cropping a disabled or otherwise non-actionable element
         is legitimate. The ref must still be a live member of the current committed revision.
@@ -347,7 +348,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             raise ServerError("wrong_surface", f"reference {ref!r} belongs to {ref_surface}, not {surface}")
         state = self._resolve_surface(surface or ref_surface)
         adapter = self._adapter(state)
-        if not isinstance(adapter, DesktopAdapter) or not adapter.capabilities.get(capability):
+        if not adapter.capabilities.get(capability):
             raise ServerError("unsupported", f"adapter {adapter.name} does not implement {capability}")
         self._extract(state)
         if ref:
@@ -359,16 +360,43 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 )
         return state, adapter, node
 
+    def _capture_visual(self, state: SurfaceState, adapter: SurfaceAdapter, node: str | None) -> tuple[bytes, dict[str, Any]]:
+        """Capture one full viewport/window or ref crop, burning prior coordinate authority first."""
+        # Invalidate any previous coordinate token before attempting the next capture, including crops:
+        # a crop after a full capture at the same revision must not retain coordinate authority.
+        state.image_revision = None
+        state.image_frame = None
+        if isinstance(adapter, DesktopAdapter):
+            return adapter.screenshot(state.id, node)
+        png, frame = adapter.screenshot(state.id)
+        if node is None:
+            return png, frame
+        element = next((item for item in (state.page.elements if state.page else []) if item.node_id == node), None)
+        if element is None or len(element.abs_box) != 4:
+            raise ServerError("stale_ref", "the crop target is not part of the current extraction")
+        scroll = frame.get("scroll") if isinstance(frame.get("scroll"), list) and len(frame["scroll"]) == 2 else [0.0, 0.0]
+        crop = [
+            float(element.abs_box[0]) - float(scroll[0]),
+            float(element.abs_box[1]) - float(scroll[1]),
+            float(element.abs_box[2]),
+            float(element.abs_box[3]),
+        ]
+        return crop_viewport_png(png, frame, crop)
+
     def screenshot(self, surface: str | None = None, ref: str | None = None, inline: bool = False) -> dict[str, Any]:
         def impl():
-            state, adapter, node = self._desktop_visual_target(surface, ref, "screenshot")
+            state, adapter, node = self._visual_target(surface, ref, "screenshot")
             full_window = node is None
-            # Invalidate any previous coordinate token before attempting the next capture, including crops:
-            # a crop after a full capture at the same revision must not retain coordinate authority.
-            state.image_revision = None
-            state.image_frame = None
-            png, frame = adapter.screenshot(state.id, node)
-            data = desktop_image_data(adapter, png, frame, inline=bool(inline))
+            png, frame = self._capture_visual(state, adapter, node)
+            if isinstance(adapter, DesktopAdapter):
+                data = desktop_image_data(adapter, png, frame, inline=bool(inline))
+            else:
+                data = {
+                    "view": "image",
+                    "mime_type": "image/png",
+                    "image_base64": base64.b64encode(png).decode("ascii"),
+                    "coordinate_frame": frame,
+                }
             data["revision"] = state.revision
             if full_window:
                 state.image_revision = state.revision
@@ -377,10 +405,52 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
         return self._call(str(surface or ""), impl, tool="screenshot", arguments={"surface": surface, "ref": ref, "inline": inline})
 
+    def screenshot_image(self, surface: str | None = None, ref: str | None = None, max_side: int = 1280):
+        """Capture and compress one visual read for MCP ImageContent.
+
+        Success returns `(envelope, image_bytes, mime_type)`; failure returns the ordinary error envelope.
+        The coordinate token is minted only after compression succeeds, so it always denotes an image the
+        client actually received.
+        """
+        def impl():
+            state, adapter, node = self._visual_target(surface, ref, "screenshot")
+            full_window = node is None
+            png, frame = self._capture_visual(state, adapter, node)
+            image, mime_type, visual = prepare_mcp_image(png, frame, max_side=max_side)
+            coordinate_frame = visual["coordinate_frame"]
+            units = coordinate_frame.get("units", "viewport units")
+            data = {
+                "view": "image",
+                "mime_type": mime_type,
+                "revision": state.revision,
+                "coordinate_frame": coordinate_frame,
+                "image": visual["image"],
+                "coordinate_use": f"click_at uses {units} within coordinate_frame.viewport; divide image pixels by image.scale",
+            }
+            if full_window:
+                state.image_revision = state.revision
+                state.image_frame = coordinate_frame
+            return self._envelope(state.id, state.revision, "screenshot", data), image, mime_type
+
+        return self._call(
+            str(surface or ""), impl, tool="screenshot",
+            arguments={"surface": surface, "ref": ref, "max_side": max_side},
+        )
+
     def ocr(self, surface: str | None = None, ref: str | None = None) -> dict[str, Any]:
         def impl():
-            state, adapter, node = self._desktop_visual_target(surface, ref, "ocr")
+            state, adapter, node = self._visual_target(surface, ref, "ocr")
+            if not isinstance(adapter, DesktopAdapter):
+                raise ServerError("unsupported", f"adapter {adapter.name} does not implement ocr")
+            # OCR performs its own capture. Treat a full-window OCR read exactly like the screenshot whose
+            # coordinates it returns; a crop still never authorizes coordinates.
+            state.image_revision = None
+            state.image_frame = None
             data = adapter.ocr(state.id, node)
+            frame = data.get("coordinate_frame") if isinstance(data, dict) else None
+            if node is None and isinstance(frame, dict) and frame.get("scope") == "window":
+                state.image_revision = state.revision
+                state.image_frame = frame
             return self._envelope(state.id, state.revision, "ocr", data)
 
         return self._call(str(surface or ""), impl, tool="ocr", arguments={"surface": surface, "ref": ref})

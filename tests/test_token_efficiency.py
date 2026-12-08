@@ -78,17 +78,24 @@ def test_mcp_tools_use_unstructured_text_results() -> None:
         + compact_json_size(tool.outputSchema)
         for tool in tools
     )
-    assert advertised < 3_450
+    assert advertised < 4_300
     read_rows_schema = next(tool.inputSchema for tool in tools if tool.name == "read_rows")
-    assert compact_json_size(read_rows_schema) < 850
+    assert compact_json_size(read_rows_schema) < 760
     assert "title" not in json.dumps(read_rows_schema)
     done_schema = next(tool.inputSchema for tool in tools if tool.name == "done")
     properties = done_schema["properties"]
+    assert list(properties) == ["result"]
+    assert done_schema["required"] == ["result"]
     assert properties["result"]["description"] == "Tagged outcome: answered, completed, blocked, or not_found."
-    assert properties["answer"]["description"] == "Legacy raw answer. Omit result."
-    assert "default" not in properties["result"] and "default" not in properties["answer"]
-    assert 'tiny-grounder.done(result={"answered": value})' in INSTRUCTIONS
-    assert "mcp__ui__done" in INSTRUCTIONS
+    assert "default" not in properties["result"]
+    assert 'result={"answered": value}' in INSTRUCTIONS
+    assert "the host may prefix its name" in INSTRUCTIONS
+    assert "tiny-grounder.done" not in INSTRUCTIONS and "mcp__ui__done" not in INSTRUCTIONS
+    act_schema = next(tool.inputSchema for tool in tools if tool.name == "act")
+    action = act_schema["properties"]["action"]
+    assert action["maxItems"] == 16 and action["minItems"] == 1
+    assert set(action["type"]) == {"object", "array"}
+    assert "click" in action["properties"]["op"]["enum"]
 
 
 def test_compact_open_keeps_one_next_hint_at_envelope_level() -> None:

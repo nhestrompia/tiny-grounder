@@ -313,9 +313,17 @@ def test_mcp_stdio_advertises_snapshot_first_tools_and_executes_end_to_end(nav_s
     try:
         tools_future = asyncio.run_coroutine_threadsafe(client.session.list_tools(), client.loop)
         tools = tools_future.result(timeout=10)
-        assert sorted(tool.name for tool in tools.tools) == ["act", "context", "done", "find", "open", "read_rows", "run", "snapshot"]
+        assert sorted(tool.name for tool in tools.tools) == ["act", "context", "done", "find", "open", "read_rows", "run", "screenshot", "snapshot"]
         opened = call(client, "open", {"destination": f"{nav_server}/"})
         assert "error" not in opened, opened
+        shot_result = client.call("screenshot", {"surface": opened["surface"]})
+        shot_parts = shot_result.content
+        assert [getattr(part, "type", "") for part in shot_parts] == ["text", "image"]
+        shot_meta = json.loads(shot_parts[0].text)
+        assert "error" not in shot_meta, shot_meta
+        assert shot_meta["data"]["coordinate_frame"]["units"] == "css_pixels"
+        assert "image_base64" not in shot_meta["data"] and "path" not in shot_meta["data"]
+        assert getattr(shot_parts[1], "mimeType", getattr(shot_parts[1], "mime_type", "")).startswith("image/")
         snap = call(client, "snapshot", {"text": "Beauty", "budget": 500})
         assert snap["kind"] == "snapshot"
         assert snap["data"]["navigation"][0]["label"] == "Beauty & Personal Care"
@@ -347,7 +355,7 @@ def test_mcp_compat_v1_keeps_legacy_tool_names(nav_server):
         tools_future = asyncio.run_coroutine_threadsafe(client.session.list_tools(), client.loop)
         tools = tools_future.result(timeout=10)
         assert sorted(tool.name for tool in tools.tools) == [
-            "act", "context", "done", "find", "observe", "open", "query", "surfaces", "wait_for",
+            "act", "context", "done", "find", "observe", "open", "query", "screenshot", "surfaces", "wait_for",
         ]
     finally:
         client.close()
