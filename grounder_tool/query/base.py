@@ -61,6 +61,7 @@ class QueryResult:
     measure_meta: list[dict[str, Any]] = field(default_factory=list)
     column_types: dict[str, str] = field(default_factory=dict)
     grouped: bool = False
+    pre_limit_count: int = 0
 
 
 @dataclass(frozen=True)

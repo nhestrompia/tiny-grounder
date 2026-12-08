@@ -48,6 +48,10 @@ class QueryRequest:
     sql: str | None = None
     subgoal: str = ""
     population_time_budget_seconds: float = DEFAULT_POPULATION_TIME_BUDGET_SECONDS
+    detail: str = "compact"
+    use_static_index: bool = False
+    static_max_pages: int | None = None
+    max_pages_explicit: bool = True
 
 
 def _sql_visible_columns(data: dict[str, Any], sql_text: str) -> set[str] | None:
@@ -64,6 +68,130 @@ def _sql_visible_columns(data: dict[str, Any], sql_text: str) -> set[str] | None
 
 
 MAX_RESULT_LINKS = 50
+COMPACT_COVERAGE_KEYS = ("seen", "total", "complete", "pages", "pages_expected", "state", "stop_reason")
+
+
+def _present(value: Any) -> bool:
+    return value not in (None, "", [], {})
+
+
+def _compact_coverage(coverage: dict[str, Any]) -> dict[str, Any]:
+    out = {key: coverage[key] for key in COMPACT_COVERAGE_KEYS if coverage.get(key) is not None}
+    if coverage.get("stop_reason") == "row_bound" and coverage.get("row_limit") is not None:
+        out["row_limit"] = coverage["row_limit"]
+    for key in ("unvisited", "collapsed_rows"):
+        if coverage.get(key):
+            out[key] = coverage[key]
+    return out
+
+
+def _compact_ties(ties: dict[str, Any]) -> dict[str, Any] | None:
+    if not ties.get("boundary") and not ties.get("groups"):
+        return None
+    return {key: value for key, value in ties.items() if _present(value) or key in {"boundary", "groups"}}
+
+
+def _compact_row_links(data: dict[str, Any]) -> list[dict[str, Any]]:
+    links = data.get("links") or {}
+    if not links:
+        return []
+    compact = []
+    for index, item in enumerate(data.get("row_keys") or []):
+        if isinstance(item, list):
+            continue
+        keys = [item]
+        href = next((links[str(key)] for key in keys if str(key) in links), None)
+        if href:
+            compact.append({"row": index, "href": href})
+    return compact
+
+
+def _project_binding_rows(binding: dict[str, Any], row_keys: list[Any]) -> dict[str, Any]:
+    """Attach projected row positions so compact consumers need neither verbose row_keys nor positional guesses."""
+    projected = {
+        str(key): index for index, key in enumerate(row_keys)
+        if not isinstance(key, list)
+    }
+    out = dict(binding)
+    for section in ("matches", "excluded_sample", "abstained_sample"):
+        entries = []
+        for entry in binding.get(section) or []:
+            item = dict(entry)
+            index = projected.get(str(item.get("row_key") or ""))
+            if index is not None:
+                item["row"] = index
+            entries.append(item)
+        if entries:
+            out[section] = entries
+    return out
+
+
+def compact_query_data(data: dict[str, Any]) -> dict[str, Any]:
+    """Project a query result to the operational default while `detail="full"` retains diagnostics."""
+    full_coverage = dict(data.get("coverage") or {})
+    coverage = _compact_coverage(full_coverage)
+    compact: dict[str, Any] = {"coverage": coverage, "partial": bool(data.get("partial"))}
+    for key in ("warnings", "binding", "answer_format", "interpreted_as"):
+        if _present(data.get(key)):
+            compact[key] = data[key]
+    source = data.get("source_collection") if isinstance(data.get("source_collection"), dict) else {}
+    collection = data.get("collection") or source.get("id")
+    if _present(collection):
+        compact["collection"] = collection
+    if _present(data.get("headers")):
+        compact["headers"] = data["headers"]
+    elif _present(data.get("columns")):
+        compact["columns"] = data["columns"]
+    rows = data.get("rows") or []
+    row_count = len(rows)
+    compact["row_count"] = row_count
+    compact["rows"] = rows
+    matched = full_coverage.get("matched")
+    if isinstance(matched, int) and (matched != coverage.get("seen") or matched != row_count):
+        coverage["matched"] = matched
+    if data.get("truncated") is True:
+        compact["truncated"] = True
+    static_index = full_coverage.get("static_index") if isinstance(full_coverage.get("static_index"), dict) else {}
+    error_count = len(data.get("errors") or [])
+    if not error_count:
+        error_count = int(static_index.get("error_count") or len(static_index.get("errors") or []))
+    incomplete = not bool(coverage.get("complete", True))
+    if incomplete or error_count:
+        evidence = str(full_coverage.get("end_evidence") or "")
+        if evidence:
+            coverage["end_evidence"] = evidence[:180]
+        if error_count:
+            coverage["error_count"] = error_count
+        compact["continuation_action"] = (
+            "resume the top-level next cursor only if complete coverage is required"
+            if data.get("continuation") else
+            "narrow the query or inspect coverage before treating rows as definitive"
+        )
+    ties = _compact_ties(dict(data.get("ties") or {}))
+    if ties is not None:
+        compact["ties"] = ties
+    null_counts = {key: value for key, value in (data.get("null_counts") or {}).items() if value}
+    if null_counts:
+        compact["null_counts"] = null_counts
+    scope = data.get("scope") or {}
+    source_scope = {
+        key: scope[key] for key in ("source_filter", "source_sort")
+        if _present(scope.get(key))
+    }
+    if source_scope:
+        compact["scope"] = source_scope
+    if _present(data.get("measure_meta")):
+        compact["measure_meta"] = data["measure_meta"]
+    if _present(data.get("continuation_hint")):
+        compact["continuation_hint"] = data["continuation_hint"]
+    if isinstance(compact.get("binding"), dict):
+        compact["binding"] = _project_binding_rows(compact["binding"], data.get("row_keys") or [])
+    row_links = _compact_row_links(data)
+    if row_links:
+        compact["row_links"] = row_links
+        if _present(data.get("links_note")):
+            compact["links_note"] = data["links_note"]
+    return compact
 
 
 def _evidence_surfaces_before_rows(data: dict[str, Any]) -> dict[str, Any]:
@@ -151,6 +279,8 @@ class QueryOperationsMixin:
     def _validate_query_request(request: QueryRequest) -> None:
         if request.scope not in {"visible", "loaded", "traverse"}:
             raise ServerError("invalid_argument", "scope must be visible, loaded or traverse")
+        if request.detail not in {"compact", "full"}:
+            raise ServerError("invalid_argument", "detail must be compact or full", {"valid_options": ["compact", "full"]})
         max_pages = request.max_pages
         if isinstance(max_pages, bool) or not isinstance(max_pages, int) or not 1 <= max_pages <= MAX_TRAVERSE_PAGES:
             raise ServerError("invalid_argument", f"max_pages must be an integer between 1 and {MAX_TRAVERSE_PAGES}")
@@ -242,9 +372,8 @@ class QueryOperationsMixin:
     ) -> tuple[Page, Collection, dict[str, Any]]:
         if request.scope == "traverse":
             adapter = self._adapter(state)
-            static_budget = request.max_pages >= DEFAULT_TRAVERSE_MAX_PAGES
             static_cursor = cursor_state is not None and cursor_state.get("static_index") is not None
-            if (cursor_state is None or static_cursor) and static_budget and getattr(adapter, "name", "") == "web" and hasattr(adapter, "fetch_static_collections"):
+            if request.use_static_index and (cursor_state is None or static_cursor) and getattr(adapter, "name", "") == "web" and hasattr(adapter, "fetch_static_collections"):
                 try:
                     indexed = static_catalog_population(
                         adapter=adapter,
@@ -255,6 +384,7 @@ class QueryOperationsMixin:
                         cache=self.static_population_cache,
                         cursor_state=cursor_state if static_cursor else None,
                         time_budget_seconds=float(request.population_time_budget_seconds),
+                        max_pages=request.static_max_pages,
                     )
                 except (AdapterError, ServerError):
                     if static_cursor:
@@ -346,6 +476,8 @@ class QueryOperationsMixin:
         if result.partial or not coverage["complete"]:
             partial = bool(result.measures) or partial
         data = {"coverage": coverage, "partial": partial}
+        if int(raw_data.get("pre_limit_count") or 0) > len(raw_data.get("rows") or []):
+            data["truncated"] = True
         for key, value in raw_data.items():
             if key not in data:
                 data[key] = value
@@ -380,9 +512,11 @@ class QueryOperationsMixin:
         seen = coverage.get("seen", 0)
         broad = isinstance(total, int) and isinstance(seen, int) and total > 0 and seen / total < 0.25
         arguments = {
-            "collection": request.collection, "surface": request.surface, "scope": "traverse", "cursor": cursor, "max_pages": request.max_pages,
+            "collection": request.collection, "surface": request.surface, "scope": "traverse", "cursor": cursor,
             "population_time_budget_seconds": request.population_time_budget_seconds,
         }
+        if request.max_pages_explicit:
+            arguments["max_pages"] = request.max_pages
         if request.sql:
             arguments["sql"] = request.sql
         for key in ("columns", "where", "group_by", "measures", "sort", "limit"):
@@ -433,6 +567,8 @@ class QueryOperationsMixin:
         coverage.setdefault("complete", True)
         data["coverage"] = coverage
         data["partial"] = not bool(coverage.get("complete", True))
+        if data["partial"]:
+            data["warnings"] = ["partial coverage: SQL rows are evidence only, not a definitive population result"]
         data["answerability"] = {
             "definitive": bool(coverage.get("complete", True)),
             "winner_definitive": bool(coverage.get("complete", True)),
@@ -460,6 +596,8 @@ class QueryOperationsMixin:
             data["answer_format"] = answer_format
         data = _evidence_surfaces_before_rows(data)
         next_cursor = self._continuation_cursor(state, request, canonical, merged, traversal, data)
+        if request.detail == "compact":
+            data = compact_query_data(data)
         return self._envelope(request.surface, state.revision, "query", data, next_cursor)
 
     def query(
@@ -478,11 +616,20 @@ class QueryOperationsMixin:
         collection_match: dict[str, Any] | None = None,
         subgoal: str = "",
         population_time_budget_seconds: float = DEFAULT_POPULATION_TIME_BUDGET_SECONDS,
+        detail: str = "full",
+        use_static_index: bool | None = None,
+        static_max_pages: int | None = None,
+        max_pages_explicit: bool = True,
     ) -> dict[str, Any]:
+        resolved_static_index = max_pages >= DEFAULT_TRAVERSE_MAX_PAGES if use_static_index is None else bool(use_static_index)
         request = QueryRequest(
             surface, collection, columns, where, group_by, measures, sort,
             limit, scope, cursor, max_pages, collection_match, subgoal=subgoal,
             population_time_budget_seconds=population_time_budget_seconds,
+            detail=detail,
+            use_static_index=resolved_static_index,
+            static_max_pages=static_max_pages,
+            max_pages_explicit=max_pages_explicit,
         )
         return self._call(surface, lambda: self._query_impl(request))
 
@@ -497,11 +644,20 @@ class QueryOperationsMixin:
         subgoal: str = "",
         population_time_budget_seconds: float = DEFAULT_POPULATION_TIME_BUDGET_SECONDS,
         cursor: str | None = None,
+        detail: str = "full",
+        use_static_index: bool | None = None,
+        static_max_pages: int | None = None,
+        max_pages_explicit: bool = True,
     ) -> dict[str, Any]:
+        resolved_static_index = max_pages >= DEFAULT_TRAVERSE_MAX_PAGES if use_static_index is None else bool(use_static_index)
         request = QueryRequest(
             surface, collection, None, None, None, None, None,
             None, scope, cursor, max_pages, collection_match, sql, subgoal,
             population_time_budget_seconds=population_time_budget_seconds,
+            detail=detail,
+            use_static_index=resolved_static_index,
+            static_max_pages=static_max_pages,
+            max_pages_explicit=max_pages_explicit,
         )
         return self._call(surface, lambda: self._query_impl(request))
 

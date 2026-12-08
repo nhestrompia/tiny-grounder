@@ -64,7 +64,7 @@ Capture the active page: visible navigation, controls, collection summaries, sam
 {"text": "orders", "budget": 500}
 ```
 
-`text` prioritizes matching content. `budget` bounds the approximate output size.
+`text` prioritizes matching content. `budget` bounds the approximate output size. Every control ref is clickable by default; `operations` lists only non-default or parameterized actions.
 
 ### `context`
 

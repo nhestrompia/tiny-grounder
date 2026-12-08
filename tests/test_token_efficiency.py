@@ -207,3 +207,42 @@ def test_act_missing_and_conflicting_inputs_include_retry_recovery() -> None:
         assert single == {"tool": "act", "arguments": {"action": {"op": "click", "ref": "<ref from snapshot>"}}}
         assert batch == {"tool": "act", "arguments": {"actions": [{"op": "click", "ref": "<ref from snapshot>"}]}}
         assert "operations" in envelope["error"]["valid_options"]
+
+
+def test_compact_open_receipt_preserves_collection_coverage_truth_from_snapshot_shape():
+    from grounder.records import Cell, Collection, Row
+    from grounder.records import Page
+    from grounder_tool.server.refs import SurfaceState
+    from grounder_tool.server.snapshot import collection_snapshot
+    from grounder_tool.server.receipts import compact_open_receipt
+
+    collection = Collection(
+        id="c1", kind="table", label="Orders",
+        columns=[{"id": "name", "label": "Name"}],
+        rows=[Row("r1", cells=[Cell("name", "Alpha")])],
+        coverage={"seen": 1, "total": 8, "complete": False, "state": "loaded"},
+    )
+    page = Page("p", "https://example.test", "test", "Orders", [800, 600], [800, 600], [], [collection])
+    snap = collection_snapshot(SurfaceState("web-1", "web", "web"), page, collection, "Orders")
+    out = compact_open_receipt({"status": "arrived", "identity": {}, "post_state": {}, "collection": snap})
+    assert out["collection"]["state"] == "loaded"
+    assert out["collection"]["visible"] == 1
+    assert out["collection"]["total"] == 8
+    assert out["collection"]["complete"] is False
+
+
+def test_open_next_call_uses_visible_count_and_omits_traverse_for_complete_collection():
+    from grounder_tool.server.snapshot_first import SnapshotOperationsMixin
+
+    collection = {
+        "name": "Files", "visible": 2,
+        "coverage": {"seen": 2, "total": 2, "complete": True},
+        "fields": ["Name"],
+    }
+    call = SnapshotOperationsMixin._open_next_call("arrived", None, None, collection)
+    assert call["tool"] == "read_rows"
+    assert "scope" not in call["arguments"]
+
+    collection["coverage"] = {"seen": 2, "total": 8, "complete": False}
+    call = SnapshotOperationsMixin._open_next_call("arrived", None, None, collection)
+    assert call["arguments"]["scope"] == "traverse"

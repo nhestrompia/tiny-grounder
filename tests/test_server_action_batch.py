@@ -360,7 +360,7 @@ def test_mcp_stdio_act_schema_split_and_batch_calls_succeed(batch_server):
         assert "error" not in opened, opened
         snap = call(client, "snapshot", {})
         assert "error" not in snap, snap
-        controls = snap["data"]["navigation"] + snap["data"].get("other_controls", [])
+        controls = snap["data"].get("navigation", []) + snap["data"].get("other_controls", [])
         refs = [item["ref"] for item in controls if item.get("ref")][:2]
         assert len(refs) == 2, snap["data"]
 

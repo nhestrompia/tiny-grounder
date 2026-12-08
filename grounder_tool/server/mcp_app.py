@@ -50,6 +50,8 @@ INSTRUCTIONS = (
     "Use read_rows for typed retrieval or one read-only SQL SELECT; aggregate reads default to traverse "
     f"(up to {DEFAULT_TRAVERSE_MAX_PAGES} pages/{DEFAULT_TRAVERSE_ROW_LIMIT:,} rows), plain reads to visible. "
     f"Static population coverage is bounded by population_time_budget_seconds (default {DEFAULT_POPULATION_TIME_BUDGET_SECONDS:g}s); incomplete coverage returns a copyable cursor. "
+    "Control refs are clickable by default even when operations is omitted; operations lists only additional or non-default actions. "
+    "read_rows is compact by default; pass detail=\"full\" for diagnostic metadata. "
     "Refs are fail-closed: after stale_ref, call snapshot instead of reusing indices. "
     "Finish by calling the done tool (the host may prefix its name) with result={\"answered\": value}; other tags are completed, blocked and not_found."
 )
@@ -290,20 +292,21 @@ def build_mcp(
         limit: int | None = None,
         scope: str | None = None,
         cursor: str | None = None,
-        max_pages: int = DEFAULT_TRAVERSE_MAX_PAGES,
+        max_pages: int | None = None,
         sql: str | None = None,
         subgoal: str | None = None,
         population_time_budget_seconds: float = DEFAULT_POPULATION_TIME_BUDGET_SECONDS,
+        detail: str = "compact",
     ) -> str:
         args = {
             "collection": collection, "surface": surface, "columns": columns, "where": where,
             "group_by": group_by, "measures": measures, "sort": sort, "limit": limit,
             "scope": scope, "cursor": cursor, "max_pages": max_pages, "sql": sql, "subgoal": subgoal,
-            "population_time_budget_seconds": population_time_budget_seconds,
+            "population_time_budget_seconds": population_time_budget_seconds, "detail": detail,
         }
         return invoke(
             "read_rows", core.read_rows, args, collection, surface, columns, where, group_by,
-            measures, sort, limit, scope, cursor, max_pages, sql, subgoal, population_time_budget_seconds,
+            measures, sort, limit, scope, cursor, max_pages, sql, subgoal, population_time_budget_seconds, detail,
         )
 
     def observe(

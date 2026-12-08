@@ -306,7 +306,7 @@ def action_alternatives(op: str, state: dict[str, Any] | None = None) -> list[di
         return [{"op": "click", "ref": "<same ref>", "when": "the control is a button/link rather than an option"}]
     if op == "type" and not state.get("is_text"):
         return [{"op": "click", "ref": "<same ref>", "then": "type into the focused editable control"}]
-    return [{"op": "snapshot", "why": "inspect fresh target identity, supported operations and examples before choosing a different control"}]
+    return [{"op": "snapshot", "why": "inspect fresh target identity and non-default operation hints before choosing a different control"}]
 
 def normalise_action(action: dict[str, Any]) -> dict[str, Any]:
     """Return the canonical typed action or reject it before any dispatch can occur.

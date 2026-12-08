@@ -145,12 +145,14 @@ def test_snapshot_is_navigation_first_semantic_budgeted_and_echoes_surface(web_c
     assert "error" not in snap, snap
     assert snap["kind"] == "snapshot"
     data = snap["data"]
-    assert list(data)[:5] == ["surface", "breadcrumb", "navigation", "active_filters", "active_sort"]
+    canonical = ["surface", "breadcrumb", "navigation", "active_filters", "active_sort", "collections", "other_controls", "find", "root", "budget"]
+    positions = [canonical.index(key) for key in data if key in canonical]
+    assert positions == sorted(positions)
     assert data["surface"]["id"] == snap["surface"]
     assert data["navigation"][0]["label"] == "Beauty & Personal Care"
     assert data["find"]["matches"]
     assert data["budget"]["estimated_tokens"] <= 500
-    assert data["budget"]["exceeded"] is False
+    assert "exceeded" not in data["budget"]
 
 
 def test_snapshot_never_fails_when_the_minimum_exceeds_the_budget(web_core, nav_server):
@@ -160,7 +162,7 @@ def test_snapshot_never_fails_when_the_minimum_exceeds_the_budget(web_core, nav_
     assert "error" not in snap, snap
     budget = snap["data"]["budget"]
     assert budget["requested"] == 80
-    if budget["exceeded"]:
+    if budget.get("exceeded"):
         assert budget["estimated_tokens"] > 80 and "root=" in budget["note"]
     else:
         assert budget["estimated_tokens"] <= 80
@@ -197,7 +199,7 @@ def test_open_reviews_tab_uses_selected_state_and_read_rows_defaults_visible(web
     assert data["status"] == "arrived"
     assert data["selected_tab"] == "Reviews"
     assert data["collection"]["name"] == "Product reviews"
-    rows = web_core.read_rows("reviews", columns=["Review"], limit=1)
+    rows = web_core.read_rows("reviews", columns=["Review"], limit=1, detail="full")
     assert "error" not in rows, rows
     assert "normalized_plan" not in rows
     assert rows["data"]["scope"]["requested"] == "visible"
@@ -293,7 +295,7 @@ def test_read_rows_normalizes_operators_measure_and_unique_kind(web_core, nav_se
         columns=["Name", "Price"],
         where=[{"column": "Price", "operator": ">=", "value": 10}],
         measures=[{"fn": "count"}],
-        group_by=["Name"],
+        group_by=["Name"], detail="full",
     )
     assert "normalized_plan" not in rows
     assert rows["data"]["filters"][0]["op"] == "ge"
@@ -352,8 +354,10 @@ def test_mcp_stdio_advertises_snapshot_first_tools_and_executes_end_to_end(nav_s
             "limit": 1,
         })
         assert "error" not in natural_rows, natural_rows
-        assert natural_rows["data"]["filters"] == [{"column": "price", "op": "lt", "value": 11}]
-        assert natural_rows["data"]["sort"] == [{"key": "price", "direction": "desc", "type": "column"}]
+        assert natural_rows["data"]["row_count"] == 1
+        assert natural_rows["data"]["rows"] == [["Beta", 10]]
+        assert "filters" not in natural_rows["data"]
+        assert "sort" not in natural_rows["data"]
     finally:
         client.close()
 
@@ -477,7 +481,7 @@ def test_batch_fill_custom_option_and_operation_examples_have_verified_receipts(
     assert period["example"]["op"] == "type"
     option_edge = next(item for item in snap["data"]["navigation"] if item["label"] == "M")
     assert "select" in option_edge["operations"]
-    assert option_edge["example"]["op"] == "select"
+    assert "example" not in option_edge
 
     filled = web_core.act({"op": "fill", "fields": {"Period": "Winter", "From": "01/01/2024", "To": "02/01/2024"}})
     assert "error" not in filled, filled

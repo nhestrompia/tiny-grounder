@@ -71,9 +71,9 @@ class Capture:
         ranked = sorted(made, key=lambda c: c.priority)
         return {
             "rank": self.project(call, (c.value for c in ranked if c.section in sections)),
-            "kept": self.project(call, [*data["find"]["matches"], *data["navigation"], *data["other_controls"]]),
+            "kept": self.project(call, [*data.get("find", {}).get("matches", []), *data.get("navigation", []), *data.get("other_controls", [])]),
             "snapshot_tokens": data["budget"]["estimated_tokens"],
-            "over_budget": bool(data.get("omitted") or data["budget"]["exceeded"]),
+            "over_budget": bool(data.get("omitted") or data["budget"].get("exceeded", False)),
             "lexical_confidence": max((-c.priority[0] for c in ranked), default=0),
         }
 

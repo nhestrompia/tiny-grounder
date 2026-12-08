@@ -82,6 +82,7 @@ dev = [
     "lxml>=5",
     "pillow>=11",
     "tldextract>=5",
+    "tiktoken>=0.7",
 ]
 # Goal synthesis talks to the already-installed local llama.cpp server; no model framework or download is needed.
 local = ["httpx==0.28.1"]
