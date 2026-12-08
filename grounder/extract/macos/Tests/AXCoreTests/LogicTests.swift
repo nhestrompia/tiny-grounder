@@ -81,7 +81,6 @@ final class LogicTests: XCTestCase {
         XCTAssertNotNil(json["doc_size"])
         XCTAssertEqual(json["app"] as? String, "Notes")
         XCTAssertEqual(json["origin"] as? [Double], [10, 20])
-        XCTAssertEqual(json["walk_ms"] as? Double, 0)
         let first = try XCTUnwrap((json["elements"] as? [[String: Any]])?.first)
         XCTAssertEqual(first["abs_box"] as? [Double], [1, 2, 3, 4])
         XCTAssertEqual(first["source"] as? String, "ax")

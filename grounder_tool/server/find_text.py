@@ -45,7 +45,7 @@ def _control_match(state: SurfaceState, element: Element, score: float) -> dict[
         "type": "control",
         "text": element.text,
         "role": element.role,
-        "parent": element.context,
+        **({"parent": element.context} if element.context else {}),
         "ref": ref,
         "score": round(score, 2),
         "call": _control_call(element, ref),
@@ -55,12 +55,13 @@ def _control_match(state: SurfaceState, element: Element, score: float) -> dict[
 def _navigation_match(state: SurfaceState, entry: DiscoveredPath, score: float) -> dict[str, Any]:
     ref = make_ref(state.id, state.revision, entry.edge.node_id) if entry.edge.node_id else ""
     path = " > ".join(entry.path)
+    parent = " > ".join(entry.path[:-1])
     return {
         "type": "navigation",
         "text": entry.path[-1],
-        "parent": " > ".join(entry.path[:-1]),
-        "path": list(entry.path),
-        "ref": ref or None,
+        **({"parent": parent} if parent else {}),
+        **({"path": list(entry.path)} if len(entry.path) > 1 else {}),
+        **({"ref": ref} if ref else {}),
         "score": round(score, 2),
         "call": {"tool": "open", "arguments": {"destination": path}},
     }
@@ -83,7 +84,7 @@ def _row_match(state: SurfaceState, names: dict[str, str], handles: dict[str, st
         "parent": name,
         "collection": handle,
         "row_key": row.key,
-        "ref": first_ref or None,
+        **({"ref": first_ref} if first_ref else {}),
         "cells": cells[:3],
         "score": round(float(score), 2),
         "call": call,

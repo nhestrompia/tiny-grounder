@@ -115,7 +115,7 @@ def extract_task(task_id: str, tasks: dict[str, dict[str, Any]], derivation: dic
         if plan["reviews"]:
             activate_reviews(core)
         out = core.read_rows(plan["collection"], columns=plan["columns"], scope=plan["scope"],
-                             subgoal=subgoal_for(task_id), population_time_budget_seconds=2.0)
+                             subgoal=subgoal_for(task_id), population_time_budget_seconds=2.0, detail="full")
         if "error" in out:
             raise RuntimeError(f"{task_id} read_rows failed: {out['error']}")
         return merge_capture(task_id, task, plan, capture)
@@ -391,7 +391,7 @@ def live_task(task_id: str, model_dir: Path, tasks: dict[str, dict[str, Any]], d
         if plan["reviews"]:
             activate_reviews(core)
         out = core.read_rows(plan["collection"], columns=plan["columns"], scope=plan["scope"],
-                             subgoal=subgoal_for(task_id), population_time_budget_seconds=2.0)
+                             subgoal=subgoal_for(task_id), population_time_budget_seconds=2.0, detail="full")
         result = compact_live_read(out)
         result["raw_row_count_preserved"] = len((out.get("data") or {}).get("rows") or [])
         return result

@@ -34,10 +34,15 @@ from grounder.extract.ax import AXDUMP
 
 OCRLINES = AXDUMP.parent / "ocrlines"
 
-INTERACTIVE_TAGS = {
-    "AXButton", "AXMenuButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXLink",
-    "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSlider", "AXIncrementor",
-    "AXDisclosureTriangle", "AXSegmentedControl", "AXRow", "AXCell", "AXGroup", "AXUnknown", "AXMenuItem",
+# Compact canary API semantics. The live audit below deliberately uses the broader actionable set in
+# INTERACTIVE_TAGS; audit_payload defaults to this compact set so saved canary fixtures keep stable semantics.
+CANARY_INTERACTIVE_TAGS = {
+    "AXButton", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuButton", "AXSegmentedControl",
+    "AXRow", "AXCell",
+}
+INTERACTIVE_TAGS = CANARY_INTERACTIVE_TAGS | {
+    "AXLink", "AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSlider", "AXIncrementor",
+    "AXDisclosureTriangle", "AXGroup", "AXUnknown", "AXMenuItem",
 }
 GENERIC_TEXT = {"", "button", "axbutton", "image", "icon"}
 
@@ -118,7 +123,7 @@ def pick_text(element: dict[str, Any]) -> str:
 
 
 def interactive_elements(payload: dict[str, Any], tags: Iterable[str] | None = None) -> list[dict[str, Any]]:
-    wanted = set(tags or INTERACTIVE_TAGS)
+    wanted = set(tags or CANARY_INTERACTIVE_TAGS)
     return [element for element in payload.get("elements", []) if element.get("tag") in wanted]
 
 
@@ -185,8 +190,9 @@ def audit_payload(
     visual: VisualEstimate | None = None,
     variant: str = "default",
     launched: bool = False,
+    tags: Iterable[str] | None = None,
 ) -> AuditRow:
-    controls = interactive_elements(payload)
+    controls = interactive_elements(payload, tags)
     unnamed_counter: Counter[str] = Counter()
     unnamed = 0
     for element in controls:
@@ -203,7 +209,8 @@ def audit_payload(
         app, len(controls), int(unnamed), len(probe_list), absent,
         variant=variant, absent_estimate=visual.absent,
         absent_text_candidates=visual.text_candidates, absent_icon_candidates=visual.icon_candidates,
-        absent_zone_counts=dict(visual.zone_counts), ax_walk_ms=_float_or_none(payload.get("walk_ms")),
+        absent_zone_counts=dict(visual.zone_counts),
+        ax_walk_ms=_float_or_none(payload.get("_audit_wall_ms")),
         node_count=len(payload.get("elements", [])), visual_error=visual.error, launched=launched,
         unnamed_kinds=dict(unnamed_counter),
     )
@@ -248,12 +255,21 @@ def combine(rows: list[AuditRow]) -> dict[str, Any]:
         row.absent_estimate / (row.interactive_controls + row.absent_estimate)
         for row in visual_rows if row.interactive_controls + row.absent_estimate
     ]
+    large_rows = [row for row in primary if row.interactive_controls >= 15]
+    large_controls = sum(row.interactive_controls for row in large_rows)
+    large_unnamed = sum(row.unnamed_controls for row in large_rows)
+    small_rows = [row for row in primary if 0 < row.interactive_controls < 15]
     return {
         "type": "ax-gap-audit-summary",
         "apps": [row_dict(row) for row in rows],
         "interactive_controls": controls,
         "unnamed_controls": unnamed,
         "p_unnamed_real": (unnamed / controls) if controls else None,
+        "small_denominator_threshold": 15,
+        "small_denominator_apps": [row.app for row in small_rows],
+        "large_denominator_interactive_controls": large_controls,
+        "large_denominator_unnamed_controls": large_unnamed,
+        "p_unnamed_real_without_small_denominators": (large_unnamed / large_controls) if large_controls else None,
         "expected_probes": probes,
         "absent_probes": absent_probes,
         "p_absent_probes": (absent_probes / probes) if probes else None,
@@ -612,16 +628,21 @@ def axdump_once(axdump: Path, app: str, timeout: float, manual: bool = False) ->
     args = [str(axdump), "--app", app, "--timeout", str(timeout)]
     if manual:
         args.append("--manual-accessibility")
+    started = time.perf_counter()
     try:
         proc = run_process(args, timeout + 4)
     except Exception as exc:
         return None, type(exc).__name__
+    wall_ms = (time.perf_counter() - started) * 1000.0
     if proc.returncode != 0:
         return None, proc.stderr.strip() or f"axdump exited with {proc.returncode}"
     try:
-        return json.loads(proc.stdout), ""
+        payload = json.loads(proc.stdout)
     except json.JSONDecodeError as exc:
         return None, f"invalid axdump JSON: {exc}"
+    # In-process audit metadata only. axdump stdout remains byte-identical to the normal dump format.
+    payload["_audit_wall_ms"] = wall_ms
+    return payload, ""
 
 
 def wait_for_dump(axdump: Path, app: str, timeout: float, manual: bool = False, wait: float = 10.0) -> dict[str, Any]:
@@ -687,11 +708,11 @@ def measure_variant(
         payload = wait_for_dump(axdump, target, timeout, manual=manual)
     except LiveAuditError as exc:
         return AuditRow(app, 0, 0, len(entry.get("probes", [])), 0, str(exc)[:180], variant=variant, launched=launched)
-    controls = interactive_elements(payload)
+    controls = interactive_elements(payload, INTERACTIVE_TAGS)
     estimate = visual_for_app(axdump, ocrlines, target, payload, controls, workdir, manual) if visual else VisualEstimate(0, 0, 0, {}, "visual disabled")
     return audit_payload(
         app, payload, entry.get("probes", []), visual=estimate,
-        variant=variant, launched=launched,
+        variant=variant, launched=launched, tags=INTERACTIVE_TAGS,
     )
 
 
@@ -745,13 +766,51 @@ def run_live(
     visual: bool = True,
 ) -> dict[str, Any]:
     rows: list[AuditRow] = []
+    entries = list(corpus.get("apps", []))
+    locked_midway = False
     with tempfile.TemporaryDirectory(prefix="ax-gap-audit-") as temp:
         workdir = Path(temp)
-        for entry in corpus.get("apps", []):
+        for index, entry in enumerate(entries):
             app = str(entry.get("app") or "")
+            if console_locked():
+                locked_midway = True
+                for remaining in entries[index:]:
+                    remaining_app = str(remaining.get("app") or "")
+                    rows.append(AuditRow(
+                        remaining_app, 0, 0, len(remaining.get("probes", [])), 0,
+                        "not measured: macOS console locked before this app",
+                    ))
+                break
             print(f"[ax-gap-audit] measuring {app}", file=sys.stderr, flush=True)
             rows.extend(measure_app(axdump, ocrlines, entry, workdir, timeout, visual))
-    return combine(rows)
+    result = combine(rows)
+    result["partial"] = locked_midway
+    if locked_midway:
+        result["partial_reason"] = "macOS console locked before all pre-registered apps were measured"
+    return result
+
+
+def timestamped_output_path(path: Path, now: float | None = None) -> Path:
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time() if now is None else now))
+    suffix = path.suffix
+    stem = path.name[:-len(suffix)] if suffix else path.name
+    for counter in range(100):
+        serial = f"-{counter:02d}" if counter else ""
+        candidate = path.with_name(f"{stem}-{stamp}{serial}{suffix}")
+        if not candidate.exists():
+            return candidate
+    raise LiveAuditError(f"could not allocate a new timestamped output path for {path}")
+
+
+def write_new_result_file(path: Path, text: str) -> Path:
+    candidate = timestamped_output_path(path)
+    candidate.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with candidate.open("x", encoding="utf-8") as handle:
+            handle.write(text + "\n")
+    except FileExistsError as exc:
+        raise LiveAuditError(f"refusing to overwrite existing results file: {candidate}") from exc
+    return candidate
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -763,7 +822,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--app", default="fixture", help="app name used with --dump")
     parser.add_argument("--timeout", type=float, default=8.0)
     parser.add_argument("--no-visual", action="store_true", help="measure AX only; absent estimates are marked unavailable")
-    parser.add_argument("--out", type=Path, help="write the sanitized JSON summary here")
+    parser.add_argument("--out", type=Path, help="base path for a new timestamped sanitized JSON summary; existing files are never overwritten")
     args = parser.parse_args(argv)
     corpus = load_corpus(args.corpus)
     if args.dump:
@@ -786,9 +845,8 @@ def main(argv: list[str] | None = None) -> int:
         result = run_live(corpus, args.axdump, args.timeout, ocrlines=args.ocrlines, visual=not args.no_visual)
     text = json.dumps(result, indent=2)
     if args.out:
-        temporary = args.out.with_name(args.out.name + ".tmp")
-        temporary.write_text(text + "\n", encoding="utf-8")
-        temporary.replace(args.out)
+        written = write_new_result_file(args.out, text)
+        print(f"[ax-gap-audit] wrote {written}", file=sys.stderr)
     print(text)
     return 0
 

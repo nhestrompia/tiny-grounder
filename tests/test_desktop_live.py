@@ -184,6 +184,15 @@ def test_live_finder_selects_scratch_row(latency_report):
     for name in names:
         (SCRATCH / name).write_text(f"invented {name}\n", encoding="utf-8")
     subprocess.run(["/usr/bin/open", "-a", "Finder", str(SCRATCH)], check=True, timeout=5)
+    view_script = 'tell application "Finder" to set current view of first window whose name is "scratch" to list view'
+    deadline = time.monotonic() + 5
+    while True:
+        proc = subprocess.run(["osascript", "-e", view_script], capture_output=True, timeout=2)
+        if proc.returncode == 0:
+            break
+        if time.monotonic() >= deadline:
+            proc.check_returncode()
+        time.sleep(0.1)
 
     adapter = AXAdapter(open_timeout=4)
     core = GrounderCore(adapter)

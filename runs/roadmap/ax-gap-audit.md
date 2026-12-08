@@ -38,7 +38,7 @@ excluded from pooled denominators.
 
 Status: **partial, locked out before completion**. The first full pass completed while the console was unlocked and produced the valid pooled counts below. The console then became locked (`IOConsoleLocked=true`). A post-lock rerun could not see any application window, and the run was stopped as required. The detailed first-run JSON was overwritten by that post-lock rerun before the lock was discovered, so AX walk times, node counts, absent-candidate breakdowns, and pooled unnamed-kind counts are not recoverable. They are marked `n/p` (not preserved), not estimated.
 
-The audit tool now refuses live measurement while the console is locked, strips an inherited `ELECTRON_RUN_AS_NODE=1` before launching Electron apps, and writes `--out` atomically. Rerun after unlocking with:
+The audit tool now refuses live measurement while the console is locked, checks the lock again before each application and marks the result partial if the console locks mid-run. It strips an inherited `ELECTRON_RUN_AS_NODE=1` before launching Electron apps. `--out` is a base name for a new timestamped results file; existing result files are never overwritten. AX walk time is measured as Python wall time around the axdump process, not emitted in axdump's normal JSON. Rerun after unlocking with:
 
 ```sh
 uv run python -m tools.ax_gap_audit --corpus runs/roadmap/preregistered-ax-corpus.json --timeout 8
@@ -70,13 +70,15 @@ Unavailable rows are excluded from every denominator. `n/p` means the valid firs
 |---|---:|
 | Actionable controls | 283 |
 | Unnamed controls | 35 |
-| **p_unnamed_real** | **12.37%** |
+| **p_unnamed_real, all measured apps** | **12.37%** (35/283) |
+| **p_unnamed_real, excluding small denominators (<15 controls)** | **10.55%** (29/275) |
+| Small-denominator apps excluded only in sensitivity row | Podcasts (8 controls) |
 | Visual absent-control estimate | 14 |
 | **p_absent_real** | **4.71%** |
 | App-level p_unnamed min / median / mean / max | 5.9% / 10.5% / 18.3% / 75.0% |
 | App-level p_absent min / median / mean / max | 0.0% / 1.9% / 5.0% / 20.8% |
 
-The mean unnamed spread is dominated by Podcasts' first-run small denominator (6/8). Without Podcasts, pooled unnamed prevalence is 29/275 = 10.55%. This exclusion is sensitivity analysis only; the pre-registered pooled number remains 12.37%.
+The denominator issue is plain: Podcasts exposed only **8 actionable controls** in its first-run state, so its 6 unnamed controls produce a 75.0% app-level rate from very little evidence. Both pooled numbers are therefore shown above: **12.37%** with every measured app, as pre-registered, and **10.55%** after excluding apps with fewer than 15 actionable controls. The exclusion is sensitivity analysis only; it does not replace the pre-registered pooled number.
 
 Top unnamed control kinds for the pooled corpus are not recoverable for the reason above. A separate warm-up Finder sample, not used in the pooled table, had unnamed toolbar icon buttons and sidebar buttons. That sample is not evidence about the whole corpus.
 
@@ -86,6 +88,6 @@ The absent estimate is much weaker than the unnamed measurement. OCR text lines 
 
 ### Conclusion against sub-gate 1
 
-Under the explicit operational threshold in the task (`p_unnamed_real >= 15%`), the measured corpus **does not pass**: pooled unnamed prevalence is **12.37%**, and the spread is mostly 6–15% apart from the small Podcasts first-run denominator. The result is materially nonzero in the looser language of the validation-branch `docs/canary.md`, but this audit does not supply the required real-app failure attribution, and Visual Studio Code/Spotify/Preview/Mail were unavailable. Therefore sub-gate 1 is **not passed**; more precisely, prevalence evidence is directional but incomplete, and the combined canary sub-gate remains inconclusive until an unlocked rerun preserves complete per-app metadata and failure attribution is measured separately.
+Under the explicit operational threshold in the task (`p_unnamed_real >= 15%`), the measured corpus **does not pass**: pooled unnamed prevalence is **12.37%** with all measured apps and **10.55%** without small-denominator apps. The spread is mostly 6–15% apart from the small Podcasts first-run denominator. The result is materially nonzero in the looser language of the validation-branch `docs/canary.md`, but this audit does not supply the required real-app failure attribution, and Visual Studio Code/Spotify/Preview/Mail were unavailable. Therefore sub-gate 1 is **not passed / inconclusive**: prevalence evidence is directional but incomplete, and the combined canary sub-gate remains inconclusive until an unlocked rerun preserves complete per-app metadata and failure attribution is measured separately.
 
 No screenshot, OCR string, document title, message text, file name, or other user content was written to the report or git. Temporary screenshots were deleted by the audit driver.

@@ -60,9 +60,9 @@ def check_review() -> dict:
     try:
         core.open(REVIEW_URL)
         activate_reviews(core)
-        bound = core.read_rows("Customer Reviews", scope="traverse", limit=30, subgoal="reviewers mentioning small ear cups")
+        bound = core.read_rows("Customer Reviews", scope="traverse", limit=30, subgoal="reviewers mentioning small ear cups", detail="full")
         core.binder = None
-        plain = core.read_rows("Customer Reviews", scope="traverse", limit=30)
+        plain = core.read_rows("Customer Reviews", scope="traverse", limit=30, detail="full")
         return {
             "task": "wa-21",
             "bound": compact_read(bound, 30),
@@ -76,7 +76,7 @@ def check_order() -> dict:
     core = make_core("wa-146")
     try:
         core.open(urljoin(SHOP, "sales/order/view/order_id/175/"))
-        out = core.read_rows("Items Ordered", scope="visible", limit=20, subgoal="purchased picture frame size")
+        out = core.read_rows("Items Ordered", scope="visible", limit=20, subgoal="purchased picture frame size", detail="full")
         return {"task": "wa-146", "read": compact_read(out, 20)}
     finally:
         core.close()
@@ -88,7 +88,7 @@ def check_catalog() -> dict:
         query = "Kids By Oral-b Stages Power Star Wars Replacement Heads 4 Pack"
         core.open(urljoin(SHOP, "catalogsearch/result/?q=" + quote_plus(query) + "&product_list_limit=36"))
         out = core.read_rows("Products", columns=["title", "price"], scope="visible", limit=36,
-                             subgoal="children Oral-B brush heads and price range")
+                             subgoal="children Oral-B brush heads and price range", detail="full")
         return {"task": "wa-281", "read": compact_read(out, 20)}
     finally:
         core.close()
@@ -100,7 +100,7 @@ def check_rating() -> dict:
         query = "Ugreen lightning to 3.5mm cable"
         core.open(urljoin(SHOP, "catalogsearch/result/?q=" + quote_plus(query)))
         out = core.read_rows("Products", columns=["title", "rating"], scope="visible", limit=8,
-                             subgoal="rating as percent")
+                             subgoal="rating as percent", detail="full")
         return {"task": "wa-386", "read": compact_read(out, 8)}
     finally:
         core.close()
@@ -110,7 +110,7 @@ def check_followup_order() -> dict:
     core = make_core("wa-150")
     try:
         core.open(urljoin(SHOP, "sales/order/view/order_id/148/"))
-        out = core.read_rows("Items Ordered", scope="visible", limit=20, subgoal="price of purchased fake tree")
+        out = core.read_rows("Items Ordered", scope="visible", limit=20, subgoal="price of purchased fake tree", detail="full")
         return {"task": "wa-150", "read": compact_read(out, 20)}
     finally:
         core.close()
@@ -121,7 +121,7 @@ def check_followup_reviewers(task_id: str) -> dict:
     try:
         core.open(first_product_url("eyzutak phone case", "eyzutak"))
         activate_reviews(core)
-        out = core.read_rows("Customer Reviews", scope="traverse", limit=30, subgoal="reviewer names by star rating")
+        out = core.read_rows("Customer Reviews", scope="traverse", limit=30, subgoal="reviewer names by star rating", detail="full")
         return {"task": task_id, "read": compact_read(out, 30)}
     finally:
         core.close()

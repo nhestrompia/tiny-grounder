@@ -18,6 +18,7 @@ from typing import Any, Callable
 from grounder.records import Page
 from grounder_tool.server.errors import DONE_ARGUMENT_CONFLICT
 from grounder_tool.server.serialization import jsonable
+from grounder_tool.server.visual import ImageToolResult
 
 RESULT_LOG_CHARS = 4000
 IMAGE_PX_PER_TOKEN = 750
@@ -219,23 +220,40 @@ class BenchRecorder:
 
     def _image_facts(self, payload: dict[str, Any], text: str) -> dict[str, Any]:
         data = payload.get("data") or {}
+        image_meta = data.get("image") if isinstance(data.get("image"), dict) else {}
+        size = image_meta.get("size") if isinstance(image_meta.get("size"), list) else []
+        if str(image_meta.get("mime_type", "")).startswith("image/") and len(size) == 2:
+            try:
+                width, height = int(size[0]), int(size[1])
+                raw_len = int(image_meta.get("bytes") or 0)
+            except (TypeError, ValueError):
+                width = height = raw_len = 0
+            if width > 0 and height > 0 and raw_len > 0:
+                return {"image_bytes": raw_len, "width": width, "height": height}
         if data.get("mime_type") != "image/png" or not data.get("image_base64"):
             return {}
         raw_len = len(data["image_base64"]) * 3 // 4
-        viewport = ((data.get("coordinate_frame") or {}).get("viewport") or [0, 0])
+        width = height = 0
+        frame_size = ((data.get("coordinate_frame") or {}).get("image_size") or [])
         try:
-            width, height = int(viewport[0]), int(viewport[1])
+            width, height = int(frame_size[0]), int(frame_size[1])
         except (TypeError, ValueError, IndexError):
             width = height = 0
-        if width <= 0 or height <= 0:
-            width = height = 0
+        try:
+            import struct
+
+            png = base64.b64decode(data["image_base64"])
+            if png.startswith(b"\x89PNG\r\n\x1a\n") and len(png) >= 24:
+                width, height = struct.unpack(">II", png[16:24])
+        except (ValueError, struct.error):
+            pass
         return {"image_bytes": raw_len, "width": width, "height": height}
 
     def ready(self) -> None:
         """Mark the point at which the MCP transport can accept its first initialize/request exchange."""
         self._log({"type": "ready", "wall_time": time.time(), "startup_ms": round((time.perf_counter() - self.started) * 1000)})
 
-    def invoke(self, name: str, operation: Callable[[], str], args: dict[str, Any]) -> str:
+    def invoke(self, name: str, operation: Callable[[], str | ImageToolResult], args: dict[str, Any]) -> str | ImageToolResult:
         """Run one tool operation, log its exact envelope, and enforce the terminal/call budget."""
         with self._lock:
             if self.finished:
@@ -244,7 +262,7 @@ class BenchRecorder:
             t0 = time.perf_counter()
             event: dict[str, Any] = {"type": "call", "n": self.calls + 1, "name": name, "args": jsonable(args)}
             if self.calls >= self.max_calls and name != "done":
-                text = self._error_payload(
+                result = self._error_payload(
                     "call_budget_exceeded",
                     f"call budget of {self.max_calls} used up; call done now",
                 )
@@ -252,9 +270,10 @@ class BenchRecorder:
                 self.calls += 1
                 self.steps += name == "act"
                 try:
-                    text = operation()
+                    result = operation()
                 except Exception as exc:  # the benchmark log must see defects that escape the core boundary
-                    text = self._error_payload("internal_error", f"{type(exc).__name__}: {exc}")
+                    result = self._error_payload("internal_error", f"{type(exc).__name__}: {exc}")
+            text = result.text if isinstance(result, ImageToolResult) else result
             payload = self._payload(text)
             is_error = "error" in payload
             self.errors += is_error
@@ -281,4 +300,4 @@ class BenchRecorder:
                 self.done_called = True
                 self._record_done_answer(payload, args)
                 self.finish("done")
-            return text
+            return result

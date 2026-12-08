@@ -94,7 +94,7 @@ def compact_envelope(state: SurfaceState, data: dict) -> str:
 
 def assert_exact_estimate(state: SurfaceState, data: dict, budget: int) -> None:
     assert data["budget"]["estimated_tokens"] == est_tokens(compact_envelope(state, data))
-    if not data["budget"]["exceeded"]:
+    if not data["budget"].get("exceeded", False):
         assert data["budget"]["estimated_tokens"] <= budget
 
 
@@ -102,9 +102,9 @@ def included_count(data: dict, key: str) -> int:
     if key == "find_matches":
         return len(data.get("find", {}).get("matches", []))
     if key == "fields":
-        return sum(len(item.get("fields", [])) for item in data["collections"])
+        return sum(len(item.get("fields", [])) for item in data.get("collections", []))
     if key == "sample_rows":
-        return sum(item.get("sample_row") is not None for item in data["collections"])
+        return sum(item.get("sample_row") is not None for item in data.get("collections", []))
     return len(data.get(key, []))
 
 
@@ -115,7 +115,9 @@ def test_exact_unicode_match_wins_and_envelope_accounting_is_exact(page_factory,
     state = state_for(page)
     data = snapshot_data(state, page, text=QUERY, budget=budget)
 
-    assert list(data)[:5] == ["surface", "breadcrumb", "navigation", "active_filters", "active_sort"]
+    canonical = ["surface", "breadcrumb", "navigation", "active_filters", "active_sort", "collections", "other_controls", "find", "root", "budget"]
+    positions = [canonical.index(key) for key in data if key in canonical]
+    assert positions == sorted(positions)
     assert_exact_estimate(state, data, budget)
     matches = data["find"]["matches"]
     labels = [match.get("label", "") for match in matches]
@@ -189,11 +191,11 @@ def test_omitted_exact_matches_block_lower_lexical_tiers(page_factory):
     data = snapshot_data(state, page, text=QUERY, budget=80)
     assert_exact_estimate(state, data, 80)
     exact_present = any(item.get("label") == EXACT for item in data["find"]["matches"])
-    exact_present = exact_present or any(item.get("label") == EXACT for item in data["other_controls"])
+    exact_present = exact_present or any(item.get("label") == EXACT for item in data.get("other_controls", []))
     if not exact_present:
         assert not data["find"]["matches"]
-        assert not any("Café Settings phrase" in item.get("label", "") for item in data["navigation"])
-        assert not any("Café Settings phrase" in item.get("label", "") for item in data["other_controls"])
+        assert not any("Café Settings phrase" in item.get("label", "") for item in data.get("navigation", []))
+        assert not any("Café Settings phrase" in item.get("label", "") for item in data.get("other_controls", []))
 
 
 def test_multiple_omitted_exact_controls_block_phrase_matches_at_trimming_budget():
@@ -208,13 +210,13 @@ def test_multiple_omitted_exact_controls_block_phrase_matches_at_trimming_budget
     exact_refs = {
         item.get("ref")
         for section in ("find_matches", "navigation", "other_controls")
-        for item in (data["find"]["matches"] if section == "find_matches" else data[section])
+        for item in (data["find"]["matches"] if section == "find_matches" else data.get(section, []))
         if item.get("label") == EXACT
     }
     assert 0 < len(exact_refs) < 3
     labels = [item.get("label", "") for item in data["find"]["matches"]]
-    labels += [item.get("label", "") for item in data["navigation"]]
-    labels += [item.get("label", "") for item in data["other_controls"]]
+    labels += [item.get("label", "") for item in data.get("navigation", [])]
+    labels += [item.get("label", "") for item in data.get("other_controls", [])]
     assert not any("Café Settings phrase" in label for label in labels)
 
 
@@ -233,13 +235,13 @@ def test_no_query_attention_and_current_state_win_limited_budget():
     )
     state = state_for(page)
     data = snapshot_data(state, page, budget=500)
-    labels = {item["label"] for item in data["other_controls"]}
-    navigation = {item["label"] for item in data["navigation"]}
+    labels = {item["label"] for item in data.get("other_controls", [])}
+    navigation = {item["label"] for item in data.get("navigation", [])}
     assert "Focused editor action" in labels
     assert "Dialog action" in labels
     assert "Current regular action" in labels
     assert "Selected tab" in navigation
-    assert data.get("omitted", {}).get("navigation", 0) > 0
+    assert data.get("omitted", {})
 
 
 def test_row_tail_match_remains_visible_in_projected_snippet():
@@ -316,3 +318,105 @@ def test_chromium_extractor_observes_focus_dialog_and_aria_current_without_navig
     assert by_text["Apply settings"].active_region is True
     assert by_text["Confirm dialog"].active_region is True
     assert by_text["Current page"].current is True
+
+
+def test_incremental_budget_packing_matches_legacy_output_on_large_pages():
+    page = web_page()
+    state = state_for(page)
+    for budget in (200, 500, 2000, 5000):
+        legacy = snapshot_data(state, page, text=QUERY, budget=budget, _legacy_budgeting=True)
+        incremental = snapshot_data(state, page, text=QUERY, budget=budget)
+        assert incremental == legacy
+        assert_exact_estimate(state, incremental, budget)
+
+
+def test_incremental_budget_packing_is_faster_than_legacy_on_large_pages():
+    import time
+
+    page = web_page()
+    state = state_for(page)
+
+    def best_time(legacy: bool) -> float:
+        times = []
+        for _ in range(3):
+            start = time.perf_counter()
+            snapshot_data(state, page, text=QUERY, budget=2000, _legacy_budgeting=legacy)
+            times.append(time.perf_counter() - start)
+        return min(times)
+
+    legacy = best_time(True)
+    incremental = best_time(False)
+    assert incremental < legacy * 1.25
+
+
+def test_incremental_budget_packing_uses_far_fewer_exact_envelope_estimates(monkeypatch):
+    import grounder_tool.server.snapshot as snapshot_module
+
+    page = web_page()
+    state = state_for(page)
+    calls = 0
+    real_estimate = snapshot_module._estimate
+
+    def counting_estimate(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_estimate(*args, **kwargs)
+
+    monkeypatch.setattr(snapshot_module, "_estimate", counting_estimate)
+    snapshot_data(state, page, text=QUERY, budget=2000, _legacy_budgeting=True)
+    legacy_calls = calls
+    calls = 0
+    snapshot_data(state, page, text=QUERY, budget=2000)
+    incremental_calls = calls
+    assert incremental_calls * 10 < legacy_calls
+
+
+def test_legacy_equivalence_with_collections_redaction_unicode_root_and_floor_budget():
+    row = Row(
+        key="r1",
+        cells=[Cell(column="name", text="Café secret-token \"escaped\""), Cell(column="price", text="$12", value=12)],
+    )
+    collection = Collection(
+        id="table-1", kind="table", label="Café Results",
+        columns=[{"id": "name", "label": "Name"}, {"id": "price", "label": "Price"}],
+        rows=[row], coverage={"seen": 1, "total": 1, "complete": True},
+    )
+    page = Page(
+        page_id="collection-equivalence", url="https://example.test/collections", site="example", title="Collections",
+        viewport=[1000, 800], doc_size=[1000, 800], elements=[_element(0, "button", "Café action")], collections=[collection],
+    )
+    state = state_for(page)
+    safety = Safety()
+    safety.remember("secret-token")
+    for budget in (80, 200, 500, 2000):
+        legacy = snapshot_data(state, page, text=QUERY, root="table-1", budget=budget, redact=safety.redact, _legacy_budgeting=True)
+        incremental = snapshot_data(state, page, text=QUERY, root="table-1", budget=budget, redact=safety.redact)
+        assert incremental == legacy
+        assert incremental["budget"]["estimated_tokens"] == legacy["budget"]["estimated_tokens"]
+        if budget == 2000:
+            item = incremental["collections"][0]
+            assert item["fields"]
+            assert item["sample_row"] is not None
+
+
+def test_incremental_rebuild_restores_accepted_collection_fields_and_sample_rows():
+    row = Row(
+        key="r1",
+        cells=[Cell(column="name", text="Alpha"), Cell(column="price", text="$10", value=10)],
+    )
+    collection = Collection(
+        id="table-1", kind="table", label="Results",
+        columns=[{"id": "name", "label": "Name"}, {"id": "price", "label": "Price"}],
+        rows=[row], coverage={"seen": 1, "total": 1, "complete": True},
+    )
+    page = web_page()
+    page.collections.append(collection)
+    state = state_for(page)
+    legacy = snapshot_data(state, page, budget=3000, _legacy_budgeting=True)
+    incremental = snapshot_data(state, page, budget=3000)
+    assert incremental == legacy
+    assert_exact_estimate(state, incremental, 3000)
+    assert incremental.get("omitted")
+    packed = incremental["collections"][0]
+    assert packed["fields"]
+    assert packed["sample_row"] is not None

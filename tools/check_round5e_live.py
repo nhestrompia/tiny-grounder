@@ -47,6 +47,7 @@ def main() -> int:
             "Orders",
             sql="SELECT MAX(date) AS latest_date FROM customer_orders",
             scope="traverse",
+            detail="full",
         )
     finally:
         core.close()

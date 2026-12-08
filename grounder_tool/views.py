@@ -1,6 +1,6 @@
 """Platform-neutral, budgeted rendering of collection rows plus the ordinary page digest.
 
-Token accounting uses the shared approximation `est_tokens(text) = ceil(len(text) / 3.5)`.
+Token accounting uses the shared approximation `est_tokens(text) = ceil(len(text) / TOKEN_CHARS)`.
 It is deliberately character-based rather than model-tokenizer-based so web and native renderings have
 identical, deterministic costs.
 """
@@ -14,6 +14,8 @@ from typing import Any, Callable
 from grounder.features import content_tokens, query_tokens
 from grounder.records import Cell, Collection, Page, Row
 from grounder_tool.pager import pager_next
+
+TOKEN_CHARS = 3.5
 
 FREE_TEXT_COLUMNS = {"content", "description", "review", "comment", "message", "details", "summary"}
 PROTECTED_COLUMNS = {"key", "rating", "author", "name", "price", "id", "date", "status"}

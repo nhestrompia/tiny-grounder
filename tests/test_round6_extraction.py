@@ -142,5 +142,5 @@ def test_snapshot_sample_abbreviates_and_points_to_lossless_read(extract):
     assert len(content) <= 181
     assert snap["sample_row"]["abbreviated"] is True
     assert "read_rows" in snap["sample_row"]["note"]
-    assert snap["read_rows_example"]["tool"] == "read_rows"
+    assert "read_rows_example" not in snap
     assert len(reviews.rows[0].cells[-1].text) > 500

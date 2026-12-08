@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+import tools.ax_gap_audit as audit
 from tools.ax_gap_audit import (
     AuditRow,
     VisualEstimate,
@@ -11,6 +12,8 @@ from tools.ax_gap_audit import (
     merge_candidates,
     ocr_absent_candidates,
     pick_text,
+    timestamped_output_path,
+    write_new_result_file,
 )
 
 PIL = pytest.importorskip("PIL.Image")
@@ -29,7 +32,7 @@ def element(tag="AXButton", text="", role="button", box=None):
 
 
 def payload(elements):
-    return {"viewport": [200, 200], "doc_size": [200, 200], "origin": [0, 0], "elements": elements, "walk_ms": 12.5}
+    return {"viewport": [200, 200], "doc_size": [200, 200], "origin": [0, 0], "elements": elements}
 
 
 def test_pick_text_counts_ax_help_as_accessible_name():
@@ -47,8 +50,60 @@ def test_audit_counts_controls_after_fallback_and_ignores_static_text():
     )
     assert row.interactive_controls == 2
     assert row.unnamed_controls == 1
-    assert row.ax_walk_ms == 12.5
+    assert row.ax_walk_ms is None
     assert row.node_count == 3
+
+
+def test_audit_uses_python_side_wall_time_when_present():
+    data = payload([element(text="Save")])
+    data["_audit_wall_ms"] = 12.5
+    data["walk_ms"] = 99.0
+    row = audit_payload("fixture", data)
+    assert row.ax_walk_ms == 12.5
+
+
+def test_combine_reports_small_denominator_sensitivity():
+    large = AuditRow("large", 20, 2, 0, 0)
+    small = AuditRow("small", 8, 6, 0, 0)
+    result = combine([large, small])
+    assert result["p_unnamed_real"] == pytest.approx(8 / 28)
+    assert result["small_denominator_apps"] == ["small"]
+    assert result["large_denominator_interactive_controls"] == 20
+    assert result["large_denominator_unnamed_controls"] == 2
+    assert result["p_unnamed_real_without_small_denominators"] == pytest.approx(2 / 20)
+
+
+def test_timestamped_output_paths_do_not_overwrite(tmp_path):
+    base = tmp_path / "result.json"
+    first = timestamped_output_path(base, now=0)
+    first.write_text("first", encoding="utf-8")
+    second = timestamped_output_path(base, now=0)
+    assert first != second
+    assert first.name.startswith("result-") and first.suffix == ".json"
+    assert second.name.endswith("-01.json")
+
+    base.write_text("base", encoding="utf-8")
+    written = write_new_result_file(base, "{}")
+    assert written != base
+    assert base.read_text(encoding="utf-8") == "base"
+    assert written.read_text(encoding="utf-8") == "{}\n"
+
+
+def test_run_live_marks_partial_when_console_locks_midway(monkeypatch, tmp_path):
+    corpus = {"apps": [{"app": "one", "probes": []}, {"app": "two", "probes": []}]}
+    lock_states = iter([False, True])
+    monkeypatch.setattr(audit, "console_locked", lambda: next(lock_states))
+    monkeypatch.setattr(
+        audit,
+        "measure_app",
+        lambda *args, **kwargs: [AuditRow("one", 10, 1, 0, 0)],
+    )
+    result = audit.run_live(corpus, tmp_path / "axdump", visual=False)
+    assert result["partial"] is True
+    assert "console locked" in result["partial_reason"]
+    rows = {row["app"]: row for row in result["apps"]}
+    assert rows["one"]["interactive_controls"] == 10
+    assert rows["two"]["error"] == "not measured: macOS console locked before this app"
 
 
 def test_visual_estimate_feeds_absent_rate():

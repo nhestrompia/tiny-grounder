@@ -1258,7 +1258,6 @@ func runRequest(_ args: [String]) throws -> Data {
     }
     let title = collapse(string(window, kAXTitleAttribute) ?? "", limit: maxContextChars)
     var walker = Walker(window: windowFrame, windowTitle: title, opts: opts, deadline: Date().addingTimeInterval(opts.timeout))
-    let walkStart = Date()
     if let action = opts.action, !action.node.isEmpty, let index = nodeIndex(action.node), index >= 0 {
         walker.stopAfterElement = index
     }
@@ -1313,8 +1312,7 @@ func runRequest(_ args: [String]) throws -> Data {
     }
     let size = [Int(windowFrame[2]), Int(windowFrame[3])]
     let dump = Dump(viewport: size, docSize: size, title: title, app: appName,
-                    origin: [windowFrame[0], windowFrame[1]], elements: walker.elements, collections: collections,
-                    walkMs: Date().timeIntervalSince(walkStart) * 1000)
+                    origin: [windowFrame[0], windowFrame[1]], elements: walker.elements, collections: collections)
     return try encoder.encode(dump)
 }
 

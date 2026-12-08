@@ -216,6 +216,7 @@ def run_query(
         measure_meta=outcome.measure_meta,
         column_types={col: infos[col].kind for col in sorted(used_columns)},
         grouped=grouped,
+        pre_limit_count=outcome.pre_limit_count,
     )
 
 

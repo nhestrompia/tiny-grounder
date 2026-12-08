@@ -161,18 +161,15 @@ public struct Dump: Codable {
     public var origin: [Double]
     public var elements: [DumpElement]
     public var collections: [DumpCollection]
-    public var walkMs: Double
 
     enum CodingKeys: String, CodingKey {
         case viewport, title, app, origin, elements, collections
         case docSize = "doc_size"
-        case walkMs = "walk_ms"
     }
 
     public init(viewport: [Int], docSize: [Int], title: String, app: String, origin: [Double],
-                elements: [DumpElement], collections: [DumpCollection] = [], walkMs: Double = 0) {
+                elements: [DumpElement], collections: [DumpCollection] = []) {
         self.viewport = viewport; self.docSize = docSize; self.title = title; self.app = app
         self.origin = origin; self.elements = elements; self.collections = collections
-        self.walkMs = walkMs
     }
 }

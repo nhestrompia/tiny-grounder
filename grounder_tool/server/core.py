@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import math
 from collections.abc import Iterable
@@ -47,7 +48,7 @@ from grounder_tool.server.safety import SafetyPolicy
 from grounder_tool.server.serialization import jsonable
 from grounder_tool.server.traverse import CursorStore
 from grounder_tool.server.view import ViewService
-from grounder_tool.server.visual import desktop_image_data
+from grounder_tool.server.visual import crop_viewport_png, desktop_image_data, prepare_mcp_image, validate_mcp_max_side
 from grounder_tool.server.waitops import normalise_predicate, wait_match
 from grounder_tool.server.waits import wait_until
 
@@ -329,10 +330,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
         return self._call(surface, impl)
 
-    # ---- desktop visual reads -----------------------------------------------------------
+    # ---- visual reads -----------------------------------------------------------------
 
-    def _desktop_visual_target(self, surface: str | None, ref: str | None, capability: str):
-        """Resolve one desktop surface plus optional ref crop target for a visual read.
+    def _visual_target(self, surface: str | None, ref: str | None, capability: str):
+        """Resolve one surface plus optional ref crop target for a visual read.
 
         Reads never use the action ref validation: cropping a disabled or otherwise non-actionable element
         is legitimate. The ref must still be a live member of the current committed revision.
@@ -347,7 +348,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             raise ServerError("wrong_surface", f"reference {ref!r} belongs to {ref_surface}, not {surface}")
         state = self._resolve_surface(surface or ref_surface)
         adapter = self._adapter(state)
-        if not isinstance(adapter, DesktopAdapter) or not adapter.capabilities.get(capability):
+        if not adapter.capabilities.get(capability):
             raise ServerError("unsupported", f"adapter {adapter.name} does not implement {capability}")
         self._extract(state)
         if ref:
@@ -359,28 +360,107 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 )
         return state, adapter, node
 
+    def _capture_visual(self, state: SurfaceState, adapter: SurfaceAdapter, node: str | None) -> tuple[bytes, dict[str, Any]]:
+        """Capture one full viewport/window or ref crop, burning prior coordinate authority first."""
+        # Invalidate any previous coordinate token before attempting the next capture, including crops:
+        # a crop after a full capture at the same revision must not retain coordinate authority.
+        state.image_revision = None
+        state.image_frame = None
+        if isinstance(adapter, DesktopAdapter):
+            return adapter.screenshot(state.id, node)
+        png, frame = adapter.screenshot(state.id)
+        if node is None:
+            return png, frame
+        element = next((item for item in (state.page.elements if state.page else []) if item.node_id == node), None)
+        if element is None or len(element.abs_box) != 4:
+            raise ServerError("stale_ref", "the crop target is not part of the current extraction")
+        scroll = frame.get("scroll") if isinstance(frame.get("scroll"), list) and len(frame["scroll"]) == 2 else [0.0, 0.0]
+        crop = [
+            float(element.abs_box[0]) - float(scroll[0]),
+            float(element.abs_box[1]) - float(scroll[1]),
+            float(element.abs_box[2]),
+            float(element.abs_box[3]),
+        ]
+        return crop_viewport_png(png, frame, crop)
+
     def screenshot(self, surface: str | None = None, ref: str | None = None, inline: bool = False) -> dict[str, Any]:
         def impl():
-            state, adapter, node = self._desktop_visual_target(surface, ref, "screenshot")
+            state, adapter, node = self._visual_target(surface, ref, "screenshot")
             full_window = node is None
-            # Invalidate any previous coordinate token before attempting the next capture, including crops:
-            # a crop after a full capture at the same revision must not retain coordinate authority.
-            state.image_revision = None
-            state.image_frame = None
-            png, frame = adapter.screenshot(state.id, node)
-            data = desktop_image_data(adapter, png, frame, inline=bool(inline))
+            png, frame = self._capture_visual(state, adapter, node)
+            if isinstance(adapter, DesktopAdapter):
+                data = desktop_image_data(adapter, png, frame, inline=bool(inline))
+            else:
+                data = {
+                    "view": "image",
+                    "mime_type": "image/png",
+                    "image_base64": base64.b64encode(png).decode("ascii"),
+                    "coordinate_frame": frame,
+                }
             data["revision"] = state.revision
-            if full_window:
+            if full_window and isinstance(adapter, DesktopAdapter):
                 state.image_revision = state.revision
                 state.image_frame = frame
             return self._envelope(state.id, state.revision, "screenshot", data)
 
         return self._call(str(surface or ""), impl, tool="screenshot", arguments={"surface": surface, "ref": ref, "inline": inline})
 
+    def screenshot_image(self, surface: str | None = None, ref: str | None = None, max_side: int = 1280):
+        """Capture and compress one visual read for MCP ImageContent.
+
+        Success returns `(envelope, image_bytes, mime_type)`; failure returns the ordinary error envelope.
+        The coordinate token is minted only after compression succeeds, so it always denotes an image the
+        client actually received.
+        """
+        def impl():
+            validate_mcp_max_side(max_side)
+            state, adapter, node = self._visual_target(surface, ref, "screenshot")
+            full_window = node is None
+            png, frame = self._capture_visual(state, adapter, node)
+            image, mime_type, visual = prepare_mcp_image(png, frame, max_side=max_side)
+            coordinate_frame = visual["coordinate_frame"]
+            public_frame = dict(coordinate_frame)
+            public_frame.pop("image_size", None)
+            units = coordinate_frame.get("units", "viewport units")
+            if not isinstance(adapter, DesktopAdapter):
+                coordinate_use = "visual read only; act with refs"
+            elif not self.safety_policy.allow_desktop_click_at:
+                coordinate_use = "visual read only; desktop click_at is disabled by policy"
+            elif not full_window:
+                coordinate_use = "cropped element read; does not authorize click_at (take a full screenshot for click_at)"
+            else:
+                coordinate_use = f"click_at uses {units} within coordinate_frame.viewport; divide image pixels by image.scale"
+            data = {
+                "view": "image",
+                "revision": state.revision,
+                "coordinate_frame": public_frame,
+                "image": visual["image"],
+                "coordinate_use": coordinate_use,
+            }
+            if full_window and isinstance(adapter, DesktopAdapter):
+                state.image_revision = state.revision
+                state.image_frame = coordinate_frame
+            return self._envelope(state.id, state.revision, "screenshot", data), image, mime_type
+
+        return self._call(
+            str(surface or ""), impl, tool="screenshot",
+            arguments={"surface": surface, "ref": ref, "max_side": max_side},
+        )
+
     def ocr(self, surface: str | None = None, ref: str | None = None) -> dict[str, Any]:
         def impl():
-            state, adapter, node = self._desktop_visual_target(surface, ref, "ocr")
+            state, adapter, node = self._visual_target(surface, ref, "ocr")
+            if not isinstance(adapter, DesktopAdapter):
+                raise ServerError("unsupported", f"adapter {adapter.name} does not implement ocr")
+            # OCR performs its own capture. Treat a full-window OCR read exactly like the screenshot whose
+            # coordinates it returns; a crop still never authorizes coordinates.
+            state.image_revision = None
+            state.image_frame = None
             data = adapter.ocr(state.id, node)
+            frame = data.get("coordinate_frame") if isinstance(data, dict) else None
+            if node is None and isinstance(frame, dict) and frame.get("scope") == "window":
+                state.image_revision = state.revision
+                state.image_frame = frame
             return self._envelope(state.id, state.revision, "ocr", data)
 
         return self._call(str(surface or ""), impl, tool="ocr", arguments={"surface": surface, "ref": ref})
@@ -476,6 +556,12 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
     @staticmethod
     def _validate_click_at(state: SurfaceState, revision: int, spec: dict[str, Any]) -> None:
+        if state.revision != revision:
+            raise ServerError(
+                "stale_revision",
+                f"revision {revision} is stale; current revision is {state.revision}",
+                {"action": "capture a fresh image and click within that revision"},
+            )
         if state.image_revision != revision:
             raise ServerError(
                 "unsupported",
@@ -484,18 +570,29 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             )
         frame = state.image_frame or {}
         viewport = frame.get("viewport") or []
+        if not isinstance(viewport, list) or len(viewport) != 2 or any(isinstance(item, bool) for item in viewport):
+            raise ServerError("invalid_bounds", "the image coordinate frame has no valid positive viewport")
+        try:
+            viewport_width, viewport_height = float(viewport[0]), float(viewport[1])
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ServerError("invalid_bounds", "the image coordinate frame has no valid positive viewport") from exc
+        if not math.isfinite(viewport_width) or not math.isfinite(viewport_height) or viewport_width <= 0 or viewport_height <= 0:
+            raise ServerError("invalid_bounds", "the image coordinate frame has no valid positive viewport")
         try:
             x, y = float(spec["x"]), float(spec["y"])
         except (TypeError, ValueError, OverflowError) as exc:
             raise ServerError("invalid_bounds", "click_at coordinates must be finite numbers") from exc
         if not math.isfinite(x) or not math.isfinite(y):
             raise ServerError("invalid_bounds", "click_at coordinates must be finite numbers")
-        if len(viewport) == 2 and not (0 <= x < float(viewport[0]) and 0 <= y < float(viewport[1])):
+        if not (0 <= x < viewport_width and 0 <= y < viewport_height):
             raise ServerError(
                 "invalid_bounds",
                 f"coordinates ({x:g}, {y:g}) are outside the image viewport {viewport}",
                 {"action": "capture a fresh image and choose coordinates inside its viewport"},
             )
+        # One coordinate attempt per full image, whether adapter validation or dispatch later fails.
+        state.image_frame = None
+        state.image_revision = None
 
     def _validate_desktop_click_at(self, state: SurfaceState, revision: int, spec: dict[str, Any]) -> None:
         """One-shot coordinate token: policy first, exact current revision, full-window frame, then geometry."""
@@ -518,9 +615,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             raise ServerError("invalid_argument", "click_at does not accept app overrides; act on the captured window's own surface")
         self._validate_click_at(state, revision, spec)
         spec["_coordinate_frame"] = dict(frame)
-        # One attempt per screenshot: the token is burned whether or not the dispatch later succeeds.
-        state.image_frame = None
-        state.image_revision = None
 
     def _validate_action_target(self, spec: dict[str, Any], resolution: dict[str, Any] | None) -> None:
         if spec["op"] == "click" and resolution is not None:
@@ -566,16 +660,16 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 {"action": "capture a fresh snapshot before continuing", "dispatched": False},
             )
         self._validate_committed_revision(revision, state)
-        # Desktop coordinate validation runs before the generic capability check so a policy-disabled
+        # Coordinate validation runs before the generic capability check so a policy-disabled
         # click_at reports risky_action rather than a bare unsupported.
         desktop_click_at = spec["op"] == "click_at" and isinstance(adapter, DesktopAdapter)
+        if spec["op"] == "click_at" and not desktop_click_at:
+            raise ServerError("unsupported", "click_at is desktop-only; use a ref from snapshot/find")
         if desktop_click_at:
             self._validate_desktop_click_at(state, revision, spec)
         if not adapter.capabilities.get(spec["op"]):
             raise ServerError("unsupported", f"adapter {adapter.name} does not implement {spec['op']}")
         spec, node, resolution = self._resolve_action_target(state, adapter, before_page, spec, strict_refs=strict_refs)
-        if spec["op"] == "click_at" and not desktop_click_at:
-            self._validate_click_at(state, revision, spec)
         self._validate_action_target(spec, resolution)
         self._remember_action_secrets(state, adapter, spec, resolution)
         return state, spec, before_page, adapter, node, resolution
@@ -638,6 +732,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     ) -> dict[str, Any]:
         op = spec["op"]
         failure_key = self._failure_key(state, spec, node)
+        # Any action that reaches dispatch invalidates prior image-coordinate authority, even if the
+        # adapter then reports an unknown/failed outcome.
+        state.image_revision = None
+        state.image_frame = None
         try:
             outcome = adapter.dispatch(state.id, spec, node)
         except AdapterError as exc:
