@@ -199,4 +199,21 @@ extension CollectionExtractorTests {
         let titled = FakeNode(["AXRole": "AXStaticText", "AXTitle": "Ref title", "AXValue": "v"])
         XCTAssertEqual(extractor.resolvedValueString(["AXValue": titled], "AXValue"), "Ref title")
     }
+
+    func testHashCollidingNodesEachReadTheirOwnValue() {
+        final class CollidingProvider: AXNodeProvider {
+            let inner = FakeProvider()
+            func batchRead(_ node: AnyObject, names: [String]) -> [String: Any] { inner.batchRead(node, names: names) }
+            func nodeEquals(_ a: AnyObject, _ b: AnyObject) -> Bool { a === b }
+            func nodeHash(_ node: AnyObject) -> Int { 7 }  // every node collides
+            func isNode(_ value: Any) -> Bool { value is FakeNode }
+        }
+        let provider = CollidingProvider()
+        let extractor = CollectionExtractor(provider: provider, deadline: Date().addingTimeInterval(30), rowLimit: 500)
+        let first = FakeNode(["AXRole": "AXStaticText", "AXValue": "first text", "AXChildren": [AnyObject]()])
+        let second = FakeNode(["AXRole": "AXStaticText", "AXValue": "second text", "AXChildren": [AnyObject]()])
+        XCTAssertEqual(extractor.staticTextPartsOf(first), ["first text"])
+        XCTAssertEqual(extractor.staticTextPartsOf(second), ["second text"])
+        XCTAssertEqual(extractor.staticTextPartsOf(first), ["first text"])
+    }
 }

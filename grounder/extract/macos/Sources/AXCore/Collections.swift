@@ -79,8 +79,10 @@ public final class CollectionExtractor {
     public var flatID: (AnyObject) -> Int?
     /// Batched attribute cache keyed by provider hash; collisions are verified with nodeEquals.
     public var cache: [Int: (node: AnyObject, attrs: [String: Any])] = [:]
-    /// Elements whose AXValue was already fetched (or attempted) once, so a nil value is never refetched.
-    public var valueFetched: Set<Int> = []
+    /// Marker stored in a node's own verified cache entry once its AXValue was fetched (or attempted),
+    /// so a nil value is never refetched. Keyed per entry, never by bare hash: distinct AXUIElements can
+    /// share a CFHash, and a hash-only set made colliding nodes silently skip their value read.
+    static let valueFetchedMarker = "__value_fetched"
 
     public init(provider: AXNodeProvider, deadline: Date, rowLimit: Int,
                 flatID: @escaping (AnyObject) -> Int? = { _ in nil }) {
@@ -130,13 +132,11 @@ public final class CollectionExtractor {
     /// attrsOf plus AXValue, merged at most once per element and never for secure roles.
     public func valueMergedAttrs(_ node: AnyObject) -> [String: Any] {
         var base = attrsOf(node)
-        if base["AXValue"] != nil { return base }
-        let hash = provider.nodeHash(node)
-        if valueFetched.contains(hash) || isSecure(base) { return base }
-        valueFetched.insert(hash)
+        if base["AXValue"] != nil || base[Self.valueFetchedMarker] != nil || isSecure(base) { return base }
         let merged = provider.batchRead(node, names: ["AXValue"])
         if let raw = merged["AXValue"] { base["AXValue"] = raw }
-        cache[hash] = (node, base)
+        base[Self.valueFetchedMarker] = true
+        cache[provider.nodeHash(node)] = (node, base)
         return base
     }
 
