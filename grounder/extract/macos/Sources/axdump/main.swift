@@ -36,6 +36,7 @@ struct Options {
     var maxElements = 2000
     var timeout = 10.0
     var windowTitle = ""
+    var manualAccessibility = false
     var action: ActionSpec?
 }
 
@@ -71,6 +72,7 @@ func parseOptions(_ args: [String]) throws -> Options {
             let parsed = Double(try value()) ?? opts.timeout
             if parsed.isFinite, parsed > 0 { opts.timeout = parsed }
         case "--window-title": opts.windowTitle = try value()
+        case "--manual-accessibility": opts.manualAccessibility = true
         case "--act":
             var action = opts.action ?? ActionSpec()
             action.name = try value()
@@ -1245,6 +1247,9 @@ func runRequest(_ args: [String]) throws -> Data {
     let (pid, appName) = try findApp(opts)
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 1.0)
+    if opts.manualAccessibility {
+        AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, true as CFTypeRef)
+    }
     guard let window = pickWindow(app, title: opts.windowTitle), let windowFrame = frame(window) else {
         if opts.windowTitle.isEmpty {
             throw RequestError(message: "pid \(pid) has no accessible window (is it running, on screen and not minimised?)", code: 3)

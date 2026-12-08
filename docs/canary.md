@@ -300,7 +300,7 @@ three sub-gates independently and build the icon model only when both empirical 
 Run the read-only prevalence audit before looking at fixture outcomes:
 
 ```sh
-uv run python -m tools.ax_gap_audit --corpus runs/canary/preregistered-ax-corpus.json
+uv run python -m tools.ax_gap_audit --corpus runs/roadmap/preregistered-ax-corpus.json
 ```
 
 The corpus must be pre-registered before measurement. `tools/ax_gap_audit.py` reports `p_unnamed_real` after the
