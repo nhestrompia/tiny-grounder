@@ -34,7 +34,42 @@ positives; controls outside toolbar/sidebar zones, visually merged hit regions, 
 false negatives. `p_absent` is `absent_estimate / (actionable_controls + absent_estimate)`. Unavailable apps are
 excluded from pooled denominators.
 
-## Measurements
+## Complete rerun (2026-12-08, unlocked, not partial)
+
+A second full pass completed without a console lock (`partial: false`). Preview and Mail again had no accessible
+window and are excluded. Counts only; no UI text was recorded.
+
+| App | Variant | Actionable | Unnamed | p_unnamed | Absent est. | Nodes |
+|---|---|---:|---:|---:|---:|---:|
+| Finder | default | 111 | 4 | 3.6% | 1 | 223 |
+| TextEdit | default | 19 | 2 | 10.5% | 5 | 23 |
+| System Settings | default | 48 | 5 | 10.4% | 0 | 68 |
+| Calculator | default | 25 | 3 | 12.0% | 0 | 27 |
+| Notes | default | 45 | 4 | 8.9% | 1 | 73 |
+| Safari | default | 61 | 9 | 14.8% | 1 | 99 |
+| Music | default | 31 | 2 | 6.5% | 1 | 43 |
+| Podcasts | default | 8 | 6 | 75.0% | 0 | 12 |
+| Visual Studio Code | default | 3 | 2 | 66.7% | 0 | 3 |
+| Visual Studio Code | AXManualAccessibility | 167 | 110 | 65.9% | 0 | 223 |
+| Spotify | default | 3 | 2 | 66.7% | 40 | 3 |
+
+Pre-registered pooled result (default variants, as registered): **39/354 = 11.0%** unnamed; **8.5%** (29/340)
+excluding apps with fewer than 15 actionable controls. `p_absent_real` = 12.2%, dominated by Spotify, whose
+Chromium tree is nearly empty without `AXManualAccessibility` (40 of 49 absent candidates).
+
+Electron follow-up (post-hoc, not pre-registered). axdump now enables `AXManualAccessibility` by default, so the
+product sees the VS Code manual-accessibility tree. Of its 167 counted controls, 103 are generic `AXGroup`
+containers with no specific role (93 unnamed); these are Chromium layout groups rather than verified controls. The
+remaining 64 role-bearing controls (groups exposed as buttons, `AXButton`, tabs, pop-ups, checkboxes) have
+**17 unnamed (26.6%)**. Substituting that row for the 3-control default row gives a pooled **54/415 = 13.0%**
+(11.4% excluding small denominators). Spotify was not measured with manual accessibility.
+
+Verdict for sub-gate 1: **not passed** for the native macOS corpus (8.5-13.0% under every reading, below the
+15% threshold). Unnamed controls concentrate in Electron/Chromium apps (VS Code role-bearing controls 26.6%,
+Spotify near-empty by default), so any future icon-labeller should be scoped and re-audited on Electron/Chromium
+apps with manual accessibility enabled, plus real-app failure attribution, before sub-gate 2 is worth running.
+
+## Measurements (first pass)
 
 Status: **partial, locked out before completion**. The first full pass completed while the console was unlocked and produced the valid pooled counts below. The console then became locked (`IOConsoleLocked=true`). A post-lock rerun could not see any application window, and the run was stopped as required. The detailed first-run JSON was overwritten by that post-lock rerun before the lock was discovered, so AX walk times, node counts, absent-candidate breakdowns, and pooled unnamed-kind counts are not recoverable. They are marked `n/p` (not preserved), not estimated.
 
