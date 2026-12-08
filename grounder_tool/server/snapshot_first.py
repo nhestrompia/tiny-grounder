@@ -123,7 +123,7 @@ class SnapshotOperationsMixin:
         def impl():
             state = self._resolve_surface(surface)
             page = self._extract(state)
-            data = snapshot_data(state, page, text=text, root=root, budget=budget, view_service=self.views, capabilities=self._adapter(state).capabilities)
+            data = snapshot_data(state, page, text=text, root=root, budget=budget, view_service=self.views, capabilities=self._adapter(state).capabilities, redact=self.safety.redact)
             return self._envelope(state.id, state.revision, "snapshot", data)
 
         probe = surface if isinstance(surface, str) and surface not in {"current", "active"} and not urlparse(surface).scheme else ""

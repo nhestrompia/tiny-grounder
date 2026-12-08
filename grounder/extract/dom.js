@@ -1616,6 +1616,7 @@
     const out = { ...element };
     for (const key of ["context", "tag", "href", "group", "node_id"]) if (out[key] === "") delete out[key];
     for (const key of ["checked", "selected", "value", "expanded"]) if (out[key] === null) delete out[key];
+    for (const key of ["focused", "active_region", "current"]) if (out[key] === false) delete out[key];
     if (out.in_viewport === true) delete out.in_viewport;
     if (out.enabled === true) delete out.enabled;
     if (out.conf === 1.0) delete out.conf;
@@ -1652,6 +1653,34 @@
   }
 
 
+  const focusRegions = new WeakMap();
+
+  function observationState(el) {
+    const root = el.getRootNode();
+    const focusedNode = root.activeElement || null;
+    if (!focusRegions.has(root)) {
+      let region = null;
+      if (focusedNode) {
+        for (let node = parentOf(focusedNode); node; node = parentOf(node)) {
+          if (node.matches('form,fieldset,section,[role="group"],[role="toolbar"],[role="tabpanel"]')) {
+            region = node;
+            break;
+          }
+        }
+      }
+      focusRegions.set(root, region);
+    }
+    const focusRegion = focusRegions.get(root);
+    let activeRegion = false;
+    let current = false;
+    for (let node = el; node; node = parentOf(node)) {
+      const ariaCurrent = node.getAttribute('aria-current');
+      current ||= !!ariaCurrent && ariaCurrent !== 'false';
+      activeRegion ||= node === focusRegion || node.matches('dialog[open],[role="dialog"],[role="alertdialog"],[role="menu"]');
+    }
+    return { focused: el === focusedNode && el !== el.ownerDocument.body, active_region: activeRegion, current };
+  }
+
   function describe(entry) {
     const { el, kind, href, inViewport, abs } = entry;
     const { text, own } = textOf(el);
@@ -1669,6 +1698,7 @@
       source: "dom",
       href,
       node_id: liveNodeId(el),
+      ...observationState(el),
       ...stateOf(el),
     };
   }

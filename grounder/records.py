@@ -58,6 +58,10 @@ class Element:
     # Stable per-node identity assigned by a live extractor (empty in old captures). The numeric
     # `id` remains the legacy per-snapshot projection used by existing rankers.
     node_id: str = ""
+    focused: bool = False
+    # The active region is the focus group, visible dialog, or menu containing this element.
+    active_region: bool = False
+    current: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -114,6 +118,9 @@ def validate_element(d: dict[str, Any]) -> Element:
         el.node_id = ""
     else:
         el.node_id = str(el.node_id)[:80]
+    el.focused = bool(el.focused)
+    el.active_region = bool(el.active_region)
+    el.current = bool(el.current)
     return el
 
 

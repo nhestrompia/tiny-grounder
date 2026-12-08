@@ -284,6 +284,21 @@ struct AXKey: Hashable {
     func hash(into hasher: inout Hasher) { hasher.combine(Int(bitPattern: CFHash(element))) }
 }
 
+func focusedState(app: AXUIElement, window: AXUIElement, maxDepth: Int) -> (focused: AXKey?, region: AXKey?) {
+    guard let focused = axElement(app, kAXFocusedUIElementAttribute) else { return (nil, nil) }
+    var region: AXUIElement? = nil
+    var node = axElement(focused, kAXParentAttribute)
+    for _ in 0..<max(0, maxDepth) {
+        guard let current = node, !CFEqual(current, window) else { break }
+        if ["AXGroup", "AXToolbar", "AXRadioGroup", "AXTabGroup", "AXScrollArea"].contains(string(current, kAXRoleAttribute) ?? "") {
+            region = current
+            break
+        }
+        node = axElement(current, kAXParentAttribute)
+    }
+    return (AXKey(element: focused), region.map { AXKey(element: $0) })
+}
+
 struct Walker {
     let window: [Double]
     let windowTitle: String
@@ -294,6 +309,8 @@ struct Walker {
     var collectionContainers: [(element: AXUIElement, role: String)] = []
     var visited = Set<AXKey>()
     var radioGroupCounter = 0
+    var focusedElement: AXKey? = nil
+    var focusRegion: AXKey? = nil
 
     var done: Bool { elements.count >= opts.maxElements || Date() > deadline }
 
@@ -305,10 +322,12 @@ struct Walker {
     }
 
     mutating func visit(_ el: AXUIElement, parentRole: String?, groupTitle: String, siblings: [String], depth: Int,
-                        inCollection: Bool = false, insideCard: Bool = false, radioGroup: String = "") {
+                        inCollection: Bool = false, insideCard: Bool = false, radioGroup: String = "", activeRegion: Bool = false) {
         if done || depth > opts.maxDepth { return }
-        guard visited.insert(AXKey(element: el)).inserted else { return }
+        let key = AXKey(element: el)
+        guard visited.insert(key).inserted else { return }
         let axRole = string(el, kAXRoleAttribute) ?? ""
+        let inActiveRegion = activeRegion || focusRegion == key || ["AXSheet", "AXDialog", "AXMenu"].contains(axRole)
         if isVolatileStatusChrome(axRole: axRole, identifier: string(el, "AXIdentifier")) { return }
         let acts = actions(el)
         var card = false
@@ -350,8 +369,10 @@ struct Walker {
                 checked: checkedJSON(el, axRole: axRole), selected: bool(el, "AXSelected"),
                 value: elementStateValue(el, axRole: axRole, secure: secure),
                 expanded: expandedState(el, axRole: axRole),
-                group: axRole == "AXRadioButton" ? radioGroup : ""))
-            elementIDs[AXKey(element: el)] = id
+                group: axRole == "AXRadioButton" ? radioGroup : "",
+                focused: focusedElement == key ? true : nil,
+                activeRegion: inActiveRegion ? true : nil))
+            elementIDs[key] = id
         }
         if collectionRoles.contains(axRole), collectionContainers.count < 200 {
             collectionContainers.append((element: el, role: axRole))
@@ -386,7 +407,8 @@ struct Walker {
         let kidsInCollection = inCollection || collectionRoles.contains(axRole)
         for kid in kids {
             visit(kid, parentRole: axRole, groupTitle: nextGroup, siblings: kidTexts, depth: depth + 1,
-                  inCollection: kidsInCollection, insideCard: insideCard || card, radioGroup: nextRadioGroup)
+                  inCollection: kidsInCollection, insideCard: insideCard || card, radioGroup: nextRadioGroup,
+                  activeRegion: inActiveRegion)
         }
     }
 }
@@ -1115,6 +1137,11 @@ guard let window = pickWindow(app, title: opts.windowTitle), let windowFrame = f
 }
 let title = collapse(string(window, kAXTitleAttribute) ?? "", limit: maxContextChars)
 var walker = Walker(window: windowFrame, windowTitle: title, opts: opts, deadline: Date().addingTimeInterval(opts.timeout))
+if opts.action == nil {
+    let focus = focusedState(app: app, window: window, maxDepth: opts.maxDepth)
+    walker.focusedElement = focus.focused
+    walker.focusRegion = focus.region
+}
 walker.visit(window, parentRole: nil, groupTitle: "", siblings: [], depth: 0)
 if let spec = opts.action {
     guard !spec.name.isEmpty else { fail("invalid_argument: --act requires an action name", code: 4) }
