@@ -25,7 +25,7 @@ from grounder.records import Element, Page
 from grounder_tool.server.adapter import AdapterError, DesktopAdapter
 from grounder_tool.server.desktop import coordinate_target, enforce_coordinate_safety, enforce_desktop_safety, resolve_declared_app
 from grounder_tool.server.safety import CreatedDocumentRegistry, SafetyPolicy
-from grounder_tool.server.visual import load_window_png
+from grounder_tool.server.visual import load_window_png, ocr_lines_in_frame_units
 from grounder_tool.server.waits import wait_until
 
 AX_CAPABILITIES: dict[str, bool] = {
@@ -510,10 +510,9 @@ class AXAdapter(DesktopAdapter):
                 os.unlink(ocr_path)
             except OSError:
                 pass
-        lines = [
-            {"text": str(line.get("text", ""))[:300], "box": line.get("box")}
-            for line in raw.get("lines", [])
-        ]
+        raw_lines = raw.get("lines", []) if isinstance(raw, dict) and isinstance(raw.get("lines", []), list) else []
+        lines = ocr_lines_in_frame_units(raw_lines, frame)
+        frame = dict(frame, box_origin="window_top_left")
         return {
             "coordinate_frame": frame,
             "lines": lines[:200],

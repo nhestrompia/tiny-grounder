@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from math import ceil
 from typing import Any, Callable
 
 from grounder.records import Collection, ColumnSpec, Page
@@ -31,7 +32,7 @@ from grounder_tool.server.semantic import (
     semantic_collection_names,
 )
 from grounder_tool.server.serialization import jsonable
-from grounder_tool.views import est_tokens
+from grounder_tool.views import TOKEN_CHARS, est_tokens
 
 DEFAULT_SNAPSHOT_BUDGET = 500
 
@@ -51,6 +52,74 @@ def _field_specs(collection: Collection) -> list[ColumnSpec]:
             if cell.column not in specs:
                 specs[cell.column] = {"id": cell.column, "label": cell.column}
     return list(specs.values())
+
+
+def _compact_field_specs(fields: list[ColumnSpec]) -> list[Any]:
+    out: list[Any] = []
+    for spec in fields:
+        ident = str(spec.get("id") or "")
+        label = str(spec.get("label") or ident)
+        if normalized_label(ident) == normalized_label(label) and not spec.get("unnamed"):
+            out.append(label)
+        else:
+            out.append(spec)
+    return out
+
+
+def _snapshot_operations(ops: list[str]) -> list[str]:
+    # click is the default interaction for every control with a ref; hover/focus are universal.
+    return [op for op in ops if op not in {"click", "hover", "focus"}]
+
+
+def _compact_control_payload(payload: dict[str, Any], element: Any) -> dict[str, Any]:
+    out = dict(payload)
+    ops = _snapshot_operations(list(out.get("operations") or []))
+    if ops:
+        out["operations"] = ops
+    else:
+        out.pop("operations", None)
+    example = out.get("example") or {}
+    if example.get("op") not in {"type", "fill", "select_option", "set_checked", "expand", "key"}:
+        out.pop("example", None)
+    if not out.get("parent"):
+        out.pop("parent", None)
+    if element.enabled is True:
+        out.pop("enabled", None)
+    return out
+
+
+def _compact_navigation_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    out = dict(payload)
+    if out.get("kind") == out.get("role"):
+        out.pop("kind", None)
+    if out.get("openable") == out.get("label"):
+        out.pop("openable", None)
+    if not out.get("parent"):
+        out.pop("parent", None)
+    ops = _snapshot_operations(list(out.get("operations") or []))
+    if ops:
+        out["operations"] = ops
+    else:
+        out.pop("operations", None)
+    example = out.get("example") or {}
+    if example.get("op") != "expand":
+        out.pop("example", None)
+    return out
+
+
+def _drop_empty_snapshot_sections(data: dict[str, Any]) -> dict[str, Any]:
+    for key in ("breadcrumb", "navigation", "active_filters", "active_sort", "collections", "other_controls"):
+        if not data.get(key):
+            data.pop(key, None)
+    budget_data = data.get("budget")
+    if isinstance(budget_data, dict) and budget_data.get("exceeded") is False:
+        budget_data.pop("exceeded", None)
+    order = ("surface", "breadcrumb", "navigation", "active_filters", "active_sort", "collections", "other_controls", "find", "root", "budget", "omitted", "continuation")
+    ordered = {key: data[key] for key in order if key in data}
+    ordered.update((key, value) for key, value in data.items() if key not in ordered)
+    data.clear()
+    data.update(ordered)
+    return data
 
 
 def _sample_text(text: str, limit: int = 180) -> tuple[str, bool]:
@@ -95,35 +164,34 @@ def collection_snapshot(state: SurfaceState, page: Page, collection: Collection,
     coverage = dict(collection.coverage or {})
     fields = _field_specs(collection)
     sample = _sample_row(state, page, collection, fields)
-    executable_fields = [spec["label"] for spec in fields[:2] if spec.get("label")]
-    example = {
-        "tool": "read_rows",
-        "arguments": {
-            "collection": semantic_name,
-            **({"columns": executable_fields} if executable_fields else {}),
-        },
-    }
-    total = coverage.get("total")
-    if (isinstance(total, int) and total > len(collection.rows)) or coverage.get("complete") is False:
-        example["arguments"]["scope"] = "traverse"
     handle = next((handle for handle, cid in state.handles.items() if cid == collection.id), collection.id)
-    return {
+    state_value = coverage.get("state", "loading" if any(v in {"…", "loading"} for v in coverage.values()) else "loaded")
+    out: dict[str, Any] = {
         "name": semantic_name,
         "handle": handle,
-        "id": collection.id,
         "kind": collection.kind,
-        "label": collection.label,
-        "state": coverage.get("state", "loading" if any(v in {"…", "loading"} for v in coverage.values()) else "loaded"),
-        "ready": collection_ready(collection),
-        "visible": len(collection.rows),
-        "total": coverage.get("total", len(collection.rows)),
         "coverage": coverage,
-        "fields": fields,
+        "fields": _compact_field_specs(fields),
         "sample_row": sample,
-        "read_rows_example": example,
-        "sort": collection.sort or None,
-        "filter": collection.filter or None,
     }
+    if collection.id != handle:
+        out["id"] = collection.id
+    if collection.label != semantic_name:
+        out["label"] = collection.label
+    if coverage.get("state") != state_value:
+        out["state"] = state_value
+    if not collection_ready(collection):
+        out["ready"] = False
+    if coverage.get("seen") != len(collection.rows):
+        out["visible"] = len(collection.rows)
+    total_value = coverage.get("total", len(collection.rows))
+    if coverage.get("total") != total_value:
+        out["total"] = total_value
+    if collection.sort:
+        out["sort"] = collection.sort
+    if collection.filter:
+        out["filter"] = collection.filter
+    return out
 
 
 
@@ -221,6 +289,159 @@ def _estimate(state: SurfaceState, data: dict[str, Any], redact: Callable[[Any],
         data['budget']['estimated_tokens'] = tokens
 
 
+def _compact_json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+
+
+def _json_len(value: Any) -> int:
+    return len(_compact_json(jsonable(value)))
+
+
+def _redacted_json_len(value: Any, redact: Callable[[Any], Any] | None) -> int:
+    converted = jsonable(value)
+    if redact is not None:
+        converted = redact(converted)
+    return len(_compact_json(jsonable(converted)))
+
+
+def _key_len(key: str) -> int:
+    return len(json.dumps(key, ensure_ascii=False))
+
+
+def _dict_len(entries: list[tuple[str, int]]) -> int:
+    return 2 + sum(_key_len(key) + 1 + size for key, size in entries) + max(0, len(entries) - 1)
+
+
+def _list_len(items: list[int]) -> int:
+    return 2 + sum(items) + max(0, len(items) - 1)
+
+
+@dataclass
+class _SizeAccount:
+    sections: dict[str, list[int]]
+    collections: dict[int, dict[str, int]]
+
+    @classmethod
+    def empty(cls, sections: tuple[str, ...]) -> '_SizeAccount':
+        return cls({key: [] for key in sections}, {})
+
+class _SnapshotEnvelopeSizer:
+    """Exact compact-envelope size assembled from one measured fragment per candidate."""
+
+    def __init__(
+        self,
+        state: SurfaceState,
+        *,
+        budget: int,
+        text: str | None,
+        root: str | None,
+        continuation: str,
+        redact: Callable[[Any], Any] | None,
+    ) -> None:
+        self.state = state
+        self.redact = redact
+        self.continuation_len = _redacted_json_len(continuation, redact)
+        self.surface_len = 0
+        self.surface_title_len = 0
+        self.surface_url_len = 0
+        self.requested_len = _json_len(budget)
+        self.find_text_len = _redacted_json_len(text, redact) if text else 0
+        self.root_len = _redacted_json_len(root, redact) if root else 0
+        self.has_find = bool(text)
+        self.has_root = bool(root)
+        self.outer_surface_len = _json_len(state.id)
+        self.outer_revision_len = _json_len(state.revision)
+        self.outer_kind_len = _json_len('snapshot')
+
+    def set_page_identity(self, title: str, url: str) -> None:
+        self.surface_title_len = _redacted_json_len(title, self.redact)
+        self.surface_url_len = _redacted_json_len(url, self.redact)
+        self.surface_len = _dict_len([
+            ('id', _redacted_json_len(self.state.id, self.redact)),
+            ('adapter', _redacted_json_len(self.state.adapter, self.redact)),
+            ('kind', _redacted_json_len(self.state.kind, self.redact)),
+            ('title', self.surface_title_len),
+            ('url', self.surface_url_len),
+        ])
+
+    def _omitted_len(self, omitted: dict[str, int]) -> int:
+        return _dict_len([(key, _json_len(value)) for key, value in omitted.items()])
+
+    def _budget_len(self, estimated_tokens: int, *, exceeded: bool = False, note: bool = False) -> int:
+        entries = [
+            ('requested', self.requested_len),
+            ('estimated_tokens', _json_len(estimated_tokens)),
+        ]
+        if exceeded:
+            entries.append(('exceeded', _json_len(True)))
+        if note:
+            entries.append(('note', _redacted_json_len('snapshot projection exceeds the requested budget; use root= or a larger budget', self.redact)))
+        return _dict_len(entries)
+
+    def data_chars(
+        self,
+        account: _SizeAccount,
+        omitted: dict[str, int],
+        estimated_tokens: int,
+        *,
+        exceeded: bool = False,
+        note: bool = False,
+    ) -> int:
+        collection_items = []
+        for item in account.collections.values():
+            collection_items.append(item['base'] + item['fields_delta'] + item['sample_delta'])
+        entries = [('surface', self.surface_len)]
+        for key in ('breadcrumb', 'navigation', 'active_filters', 'active_sort', 'other_controls'):
+            if account.sections[key]:
+                entries.append((key, _list_len(account.sections[key])))
+        if collection_items:
+            entries.insert(5 if len(entries) > 5 else len(entries), ('collections', _list_len(collection_items)))
+        if self.has_find:
+            entries.append(('find', _dict_len([
+                ('text', self.find_text_len),
+                ('matches', _list_len(account.sections['find_matches'])),
+            ])))
+        if self.has_root:
+            entries.append(('root', self.root_len))
+        entries.append(('budget', self._budget_len(estimated_tokens, exceeded=exceeded, note=note)))
+        if omitted:
+            entries.append(('omitted', self._omitted_len(omitted)))
+            entries.append(('continuation', self.continuation_len))
+        return _dict_len(entries)
+
+    def envelope_chars(
+        self,
+        account: _SizeAccount,
+        omitted: dict[str, int],
+        estimated_tokens: int,
+        *,
+        exceeded: bool = False,
+        note: bool = False,
+    ) -> int:
+        return _dict_len([
+            ('surface', self.outer_surface_len),
+            ('revision', self.outer_revision_len),
+            ('kind', self.outer_kind_len),
+            ('data', self.data_chars(account, omitted, estimated_tokens, exceeded=exceeded, note=note)),
+        ])
+
+    def tokens(
+        self,
+        account: _SizeAccount,
+        omitted: dict[str, int],
+        *,
+        exceeded: bool = False,
+        note: bool = False,
+    ) -> int:
+        estimated = 0
+        while True:
+            chars = self.envelope_chars(account, omitted, estimated, exceeded=exceeded, note=note)
+            tokens = ceil(chars / TOKEN_CHARS)
+            if tokens == estimated:
+                return tokens
+            estimated = tokens
+
+
 def _find_score(tier: int, overlap: int, wanted_count: int) -> float:
     if tier >= 3:
         return 1.0
@@ -262,7 +483,7 @@ def _row_snippet(row_text: str, best_cell: str) -> str:
     return row_text[:240]
 
 
-def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, root: str | None = None, budget: int = DEFAULT_SNAPSHOT_BUDGET, view_service: Any = None, capabilities: dict[str, bool] | None = None, redact: Callable[[Any], Any] | None = None) -> dict[str, Any]:
+def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, root: str | None = None, budget: int = DEFAULT_SNAPSHOT_BUDGET, view_service: Any = None, capabilities: dict[str, bool] | None = None, redact: Callable[[Any], Any] | None = None, _legacy_budgeting: bool = False) -> dict[str, Any]:
     """Build relevance-ordered observation data and fit the complete compact envelope into budget."""
     if isinstance(budget, bool) or not isinstance(budget, int) or budget <= 0:
         raise ServerError("invalid_argument", "budget must be a positive integer")
@@ -315,7 +536,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         candidate = _Candidate(
             _priority(score.tier, score.bm25, attention, 1, current, order, 1),
             'navigation',
-            edge_public(edge),
+            _compact_navigation_payload(edge_public(edge)),
             boosted=bool(oracle and (oracle.edge(edge) or (backing is not None and oracle.element(backing)))),
         )
         if backing is not None:
@@ -328,10 +549,13 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         if not element.node_id or element.node_id in edge_nodes or element.role in static_roles:
             continue
         score = element_scores.get(element.id, Relevance())
-        payload = {
-            **control_descriptor(element, ref_for_element(state, element), capabilities=capabilities),
-            'enabled': element.enabled,
-        }
+        payload = _compact_control_payload(
+            {
+                **control_descriptor(element, ref_for_element(state, element), capabilities=capabilities),
+                'enabled': element.enabled,
+            },
+            element,
+        )
         candidate = _Candidate(
             _priority(score.tier, score.bm25, _attention(element), int(bool(element.enabled)), _current_signal(element), order, 2),
             'other_controls',
@@ -361,7 +585,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
                 'ref': ref_for_element(state, element),
                 'role': element.role,
                 'label': element.text,
-                'parent': element.context,
+                **({'parent': element.context} if element.context else {}),
                 'score': _find_score(score.tier, score.hits, len(query.terms)),
             }
             candidate = _Candidate(
@@ -431,7 +655,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
                 'ref': edge.ref,
                 'role': edge.role,
                 'label': edge.label,
-                'parent': ' / '.join(edge.parent_path),
+                **({'parent': ' / '.join(edge.parent_path)} if edge.parent_path else {}),
                 'score': _find_score(score.tier, score.hits, len(query.terms)),
             }
             candidate = _Candidate(
@@ -524,18 +748,12 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
                 'title': page.title,
                 'url': page.url,
             },
-            'breadcrumb': [],
-            'navigation': [],
-            'active_filters': [],
-            'active_sort': [],
-            'collections': [],
-            'other_controls': [],
         }
         if text:
             data['find'] = {'text': text, 'matches': []}
         if root:
             data['root'] = root
-        data['budget'] = {'requested': budget, 'estimated_tokens': 0, 'exceeded': False}
+        data['budget'] = {'requested': budget, 'estimated_tokens': 0}
         return data
 
     # Fast path: when the complete response fits, keep it intact and omit all omission/continuation metadata.
@@ -552,6 +770,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     )]
     if text:
         full_data['find']['matches'] = [candidate.value for candidate in ranked if candidate.section == 'find_matches']
+    _drop_empty_snapshot_sections(full_data)
     full_tokens = _estimate(state, full_data, redact)
     if full_tokens <= budget:
         return full_data
@@ -620,12 +839,15 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     )
     continuation = 'Use snapshot(budget=...) or snapshot(root=...) to see more; use find(text=...) to search.'
 
-    def refresh_omitted() -> None:
-        omitted = {
+    def omitted_counts() -> dict[str, int]:
+        return {
             key: totals[key] - included[key]
             for key in omission_order
             if totals[key] - included[key] > 0
         }
+
+    def refresh_omitted() -> None:
+        omitted = omitted_counts()
         if omitted:
             data['omitted'] = omitted
             data['continuation'] = continuation
@@ -633,8 +855,45 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
             data.pop('omitted', None)
             data.pop('continuation', None)
 
+    sizer = _SnapshotEnvelopeSizer(state, budget=budget, text=text, root=root, continuation=continuation, redact=redact)
+    sizer.set_page_identity(page.title, page.url)
+    account = _SizeAccount.empty(omission_order)
+    fragment_sizes: dict[int, int] = {}
+
+    def fragment_size(candidate: _Candidate) -> int:
+        ident = id(candidate)
+        if ident not in fragment_sizes:
+            size = _redacted_json_len(candidate.value, redact)
+            if candidate.section == 'fields':
+                size -= len('[]')
+            elif candidate.section == 'sample_rows':
+                size -= len('null')
+            fragment_sizes[ident] = size
+        return fragment_sizes[ident]
+
+    def account_add(candidate: _Candidate) -> None:
+        size = fragment_size(candidate)
+        if candidate.section == 'collections' and candidate.collection is not None:
+            account.collections[candidate.collection] = {'base': size, 'fields_delta': 0, 'sample_delta': 0}
+        elif candidate.section == 'fields' and candidate.collection is not None:
+            account.collections[candidate.collection]['fields_delta'] += size
+        elif candidate.section == 'sample_rows' and candidate.collection is not None:
+            account.collections[candidate.collection]['sample_delta'] += size
+        else:
+            account.sections[candidate.section].append(size)
+
+    def account_remove(candidate: _Candidate) -> None:
+        if candidate.section == 'collections' and candidate.collection is not None:
+            del account.collections[candidate.collection]
+        elif candidate.section == 'fields' and candidate.collection is not None:
+            account.collections[candidate.collection]['fields_delta'] -= fragment_size(candidate)
+        elif candidate.section == 'sample_rows' and candidate.collection is not None:
+            account.collections[candidate.collection]['sample_delta'] -= fragment_size(candidate)
+        else:
+            account.sections[candidate.section].pop()
+
     data = base_data()
-    minimum_exceeded = _estimate(state, data, redact) > budget
+    minimum_exceeded = (_estimate(state, data, redact) if _legacy_budgeting else sizer.tokens(account, {})) > budget
 
     def attach(candidate: _Candidate):
         section = candidate.section
@@ -651,11 +910,29 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         if section == 'find_matches':
             target = data['find']['matches']
         else:
-            target = data[section]
+            target = data.setdefault(section, [])
         target.append(candidate.value)
-        return target.pop
+
+        def undo() -> None:
+            target.pop()
+            if section != 'find_matches' and not target:
+                data.pop(section, None)
+
+        return undo
 
     def rebuild_output() -> None:
+        # Collection summaries are shared mutable objects. Incremental packing does not attach details
+        # during candidate selection, so rebuild must reconstruct that nested state exactly from the
+        # accepted detail candidates rather than merely copying the top-level summary references.
+        for summary in summaries.values():
+            summary['fields'] = []
+            summary['sample_row'] = None
+        for candidate in accepted:
+            if candidate.section == 'fields' and candidate.collection is not None:
+                summaries[candidate.collection]['fields'] = candidate.value
+            elif candidate.section == 'sample_rows' and candidate.collection is not None:
+                summaries[candidate.collection]['sample_row'] = candidate.value
+
         def ordered(section: str) -> list[Any]:
             return [c.value for c in sorted(
                 (c for c in accepted if c.section == section), key=lambda c: (not c.boosted, c.priority[5])
@@ -678,10 +955,12 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
             break
         if candidate.section in {'fields', 'sample_rows'} and candidate.collection not in accepted_collections:
             continue
-        undo = attach(candidate)
+        undo = attach(candidate) if _legacy_budgeting else None
         included[candidate.section] += candidate.count
-        refresh_omitted()
-        tokens = _estimate(state, data, redact)
+        account_add(candidate)
+        if _legacy_budgeting:
+            refresh_omitted()
+        tokens = _estimate(state, data, redact) if _legacy_budgeting else sizer.tokens(account, omitted_counts())
         if tokens <= budget:
             accepted.append(candidate)
             if candidate.section == 'collections' and candidate.collection is not None:
@@ -689,8 +968,10 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
             if candidate.section == 'find_matches' and id(candidate) in projections:
                 accepted_projections.add(projections[id(candidate)])
             continue
-        undo()
+        if undo is not None:
+            undo()
         included[candidate.section] -= candidate.count
+        account_remove(candidate)
         duplicate_with_projection = (
             candidate.section in {'navigation', 'other_controls'}
             and id(candidate) in projections
@@ -701,10 +982,15 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
 
     rebuild_output()
     refresh_omitted()
-    tokens = _estimate(state, data, redact)
+    _drop_empty_snapshot_sections(data)
+    tokens = sizer.tokens(account, omitted_counts())
     exceeded = tokens > budget
-    data['budget']['exceeded'] = exceeded
+    data['budget']['estimated_tokens'] = tokens
     if exceeded:
+        data['budget']['exceeded'] = True
         data['budget']['note'] = 'snapshot projection exceeds the requested budget; use root= or a larger budget'
-        _estimate(state, data, redact)
+    if _legacy_budgeting or exceeded:
+        data['budget']['estimated_tokens'] = _estimate(state, data, redact)
+    elif data['budget'].get('exceeded') is False:
+        data['budget'].pop('exceeded', None)
     return data

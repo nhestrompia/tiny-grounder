@@ -431,6 +431,13 @@ def test_done_schema_correction_and_field_errors(mcp_client, fixture_server):
     assert any(error["path"] == "$.extra" for error in errors)
 
 
+
+def test_done_compat_explicit_null_result_does_not_conflict_with_answer(mcp_client):
+    result = call(mcp_client, "done", {"result": None, "answer": "42"})
+    assert "error" not in result, result
+    assert result["data"]["result"] == {"type": "answered", "value": "42"}
+
+
 def test_query_population_metadata_and_missing_advertised_last_page(mcp_client, fixture_server):
     opened = open_page(mcp_client, f"{fixture_server}/collection_multipage_page1.html")
     result = call(mcp_client, "query", {

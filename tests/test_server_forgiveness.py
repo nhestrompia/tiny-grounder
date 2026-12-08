@@ -145,7 +145,7 @@ def test_conflicting_embedded_and_explicit_operators_are_rejected():
 
 def test_read_rows_natural_sort_and_string_projection_are_interpreted(web_core, nav_server):
     web_core.open(f"{nav_server}/skin")
-    out = web_core.read_rows("Products", columns="Name", sort={"Price": "desc"}, limit=1)
+    out = web_core.read_rows("Products", columns="Name", sort={"Price": "desc"}, limit=1, detail="full")
     assert "error" not in out, out
     assert "normalized_plan" not in out
     assert out["data"]["scope"]["columns"] == ["name"]
@@ -164,7 +164,7 @@ def test_conflicting_sort_column_spellings_are_rejected():
 
 def test_single_where_triple_and_sort_pair_are_interpreted(web_core, nav_server):
     web_core.open(f"{nav_server}/skin")
-    out = web_core.read_rows("Products", where=["Price", "<", 20], sort=["Price", "desc"], limit=1)
+    out = web_core.read_rows("Products", where=["Price", "<", 20], sort=["Price", "desc"], limit=1, detail="full")
     assert "error" not in out, out
     assert "normalized_plan" not in out
     assert out["data"]["filters"] == [{"column": "price", "op": "lt", "value": 20}]

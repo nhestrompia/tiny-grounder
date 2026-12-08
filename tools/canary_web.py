@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import tempfile
 from collections import Counter
@@ -21,11 +22,11 @@ TASKS = (
     Task("wa-204", "web", "shopping-admin", "Find the latest completed order and extract sorted line items"),
     Task("wa-269", "web", "shopping", "Open a category and apply a price filter"),
     Task("wa-238", "web", "shopping", "Find the priciest item in a nested category"),
-    Task("web-gitlab-issues", "web", "GitLab", "Filter issues and extract multiple rows", "pending"),
-    Task("web-gitlab-project", "web", "GitLab", "Look up metadata across project tabs", "pending"),
-    Task("web-reddit-posts", "web", "Reddit", "Find posts by community and sort order", "pending"),
-    Task("web-reddit-thread", "web", "Reddit", "Extract replies from a nested comment thread", "pending"),
-    Task("web-map-route", "web", "Map", "Find a route and read its distance and duration", "pending"),
+    Task("web-gitlab-issues", "web", "GitLab", "Filter issues and extract multiple rows", "not-live-verified"),
+    Task("web-gitlab-project", "web", "GitLab", "Look up metadata across project tabs", "not-live-verified"),
+    Task("web-reddit-posts", "web", "Reddit", "Find posts by community and sort order", "not-live-verified"),
+    Task("web-reddit-thread", "web", "Reddit", "Extract replies from a nested comment thread", "not-live-verified"),
+    Task("web-map-route", "web", "Map", "Find a route and read its distance and duration", "not-live-verified"),
 )
 ACTIVE_IDS = {int(task.id.removeprefix("wa-")) for task in TASKS if task.status == "ready"}
 
@@ -78,6 +79,19 @@ def load_configs(root: Path, ids: set[int]) -> dict[int, dict[str, Any]]:
     raise ValueError("a development task is absent from the WebArena configs")
 
 
+def terminal_prompts(intent: str, kind: str, schema: str) -> tuple[str, str]:
+    answer_shape = (
+        f"a JSON object containing task_type ({kind}), status (SUCCESS if complete), "
+        f"retrieved_data (schema: {schema}), and error_details (null if complete)"
+    )
+    result_prompt = (
+        f"{intent}\n\nCall done(result={{\"answered\": ...}}) where the answered value is "
+        f"{answer_shape}."
+    )
+    legacy_prompt = f"{intent}\n\nCall done(answer=...) with {answer_shape}."
+    return result_prompt, legacy_prompt
+
+
 def canonical_value(value: Any) -> Any:
     if isinstance(value, str):
         return " ".join(value.split()).casefold()
@@ -97,7 +111,7 @@ def response_matches(attempt: Attempt, config: dict[str, Any]) -> bool:
     expected = config["expected"]
     if not attempt.done or not isinstance(response, dict) or "retrieved_data" not in response:
         return False
-    if any(response.get(key) != expected[key] for key in ("task_type", "status")):
+    if any(token(response.get(key)) != token(expected[key]) for key in ("task_type", "status")):
         return False
     actual, gold = response["retrieved_data"], expected["retrieved_data"]
     if gold is None:
@@ -207,6 +221,367 @@ def rating_limited_reviews(page) -> list[str]:
     raise Unavailable("Storefront review pagination exceeded the oracle limit.")
 
 
+
+def origin(url: str) -> str:
+    parts = urlsplit(url)
+    return urlunsplit((parts.scheme, parts.netloc, "", "", ""))
+
+
+def custom_site_urls() -> dict[str, str]:
+    """Resolve custom local-site roots when a run starts, not when the module is imported."""
+    return {
+        "gitlab": os.environ.get("CANARY_GITLAB_URL", "http://localhost:8023").rstrip("/"),
+        "reddit": os.environ.get("CANARY_REDDIT_URL", "http://localhost:9999").rstrip("/"),
+        "map": os.environ.get("CANARY_MAP_URL", "http://localhost:3000").rstrip("/"),
+    }
+
+
+def custom_envelope(data: Any) -> dict[str, Any]:
+    return {"task_type": "retrieve", "status": "SUCCESS", "retrieved_data": data, "error_details": None}
+
+
+def token(value: Any) -> str:
+    return str(value or "").casefold()
+
+
+def custom_response_matches(attempt: Attempt, expected: dict[str, Any]) -> bool:
+    response = attempt.answer if isinstance(attempt.answer, dict) else parse_answer(
+        attempt.answer if isinstance(attempt.answer, str) else "",
+    )
+    if not attempt.done or not isinstance(response, dict):
+        return False
+    if token(response.get("task_type")) != token(expected.get("task_type")):
+        return False
+    if token(response.get("status")) != token(expected.get("status")):
+        return False
+    actual = response.get("retrieved_data")
+    wanted = expected.get("retrieved_data")
+    if isinstance(actual, dict) and isinstance(wanted, dict) and "duration_minutes" in wanted:
+        if set(actual) != set(wanted):
+            return False
+        try:
+            numeric = (
+                abs(float(actual.get("distance_value")) - float(wanted["distance_value"])) <= 0.2,
+                abs(float(actual.get("duration_minutes")) - float(wanted["duration_minutes"])) <= 1.0,
+            )
+        except (TypeError, ValueError):
+            return False
+        return all(numeric) and token(actual.get("distance_unit")) == token(wanted.get("distance_unit"))
+    return canonical_value(actual) == canonical_value(wanted)
+
+
+def links(page, scope: str = "main") -> list[tuple[str, str]]:
+    root = page.locator(scope).first
+    if not root.count():
+        return []
+    raw = root.evaluate(
+        """node => Array.from(node.querySelectorAll('a[href]')).map(a => [a.href, (a.innerText || a.textContent || '').trim()])"""
+    )
+    return [(str(href), " ".join(str(text).split())) for href, text in raw]
+
+
+def gitlab_project_link(page) -> tuple[str, str]:
+    forbidden = {"explore", "help", "users", "dashboard", "admin", "search", "user"}
+    for scope in ("main ul.projects-list", "main .projects-list", "main"):
+        for href, text in links(page, scope):
+            parts = [part for part in urlsplit(href).path.split("/") if part]
+            if len(parts) == 2 and parts[0] not in forbidden and text:
+                return "/".join(parts), text
+    raise Unavailable("GitLab Explore did not expose a public project link in the projects list.")
+
+
+def first_gitlab_project(page) -> tuple[str, str]:
+    base = custom_site_urls()["gitlab"]
+    visit(page, f"{base}/explore/projects")
+    return gitlab_project_link(page)
+
+
+def gitlab_project_title(page, project: str, fallback: str) -> str:
+    base = custom_site_urls()["gitlab"]
+    visit(page, f"{base}/{project}")
+    heading = page.locator("main h1, .project-title h1, h1").first
+    title = " ".join((heading.text_content() or "").split()) if heading.count() else ""
+    return title or fallback
+
+
+def gitlab_issue_titles(page) -> list[str]:
+    scope = page.locator("main .issues-list, main .content-list, main").first
+    anchors = scope.locator("a[href*='/-/issues/']").all() if scope.count() else []
+    titles = []
+    for anchor in anchors:
+        href = anchor.get_attribute("href") or ""
+        path = urlsplit(href).path
+        if "#notes" in href or not re.search(r"/-/issues/\d+$", path):
+            continue
+        text = " ".join((anchor.text_content() or "").split())
+        if text and text not in titles:
+            titles.append(text)
+    return titles
+
+
+def gitlab_issues_expected(page) -> dict[str, Any]:
+    base = custom_site_urls()["gitlab"]
+    project, listed_title = first_gitlab_project(page)
+    project_title = gitlab_project_title(page, project, listed_title)
+    visit(page, f"{base}/{project}/-/issues?scope=all&sort=created_desc")
+    titles = gitlab_issue_titles(page)
+    if len(titles) < 3:
+        raise Unavailable("The first GitLab project does not expose three issue title links.")
+    return {"project": project, "project_title": project_title, "issue_titles": titles[:3]}
+
+
+def gitlab_project_expected(page) -> dict[str, Any]:
+    project, listed_title = first_gitlab_project(page)
+    title = gitlab_project_title(page, project, listed_title)
+    branch = ""
+    for href, _text in links(page, "main"):
+        marker = f"/{project}/-/tree/"
+        path = urlsplit(href).path
+        if marker in path:
+            branch = path.split(marker, 1)[1].strip("/").split("/", 1)[0]
+            break
+    body = " ".join((page.locator("main").inner_text() or "").split()) if page.locator("main").count() else ""
+    if not branch:
+        match = re.search(r"\bdefault branch\s+([A-Za-z0-9_.\-/]+)", body, re.I)
+        branch = match[1] if match else ""
+    if not title or not branch:
+        raise Unavailable("The first GitLab project did not expose its title and default branch.")
+    return {"project": project, "project_title": title, "default_branch": branch}
+
+
+def reddit_forum_links(page) -> list[str]:
+    forums = []
+    for scope in ("main .forum-list", "main table", "main"):
+        for href, _text in links(page, scope):
+            match = re.fullmatch(r"/f/([A-Za-z0-9_]+)", urlsplit(href).path)
+            if match and match[1] != "all" and match[1] not in forums:
+                forums.append(match[1])
+        if forums:
+            return forums
+    return []
+
+
+def first_reddit_forum(page) -> str:
+    base = custom_site_urls()["reddit"]
+    visit(page, f"{base}/forums")
+    forums = reddit_forum_links(page)
+    if not forums:
+        visit(page, f"{base}/forums/by_category")
+        forums = reddit_forum_links(page)
+    if not forums:
+        raise Unavailable("Postmill did not expose a forum directory row.")
+    return forums[0]
+
+
+def submission_rows(page) -> list[dict[str, str]]:
+    rows = []
+    for row in page.locator("main .submission-row, .submission-list .submission-row").all():
+        link = row.locator("a.submission-link, .submission-title a").first
+        if not link.count():
+            continue
+        title = " ".join((link.text_content() or "").split())
+        href = ""
+        # Link submissions use `.submission-link` for the external destination. The thread oracle needs
+        # the local comments/permalink URL instead, so prefer explicit local permalink anchors in page order.
+        for anchor in row.locator("a").all():
+            candidate = anchor.get_attribute("href") or ""
+            if candidate.startswith("/f/") and "/user/" not in candidate:
+                href = candidate
+                break
+        if not href:
+            candidate = link.get_attribute("href") or ""
+            href = candidate if candidate.startswith("/") else ""
+        author = row.locator(".submission-user, .submission-author, a[href^='/user/']").first
+        author_text = " ".join((author.text_content() or "").split()) if author.count() else ""
+        if title:
+            rows.append({"title": title, "author": author_text, "href": href})
+    return rows
+
+
+def reddit_posts_expected(page) -> dict[str, Any]:
+    base = custom_site_urls()["reddit"]
+    forum = first_reddit_forum(page)
+    visit(page, f"{base}/f/{forum}/new")
+    rows = submission_rows(page)
+    if len(rows) < 3:
+        raise Unavailable("The first Postmill forum does not expose three submissions.")
+    return {"forum": forum, "posts": [{"title": row["title"], "author": row["author"]} for row in rows[:3]]}
+
+
+def comment_rows(page, body_chars: int = 200) -> list[dict[str, str]]:
+    comments = []
+    for node in page.locator("main .comment, .comments .comment").all():
+        author = node.locator(".comment-user, .comment-author, a[href^='/user/']").first
+        body = node.locator(".comment-body, .comment-text, .formatted").first
+        author_text = " ".join((author.text_content() or "").split()) if author.count() else ""
+        body_text = " ".join((body.text_content() or "").split()) if body.count() else ""
+        if author_text and body_text:
+            comments.append({"author": author_text, "body_prefix": body_text[:body_chars]})
+    return comments
+
+
+def reddit_thread_expected(page) -> dict[str, Any]:
+    base = custom_site_urls()["reddit"]
+    forum = first_reddit_forum(page)
+    visit(page, f"{base}/f/{forum}/new")
+    rows = submission_rows(page)
+    if not rows:
+        raise Unavailable("The first Postmill forum does not expose a submission.")
+    href = rows[0]["href"]
+    if href.startswith("/"):
+        href = base + href
+    visit(page, href)
+    comments = comment_rows(page)
+    if len(comments) < 3:
+        raise Unavailable("The first Postmill thread does not expose at least three comments.")
+    return {"forum": forum, "post_title": rows[0]["title"], "comments": comments[:3]}
+
+
+CMU = (40.4442, -79.9427)
+CATHEDRAL = (40.4444, -79.9532)
+MAP_ENGINE = "fossgis_osrm_car"
+
+
+def parse_duration_minutes(text: str) -> float | None:
+    clock = re.search(r"\b(\d+):(\d{2})\b", text)
+    if clock:
+        return float(int(clock[1]) * 60 + int(clock[2]))
+    hours = re.search(r"\b(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours)\b", text, re.I)
+    minutes = re.search(r"\b(\d+(?:\.\d+)?)\s*(?:min|mins|minute|minutes)\b", text, re.I)
+    if hours or minutes:
+        return (float(hours[1]) * 60 if hours else 0.0) + (float(minutes[1]) if minutes else 0.0)
+    return None
+
+
+def parse_distance(text: str) -> tuple[float, str] | None:
+    match = re.search(r"\b(\d+(?:\.\d+)?)\s*(km|m|mi|ft)\b", text, re.I)
+    if not match:
+        return None
+    return float(match[1]), match[2].casefold()
+
+
+def parse_directions_text(text: str) -> dict[str, Any] | None:
+    compact = " ".join(text.split())
+    distance = parse_distance(compact)
+    duration = parse_duration_minutes(compact)
+    if distance is None or duration is None:
+        return None
+    return {"distance_value": distance[0], "distance_unit": distance[1], "duration_minutes": duration}
+
+
+def map_route_expected(page) -> dict[str, Any]:
+    base = custom_site_urls()["map"]
+    route = f"{CMU[0]},{CMU[1]};{CATHEDRAL[0]},{CATHEDRAL[1]}"
+    visit(page, f"{base}/directions?engine={MAP_ENGINE}&route={route}")
+    container = page.locator("#sidebar_content, .directions, .routing-panel, main").first
+    try:
+        container.wait_for(state="visible", timeout=10_000)
+    except Exception as exc:
+        raise Unavailable("The local map did not render a directions result container.") from exc
+    parsed = parse_directions_text(container.inner_text() or "")
+    if parsed is None:
+        raise Unavailable("The local map did not expose a parseable route distance and duration.")
+    return parsed
+
+
+def schema(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
+
+
+STRING = {"type": "string"}
+NUMBER = {"type": "number"}
+CUSTOM_SCHEMAS = {
+    "web-gitlab-issues": schema({
+        "project": STRING, "project_title": STRING,
+        "issue_titles": {"type": "array", "items": STRING, "minItems": 3, "maxItems": 3},
+    }, ["project", "project_title", "issue_titles"]),
+    "web-gitlab-project": schema({"project": STRING, "project_title": STRING, "default_branch": STRING},
+                                 ["project", "project_title", "default_branch"]),
+    "web-reddit-posts": schema({
+        "forum": STRING,
+        "posts": {"type": "array", "minItems": 3, "maxItems": 3,
+                  "items": schema({"title": STRING, "author": STRING}, ["title", "author"])},
+    }, ["forum", "posts"]),
+    "web-reddit-thread": schema({
+        "forum": STRING, "post_title": STRING,
+        "comments": {"type": "array", "minItems": 3, "maxItems": 3,
+                     "items": schema({"author": STRING, "body_prefix": STRING}, ["author", "body_prefix"])},
+    }, ["forum", "post_title", "comments"]),
+    "web-map-route": schema({"distance_value": NUMBER, "distance_unit": STRING, "duration_minutes": NUMBER},
+                            ["distance_value", "distance_unit", "duration_minutes"]),
+}
+
+CUSTOM_WEB = {
+    "web-gitlab-issues": {
+        "site": "gitlab", "start": "/explore/projects", "oracle": gitlab_issues_expected,
+        "intent": "Open the first public project row in the GitLab Explore projects list, open its issues sorted by newest first, "
+                  "and report exactly these keys: project (namespace/path), project_title, and issue_titles (exactly the first three issue title texts).",
+    },
+    "web-gitlab-project": {
+        "site": "gitlab", "start": "/explore/projects", "oracle": gitlab_project_expected,
+        "intent": "Open the first public project row in the GitLab Explore projects list and report exactly these keys: "
+                  "project (namespace/path), project_title, and default_branch.",
+    },
+    "web-reddit-posts": {
+        "site": "reddit", "start": "/forums", "oracle": reddit_posts_expected,
+        "intent": "Open the first forum directory row on the Postmill forums page (not /f/all), choose the New sort, and report exactly "
+                  "these keys: forum and posts. posts must contain exactly the first three rows, each with title and author.",
+    },
+    "web-reddit-thread": {
+        "site": "reddit", "start": "/forums", "oracle": reddit_thread_expected,
+        "intent": "Open the first forum directory row on the Postmill forums page (not /f/all), choose New, open the first post, and report exactly "
+                  "these keys: forum, post_title, and comments. comments must contain exactly the first three comments in page order, each with author and body_prefix "
+                  "(the normalized whitespace body prefix, maximum 200 characters).",
+    },
+    "web-map-route": {
+        "site": "map", "start": "/", "oracle": map_route_expected,
+        "intent": f"Use the pinned driving route engine {MAP_ENGINE} from coordinates {CMU[0]},{CMU[1]} to {CATHEDRAL[0]},{CATHEDRAL[1]} "
+                  "(Carnegie Mellon University to Cathedral of Learning). Report exactly distance_value, distance_unit, and duration_minutes. "
+                  "Convert H:MM or hours/minutes text to decimal minutes.",
+    },
+}
+
+
+@contextmanager
+def prepare_custom_web(task: Task):
+    from playwright.sync_api import Error, sync_playwright
+
+    spec = CUSTOM_WEB[task.id]
+    base = custom_site_urls()[spec["site"]]
+    start_url = base + spec["start"]
+    schema = json.dumps(CUSTOM_SCHEMAS[task.id], separators=(",", ":"))
+    prompt, prompt_answer = terminal_prompts(spec["intent"], "retrieve", schema)
+    with tempfile.TemporaryDirectory(prefix="canary-web-") as temp, sync_playwright() as playwright:
+        try:
+            browser = playwright.chromium.launch(headless=True)
+        except Error as exc:
+            raise Unavailable("Install the repo's Playwright Chromium to run the web canary.") from exc
+        try:
+            context = browser.new_context()
+            page = context.new_page()
+            visit(page, start_url)
+            expected_data = spec["oracle"](page)
+            expected = custom_envelope(expected_data)
+            visit(page, start_url)
+            storage = Path(temp) / "state.json"
+            context.storage_state(path=storage)
+
+            def verify(attempt: Attempt) -> bool:
+                return custom_response_matches(attempt, expected)
+
+            def oracle() -> Attempt:
+                return Attempt(answer=expected, final_url=page.url, done=True)
+
+            negative = {"task_type": "retrieve", "status": "SUCCESS", "retrieved_data": None, "error_details": None}
+            yield Prepared(
+                prompt, verify, oracle, "live-custom", start_url=start_url, storage_state=storage,
+                start_attempt=Attempt(answer=negative, final_url=page.url, done=True), prompt_answer=prompt_answer,
+                allowed_origins=(origin(base),),
+            )
+        finally:
+            browser.close()
+
+
 LIVE_RETRIEVAL = {25: ("live-reviews", rating_limited_reviews), 43: ("live-grid", search_terms)}
 
 
@@ -214,6 +589,10 @@ LIVE_RETRIEVAL = {25: ("live-reviews", rating_limited_reviews), 43: ("live-grid"
 def prepare_web(task: Task, root: Path, *, oracle_setup: Callable[[Path, dict[str, Any], Any], Path | None] | None = None):
     from playwright.sync_api import Error, sync_playwright
 
+    if task.id in CUSTOM_WEB:
+        with prepare_custom_web(task) as prepared:
+            yield prepared
+        return
     tid = int(task.id.removeprefix("wa-"))
     if tid not in ACTIVE_IDS:
         raise ValueError("task is not on the web canary allowlist")
@@ -236,10 +615,7 @@ def prepare_web(task: Task, root: Path, *, oracle_setup: Callable[[Path, dict[st
     oracle_kind, read_live = LIVE_RETRIEVAL.get(tid, ("source-answer", None))
     kind = evaluator["expected"]["task_type"]
     schema = json.dumps(evaluator["results_schema"], separators=(",", ":"))
-    prompt = (
-        f"{config['intent']}\n\nCall done(answer=...) with a JSON object containing task_type ({kind}), "
-        f"status (SUCCESS if complete), retrieved_data (schema: {schema}), and error_details (null if complete)."
-    )
+    prompt, prompt_answer = terminal_prompts(config["intent"], kind, schema)
     with tempfile.TemporaryDirectory(prefix="canary-web-") as temp, sync_playwright() as playwright:
         try:
             browser = playwright.chromium.launch(headless=True)
@@ -275,6 +651,7 @@ def prepare_web(task: Task, root: Path, *, oracle_setup: Callable[[Path, dict[st
                 start_url=start_url, storage_state=storage,
                 start_attempt=Attempt(answer=negative, final_url=page.url, done=True),
                 relevance_oracle=oracle_setup(Path(temp), config, page) if oracle_setup else None,
+                prompt_answer=prompt_answer, allowed_origins=(origin(SITES[site]["url"]),),
             )
         finally:
             browser.close()

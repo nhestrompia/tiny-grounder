@@ -12,6 +12,42 @@ final class OutlineNode: NSObject {
     }
 }
 
+/// Two visually distinct hit regions drawn inside one custom view. The regions are intentionally
+/// not separate accessibility elements, so coordinate vision is the only way to choose between them.
+final class IconCanvas: NSView {
+    var onSelect: ((String) -> Void)?
+
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        NSColor.controlBackgroundColor.setFill()
+        dirtyRect.fill()
+        drawBadge(at: NSPoint(x: 24, y: 28), label: "GRID", color: .systemBlue)
+        drawBadge(at: NSPoint(x: 96, y: 28), label: "PULSE", color: .systemPurple)
+    }
+
+    func drawBadge(at point: NSPoint, label: String, color: NSColor) {
+        let rect = NSRect(x: point.x, y: point.y, width: 56, height: 56)
+        color.setFill()
+        NSBezierPath(ovalIn: rect).fill()
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 9, weight: .bold),
+            .foregroundColor: NSColor.white,
+        ]
+        label.draw(in: rect.insetBy(dx: 5, dy: 20), withAttributes: attributes)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if NSRect(x: 24, y: 28, width: 56, height: 56).contains(point) {
+            onSelect?("grid")
+        } else if NSRect(x: 96, y: 28, width: 56, height: 56).contains(point) {
+            onSelect?("pulse")
+        }
+    }
+}
+
 final class FixtureController: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSOutlineViewDataSource {
     let window: NSWindow
     let textField = NSTextField()
@@ -20,6 +56,8 @@ final class FixtureController: NSObject, NSTableViewDataSource, NSTableViewDeleg
     let radioB = NSButton(radioButtonWithTitle: "Choice Beta", target: nil, action: nil)
     let popup = NSPopUpButton()
     let statusLabel = NSTextField(labelWithString: "Status: initial")
+    let iconWindow: NSWindow
+    let iconStatusLabel = NSTextField(labelWithString: "Icon status: initial")
     let tableView = NSTableView()
     let outlineView = NSOutlineView()
     let rows = (1...50).map { index in (name: "Fixture row \(index)", value: index) }
@@ -30,13 +68,20 @@ final class FixtureController: NSObject, NSTableViewDataSource, NSTableViewDeleg
 
     override init() {
         window = NSWindow(
-            contentRect: NSRect(x: 160, y: 160, width: 700, height: 620),
+            contentRect: NSRect(x: 40, y: 160, width: 620, height: 620),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        iconWindow = NSWindow(
+            contentRect: NSRect(x: 700, y: 220, width: 500, height: 180),
+            styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
         )
         super.init()
         configureWindow()
+        configureIconWindow()
     }
 
     func configureWindow() {
@@ -158,6 +203,77 @@ final class FixtureController: NSObject, NSTableViewDataSource, NSTableViewDeleg
         (item as? OutlineNode)?.title
     }
 
+    func configureIconWindow() {
+        iconWindow.title = "GrounderFixture Icons"
+        iconWindow.isReleasedWhenClosed = false
+        // Subview (and therefore AX traversal) order is canonical, while each frame uses a different visual
+        // position. No control receives AXHelp or an accessibility label: these are true unnamed-icon cases.
+        let symbols = [
+            ("bold", "bold"),
+            ("brush", "paintbrush"),
+            ("star", "star"),
+            ("tag", "tag"),
+            ("share", "square.and.arrow.up"),
+            ("archive", "archivebox"),
+        ]
+        let visualPositions = ["share": 0, "bold": 1, "archive": 2, "star": 3, "brush": 4, "tag": 5]
+        let buttons = NSView()
+        buttons.translatesAutoresizingMaskIntoConstraints = false
+        for (index, item) in symbols.enumerated() {
+            let button = NSButton(title: "", target: self, action: #selector(iconButtonAction(_:)))
+            button.image = NSImage(systemSymbolName: item.1, accessibilityDescription: nil)
+            button.image?.accessibilityDescription = nil
+            button.isBordered = false
+            button.tag = index
+            button.setAccessibilityLabel(nil)
+            button.translatesAutoresizingMaskIntoConstraints = false
+            buttons.addSubview(button)
+            let position = CGFloat(visualPositions[item.0] ?? index)
+            NSLayoutConstraint.activate([
+                button.leadingAnchor.constraint(equalTo: buttons.leadingAnchor, constant: position * 44),
+                button.topAnchor.constraint(equalTo: buttons.topAnchor),
+                button.widthAnchor.constraint(equalToConstant: 32),
+                button.heightAnchor.constraint(equalToConstant: 32),
+            ])
+        }
+        buttons.widthAnchor.constraint(equalToConstant: 6 * 44).isActive = true
+        buttons.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        let canvas = IconCanvas()
+        canvas.frame = NSRect(x: 0, y: 0, width: 170, height: 90)
+        canvas.onSelect = { [weak self] key in self?.performIconAction(key) }
+        let canvasWrap = NSStackView(views: [canvas])
+        canvas.widthAnchor.constraint(equalToConstant: 170).isActive = true
+        canvas.heightAnchor.constraint(equalToConstant: 90).isActive = true
+        let stack = NSStackView(views: [buttons, canvasWrap, iconStatusLabel])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        let content = NSView()
+        content.addSubview(stack)
+        iconWindow.contentView = content
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 16),
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+        ])
+    }
+
+    func performIconAction(_ key: String) {
+        iconStatusLabel.stringValue = "Icon status: \(key)-done"
+    }
+
+    @objc func iconButtonAction(_ sender: NSButton) {
+        let keys = ["bold", "brush", "star", "tag", "share", "archive"]
+        guard sender.tag >= 0 && sender.tag < keys.count else { return }
+        performIconAction(keys[sender.tag])
+    }
+
+    @objc func iconMenuAction(_ sender: NSMenuItem) {
+        if let key = sender.representedObject as? String {
+            performIconAction(key)
+        }
+    }
+
     @objc func openSheet() {
         let sheet = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 320, height: 130),
@@ -209,6 +325,7 @@ final class FixtureApplicationDelegate: NSObject, NSApplicationDelegate {
         configureMenus()
         controller.window.center()
         controller.window.makeKeyAndOrderFront(nil)
+        controller.iconWindow.makeKeyAndOrderFront(nil)
         NSApplication.shared.activate(ignoringOtherApps: true)
         controller.window.makeFirstResponder(controller.textField)
     }
@@ -229,6 +346,15 @@ final class FixtureApplicationDelegate: NSObject, NSApplicationDelegate {
         let openSheetItem = NSMenuItem(title: "Open Fixture Sheet", action: #selector(FixtureController.openSheet), keyEquivalent: "")
         openSheetItem.target = controller
         fixtureMenu.addItem(openSheetItem)
+        for (title, key) in [
+            ("Icon Bold", "bold"), ("Icon Brush", "brush"), ("Icon Star", "star"), ("Icon Tag", "tag"),
+            ("Icon Share", "share"), ("Icon Archive", "archive"), ("Icon Grid", "grid"), ("Icon Pulse", "pulse"),
+        ] {
+            let item = NSMenuItem(title: title, action: #selector(FixtureController.iconMenuAction(_:)), keyEquivalent: "")
+            item.target = controller
+            item.representedObject = key
+            fixtureMenu.addItem(item)
+        }
         fixtureItem.submenu = fixtureMenu
         mainMenu.addItem(fixtureItem)
         NSApplication.shared.mainMenu = mainMenu

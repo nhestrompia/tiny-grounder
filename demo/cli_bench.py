@@ -61,8 +61,8 @@ FOREIGN_NOTE = "foreign_tools"
 RANKED_CONFIGS = ("top20", "find", "find+top20", "find+observe")  # configs whose behaviour depends on the ranker
 GROUNDER_MCP_CONFIG = "grounder-mcp"
 GROUNDER_MCP_TOOLS = {  # what grounder-mcp exposes per --profile; the prompt names exactly these
-    "full": ("snapshot", "open", "act", "read_rows", "find", "run", "done"),
-    "small": ("snapshot", "open", "act", "read_rows", "find", "done"),
+    "full": ("snapshot", "open", "act", "read_rows", "find", "run", "screenshot", "done"),
+    "small": ("snapshot", "open", "act", "read_rows", "find", "screenshot", "done"),
 }
 
 
@@ -200,14 +200,24 @@ def build_prompt(task: Task, config: str, grounder_profile: str = "full", ground
         "Some clicks are refused for safety (buttons that submit forms, or that mention paying, buying, deleting, "
         "sending...); pick another way. You can only read and navigate; never log in or change anything."
     )
-    completion = (
-        "Work efficiently. When the goal is reached, you MUST call done(answer) with the final JSON response exactly "
-        "as specified in the goal; if the goal cannot be reached, call done with the response status and reason "
-        "specified there."
-        if task.answer_schema else
-        "Work efficiently. When the goal is reached, you MUST call done(answer) with a short answer; if the goal cannot "
-        "be reached, call done with the reason."
-    )
+    if config == GROUNDER_MCP_CONFIG:
+        completion = (
+            "Work efficiently. When the goal is reached, you MUST call done with result={\"answered\": <final JSON response>} "
+            "exactly as specified in the goal; if the goal cannot be reached, call done with a blocked or not_found result "
+            "using the response status and reason specified there."
+            if task.answer_schema else
+            "Work efficiently. When the goal is reached, you MUST call done with result={\"answered\": \"<short answer>\"}; "
+            "if the goal cannot be reached, call done with a blocked or not_found result and the reason."
+        )
+    else:
+        completion = (
+            "Work efficiently. When the goal is reached, you MUST call done(answer) with the final JSON response exactly "
+            "as specified in the goal; if the goal cannot be reached, call done with the response status and reason "
+            "specified there."
+            if task.answer_schema else
+            "Work efficiently. When the goal is reached, you MUST call done(answer) with a short answer; if the goal cannot "
+            "be reached, call done with the reason."
+        )
     hint_block = f"{tool_hint}\n\n" if tool_hint else ""
     return (
         f"Goal: {task.goal}\n\n"

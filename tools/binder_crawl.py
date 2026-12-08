@@ -375,7 +375,7 @@ def read_collection(core: Any, collection: dict[str, Any], target_row: dict[str,
     name = str(collection.get("name") or collection.get("label") or collection.get("handle") or "")
     read_limit = min(220, row_cap)
     read = core.read_rows(name, scope=str(target_row.get("scope") or "traverse"), limit=read_limit,
-                          population_time_budget_seconds=budget)
+                          population_time_budget_seconds=budget, detail="full")
     data = read.get("data") or {}
     return {"data": data, "rows": sample_capped_rows(reconstruct_rows(data), row_cap), "error": read.get("error")}
 

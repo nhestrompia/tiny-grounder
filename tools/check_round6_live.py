@@ -70,9 +70,9 @@ def read_order_detail(core: GrounderCore, target: dict) -> dict:
     core.open(urljoin(SHOP, target["path"]))
     snapshot = core.snapshot(budget=1200)
     names = collection_names(snapshot)
-    items = core.read_rows("Items Ordered", scope="visible", limit=20)
+    items = core.read_rows("Items Ordered", scope="visible", limit=20, detail="full")
     totals_name = next((name for name in names if name.endswith("Totals")), "")
-    totals = core.read_rows(totals_name, scope="visible", limit=20) if totals_name else {"error": "no totals collection"}
+    totals = core.read_rows(totals_name, scope="visible", limit=20, detail="full") if totals_name else {"error": "no totals collection"}
     item_rows = (items.get("data") or {}).get("rows") or []
     return {
         **target,
@@ -88,7 +88,7 @@ def check_orders() -> dict:
     core = make_core()
     try:
         core.open(urljoin(SHOP, "sales/order/history/"))
-        orders = core.read_rows("Orders", columns=["order", "date", "order-total", "status"], scope="traverse", limit=100)
+        orders = core.read_rows("Orders", columns=["order", "date", "order-total", "status"], scope="traverse", limit=100, detail="full")
         data = orders.get("data") or {}
         rows = data.get("rows") or []
         keys = data.get("row_keys") or []
@@ -139,7 +139,7 @@ def check_review(task: str, url: str) -> dict:
         activation = activate_reviews(core, opened["surface"])
         snapshot = core.snapshot(budget=1500)
         names = collection_names(snapshot)
-        read = core.read_rows("Customer Reviews", scope="traverse", limit=30) if "Customer Reviews" in names else {"error": "not extracted"}
+        read = core.read_rows("Customer Reviews", scope="traverse", limit=30, detail="full") if "Customer Reviews" in names else {"error": "not extracted"}
         rows = (read.get("data") or {}).get("rows") or []
         return {
             "task": task,
@@ -163,8 +163,8 @@ def catalog_receipt(task: str, query: str) -> dict:
         snapshot = core.snapshot(budget=1000)
         names = collection_names(snapshot)
         name = names[0] if names else "Search Results"
-        rows = core.read_rows(name, columns=["title", "price"], scope="traverse", limit=250)
-        aggregates = core.read_rows(name, measures=[("min", "price"), ("max", "price"), "count_rows"], scope="traverse")
+        rows = core.read_rows(name, columns=["title", "price"], scope="traverse", limit=250, detail="full")
+        aggregates = core.read_rows(name, measures=[("min", "price"), ("max", "price"), "count_rows"], scope="traverse", detail="full")
         items = (rows.get("data") or {}).get("rows") or []
         titles = sorted((str(row[0]) for row in items), key=len, reverse=True)
         return {
@@ -193,7 +193,7 @@ def check_rating() -> dict:
         query = "Ugreen lightning to 3.5mm cable"
         core.open(urljoin(SHOP, "catalogsearch/result/?q=" + quote_plus(query)))
         name = f"Search results for: '{query}' / Products"
-        read = core.read_rows(name, columns=["title", "price", "rating"], scope="visible", limit=5)
+        read = core.read_rows(name, columns=["title", "price", "rating"], scope="visible", limit=5, detail="full")
         rows = (read.get("data") or {}).get("rows") or []
         exact = next((row for row in rows if str(row[0]).startswith("UGREEN Lightning to 3.5mm Adapter")), rows[0] if rows else None)
         return {"before": BEFORE["wa-386"], "query": query, "read": slim_read(read), "ugreen_row": exact}

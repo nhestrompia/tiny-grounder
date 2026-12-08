@@ -43,7 +43,12 @@ function __grounderCheck(envelope, op) {
     err.op = op;
     throw err;
   }
-  return envelope && Object.prototype.hasOwnProperty.call(envelope, 'data') ? envelope.data : envelope;
+  if (envelope && Object.prototype.hasOwnProperty.call(envelope, 'data')) {
+    const data = envelope.data;
+    if (data && typeof data === 'object' && envelope.next) data.next = envelope.next;
+    return data;
+  }
+  return envelope;
 }
 function __grounderCall(op, args) {
   return __grounderCheck(JSON.parse(__grounderHost(op, JSON.stringify(args || []))), op);
@@ -335,8 +340,9 @@ class _HostBridge:
             limit=options.get("limit"),
             scope=options.get("scope"),
             cursor=options.get("cursor"),
-            max_pages=int(options.get("max_pages", 20)),
+            max_pages=options.get("max_pages"),
             population_time_budget_seconds=float(options.get("population_time_budget_seconds", DEFAULT_POPULATION_TIME_BUDGET_SECONDS)),
+            detail=str(options.get("detail") or "compact"),
         )
 
     def _operation_surface(self, op: str, args: list[Any]) -> str | None:

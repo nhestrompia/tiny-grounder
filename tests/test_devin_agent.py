@@ -57,7 +57,7 @@ def test_isolated_home_contains_only_arm_config_and_auth(tmp_path):
     assert not any(settings["read_config_from"].values())
     assert settings["subagents_enabled"] is False
     assert settings["permissions"]["allow"] == ["mcp__ui__*"]
-    assert {"exec", "read", "write", "web_search", "webfetch", "browser_preview"} <= set(settings["permissions"]["deny"])
+    assert {"exec", "read", "write", "web_search", "webfetch", "browser_preview", "computer", "computer_use", "screenshot", "mcp_read_resource"} <= set(settings["permissions"]["deny"])
     assert json.loads(config.with_name("mcp_config.json").read_text()) == {
         "mcpServers": {"ui": {"command": "server", "args": ["--local"], "env": {"PYTHONPATH": str(tmp_path)}}},
     }
@@ -72,6 +72,7 @@ def atif():
         "schema_version": "ATIF-v1.7",
         "steps": [
             {"source": "system", "message": '## Available MCP Servers\n\n{"servers":[{"name":"ui"}]}'},
+            {"source": "system", "message": '<available_skills>\n- **devin-cli**: Docs. (source: /test/share/devin/docs)'},
             {"source": "user", "message": "Inspect the fixture."},
             {
                 "source": "agent", "model_name": "test-model", "message": "",
@@ -110,7 +111,7 @@ def test_atif_falls_back_to_bytes_and_rejects_unverifiable_audit(atif):
     result = parse_devin(json.dumps(atif), "ui", "test-model")
     assert result["input_tokens"] is None and result["tool_response_bytes"] == 4 and not result["agent_error"]
     assert parse_devin(json.dumps(atif), "ui", "wrong-model")["agent_error"]
-    del atif["steps"][2]["tool_calls"]
+    del next(step for step in atif["steps"] if step.get("source") == "agent")["tool_calls"]
     assert parse_devin(json.dumps(atif), "ui", "test-model")["agent_error"]
     assert parse_devin("{", "ui", "test-model")["agent_error"]
 
@@ -153,3 +154,23 @@ def test_canary_does_not_accept_a_valid_receipt_after_a_foreign_call(tmp_path, m
     assert not verified
     assert (row["status"], row["verified_success"], row["failure_class"]) == ("invalid", False, "harness or isolation")
     assert "exec" in row["foreign_tools"]
+
+
+def test_builtin_denies_do_not_block_screenshot_only_mcp_dispatch(tmp_path):
+    home = tmp_path / "home"
+    data = tmp_path / "data"
+    (home / ".config/devin").mkdir(parents=True)
+    (data / "devin").mkdir(parents=True)
+    env = {"HOME": str(home), "XDG_DATA_HOME": str(data)}
+    _cwd, config, _new_env = prepare_devin(tmp_path / "attempt", "screens", ["server"], tmp_path, env)
+    permissions = json.loads(config.read_text())["permissions"]
+    assert {"screenshot", "click", "type", "mcp_read_resource"} <= set(permissions["deny"])
+    assert "mcp_call_tool" not in permissions["deny"]
+    assert permissions["allow"] == ["mcp__screens__*"]
+
+
+def test_atif_rejects_context_markers_in_user_steps(atif):
+    atif["steps"][2]["message"] = 'prefix ## Available MCP Servers\n\n{"servers":[{"name":"ui"}]}'
+    assert parse_devin(json.dumps(atif), "ui", "test-model")["agent_error"]
+    atif["steps"][2]["message"] = "prefix <available_skills>"
+    assert parse_devin(json.dumps(atif), "ui", "test-model")["agent_error"]

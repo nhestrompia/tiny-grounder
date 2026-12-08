@@ -42,7 +42,7 @@ WEB_CAPABILITIES: dict[str, bool] = {
     "key": True,
     "back": True,
     "scroll": True,
-    "click_at": True,
+    "click_at": False,
     "select": True,
     "fill": True,
     "focus": True,
@@ -52,7 +52,7 @@ WEB_CAPABILITIES: dict[str, bool] = {
 }
 
 CAPABILITY_NOTES: dict[str, str] = {
-    "frames": "same-origin frames are extracted; coordinate input inside nested frames is best-effort",
+    "frames": "same-origin frames are extracted; actions inside frames use refs rather than coordinates",
 }
 
 
@@ -543,8 +543,7 @@ class WebAdapter:
         def perform() -> None:
             nonlocal field_receipts
             if op == "click_at":
-                page.mouse.click(float(action["x"]), float(action["y"]))
-                return
+                raise AdapterError("unsupported", "click_at is desktop-only; use a ref from snapshot/find")
             if op == "key":
                 if node_id:
                     state = self.resolve(surface, node_id)

@@ -325,9 +325,10 @@ class ViewService:
         if view == "image":
             if not adapter.capabilities.get("screenshot"):
                 raise ServerError("unsupported", f"adapter {adapter.name} does not implement screenshots")
+            # Every new image read invalidates the prior coordinate token before capture.
+            state.image_revision = None
+            state.image_frame = None
             if isinstance(adapter, DesktopAdapter):
-                state.image_revision = None
-                state.image_frame = None
                 png, frame = adapter.screenshot(state.id)
                 data = desktop_image_data(adapter, png, frame)
                 state.image_revision = state.revision
@@ -335,8 +336,6 @@ class ViewService:
                 data["revision"] = state.revision
                 return data
             png, frame = adapter.screenshot(state.id)
-            state.image_revision = state.revision
-            state.image_frame = frame
             return {
                 "view": "image",
                 "mime_type": "image/png",

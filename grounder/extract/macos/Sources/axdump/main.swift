@@ -76,6 +76,7 @@ func parseOptions(_ args: [String]) throws -> Options {
             let parsed = Double(try value()) ?? opts.timeout
             if parsed.isFinite, parsed > 0 { opts.timeout = parsed }
         case "--window-title": opts.windowTitle = try value()
+        case "--manual-accessibility": opts.manualAccessibility = true
         case "--act":
             var action = opts.action ?? ActionSpec()
             action.name = try value()
