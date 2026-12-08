@@ -222,13 +222,21 @@ class BenchRecorder:
         if data.get("mime_type") != "image/png" or not data.get("image_base64"):
             return {}
         raw_len = len(data["image_base64"]) * 3 // 4
-        viewport = ((data.get("coordinate_frame") or {}).get("viewport") or [0, 0])
+        width = height = 0
+        frame_size = ((data.get("coordinate_frame") or {}).get("image_size") or [])
         try:
-            width, height = int(viewport[0]), int(viewport[1])
+            width, height = int(frame_size[0]), int(frame_size[1])
         except (TypeError, ValueError, IndexError):
             width = height = 0
-        if width <= 0 or height <= 0:
-            width = height = 0
+        try:
+            import base64
+            import struct
+
+            png = base64.b64decode(data["image_base64"])
+            if png.startswith(b"\x89PNG\r\n\x1a\n") and len(png) >= 24:
+                width, height = struct.unpack(">II", png[16:24])
+        except (ValueError, struct.error):
+            pass
         return {"image_bytes": raw_len, "width": width, "height": height}
 
     def ready(self) -> None:

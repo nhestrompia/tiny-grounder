@@ -1,8 +1,8 @@
 """Screenshot-only native MCP baseline for canary desktop tasks.
 
-The server deliberately exposes no accessibility tree, refs, find, rows, or OCR: one window-bound screenshot,
-coordinate clicks, keyboard text entry, and done. Its JSONL contract matches BenchRecorder so canary accounting
-(image bytes and estimated image tokens) is identical across arms.
+The server deliberately exposes no accessibility tree, refs, find, rows, or OCR: window-bound screenshots,
+coordinate clicks, explicit window focus, keyboard text entry, and done. Its JSONL contract matches
+BenchRecorder so canary accounting is identical across arms.
 """
 from __future__ import annotations
 
@@ -10,41 +10,18 @@ import base64
 import copy
 import json
 import signal
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 from grounder.extract.ax import AXDUMP
+from grounder_tool.server.ax import AXAdapter
 from grounder_tool.server.bench import BenchRecorder
 from grounder_tool.server.core import GrounderCore
 from grounder_tool.server.safety import SafetyPolicy
 from grounder_tool.server.serialization import jsonable
 from tools.canary import Target
-from grounder_tool.server.ax import AXAdapter
-from tools.canary_desktop import ScopedAX, ScopedUIA, enable_click_at, shrink_png_for_inline
-
-def mac_type_script(pid: int, text: str) -> str:
-    actions = []
-    literal = []
-    for character in text:
-        if character in {"\n", "\r", "\t"}:
-            if literal:
-                actions.append("keystroke " + json.dumps("".join(literal), ensure_ascii=False))
-                literal.clear()
-            actions.append("key code " + ("36" if character in {"\n", "\r"} else "48"))
-        else:
-            literal.append(character)
-    if literal:
-        actions.append("keystroke " + json.dumps("".join(literal), ensure_ascii=False))
-    body = "\n    ".join(actions)
-    return (
-        'tell application "System Events"\n'
-        f'    tell first process whose unix id is {int(pid)}\n'
-        f'    {body}\n'
-        '    end tell\n'
-        'end tell\n'
-    )
+from tools.canary_desktop import ScopedAX, ScopedUIA, enable_click_at, normalize_png_to_logical_viewport
 
 
 def windows_type_sequence(text: str) -> str:
@@ -62,51 +39,93 @@ def windows_type_sequence(text: str) -> str:
     return "".join(out)
 
 
+def normalize_typed_text(text: str, press_enter: bool = False) -> str:
+    value = text.replace("\r\n", "\n").replace("\r", "\n")
+    return value + ("\n" if press_enter else "")
+
+
 def dumps(payload: Any) -> str:
     return json.dumps(jsonable(payload), ensure_ascii=False, separators=(",", ":"))
 
 
-def serve(targets: tuple[Target, ...], log: Path, task_id: str, max_calls: int, axdump: Path | None) -> None:
-    from mcp.server.fastmcp import FastMCP, Image
+def surface_rows(adapter) -> list[dict[str, Any]]:
+    return [
+        {"surface": surface, "title": target.title or target.app}
+        for surface, target in sorted(adapter.targets.items())
+    ]
 
-    adapter = ScopedUIA(targets) if sys.platform == "win32" else ScopedAX(targets, axdump or AXDUMP)
-    policy = enable_click_at(adapter, SafetyPolicy.default())
-    original_capture = adapter.screenshot
 
-    def capture_for_fallback(surface, node_id=None):
-        png, frame = original_capture(surface, node_id)
-        return shrink_png_for_inline(png, frame)
+def focus_surface(adapter, surface: str) -> dict[str, Any]:
+    if surface not in adapter.targets:
+        raise ValueError("unknown prepared surface")
+    if sys.platform == "darwin":
+        AXAdapter.act(adapter, surface, {"op": "focus"})
+    else:
+        window = adapter._window_for(surface)
+        window.set_focus()
+        if not window.is_active():
+            raise ValueError("the target window did not receive foreground focus")
+    target = adapter.targets[surface]
+    return {"surface": surface, "title": target.title or target.app, "focused": True}
 
-    adapter.screenshot = capture_for_fallback
-    core = GrounderCore(adapter, safety_policy=policy)
-    recorder = BenchRecorder(core, log_path=log, task_id=task_id, goal="", check={}, max_calls=max_calls)
-    mcp = FastMCP(
-        "screenshot-only",
-        instructions=(
-            "Use screenshot() to see one prepared window, click_at(x, y) using coordinates in that screenshot's "
-            "coordinate frame, type_text(text) after focusing a field, then done(result={'completed': true})."
-        ),
+
+def checked_type_target(core, adapter, surface: str, revision: int) -> Target:
+    target = adapter.targets.get(surface)
+    if target is None:
+        raise ValueError("unknown prepared surface")
+    if target.read_only:
+        raise ValueError("type_text is disabled in a read-only canary window")
+    state = core.states.get(surface)
+    if state is None or state.revision != revision:
+        raise ValueError("type_text requires the current revision from a fresh screenshot")
+    return target
+
+
+def mac_type_text(adapter, surface: str, text: str) -> None:
+    page = adapter.snapshot(surface)
+    node = next(
+        (element for element in page.elements
+         if element.focused and (element.role in {"textbox", "searchbox"} or element.tag in {"AXTextArea", "AXTextField"})),
+        None,
     )
+    if node is None:
+        raise ValueError("no focused editable AX text control exists in the prepared window")
+    AXAdapter.act(adapter, surface, {"op": "type", "text": text, "replace": False}, node.node_id)
+
+
+def make_screenshot_only_tools(adapter, core, recorder, Image) -> dict[str, Any]:
+    """Construct the exact tools registered by serve; extracted so fake adapters can test them."""
 
     def simple(name: str, args: dict[str, Any], operation) -> str:
         return recorder.invoke(name, lambda: dumps(operation()), args)
+
+    def focus(surface: str) -> str:
+        return simple("focus", {"surface": surface}, lambda: focus_surface(adapter, surface))
 
     def screenshot(surface: str | None = None):
         args = {"surface": surface}
         holder: dict[str, Any] = {}
 
         def operation() -> str:
-            payload = core.screenshot(surface, None, False)
+            chosen = surface or sorted(adapter.targets)[0]
+            focus_surface(adapter, chosen)
+            payload = core.screenshot(chosen, None, False)
             data = payload.get("data") or {}
             path = data.get("path")
+            rows = surface_rows(adapter)
             if not path:
+                if isinstance(payload.get("data"), dict):
+                    payload["data"]["surfaces"] = rows
                 return dumps(payload)
             png = Path(path).read_bytes()
             holder["png"] = png
             logged = copy.deepcopy(payload)
             logged["data"]["image_base64"] = base64.b64encode(png).decode("ascii")
+            logged["data"]["surfaces"] = rows
             agent_payload = copy.deepcopy(payload)
-            (agent_payload.get("data") or {}).pop("path", None)
+            agent_data = agent_payload.get("data") or {}
+            agent_data.pop("path", None)
+            agent_data["surfaces"] = rows
             holder["agent_payload"] = agent_payload
             return dumps(logged)
 
@@ -119,50 +138,70 @@ def serve(targets: tuple[Target, ...], log: Path, task_id: str, max_calls: int, 
     def click_at(x: float, y: float, surface: str, revision: int) -> str:
         args = {"x": x, "y": y, "surface": surface, "revision": revision}
         action = {"op": "click_at", "x": x, "y": y, "surface": surface, "revision": revision}
-        return simple("act", args, lambda: core.act(action))
+
+        def operation() -> dict[str, Any]:
+            payload = core.act(action)
+            if "error" in payload:
+                return payload
+            return {"surface": surface, "revision": revision, "clicked": True}
+
+        return simple("act", args, operation)
 
     def type_text(text: str, surface: str, revision: int, press_enter: bool = False) -> str:
         args = {"text": text, "surface": surface, "revision": revision, "press_enter": press_enter}
 
         def operation() -> dict[str, Any]:
-            value = text + ("\n" if press_enter else "")
+            checked_type_target(core, adapter, surface, revision)
+            value = normalize_typed_text(text, press_enter)
             if sys.platform == "darwin":
-                AXAdapter.act(adapter, surface, {"op": "focus"})
-                info = adapter._surfaces.get(surface) or {}
-                pid = info.get("pid")
-                if not isinstance(pid, int) or pid <= 0:
-                    raise ValueError("the target window does not have a scoped process id")
-                result = subprocess.run(
-                    ["/usr/bin/osascript", "-e", mac_type_script(pid, value)],
-                    capture_output=True, text=True, timeout=15,
-                )
-                if result.returncode:
-                    raise ValueError(result.stderr.strip() or "System Events text entry failed")
+                focus_surface(adapter, surface)
+                mac_type_text(adapter, surface, value)
             elif sys.platform == "win32":
-                from grounder_tool.server.uia import _window_handle, foreground_window_handle
-
+                focus_surface(adapter, surface)
                 window = adapter._window_for(surface)
-                window.set_focus()
-                handle = _window_handle(window)
-                if foreground_window_handle() != handle:
-                    raise ValueError("the target window did not receive foreground focus")
                 window.type_keys(
                     windows_type_sequence(value), set_foreground=False, vk_packet=True,
                     with_spaces=True, with_tabs=True, with_newlines=True, turn_off_numlock=False,
                 )
             else:
                 raise ValueError("type_text is implemented only for the macOS AX and Windows UIA baselines")
-            return {"typed_characters": len(value), "surface": surface, "revision": revision}
+            return {"surface": surface, "revision": revision, "typed_characters": len(value)}
 
         return simple("type_text", args, operation)
 
     def done(result: dict[str, Any]) -> str:
         return simple("done", {"result": result}, lambda: core.done(result))
 
-    mcp.add_tool(screenshot, name="screenshot", description="Capture one prepared window as a PNG image.")
-    mcp.add_tool(click_at, name="click_at", description="Click window-relative coordinates from the latest screenshot revision.")
-    mcp.add_tool(type_text, name="type_text", description="Type text into the currently focused control using keyboard input.")
-    mcp.add_tool(done, name="done", description="Finish with result={'completed': true} (or blocked/not_found).")
+    return {"focus": focus, "screenshot": screenshot, "click_at": click_at, "type_text": type_text, "done": done}
+
+
+def serve(targets: tuple[Target, ...], log: Path, task_id: str, max_calls: int, axdump: Path | None) -> None:
+    from mcp.server.fastmcp import FastMCP, Image
+
+    adapter = ScopedUIA(targets) if sys.platform == "win32" else ScopedAX(targets, axdump or AXDUMP)
+    policy = enable_click_at(adapter, SafetyPolicy.default())
+    original_capture = adapter.screenshot
+
+    def capture_normalized(surface, node_id=None):
+        png, frame = original_capture(surface, node_id)
+        return normalize_png_to_logical_viewport(png, frame)
+
+    adapter.screenshot = capture_normalized
+    core = GrounderCore(adapter, safety_policy=policy)
+    recorder = BenchRecorder(core, log_path=log, task_id=task_id, goal="", check={}, max_calls=max_calls)
+    instructions = (
+        "Tools and exact signatures: screenshot(surface=None); focus(surface); "
+        "click_at(x, y, surface, revision); type_text(text, surface, revision, press_enter=False); "
+        "done(result={'completed': true}). Use coordinates in the logical viewport of the fresh screenshot. "
+        "No accessibility tree, structured refs, OCR, scroll, or navigation tools are available."
+    )
+    mcp = FastMCP("screenshot-only", instructions=instructions)
+    tools = make_screenshot_only_tools(adapter, core, recorder, Image)
+    mcp.add_tool(tools["screenshot"], name="screenshot", description="screenshot(surface=None) -> focused window PNG plus prepared surface list.")
+    mcp.add_tool(tools["focus"], name="focus", description="focus(surface) -> focus one prepared window.")
+    mcp.add_tool(tools["click_at"], name="click_at", description="click_at(x, y, surface, revision) -> click logical viewport coordinates.")
+    mcp.add_tool(tools["type_text"], name="type_text", description="type_text(text, surface, revision, press_enter=False) -> type into the focused editable control.")
+    mcp.add_tool(tools["done"], name="done", description="done(result={'completed': true}) -> finish, or use blocked/not_found.")
     recorder.ready()
 
     def finish(_signum, _frame):

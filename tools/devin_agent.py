@@ -18,7 +18,7 @@ DENY_TOOLS = (
     "find_file_by_name", "notebook_read", "notebook_edit", "Read(/**)", "Write(/**)",
     "web_search", "webfetch", "Fetch(*)", "browser_preview", "close_browser_preview", "read_page_content",
     "request_scope", "skill", "run_subagent", "read_subagent", "ask_user_question", "todo_write",
-    "computer", "computer_use", "screenshot", "click", "type", "browser", "browser_*", "preview_*",
+    "computer", "computer_use", "screenshot", "click", "type", "mcp_read_resource", "browser", "browser_*", "preview_*",
     "html_preview", "html_render", "shell_*", "filesystem_*", "delegate_task", "t3_*",
 )
 
@@ -92,14 +92,23 @@ def _nonnegative_int(value: Any) -> int | None:
 
 def _audit_context(steps: list, server: str) -> str | None:
     servers = []
+    skills_seen = False
     for step in steps:
-        if step["source"] != "system":
+        if step.get("source") not in {"system", "user"}:
             continue
         message = step.get("message") or ""
-        if message.startswith("## Available MCP Servers"):
-            listing = next(line for line in message.splitlines() if line.startswith("{"))
-            servers.append([entry["name"] for entry in json.loads(listing)["servers"]])
-        if message.startswith("<available_skills>"):
+        if re.search(r"## Available MCP Servers", message):
+            listing_match = re.search(r"(?m)^\{.*\}$", message)
+            if step.get("source") != "system" or not listing_match:
+                return "Devin export exposed MCP server context in a user step"
+            try:
+                servers.append([entry["name"] for entry in json.loads(listing_match[0])["servers"]])
+            except (KeyError, TypeError, ValueError):
+                return "Devin export MCP server listing was malformed"
+        if re.search(r"<available_skills>", message):
+            skills_seen = True
+            if step.get("source") != "system":
+                return "Devin export exposed skill context in a user step"
             for name, source in re.findall(r"^- \*\*(.+?)\*\*: .* \(source: (.+?)\)$", message, re.M):
                 if source in {"builtin:drs", "builtin:upload-secrets"}:
                     continue

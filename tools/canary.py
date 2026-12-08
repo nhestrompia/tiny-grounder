@@ -5,7 +5,6 @@ import argparse
 import hashlib
 import json
 import os
-import random
 import subprocess
 import sys
 import tempfile
@@ -19,12 +18,12 @@ from typing import Any, Literal
 
 REPO = Path(__file__).resolve().parents[1]
 Failure = Literal[
-    "missing structure", "missing structure (absent from AX)", "unnamed control",
+    "missing structure (absent from AX)", "unnamed control",
     "bad budget compression", "paraphrase or icon miss", "action or planning error",
     "harness or isolation",
 ]
 FAILURE_CLASSES = (
-    "missing structure", "missing structure (absent from AX)", "unnamed control",
+    "missing structure (absent from AX)", "unnamed control",
     "bad budget compression", "paraphrase or icon miss", "action or planning error",
     "harness or isolation",
 )
@@ -43,6 +42,7 @@ class Task:
     check: str
     status: str = "ready"
     ax_gap_slice: bool = False
+    gap_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -100,7 +100,52 @@ Setup = Callable[[Task], AbstractContextManager[Prepared]]
 RunArm = Callable[[Task, Prepared], Attempt]
 
 
-def run_task(task: Task, setup: Setup, run_arm: RunArm | None, arm: str) -> dict[str, Any]:
+def save_native_ax_snapshot(ready: Prepared, run_dir: Path | None, name: str) -> str | None:
+    """Save an unbudgeted raw scoped axdump diagnostic; this is never exposed to the agent."""
+    if run_dir is None or sys.platform != "darwin" or ready.axdump is None:
+        return None
+    from grounder.extract.ax import dump_page
+    from grounder_tool.server.serialization import jsonable
+
+    snapshots = {}
+    for index, target in enumerate(ready.targets):
+        surface = f"s{index}"
+        try:
+            snapshots[surface] = jsonable(dump_page(pid=target.pid, window_title=target.title, binary=ready.axdump, timeout=8))
+        except Exception as exc:
+            snapshots[surface] = {"error": type(exc).__name__, "target": jsonable(target)}
+    path = run_dir / f"axdiag-{name}.json"
+    path.write_text(json.dumps(snapshots, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path.name
+
+
+def _ax_elements(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+    out = []
+    for page in snapshot.values():
+        if isinstance(page, dict):
+            out.extend(element for element in page.get("elements", []) if isinstance(element, dict))
+    return out
+
+
+def pre_tag_ax_failure(task: Task, snapshot: dict[str, Any]) -> str | None:
+    """Deterministically pre-tag fixture AX-gap failures from raw AX evidence."""
+    if not task.ax_gap_slice or not task.gap_type:
+        return None
+    elements = _ax_elements(snapshot)
+    if task.gap_type == "unnamed":
+        buttons = [element for element in elements if element.get("tag") == "AXButton"]
+        generic = {"", "button", "axbutton", "image"}
+        unnamed = [element for element in buttons if str(element.get("text") or "").strip().casefold() in generic]
+        return "unnamed control" if len(unnamed) >= 4 else None
+    if task.gap_type == "absent":
+        key = task.id.rsplit("-", 1)[-1]
+        labelled = [element for element in elements if key in str(element.get("text") or "").casefold()]
+        buttons = [element for element in elements if element.get("tag") == "AXButton" and key in str(element.get("text") or "").casefold()]
+        return "missing structure (absent from AX)" if not labelled and not buttons else None
+    return None
+
+
+def run_task(task: Task, setup: Setup, run_arm: RunArm | None, arm: str, run_dir: Path | None = None, repeat_index: int = 0) -> dict[str, Any]:
     start = time.perf_counter()
     row: dict[str, Any] = {
         "type": "task", "task_id": task.id, "surface": task.surface, "app": task.app, "arm": arm,
@@ -112,6 +157,9 @@ def run_task(task: Task, setup: Setup, run_arm: RunArm | None, arm: str) -> dict
         return {**row, "status": "pending"}
     try:
         with setup(task) as ready:
+            setup_snapshot = save_native_ax_snapshot(ready, run_dir, f"{task.id}-{arm}-r{repeat_index}-setup")
+            if setup_snapshot:
+                row["ax_snapshot_setup"] = setup_snapshot
             if run_arm is None:
                 row["oracle_kind"] = ready.oracle_kind
                 row["untouched_rejected"] = not ready.verify(ready.start_attempt)
@@ -122,13 +170,30 @@ def run_task(task: Task, setup: Setup, run_arm: RunArm | None, arm: str) -> dict
                 attempt = run_arm(task, ready)
                 row["wall_seconds"] = round(time.perf_counter() - arm_start, 3)
                 verified = attempt.valid and attempt.done and ready.verify(attempt)
+                failure_class = attempt.failure_class
+                failure_source = "reviewed" if attempt.failure_class else "provisional"
+                if attempt.valid and not verified and task.ax_gap_slice and ready.axdump is not None:
+                    failure_snapshot = save_native_ax_snapshot(ready, run_dir, f"{task.id}-{arm}-r{repeat_index}-failure")
+                    if failure_snapshot:
+                        row["ax_snapshot_failure"] = failure_snapshot
+                        try:
+                            raw = json.loads((run_dir / failure_snapshot).read_text(encoding="utf-8")) if run_dir else {}
+                            tagged = pre_tag_ax_failure(task, raw)
+                            if tagged:
+                                failure_class = tagged
+                                failure_source = "deterministic-pre-tag"
+                        except Exception:
+                            pass
+                if not attempt.valid:
+                    failure_class = "harness or isolation"
+                    failure_source = "deterministic"
                 row.update(
                     status="invalid" if not attempt.valid and attempt.failure_class == "harness or isolation"
                     else "passed" if verified else "failed", verified_success=verified,
                     input_tokens=attempt.input_tokens, tool_calls=attempt.tool_calls,
                     input_tokens_per_success=attempt.input_tokens if verified else None,
-                    failure_class=None if verified else (attempt.failure_class or "action or planning error"),
-                    failure_class_source=None if verified else ("reviewed" if attempt.failure_class else "provisional"),
+                    failure_class=None if verified else (failure_class or "action or planning error"),
+                    failure_class_source=None if verified else failure_source,
                     trace=attempt.trace, cached_input_tokens=attempt.cached_input_tokens,
                     output_tokens=attempt.output_tokens, tool_response_bytes=attempt.tool_response_bytes,
                     agent_tool_calls=attempt.agent_tool_calls, final_answer=attempt.final_answer,
@@ -151,8 +216,20 @@ def summarize(rows: list[dict[str, Any]], arm: str) -> dict[str, Any]:
     successes = sum(row["verified_success"] for row in attempts)
     counts = [row["input_tokens"] for row in attempts]
     times = [row["wall_seconds"] for row in attempts]
+
+    def strata(key: str) -> dict[str, dict[str, int]]:
+        grouped: dict[str, dict[str, int]] = {}
+        for row in attempts:
+            label = str(row.get(key))
+            grouped.setdefault(label, {"attempts": 0, "verified_successes": 0, "valid_failures": 0})
+            grouped[label]["attempts"] += 1
+            grouped[label]["verified_successes"] += int(bool(row["verified_success"]))
+            grouped[label]["valid_failures"] += int(row["verified_success"] is False)
+        return grouped
+
     return {
         "type": "summary", "arm": arm, "attempts": len(attempts), "verified_successes": successes,
+        "by_surface": strata("surface"), "by_ax_gap_slice": strata("ax_gap_slice"),
         "input_tokens_per_success": sum(counts) / successes
         if successes and all(count is not None for count in counts) else None,
         "wall_seconds_per_success": round(sum(times) / successes, 3)
@@ -210,7 +287,7 @@ def run_arm(task: Task, ready: Prepared, *, arm: str, agent: Any, out: Path,
                     argv += ["--storage-state", str(ready.storage_state)]
             else:
                 browser_task = BrowserTask(
-                    id=task.id, start_url=ready.start_url, goal=ready.prompt, check={"url_regex": "."}, max_steps=max_calls,
+                    id=task.id, start_url=ready.start_url, goal=ready.prompt_answer or ready.prompt, check={"url_regex": "."}, max_steps=max_calls,
                     storage_state=str(ready.storage_state) if ready.storage_state else "",
                 )
                 argv = bench.server_argv(browser_task, config, "", REPO / "dist", log, max_calls, True)
@@ -234,9 +311,9 @@ def run_arm(task: Task, ready: Prepared, *, arm: str, agent: Any, out: Path,
             environment = "Use only the provided task windows. Do not open other documents or change preferences."
             environment += ' Use done(result={"completed": true}) after changing the task state.'
             if arm == VISUAL_ARM:
-                environment += " If structure is missing or a control is unnamed, use screenshot(), ocr(), then click_at as a visual fallback."
+                environment += ' If structure is missing or a control is unnamed, use screenshot(), ocr(), then act(action={"op":"click_at","x":X,"y":Y,"surface":S,"revision":R}) as a visual fallback.'
             elif arm == SCREENSHOT_ARM:
-                environment += " Use only screenshot(), click_at(x, y), and type_text(text); no accessibility tree or structured refs are available."
+                environment += " Use only screenshot(surface=None), focus(surface), click_at(x, y, surface, revision), type_text(text, surface, revision, press_enter=False), and done(result); no accessibility tree or structured refs are available."
         hint = CONFIG_HINTS.get(config, "")
         if task.surface != "web" and arm == SCREENSHOT_ARM:
             hint = ""
@@ -282,7 +359,7 @@ def run_arm(task: Task, ready: Prepared, *, arm: str, agent: Any, out: Path,
         done=bool(summary.get("done_called") and summary.get("answer_ok", True)),
         input_tokens=parsed.get("input_tokens") if parsed.get("turns") else None,
         tool_calls=summary.get("calls", len(calls)), trace=log.name,
-        valid=valid, failure_class="harness or isolation" if agent.kind == "devin" and not valid else None,
+        valid=valid, failure_class="harness or isolation" if not valid else None,
         cached_input_tokens=parsed.get("cached_input_tokens"), output_tokens=parsed.get("output_tokens"),
         tool_response_bytes=parsed.get("tool_response_bytes"), agent_tool_calls=parsed.get("agent_tool_calls"),
         final_answer=parsed.get("final_answer"), agent_error=agent_error, foreign_tools=tuple(sorted(foreign)),
@@ -304,12 +381,21 @@ def append(path: Path, rows: Iterator[dict[str, Any]]) -> list[dict[str, Any]]:
     return result
 
 
-def shuffled_arm_order(seed: int, agent: str, task_id: str, arms: tuple[str, ...]) -> list[str]:
-    """Per-(agent, task) arm order, stable for one seed without being fixed across tasks."""
+def balanced_arm_order(seed: int, agent: str, slice_key: str, arms: tuple[str, ...], repeat_index: int = 0) -> list[str]:
+    """Counterbalanced order per (agent, slice), Latin-rotation style and flipped on odd repeats."""
     order = list(arms)
-    key = int.from_bytes(hashlib.sha256(f"{seed}:{agent}:{task_id}".encode()).digest()[:8], "big")
-    random.Random(key).shuffle(order)
+    if len(order) < 2:
+        return order
+    key = int.from_bytes(hashlib.sha256(f"{seed}:{agent}:{slice_key}".encode()).digest()[:8], "big")
+    offset = (key + repeat_index) % len(order)
+    order = order[offset:] + order[:offset]
+    if repeat_index % 2:
+        order.reverse()
     return order
+
+
+def shuffled_arm_order(seed: int, agent: str, task_id: str, arms: tuple[str, ...]) -> list[str]:
+    return balanced_arm_order(seed, agent, task_id, arms, 0)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -345,6 +431,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fixture", type=Path, help="GrounderFixture executable inside its app bundle")
     parser.add_argument("--timeout", type=int, default=360)
     parser.add_argument("--max-calls", type=int, default=60)
+    parser.add_argument("--repeats", type=int, default=1, help="balanced repeat count per applicable arm")
     args = parser.parse_args(argv)
     arms = tuple(dict.fromkeys(args.arm or ("tiny-grounder",)))
     oracle_enabled = ORACLE_ARM in arms
@@ -360,8 +447,8 @@ def main(argv: list[str] | None = None) -> int:
         for task in tasks:
             print(f"{task.id}\t{task.surface}\t{task.app}\t{task.status}\t{task.check}")
         return 0
-    if args.timeout <= 0 or args.max_calls <= 0:
-        parser.error("--timeout and --max-calls must be positive")
+    if args.timeout <= 0 or args.max_calls <= 0 or args.repeats <= 0:
+        parser.error("--timeout, --max-calls, and --repeats must be positive")
     if args.dry_run and args.agent:
         parser.error("--dry-run does not accept an agent")
     if args.dry_run and len(arms) != 1:
@@ -413,19 +500,24 @@ def main(argv: list[str] | None = None) -> int:
     def records() -> Iterator[dict[str, Any]]:
         rows = []
         for task in tasks:
-            order = list(arms) if agent is None else shuffled_arm_order(args.arm_seed, args.agent or "", task.id, arms)
-            for index, arm_name in enumerate(order):
-                row = run_task(
-                    task, lambda selected, arm_name=arm_name: setup_for(selected, arm_name),
-                    runners.get(arm_name), arm_name,
+            slice_key = f"{task.surface}:{'ax-gap' if task.ax_gap_slice else 'general'}"
+            for repeat_index in range(args.repeats):
+                order = list(arms) if agent is None else balanced_arm_order(
+                    args.arm_seed, args.agent or "", slice_key, arms, repeat_index,
                 )
-                if args.agent:
-                    row["agent"] = args.agent
-                    row["arm_order"] = order
-                    row["arm_order_seed"] = args.arm_seed
-                    row["arm_order_index"] = index
-                rows.append(row)
-                yield row
+                for index, arm_name in enumerate(order):
+                    row = run_task(
+                        task, lambda selected, arm_name=arm_name: setup_for(selected, arm_name),
+                        runners.get(arm_name), arm_name, run_dir=out, repeat_index=repeat_index,
+                    )
+                    if args.agent:
+                        row["agent"] = args.agent
+                        row["arm_order"] = order
+                        row["arm_order_seed"] = args.arm_seed
+                        row["arm_order_index"] = index
+                        row["repeat_index"] = repeat_index
+                    rows.append(row)
+                    yield row
         for arm_name in arms:
             yield summarize([row for row in rows if row["arm"] == arm_name], arm_name)
 

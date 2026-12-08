@@ -1,4 +1,5 @@
 import json
+import sys
 from contextlib import contextmanager
 
 import pytest
@@ -10,18 +11,22 @@ from tools.canary_web import ACTIVE_IDS, load_configs, response_matches, route_m
 
 def test_task_registry_has_expanded_surface_slices():
     specs = canary.task_set()
-    assert len({task.id for task in specs}) == len(specs) == 25
+    assert len({task.id for task in specs}) == len(specs) == 30
     assert sum(task.surface == "web" and task.status != "pending" for task in specs) == 10
-    assert sum(task.surface == "macos" and task.status != "pending" for task in specs) == 10
+    assert sum(task.surface == "macos" and task.status != "pending" for task in specs) == 15
     assert sum(task.surface == "windows" and task.status != "pending" for task in specs) == 5
     assert sum(task.status == "pending" for task in specs) == 0
     assert all(task.status == "not-live-verified" for task in specs if task.surface == "windows")
     assert len(ACTIVE_IDS) == 5
     ax_gap = {task.id for task in specs if task.ax_gap_slice}
     assert ax_gap == {
-        "mac-finder-icon-view", "mac-finder-gallery-view", "mac-preview-markup",
-        "mac-safari-bookmarks-sidebar", "mac-vscode-search-panel",
+        "mac-fixture-icon-bold", "mac-fixture-icon-brush", "mac-fixture-icon-star", "mac-fixture-icon-tag",
+        "mac-fixture-icon-share", "mac-fixture-icon-trash", "mac-fixture-icon-grid", "mac-fixture-icon-pulse",
     }
+    assert {task.gap_type for task in specs if task.ax_gap_slice} == {"unnamed", "absent"}
+    assert {"mac-safari-bookmarks-sidebar", "mac-vscode-search-panel", "mac-finder-gallery-view"}.isdisjoint(
+        task.id for task in specs
+    )
 
 
 def test_web_terminal_prompt_uses_result_for_grounder_and_answer_for_comparators():
@@ -98,7 +103,7 @@ def test_cli_multi_arm_run_randomizes_order_and_records_seed(tmp_path, monkeypat
         "--arm", "tiny-grounder", "--arm", "screenshot-only",
     ])
     assert code == 0
-    expected = canary.shuffled_arm_order(42, "codex:fake", "mac-fixture", ("tiny-grounder", "screenshot-only"))
+    expected = canary.balanced_arm_order(42, "codex:fake", "macos:general", ("tiny-grounder", "screenshot-only"))
     assert calls == [("mac-fixture", arm) for arm in expected]
     rows = [json.loads(line) for line in next(tmp_path.rglob("results.jsonl")).read_text().splitlines()]
     task_rows = [row for row in rows if row["type"] == "task"]
@@ -267,13 +272,11 @@ def test_custom_web_matcher_reads_result_answer_shape():
     assert not custom_response_matches(Attempt(answer={**expected, "retrieved_data": None}, done=True), expected)
 
 
-def test_mac_type_script_scopes_to_pid_and_escapes_literal_text():
-    from tools.canary_vision_mcp import mac_type_script
+def test_type_text_normalization_treats_crlf_as_one_enter():
+    from tools.canary_vision_mcp import normalize_typed_text
 
-    script = mac_type_script(123, 'a"b\\c\n\t')
-    assert 'unix id is 123' in script
-    assert 'keystroke "a\\"b\\\\c"' in script
-    assert 'key code 36' in script and 'key code 48' in script
+    assert normalize_typed_text("a\r\nb") == "a\nb"
+    assert normalize_typed_text("a", press_enter=True) == "a\n"
 
 
 def test_windows_type_sequence_escapes_sendkeys_control_characters():
@@ -320,21 +323,24 @@ def test_native_visual_arms_select_expected_server_and_policy_flag(tmp_path, mon
         assert "visual fallback" in prompt
 
 
-def test_visual_fallback_shrinks_oversized_window_png_and_preserves_logical_viewport():
+def test_visual_fallback_normalizes_retina_window_png_to_logical_viewport():
     pytest.importorskip("PIL")
     from io import BytesIO
 
     from PIL import Image
-    from tools.canary_desktop import shrink_png_for_inline
+    from tools.canary_desktop import normalize_png_to_logical_viewport
 
     image = Image.new("RGB", (2400, 1600), "white")
     out = BytesIO()
     image.save(out, format="PNG")
     frame = {"viewport": [1200, 800], "image_size": [2400, 1600], "scope": "window"}
-    png, shrunk = shrink_png_for_inline(out.getvalue(), frame, target_bytes=1)
-    assert len(png) <= len(out.getvalue())
+    png, shrunk = normalize_png_to_logical_viewport(out.getvalue(), frame)
+    from PIL import Image as PILImage
+    from io import BytesIO as BIO
+    with PILImage.open(BIO(png), formats=["PNG"]) as resized:
+        assert resized.size == (1200, 800)
     assert shrunk["viewport"] == [1200, 800]
-    assert shrunk["image_size"][0] < 2400
+    assert shrunk["image_size"] == [1200, 800]
     assert shrunk["scope"] == "window"
 
 
@@ -393,18 +399,20 @@ def test_screenshot_baseline_mixed_image_result_has_no_structured_output_schema(
     assert {block.type for block in blocks} == {"text", "image"}
 
 
-def test_visual_fallback_screenshot_returns_image_content_while_logging_base64():
+def test_visual_fallback_screenshot_returns_image_content_while_logging_base64(tmp_path):
     import base64
     from mcp.server.fastmcp import Image
     from mcp.server.fastmcp.tools.base import Tool
     from tools.canary_desktop import make_visual_screenshot_tool
 
     png = b"\x89PNG\r\n"
-    payload = {"data": {"image_base64": base64.b64encode(png).decode(), "path": "/private/capture.png"}}
+    capture = tmp_path / "capture.png"
+    capture.write_bytes(png)
+    payload = {"data": {"path": str(capture), "coordinate_frame": {"viewport": [1, 1], "image_size": [1, 1]}}}
 
     class Core:
         def screenshot(self, surface, ref, inline):
-            assert inline is True
+            assert inline is False
             return payload
 
     class Recorder:
@@ -420,6 +428,365 @@ def test_visual_fallback_screenshot_returns_image_content_while_logging_base64()
     fn = make_visual_screenshot_tool(Core(), recorder, Image)
     result = fn("surface")
     assert len(result) == 2 and result[1].data == png
-    assert "image_base64" not in result[0] and "/private/capture.png" not in result[0]
-    assert "image_base64" in recorder.logged
+    assert "image_base64" not in result[0] and str(capture) not in result[0]
+    assert base64.b64encode(png).decode() in recorder.logged
     assert Tool.from_function(fn, name="screenshot").output_schema is None
+
+
+def test_balanced_repeats_flip_counterbalanced_order():
+    arms = ("tiny-grounder", "tiny-grounder-oracle", "screenshot-only")
+    first = canary.balanced_arm_order(7, "agent", "macos:ax-gap", arms, 0)
+    second = canary.balanced_arm_order(7, "agent", "macos:ax-gap", arms, 1)
+    third = canary.balanced_arm_order(7, "agent", "macos:ax-gap", arms, 2)
+    assert sorted(first) == sorted(arms)
+    assert sorted(second) == sorted(arms) and sorted(third) == sorted(arms)
+    assert second != first or len(arms) == 1
+
+
+def test_pre_tag_ax_gap_failure_from_raw_fixture_snapshot():
+    unnamed = {
+        "s0": {"elements": [
+            {"tag": "AXButton", "text": ""}, {"tag": "AXButton", "text": ""},
+            {"tag": "AXButton", "text": ""}, {"tag": "AXButton", "text": ""},
+        ]},
+    }
+    assert canary.pre_tag_ax_failure(
+        Task("mac-fixture-icon-bold", "macos", "GrounderFixture", "fake", ax_gap_slice=True, gap_type="unnamed"),
+        unnamed,
+    ) == "unnamed control"
+    absent = {"s0": {"elements": [{"tag": "AXGroup", "text": ""}]}}
+    assert canary.pre_tag_ax_failure(
+        Task("mac-fixture-icon-grid", "macos", "GrounderFixture", "fake", ax_gap_slice=True, gap_type="absent"),
+        absent,
+    ) == "missing structure (absent from AX)"
+
+
+def test_invalid_attempts_are_harness_or_isolation_for_non_devin_agents():
+    task = Task("task", "web", "fake", "fake")
+
+    @contextmanager
+    def setup(_):
+        yield Prepared("prompt", lambda _: False, lambda: Attempt(), "fake")
+
+    bad = run_task(task, setup, lambda *_: Attempt(valid=False, failure_class="harness or isolation"), "tiny-grounder")
+    assert bad["status"] == "invalid"
+    assert bad["failure_class"] == "harness or isolation"
+    assert bad["failure_class_source"] == "deterministic"
+
+
+def test_plain_and_visual_native_arm_capability_boundaries(tmp_path):
+    from tools.canary_desktop import native_adapter_and_policy
+
+    if sys.platform != "darwin":
+        pytest.skip("native capability construction is platform-specific")
+    target = Target("GrounderFixture", "GrounderFixture Icons", pid=123)
+    plain, _ = native_adapter_and_policy((target,), tmp_path / "axdump", False)
+    assert plain.capabilities["screenshot"] is False
+    assert plain.capabilities["ocr"] is False
+    assert plain.capabilities["click_at"] is False
+    visual, policy = native_adapter_and_policy((target,), tmp_path / "axdump", True)
+    assert policy.allow_desktop_click_at is True
+    assert visual.capabilities["click_at"] is True
+
+
+def test_enable_click_at_still_enforces_read_only_targets():
+    from grounder_tool.server.safety import SafetyPolicy
+    from tools.canary_desktop import enable_click_at
+
+    class Base:
+        capabilities = {"click_at": False}
+
+        def act(self, surface, action, node_id=None):
+            return "base"
+
+    class Adapter(Base):
+        def act(self, surface, action, node_id=None):
+            return "scoped"
+
+    adapter = Adapter()
+    adapter.safety_policy = SafetyPolicy.default()
+    adapter.targets = {"surface": Target("App", "Window", read_only=True)}
+    enable_click_at(adapter, adapter.safety_policy)
+    with pytest.raises(Exception, match="read-only"):
+        adapter.act("surface", {"op": "click_at"})
+
+
+@pytest.fixture
+def html_page():
+    pytest.importorskip("playwright.sync_api")
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page()
+        yield page
+        browser.close()
+
+
+def test_gitlab_html_fixture_scrapers_exclude_navbar_and_note_links(html_page):
+    from tools.canary_web import gitlab_issue_titles, gitlab_project_link
+
+    html_page.set_content('''
+      <nav><a href="/explore">Explore</a><a href="/group/in-navbar">Navbar</a></nav>
+      <main><ul class="projects-list"><li><a href="/group/demo">Demo Project</a></li></ul>
+      <div class="issues-list">
+        <a href="/group/demo/-/issues/1">First issue</a>
+        <a href="/group/demo/-/issues/1#notes">1 note</a>
+        <a href="/group/demo/-/issues/2">Second issue</a>
+      </div></main>
+    ''')
+    assert gitlab_project_link(html_page) == ("group/demo", "Demo Project")
+    assert gitlab_issue_titles(html_page) == ["First issue", "Second issue"]
+
+
+def test_reddit_html_fixture_scrapers_scope_rows_and_comment_prefixes(html_page):
+    from tools.canary_web import comment_rows, reddit_forum_links, submission_rows
+
+    html_page.set_content('''
+      <nav><a href="/f/all">All</a></nav>
+      <main><table><tr><td><a href="/f/python">Python</a></td></tr></table>
+      <div class="submission-list"><div class="submission-row">
+        <div class="submission-title"><a class="submission-link" href="/f/python/1/post">A post</a></div>
+        <a class="submission-user" href="/user/alice">alice</a>
+      </div></div>
+      <section class="comments"><div class="comment">
+        <span class="comment-user">bob</span><div class="comment-body">  hello\n    world  </div>
+      </div></section></main>
+    ''')
+    assert reddit_forum_links(html_page) == ["python"]
+    assert submission_rows(html_page) == [{"title": "A post", "author": "alice", "href": "/f/python/1/post"}]
+    assert comment_rows(html_page) == [{"author": "bob", "body_prefix": "hello world"}]
+
+
+def test_map_directions_parser_accepts_clock_hours_and_minutes():
+    from tools.canary_web import parse_directions_text
+
+    assert parse_directions_text("Distance 2.5 km Time 0:12") == {
+        "distance_value": 2.5, "distance_unit": "km", "duration_minutes": 12.0,
+    }
+    assert parse_directions_text("1 hour 5 minutes, 900 m") == {
+        "distance_value": 900.0, "distance_unit": "m", "duration_minutes": 65.0,
+    }
+    assert parse_directions_text("No route text") is None
+
+
+class _FakeImage:
+    def __init__(self, data, format):
+        self.data = data
+        self.format = format
+        self.type = "image"
+
+
+class _FakeRecorder:
+    def __init__(self):
+        self.logged = []
+
+    def invoke(self, name, operation, args):
+        result = operation()
+        self.logged.append((name, result, args))
+        return result
+
+
+class _FakeElement:
+    focused = True
+    role = "textbox"
+    tag = "AXTextArea"
+    node_id = "node-1"
+
+
+class _FakePage:
+    elements = [_FakeElement()]
+
+
+class _FakeVisionAdapter:
+    def __init__(self, read_only=False):
+        self.targets = {"s0": Target("App", "Window", pid=1, read_only=read_only)}
+        self.actions = []
+
+    def snapshot(self, surface):
+        assert surface == "s0"
+        return _FakePage()
+
+
+class _FakeState:
+    revision = 3
+
+
+class _FakeVisionCore:
+    def __init__(self, png_path=None):
+        self.states = {"s0": _FakeState()}
+        self.png_path = png_path
+
+    def act(self, action):
+        return {"surface": action["surface"], "data": {"secret_ax_receipt": "hidden", "node": "hidden"}}
+
+    def screenshot(self, surface, ref, inline):
+        assert inline is False
+        return {"data": {"path": str(self.png_path), "coordinate_frame": {"viewport": [2, 2], "image_size": [2, 2]}}}
+
+    def done(self, result):
+        return {"done": result}
+
+
+def _vision_tools(tmp_path, monkeypatch, read_only=False):
+    from tools import canary_vision_mcp
+
+    adapter = _FakeVisionAdapter(read_only)
+    calls = []
+
+    def fake_ax_act(adapter_arg, surface, action, node_id=None):
+        calls.append((surface, dict(action), node_id))
+        return {"ok": True}
+
+    monkeypatch.setattr(canary_vision_mcp.AXAdapter, "act", fake_ax_act)
+    png = tmp_path / "shot.png"
+    png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 20)
+    core = _FakeVisionCore(png)
+    recorder = _FakeRecorder()
+    tools = canary_vision_mcp.make_screenshot_only_tools(adapter, core, recorder, _FakeImage)
+    return tools, recorder, calls
+
+
+def test_screenshot_only_click_at_has_no_ax_receipt_leak(tmp_path, monkeypatch):
+    tools, _recorder, _calls = _vision_tools(tmp_path, monkeypatch)
+    payload = json.loads(tools["click_at"](10, 20, "s0", 3))
+    assert payload == {"surface": "s0", "revision": 3, "clicked": True}
+    assert "secret_ax_receipt" not in json.dumps(payload) and "node" not in payload
+
+
+def test_screenshot_only_screenshot_reports_surfaces_without_path(tmp_path, monkeypatch):
+    tools, recorder, _calls = _vision_tools(tmp_path, monkeypatch)
+    text, image = tools["screenshot"]("s0")
+    payload = json.loads(text)
+    assert payload["data"]["surfaces"] == [{"surface": "s0", "title": "Window"}]
+    assert "path" not in payload["data"] and "image_base64" not in payload["data"]
+    assert image.format == "png"
+    assert "image_base64" in recorder.logged[-1][1]
+
+
+def test_screenshot_only_type_text_enforces_revision_read_only_and_ax_path(tmp_path, monkeypatch):
+    tools, _recorder, calls = _vision_tools(tmp_path, monkeypatch)
+    payload = json.loads(tools["type_text"]("a\r\nb", "s0", 3, press_enter=True))
+    assert payload["typed_characters"] == 4
+    assert calls[0][1] == {"op": "focus"}
+    assert calls[1][1] == {"op": "type", "text": "a\nb\n", "replace": False}
+    assert calls[1][2] == "node-1"
+    with pytest.raises(ValueError, match="current revision"):
+        tools["type_text"]("x", "s0", 2)
+
+    read_only_tools, _recorder, _calls = _vision_tools(tmp_path, monkeypatch, read_only=True)
+    with pytest.raises(ValueError, match="read-only"):
+        read_only_tools["type_text"]("x", "s0", 3)
+
+
+def test_screenshot_only_serve_registers_only_minimal_tools_with_fake_adapter(tmp_path, monkeypatch):
+    if sys.platform != "darwin":
+        pytest.skip("macOS fake adapter path")
+    import mcp.server.fastmcp as fastmcp_module
+    import grounder_tool.server.core as core_module
+    from tools import canary_vision_mcp
+
+    class FakeAdapter:
+        capabilities = {"click_at": False}
+        targets = {"s0": Target("App", "Window", pid=1)}
+
+        def __init__(self, targets, binary):
+            pass
+
+        def screenshot(self, surface, node_id=None):
+            return b"png", {"viewport": [1, 1], "image_size": [1, 1]}
+
+    class FakeCore:
+        def __init__(self, adapter, **kwargs):
+            self.adapter = adapter
+            self.adapters = {"main": adapter}
+            self.states = {}
+
+        def close(self):
+            pass
+
+    class FakeMCP:
+        instances = []
+
+        def __init__(self, name, instructions=""):
+            self.name = name
+            self.instructions = instructions
+            self.tools = {}
+            FakeMCP.instances.append(self)
+
+        def add_tool(self, fn, name, description):
+            self.tools[name] = fn
+
+        def run(self, transport):
+            assert transport == "stdio"
+
+    monkeypatch.setattr(canary_vision_mcp, "ScopedAX", FakeAdapter)
+    monkeypatch.setattr(canary_vision_mcp, "enable_click_at", lambda adapter, policy: policy)
+    monkeypatch.setattr(canary_vision_mcp, "GrounderCore", FakeCore)
+    monkeypatch.setattr(fastmcp_module, "FastMCP", FakeMCP)
+    canary_vision_mcp.serve((Target("App", "Window", pid=1),), tmp_path / "log.jsonl", "task", 5, tmp_path / "axdump")
+    mcp = FakeMCP.instances[-1]
+    assert set(mcp.tools) == {"screenshot", "focus", "click_at", "type_text", "done"}
+    assert "snapshot" not in mcp.tools and "ocr" not in mcp.tools and "find" not in mcp.tools
+    assert "click_at(x, y, surface, revision)" in mcp.instructions
+
+
+def test_serve_native_plain_arm_registers_no_visual_tools_with_fake_adapter(tmp_path, monkeypatch):
+    if sys.platform != "darwin":
+        pytest.skip("macOS fake adapter path")
+    import grounder_tool.server.core as core_module
+    import grounder_tool.server.mcp_app as mcp_app_module
+    from tools import canary_desktop
+
+    class FakeAdapter:
+        capabilities = {"screenshot": True, "ocr": True, "click_at": True}
+
+        def __init__(self, targets, binary):
+            self.targets = {"s0": targets[0]}
+
+    class FakeCore:
+        def __init__(self, adapter, **kwargs):
+            self.adapter = adapter
+            self.adapters = {"main": adapter}
+            self.states = {}
+
+        def close(self):
+            pass
+
+    class FakeToolManager:
+        def get_tool(self, name):
+            return None
+
+    class FakeMCP:
+        def __init__(self):
+            self._tool_manager = FakeToolManager()
+
+        def run(self, transport):
+            assert transport == "stdio"
+
+    class FakeResult:
+        def result(self, timeout):
+            return None
+
+    class FakePool:
+        def submit(self, fn, *args):
+            fn(*args)
+            return FakeResult()
+
+        def shutdown(self):
+            pass
+
+    seen = {}
+
+    def fake_build(core, recorder, profile):
+        seen["capabilities"] = dict(core.adapter.capabilities)
+        return FakeMCP(), FakePool()
+
+    monkeypatch.setattr(canary_desktop, "ScopedAX", FakeAdapter)
+    monkeypatch.setattr(core_module, "GrounderCore", FakeCore)
+    monkeypatch.setattr(mcp_app_module, "build_mcp", fake_build)
+    canary_desktop.serve_native(
+        (Target("App", "Window", pid=1),), tmp_path / "log.jsonl", "task", 5, tmp_path / "axdump",
+        visual_fallback=False,
+    )
+    assert seen["capabilities"] == {"screenshot": False, "ocr": False, "click_at": False}

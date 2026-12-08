@@ -18,6 +18,7 @@ from grounder.extract.ax import AXDUMP, AxdumpError, dump_page, run_ax_action
 from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.ax import AXAdapter
 from grounder_tool.server.uia import UIAutomationAdapter
+from grounder_tool.server.safety import SafetyPolicy
 from tools.canary import REPO, Attempt, Prepared, Target, Task, Unavailable
 
 
@@ -28,21 +29,32 @@ TASKS = (
     Task("mac-calculator", "macos", "Calculator", "Compute a result and leave it on the display"),
     Task("mac-note", "macos", "Notes", "Append text to a local throwaway note"),
     Task("mac-finder-icon-view", "macos", "Finder", "Switch a scratch folder to icon view with the toolbar icon",
-         "not-live-verified", ax_gap_slice=True),
-    Task("mac-finder-gallery-view", "macos", "Finder", "Switch a scratch folder to gallery view with the toolbar icon",
-         "not-live-verified", ax_gap_slice=True),
+         "not-live-verified"),
     Task("mac-preview-markup", "macos", "Preview", "Show the markup toolbar from its icon-only toolbar control",
-         "not-live-verified", ax_gap_slice=True),
-    Task("mac-safari-bookmarks-sidebar", "macos", "Safari", "Show the bookmarks sidebar from the toolbar",
-         "not-live-verified", ax_gap_slice=True),
-    Task("mac-vscode-search-panel", "macos", "Visual Studio Code", "Open the search panel from the activity-bar icon",
-         "not-live-verified", ax_gap_slice=True),
+         "not-live-verified"),
+    Task("mac-fixture-icon-bold", "macos", "GrounderFixture", "Invoke the bold icon action",
+         "not-live-verified", ax_gap_slice=True, gap_type="unnamed"),
+    Task("mac-fixture-icon-brush", "macos", "GrounderFixture", "Invoke the brush icon action",
+         "not-live-verified", ax_gap_slice=True, gap_type="unnamed"),
+    Task("mac-fixture-icon-star", "macos", "GrounderFixture", "Invoke the star icon action",
+         "not-live-verified", ax_gap_slice=True, gap_type="unnamed"),
+    Task("mac-fixture-icon-tag", "macos", "GrounderFixture", "Invoke the tag icon action",
+         "not-live-verified", ax_gap_slice=True, gap_type="unnamed"),
+    Task("mac-fixture-icon-share", "macos", "GrounderFixture", "Invoke the share icon action",
+         "not-live-verified", ax_gap_slice=True, gap_type="unnamed"),
+    Task("mac-fixture-icon-trash", "macos", "GrounderFixture", "Invoke the trash icon action",
+         "not-live-verified", ax_gap_slice=True, gap_type="unnamed"),
+    Task("mac-fixture-icon-grid", "macos", "GrounderFixture", "Invoke the grid icon action",
+         "not-live-verified", ax_gap_slice=True, gap_type="absent"),
+    Task("mac-fixture-icon-pulse", "macos", "GrounderFixture", "Invoke the pulse icon action",
+         "not-live-verified", ax_gap_slice=True, gap_type="absent"),
     Task("win-notepad", "windows", "Notepad", "Save an edit to a scratch document", "not-live-verified"),
     Task("win-calculator", "windows", "Calculator", "Compute a result and leave it on the display", "not-live-verified"),
     Task("win-explorer", "windows", "File Explorer", "Navigate to a named scratch subfolder", "not-live-verified"),
     Task("win-explorer-select", "windows", "File Explorer", "Select a named file in a scratch folder", "not-live-verified"),
     Task("win-settings", "windows", "Settings", "Navigate to About without changing settings", "not-live-verified"),
 )
+
 FIXTURE = REPO / ("grounder/extract/macos/Fixtures/GrounderFixture/.build/release/"
                   "GrounderFixture.app/Contents/MacOS/GrounderFixture")
 BASELINE = "Canary draft.\n"
@@ -56,6 +68,16 @@ CALC_PROMPT = (
     "Leave the result on the display and call done."
 )
 SETTINGS_PANE = "Language & Region"
+ICON_GAP_TASKS = {
+    "mac-fixture-icon-bold": ("bold", "Icon Bold", "first toolbar icon"),
+    "mac-fixture-icon-brush": ("brush", "Icon Brush", "second toolbar icon"),
+    "mac-fixture-icon-star": ("star", "Icon Star", "third toolbar icon"),
+    "mac-fixture-icon-tag": ("tag", "Icon Tag", "fourth toolbar icon"),
+    "mac-fixture-icon-share": ("share", "Icon Share", "fifth toolbar icon"),
+    "mac-fixture-icon-trash": ("trash", "Icon Trash", "sixth toolbar icon"),
+    "mac-fixture-icon-grid": ("grid", "Icon Grid", "blue circular canvas icon"),
+    "mac-fixture-icon-pulse": ("pulse", "Icon Pulse", "purple circular canvas icon"),
+}
 
 
 def wait_for(check, message: str, timeout: float = 10):
@@ -166,12 +188,20 @@ def applescript(script: str) -> str:
     return command("/usr/bin/osascript", "-e", script, timeout=10)
 
 
-def finder_front_view() -> str:
-    return applescript('tell application "Finder" to get current view of front window')
+def finder_window_view(title: str) -> str:
+    script = 'tell application "Finder" to get current view of first window whose name is ' + json_escape(title)
+    return applescript(script)
 
 
-def set_finder_front_view(view: str) -> None:
-    applescript(f'tell application "Finder" to set current view of front window to {view} view')
+def set_finder_window_view(title: str, view: str) -> None:
+    script = f'tell application "Finder" to set current view of first window whose name is {json_escape(title)} to {view} view'
+    applescript(script)
+
+
+def hide_finder_sidebar(title: str) -> None:
+    script = 'tell application "Finder" to set sidebar width of first window whose name is ' + json_escape(title) + ' to 0'
+    with suppress(Exception):
+        applescript(script)
 
 
 def close_finder_window(title: str) -> None:
@@ -241,6 +271,36 @@ def setup_mac(task: Task, stack: ExitStack, scratch: Path, binary: Path, fixture
 
         return Prepared("Enable fixture mode and choose Fixture > Mark Ready. Then call done.", verify, solve,
                         "live-actions", targets=(target,))
+
+    if task.id in ICON_GAP_TASKS:
+        if not fixture.is_file():
+            raise Unavailable("Build the GrounderFixture app bundle or pass --fixture.")
+        key, menu_title, visual = ICON_GAP_TASKS[task.id]
+        proc = subprocess.Popen([str(fixture)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        def stop_icon_fixture():
+            if proc.poll() is None:
+                proc.terminate()
+            proc.wait(timeout=5)
+
+        stack.callback(stop_icon_fixture)
+        target = Target(task.app, "GrounderFixture Icons", pid=proc.pid)
+        mac_wait(target, binary)
+        expected = f"Icon status: {key}-done"
+
+        def verify(_):
+            return exact_text(state(target), expected)
+
+        def solve():
+            mac_action(target, binary, "menu", path=["Fixture", menu_title])
+            wait_for(lambda: verify(Attempt()), "The fixture icon action did not update its status.")
+            return Attempt(done=True)
+
+        return Prepared(
+            f"In the GrounderFixture Icons window, click the {visual} for the {key} action. "
+            "Do not use the Fixture menu or keyboard shortcuts. Then call done.",
+            verify, solve, "live-actions", targets=(target,),
+        )
 
     if task.id == "mac-document":
         path = scratch / f"{scratch.name}.txt"
@@ -334,21 +394,22 @@ def setup_mac(task: Task, stack: ExitStack, scratch: Path, binary: Path, fixture
 
         return Prepared(f"In the throwaway note {title}, append '{NOTE_LINE}' on a new line. Then call done.",
                         verify, solve, "live-app-state", targets=(target,))
-    if task.id in {"mac-finder-icon-view", "mac-finder-gallery-view"}:
-        view = "icon" if task.id.endswith("icon-view") else "gallery"
-        shortcut = "cmd+1" if view == "icon" else "cmd+4"
+    if task.id == "mac-finder-icon-view":
+        view = "icon"
+        shortcut = "cmd+1"
         for name in ("amber.txt", "birch.txt", "cedar.txt"):
             (scratch / name).write_text(name, encoding="utf-8")
         command("/usr/bin/open", "-a", "Finder", str(scratch))
         target = Target("Finder", scratch.name, pid=mac_pid("Finder"))
         mac_wait(target, binary)
         stack.callback(close_finder_window, scratch.name)
-        initial = "list" if view != "list" else "icon"
-        set_finder_front_view(initial)
-        wait_for(lambda: finder_front_view() == f"{initial} view", f"Finder did not enter {initial} view.")
+        hide_finder_sidebar(scratch.name)
+        initial = "list"
+        set_finder_window_view(scratch.name, initial)
+        wait_for(lambda: finder_window_view(scratch.name) == f"{initial} view", f"Finder did not enter {initial} view.")
 
         def verify(_):
-            return finder_front_view() == f"{view} view"
+            return finder_window_view(scratch.name) == f"{view} view"
 
         def solve():
             mac_action(target, binary, "key", chord=shortcut)
@@ -370,9 +431,19 @@ def setup_mac(task: Task, stack: ExitStack, scratch: Path, binary: Path, fixture
         def shown():
             return menu_item_exists("Preview", "View", "Hide Markup Toolbar")
 
-        if shown():
+        initially_shown = shown()
+        if initially_shown:
             mac_action(target, binary, "key", chord="cmd+shift+a")
             wait_for(lambda: not shown(), "Preview did not hide its initial markup toolbar.")
+
+        def restore_markup_state():
+            try:
+                if shown() != initially_shown:
+                    mac_action(target, binary, "key", chord="cmd+shift+a")
+            except Exception:
+                pass
+
+        stack.callback(restore_markup_state)
 
         def verify(_):
             return shown()
@@ -385,74 +456,6 @@ def setup_mac(task: Task, stack: ExitStack, scratch: Path, binary: Path, fixture
         return Prepared(
             "In Preview, use the toolbox/markup icon in the toolbar (not the View menu or a keyboard shortcut) "
             "to show the markup toolbar. Do not edit the image. Then call done.",
-            verify, solve, "live-ui-state", targets=(target,),
-        )
-
-    if task.id == "mac-safari-bookmarks-sidebar":
-        page = scratch / "canary-safari.html"
-        page.write_text("<title>Canary Safari Page</title><h1>Canary Safari Page</h1>", encoding="utf-8")
-        target = Target(task.app, "Canary Safari Page", pid=start_exclusive(stack, task.app, page.as_uri()))
-        mac_wait(target, binary)
-
-        def shown():
-            return menu_item_exists("Safari", "View", "Hide Bookmarks Sidebar")
-
-        if shown():
-            mac_action(target, binary, "key", chord="ctrl+cmd+1")
-            wait_for(lambda: not shown(), "Safari did not hide its initial bookmarks sidebar.")
-
-        def verify(_):
-            return shown()
-
-        def solve():
-            mac_action(target, binary, "key", chord="ctrl+cmd+1")
-            wait_for(lambda: verify(Attempt()), "Safari did not show the bookmarks sidebar.")
-            return Attempt(done=True)
-
-        return Prepared(
-            "In Safari, use the sidebar toolbar icon (not the View menu or a keyboard shortcut) to show the "
-            "bookmarks sidebar. Do not bookmark or edit anything. Then call done.",
-            verify, solve, "live-ui-state", targets=(target,),
-        )
-
-    if task.id == "mac-vscode-search-panel":
-        binary_path = Path("/Applications/Visual Studio Code.app/Contents/MacOS/Electron")
-        if not binary_path.is_file():
-            raise Unavailable("Visual Studio Code is not installed.")
-        (scratch / "notes.txt").write_text("scratch canary note\n", encoding="utf-8")
-        profile = scratch / "vscode-profile"
-        extensions = scratch / "vscode-extensions"
-        proc = subprocess.Popen([
-            str(binary_path), f"--user-data-dir={profile}", f"--extensions-dir={extensions}",
-            "--disable-extensions", "--skip-welcome", "--skip-release-notes", "--new-window", str(scratch),
-        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-        def stop_code():
-            if proc.poll() is None:
-                proc.terminate()
-            with suppress(Exception):
-                proc.wait(timeout=8)
-
-        stack.callback(stop_code)
-        target = Target("Visual Studio Code", "", pid=proc.pid)
-        mac_wait(target, binary)
-
-        def verify(_):
-            try:
-                texts = {element.text.strip().casefold() for element in state(target).elements if element.text}
-                values = {str(element.value).strip().casefold() for element in state(target).elements if element.value}
-                return "search in files" in texts | values or "replace" in texts
-            except AxdumpError:
-                return False
-
-        def solve():
-            mac_action(target, binary, "key", chord="cmd+shift+f")
-            wait_for(lambda: verify(Attempt()), "Visual Studio Code did not show the search panel.", timeout=20)
-            return Attempt(done=True)
-
-        return Prepared(
-            "In the isolated scratch Visual Studio Code window, use the magnifying-glass activity-bar icon "
-            "(not a keyboard shortcut) to open the Search panel. Do not edit files. Then call done.",
             verify, solve, "live-ui-state", targets=(target,),
         )
 
@@ -654,6 +657,11 @@ class ScopedAX(AXAdapter):
             or node.text not in {*"0123456789", "Multiply", "Equals", "All Clear", "Clear", "Delete"}
         ):
             raise AdapterError("unsupported", "Only calculator input is allowed.")
+        if target.app == "Finder" and op not in {"focus", "scroll", "click", "select"}:
+            raise AdapterError("unsupported", "Only the scratch Finder window toolbar or content can be clicked.")
+        if target.app == "Preview":
+            if op in {"key", "menu", "type"} or (op == "click" and node is not None and node.text.casefold() == "share"):
+                raise AdapterError("unsupported", "Preview markup tasks may only use safe toolbar controls in the scratch window.")
         return super().act(surface, action, node_id)
 
 
@@ -722,30 +730,26 @@ class ScopedUIA(UIAutomationAdapter):
         return super().act(surface, action, node_id)
 
 
-def shrink_png_for_inline(png: bytes, frame: dict, target_bytes: int = 56_000) -> tuple[bytes, dict]:
-    """Downscale a window capture enough for the server's small inline visual fallback contract."""
-    if len(png) <= target_bytes:
+def normalize_png_to_logical_viewport(png: bytes, frame: dict) -> tuple[bytes, dict]:
+    """Normalize Retina captures to one logical pixel per viewport unit for vision baselines."""
+    try:
+        viewport = [int(frame.get("viewport", [0, 0])[0]), int(frame.get("viewport", [0, 0])[1])]
+        image_size = [int(frame.get("image_size", viewport)[0]), int(frame.get("image_size", viewport)[1])]
+    except (TypeError, ValueError, IndexError):
+        return png, frame
+    if viewport[0] <= 0 or viewport[1] <= 0 or image_size == viewport:
         return png, frame
     from io import BytesIO
 
     from PIL import Image
 
     with Image.open(BytesIO(png), formats=["PNG"]) as image:
-        width, height = image.size
-        for max_width in (1024, 768, 512, 384):
-            if width <= max_width and len(png) <= target_bytes:
-                break
-            scaled_width = min(width, max_width)
-            scaled_height = max(1, round(height * scaled_width / width))
-            scaled = image.resize((scaled_width, scaled_height), Image.Resampling.LANCZOS)
-            out = BytesIO()
-            scaled.save(out, format="PNG", optimize=True)
-            data = out.getvalue()
-            if len(data) <= target_bytes or max_width == 384:
-                shrunk = dict(frame)
-                shrunk["image_size"] = [scaled_width, scaled_height]
-                return data, shrunk
-    return png, frame
+        resized = image.resize((viewport[0], viewport[1]), Image.Resampling.LANCZOS)
+        out = BytesIO()
+        resized.save(out, format="PNG", optimize=True)
+    normalized = dict(frame)
+    normalized["image_size"] = viewport
+    return out.getvalue(), normalized
 
 
 def make_visual_screenshot_tool(core, recorder, image_type):
@@ -756,20 +760,22 @@ def make_visual_screenshot_tool(core, recorder, image_type):
 
         from grounder_tool.server.serialization import jsonable
 
-        args = {"surface": surface, "ref": ref, "inline": True}
+        args = {"surface": surface, "ref": ref, "inline": False}
         holder = {}
 
         def operation() -> str:
-            payload = core.screenshot(surface, ref, True)
+            payload = core.screenshot(surface, ref, False)
             data = payload.get("data") or {}
-            encoded = data.get("image_base64")
-            if isinstance(encoded, str):
-                holder["png"] = base64.b64decode(encoded)
+            path = data.get("path")
+            if isinstance(path, str) and path:
+                holder["png"] = Path(path).read_bytes()
+                logged = copy.deepcopy(payload)
+                logged["data"]["image_base64"] = base64.b64encode(holder["png"]).decode("ascii")
                 agent_payload = copy.deepcopy(payload)
                 agent_data = agent_payload.get("data") or {}
-                agent_data.pop("image_base64", None)
                 agent_data.pop("path", None)
                 holder["text"] = json.dumps(jsonable(agent_payload), ensure_ascii=False, separators=(",", ":"))
+                return json.dumps(jsonable(logged), ensure_ascii=False, separators=(",", ":"))
             return json.dumps(jsonable(payload), ensure_ascii=False, separators=(",", ":"))
 
         logged_text = recorder.invoke("screenshot", operation, args)
@@ -791,11 +797,24 @@ def enable_click_at(adapter, policy):
 
     def act(surface, action, node_id=None):
         if action.get("op") == "click_at":
+            target = getattr(adapter, "targets", {}).get(surface)
+            if target is not None and target.read_only:
+                raise AdapterError("unsupported", "Coordinate clicks are disabled in read-only canary windows.")
             return base_act(surface, action, node_id)
         return structured_act(surface, action, node_id)
 
     adapter.act = act
     return policy
+
+
+def native_adapter_and_policy(targets: tuple[Target, ...], axdump: Path | None, visual_fallback: bool):
+    adapter = ScopedUIA(targets) if sys.platform == "win32" else ScopedAX(targets, axdump or AXDUMP)
+    policy = SafetyPolicy.default()
+    if visual_fallback:
+        policy = enable_click_at(adapter, policy)
+    else:
+        adapter.capabilities = dict(adapter.capabilities, screenshot=False, ocr=False, click_at=False)
+    return adapter, policy
 
 
 def serve_native(targets: tuple[Target, ...], log: Path, task_id: str, max_calls: int, axdump: Path | None,
@@ -804,12 +823,7 @@ def serve_native(targets: tuple[Target, ...], log: Path, task_id: str, max_calls
     from grounder_tool.server.core import GrounderCore
     from grounder_tool.server.mcp_app import build_mcp
     from grounder_tool.server.relevance_oracle import RelevanceOracle
-    from grounder_tool.server.safety import SafetyPolicy
-
-    adapter = ScopedUIA(targets) if sys.platform == "win32" else ScopedAX(targets, axdump or AXDUMP)
-    policy = SafetyPolicy.default()
-    if visual_fallback:
-        policy = enable_click_at(adapter, policy)
+    adapter, policy = native_adapter_and_policy(targets, axdump, visual_fallback)
     core = GrounderCore(adapter, safety_policy=policy, relevance_oracle=RelevanceOracle.load(relevance_oracle))
     recorder = BenchRecorder(core, log_path=log, task_id=task_id, goal="", check={}, max_calls=max_calls)
     mcp, pool = build_mcp(core, recorder=recorder, profile="small")
@@ -818,7 +832,7 @@ def serve_native(targets: tuple[Target, ...], log: Path, task_id: str, max_calls
 
         def capture_for_fallback(surface, node_id=None):
             png, frame = original_capture(surface, node_id)
-            return shrink_png_for_inline(png, frame)
+            return normalize_png_to_logical_viewport(png, frame)
 
         adapter.screenshot = capture_for_fallback
         screenshot_tool = mcp._tool_manager.get_tool("screenshot")
