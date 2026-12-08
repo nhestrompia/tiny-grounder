@@ -16,8 +16,14 @@ from typing import Any, Literal
 
 
 REPO = Path(__file__).resolve().parents[1]
-Failure = Literal["missing structure", "bad budget compression", "paraphrase or icon miss", "action or planning error"]
-FAILURE_CLASSES = ("missing structure", "bad budget compression", "paraphrase or icon miss", "action or planning error")
+Failure = Literal[
+    "missing structure", "bad budget compression", "paraphrase or icon miss", "action or planning error",
+    "harness or isolation",
+]
+FAILURE_CLASSES = (
+    "missing structure", "bad budget compression", "paraphrase or icon miss", "action or planning error",
+    "harness or isolation",
+)
 
 
 @dataclass(frozen=True)
@@ -39,6 +45,13 @@ class Attempt:
     valid: bool = True
     trace: str | None = None
     failure_class: Failure | None = None
+    cached_input_tokens: int | None = None
+    output_tokens: int | None = None
+    tool_response_bytes: int | None = None
+    agent_tool_calls: int | None = None
+    final_answer: str | None = None
+    agent_error: str | None = None
+    foreign_tools: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -94,12 +107,16 @@ def run_task(task: Task, setup: Setup, run_arm: RunArm | None, arm: str) -> dict
                 row["wall_seconds"] = round(time.perf_counter() - arm_start, 3)
                 verified = attempt.valid and attempt.done and ready.verify(attempt)
                 row.update(
-                    status="passed" if verified else "failed", verified_success=verified,
+                    status="invalid" if not attempt.valid and attempt.failure_class == "harness or isolation"
+                    else "passed" if verified else "failed", verified_success=verified,
                     input_tokens=attempt.input_tokens, tool_calls=attempt.tool_calls,
                     input_tokens_per_success=attempt.input_tokens if verified else None,
                     failure_class=None if verified else (attempt.failure_class or "action or planning error"),
                     failure_class_source=None if verified else ("reviewed" if attempt.failure_class else "provisional"),
-                    trace=attempt.trace,
+                    trace=attempt.trace, cached_input_tokens=attempt.cached_input_tokens,
+                    output_tokens=attempt.output_tokens, tool_response_bytes=attempt.tool_response_bytes,
+                    agent_tool_calls=attempt.agent_tool_calls, final_answer=attempt.final_answer,
+                    agent_error=attempt.agent_error, foreign_tools=attempt.foreign_tools,
                 )
     except Exception as exc:
         row.update(
@@ -191,31 +208,43 @@ def run_arm(task: Task, ready: Prepared, *, arm: str, agent: Any, out: Path,
             f"{ready.prompt}\n\n{environment}\n"
             f"Use only the tools from the {bench.SERVER_NAME} MCP server. Do not use other tools. {hint}"
         )
-        if agent.kind == "claude":
+        if agent.kind == "devin":
+            stdout, _, code, timed_out, parsed = bench.run_devin(agent, prompt, argv, workdir, timeout, log)
+        elif agent.kind == "claude":
             config_path = workdir / "mcp.json"
             config_path.write_text(json.dumps(bench.claude_mcp_config(argv)), encoding="utf-8")
             command = bench.claude_command(agent, prompt, config_path)
         else:
             command = bench.codex_command(agent, prompt, argv, workdir)
-        env = {**os.environ, "PYTHONPATH": str(REPO)}
-        if sys.platform == "win32":
-            stdout, _, code, timed_out = run_windows_agent(command, workdir, timeout, env)
-        else:
-            stdout, _, code, timed_out = bench.run_agent(command, workdir, timeout, env, log)
+        if agent.kind != "devin":
+            env = {**os.environ, "PYTHONPATH": str(REPO)}
+            if sys.platform == "win32":
+                stdout, _, code, timed_out = run_windows_agent(command, workdir, timeout, env)
+            else:
+                stdout, _, code, timed_out = bench.run_agent(command, workdir, timeout, env, log)
+            parsed = bench.parse_claude(stdout) if agent.kind == "claude" else bench.parse_codex(stdout)
     (out / f"{rid}.agent.jsonl").write_text(stdout, encoding="utf-8")
-    parsed = bench.parse_claude(stdout) if agent.kind == "claude" else bench.parse_codex(stdout)
     summary, calls = bench.read_server_log(log)
+    agent_error = parsed.get("agent_error")
+    if agent.kind == "devin":
+        agent_error = (
+            "Devin CLI timed out" if timed_out else f"Devin CLI exited with status {code}" if code != 0
+            else agent_error or ("missing MCP server summary" if summary is None else None)
+        )
     summary = summary or {}
     foreign = set(bench.foreign(parsed["agent_tools"])) - {
         "mcp:codex.list_mcp_resources", "mcp:codex.list_mcp_resource_templates",
     }
-    valid = code == 0 and not timed_out and not foreign and not parsed.get("agent_error")
+    valid = code == 0 and not timed_out and not foreign and not agent_error
     return Attempt(
         answer=summary.get("answer"), final_url=summary.get("final_url") or "",
         done=bool(summary.get("done_called") and summary.get("answer_ok", True)),
         input_tokens=parsed.get("input_tokens") if parsed.get("turns") else None,
         tool_calls=summary.get("calls", len(calls)), trace=log.name,
-        valid=valid,
+        valid=valid, failure_class="harness or isolation" if agent.kind == "devin" and not valid else None,
+        cached_input_tokens=parsed.get("cached_input_tokens"), output_tokens=parsed.get("output_tokens"),
+        tool_response_bytes=parsed.get("tool_response_bytes"), agent_tool_calls=parsed.get("agent_tool_calls"),
+        final_answer=parsed.get("final_answer"), agent_error=agent_error, foreign_tools=tuple(sorted(foreign)),
     )
 
 
@@ -248,7 +277,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--surface", choices=("web", "macos", "windows"), action="append")
     parser.add_argument("--task", action="append", help="task ID, repeatable")
     parser.add_argument("--arm", choices=("tiny-grounder", "grounder", *COMPETITOR_CONFIGS), default="tiny-grounder")
-    parser.add_argument("--agent", help="claude:<model> or codex:<model>. Required outside dry runs.")
+    parser.add_argument("--agent", help="claude:<model>, codex:<model>, or devin:<model>. Required outside dry runs.")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--list", action="store_true", help="list tasks without setup or agent access")
     parser.add_argument("--webarena-root", type=Path, default=REPO / "runs/webarena")
