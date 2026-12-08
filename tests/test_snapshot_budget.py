@@ -397,3 +397,26 @@ def test_legacy_equivalence_with_collections_redaction_unicode_root_and_floor_bu
             item = incremental["collections"][0]
             assert item["fields"]
             assert item["sample_row"] is not None
+
+
+def test_incremental_rebuild_restores_accepted_collection_fields_and_sample_rows():
+    row = Row(
+        key="r1",
+        cells=[Cell(column="name", text="Alpha"), Cell(column="price", text="$10", value=10)],
+    )
+    collection = Collection(
+        id="table-1", kind="table", label="Results",
+        columns=[{"id": "name", "label": "Name"}, {"id": "price", "label": "Price"}],
+        rows=[row], coverage={"seen": 1, "total": 1, "complete": True},
+    )
+    page = web_page()
+    page.collections.append(collection)
+    state = state_for(page)
+    legacy = snapshot_data(state, page, budget=3000, _legacy_budgeting=True)
+    incremental = snapshot_data(state, page, budget=3000)
+    assert incremental == legacy
+    assert_exact_estimate(state, incremental, 3000)
+    assert incremental.get("omitted")
+    packed = incremental["collections"][0]
+    assert packed["fields"]
+    assert packed["sample_row"] is not None

@@ -50,6 +50,8 @@ class QueryRequest:
     population_time_budget_seconds: float = DEFAULT_POPULATION_TIME_BUDGET_SECONDS
     detail: str = "compact"
     use_static_index: bool = False
+    static_max_pages: int | None = None
+    max_pages_explicit: bool = True
 
 
 def _sql_visible_columns(data: dict[str, Any], sql_text: str) -> set[str] | None:
@@ -127,15 +129,12 @@ def compact_query_data(data: dict[str, Any]) -> dict[str, Any]:
     matched = full_coverage.get("matched")
     if isinstance(matched, int) and (matched != coverage.get("seen") or matched != row_count):
         coverage["matched"] = matched
-    if data.get("truncated") is True or (isinstance(matched, int) and matched > row_count):
+    if data.get("truncated") is True:
         compact["truncated"] = True
-    for key in ("unvisited", "collapsed_rows"):
-        if coverage.get(key):
-            coverage[key] = coverage[key]
     static_index = full_coverage.get("static_index") if isinstance(full_coverage.get("static_index"), dict) else {}
     error_count = len(data.get("errors") or [])
     if not error_count:
-        error_count = len(static_index.get("errors") or [])
+        error_count = int(static_index.get("error_count") or len(static_index.get("errors") or []))
     incomplete = not bool(coverage.get("complete", True))
     if incomplete or error_count:
         evidence = str(full_coverage.get("end_evidence") or "")
@@ -361,7 +360,7 @@ class QueryOperationsMixin:
                         cache=self.static_population_cache,
                         cursor_state=cursor_state if static_cursor else None,
                         time_budget_seconds=float(request.population_time_budget_seconds),
-                        max_pages=request.max_pages if request.max_pages < DEFAULT_TRAVERSE_MAX_PAGES else None,
+                        max_pages=request.static_max_pages,
                     )
                 except (AdapterError, ServerError):
                     if static_cursor:
@@ -453,7 +452,7 @@ class QueryOperationsMixin:
         if result.partial or not coverage["complete"]:
             partial = bool(result.measures) or partial
         data = {"coverage": coverage, "partial": partial}
-        if isinstance(coverage.get("matched"), int) and coverage["matched"] > len(raw_data.get("rows") or []):
+        if int(raw_data.get("pre_limit_count") or 0) > len(raw_data.get("rows") or []):
             data["truncated"] = True
         for key, value in raw_data.items():
             if key not in data:
@@ -489,9 +488,11 @@ class QueryOperationsMixin:
         seen = coverage.get("seen", 0)
         broad = isinstance(total, int) and isinstance(seen, int) and total > 0 and seen / total < 0.25
         arguments = {
-            "collection": request.collection, "surface": request.surface, "scope": "traverse", "cursor": cursor, "max_pages": request.max_pages,
+            "collection": request.collection, "surface": request.surface, "scope": "traverse", "cursor": cursor,
             "population_time_budget_seconds": request.population_time_budget_seconds,
         }
+        if request.max_pages_explicit:
+            arguments["max_pages"] = request.max_pages
         if request.sql:
             arguments["sql"] = request.sql
         for key in ("columns", "where", "group_by", "measures", "sort", "limit"):
@@ -593,6 +594,8 @@ class QueryOperationsMixin:
         population_time_budget_seconds: float = DEFAULT_POPULATION_TIME_BUDGET_SECONDS,
         detail: str = "full",
         use_static_index: bool = False,
+        static_max_pages: int | None = None,
+        max_pages_explicit: bool = True,
     ) -> dict[str, Any]:
         request = QueryRequest(
             surface, collection, columns, where, group_by, measures, sort,
@@ -600,6 +603,8 @@ class QueryOperationsMixin:
             population_time_budget_seconds=population_time_budget_seconds,
             detail=detail,
             use_static_index=use_static_index,
+            static_max_pages=static_max_pages,
+            max_pages_explicit=max_pages_explicit,
         )
         return self._call(surface, lambda: self._query_impl(request))
 
@@ -616,6 +621,8 @@ class QueryOperationsMixin:
         cursor: str | None = None,
         detail: str = "full",
         use_static_index: bool = False,
+        static_max_pages: int | None = None,
+        max_pages_explicit: bool = True,
     ) -> dict[str, Any]:
         request = QueryRequest(
             surface, collection, None, None, None, None, None,
@@ -623,6 +630,8 @@ class QueryOperationsMixin:
             population_time_budget_seconds=population_time_budget_seconds,
             detail=detail,
             use_static_index=use_static_index,
+            static_max_pages=static_max_pages,
+            max_pages_explicit=max_pages_explicit,
         )
         return self._call(surface, lambda: self._query_impl(request))
 

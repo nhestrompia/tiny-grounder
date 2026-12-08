@@ -169,6 +169,7 @@ class ExecutionOutcome:
     row_keys: list[Any]
     ties: dict[str, Any]
     measure_meta: list[dict[str, Any]]
+    pre_limit_count: int = 0
 
 
 def execute_grouped(
@@ -244,7 +245,7 @@ def execute_grouped(
         row.extend(group["measure_values"][m["name"]].output for m in measure_specs)
         rows_out.append(row)
         row_keys.append([ctx.row.key for ctx in group["rows"]])
-    return ExecutionOutcome(headers, rows_out, row_keys, ties, measure_meta)
+    return ExecutionOutcome(headers, rows_out, row_keys, ties, measure_meta, len(all_sorted_groups))
 
 
 def execute_aggregate(
@@ -267,6 +268,7 @@ def execute_aggregate(
         row_keys=[[ctx.row.key for ctx in filtered]],
         ties=_tie_report([], lambda item: (), lambda tied: [], limit, tie_policy),
         measure_meta=measure_meta,
+        pre_limit_count=1,
     )
 
 
@@ -333,5 +335,6 @@ def execute_rows(
         row_keys=[ctx.row.key for ctx in limited_rows],
         ties=ties,
         measure_meta=[],
+        pre_limit_count=len(all_sorted_rows),
     )
 

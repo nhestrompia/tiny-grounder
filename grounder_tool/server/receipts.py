@@ -46,15 +46,16 @@ def slim_collection(collection: dict[str, Any] | None) -> dict[str, Any] | None:
     if not sample_refs:
         sample = collection.get("sample_row") or {}
         sample_refs = [ref for ref in (sample.get("refs") or {}).values() if ref][:2]
+    coverage = collection.get("coverage") or {}
     return _drop_empty({
         "handle": collection.get("handle"),
         "name": collection.get("name") or collection.get("title") or collection.get("label"),
         "kind": collection.get("kind"),
-        "state": collection.get("state"),
+        "state": collection.get("state", coverage.get("state")),
         "ready": collection.get("ready"),
-        "visible": collection.get("visible", collection.get("rows_visible")),
-        "total": collection.get("total"),
-        "complete": collection.get("complete"),
+        "visible": collection.get("visible", collection.get("rows_visible", coverage.get("seen"))),
+        "total": collection.get("total", coverage.get("total")),
+        "complete": collection.get("complete", coverage.get("complete")),
         "fields": [(field if isinstance(field, str) else field.get("label") or field.get("id")) for field in (collection.get("fields") or [])[:5]],
         **({"headers": collection["headers"]} if collection.get("headers") else {}),
         "sample_refs": sample_refs[:2],

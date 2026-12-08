@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import statistics
 import time
+from dataclasses import replace
 from pathlib import Path
 import sys
 
@@ -118,10 +119,28 @@ def measure() -> dict:
         if "error" in rows_env:
             rows_env = core.read_rows(next(iter(sequence[0].collections), None).id if sequence[0].collections else "collection", scope="traverse", max_pages=3)
         read_rows["collection_multipage"] = token_counts(rows_env)
-        find_env = core.find_text("Alpha", k=5) if "error" not in rows_env else {"error": rows_env["error"]}
-        finds["collection_multipage"] = token_counts(find_env)
     finally:
         core.close()
+
+    # Find is measured on the first real page, before traversal advances the scripted surface.
+    find_core = GrounderCore(ScriptedAdapter([pages["collection_multipage_page1.html"]]))
+    try:
+        finds["collection_multipage_page1_alpha"] = token_counts(find_core.find_text("Alpha", k=5))
+    finally:
+        find_core.close()
+
+    # This uses the real agent form but clears source context in memory so navigation/control matches
+    # exercise the empty-parent omission path without needing network access or a synthetic page.
+    empty_parent_page = pages["agent_form.html"]
+    empty_parent_page = replace(
+        empty_parent_page,
+        elements=[replace(element, context="") for element in empty_parent_page.elements],
+    )
+    empty_core = GrounderCore(ScriptedAdapter([empty_parent_page]))
+    try:
+        finds["agent_form_empty_parent_create"] = token_counts(empty_core.find_text("Create account", k=3))
+    finally:
+        empty_core.close()
 
     # Populated compact receipts built from the real product collection snapshot.
     from grounder_tool.server.receipts import compact_act_receipt, compact_open_receipt
@@ -137,11 +156,19 @@ def measure() -> dict:
     open_data = {
         "status": "arrived", "identity": {"url": product_page.url, "title": product_page.title},
         "breadcrumb": [product_page.title], "collection": collection_data,
-        "first_relevant_row": collection_data.get("sample_row"), "post_state": {},
+        "first_relevant_row": collection_data.get("sample_row"),
+        "post_state": {
+            "url": product_page.url, "title": product_page.title,
+            "collections": [{"handle": collection_data.get("handle"), "name": collection_data.get("name")}],
+        },
     }
     act_data = {
         "status": "done", "dispatched": True, "normalized_action": {"op": "click", "ref": "s-products:r1:n1"},
-        "target": {"ref": "s-products:r1:n1", "label": "Next"}, "post_state": {},
+        "target": {"ref": "s-products:r1:n1", "label": "Next"},
+        "post_state": {
+            "url": product_page.url, "title": product_page.title, "revision": 1,
+            "collections": [{"handle": collection_data.get("handle"), "name": collection_data.get("name")}],
+        },
     }
     receipts = {
         "open": token_counts({"surface": state.id, "revision": 1, "kind": "open", "data": compact_open_receipt(open_data)}),

@@ -167,8 +167,8 @@ def _population_entry(
         if resume_key != key:
             raise ServerError("invalid_cursor", "the population changed after this static cursor was created; restart the read")
         cached = cache.get(resume_key) if cache is not None else None
-        resume_pages = max(1, int(resume.get("pages_seen") or 1))
-        if cached is not None and cached.pages_seen >= resume_pages:
+        resume_attempted_pages = max(1, int(resume.get("next_url_index") or 0) + 1)
+        if cached is not None and cached.next_index + 1 >= resume_attempted_pages:
             return cached, True
         return _entry_from_cursor(resume_key, cursor_state), False
     cached = cache.get(key) if cache is not None else None
@@ -322,6 +322,7 @@ def _static_coverage(
             "pages_expected": expected_pages, "page_parameter": parameter, "errors": entry.errors[:5],
             "next_url_index": entry.next_index, "pages_attempted": entry.next_index + 1,
             "pages_fetched_this_read": entry.pages_fetched_last_read,
+            "error_count": len(entry.errors),
         },
         "ui": {"left_at": {"page_label": (initial_collection.pager or {}).get("page_label", "")}, "url": initial_page.url},
         "_static_resume": entry.cursor_state(),
@@ -421,8 +422,8 @@ def static_catalog_population(
             target_pages = max(1, int(max_pages))
         else:
             resume = dict(cursor_state.get("static_index") or {})
-            resume_pages = max(1, int(resume.get("pages_seen") or entry.pages_seen))
-            target_pages = resume_pages + max(0, int(max_pages))
+            resume_attempted_pages = max(1, int(resume.get("next_url_index") or 0) + 1)
+            target_pages = resume_attempted_pages + max(0, int(max_pages))
         attempted_pages = entry.next_index + 1
         pages_needed = max(0, target_pages - attempted_pages)
         page_bound_end = entry.next_index + pages_needed
@@ -433,7 +434,7 @@ def static_catalog_population(
     if (
         target_pages is not None
         and fetch_stop == "exhausted"
-        and entry.pages_seen >= target_pages
+        and entry.next_index + 1 >= target_pages
         and target_pages < expected_pages
     ):
         fetch_stop = "page_bound"

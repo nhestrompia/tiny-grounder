@@ -434,3 +434,92 @@ def test_code_mode_rows_exposes_and_resumes_compact_cursor():
     assert "error" not in out, out
     assert out["data"]["returned"] == {"aNext": True, "aRows": 1, "bRows": 2, "bSeen": 2}
     core.close()
+
+
+def test_static_cursor_resume_uses_attempted_position_after_failed_pages():
+    from grounder_tool.server.core import GrounderCore
+
+    class SelectiveFailureAdapter(StaticScriptedAdapter):
+        failing = {2}
+
+        def fetch_static_collections(self, surface, urls, **kwargs):
+            out = super().fetch_static_collections(surface, urls, **kwargs)
+            for item in out:
+                page_no = int(item["url"].rsplit("p=", 1)[1].split("&", 1)[0])
+                if page_no in self.failing:
+                    item["ok"] = False
+                    item["error"] = "boom"
+                    item["collections"] = []
+            return out
+
+    adapter = SelectiveFailureAdapter(static_page_fixture(total=10))
+    core = GrounderCore(adapter)
+    first = core.read_rows("Products", columns=["title"], scope="traverse", max_pages=2, detail="full")
+    assert first["data"]["coverage"]["pages"] == 1
+    assert first["data"]["coverage"]["static_index"]["pages_attempted"] == 2
+    calls = sum(len(call) for call in adapter.fetch_calls)
+    resumed = core.read_rows("Products", columns=["title"], scope="traverse", max_pages=1, cursor=first["next"], detail="full")
+    assert "error" not in resumed, resumed
+    coverage = resumed["data"]["coverage"]
+    assert coverage["static_index"]["pages_attempted"] == 3
+    assert coverage["pages"] == 2
+    assert coverage["seen"] == 2
+    assert sum(len(call) for call in adapter.fetch_calls) == calls + 1
+    assert adapter.fetch_calls[-1] == ["https://shop.test/cat?p=3"]
+    core.close()
+
+
+def test_static_cursor_resume_does_not_rewind_after_two_failed_pages():
+    from grounder_tool.server.core import GrounderCore
+
+    class SelectiveFailureAdapter(StaticScriptedAdapter):
+        failing = {2, 3}
+
+        def fetch_static_collections(self, surface, urls, **kwargs):
+            out = super().fetch_static_collections(surface, urls, **kwargs)
+            for item in out:
+                page_no = int(item["url"].rsplit("p=", 1)[1].split("&", 1)[0])
+                if page_no in self.failing:
+                    item["ok"] = False
+                    item["error"] = "boom"
+                    item["collections"] = []
+            return out
+
+    adapter = SelectiveFailureAdapter(static_page_fixture(total=10))
+    core = GrounderCore(adapter)
+    first = core.read_rows("Products", columns=["title"], scope="traverse", max_pages=3, detail="full")
+    assert first["data"]["coverage"]["pages"] == 1
+    resumed = core.read_rows("Products", columns=["title"], scope="traverse", max_pages=1, cursor=first["next"], detail="full")
+    assert "error" not in resumed, resumed
+    assert resumed["data"]["coverage"]["static_index"]["pages_attempted"] == 4
+    assert resumed["data"]["coverage"]["pages"] == 2
+    assert adapter.fetch_calls[-1] == ["https://shop.test/cat?p=4"]
+    core.close()
+
+
+def test_explicit_static_max_pages_above_default_is_honored_and_errors_are_counted_compactly():
+    from grounder_tool.server.core import GrounderCore
+
+    class FailingAdapter(StaticScriptedAdapter):
+        def fetch_static_collections(self, surface, urls, **kwargs):
+            out = super().fetch_static_collections(surface, urls, **kwargs)
+            for item in out:
+                if "p=2" in item["url"]:
+                    item["ok"] = False
+                    item["error"] = "boom"
+                    item["collections"] = []
+            return out
+
+    bounded_core = GrounderCore(StaticScriptedAdapter(static_page_fixture(total=30)))
+    bounded = bounded_core.read_rows("Products", columns=["title"], scope="traverse", max_pages=21)
+    assert bounded["data"]["coverage"]["stop_reason"] == "page_bound"
+    assert bounded["data"]["coverage"]["pages"] == 21
+    bounded_core.close()
+
+    failing_core = GrounderCore(FailingAdapter(static_page_fixture(total=10)))
+    failed = failing_core.read_rows("Products", columns=["title"], scope="traverse", max_pages=2)
+    assert failed["data"]["coverage"]["error_count"] == 1
+    failing_core.close()
+
+    unbounded = GrounderCore(StaticScriptedAdapter(static_page_fixture(total=30))).read_rows("Products", columns=["title"], scope="traverse")
+    assert unbounded["data"]["coverage"]["pages"] == 30

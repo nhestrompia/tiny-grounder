@@ -921,6 +921,18 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         return undo
 
     def rebuild_output() -> None:
+        # Collection summaries are shared mutable objects. Incremental packing does not attach details
+        # during candidate selection, so rebuild must reconstruct that nested state exactly from the
+        # accepted detail candidates rather than merely copying the top-level summary references.
+        for summary in summaries.values():
+            summary['fields'] = []
+            summary['sample_row'] = None
+        for candidate in accepted:
+            if candidate.section == 'fields' and candidate.collection is not None:
+                summaries[candidate.collection]['fields'] = candidate.value
+            elif candidate.section == 'sample_rows' and candidate.collection is not None:
+                summaries[candidate.collection]['sample_row'] = candidate.value
+
         def ordered(section: str) -> list[Any]:
             return [c.value for c in sorted(
                 (c for c in accepted if c.section == section), key=lambda c: (not c.boosted, c.priority[5])

@@ -580,12 +580,15 @@ def test_compact_read_rows_sql_source_filter_and_limit_trust_signals():
     core.close()
 
 
-def test_compact_read_rows_grouped_ties_nulls_and_conditional_truncation():
+def test_compact_read_rows_grouped_ties_nulls_links_and_conditional_truncation():
     rows = [
-        row("r1", "Alice", 10), row("r2", "Bob", 10), row("r3", "Cara", 8),
+        row("r1", "Alice", 10), row("r2", "Bob", 10), row("r3", "Cara", 8), row("r4", "Dan", 8),
     ]
-    rows[0].cells[1].value = None
-    page = grid_page("", rows, total=3)
+    rows[0].cells[1] = Cell("total", "", None)
+    rows[1].cells[1] = Cell("total", "", None)
+    for item in rows:
+        item.cells[0].href = f"/order/{item.key}"
+    page = grid_page("", rows, total=4)
     page.collections[0].coverage["complete"] = True
     page.collections[0].pager = None
     core = GrounderCore(ScriptedAdapter([page]))
@@ -594,9 +597,42 @@ def test_compact_read_rows_grouped_ties_nulls_and_conditional_truncation():
     )
     assert "error" not in out, out
     assert out["data"]["truncated"] is True
-    assert out["data"]["coverage"]["matched"] == 3
+    assert out["data"]["coverage"]["matched"] == 4
+    assert out["data"]["ties"]["boundary"] is True
+    assert out["data"]["null_counts"] == {"total": 2}
     assert "row_keys" not in out["data"]
-    assert not any(isinstance(item, dict) and item.get("href") for item in out["data"].get("links", []))
+    assert "row_links" not in out["data"]
+
+    rows[0].cells[1] = Cell("total", "$10.00", 10, "$")
+    rows[1].cells[1] = Cell("total", "$10.00", 10, "$")
+    ungrouped = core.read_rows("grid-1", columns=["customer"], sort=[("total", "desc")], limit=2)
+    assert "error" not in ungrouped, ungrouped
+    assert ungrouped["data"]["truncated"] is True
+    assert ungrouped["data"]["row_links"] == [
+        {"row": 0, "href": "http://x/order/r1"},
+        {"row": 1, "href": "http://x/order/r2"},
+    ]
+
+    unlimited_grouped = core.read_rows("grid-1", group_by=["total"], measures=[{"op": "count", "as": "n"}])
+    assert "truncated" not in unlimited_grouped["data"]
+    unlimited_aggregate = core.read_rows("grid-1", measures=[{"op": "count", "as": "n"}])
+    assert "truncated" not in unlimited_aggregate["data"]
+    core.close()
+
+
+def test_compact_read_rows_preserves_unvisited_source_sort_and_error_count():
+    rows = [row("r1", "Alice", 10), row("r2", "Bob", 20)]
+    rows[1].unvisited = 3
+    page = grid_page("", rows, total=2)
+    page.collections[0].coverage.update({"complete": False, "collapsed_rows": 1})
+    page.collections[0].sort = {"field": "total", "direction": "desc"}
+    page.collections[0].pager = None
+    core = GrounderCore(ScriptedAdapter([page]))
+    out = core.read_rows("grid-1", columns=["customer"])
+    assert "error" not in out, out
+    assert out["data"]["coverage"]["unvisited"] == 3
+    assert out["data"]["coverage"]["collapsed_rows"] == 1
+    assert out["data"]["scope"] == {"source_sort": {"field": "total", "direction": "desc"}}
     core.close()
 
 
