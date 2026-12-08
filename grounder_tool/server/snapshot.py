@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import json
-import re
-import unicodedata
 from dataclasses import dataclass
 from typing import Any, Callable
 
 from grounder.records import Collection, Page
+from grounder_tool.relevance import Relevance, RelevanceQuery, normalized_label
 from grounder_tool.server.control_ops import control_descriptor
 from grounder_tool.server.errors import ServerError
+from grounder_tool.server.records_view import row_search_text
 from grounder_tool.server.refs import SurfaceState, ref_for_element
 from grounder_tool.server.semantic import (
     active_view_state,
@@ -180,28 +180,9 @@ def compact_post_state(state: SurfaceState, page: Page, before: Page | None = No
     }
 
 
-_WORDS = re.compile(r'[^\W_]+')
-
-
-def _tokens(value: str) -> tuple[str, ...]:
-    return tuple(_WORDS.findall(unicodedata.normalize('NFKC', value).casefold()))
-
-
-def _lexical(wanted: tuple[str, ...], wanted_set: set[str], label: str, context: str = '') -> tuple[int, int]:
-    if not wanted:
-        return 0, 0
-    words = _tokens(label)
-    if words == wanted:
-        return 3, len(wanted_set)
-    if any(words[i:i + len(wanted)] == wanted for i in range(len(words) - len(wanted) + 1)):
-        return 2, len(wanted_set)
-    overlap = len(wanted_set.intersection((*words, *_tokens(context))))
-    return int(bool(overlap)), overlap
-
-
 @dataclass
 class _Candidate:
-    priority: tuple[int, ...]
+    priority: tuple[float, ...]
     section: str
     value: Any
     collection: int | None = None
@@ -253,8 +234,8 @@ def _current_signal(element: Any, kind: str = '') -> int:
     return int(bool(element.in_viewport)) + 2 * int(explicit_current)
 
 
-def _priority(tier: int, overlap: int, attention: int, interactive: int, current: int, order: int, kind_tiebreak: int) -> tuple[int, ...]:
-    return (-tier, -overlap, -attention, -interactive, -current, order, kind_tiebreak)
+def _priority(tier: int, bm25: float, attention: int, interactive: int, current: int, order: int, kind_tiebreak: int) -> tuple[float, ...]:
+    return (-tier, -bm25, -attention, -interactive, -current, order, kind_tiebreak)
 
 
 def _row_snippet(row_text: str, best_cell: str) -> str:
@@ -281,10 +262,22 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     names = semantic_collection_names(scoped)
     active_filters, active_sort = active_view_state(scoped)
     full_collections = [collection_snapshot(state, scoped, collection, names[collection.id]) for collection in scoped.collections]
-    wanted = _tokens(text or '')
-    wanted_set = set(wanted)
     elements = list(scoped.elements)
     by_id = {element.id: element for element in elements}
+    query = RelevanceQuery(text or '')
+    row_inputs = [
+        (ci, ri, collection, row, ' '.join(cell.text for cell in row.cells if cell.text))
+        for ci, collection in enumerate(scoped.collections) for ri, row in enumerate(collection.rows)
+    ] if query.words else []
+    edge_inputs = [(edge.label, ' '.join(edge.parent_path)) for edge in edges]
+    edge_docs = [(i, doc) for i, (edge, doc) in enumerate(zip(edges, edge_inputs))
+                 if edge.element_id not in by_id or by_id[edge.element_id].text != edge.label]
+    scores = query.score([*((e.text, e.context) for e in elements),
+                          *(doc for _, doc in edge_docs),
+                          *((label, row_search_text(c, row)) for _, _, c, row, label in row_inputs)])
+    element_scores = dict(zip((e.id for e in elements), scores))
+    edge_score_by_index = dict(zip((i for i, _ in edge_docs), scores[len(elements):]))
+    row_scores = scores[len(elements) + len(edge_docs):]
     order_by_id = {element.id: order for order, element in enumerate(elements)}
     after_elements = len(elements)
     edge_nodes = {edge.node_id for edge in edges}
@@ -301,11 +294,11 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     for edge_index, edge in enumerate(edges):
         backing = by_id.get(edge.element_id)
         order = order_by_id.get(edge.element_id, after_elements + edge_index)
-        tier, overlap = _lexical(wanted, wanted_set, edge.label, ' '.join(edge.parent_path))
+        score = element_scores.get(edge.element_id, Relevance()) if backing is not None and backing.text == edge.label else edge_score_by_index.get(edge_index, Relevance())
         attention = _attention(backing)
         current = _current_signal(backing, edge.kind)
         candidate = _Candidate(
-            _priority(tier, overlap, attention, 1, current, order, 1),
+            _priority(score.tier, score.bm25, attention, 1, current, order, 1),
             'navigation',
             edge_public(edge),
         )
@@ -318,13 +311,13 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     for order, element in enumerate(elements):
         if not element.node_id or element.node_id in edge_nodes or element.role in static_roles:
             continue
-        tier, overlap = _lexical(wanted, wanted_set, element.text, element.context)
+        score = element_scores.get(element.id, Relevance())
         payload = {
             **control_descriptor(element, ref_for_element(state, element), capabilities=capabilities),
             'enabled': element.enabled,
         }
         candidate = _Candidate(
-            _priority(tier, overlap, _attention(element), int(bool(element.enabled)), _current_signal(element), order, 2),
+            _priority(score.tier, score.bm25, _attention(element), int(bool(element.enabled)), _current_signal(element), order, 2),
             'other_controls',
             payload,
         )
@@ -333,14 +326,14 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
 
     # Concise find projections share the element/control ordering inputs so an exact compact match is
     # always tried before the detailed descriptor for the same node.
-    emitted_node_text: set[tuple[str, tuple[str, ...]]] = set()
-    if wanted:
+    emitted_node_text: set[tuple[str, str]] = set()
+    if query.words:
         for order, element in enumerate(elements):
-            tier, overlap = _lexical(wanted, wanted_set, element.text, element.context)
-            if not tier:
+            score = element_scores.get(element.id, Relevance())
+            if not (score.tier or score.hits):
                 continue
             node_ident = element.node_id or f'id:{element.id}'
-            emitted_node_text.add((node_ident, _tokens(element.text)))
+            emitted_node_text.add((node_ident, normalized_label(element.text)))
             if element.node_id in edge_nodes:
                 interactive = 1
             elif element.role in static_roles:
@@ -352,10 +345,10 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
                 'role': element.role,
                 'label': element.text,
                 'parent': element.context,
-                'score': _find_score(tier, overlap, len(wanted_set)),
+                'score': _find_score(score.tier, score.hits, len(query.terms)),
             }
             candidate = _Candidate(
-                _priority(tier, overlap, _attention(element), interactive, _current_signal(element, edge_kind_by_node.get(element.node_id, '')), order, 0),
+                _priority(score.tier, score.bm25, _attention(element), interactive, _current_signal(element, edge_kind_by_node.get(element.node_id, '')), order, 0),
                 'find_matches',
                 payload,
             )
@@ -371,55 +364,47 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
                     return by_id[cell.ref]
             return None
 
-        for collection_index, collection in enumerate(scoped.collections):
+        for (collection_index, row_index, collection, row, row_text), score in zip(row_inputs, row_scores):
             semantic_name = names[collection.id]
-            for row_index, row in enumerate(collection.rows):
-                row_text = ' '.join(cell.text for cell in row.cells if cell.text)
-                best_tier = 0
-                best_overlap = 0
-                best_cell = ''
-                for cell in row.cells:
-                    cell_tier, cell_overlap = _lexical(wanted, wanted_set, cell.text)
-                    if (cell_tier, cell_overlap) > (best_tier, best_overlap):
-                        best_tier, best_overlap, best_cell = cell_tier, cell_overlap, cell.text
-                row_tier, row_overlap = _lexical(wanted, wanted_set, row_text)
-                if (row_tier, row_overlap) > (best_tier, best_overlap):
-                    best_tier, best_overlap = row_tier, row_overlap
-                if not best_tier:
-                    continue
-                backing = backing_for_row(row)
-                if backing is not None:
-                    order = order_by_id.get(backing.id, after_elements + collection_index)
-                    attention = _attention(backing)
-                    current = _current_signal(backing)
-                else:
-                    order = after_elements + collection_index
-                    attention = 0
-                    current = 0
-                payload = {
-                    'row_key': row.key,
-                    'collection': semantic_name,
-                    'text': _row_snippet(row_text, best_cell),
-                    'score': _find_score(best_tier, best_overlap, len(wanted_set)),
-                }
-                candidate = _Candidate(
-                    _priority(best_tier, best_overlap, attention, 0, current, order, 0),
-                    'find_matches',
-                    payload,
-                )
-                projections[id(candidate)] = ('row', f'{collection.id}:{row.key}:{row_index}')
-                candidates.append(candidate)
+            best_cell = max((cell.text for cell in row.cells), key=lambda cell: (query.exact_tier(cell), query.overlap(cell)), default='')
+            tier = max(score.tier, query.exact_tier(best_cell))
+            if not (tier or score.hits):
+                continue
+            backing = backing_for_row(row)
+            if backing is not None:
+                order = order_by_id.get(backing.id, after_elements + collection_index)
+                attention = _attention(backing)
+                current = _current_signal(backing)
+            else:
+                order = after_elements + collection_index
+                attention = 0
+                current = 0
+            payload = {
+                'row_key': row.key,
+                'collection': semantic_name,
+                'text': _row_snippet(row_text, best_cell),
+                'score': _find_score(tier, score.hits, len(query.terms)),
+            }
+            candidate = _Candidate(
+                _priority(tier, score.bm25, attention, 0, current, order, 0),
+                'find_matches',
+                payload,
+            )
+            projections[id(candidate)] = ('row', f'{collection.id}:{row.key}:{row_index}')
+            candidates.append(candidate)
 
         # Synthesized native navigation rows can carry a visible label that their backing element does not.
         for edge_index, edge in enumerate(edges):
             backing = by_id.get(edge.element_id)
             if backing is None:
                 continue
-            key = (backing.node_id or f'id:{backing.id}', _tokens(edge.label))
+            node_ident = backing.node_id or f'id:{backing.id}'
+            key = (node_ident, normalized_label(edge.label))
+            backing_score = element_scores.get(backing.id, Relevance())
             if key in emitted_node_text:
                 continue
-            tier, overlap = _lexical(wanted, wanted_set, edge.label, ' '.join(edge.parent_path))
-            if not tier:
+            score = edge_score_by_index.get(edge_index, backing_score)
+            if not (score.tier or score.hits):
                 continue
             emitted_node_text.add(key)
             order = order_by_id.get(edge.element_id, after_elements + edge_index)
@@ -428,10 +413,10 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
                 'role': edge.role,
                 'label': edge.label,
                 'parent': ' / '.join(edge.parent_path),
-                'score': _find_score(tier, overlap, len(wanted_set)),
+                'score': _find_score(score.tier, score.hits, len(query.terms)),
             }
             candidate = _Candidate(
-                _priority(tier, overlap, _attention(backing), 1, _current_signal(backing, edge.kind), order, 0),
+                _priority(score.tier, score.bm25, _attention(backing), 1, _current_signal(backing, edge.kind), order, 0),
                 'find_matches',
                 payload,
             )
@@ -458,11 +443,11 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
             if backing is not None:
                 break
         order = backing_order if backing_order is not None else after_elements + collection_index
-        tier, overlap = _lexical(wanted, wanted_set, full['name'], full.get('label') or '')
+        tier = max(query.exact_tier(full['name']), query.exact_tier(full.get('label') or ''))
         summary = {**full, 'fields': [], 'sample_row': None}
         summaries[collection_index] = summary
         candidates.append(_Candidate(
-            _priority(tier, overlap, _attention(backing), 2, _current_signal(backing), order, 1),
+            _priority(tier, 0, _attention(backing), 2, _current_signal(backing), order, 1),
             'collections',
             summary,
             collection_index,
@@ -495,9 +480,9 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     metadata_order = after_elements + 2000
     for section, values in metadata:
         for index, value in enumerate(values):
-            tier, overlap = _lexical(wanted, wanted_set, value)
+            tier = query.exact_tier(value)
             candidates.append(_Candidate(
-                _priority(tier, overlap, 0, 0, 0, metadata_order + index, 3),
+                _priority(tier, 0, 0, 0, 0, metadata_order + index, 3),
                 section,
                 value,
             ))
