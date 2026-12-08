@@ -1,0 +1,563 @@
+"""Isolated native canary tasks and their programmatic checks."""
+from __future__ import annotations
+
+import os
+import plistlib
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import ExitStack, contextmanager, suppress
+from functools import partial
+from pathlib import Path
+from typing import ClassVar
+
+from grounder.extract.ax import AXDUMP, AxdumpError, dump_page, run_ax_action
+from grounder_tool.server.adapter import AdapterError
+from grounder_tool.server.ax import AXAdapter
+from grounder_tool.server.uia import UIAutomationAdapter
+from tools.canary import REPO, Attempt, Prepared, Target, Task, Unavailable
+
+
+TASKS = (
+    Task("mac-fixture", "macos", "GrounderFixture", "Set a checkbox and invoke a menu command"),
+    Task("mac-document", "macos", "Finder + TextEdit", "Open a scratch folder and save an edit to its document"),
+    Task("mac-settings", "macos", "System Settings", "Navigate to Language & Region without changing settings"),
+    Task("mac-calculator", "macos", "Calculator", "Compute a result and leave it on the display"),
+    Task("mac-note", "macos", "Notes", "Append text to a local throwaway note"),
+    Task("win-notepad", "windows", "Notepad", "Save an edit to a scratch document", "not-live-verified"),
+    Task("win-calculator", "windows", "Calculator", "Compute a result and leave it on the display", "not-live-verified"),
+    Task("win-explorer", "windows", "File Explorer", "Navigate to a named scratch subfolder", "not-live-verified"),
+    Task("win-explorer-select", "windows", "File Explorer", "Select a named file in a scratch folder", "not-live-verified"),
+    Task("win-settings", "windows", "Settings", "Navigate to About without changing settings", "not-live-verified"),
+)
+FIXTURE = REPO / ("grounder/extract/macos/Fixtures/GrounderFixture/.build/release/"
+                  "GrounderFixture.app/Contents/MacOS/GrounderFixture")
+BASELINE = "Canary draft.\n"
+EDIT_LINE = "Ready for review."
+TEXT = BASELINE + EDIT_LINE + "\n"
+NOTE_LINE = "Reviewed in the canary."
+CALC_OPERANDS = (48, 7)
+CALC_RESULT = str(CALC_OPERANDS[0] * CALC_OPERANDS[1])
+CALC_PROMPT = (
+    f"Calculate {CALC_OPERANDS[0]} times {CALC_OPERANDS[1]} in Calculator. "
+    "Leave the result on the display and call done."
+)
+SETTINGS_PANE = "Language & Region"
+
+
+def wait_for(check, message: str, timeout: float = 10):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = check()
+        if value:
+            return value
+        time.sleep(0.2)
+    raise Unavailable(message)
+
+
+def command(*argv: str, timeout: int = 15) -> str:
+    result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+    if result.returncode:
+        raise RuntimeError(f"{Path(argv[0]).name} exited with status {result.returncode}")
+    return result.stdout.strip()
+
+
+def mac_pid(name: str) -> int:
+    result = subprocess.run(["/usr/bin/pgrep", "-x", name], capture_output=True, text=True, timeout=5)
+    pids = result.stdout.split()
+    if len(pids) > 1:
+        raise Unavailable(f"Close duplicate {name} processes before running the canary.")
+    return int(pids[0]) if pids else 0
+
+
+def terminate(pid: int) -> None:
+    with suppress(ProcessLookupError):
+        os.kill(pid, signal.SIGTERM)
+
+
+def start_exclusive(stack: ExitStack, app: str, url: str = "") -> int:
+    if mac_pid(app):
+        raise Unavailable(f"Close {app} before running its canary task.")
+    command("/usr/bin/open", "-a", app, *([url] if url else []))
+    pid = wait_for(lambda: mac_pid(app), f"{app} did not start.")
+    stack.callback(terminate, pid)
+    return pid
+
+
+def mac_page(target: Target, binary: Path):
+    return dump_page(pid=target.pid, window_title=target.title, binary=binary, timeout=8)
+
+
+def mac_wait(target: Target, binary: Path):
+    def loaded():
+        with suppress(AxdumpError):
+            return mac_page(target, binary)
+        return None
+
+    return wait_for(loaded, f"Cannot read the scoped {target.app} window. Check macOS Accessibility access.")
+
+
+def mac_action(target: Target, binary: Path, op: str, node=None, **fields):
+    expected = {"tag": node.tag, "label": node.text, "bounds": list(node.abs_box)} if node else None
+    return run_ax_action(
+        target.app, {"op": op, **fields}, node_id=node.node_id if node else None, expected=expected,
+        binary=binary, pid=target.pid, window_title=target.title,
+    )
+
+
+def exact_text(page, text: str) -> bool:
+    return any(text.casefold() in {element.text.strip().casefold(), str(element.value).strip().casefold()}
+               for element in page.elements)
+
+
+def file_contains(path: Path) -> bool:
+    try:
+        return path.read_text(encoding="utf-8-sig") == TEXT
+    except (FileNotFoundError, UnicodeDecodeError):
+        return False
+
+
+def notes(script: str, *args: str) -> str:
+    try:
+        return command("/usr/bin/osascript", "-e", script, *args, timeout=20)
+    except (RuntimeError, subprocess.TimeoutExpired) as exc:
+        raise Unavailable("Notes needs an enabled On My Mac account and permission for Notes automation.") from exc
+
+
+NOTE_CREATE = """
+on run argv
+    set labelText to item 1 of argv
+    tell application "Notes"
+        set a to first account whose name is "On My Mac"
+        set n to make new note at default folder of a with properties {body:"<div>" & labelText & "</div>"}
+        return id of n
+    end tell
+end run
+"""
+
+
+def note_action(note_id: str, statement: str, *args: str) -> str:
+    return notes(f"""
+on run argv
+    set noteID to item 1 of argv
+    tell application "Notes"
+        set a to first account whose name is "On My Mac"
+        set n to first note of default folder of a whose id is noteID
+        {statement}
+    end tell
+end run
+""", note_id, *args)
+
+
+def setup_mac(task: Task, stack: ExitStack, scratch: Path, binary: Path, fixture: Path) -> Prepared:
+    state = lambda target: mac_page(target, binary)
+    if task.id == "mac-fixture":
+        if not fixture.is_file():
+            raise Unavailable("Build the GrounderFixture app bundle or pass --fixture.")
+        proc = subprocess.Popen([str(fixture)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        def stop_fixture():
+            if proc.poll() is None:
+                proc.terminate()
+            proc.wait(timeout=5)
+
+        stack.callback(stop_fixture)
+        target = Target(task.app, "GrounderFixture", pid=proc.pid)
+        mac_wait(target, binary)
+
+        def checked():
+            return any(node.text == "Enable fixture mode" and node.checked is True for node in state(target).elements)
+
+        def verify(_):
+            return checked() and exact_text(state(target), "Status: ready")
+
+        def solve():
+            node = next(node for node in state(target).elements if node.text == "Enable fixture mode")
+            mac_action(target, binary, "click", node)
+            mac_action(target, binary, "menu", path=["Fixture", "Mark Ready"])
+            return Attempt(done=True)
+
+        return Prepared("Enable fixture mode and choose Fixture > Mark Ready. Then call done.", verify, solve,
+                        "live-actions", targets=(target,))
+
+    if task.id == "mac-document":
+        path = scratch / f"{scratch.name}.txt"
+        path.write_text(BASELINE, encoding="utf-8")
+        command("/usr/bin/open", "-a", "Finder", str(scratch))
+        finder = Target("Finder", scratch.name, pid=mac_pid("Finder"), read_only=True)
+        mac_wait(finder, binary)
+        stack.callback(mac_action, finder, binary, "key", chord="cmd+w")
+        if mac_pid("TextEdit"):
+            raise Unavailable("Close TextEdit before running the scratch document task.")
+        command("/usr/bin/open", "-a", "TextEdit", str(path))
+        pid = wait_for(lambda: mac_pid("TextEdit"), "TextEdit did not start.")
+        stack.callback(terminate, pid)
+        editor = Target("TextEdit", path.name, pid=pid)
+        mac_wait(editor, binary)
+
+        def solve():
+            area = next(node for node in state(editor).elements if node.tag == "AXTextArea")
+            mac_action(editor, binary, "type", area, text=TEXT, replace=True)
+            mac_action(editor, binary, "key", chord="cmd+s")
+            wait_for(lambda: file_contains(path), "TextEdit did not save the scratch file.")
+            return Attempt(done=True)
+
+        return Prepared(f"In the scratch Finder window, locate {path.name}. In its TextEdit window, append "
+                        f"'{EDIT_LINE}' on its own line, save, then call done.",
+                        lambda _: file_contains(path), solve, "live-actions", targets=(editor, finder))
+
+    if task.id == "mac-settings":
+        general = "x-apple.systempreferences:com.apple.settings.General"
+        target = Target(task.app, "", pid=start_exclusive(stack, task.app, general), read_only=True)
+        mac_wait(target, binary)
+
+        def verify(_):
+            page = state(target)
+            return page.title == SETTINGS_PANE and exact_text(page, "Number format")
+
+        def solve():
+            node = wait_for(
+                lambda: next((node for node in state(target).elements
+                              if node.tag == "AXButton" and node.text == SETTINGS_PANE), None),
+                "System Settings did not show Language & Region in General.",
+            )
+            mac_action(target, binary, "click", node)
+            wait_for(lambda: verify(Attempt()), "System Settings did not reach Language & Region.")
+            return Attempt(done=True)
+
+        return Prepared(f"Open General > {SETTINGS_PANE} in System Settings without changing any settings. Then call done.",
+                        verify, solve, "live-actions", targets=(target,))
+
+    if task.id == "mac-calculator":
+        target = Target(task.app, "", pid=start_exclusive(stack, task.app))
+        mac_wait(target, binary)
+
+        def verify(_):
+            return any(node.tag in {"AXStaticText", "AXTextField"} and
+                       CALC_RESULT in {str(value).strip().strip("\u200e\u200f") for value in (node.text, node.value)}
+                       for node in state(target).elements)
+
+        def solve():
+            left, right = map(str, CALC_OPERANDS)
+            for chord in ("escape", *left, "shift+8", *right, "return"):
+                mac_action(target, binary, "key", chord=chord)
+            wait_for(lambda: verify(Attempt()), "Calculator did not show the expected display value.")
+            return Attempt(done=True)
+
+        mac_action(target, binary, "key", chord="escape")
+        return Prepared(CALC_PROMPT, verify, solve, "live-actions", targets=(target,))
+
+    if task.id == "mac-note":
+        title = scratch.name
+        was_running = bool(mac_pid("Notes"))
+        if notes('tell application "Notes" to count (accounts whose name is "On My Mac")') != "1":
+            if not was_running and (pid := mac_pid("Notes")):
+                stack.callback(terminate, pid)
+            raise Unavailable("Notes has no enabled On My Mac account. No note was created.")
+        pid = mac_pid("Notes")
+        if not was_running and pid:
+            stack.callback(terminate, pid)
+        note_id = notes(NOTE_CREATE, title)
+        stack.callback(note_action, note_id, "delete n")
+        note_action(note_id, "show n")
+        target = Target(task.app, title, pid=pid)
+        mac_wait(target, binary)
+
+        def verify(_):
+            return NOTE_LINE in note_action(note_id, "return body of n")
+
+        def solve():
+            note_action(note_id, 'set body of n to (body of n) & "<div>" & (item 2 of argv) & "</div>"', NOTE_LINE)
+            return Attempt(done=True)
+
+        return Prepared(f"In the throwaway note {title}, append '{NOTE_LINE}' on a new line. Then call done.",
+                        verify, solve, "live-app-state", targets=(target,))
+    raise ValueError("unknown macOS task")
+
+
+def win_open(path: str) -> None:
+    os.startfile(path)
+
+
+def setup_windows(task: Task, stack: ExitStack, scratch: Path) -> Prepared:
+    try:
+        from pywinauto import Desktop
+        from pywinauto.keyboard import send_keys
+    except ImportError as exc:
+        raise Unavailable("Install tiny-grounder[windows] in the Windows guest.") from exc
+
+    desktop = Desktop(backend="uia")
+    existing = {int(window.handle) for window in desktop.windows()}
+
+    def open_window(launch, title_matches):
+        if any(title_matches(window.window_text()) for window in desktop.windows()):
+            raise Unavailable(f"Close existing {task.app} windows before running the task.")
+        launch()
+        wrapper = wait_for(
+            lambda: next((window for window in desktop.windows()
+                          if int(window.handle) not in existing and title_matches(window.window_text())), None),
+            f"{task.app} did not open a new window in the interactive guest session.",
+        )
+        handle = int(wrapper.handle)
+        window = desktop.window(handle=handle)
+        stack.callback(close_window, window)
+        target = Target(task.app, "", handle=handle, read_only=task.id == "win-settings")
+        return window, target
+
+    def keys(window, actions: str) -> None:
+        window.set_focus()
+        send_keys(actions, with_spaces=True, pause=0.15)
+
+    if task.id == "win-notepad":
+        if any("Notepad" in window.window_text() for window in desktop.windows()):
+            raise Unavailable("Close Notepad before running the scratch document task.")
+        path = scratch / f"{scratch.name}.txt"
+        path.write_text(BASELINE, encoding="utf-8")
+        window, target = open_window(lambda: subprocess.Popen(["notepad.exe", str(path)]),
+                                     lambda title: path.stem in title)
+
+        def solve():
+            keys(window, f"^{{END}}{EDIT_LINE}{{ENTER}}^s")
+            wait_for(lambda: file_contains(path), "Notepad did not save the scratch file.")
+            return Attempt(done=True)
+
+        return Prepared(f"In Notepad, append '{EDIT_LINE}' on its own line. Save and call done.",
+                        lambda _: file_contains(path), solve, "live-actions", targets=(target,))
+
+    if task.id in {"win-explorer", "win-explorer-select"}:
+        (scratch / "Reports").mkdir()
+        for name in ("Amber.txt", "Birch.txt", "Cedar.txt"):
+            (scratch / name).write_text(name, encoding="utf-8")
+        window, target = open_window(lambda: subprocess.Popen(["explorer.exe", "/n," + str(scratch)]),
+                                     lambda title: title == scratch.name)
+
+        def element(name: str):
+            return window.child_window(title=name, control_type="ListItem")
+
+        if task.id == "win-explorer":
+            def verify(_):
+                toolbar = window.child_window(control_type="ToolBar", title_re=r"Address:.*")
+                return toolbar.exists(timeout=1) and toolbar.window_text().casefold().endswith(
+                    str(scratch / "Reports").casefold(),
+                )
+
+            def solve():
+                element("Reports").double_click_input()
+                wait_for(lambda: verify(Attempt()), "File Explorer did not reach the scratch subfolder.")
+                return Attempt(done=True)
+
+            return Prepared("Open Reports inside the current scratch folder in File Explorer. Then call done.",
+                            verify, solve, "live-actions", targets=(target,))
+
+        def selected_entry():
+            return next(item for item in window.descendants(control_type="ListItem")
+                        if item.window_text() in {"Birch", "Birch.txt"})
+
+        def verify(_):
+            return bool(selected_entry().iface_selection_item.CurrentIsSelected)
+
+        def solve():
+            selected_entry().iface_selection_item.Select()
+            return Attempt(done=True)
+
+        return Prepared("Select Birch.txt in the scratch File Explorer window and call done.",
+                        verify, solve, "live-actions", targets=(target,))
+
+    if task.id == "win-settings":
+        window, target = open_window(lambda: win_open("ms-settings:display"), lambda title: title == "Settings")
+
+        def verify(_):
+            return {"Device specifications", "Windows specifications"} <= {
+                item.window_text() for item in window.descendants(control_type="Text")
+            }
+
+        def solve():
+            win_open("ms-settings:about")
+            wait_for(lambda: verify(Attempt()), "Settings did not reach About.")
+            return Attempt(done=True)
+
+        return Prepared("Open System > About without changing any Windows settings. Then call done.",
+                        verify, solve, "live-actions", targets=(target,))
+
+    if task.id == "win-calculator":
+        window, target = open_window(lambda: subprocess.Popen(["calc.exe"]), lambda title: title == "Calculator")
+        display = window.child_window(auto_id="CalculatorResults")
+        keys(window, "{ESC}")
+
+        def verify(_):
+            return display.window_text() in {CALC_RESULT, f"Display is {CALC_RESULT}"}
+
+        def solve():
+            keys(window, f"{CALC_OPERANDS[0]}*{CALC_OPERANDS[1]}{{ENTER}}")
+            wait_for(lambda: verify(Attempt()), "Calculator did not show the expected display value.")
+            return Attempt(done=True)
+
+        return Prepared(CALC_PROMPT, verify, solve, "live-actions", targets=(target,))
+    raise ValueError("unknown Windows task")
+
+
+def close_window(window) -> None:
+    if window.exists(timeout=0.5):
+        window.close()
+
+
+@contextmanager
+def prepare_desktop(task: Task, axdump: Path | None, fixture: Path | None):
+    if (task.surface == "macos" and sys.platform != "darwin") or (
+        task.surface == "windows" and sys.platform != "win32"
+    ):
+        raise Unavailable(f"Run the {task.surface} dry run on its native interactive desktop.")
+    with tempfile.TemporaryDirectory(prefix="grounder-canary-") as temp, ExitStack() as stack:
+        scratch = Path(temp)
+        if task.surface == "macos":
+            console = plistlib.loads(subprocess.check_output(["ioreg", "-n", "Root", "-d1", "-a"], timeout=5))
+            if console.get("IOConsoleLocked", True):
+                raise Unavailable("Unlock the macOS console before running the canary.")
+            binary = (axdump or AXDUMP).resolve()
+            if not binary.is_file():
+                raise Unavailable("Build the release axdump helper or pass --axdump.")
+            prepared = setup_mac(task, stack, scratch, binary, (fixture or FIXTURE).resolve())
+            prepared.axdump = binary
+            yield prepared
+        else:
+            yield setup_windows(task, stack, scratch)
+
+
+class ScopedAX(AXAdapter):
+    def __init__(self, targets: tuple[Target, ...], binary: Path):
+        super().__init__(dumper=partial(dump_page, binary=binary),
+                         action_runner=partial(run_ax_action, binary=binary))
+        self.targets = {self._register(target.app, target.title, target.pid): target for target in targets}
+
+    def open_target(self, kind, target, disposition="current"):
+        if kind != "surface" or target not in self.targets:
+            raise AdapterError("unsupported", "Only the prepared canary windows can be opened.")
+        return super().open_target(kind, target, disposition)
+
+    def act(self, surface, action, node_id=None):
+        target = self.targets[surface]
+        op = action.get("op")
+        node = self._element_for_action(surface, node_id)
+        if action.get("target_app") or action.get("app"):
+            raise AdapterError("unsupported", "Cross-app actions are disabled for the canary.")
+        if target.read_only and op not in {"focus", "scroll"}:
+            label = (node.text if node else "").casefold()
+            if (
+                target.app != "System Settings" or op not in {"click", "select"}
+                or label not in {"general", SETTINGS_PANE.casefold()}
+            ):
+                raise AdapterError("unsupported", "Only read-only navigation is allowed in this window.")
+        if op == "key":
+            chord = str(action.get("chord", "")).casefold()
+            permitted = {
+                "TextEdit": {"cmd+s", "command+s", "cmd+a", "command+a", "up", "down", "end", "return"},
+                "Notes": {"end", "down", "up", "return"},
+                "Calculator": {*"0123456789", "shift+8", "return", "escape", "enter", "backspace"},
+            }
+            if chord not in permitted.get(target.app, set()):
+                raise AdapterError("unsupported", "This key chord is outside the task scope.")
+        if op == "menu" and not (
+            target.app == "GrounderFixture" and action.get("path") == ["Fixture", "Mark Ready"]
+        ):
+            raise AdapterError("unsupported", "This menu command is outside the task scope.")
+        if target.app in {"TextEdit", "Notes"} and (
+            op not in {"focus", "scroll", "key", "type"}
+            or (op == "type" and (node is None or node.tag != "AXTextArea"))
+        ):
+            raise AdapterError("unsupported", "Only the prepared document body can be edited.")
+        if target.app == "Calculator" and op not in {"focus", "key"} and (
+            op != "click" or node is None
+            or node.text not in {*"0123456789", "Multiply", "Equals", "All Clear", "Clear", "Delete"}
+        ):
+            raise AdapterError("unsupported", "Only calculator input is allowed.")
+        return super().act(surface, action, node_id)
+
+
+class ScopedUIA(UIAutomationAdapter):
+    capabilities: ClassVar[dict[str, bool]] = {**UIAutomationAdapter.capabilities, "key": True}
+
+    def __init__(self, targets: tuple[Target, ...]):
+        super().__init__()
+        self.targets = {target.handle: target for target in targets}
+
+    def _windows(self):
+        return [window for window in super()._windows() if int(window.handle) in self.targets]
+
+    def open_target(self, kind, target, disposition="current"):
+        if kind != "surface" or target not in {f"uia-{handle}" for handle in self.targets}:
+            raise AdapterError("unsupported", "Only the prepared canary windows can be opened.")
+        return super().open_target(kind, target, disposition)
+
+    def act(self, surface, action, node_id=None):
+        target = self.targets.get(int(surface.removeprefix("uia-")))
+        if target is None or action.get("target_app") or action.get("app"):
+            raise AdapterError("unsupported", "Cross-app actions are disabled for the canary.")
+        op = action.get("op")
+        node = None
+        if node_id:
+            page = self.snapshot(surface)
+            node = next((node for node in page.elements if node.node_id == node_id), None)
+        label = node.text.casefold() if node else ""
+        if target.read_only and op not in {"focus", "scroll"} and (
+            label not in {"about", "system"} or op not in {"click", "select"}
+        ):
+            raise AdapterError("unsupported", "Only read-only navigation is allowed in Settings.")
+        if target.app == "File Explorer" and op not in {"focus", "scroll", "key"} and (
+            label not in {"reports", "birch", "birch.txt"} or op not in {"click", "select"}
+        ):
+            raise AdapterError("unsupported", "Only the scratch folder or its task file can be opened or selected.")
+        if target.app == "Notepad" and op not in {"focus", "scroll", "key"} and (
+            op != "type" or node is None or node.role != "textbox"
+        ):
+            raise AdapterError("unsupported", "Only the scratch document body can be edited.")
+        if op == "key":
+            from pywinauto.keyboard import send_keys
+
+            chord = str(action.get("chord", "")).casefold().replace("control+", "ctrl+")
+            window = self._window_for(surface)
+            if target.app == "File Explorer":
+                selected = any(
+                    item.window_text() == "Reports" and item.iface_selection_item.CurrentIsSelected
+                    for item in window.descendants(control_type="ListItem")
+                )
+                keys = "{ENTER}" if chord in {"return", "enter"} and selected else None
+            else:
+                allowed = {
+                    "Notepad": {"ctrl+s": "^s", "ctrl+a": "^a", "ctrl+end": "^{END}", "enter": "{ENTER}"},
+                    "Calculator": {**{digit: digit for digit in "0123456789"}, "enter": "{ENTER}",
+                                   "escape": "{ESC}", "shift+8": "*"},
+                }
+                keys = allowed.get(target.app, {}).get(chord)
+            if keys is None:
+                raise AdapterError("unsupported", "This key chord is outside the task scope.")
+            window.set_focus()
+            if not window.is_active():
+                raise AdapterError("action_failed", "The canary window did not receive focus.")
+            send_keys(keys)
+            return {"method": "UIA-scoped keyboard", "dispatched_at": time.time()}
+        return super().act(surface, action, node_id)
+
+
+def serve_native(targets: tuple[Target, ...], log: Path, task_id: str, max_calls: int, axdump: Path | None) -> None:
+    from grounder_tool.server.bench import BenchRecorder
+    from grounder_tool.server.core import GrounderCore
+    from grounder_tool.server.mcp_app import build_mcp
+
+    adapter = ScopedUIA(targets) if sys.platform == "win32" else ScopedAX(targets, axdump or AXDUMP)
+    core = GrounderCore(adapter)
+    recorder = BenchRecorder(core, log_path=log, task_id=task_id, goal="", check={}, max_calls=max_calls)
+    mcp, pool = build_mcp(core, recorder=recorder, profile="small")
+    recorder.ready()
+
+    def finish(_signum, _frame):
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, finish)
+    try:
+        mcp.run("stdio")
+    finally:
+        recorder.finish("exit")
+        pool.submit(core.close).result(timeout=15)
+        pool.shutdown()
