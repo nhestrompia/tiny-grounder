@@ -246,17 +246,23 @@ def test_label_consistency_drops_contradictory_reason_codes():
     assert counts["abstain_with_decisive_reason"] == 1
 
 
-def test_legacy_listing_view_crawl_records_are_dropped_by_fence_cleaning():
+def test_legacy_listing_view_crawl_records_are_dropped_by_fence_cleaning(tmp_path, monkeypatch):
     from tools.binder_dataset import drop_fenced_crawl_records
-    from tools.binder_url_fence import load_fence, fence_url_reason, FENCE_PATH
-    fence = load_fence(FENCE_PATH)
-    fenced_url = None
-    for url in fence["canonical_urls"]:
-        if ".html" in url and "catalogsearch" not in url:
-            fenced_url = "http://" + url + "?product_list_order=price&product_list_dir=asc"
-            break
-    if fenced_url is None or not fence_url_reason(fenced_url, fence):
-        return
+    from tools.binder_url_fence import canonical_url, fence_url_reason
+    fenced_url = "http://shop.test/category/item.html?product_list_order=price&product_list_dir=asc"
+    fence = {
+        "canonical_urls": [canonical_url(fenced_url)],
+        "search_queries": [],
+        "product_ids": [],
+        "order_ids": [],
+        "category_ids": [],
+        "entity_ids": [],
+    }
+    fence_dir = tmp_path / "binder"
+    fence_dir.mkdir()
+    (fence_dir / "eval-url-fence.json").write_text(json.dumps(fence), encoding="utf-8")
+    monkeypatch.setattr("tools.binder_dataset.BINDER_DIR", fence_dir)
+    assert fence_url_reason(fenced_url, fence) == "canonical_url"
     record = {"source": "llm", "family": "crawl", "url": fenced_url, "area": "shop_category_sort", "row": {"key": "x", "fields": {}}}
     kept, stats = drop_fenced_crawl_records([record])
     assert kept == []
