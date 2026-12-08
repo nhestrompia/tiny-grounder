@@ -168,3 +168,44 @@ final class LogicTests: XCTestCase {
         XCTAssertTrue(coverage["total"] is NSNull)
     }
 }
+
+final class CacheValidationLogicTests: XCTestCase {
+    func testCacheableOwnTextRejectsBorrowedAndCollectionContexts() {
+        XCTAssertTrue(cacheableOwnText(ownText: "Save", inCollectionContext: false))
+        // Cleared or absent own label: no cache hit, so recycled rows and empty-label controls re-walk.
+        XCTAssertFalse(cacheableOwnText(ownText: "", inCollectionContext: false))
+        XCTAssertFalse(cacheableOwnText(ownText: "Save", inCollectionContext: true))
+    }
+
+    func testCachedTextMatchesIsExactWithNoEmptyEscape() {
+        XCTAssertTrue(cachedTextMatches(freshText: "Save", recordedText: "Save"))
+        XCTAssertFalse(cachedTextMatches(freshText: "", recordedText: "Save"))
+        XCTAssertFalse(cachedTextMatches(freshText: "Save As", recordedText: "Save"))
+    }
+
+    func testWindowDriftSignals() {
+        let frame: [Double] = [0, 0, 800, 600]
+        XCTAssertFalse(windowDrifted(openBefore: true, openAfter: true, titleBefore: "W", titleAfter: "W",
+                                     focusLost: false, windowCountBefore: 1, windowCountAfter: 1,
+                                     sheetCountBefore: 0, sheetCountAfter: 0, frameBefore: frame, frameAfter: frame))
+        // A new window or a modal sheet is drift even when the target window itself is unchanged.
+        XCTAssertTrue(windowDrifted(openBefore: true, openAfter: true, titleBefore: "W", titleAfter: "W",
+                                    focusLost: false, windowCountBefore: 1, windowCountAfter: 2,
+                                    sheetCountBefore: 0, sheetCountAfter: 0, frameBefore: frame, frameAfter: frame))
+        XCTAssertTrue(windowDrifted(openBefore: true, openAfter: true, titleBefore: "W", titleAfter: "W",
+                                    focusLost: false, windowCountBefore: 1, windowCountAfter: 1,
+                                    sheetCountBefore: 0, sheetCountAfter: 1, frameBefore: frame, frameAfter: frame))
+        XCTAssertTrue(windowDrifted(openBefore: true, openAfter: true, titleBefore: "W", titleAfter: "W",
+                                    focusLost: false, windowCountBefore: 1, windowCountAfter: 1,
+                                    sheetCountBefore: 0, sheetCountAfter: 0, frameBefore: frame,
+                                    frameAfter: [1, 0, 800, 600]))
+    }
+
+    func testCachedEnabledDecision() {
+        // Missing AXEnabled means enabled, matching walker extraction.
+        XCTAssertEqual(cachedEnabledDecision(current: nil, recorded: true, requireEnabled: true), .proceed)
+        XCTAssertEqual(cachedEnabledDecision(current: false, recorded: true, requireEnabled: true), .failDisabled)
+        XCTAssertEqual(cachedEnabledDecision(current: true, recorded: false, requireEnabled: true), .rejectMismatch)
+        XCTAssertEqual(cachedEnabledDecision(current: false, recorded: false, requireEnabled: false), .proceed)
+    }
+}

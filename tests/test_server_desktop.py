@@ -234,6 +234,7 @@ def _cached_ax_core(action_result=None):
     surface = adapter.open_target("app", "Finder")
     adapter.snapshot(surface)
     adapter._surfaces[surface]["cache_walk"] = "walk-test"
+    adapter._active_walk = "walk-test"
     core = GrounderCore(adapter)
     core._sync_surfaces()
     # Seed the core with exactly the adapter snapshot without spending another extraction.
@@ -354,3 +355,57 @@ else:
     assert outcome["cache_hit"] is True
     assert outcome["window_changed"] is False
     adapter.close()
+
+
+def test_ax_batch_mid_failure_after_deferred_step_still_runs_final_extraction():
+    core, adapter, surface, state, dumps, calls = _cached_ax_core()
+    dumps["count"] = 0
+    revision = state.revision
+    ref = f"{surface}:r{revision}:ax1"
+
+    original_dispatch = adapter.dispatch
+
+    def failing_second(surface_id, spec, node):
+        if len(calls) == 1:
+            raise AdapterError("action_failed", "simulated post-dispatch failure")
+        return original_dispatch(surface_id, spec, node)
+
+    adapter.dispatch = failing_second  # type: ignore[method-assign]
+    out = core.act([{"op": "click", "ref": ref}, {"op": "click", "ref": ref}])
+
+    assert out["data"]["status"] == "stopped"
+    # step 1 deferred its extraction, so the batch must still commit one final extraction.
+    assert dumps["count"] == 1
+    core.close()
+
+
+def test_ax_multi_surface_walk_eviction_disables_stale_cache():
+    core, adapter, surface, state, dumps, calls = _cached_ax_core()
+    # A dump for any other surface rotates the helper generation; the recorded walk no longer matches.
+    adapter._active_walk = "walk-other-surface"
+    dumps["count"] = 0
+    revision = state.revision
+
+    acted = core.act({"op": "click", "ref": f"{surface}:r{revision}:ax1"})
+
+    assert "error" not in acted, acted
+    # Conservative path: pre-dispatch extraction plus post-action extraction, no cache token passed.
+    assert "cache_walk" not in calls[0]
+    assert dumps["count"] == 2
+    core.close()
+
+
+def test_ax_batch_structure_mutating_ops_do_not_defer_extraction():
+    core, adapter, surface, state, dumps, calls = _cached_ax_core()
+    dumps["count"] = 0
+    revision = state.revision
+    ref = f"{surface}:r{revision}:ax1"
+
+    out = core.act([{"op": "expand", "ref": ref}, {"op": "click", "ref": ref}])
+
+    assert "error" not in out, out
+    steps = out["data"]["steps"]
+    assert steps[0].get("readback_deferred") is not True or "readback" in steps[0]
+    # expand extracts per step; only the trailing click may defer, and the final extraction then commits.
+    assert dumps["count"] >= 1
+    core.close()

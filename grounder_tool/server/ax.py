@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
@@ -108,16 +109,24 @@ class AXAdapter(DesktopAdapter):
         dumper: Callable[..., Page] | None = None,
         action_runner: Callable[..., dict[str, Any]] | None = None,
         axdump_binary: Path = AXDUMP,
+        manual_accessibility: bool = True,
         declared_apps: Iterable[str] = (),
         open_timeout: float = 5.0,
         safety_policy: SafetyPolicy | None = None,
     ) -> None:
         self.opener = opener
         self.axdump_binary = axdump_binary
+        self.manual_accessibility = manual_accessibility
         self._helper = AXHelper(binary=axdump_binary)
-        self._last_helper_cache: dict[str, Any] = {}
+        # Per-call capture of the helper cache side channel: thread-local so concurrent snapshots or
+        # actions on different surfaces can never read each other's metadata.
+        self._helper_cache_local = threading.local()
+        # The walk generation currently held by the persistent helper. A dump for one surface evicts
+        # every other surface's generation, so cached_action_available compares against this value.
+        self._active_walk = ""
         self.dumper = dumper if dumper is not None else partial(
             dump_page, binary=axdump_binary, runner=self._helper_run_capture,
+            manual_accessibility=manual_accessibility,
         )
         self.action_runner = action_runner
         self.declared_apps = {str(app) for app in declared_apps if str(app).strip()}
@@ -132,8 +141,14 @@ class AXAdapter(DesktopAdapter):
     def _helper_run_capture(self, target: list[str], binary=AXDUMP, timeout: float = 30.0) -> dict[str, Any]:
         """Run one helper request and retain the cache side channel whose operation unwraps it."""
         result, metadata = self._helper.run_detailed(target, binary=binary, timeout=timeout)
-        self._last_helper_cache = metadata
+        self._helper_cache_local.metadata = metadata
         return result
+
+    def _take_helper_cache(self) -> dict[str, Any]:
+        """Read and clear the cache metadata of the helper run that just completed on this thread."""
+        metadata = getattr(self._helper_cache_local, "metadata", None) or {}
+        self._helper_cache_local.metadata = {}
+        return metadata
 
     def _open_mac_app(self, app: str) -> None:
         if self.opener is not None:
@@ -255,16 +270,18 @@ class AXAdapter(DesktopAdapter):
         kwargs: dict[str, Any] = {"pid": int(info["pid"])} if info.get("pid") else {"app": str(info["app"])}
         if info.get("window_title"):
             kwargs["window_title"] = str(info["window_title"])
-        self._last_helper_cache = {}
+        self._take_helper_cache()
         try:
             page = self.dumper(**kwargs)
         except AxdumpError as exc:
             raise _error_from_axdump(exc) from exc
-        walk = self._last_helper_cache.get("walk")
+        walk = self._take_helper_cache().get("walk")
         if isinstance(walk, str) and walk:
             info["cache_walk"] = walk
+            self._active_walk = walk
         else:
             info.pop("cache_walk", None)
+            self._active_walk = ""
         info["title"] = page.title or str(info.get("window_title") or info["app"])
         # The Swift schema predates live references. Extraction order is deterministic, so expose stable
         # per-snapshot node ids rather than silently dropping refs in the platform-neutral core.
@@ -302,18 +319,21 @@ class AXAdapter(DesktopAdapter):
             )
             if cache_walk:
                 kwargs["cache_walk"] = cache_walk
+            if not self.manual_accessibility:
+                kwargs["manual_accessibility"] = False
             return self.action_runner(**kwargs)
         if sys.platform != "darwin":
             raise AdapterError("unsupported", "the AX adapter requires macOS")
-        self._last_helper_cache = {}
+        self._take_helper_cache()
         try:
             result = run_ax_action(
                 app, action, node_id=node_id, expected=expected, window_title=window_title, pid=pid,
                 cache_walk=cache_walk, binary=self.axdump_binary, runner=self._helper_run_capture,
             )
-            if "hit" in self._last_helper_cache:
+            action_metadata = self._take_helper_cache()
+            if "hit" in action_metadata:
                 result = dict(result)
-                result["cache_hit"] = self._last_helper_cache["hit"] is True
+                result["cache_hit"] = action_metadata["hit"] is True
             return result
         except AxdumpError as exc:
             raise _error_from_axdump(exc) from exc
@@ -351,7 +371,9 @@ class AXAdapter(DesktopAdapter):
             # prevents acting on an anonymous sibling that happens to be focused.
             window_title = str(before_page.title)
         pid = int(info["pid"]) if info.get("pid") and target_app == str(info["app"]) else None
-        cache_walk = str(info.get("cache_walk") or "") if node_id and target_app == str(info["app"]) else ""
+        cache_walk = (str(info.get("cache_walk") or "")
+                      if node_id and target_app == str(info["app"]) and info.get("cache_walk") == self._active_walk
+                      else "")
         result = self._run_action(target_app, action, node_id, element, window_title, pid, cache_walk)
         if action.get("discard_created_document") is True:
             self.created_documents.discard(str(info["app"]), str(info.get("window_title") or ""))
@@ -370,7 +392,8 @@ class AXAdapter(DesktopAdapter):
     def cached_action_available(self, surface: str, node_id: str) -> bool:
         """Whether the persistent helper still has the walk generation that exported this node."""
         info = self._surfaces.get(surface)
-        return bool(info is not None and node_id and info.get("cache_walk"))
+        walk = info.get("cache_walk") if info is not None else None
+        return bool(node_id and walk and walk == self._active_walk)
 
     def crop_bounds(self, surface: str, node_id: str) -> list[float] | None:
         page = self._last_pages.get(surface) or self.snapshot(surface)
@@ -399,7 +422,7 @@ class AXAdapter(DesktopAdapter):
                 "the exact window title is unknown; refusing to bind a capture target that could be an anonymous sibling",
             )
         pid = int(info["pid"]) if info.get("pid") else None
-        cache_walk = str(info.get("cache_walk") or "") if node_id else ""
+        cache_walk = str(info.get("cache_walk") or "") if node_id and info.get("cache_walk") == self._active_walk else ""
         result = self._run_action(str(info["app"]), {"op": "window_info"}, node_id, element, window_title, pid, cache_walk)
         if not isinstance(result.get("window_id"), int) or not isinstance(result.get("bounds"), list):
             raise AdapterError("action_failed", f"window-info returned an unexpected payload: {result!r}")

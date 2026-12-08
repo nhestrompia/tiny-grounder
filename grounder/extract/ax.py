@@ -73,6 +73,7 @@ def ax_action_arguments(
     window_title: str = "",
     pid: int | None = None,
     cache_walk: str = "",
+    manual_accessibility: bool = True,
 ) -> list[str]:
     """Build the axdump action invocation for one already validated desktop action."""
     op = str(action.get("op", ""))
@@ -94,6 +95,8 @@ def ax_action_arguments(
     if op not in cli_ops:
         raise ValueError(f"unsupported AX action {op!r}")
     args = (["--pid", str(pid)] if pid is not None else ["--app", app]) + ["--act", cli_ops[op]]
+    if not manual_accessibility:
+        args.append("--no-manual-accessibility")
     if window_title:
         args.extend(["--window-title", window_title])
     if node_id:
@@ -146,11 +149,12 @@ def run_ax_action(
     window_title: str = "",
     pid: int | None = None,
     cache_walk: str = "",
+    manual_accessibility: bool = True,
     *,
     runner: Callable[..., dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Perform one AX action through the Swift binary and return its small JSON result."""
-    target = ax_action_arguments(app, action, node_id, expected, window_title, pid, cache_walk)
+    target = ax_action_arguments(app, action, node_id, expected, window_title, pid, cache_walk, manual_accessibility)
     return (runner or run_axdump)(target, binary=binary, timeout=timeout)
 
 
@@ -160,6 +164,7 @@ def dump_page(
     binary: Path = AXDUMP,
     timeout: float = 30.0,
     window_title: str = "",
+    manual_accessibility: bool = True,
     *,
     runner: Callable[..., dict[str, Any]] | None = None,
 ) -> Page:
@@ -169,6 +174,8 @@ def dump_page(
     target = ["--app", app] if app is not None else ["--pid", str(pid)]
     if window_title:
         target.extend(["--window-title", window_title])
+    if not manual_accessibility:
+        target.append("--no-manual-accessibility")
     site = app or f"pid-{pid}"
     return page_from_dump((runner or run_axdump)(target, binary=binary, timeout=timeout), f"ax-{site}", site.lower())
 

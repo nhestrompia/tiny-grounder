@@ -52,6 +52,11 @@ from grounder_tool.server.waitops import normalise_predicate, wait_match
 from grounder_tool.server.waits import wait_until
 
 
+# axdump error codes thrown before the action is performed; they can never mean "outcome unknown".
+PRE_DISPATCH_FAILURE_CODES = {"stale_ref", "invalid_bounds", "disabled"}
+# Operations whose effect is a structural tree change; batch deferral is disabled for them.
+BATCH_STRUCTURE_MUTATING_OPS = {"expand", "menu", "select"}
+
 class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     """Orchestrate adapter surfaces, revisions, actions, typed queries and terminal results."""
 
@@ -579,12 +584,13 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         *,
         strict_refs: bool = False,
         window_identity: tuple[str, str] | None = None,
+        use_cache: bool = True,
     ):
         state = self._state(surface)
         spec = normalise_action(action)
         self._validate_revision_type(revision)
         adapter = self._adapter(state)
-        cached_node = self._cached_action_node(state, adapter, spec, revision)
+        cached_node = self._cached_action_node(state, adapter, spec, revision) if use_cache else None
         if cached_node is not None and state.page is not None:
             before_page = state.page
         else:
@@ -608,7 +614,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             self._validate_click_at(state, revision, spec)
         self._validate_action_target(spec, resolution)
         self._remember_action_secrets(state, adapter, spec, resolution)
-        return state, spec, before_page, adapter, node, resolution
+        return state, spec, before_page, adapter, node, resolution, cached_node is not None
 
     @staticmethod
     def _selected_elements(state: SurfaceState, page: Page) -> list[dict[str, Any]]:
@@ -671,6 +677,13 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         try:
             outcome = adapter.dispatch(state.id, spec, node)
         except AdapterError as exc:
+            if exc.code in PRE_DISPATCH_FAILURE_CODES:
+                # The helper threw before performing anything: the action deterministically did not
+                # dispatch, so this is a validation failure, not an unknown outcome.
+                raise ServerError(
+                    exc.code, exc.detail,
+                    {"dispatched": False, "action": "capture a fresh snapshot and retry with a current ref"},
+                ) from exc
             previous = self._action_failures.get(failure_key)
             count = int((previous or {}).get("count", 0)) + 1
             self._action_failures[failure_key] = {"code": exc.code, "count": count}
@@ -819,13 +832,15 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         *,
         step: dict[str, Any] | None = None,
         window_identity: tuple[str, str] | None = None,
+        use_cache: bool = True,
     ) -> dict[str, Any]:
         """Run one preflight/dispatch/post-extract cycle. `step` marks compact batch execution: strict ref
         validation, internal before/after metadata capture, and a compact settled receipt without the
         per-step diff/view the full single-action receipt carries."""
         try:
-            state, spec, before_page, adapter, node, resolution = self._prepare_action(
+            state, spec, before_page, adapter, node, resolution, used_cached = self._prepare_action(
                 surface, revision, action, strict_refs=step is not None, window_identity=window_identity,
+                use_cache=use_cache,
             )
         except ServerError as exc:
             undispatched = self._undispatched_error(exc)
@@ -835,9 +850,25 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if step is not None:
             step["before"] = before_page
             step["dispatch_started"] = True
-        outcome = self._dispatch_with_failure_accounting(state, adapter, spec, node, resolution)
+        try:
+            outcome = self._dispatch_with_failure_accounting(state, adapter, spec, node, resolution)
+        except ServerError as exc:
+            if used_cached and exc.code in PRE_DISPATCH_FAILURE_CODES:
+                # The cached fast path skipped the pre-action extraction, so a deterministic pre-dispatch
+                # failure never got the normal transparent re-resolution. Retry once through the
+                # conservative path: fresh extraction, strict target resolution, one dispatch.
+                return self._execute_action(
+                    surface, revision, action, step=step, window_identity=window_identity, use_cache=False,
+                )
+            raise
         self._action_failures.pop(self._validation_failure_key(surface, revision, action), None)
-        defer_extract = step is not None and outcome.get("window_changed") is False
+        # Structure-mutating operations (opening menus, expanding disclosures, selecting rows) change the
+        # tree later steps validate against, so they keep strict per-step extraction.
+        defer_extract = (
+            step is not None
+            and outcome.get("window_changed") is False
+            and spec["op"] not in BATCH_STRUCTURE_MUTATING_OPS
+        )
         if defer_extract:
             # Native batch dispatch has just validated the exact target and reported the bound window unchanged.
             # Keep the committed page in place and let the batch perform one authoritative extraction at its end.
@@ -858,8 +889,13 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 "action": spec["op"],
                 "dispatched": True,
                 "surface_closed": surface_closed,
-                "readback": self._action_readback(adapter, state, node, page, surface_closed),
             }
+            if step.get("deferred_extract"):
+                # No post-action extraction happened for this step, so there is no committed page to
+                # read back; reporting pre-action state here would masquerade as a live readback.
+                data["readback_deferred"] = True
+            else:
+                data["readback"] = self._action_readback(adapter, state, node, page, surface_closed)
             self._add_outcome_receipts(data, outcome, spec, node)
             return self._envelope(surface, state.revision, "act", data)
         data = self._act_receipt(state, adapter, spec, node, before_page, page, outcome, surface_closed)
@@ -987,14 +1023,14 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 first_before_meta = details.get("before_meta")
             if details.get("after_meta") is not None:
                 last_after_meta = details["after_meta"]
-            if details.get("deferred_extract"):
-                deferred_extract = True
+            deferred_extract = bool(details.get("deferred_extract"))
             if index == 0 and identity is None and details.get("before") is not None:
                 before = details["before"]
                 identity = (before.url, before.title)
 
             if data.get("result_pending") or data.get("status") == "sent_result_pending":
                 diff_complete = False
+                deferred_extract = False
                 stopped_at = index
                 break
             verification = data.get("verification")
@@ -1005,9 +1041,12 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             if isinstance(receipts, list) and any(isinstance(item, dict) and item.get("ok") is False for item in receipts):
                 stopped_at = index
                 break
-            if data.get("surface_closed") and index < len(actions) - 1:
-                stopped_at = index
-                break
+            if data.get("surface_closed"):
+                # The window is gone: a deferred final extraction would only be a redundant failing read.
+                deferred_extract = False
+                if index < len(actions) - 1:
+                    stopped_at = index
+                    break
 
         if deferred_extract and pinned_surface:
             state_for_extract = self.states.get(pinned_surface)

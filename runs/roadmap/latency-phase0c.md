@@ -3,6 +3,20 @@
 Date: 2026-12-08
 Branch: `t3/macos-ax-latency`
 
+## Measurement tool
+
+`tools/latency_ax_bench.py` is the runnable harness for this table: it checks the console lock state
+(and exits cleanly with a message while locked), launches the fixture, warms both binaries, measures
+snapshot / single-act / 5-action batch latency with raw samples, cache-hit rate, binary SHA-256 and
+p50/p95, and verifies byte-identical dump JSON between the before and after binaries on the same
+static state.
+
+```bash
+uv run python tools/latency_ax_bench.py \
+  --before-binary <base-7e485c6-axdump> --after-binary grounder/extract/macos/.build/release/axdump \
+  --fixture GrounderFixture --samples 20 --out runs/roadmap/latency-phase0c.json
+```
+
 ## Status
 
 Live timing is **pending**. The macOS console was locked during implementation (`IOConsoleLocked` was true). Both live probes failed closed as expected: the fixture process started, but `axdump` could not see its window while the console was locked, and Finder likewise exposed no accessible window. Per the task instructions, no live action timing was collected in that state.
