@@ -11,6 +11,16 @@ from grounder_tool.server.traverse import rediscover_collection
 from grounder_tool.query import QueryError
 
 
+class FullDetailCore(GrounderCore):
+    def query(self, *args, **kwargs):
+        kwargs.setdefault("detail", "full")
+        return super().query(*args, **kwargs)
+
+    def read_rows(self, *args, **kwargs):
+        kwargs.setdefault("detail", "full")
+        return super().read_rows(*args, **kwargs)
+
+
 class ScriptedAdapter:
     name = "scripted"
     capabilities: ClassVar[dict[str, bool]] = {"extract": True, "click": True, "wait": True, "open_url": False}
@@ -81,7 +91,7 @@ def row(key: str, customer: str, total: float) -> Row:
 def test_traversal_detects_repeated_cursor_without_claiming_coverage_progress():
     first = grid_page("Status: active", [row("r1", "Alice", 10), row("r2", "Bob", 20)])
     adapter = ScriptedAdapter([first], advance_on_click=False)
-    core = GrounderCore(adapter)
+    core = FullDetailCore(adapter)
     result = core.query("s-1", "grid-1", columns=["customer"], scope="traverse", max_pages=3)
     assert "error" not in result, result
     assert result["data"]["coverage"]["stop_reason"] == "repeated_cursor"
@@ -94,7 +104,7 @@ def test_traversal_detects_changed_filters_as_a_new_population():
     first = grid_page("Status: active", [row("r1", "Alice", 10)])
     second = grid_page("Status: complete", [row("r3", "Cara", 30)])
     adapter = ScriptedAdapter([first, second])
-    core = GrounderCore(adapter)
+    core = FullDetailCore(adapter)
     result = core.query("s-1", "grid-1", columns=["customer"], scope="traverse", max_pages=3)
     assert "error" not in result, result
     assert result["data"]["coverage"]["stop_reason"] == "changed_filters"
@@ -128,7 +138,7 @@ def test_traversal_waits_for_asynchronous_initial_pager_control():
     last = grid_page("", [row("r3", "Cara", 30), row("r4", "Dan", 40)])
     last.collections[0].pager = None
     adapter = SlowPagerAdapter([loading, ready, last])
-    core = GrounderCore(adapter)
+    core = FullDetailCore(adapter)
     result = core.query("s-1", "grid-1", columns=["customer"], scope="traverse", max_pages=3)
     assert "error" not in result, result
     assert result["data"]["coverage"]["seen"] == 4
@@ -182,14 +192,14 @@ def assert_position_traversal(core: GrounderCore) -> dict:
 
 
 def test_position_keyed_card_rows_traverse_three_pages_by_default():
-    core = GrounderCore(ScriptedAdapter(positional_pages("cards")))
+    core = FullDetailCore(ScriptedAdapter(positional_pages("cards")))
     data = assert_position_traversal(core)
     assert [row[0] for row in data["rows"]] == ["Alice", "Bob", "Cara", "Dan", "Eve", "Finn"]
     core.close()
 
 
 def test_position_keyed_table_rows_traverse_three_pages_by_default():
-    core = GrounderCore(ScriptedAdapter(positional_pages("table")))
+    core = FullDetailCore(ScriptedAdapter(positional_pages("table")))
     data = assert_position_traversal(core)
     assert [row[0] for row in data["rows"]] == ["Alice", "Bob", "Cara", "Dan", "Eve", "Finn"]
     core.close()
@@ -202,7 +212,7 @@ def test_traversal_reuses_boundary_and_page_change_extractions():
         page.elements.append(Element(element_id, "button", "Previous", node_id="prev", source="dom"))
         page.collections[0].pager = dict(page.collections[0].pager or {}, prev=element_id)
     adapter = CountingScriptedAdapter(pages)
-    core = GrounderCore(adapter)
+    core = FullDetailCore(adapter)
     data = assert_position_traversal(core)
     assert [row[0] for row in data["rows"]] == ["Alice", "Bob", "Cara", "Dan", "Eve", "Finn"]
     assert adapter.extract_count == 3
@@ -210,7 +220,7 @@ def test_traversal_reuses_boundary_and_page_change_extractions():
 
 
 def test_position_keyed_cursor_resume_merges_without_false_repeated_cursor():
-    core = GrounderCore(ScriptedAdapter(positional_pages("cards")))
+    core = FullDetailCore(ScriptedAdapter(positional_pages("cards")))
     args = {"columns": ["customer"], "scope": "traverse", "max_pages": 1}
     first = core.query("s-1", "grid-1", **args)
     assert "error" not in first, first
@@ -251,7 +261,7 @@ def test_initially_empty_loading_grid_becomes_loaded_before_coverage_is_reported
     last = grid_page("", [row("r3", "Cara", 30), row("r4", "Dan", 40)])
     last.collections[0].pager = None
     adapter = SlowPagerAdapter([loading_grid_page(), first, last])
-    core = GrounderCore(adapter)
+    core = FullDetailCore(adapter)
     result = core.query("s-1", "grid-1", columns=["customer"], scope="traverse", max_pages=3)
     assert "error" not in result, result
     coverage = result["data"]["coverage"]
@@ -263,7 +273,7 @@ def test_initially_empty_loading_grid_becomes_loaded_before_coverage_is_reported
 
 
 def test_genuinely_empty_grid_is_confirmed_empty_not_loading_or_partial():
-    core = GrounderCore(ScriptedAdapter([empty_grid_page()]))
+    core = FullDetailCore(ScriptedAdapter([empty_grid_page()]))
     result = core.query("s-1", "grid-1", columns=["customer"], scope="traverse")
     assert "error" not in result, result
     coverage = result["data"]["coverage"]
@@ -292,7 +302,7 @@ def test_traversal_starting_on_last_page_returns_to_population_boundary():
         [row("r3", "Cara", 30), row("r4", "Dan", 40)],
     )
     adapter = ScriptedAdapter([first, last], initial_index=1)
-    core = GrounderCore(adapter)
+    core = FullDetailCore(adapter)
     result = core.query("s-1", "grid-1", columns=["customer"], scope="traverse", max_pages=3)
     assert "error" not in result, result
     coverage = result["data"]["coverage"]
@@ -311,7 +321,7 @@ def test_lost_next_control_is_incomplete_coverage_not_a_natural_end():
     last_rows = [row(f"r{index}", f"Customer {index}", float(index)) for index in range(55, 109)]
     first, last = paged_grid(first_rows, last_rows, total=308)
     adapter = ScriptedAdapter([first, last])
-    core = GrounderCore(adapter)
+    core = FullDetailCore(adapter)
     result = core.query("s-1", "grid-1", columns=["customer"], scope="traverse", max_pages=3)
     assert "error" not in result, result
     coverage = result["data"]["coverage"]
@@ -330,7 +340,7 @@ def test_two_identical_consecutive_queries_reuse_complete_capture_and_return_ide
         [row("r3", "Cara", 30), row("r4", "Dan", 40)],
     )
     adapter = ScriptedAdapter([first, last])
-    core = GrounderCore(adapter)
+    core = FullDetailCore(adapter)
     args = {
         "columns": ["customer"], "measures": [{"op": "max", "column": "total", "as": "best"}],
         "group_by": ["customer"], "sort": [{"column": "best", "direction": "desc"}], "limit": 1,
@@ -358,7 +368,7 @@ def test_population_capture_is_invalidated_when_visible_collection_data_changes(
         [row("r3", "Cara", 30), row("r4", "Dan", 40)],
     )
     adapter = ScriptedAdapter([first, last])
-    core = GrounderCore(adapter)
+    core = FullDetailCore(adapter)
     args = {"columns": ["customer"], "scope": "traverse", "max_pages": 3}
     one = core.query("s-1", "grid-1", **args)
     assert "error" not in one, one
@@ -379,7 +389,7 @@ def test_population_capture_is_invalidated_when_visible_collection_data_changes(
 
 def test_invalid_query_plan_is_rejected_before_any_pager_dispatch():
     adapter = ScriptedAdapter([grid_page("", [row("r1", "Alice", 10)])])
-    core = GrounderCore(adapter)
+    core = FullDetailCore(adapter)
     result = core.query("s-1", "grid-1", columns=["custome"], scope="traverse")
     assert result["error"]["code"] == "unknown_column"
     assert adapter.dispatch_count == 0
@@ -444,7 +454,7 @@ def test_full_population_traversal_repeats_from_first_middle_and_last_after_ids_
     expected = ["Alice", "Bob", "Cara", "Dan", "Eve", "Finn"]
     for start in (0, 1, 2):
         adapter = ScriptedAdapter(rekeyed_bidirectional_pages(), initial_index=start)
-        core = GrounderCore(adapter)
+        core = FullDetailCore(adapter)
         result = core.query("s-1", "Orders", columns=["customer"], scope="traverse", max_pages=5)
         assert "error" not in result, result
         data = result["data"]
@@ -458,7 +468,7 @@ def test_full_population_traversal_repeats_from_first_middle_and_last_after_ids_
 
 def test_global_sort_on_incomplete_coverage_is_refused():
     adapter = ScriptedAdapter(positional_pages("cards"))
-    core = GrounderCore(adapter)
+    core = FullDetailCore(adapter)
     result = core.query(
         "s-1", "grid-1", columns=["customer", "total"], sort=[("total", "desc")], scope="traverse", max_pages=1,
     )
@@ -489,7 +499,7 @@ def test_page_change_wait_tolerates_transient_document_before_collection_repaint
             return super().extract(surface)
 
     adapter = TransientAdapter()
-    core = GrounderCore(adapter)
+    core = FullDetailCore(adapter)
     result = core.query("s-1", "Orders", columns=["customer"], scope="traverse", max_pages=5)
     assert "error" not in result, result
     assert result["data"]["coverage"]["complete"] is True
@@ -499,7 +509,7 @@ def test_page_change_wait_tolerates_transient_document_before_collection_repaint
 
 def test_incomplete_sql_traversal_returns_copyable_coverage_guidance():
     adapter = ScriptedAdapter(positional_pages("cards"))
-    core = GrounderCore(adapter)
+    core = FullDetailCore(adapter)
     result = core.read_rows("Orders", sql="SELECT customer FROM orders", scope="traverse", max_pages=1)
     assert "error" not in result, result
     data = result["data"]
@@ -522,3 +532,30 @@ def test_broad_partial_coverage_guidance_recommends_narrowing_before_exhaustion(
     guidance = QueryOperationsMixin._continuation_guidance(request, "cursor-1", {"coverage": {"total": 100, "seen": 2}})
     assert "narrow" in guidance["action"]
     assert guidance["next_call"]["arguments"]["cursor"] == "cursor-1"
+
+
+def test_read_rows_compact_default_keeps_operational_shape_and_full_keeps_diagnostics():
+    core = GrounderCore(ScriptedAdapter(positional_pages("table")))
+    args = {"columns": ["customer"], "scope": "traverse", "max_pages": 1}
+    compact = core.read_rows("grid-1", **args)
+    assert "error" not in compact, compact
+    data = compact["data"]
+    assert data["coverage"]["stop_reason"] == "page_bound"
+    assert data["row_count"] == 2
+    assert data["headers"] == ["customer"]
+    assert compact["next"]
+    for key in ("scope", "population", "answerability", "row_keys", "coverage_guidance"):
+        assert key not in data
+    for key in ("end_evidence", "ui", "cache_reused"):
+        assert key not in data["coverage"]
+
+    resumed = core.read_rows("grid-1", **args, cursor=compact["next"])
+    assert "error" not in resumed, resumed
+    assert resumed["data"]["coverage"]["seen"] == 4
+
+    full = core.query("s-1", "grid-1", **args, detail="full")
+    assert "row_keys" in full["data"]
+    assert "population" in full["data"]
+    assert "scope" in full["data"]
+    assert "ui" in full["data"]["coverage"]
+    core.close()

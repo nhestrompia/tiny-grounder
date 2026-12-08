@@ -612,7 +612,7 @@ def test_unnamed_columns_roundtrip_and_read_rows_population_metadata(extract):
 
     core = GrounderCore(CaptureAdapter(page))
     try:
-        out = core.read_rows("Headerless values", scope="visible")
+        out = core.read_rows("Headerless values", scope="visible", detail="full")
     finally:
         core.close()
     assert "error" not in out, out

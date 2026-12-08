@@ -188,7 +188,7 @@ def test_open_reviews_tab_uses_selected_state_and_read_rows_defaults_visible(web
     assert data["status"] == "arrived"
     assert data["selected_tab"] == "Reviews"
     assert data["collection"]["name"] == "Product reviews"
-    rows = web_core.read_rows("reviews", columns=["Review"], limit=1)
+    rows = web_core.read_rows("reviews", columns=["Review"], limit=1, detail="full")
     assert "error" not in rows, rows
     assert "normalized_plan" not in rows
     assert rows["data"]["scope"]["requested"] == "visible"
@@ -284,7 +284,7 @@ def test_read_rows_normalizes_operators_measure_and_unique_kind(web_core, nav_se
         columns=["Name", "Price"],
         where=[{"column": "Price", "operator": ">=", "value": 10}],
         measures=[{"fn": "count"}],
-        group_by=["Name"],
+        group_by=["Name"], detail="full",
     )
     assert "normalized_plan" not in rows
     assert rows["data"]["filters"][0]["op"] == "ge"
@@ -335,8 +335,10 @@ def test_mcp_stdio_advertises_snapshot_first_tools_and_executes_end_to_end(nav_s
             "limit": 1,
         })
         assert "error" not in natural_rows, natural_rows
-        assert natural_rows["data"]["filters"] == [{"column": "price", "op": "lt", "value": 11}]
-        assert natural_rows["data"]["sort"] == [{"key": "price", "direction": "desc", "type": "column"}]
+        assert natural_rows["data"]["row_count"] == 1
+        assert natural_rows["data"]["rows"] == [["Beta", 10]]
+        assert "filters" not in natural_rows["data"]
+        assert "sort" not in natural_rows["data"]
     finally:
         client.close()
 

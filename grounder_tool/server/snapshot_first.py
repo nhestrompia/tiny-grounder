@@ -523,17 +523,18 @@ class SnapshotOperationsMixin:
 
     # ---- read_rows ----------------------------------------------------------------------
 
-    def _read_rows_sql(self, state: Any, sql_plan: tuple[str, dict[str, Any], str], scope: str | None, max_pages: int, cursor: str | None) -> tuple[dict[str, Any], dict[str, Any]]:
+    def _read_rows_sql(self, state: Any, sql_plan: tuple[str, dict[str, Any], str], scope: str | None, max_pages: int, cursor: str | None, detail: str) -> tuple[dict[str, Any], dict[str, Any]]:
         collection_id, normalized, sql_text = sql_plan
         normalized["scope"] = scope or "traverse"
         out = self.sql_query(
             state.id, collection_id, sql_text, normalized["scope"], max_pages,
             cursor=cursor, collection_match=normalized["collection_match"], subgoal=str(sql_plan[1].get("subgoal") or ""),
             population_time_budget_seconds=normalized.get("population_time_budget_seconds", DEFAULT_POPULATION_TIME_BUDGET_SECONDS),
+            detail=detail, use_static_index=True,
         )
         return out, normalized
 
-    def _read_rows_structured(self, state: Any, page: Any, request: dict[str, Any], cursor: str | None, max_pages: int) -> tuple[dict[str, Any], dict[str, Any]]:
+    def _read_rows_structured(self, state: Any, page: Any, request: dict[str, Any], cursor: str | None, max_pages: int, detail: str) -> tuple[dict[str, Any], dict[str, Any]]:
         plan_request = {key: request.get(key) for key in ("collection", "columns", "where", "group_by", "measures", "sort", "limit", "scope")}
         collection_id, normalized = normalize_read_rows_plan(page, state=state, **plan_request)
         plan = [normalized[key] for key in ("columns", "where", "group_by", "measures", "sort", "limit", "scope")]
@@ -543,6 +544,7 @@ class SnapshotOperationsMixin:
             state.id, collection_id, *plan, cursor, max_pages,
             collection_match=normalized["collection_match"], subgoal=str(request.get("subgoal") or ""),
             population_time_budget_seconds=request.get("population_time_budget_seconds", DEFAULT_POPULATION_TIME_BUDGET_SECONDS),
+            detail=detail, use_static_index=True,
         )
         return out, normalized
 
@@ -559,10 +561,11 @@ class SnapshotOperationsMixin:
             sql_plan[1]["population_time_budget_seconds"] = request.get(
                 "population_time_budget_seconds", DEFAULT_POPULATION_TIME_BUDGET_SECONDS,
             )
+        detail = str(request.get("detail") or "compact")
         if sql_plan is not None:
-            out, normalized = self._read_rows_sql(state, sql_plan, request.get("scope"), normalized_max_pages, cursor)
+            out, normalized = self._read_rows_sql(state, sql_plan, request.get("scope"), normalized_max_pages, cursor, detail)
         else:
-            out, normalized = self._read_rows_structured(state, page, request, cursor, normalized_max_pages)
+            out, normalized = self._read_rows_structured(state, page, request, cursor, normalized_max_pages, detail)
         if notes:
             normalized["interpreted_as"] = [*notes, *normalized.get("interpreted_as", [])]
         return out, normalized
@@ -595,16 +598,17 @@ class SnapshotOperationsMixin:
         sql: str | None = None,
         subgoal: str | None = None,
         population_time_budget_seconds: float = DEFAULT_POPULATION_TIME_BUDGET_SECONDS,
+        detail: str = "compact",
     ) -> dict[str, Any]:
         arguments = {"collection": collection, "surface": surface, "columns": columns, "where": where, "group_by": group_by,
                      "measures": measures, "sort": sort, "limit": limit, "scope": scope, "cursor": cursor, "max_pages": max_pages, "sql": sql,
-                     "subgoal": subgoal, "population_time_budget_seconds": population_time_budget_seconds}
+                     "subgoal": subgoal, "population_time_budget_seconds": population_time_budget_seconds, "detail": detail}
 
         def impl():
             state = self._resolve_surface(surface)
             page = self._extract(state)
             self.views.remember_handles(state, page, "")
-            request = {key: arguments[key] for key in ("collection", "columns", "where", "group_by", "measures", "sort", "limit", "scope", "sql", "subgoal", "population_time_budget_seconds")}
+            request = {key: arguments[key] for key in ("collection", "columns", "where", "group_by", "measures", "sort", "limit", "scope", "sql", "subgoal", "population_time_budget_seconds", "detail")}
             out, normalized = self._execute_read_rows(state, page, request, cursor, max_pages)
             if "error" in out:
                 out["error"] = enrich_error_payload(out["error"], tool="read_rows", arguments=arguments)

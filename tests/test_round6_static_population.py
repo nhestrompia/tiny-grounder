@@ -155,7 +155,7 @@ def test_time_budget_returns_partial_static_coverage_and_copyable_continuation(m
     adapter = StaticScriptedAdapter(static_page_fixture(total=10), delay=0.6)
     core = GrounderCore(adapter)
     first = core.read_rows(
-        "Products", columns=["title"], scope="traverse", max_pages=20, population_time_budget_seconds=1,
+        "Products", columns=["title"], scope="traverse", max_pages=20, population_time_budget_seconds=1, detail="full",
     )
     assert "error" not in first, first
     coverage = first["data"]["coverage"]
@@ -171,7 +171,7 @@ def test_time_budget_returns_partial_static_coverage_and_copyable_continuation(m
     adapter.delay = 0.0
     second = core.read_rows(
         "Products", columns=["title"], scope="traverse", max_pages=20,
-        cursor=first["next"], population_time_budget_seconds=1,
+        cursor=first["next"], population_time_budget_seconds=1, detail="full",
     )
     assert "error" not in second, second
     assert second["data"]["coverage"]["complete"] is True
@@ -240,8 +240,8 @@ def test_run_rows_uses_same_static_population_cache():
     adapter = StaticScriptedAdapter(static_page_fixture(total=2), total_pages=2)
     core = GrounderCore(adapter)
     script = (
-        "const a = await rows('Products', {columns:['title'], scope:'traverse'});"
-        "const b = await rows('Products', {columns:['title'], scope:'traverse'});"
+        "const a = await rows('Products', {columns:['title'], scope:'traverse', detail:'full'});"
+        "const b = await rows('Products', {columns:['title'], scope:'traverse', detail:'full'});"
         "return {aRows:a.rows.length, bRows:b.rows.length, bCache:b.coverage.cache_reused};"
     )
     out = core.run(script)
@@ -259,13 +259,13 @@ def test_sql_population_continuation_resumes_static_index_without_cache(monkeypa
     adapter = StaticScriptedAdapter(static_page_fixture(total=10), delay=0.6)
     core = GrounderCore(adapter)
     first = core.read_rows(
-        "Products", scope="traverse", max_pages=20, sql="SELECT title FROM c1", population_time_budget_seconds=1,
+        "Products", scope="traverse", max_pages=20, sql="SELECT title FROM c1", population_time_budget_seconds=1, detail="full",
     )
     assert "error" not in first, first
     assert first["data"]["coverage"]["stop_reason"] == "time_budget"
     wrong = core.read_rows(
         "Products", scope="traverse", max_pages=20, sql="SELECT price FROM c1",
-        cursor=first["next"], population_time_budget_seconds=1,
+        cursor=first["next"], population_time_budget_seconds=1, detail="full",
     )
     assert wrong["error"]["code"] == "invalid_cursor"
 
@@ -291,7 +291,7 @@ def test_run_rows_honors_population_time_budget(monkeypatch):
     adapter = StaticScriptedAdapter(static_page_fixture(total=10), delay=0.6)
     core = GrounderCore(adapter)
     script = (
-        "const out = await rows('Products', {columns:['title'], scope:'traverse', population_time_budget_seconds:1});"
+        "const out = await rows('Products', {columns:['title'], scope:'traverse', population_time_budget_seconds:1, detail:'full'});"
         "return {complete: out.coverage.complete, stop: out.coverage.stop_reason, pages: out.coverage.pages_seen};"
     )
     out = core.run(script)
@@ -299,4 +299,49 @@ def test_run_rows_honors_population_time_budget(monkeypatch):
     assert out["data"]["returned"]["complete"] is False
     assert out["data"]["returned"]["stop"] == "time_budget"
     assert 1 < out["data"]["returned"]["pages"] < 10
+    core.close()
+
+
+def test_small_max_pages_uses_static_index_and_resumes_static_cursor():
+    from grounder_tool.server.core import GrounderCore
+
+    adapter = StaticScriptedAdapter(static_page_fixture(total=10))
+    core = GrounderCore(adapter)
+    first = core.read_rows("Products", columns=["title"], scope="traverse", max_pages=2)
+    assert "error" not in first, first
+    assert first["data"]["coverage"]["stop_reason"] == "page_bound"
+    assert first["data"]["coverage"]["pages"] == 2
+    assert first["data"]["coverage"]["seen"] == 2
+    assert first["next"]
+    assert adapter.fetch_calls == [["https://shop.test/cat?p=2"]]
+
+    second = core.read_rows("Products", columns=["title"], scope="traverse", max_pages=2, cursor=first["next"])
+    assert "error" not in second, second
+    assert second["data"]["coverage"]["stop_reason"] == "page_bound"
+    assert second["data"]["coverage"]["pages"] == 4
+    assert second["data"]["coverage"]["seen"] == 4
+    assert adapter.fetch_calls[-1] == ["https://shop.test/cat?p=3", "https://shop.test/cat?p=4"]
+    core.close()
+
+
+def test_static_cache_reuse_still_respects_a_smaller_fresh_page_bound():
+    from grounder_tool.server.core import GrounderCore
+
+    adapter = StaticScriptedAdapter(static_page_fixture(total=10))
+    core = GrounderCore(adapter)
+    warm = core.read_rows("Products", columns=["title"], scope="traverse", max_pages=3)
+    assert warm["data"]["coverage"]["pages"] == 3
+    calls_after_warm = sum(len(call) for call in adapter.fetch_calls)
+
+    bounded = core.read_rows("Products", columns=["title"], scope="traverse", max_pages=1)
+    assert bounded["data"]["coverage"]["pages"] == 1
+    assert bounded["data"]["coverage"]["seen"] == 1
+    assert len(bounded["data"]["rows"]) == 1
+    assert bounded["next"]
+    assert sum(len(call) for call in adapter.fetch_calls) == calls_after_warm
+
+    resumed = core.read_rows("Products", columns=["title"], scope="traverse", max_pages=1, cursor=bounded["next"])
+    assert resumed["data"]["coverage"]["pages"] == 2
+    assert resumed["data"]["coverage"]["seen"] == 2
+    assert len(resumed["data"]["rows"]) == 2
     core.close()

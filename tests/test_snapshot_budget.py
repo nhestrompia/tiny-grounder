@@ -316,3 +316,32 @@ def test_chromium_extractor_observes_focus_dialog_and_aria_current_without_navig
     assert by_text["Apply settings"].active_region is True
     assert by_text["Confirm dialog"].active_region is True
     assert by_text["Current page"].current is True
+
+
+def test_incremental_budget_packing_matches_legacy_output_on_large_pages():
+    page = web_page()
+    state = state_for(page)
+    for budget in (200, 500, 2000, 5000):
+        legacy = snapshot_data(state, page, text=QUERY, budget=budget, _legacy_budgeting=True)
+        incremental = snapshot_data(state, page, text=QUERY, budget=budget)
+        assert incremental == legacy
+        assert_exact_estimate(state, incremental, budget)
+
+
+def test_incremental_budget_packing_is_faster_than_legacy_on_large_pages():
+    import time
+
+    page = web_page()
+    state = state_for(page)
+
+    def best_time(legacy: bool) -> float:
+        times = []
+        for _ in range(3):
+            start = time.perf_counter()
+            snapshot_data(state, page, text=QUERY, budget=2000, _legacy_budgeting=legacy)
+            times.append(time.perf_counter() - start)
+        return min(times)
+
+    legacy = best_time(True)
+    incremental = best_time(False)
+    assert incremental < legacy * 0.75

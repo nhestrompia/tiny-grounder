@@ -20,6 +20,7 @@ class StaticPopulationEntry:
     pages_seen: int = 1
     pages_fetched_last_read: int = 0
     reused_pages: int = 0
+    page_row_counts: list[int] = field(default_factory=list)
 
     @classmethod
     def from_rows(cls, key: str, rows: list[Row]) -> "StaticPopulationEntry":
@@ -31,6 +32,7 @@ class StaticPopulationEntry:
             "cache_key": self.key,
             "next_url_index": self.next_index,
             "pages_seen": self.pages_seen,
+            "page_row_counts": list(self.page_row_counts),
             "errors": list(self.errors[:20]),
         }
 

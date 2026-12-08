@@ -132,7 +132,7 @@ def static_population_key(page: Page, collection: Collection, page_parameter: st
 def _seed_entry(key: str, collection: Collection) -> StaticPopulationEntry:
     rows_by_key: dict[tuple[str, str], Row] = {}
     _merge_page_rows(rows_by_key, collection, 1)
-    return StaticPopulationEntry(key=key, rows_by_key=rows_by_key)
+    return StaticPopulationEntry(key=key, rows_by_key=rows_by_key, page_row_counts=[len(rows_by_key)])
 
 
 def _entry_from_cursor(key: str, cursor_state: dict[str, Any]) -> StaticPopulationEntry:
@@ -142,6 +142,11 @@ def _entry_from_cursor(key: str, cursor_state: dict[str, Any]) -> StaticPopulati
     entry.next_index = max(0, int(resume.get("next_url_index") or 0))
     entry.pages_seen = max(1, int(resume.get("pages_seen") or 1))
     entry.errors = list(resume.get("errors") or [])
+    counts = [max(0, int(value)) for value in resume.get("page_row_counts") or [] if isinstance(value, (int, float))]
+    if counts:
+        entry.page_row_counts = counts
+    elif rows:
+        entry.page_row_counts = [len(rows)]
     return entry
 
 
@@ -152,15 +157,18 @@ def _population_entry(
     cursor_state: dict[str, Any] | None,
 ) -> tuple[StaticPopulationEntry, bool]:
     if cursor_state is not None:
-        resume_key = str((cursor_state.get("static_index") or {}).get("cache_key") or key)
+        resume = dict(cursor_state.get("static_index") or {})
+        resume_key = str(resume.get("cache_key") or key)
         if resume_key != key:
             raise ServerError("invalid_cursor", "the population changed after this static cursor was created; restart the read")
         cached = cache.get(resume_key) if cache is not None else None
-        if cached is None:
-            cached = _entry_from_cursor(resume_key, cursor_state)
-            if cache is not None:
-                cache.put(cached)
-        return cached, True
+        same_position = cached is not None and (
+            cached.next_index == max(0, int(resume.get("next_url_index") or 0))
+            and cached.pages_seen == max(1, int(resume.get("pages_seen") or 1))
+        )
+        if same_position:
+            return cached, True
+        return _entry_from_cursor(resume_key, cursor_state), False
     cached = cache.get(key) if cache is not None else None
     if cached is not None:
         return cached, True
@@ -180,6 +188,8 @@ def _batch_size(remaining: int, time_left: float, pages_per_second: float | None
 
 
 def _record_static_item(entry: StaticPopulationEntry, reference: Collection, item: dict[str, Any], ordinal: int) -> None:
+    while len(entry.page_row_counts) < ordinal:
+        entry.page_row_counts.append(0)
     if not item.get("ok"):
         entry.errors.append({"url": item.get("url"), "error": item.get("error", "fetch failed"), "ordinal": ordinal})
         return
@@ -189,9 +199,11 @@ def _record_static_item(entry: StaticPopulationEntry, reference: Collection, ite
         return
     before = len(entry.rows_by_key)
     _merge_page_rows(entry.rows_by_key, collection, ordinal)
+    added = len(entry.rows_by_key) - before
+    entry.page_row_counts[ordinal - 1] += added
     entry.pages_seen += 1
     entry.pages_fetched_last_read += 1
-    if len(entry.rows_by_key) == before:
+    if not added:
         entry.errors.append({"url": item.get("url"), "error": "page contributed no new rows", "ordinal": ordinal})
 
 
@@ -224,18 +236,20 @@ def _fetch_population_rows(
     entry: StaticPopulationEntry,
     row_limit: int,
     deadline: float,
+    page_bound_end: int | None = None,
 ) -> str:
     rows_per_page = len(reference.rows)
     entry.pages_fetched_last_read = 0
     entry.reused_pages = entry.pages_seen
     pages_per_second: float | None = None
-    while entry.next_index < len(urls):
+    end = len(urls) if page_bound_end is None else min(len(urls), max(0, page_bound_end))
+    while entry.next_index < end:
         if len(entry.rows_by_key) >= row_limit:
             return "row_bound"
         time_left = deadline - time.monotonic()
         rows_needed = max(0, row_limit - len(entry.rows_by_key))
         pages_needed = math.ceil(rows_needed / max(1, rows_per_page))
-        remaining = min(len(urls) - entry.next_index, pages_needed)
+        remaining = min(end - entry.next_index, pages_needed)
         size = _batch_size(remaining, time_left, pages_per_second)
         if time_left <= 0 or size <= 0:
             return "time_budget"
@@ -248,6 +262,8 @@ def _fetch_population_rows(
         pages_per_second = len(batch) / elapsed
         if _record_fetch_batch(entry, reference, batch, fetched, row_limit):
             return "row_bound"
+    if entry.next_index < len(urls):
+        return "page_bound"
     return "exhausted"
 
 
@@ -261,6 +277,8 @@ def _stop_reason(entry: StaticPopulationEntry, fetch_stop: str, rows: list[Row],
         return False, "row_bound"
     if fetch_stop == "time_budget":
         return False, "time_budget"
+    if fetch_stop == "page_bound":
+        return False, "page_bound"
     return False, "static_fetch_incomplete"
 
 
@@ -285,6 +303,8 @@ def _static_coverage(
     )
     if stop_reason == "time_budget":
         evidence += f"; stopped at the {time_budget_seconds:g}s population time budget"
+    if stop_reason == "page_bound":
+        evidence += "; stopped at the requested page bound"
     if entry.errors:
         evidence += f"; {len(entry.errors)} page fetches failed or lacked the collection"
     return {
@@ -336,6 +356,29 @@ def _population_plan(initial_page: Page, initial_collection: Collection) -> tupl
     return (total, rows_per_page, urls, parameter) if urls else None
 
 
+def _truncated_entry(entry: StaticPopulationEntry, target_pages: int | None) -> StaticPopulationEntry:
+    """Present at most the requested page bound without mutating the shared cache entry."""
+    if target_pages is None or entry.pages_seen <= target_pages:
+        return entry
+    target = max(1, target_pages)
+    counts = list(entry.page_row_counts)
+    while len(counts) < entry.pages_seen:
+        counts.append(0)
+    row_allowance = sum(counts[:target])
+    rows = dict(list(entry.rows_by_key.items())[:row_allowance])
+    view = StaticPopulationEntry(
+        key=entry.key,
+        rows_by_key=rows,
+        errors=[item for item in entry.errors if int(item.get("ordinal") or 0) <= target],
+        next_index=max(0, target - 1),
+        pages_seen=target,
+        pages_fetched_last_read=entry.pages_fetched_last_read,
+        reused_pages=entry.reused_pages,
+        page_row_counts=counts[:target],
+    )
+    return view
+
+
 def static_catalog_population(
     *,
     adapter: Any,
@@ -346,6 +389,7 @@ def static_catalog_population(
     cache: StaticPopulationCache | None = None,
     cursor_state: dict[str, Any] | None = None,
     time_budget_seconds: float = DEFAULT_POPULATION_TIME_BUDGET_SECONDS,
+    max_pages: int | None = None,
 ) -> tuple[Page, Collection, dict[str, Any]] | None:
     """Index inferrable pagination URLs without moving the user's browser surface.
 
@@ -359,15 +403,30 @@ def static_catalog_population(
     key = static_population_key(initial_page, initial_collection, parameter)
     entry, cache_reused = _population_entry(cache, key, initial_collection, cursor_state)
     deadline = time.monotonic() + max(0.1, float(time_budget_seconds))
+    expected_pages = math.ceil(total / rows_per_page)
+    target_pages = None
+    page_bound_end = None
+    if max_pages is not None:
+        if cursor_state is None:
+            target_pages = max(1, int(max_pages))
+        else:
+            resume = dict(cursor_state.get("static_index") or {})
+            resume_pages = max(1, int(resume.get("pages_seen") or entry.pages_seen))
+            target_pages = resume_pages + max(0, int(max_pages))
+        pages_needed = max(0, target_pages - entry.pages_seen)
+        page_bound_end = entry.next_index + pages_needed
     fetch_stop = _fetch_population_rows(
         adapter=adapter, surface=surface, urls=urls, reference=initial_collection,
-        entry=entry, row_limit=row_limit, deadline=deadline,
+        entry=entry, row_limit=row_limit, deadline=deadline, page_bound_end=page_bound_end,
     )
-    rows = list(entry.rows_by_key.values())[:row_limit]
+    if target_pages is not None and target_pages < expected_pages:
+        fetch_stop = "page_bound"
+    view_entry = _truncated_entry(entry, target_pages)
+    rows = list(view_entry.rows_by_key.values())[:row_limit]
     coverage = _static_coverage(
-        rows=rows, total=total, expected_pages=math.ceil(total / rows_per_page), row_limit=row_limit,
+        rows=rows, total=total, expected_pages=expected_pages, row_limit=row_limit,
         parameter=parameter, initial_page=initial_page, initial_collection=initial_collection,
-        entry=entry, fetch_stop=fetch_stop, cache_reused=cache_reused, time_budget_seconds=time_budget_seconds,
+        entry=view_entry, fetch_stop=fetch_stop, cache_reused=cache_reused, time_budget_seconds=time_budget_seconds,
     )
     page, merged = _merged_static_collection(initial_page, initial_collection, rows, coverage)
     return page, merged, coverage

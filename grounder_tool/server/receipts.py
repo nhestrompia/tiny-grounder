@@ -7,6 +7,14 @@ from typing import Any, Iterable
 from grounder.records import Collection
 
 
+def _present(value: Any) -> bool:
+    return value is not None and value != "" and value != [] and value != {}
+
+
+def _drop_empty(data: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in data.items() if _present(value)}
+
+
 def receipt_label(label: str, limit: int) -> str:
     text = " ".join(label.split())
     return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
@@ -38,7 +46,7 @@ def slim_collection(collection: dict[str, Any] | None) -> dict[str, Any] | None:
     if not sample_refs:
         sample = collection.get("sample_row") or {}
         sample_refs = [ref for ref in (sample.get("refs") or {}).values() if ref][:2]
-    return {
+    return _drop_empty({
         "handle": collection.get("handle"),
         "name": collection.get("name") or collection.get("title") or collection.get("label"),
         "kind": collection.get("kind"),
@@ -50,7 +58,7 @@ def slim_collection(collection: dict[str, Any] | None) -> dict[str, Any] | None:
         "fields": [field.get("label") or field.get("id") for field in (collection.get("fields") or [])[:5]],
         **({"headers": collection["headers"]} if collection.get("headers") else {}),
         "sample_refs": sample_refs[:2],
-    }
+    })
 
 
 def _slim_first_row(first: dict[str, Any]) -> dict[str, Any]:
@@ -84,15 +92,14 @@ def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
         "heading": data.get("heading"),
         "changed": changed,
         "collection": slim_collection(data.get("collection")),
-        "handles": {
+        "handles": _drop_empty({
             "collections": [
                 item for item in post.get("collections", [])
                 if item.get("handle") != (data.get("collection") or {}).get("handle")
             ][:2],
             "navigation": post.get("navigation", [])[:4],
             "controls": post.get("controls", [])[:4],
-        },
-        "detail": "compact",
+        }),
     }
     first = data.get("first_relevant_row")
     if first:
@@ -104,7 +111,7 @@ def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
         failed = [item for item in data["requested_predicates"] if item.get("satisfied") is False]
         if failed:
             out["failed_predicates"] = failed[:3]
-    return {key: value for key, value in out.items() if value not in (None, "", [], {})}
+    return _drop_empty(out)
 
 
 def _act_changes(data: dict[str, Any]) -> list[str]:
@@ -136,7 +143,6 @@ def compact_act_receipt(data: dict[str, Any]) -> dict[str, Any]:
         "changed": _act_changes(data),
         "target_ref": target.get("ref"),
         "collections": data.get("collections", [])[:3],
-        "detail": "compact",
     }
     for key in ("interpreted_as", "resolution"):
         if data.get(key) not in (None, "", [], {}):
@@ -152,11 +158,11 @@ def compact_act_receipt(data: dict[str, Any]) -> dict[str, Any]:
         ]
     post = data.get("post_state") or {}
     if post:
-        out["handles"] = {
+        out["handles"] = _drop_empty({
             "collections": post.get("collections", [])[:3],
             "navigation": post.get("navigation", [])[:4],
             "controls": post.get("controls", [])[:4],
-        }
+        })
         if post.get("active_filters") or post.get("active_sort"):
             out["view_state"] = {"active_filters": post.get("active_filters", [])[:3], "active_sort": post.get("active_sort", [])[:3]}
-    return {key: value for key, value in out.items() if value not in (None, "", [], {})}
+    return _drop_empty(out)

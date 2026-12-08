@@ -151,7 +151,7 @@ def test_read_rows_sql_mongo_and_expression_work_end_to_end(web_core, nav_server
     assert "error" not in mongo, mongo
     assert [row[0] for row in mongo["data"]["rows"]] == ["Beta", "Gamma"]
     grouped = web_core.read_rows(
-        "Products", columns=["Name", "Price"], group_by=["Name"], measures=[{"sum": "Price"}], sort={"sum_price": -1},
+        "Products", columns=["Name", "Price"], group_by=["Name"], measures=[{"sum": "Price"}], sort={"sum_price": -1}, detail="full",
     )
     assert "error" not in grouped, grouped
     assert "normalized_plan" not in grouped
