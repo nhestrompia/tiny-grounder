@@ -50,7 +50,7 @@ async def extract_json_async(page) -> str:
 
 def page_from_raw(raw: dict[str, Any], url: str, page_id: str, site: str) -> Page:
     """Validate the raw dict returned by dom.js into a records.Page."""
-    return Page(
+    page = Page(
         page_id=page_id,
         url=url,
         site=site,
@@ -61,6 +61,9 @@ def page_from_raw(raw: dict[str, Any], url: str, page_id: str, site: str) -> Pag
         elements=[validate_element(e) for e in raw["elements"]],
         collections=[Collection.from_dict(c) for c in raw.get("collections", [])],
     )
+    if raw.get("hidden_navigation"):
+        page.hidden_navigation = list(raw["hidden_navigation"])
+    return page
 
 
 def _identity(url: str, page_id: str | None, site: str | None) -> tuple[str, str]:

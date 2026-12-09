@@ -80,7 +80,11 @@ def parse_ref(ref: str, state: SurfaceState | None = None) -> tuple[str, int, st
 
 
 def fingerprint_page(page: Page) -> str:
-    raw = json.dumps(page.to_dict(), sort_keys=True, separators=(",", ":"), default=str)
+    payload = page.to_dict()
+    hidden_navigation = getattr(page, "hidden_navigation", None)
+    if hidden_navigation:
+        payload["hidden_navigation"] = hidden_navigation
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 

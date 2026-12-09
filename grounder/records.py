@@ -53,6 +53,7 @@ class Element:
     checked: bool | Literal["mixed"] | None = None
     selected: bool | None = None
     value: str | None = None
+    selected_option: str = ""
     expanded: bool | None = None
     group: str = ""
     # Stable per-node identity assigned by a live extractor (empty in old captures). The numeric

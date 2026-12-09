@@ -538,6 +538,7 @@
       checked,
       selected,
       value,
+      selected_option: el.tagName === "SELECT" ? selectedOptionText(el) : "",
       expanded,
       group: el.tagName === "INPUT" && type === "radio" ? flat(el.getAttribute("name")) : "",
     };
@@ -2063,7 +2064,7 @@
 
   function sparseElement(element) {
     const out = { ...element };
-    for (const key of ["context", "tag", "href", "group", "node_id"]) if (out[key] === "") delete out[key];
+    for (const key of ["context", "tag", "href", "group", "node_id", "selected_option"]) if (out[key] === "") delete out[key];
     for (const key of ["checked", "selected", "value", "expanded"]) if (out[key] === null) delete out[key];
     for (const key of ["focused", "active_region", "current"]) if (out[key] === false) delete out[key];
     if (out.in_viewport === true) delete out.in_viewport;
@@ -2101,6 +2102,141 @@
     return out;
   }
 
+
+  function navLabel(el) {
+    const own = flat(el.innerText !== undefined ? el.innerText : "");
+    const content = flat(el.textContent);
+    return clip(
+      flat(el.getAttribute("aria-label")) || labelledByText(el) || own || content ||
+      flat(el.getAttribute("title")) || iconText(el),
+      MAX_TEXT,
+    );
+  }
+
+  function navInteractive(el) {
+    return el.matches('a[href],button,summary,[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"],[role="treeitem"]');
+  }
+
+  function menuHidden(el) {
+    if (!isVisible(el)) return true;
+    const r = el.getBoundingClientRect();
+    const win = el.ownerDocument.defaultView;
+    return r.width < 1 || r.height < 1 || r.right < 0 || r.bottom < 0 || r.left > win.innerWidth;
+  }
+
+  function firstControlIn(node, excluded) {
+    if (!node || node.nodeType !== 1) return null;
+    if (node !== excluded && navInteractive(node) && navLabel(node)) return node;
+    for (const child of node.children || []) {
+      if (child === excluded || child.contains(excluded)) continue;
+      if (navInteractive(child) && navLabel(child)) return child;
+      if (!child.matches('ul,div[hidden],[role="menu"],.submenu,.mega-panel')) {
+        const found = firstControlIn(child, excluded);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+
+  function controlledTrigger(container) {
+    const id = flat(container.id);
+    if (id) {
+      const root = container.getRootNode();
+      const controls = [...root.querySelectorAll('[aria-controls],[aria-owns]')];
+      for (const control of controls) {
+        const ids = `${control.getAttribute('aria-controls') || ''} ${control.getAttribute('aria-owns') || ''}`;
+        if (ids.split(/\s+/).includes(id) && navLabel(control)) return control;
+      }
+      const labelled = flat(container.getAttribute('aria-labelledby')).split(/\s+/).filter(Boolean)[0];
+      if (labelled) {
+        const trigger = root.getElementById && root.getElementById(labelled);
+        if (trigger && navLabel(trigger)) return trigger;
+      }
+    }
+    return null;
+  }
+
+  function triggerForContainer(container) {
+    const explicit = controlledTrigger(container);
+    if (explicit) return explicit;
+    let host = container;
+    for (let depth = 0; depth < 4 && host; depth += 1) {
+      for (let sibling = host.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
+        if (navInteractive(sibling) && navLabel(sibling)) return sibling;
+      }
+      const parent = parentOf(host);
+      if (!parent || parent.matches('nav,[role="navigation"],header,aside,body,html')) break;
+      for (const child of parent.children || []) {
+        if (child === host || child.contains(host)) break;
+        if (navInteractive(child) && navLabel(child)) return child;
+        const nestedHidden = [...child.querySelectorAll('ul,div,section,[role="menu"]')].some((node) => menuHidden(node));
+        if (!nestedHidden) {
+          const direct = firstControlIn(child, host);
+          if (direct) return direct;
+        }
+      }
+      host = parent;
+    }
+    return null;
+  }
+
+  function nearestHiddenMenuContainer(el, root) {
+    for (let node = parentOf(el); node && node !== root && node.tagName !== 'BODY'; node = parentOf(node)) {
+      if (node.matches('ul,li,div,section,[role="menu"]') && menuHidden(node)) return node;
+    }
+    return null;
+  }
+
+  function collectHiddenNavigation() {
+    const rootSelector = 'nav,[role="navigation"],[role="menu"],[role="menubar"],header,aside';
+    const allRoots = [...document.querySelectorAll(rootSelector)];
+    const roots = allRoots.filter((root) => !allRoots.some((other) => other !== root && other.contains(root)));
+    const items = [];
+    const seenNodes = new Set();
+    for (const root of roots) {
+      if (items.length >= 80) break;
+      for (const el of root.querySelectorAll('a[href],button,summary,[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"],[role="treeitem"]')) {
+        if (items.length >= 80) break;
+        if (seenNodes.has(el)) continue;
+        seenNodes.add(el);
+        const label = navLabel(el);
+        if (!label) continue;
+        const container = nearestHiddenMenuContainer(el, root);
+        if (!container && !menuHidden(el)) continue;
+        const chain = [];
+        const seenTriggers = new Set();
+        let current = el;
+        let currentContainer = container;
+        for (let depth = 0; currentContainer && depth < 6; depth += 1) {
+          const trigger = triggerForContainer(currentContainer);
+          if (!trigger || seenTriggers.has(trigger)) break;
+          seenTriggers.add(trigger);
+          const triggerLabel = navLabel(trigger);
+          if (!triggerLabel || triggerLabel === label) break;
+          chain.unshift(triggerLabel);
+          current = trigger;
+          currentContainer = nearestHiddenMenuContainer(current, root);
+        }
+        items.push({
+          label,
+          role: roleOf(el),
+          tag: el.tagName.toLowerCase(),
+          href: hrefOf(el),
+          path: [...chain, label],
+        });
+      }
+    }
+    const out = [];
+    const seen = new Set();
+    for (const item of items) {
+      const key = `${item.label}|${item.href}|${item.path.join('>')}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(item);
+      }
+    }
+    return out;
+  }
 
   const focusRegions = new WeakMap();
 
@@ -2216,5 +2352,6 @@
     lang: flat((document.documentElement && document.documentElement.lang) || ""),
     elements: elements.map(sparseElement),
     collections: collections.map(sparseCollection),
+    hidden_navigation: collectHiddenNavigation(),
   };
 }

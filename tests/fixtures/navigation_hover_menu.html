@@ -1,0 +1,23 @@
+<!doctype html><title>Hover navigation fixture</title>
+<style>
+.submenu, .nested-submenu { display: none; }
+li:hover > .submenu, li:hover > .nested-submenu { display: block; }
+</style>
+<nav aria-label="Main navigation">
+  <ul class="menu">
+    <li>
+      <button type="button" aria-expanded="false">Shop</button>
+      <ul class="submenu">
+        <li>
+          <a href="/shop/outdoors">Outdoors</a>
+          <ul class="nested-submenu">
+            <li><a href="/shop/outdoors/tents">Tents</a></li>
+            <li><a href="/shop/outdoors/lanterns">Lanterns</a></li>
+          </ul>
+        </li>
+      </ul>
+    </li>
+  </ul>
+  <a href="/about">About</a>
+</nav>
+<main><h1>Store home</h1></main>

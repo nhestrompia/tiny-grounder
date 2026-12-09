@@ -152,6 +152,7 @@ def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
         "changed": changed,
         "collection": slim_collection(data.get("collection")),
         "view_state": (data.get("post_state") or {}).get("view_state"),
+        "canonical": post.get("canonical"),
         "handles": _drop_empty({
             "collections": [
                 slimmed for item in post.get("collections", [])
@@ -240,4 +241,6 @@ def compact_act_receipt(data: dict[str, Any]) -> dict[str, Any]:
             view.update({"active_filters": post.get("active_filters", [])[:3], "active_sort": post.get("active_sort", [])[:3]})
         if view:
             out["view_state"] = view
+        if post.get("canonical"):
+            out["canonical"] = post["canonical"]
     return _drop_empty(out)
