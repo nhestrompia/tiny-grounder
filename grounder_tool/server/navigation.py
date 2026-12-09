@@ -15,6 +15,7 @@ from grounder_tool.server.destination_match import choose_path_match, discover_p
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.filtering import (
     active_filter_match,
+    active_filter_result_effect,
     available_control_values,
     collection_filter_evidence,
     collection_result_effect,
@@ -1211,8 +1212,15 @@ class DestinationNavigator:
             row_evidence.get("ok") or collection_evidence.get("consistent")
             or (collection_evidence.get("changed") and not row_contradicted)
         )
+        combined_evidence = {
+            **collection_evidence,
+            "contradicted": bool(collection_evidence.get("contradicted") or row_contradicted),
+            "rows": row_evidence,
+        }
         observation["observed"] = {"range": edge.label, "url": page.url, "rows": row_evidence}
-        observation["satisfied"] = bool(mechanism_ok and rows_ok)
+        observation["satisfied"] = bool(
+            (already_active and active_filter_result_effect(active_entry, combined_evidence)) or (mechanism_ok and rows_ok)
+        )
         observation["outcome"] = "applied" if observation["satisfied"] else (
             "ambiguous" if observation["actions"] or already_active or mechanism_ok else "not_applied"
         )
@@ -1220,7 +1228,7 @@ class DestinationNavigator:
             "mechanism": "facet_control",
             "already_active": already_active,
             "active_filter": active_entry,
-            "collection": {**collection_evidence, "rows": row_evidence},
+            "collection": combined_evidence,
             "url": page.url,
             "control": {"ref": edge.ref, "label": edge.label, "selected": selected},
         }
@@ -1324,13 +1332,20 @@ class DestinationNavigator:
             row_evidence.get("ok") or collection_evidence.get("consistent")
             or (collection_evidence.get("changed") and not row_contradicted)
         )
+        active_entry = active_filter_match(page, filter_request)
+        combined_evidence = {
+            **collection_evidence,
+            "contradicted": bool(collection_evidence.get("contradicted") or row_contradicted),
+            "rows_ok": rows_ok,
+            "rows": row_evidence,
+        }
         observation["satisfied"] = bool(route_ok and rows_ok)
         observation["outcome"] = "applied" if observation["satisfied"] else ("ambiguous" if route_ok else "not_applied")
         observation["evidence"] = {
             "mechanism": "url_parameter",
             "already_active": False,
-            "active_filter": active_filter_match(page, filter_request),
-            "collection": {**collection_evidence, "rows_ok": rows_ok, "rows": row_evidence},
+            "active_filter": active_entry,
+            "collection": combined_evidence,
             "url": page.url,
         }
         if not observation["satisfied"]:
@@ -1357,23 +1372,29 @@ class DestinationNavigator:
         field_edges, ranged, key = self._range_edges(state, page, edges, field)
         active_entry = active_filter_match(page, filter_request)
         if active_entry:
-            # An active range label is state, not an invitation to click its control again. When row
-            # evidence is absent or contradictory, report ambiguity rather than risking a toggle-off.
+            # An active range label is state, not an invitation to click its control again. Row
+            # contradiction vetoes confirmation; absent row columns do not invalidate the site's label.
             row_evidence = _range_row_evidence(page, field, operator, bounds)
             collection_evidence = collection_filter_evidence(page, page, filter_request)
-            rows_ok = bool(row_evidence.get("ok") or collection_evidence.get("consistent"))
+            row_contradicted = bool(row_evidence.get("rows_checked") and row_evidence.get("rows_outside"))
+            combined_evidence = {
+                **collection_evidence,
+                "contradicted": bool(collection_evidence.get("contradicted") or row_contradicted),
+                "rows": row_evidence,
+            }
+            verified = active_filter_result_effect(active_entry, combined_evidence)
             observation["observed"] = {"active_filter": active_entry, "url": page.url, "rows": row_evidence}
-            observation["satisfied"] = rows_ok
-            observation["outcome"] = "applied" if rows_ok else "ambiguous"
+            observation["satisfied"] = verified
+            observation["outcome"] = "applied" if verified else "ambiguous"
             observation["evidence"] = {
                 "mechanism": "active_filter",
                 "already_active": True,
                 "active_filter": active_entry,
-                "collection": {**collection_evidence, "rows": row_evidence},
+                "collection": combined_evidence,
                 "url": page.url,
             }
-            if not rows_ok:
-                observation["error"] = f"active range filter was present but visible rows did not verify the bound: {row_evidence.get('reason', 'no row evidence')}"
+            if not verified:
+                observation["error"] = f"active range filter was present but visible rows contradicted the bound: {row_evidence.get('reason', 'row evidence inconsistent')}"
             return page, observation
         if key:
             current_query = dict(parse_qsl(urlparse(page.url).query, keep_blank_values=True))
@@ -1541,11 +1562,14 @@ class DestinationNavigator:
             "url_filter_parameter": route_ok,
         }
         collection_effect = collection_result_effect(collection)
-        # Control/active state is the mechanism evidence; non-contradictory collection consistency
-        # or change is independent result-set evidence. Requiring both prevents a stale active chip,
-        # a checked control whose handler failed, or worse, wrong rows, from being called applied.
+        # A pre-existing active-filter label is strong evidence unless visible rows contradict it;
+        # there is no transition to observe for an already-active filter. Newly changed control/URL
+        # state is weaker and needs non-contradictory collection consistency or change.
         mechanism_evidence = bool(active_entry or control_confirmed or route_ok)
-        applied = bool(mechanism_evidence and collection_effect)
+        applied = bool(
+            (already_active and active_filter_result_effect(active_entry, collection))
+            or (mechanism_evidence and collection_effect)
+        )
         observation["satisfied"] = applied
         observation["outcome"] = "applied" if applied else (
             "ambiguous" if dispatched or already_active or mechanism_evidence else "not_applied"
@@ -1705,7 +1729,7 @@ class DestinationNavigator:
             # Active filters often disappear from the available-facet list after application. The
             # active row itself is loop-prevention evidence even when no control can be re-resolved.
             collection = collection_filter_evidence(page, page, filter_request)
-            verified = collection_result_effect(collection)
+            verified = active_filter_result_effect(active_entry, collection)
             observation["observed"] = {"active_filter": active_entry, "collection": collection, "url": page.url}
             observation["satisfied"] = verified
             observation["outcome"] = "applied" if verified else "ambiguous"

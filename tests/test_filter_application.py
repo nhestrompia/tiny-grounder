@@ -130,9 +130,17 @@ document.querySelector("#red-filter").addEventListener('change',()=>{
 
 ACTIVE_ONLY_HTML = """<!doctype html><title>Active filter without control</title><main>
 <table aria-label="Active filters"><thead><tr><th>Filter</th><th>Selection</th></tr></thead>
-<tbody><tr><td>Color</td><td>Red <button aria-label="Remove Color filter">×</button></td></tr></tbody></table>
+<tbody><tr><td>Color</td><td>Red <a href="?color=">Remove This Item</a></td></tr></tbody></table>
 <table aria-label="Products"><thead><tr><th>Name</th><th>Color</th></tr></thead><tbody>
 <tr><td>Scarlet shoe</td><td>Red</td></tr><tr><td>Scarlet hat</td><td>Red</td></tr>
+</tbody></table></main>"""
+
+
+ACTIVE_NO_COLUMN_HTML = """<!doctype html><title>Active category filter</title><main>
+<table aria-label="Active filters"><thead><tr><th>Filter</th><th>Selection</th></tr></thead>
+<tbody><tr><td>Category</td><td>Shoes <a href="/shoes.html">Remove This Item</a></td></tr></tbody></table>
+<table aria-label="Products"><thead><tr><th>Name</th><th>Price</th></tr></thead><tbody>
+<tr><td>Scarlet shoe</td><td>$19.99</td></tr><tr><td>Azure shoe</td><td>$24.99</td></tr>
 </tbody></table></main>"""
 
 
@@ -252,6 +260,8 @@ class FilterHandler(BaseHTTPRequestHandler):
                 body = ALREADY_ACTIVE_HTML
             elif parsed.path == "/active-only":
                 body = ACTIVE_ONLY_HTML
+            elif parsed.path == "/active-no-column":
+                body = ACTIVE_NO_COLUMN_HTML
             elif parsed.path == "/dependent":
                 body = DEPENDENT_HTML
             elif parsed.path == "/text-apply":
@@ -358,6 +368,22 @@ def test_active_filter_without_a_visible_control_is_not_reapplied(web_core, filt
     assert result["evidence"]["mechanism"] == "active_filter"
     assert result["evidence"]["already_active"] is True
     assert result["actions"] == []
+
+
+def test_active_filter_without_a_matching_row_column_is_still_applied(web_core, filter_server):
+    out = web_core.open(f"{filter_server}/active-no-column", view={"filters": [{"field": "Category", "operator": "eq", "value": "Shoes"}]})
+    result = filter_result(out, "Category")
+    assert result["outcome"] == "applied"
+    assert result["evidence"]["mechanism"] == "active_filter"
+    assert result["evidence"]["collection"]["rows_checked"] == 0
+    assert result["actions"] == []
+
+
+def test_remove_controls_are_not_returned_as_available_filter_values(web_core, filter_server):
+    out = web_core.open(f"{filter_server}/active-only", view={"filters": [{"field": "Color", "operator": "eq", "value": "Green"}]})
+    result = filter_result(out, "Color")
+    assert result["outcome"] == "not_applied"
+    assert all("remove" not in value.casefold() for value in result.get("available_values") or [])
 
 
 def test_unavailable_filter_value_returns_closest_available_values(web_core, filter_server):

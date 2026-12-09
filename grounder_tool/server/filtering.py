@@ -75,7 +75,12 @@ def _filterish_label(text: str) -> bool:
 def _remove_control(element: Element) -> bool:
     label = canonical_label(element.text)
     href = str(element.href or "").casefold()
-    return label in REMOVE_WORDS or any(word in href for word in ("remove-filter", "clear-filter", "delete-filter", "reset-filter"))
+    first_word = label.split()[0] if label.split() else ""
+    return (
+        label in REMOVE_WORDS
+        or first_word in {"remove", "clear", "delete", "reset"}
+        or any(word in href for word in ("remove-filter", "clear-filter", "delete-filter", "reset-filter"))
+    )
 
 
 def _mechanism(element: Element) -> str:
@@ -478,6 +483,16 @@ def collection_result_effect(evidence: dict[str, Any]) -> bool:
         and isinstance(rows_consistent, int) and rows_consistent != rows_checked
     )
     return bool(evidence.get("consistent") or (evidence.get("changed") and not contradicted))
+
+
+def active_filter_result_effect(active_entry: str, evidence: dict[str, Any]) -> bool:
+    """Whether the page's own active-filter label is uncontradicted result-set evidence.
+
+    Many collections do not repeat faceted fields such as category in every row. Requiring row
+    evidence there would make a confirmed active filter permanently ambiguous. The active label is
+    sufficient when present, but visible contradictory rows still veto confirmation.
+    """
+    return bool(active_entry and not evidence.get("contradicted"))
 
 
 def collection_filter_evidence(before: Page, after: Page, filter_request: FilterRequest) -> dict[str, Any]:

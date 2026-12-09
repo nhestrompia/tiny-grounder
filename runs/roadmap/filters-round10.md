@@ -86,6 +86,23 @@ For binary controls, another click can remove the filter. For links, it can stac
 6. Unavailable values must return a compact list of visible alternatives in one response.
 7. `find` should emit state-targeted calls for binary controls (`set_checked true`) rather than a click that can toggle an active filter off.
 
+## Sonnet corroboration and live verification
+
+A later Sonnet canary showed the same wa-269 shape: two failed repeats reached a category-query URL after sidebar clicks and then hand-wrote the narrow price query; the passing repeat instead reached the hierarchical women/shoes path before adding the same price query. This separates two issues that look identical at the final answer step:
+
+1. filter application and verification, which the new view path can perform from either representation;
+2. canonical hierarchical navigation discovery, which still determines whether the final URL is the path form expected by navigation tasks.
+
+Read-only live verification on the shopping site confirmed the filter path in both representations:
+
+- Starting at the broad clothing category, sequenced `Category=Women`, `Category=Shoes`, and `Price < 25` requests were each reported `applied`; the price step used the demonstrated `price` facet encoding, reduced the visible total from the shoes population to the under-25 population, and all visible prices were inside the requested bound.
+- Starting from the hierarchical women/shoes path, the same price request produced the canonical path with `price=0-25` and the same verified row evidence.
+- Reopening the resulting filtered URL did not re-click the active shoes or price filters. Their active-filter labels were reported as applied with zero actions.
+- The broader `Women` request was not falsely reported active on that final URL: the leaf category parameter replaces the broader parent in this site's single-value category encoding. This is hierarchical replacement semantics, not a duplicate-filter toggle.
+- Remove/clear controls are no longer returned as closest available filter values.
+
+The remaining wa-269 exposure is therefore navigation discovery rather than filter verification: hidden hover-menu hierarchy can be traversed when the full semantic path is supplied, but a terse query such as the task words does not yet expose that whole path through `find` or partial destination search.
+
 ## Remaining risks
 
 - Sites that expose no row column and no active-filter label may remain `ambiguous` even when the control state changed; this is preferable to false confirmation.
