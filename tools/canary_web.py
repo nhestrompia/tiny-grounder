@@ -8,12 +8,13 @@ import tempfile
 from collections import Counter
 from collections.abc import Callable
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from tools.canary import Attempt, Prepared, Task, Unavailable
-from tools.webarena import SITES, parse_answer, resolve
+from tools.canary import Attempt, InvalidAuth, Prepared, Task, Unavailable
+from tools.webarena import SITES, login_page, parse_answer, resolve
 
 
 TASKS = (
@@ -585,8 +586,144 @@ def prepare_custom_web(task: Task):
 LIVE_RETRIEVAL = {25: ("live-reviews", rating_limited_reviews), 43: ("live-grid", search_terms)}
 
 
+@dataclass
+class WebArenaAuthShare:
+    """One per-repeat storage-state artifact shared by every arm, with lazy validation inside task setup."""
+
+    site: str
+    path: Path
+    ready: bool = False
+    error: str | None = None
+
+
+def webarena_auth_site(task: Task) -> str | None:
+    if task.id in CUSTOM_WEB or not task.id.startswith("wa-"):
+        return None
+    site = task.app.replace("-", "_")
+    if site not in {"shopping", "shopping_admin"}:
+        raise ValueError(f"unsupported WebArena auth site for {task.id}: {task.app}")
+    return site
+
+
 @contextmanager
-def prepare_web(task: Task, root: Path, *, oracle_setup: Callable[[Path, dict[str, Any], Any], Path | None] | None = None):
+def shared_webarena_auth(task: Task):
+    site = webarena_auth_site(task)
+    if site is None:
+        yield None
+        return
+    with tempfile.TemporaryDirectory(prefix="canary-webarena-auth-") as temp:
+        yield WebArenaAuthShare(site, Path(temp) / "state.json")
+
+
+def storage_state_problem(document: Any, site: str) -> str | None:
+    """Validate the shape and local scope of a storage-state document without reading session values."""
+    if not isinstance(document, dict):
+        return "storage state is not a JSON object"
+    cookies = document.get("cookies")
+    if not isinstance(cookies, list) or not cookies:
+        return "storage state has no cookies"
+    expected_host = urlsplit(SITES[site]["url"]).hostname or ""
+    local_hosts = {"localhost", "127.0.0.1"}
+    saw_expected = False
+    for cookie in cookies:
+        if not isinstance(cookie, dict) or not isinstance(cookie.get("name"), str) or not cookie.get("name"):
+            return "storage state contains a malformed cookie"
+        domain = str(cookie.get("domain") or "").lstrip(".")
+        if domain not in local_hosts:
+            return "storage state contains a non-local cookie domain"
+        saw_expected = saw_expected or domain == expected_host
+    if not saw_expected:
+        return f"storage state has no cookie for {expected_host}"
+    origins = document.get("origins", [])
+    if not isinstance(origins, list):
+        return "storage state origins are malformed"
+    expected_origin = origin(SITES[site]["url"])
+    for entry in origins:
+        if not isinstance(entry, dict) or entry.get("origin") != expected_origin:
+            return "storage state contains an unexpected origin"
+    return None
+
+
+def write_fresh_login_state(browser, site: str, path: Path) -> None:
+    context = browser.new_context()
+    try:
+        page = context.new_page()
+        page.set_default_timeout(120_000)
+        try:
+            authenticated = login_page(page, site)
+        except Exception as exc:
+            raise InvalidAuth(f"{site} login did not reach an authenticated page ({type(exc).__name__})") from exc
+        if not authenticated:
+            raise InvalidAuth(f"{site} login did not reach an authenticated page")
+        context.storage_state(path=str(path))
+    finally:
+        context.close()
+
+
+def authenticated_page_problem(page, site: str) -> str | None:
+    if site == "shopping_admin":
+        if page.get_by_label("Username").count():
+            return "admin login form is visible"
+        try:
+            page.locator("#nav").wait_for(timeout=15_000)
+        except Exception:
+            return "admin navigation is absent"
+        return None
+    path = urlsplit(page.url).path.casefold()
+    if "login" in path:
+        return "customer login page is visible"
+    if "/customer/account" in path:
+        return None
+    if page.get_by_role("link", name=re.compile("Sign Out", re.I)).count():
+        return None
+    return "customer account markers are absent"
+
+
+def validate_auth_state(browser, site: str, path: Path) -> None:
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise InvalidAuth(f"{site} storage state could not be read after login") from exc
+    if problem := storage_state_problem(document, site):
+        raise InvalidAuth(f"{site} storage state is invalid: {problem}")
+    context = browser.new_context(storage_state=str(path))
+    try:
+        page = context.new_page()
+        probe = (
+            SITES[site]["url"] if site == "shopping_admin"
+            else f"{SITES[site]['url']}/customer/account/"
+        )
+        try:
+            page.goto(probe, wait_until="domcontentloaded", timeout=25_000)
+            problem = authenticated_page_problem(page, site)
+        except Exception as exc:
+            raise InvalidAuth(f"{site} auth validation failed to open the local probe ({type(exc).__name__})") from exc
+        if problem:
+            raise InvalidAuth(f"{site} storage state failed fresh-context validation: {problem}")
+    finally:
+        context.close()
+
+
+def ensure_webarena_auth(browser, auth: WebArenaAuthShare) -> Path:
+    if auth.error:
+        raise InvalidAuth(auth.error)
+    try:
+        if not auth.ready:
+            write_fresh_login_state(browser, auth.site, auth.path)
+            auth.ready = True
+        validate_auth_state(browser, auth.site, auth.path)
+    except InvalidAuth as exc:
+        auth.error = str(exc)
+        raise
+    except Exception as exc:
+        auth.error = f"{auth.site} auth preparation failed ({type(exc).__name__})"
+        raise InvalidAuth(auth.error) from exc
+    return auth.path
+
+
+@contextmanager
+def prepare_web(task: Task, root: Path, *, oracle_setup: Callable[[Path, dict[str, Any], Any], Path | None] | None = None,
+                auth: WebArenaAuthShare | None = None):
     from playwright.sync_api import Error, sync_playwright
 
     if task.id in CUSTOM_WEB:
@@ -622,14 +759,11 @@ def prepare_web(task: Task, root: Path, *, oracle_setup: Callable[[Path, dict[st
         except Error as exc:
             raise Unavailable("Install the repo's Playwright Chromium to run the web canary.") from exc
         try:
-            context = browser.new_context()
+            auth = auth or WebArenaAuthShare(site, Path(temp) / "state.json")
+            storage = ensure_webarena_auth(browser, auth)
+            context = browser.new_context(storage_state=str(storage))
             page = context.new_page()
-            if site == "shopping_admin":
-                admin_start(page, start_url, SITES[site])
-            else:
-                visit(page, start_url)
-            storage = Path(temp) / "state.json"
-            context.storage_state(path=storage)
+            visit(page, start_url)
 
             def verify(attempt: Attempt) -> bool:
                 return response_matches(attempt, evaluator) and (

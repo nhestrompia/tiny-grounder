@@ -95,8 +95,10 @@ only the selected development records. It never opens the locked test file or de
 The binder's `eval-url-fence` protects training inputs. Do not use canary tasks, answers, or traces as training
 inputs. See [the leakage audit](leakage.md).
 
-The admin setup uses the existing local WebArena login helper configuration and exports cookies into a temporary
-directory. Keep browser storage, expected answers, and traces out of git.
+The WebArena setup uses the existing local login helper configuration for both the storefront and admin. Each
+task repeat creates one fresh temporary storage state, validates it in a clean browser context, and shares that exact
+artifact across arms. If validation fails, the affected attempts are `invalid` rather than scored failures. Keep browser
+storage, expected answers, and traces out of git.
 
 ### macOS
 
