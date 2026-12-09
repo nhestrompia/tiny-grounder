@@ -425,8 +425,9 @@ class WebAdapter:
         else:
             page = self._page(self.active_surface)
         self._surface_id(page)
+        open_started = time.time() * 1000
         self._guard(lambda: page.goto(target, wait_until="domcontentloaded", timeout=45_000))
-        self._settle(page)
+        self._settle(page, input_started=open_started)
         sid = self._surface_id(page)
         self.active_surface = sid
         return sid

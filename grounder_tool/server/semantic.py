@@ -509,4 +509,15 @@ def active_view_state(page: Page) -> tuple[list[str], list[str]]:
             filters.append(collection.filter)
         if collection.sort and collection.sort not in sorts:
             sorts.append(collection.sort)
+        for row in collection.rows:
+            cells = {str(cell.column).casefold(): str(cell.text or "") for cell in row.cells}
+            label = cells.get("label") or cells.get("field") or cells.get("term")
+            value = cells.get("value") or cells.get("description")
+            if not label or not value or "remove this item" not in value.casefold():
+                continue
+            value = " ".join(value.split())
+            value = re.sub(r"\s*Remove This Item\s*$", "", value, flags=re.IGNORECASE).strip()
+            entry = f"{label}: {value}" if value else str(label)
+            if entry not in filters:
+                filters.append(entry)
     return filters, sorts

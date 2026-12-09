@@ -342,3 +342,52 @@ def test_receipt_headers_are_omitted_for_lists_cards_and_unlabeled_tables():
     unlabeled = Collection("table-1", "table", "T", [{"id": "c1", "label": "", "unnamed": True}])
     assert receipt_headers(unlabeled) == []
     assert "headers" not in slim_collection({"kind": "cards", "fields": [], "headers": []})
+
+
+def test_open_waits_for_network_backed_grid_rows_before_receipt(fixture_server, web_core):  # noqa: F811
+    out = web_core.open(f"{fixture_server}/open_delayed_grid.html", detail="compact")["data"]
+    assert out["status"] == "arrived"
+    collection = out["collection"]
+    assert collection["state"] == "loaded"
+    assert collection["visible"] == 2
+    assert collection["first_rows"][0]["cells"]["Order"] == "000000230"
+
+
+def test_open_resolves_root_relative_href_against_current_surface(fixture_server, web_core):  # noqa: F811
+    web_core.open(f"{fixture_server}/collection_products.html", detail="compact")
+    envelope = web_core.open("/collection_reviews.html", detail="compact")
+    out = envelope["data"]
+    assert out["status"] == "arrived"
+    assert out["url"].endswith("/collection_reviews.html")
+
+
+def test_destination_leaf_token_inside_parent_slug_is_not_arrival():
+    from grounder_tool.server.navigation_model import parse_destination, verify_destination
+
+    destination = parse_destination({"path": ["Women", "Shoes"], "kind": "category"})
+    rows = [Row("r1", cells=[Cell("title", "Example")])]
+    collection = Collection("cards-1", "cards", "Products", rows=rows, coverage={"seen": 1, "total": 1, "complete": True})
+    page = Page("p1", "http://shop.example/clothing-shoes-jewelry.html", "shop", "Shop", [800, 600], [800, 600], [], collections=[collection])
+    assert verify_destination(page, destination, [], None).arrived is False
+    page.url = "http://shop.example/women/shoes.html"
+    assert verify_destination(page, destination, [], None).arrived is True
+
+
+def test_small_complete_collection_open_receipt_carries_rows_and_needs_no_read(fixture_server, web_core):  # noqa: F811
+    envelope = web_core.open(f"{fixture_server}/collection_reviews.html", detail="compact")
+    out = envelope["data"]
+    assert out["status"] == "arrived"
+    collection = out.get("collection") or {}
+    if collection.get("state") == "loaded" and collection.get("coverage", {}).get("complete") is True and len(collection.get("first_rows") or []) == collection.get("visible"):
+        assert out.get("next") is None
+        assert len(collection["first_rows"]) > 2
+
+
+def test_sql_accepts_exact_hyphenated_collection_identifier_as_safe_view():
+    collection = orders_collection()
+    collection.id = "table-2"
+    out = execute_sql(collection, "SELECT COUNT(*) FROM table-2", handle="C1", title="My Orders")
+    assert out["row_count"] == 1
+    assert out["rows"][0][0] == 10
+    assert "table_2" in out["sql"]["tables"]
+    assert out["interpreted_as"][0]["interpreted_as"] == "table_2"

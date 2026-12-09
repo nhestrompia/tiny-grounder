@@ -144,3 +144,17 @@ def test_snapshot_sample_abbreviates_and_points_to_lossless_read(extract):
     assert "read_rows" in snap["sample_row"]["note"]
     assert "read_rows_example" not in snap
     assert len(reviews.rows[0].cells[-1].text) > 500
+
+
+def test_admin_product_cells_split_configuration_noise_and_sku(extract):
+    page = extract("order_admin_product_metadata")
+    items = next(c for c in page.collections if c.label == "Items Ordered")
+    row = items.rows[0]
+    product = cell(row, "product")
+    sku = cell(row, "sku")
+    size = cell(row, "option-size")
+    price = cell(row, "price")
+    assert product.text == "Configurable Example Shoe"
+    assert sku is not None and sku.text == "CFG-SHOE-9"
+    assert size is not None and size.text == "9"
+    assert price is not None and price.value == 45

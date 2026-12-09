@@ -130,6 +130,9 @@ def _load_connection(collection: Collection, *, handle: str, title: str) -> tupl
         connection.executemany(f"INSERT INTO {_quote(table)} VALUES ({marks})", rows)
     if alias != table:
         connection.execute(f"CREATE VIEW {_quote(alias)} AS SELECT * FROM {_quote(table)}")
+    collection_table = sql_name(collection.id, fallback="rows")
+    if collection_table not in {table, alias}:
+        connection.execute(f"CREATE VIEW {_quote(collection_table)} AS SELECT * FROM {_quote(table)}")
     for column in columns:
         column["type"] = types.get(column["sql"], "null")
     schema = {"table": table, "alias": alias, "tables": sorted({table, alias}), "columns": columns}
@@ -262,16 +265,34 @@ def _execute_lenient(
     raise sqlite3.OperationalError("too many unknown columns")
 
 
+def _rewrite_collection_identifier(sql: str, collection: Collection) -> tuple[str, dict[str, Any] | None]:
+    """Map the exact hyphenated collection handle exposed in receipts to its SQL-safe view name."""
+    raw = str(collection.id or "")
+    if not re.search(r"[^a-zA-Z0-9_]", raw):
+        return sql, None
+    safe = sql_name(raw, fallback="rows")
+    pattern = re.compile(rf"(?<![\w]){re.escape(raw)}(?![\w])", re.IGNORECASE)
+    if not pattern.search(sql):
+        return sql, None
+    return pattern.sub(safe, sql), {"field": "sql", "given": raw, "interpreted_as": safe, "reason": "SQL identifiers cannot contain hyphens unquoted"}
+
+
 def execute_sql(collection: Collection, sql: str, *, handle: str, title: str, max_rows: int = MAX_SQL_ROWS) -> dict[str, Any]:
     """Execute one SELECT over an immutable in-memory copy of collection rows."""
     connection, schema = _load_connection(collection, handle=handle, title=title)
     schema["collection"] = collection.id
+    sql, identifier_note = _rewrite_collection_identifier(sql, collection)
     try:
         text = _validate_sql_text(sql)
     except ServerError as exc:
         connection.close()
         raise sql_error(exc, schema, sql) from exc
     text, notes = rewrite_single_unknown_table(text, schema)
+    if identifier_note is not None:
+        notes = [identifier_note, *notes]
+        safe_collection_table = sql_name(collection.id, fallback="rows")
+        if safe_collection_table not in schema["tables"]:
+            schema["tables"] = sorted([*schema["tables"], safe_collection_table])
     started = time.monotonic()
     try:
         names, rows, text = _execute_lenient(connection, text, schema, max_rows, started, notes)
