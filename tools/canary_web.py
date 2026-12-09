@@ -99,6 +99,75 @@ HELDOUT_SELECTION_REASONS = {
     "wa-704": "admin sales-report navigation over a relative date range; independent intent family; read-only GET target",
 }
 
+# Fresh sibling instantiations for a second held-out regression group. The rows cover the same non-mutating
+# non-tuning intent families as the first held-out set where eligible instantiations exist, but no task ID is
+# reused. Reasons are selection rationale, not answers.
+HELDOUT2_TASKS = (
+    Task("wa-3", "web", "shopping-admin", "Extract top-two bestselling product names for a calendar year",
+         task_group="heldout2", category="admin-grid"),
+    Task("wa-107", "web", "shopping-admin", "Extract monthly completed-order counts over a date range",
+         task_group="heldout2", category="aggregation-sort"),
+    Task("wa-123", "web", "shopping-admin", "Extract review title and rating rows above a rating threshold",
+         task_group="heldout2", category="filter-heavy"),
+    Task("wa-146", "web", "shopping", "Look up the dimensions of a purchased item",
+         task_group="heldout2", category="string-answer"),
+    Task("wa-210", "web", "shopping-admin", "Look up customer identity fields through an exact phone filter",
+         task_group="heldout2", category="admin-grid"),
+    Task("wa-215", "web", "shopping-admin", "Extract low-rated review title and rating rows",
+         task_group="heldout2", category="filter-heavy"),
+    Task("wa-233", "web", "shopping", "Look up the latest order number matching an order status",
+         task_group="heldout2", category="string-answer"),
+    Task("wa-246", "web", "shopping-admin", "Identify the most dissatisfied customer for a product line",
+         task_group="heldout2", category="admin-grid"),
+    Task("wa-275", "web", "shopping", "Open a storefront search-results URL",
+         task_group="heldout2", category="navigation-url"),
+    Task("wa-281", "web", "shopping", "Extract product names and a price range for a product query",
+         task_group="heldout2", category="aggregation-sort"),
+    Task("wa-285", "web", "shopping", "Open the least expensive product matching storage-capacity constraints",
+         task_group="heldout2", category="filter-heavy"),
+    Task("wa-290", "web", "shopping-admin", "Extract SKUs from cancellations by the customer with the most cancellations",
+         task_group="heldout2", category="aggregation-sort"),
+    Task("wa-301", "web", "shopping", "Open the latest order-details page matching an order status",
+         task_group="heldout2", category="navigation-url"),
+    Task("wa-319", "web", "shopping", "Calculate a monthly refund total including shipping",
+         task_group="heldout2", category="aggregation-sort"),
+    Task("wa-326", "web", "shopping", "Open a search-results URL sorted by relevance",
+         task_group="heldout2", category="navigation-url"),
+    Task("wa-332", "web", "shopping", "Calculate monthly spend totals excluding shipping",
+         task_group="heldout2", category="aggregation-sort"),
+    Task("wa-335", "web", "shopping", "Look up the most recent purchase date for a product",
+         task_group="heldout2", category="string-answer"),
+    Task("wa-336", "web", "shopping", "Look up the most recent purchase date for another product",
+         task_group="heldout2", category="string-answer"),
+    Task("wa-344", "web", "shopping-admin", "Count all reviews received by the shop",
+         task_group="heldout2", category="admin-grid"),
+    Task("wa-705", "web", "shopping-admin", "Open an admin sales-report URL for a relative date range",
+         task_group="heldout2", category="navigation-url"),
+)
+
+HELDOUT2_SELECTION_REASONS = {
+    "wa-3": "admin top-N sales aggregation; fresh sibling instantiation; retrieval-only evaluator",
+    "wa-107": "admin monthly order-count aggregation over a date range; fresh sibling instantiation; retrieval-only evaluator",
+    "wa-123": "admin review-grid rating filter; fresh sibling instantiation; retrieval-only evaluator; avoids the smoke-exposed sibling",
+    "wa-146": "storefront purchase-attribute lookup for the customer's own order; fresh sibling instantiation; retrieval-only evaluator",
+    "wa-210": "admin customer-grid exact filter; fresh sibling instantiation; retrieval-only evaluator",
+    "wa-215": "admin low-rating review-grid filter; fresh sibling instantiation; retrieval-only evaluator",
+    "wa-233": "storefront order-status lookup for the customer's own order; fresh sibling instantiation; retrieval-only evaluator",
+    "wa-246": "admin review aggregation for the most dissatisfied customer; fresh sibling instantiation; retrieval-only evaluator",
+    "wa-275": "storefront search-results URL navigation; fresh sibling instantiation; read-only GET target",
+    "wa-281": "storefront product-name and price-range aggregation; fresh sibling instantiation; retrieval-only evaluator",
+    "wa-285": "storefront capacity-filtered product navigation; fresh sibling instantiation; read-only GET target",
+    "wa-290": "admin cancellation-history retrieval; fresh sibling instantiation; retrieval-only evaluator; avoids the smoke-exposed sibling",
+    "wa-301": "storefront status-filtered order-detail navigation; fresh sibling instantiation; read-only GET target",
+    "wa-319": "storefront monthly refund aggregation; fresh sibling instantiation; retrieval-only evaluator",
+    "wa-326": "storefront relevance-sorted listing URL navigation; fresh sibling instantiation; read-only GET target",
+    "wa-332": "storefront monthly spend aggregation excluding shipping; fresh sibling instantiation; retrieval-only evaluator",
+    "wa-335": "storefront last-order date lookup for the customer's own order; fresh sibling instantiation; retrieval-only evaluator",
+    "wa-336": "storefront last-order date lookup for the customer's own order; second fresh sibling instantiation; retrieval-only evaluator",
+    "wa-344": "admin review-count retrieval; fresh sibling instantiation; retrieval-only evaluator",
+    "wa-705": "admin sales-report navigation over a relative date range; fresh sibling instantiation; read-only GET target",
+}
+
 CUSTOM_TASKS = (
     Task("web-gitlab-issues", "web", "GitLab", "Filter issues and extract multiple rows", "not-live-verified",
          task_group="custom", category="filter-heavy"),
@@ -112,7 +181,7 @@ CUSTOM_TASKS = (
          task_group="custom", category="string-answer"),
 )
 
-TASKS = TUNE_TASKS + HELDOUT_TASKS + CUSTOM_TASKS
+TASKS = TUNE_TASKS + HELDOUT_TASKS + HELDOUT2_TASKS + CUSTOM_TASKS
 
 ACTIVE_IDS = {int(task.id.removeprefix("wa-")) for task in TASKS if task.status == "ready"}
 

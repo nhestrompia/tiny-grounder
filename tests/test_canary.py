@@ -1,6 +1,5 @@
 import json
 import os
-import re
 import sys
 from contextlib import contextmanager
 from pathlib import Path
@@ -10,20 +9,20 @@ import pytest
 from tools import canary
 from tools.canary import Attempt, Prepared, Target, Task, run_task, summarize
 from tools.canary_web import (
-    ACTIVE_IDS, HELDOUT_SELECTION_REASONS, HELDOUT_TASKS, TUNE_TASKS, load_configs, response_matches, route,
-    route_matches, terminal_prompts,
+    ACTIVE_IDS, HELDOUT_SELECTION_REASONS, HELDOUT_TASKS, HELDOUT2_SELECTION_REASONS, HELDOUT2_TASKS, TUNE_TASKS,
+    load_configs, response_matches, route, route_matches, split_ids, terminal_prompts,
 )
 
 
 def test_task_registry_has_expanded_surface_slices():
     specs = canary.task_set()
-    assert len({task.id for task in specs}) == len(specs) == 50
-    assert sum(task.surface == "web" and task.status != "pending" for task in specs) == 30
+    assert len({task.id for task in specs}) == len(specs) == 70
+    assert sum(task.surface == "web" and task.status != "pending" for task in specs) == 50
     assert sum(task.surface == "macos" and task.status != "pending" for task in specs) == 15
     assert sum(task.surface == "windows" and task.status != "pending" for task in specs) == 5
     assert sum(task.status == "pending" for task in specs) == 0
     assert all(task.status == "not-live-verified" for task in specs if task.surface == "windows")
-    assert len(ACTIVE_IDS) == 25
+    assert len(ACTIVE_IDS) == 45
     ax_gap = {task.id for task in specs if task.ax_gap_slice}
     assert ax_gap == {
         "mac-fixture-icon-bold", "mac-fixture-icon-brush", "mac-fixture-icon-star", "mac-fixture-icon-tag",
@@ -38,21 +37,38 @@ def test_task_registry_has_expanded_surface_slices():
 def test_webarena_task_groups_are_disjoint_and_stratified():
     tune = {task.id for task in TUNE_TASKS}
     heldout = {task.id for task in HELDOUT_TASKS}
+    heldout2 = {task.id for task in HELDOUT2_TASKS}
     assert tune == {"wa-25", "wa-43", "wa-204", "wa-238", "wa-269"}
     assert len(heldout) == 20 and not tune & heldout
+    assert len(heldout2) == 20 and not tune & heldout2 and not heldout & heldout2
     assert set(HELDOUT_SELECTION_REASONS) == heldout
-    assert "wa-793" not in heldout  # cart-changing objective; dev membership alone is not sufficient
-    assert not heldout & {"wa-25", "wa-121", "wa-241", "wa-289"}  # smoke-exposed development IDs
+    assert set(HELDOUT2_SELECTION_REASONS) == heldout2
+    assert "wa-793" not in heldout | heldout2  # cart-changing objective; dev membership alone is not sufficient
+    assert not (heldout | heldout2) & {"wa-25", "wa-121", "wa-241", "wa-289"}  # smoke-exposed development IDs
     categories = [task.category for task in HELDOUT_TASKS]
     assert {name: categories.count(name) for name in sorted(set(categories))} == {
         "admin-grid": 4, "aggregation-sort": 5, "filter-heavy": 4, "navigation-url": 4, "string-answer": 3,
     }
+    categories2 = [task.category for task in HELDOUT2_TASKS]
+    assert {name: categories2.count(name) for name in sorted(set(categories2))} == {
+        "admin-grid": 4, "aggregation-sort": 5, "filter-heavy": 3, "navigation-url": 4, "string-answer": 4,
+    }
+    assert {task.id for task in HELDOUT2_TASKS if task.category == "string-answer"} == {
+        "wa-146", "wa-233", "wa-335", "wa-336",
+    }
+    assert all(task.app in {"shopping", "shopping-admin"} for task in HELDOUT2_TASKS)
     navigation = {"wa-274", "wa-284", "wa-300", "wa-325", "wa-704"}
     sites_types = [(task.app, "navigate" if task.id in navigation else "retrieve") for task in HELDOUT_TASKS]
     assert sum(site == "shopping-admin" and kind == "retrieve" for site, kind in sites_types) == 8
     assert sum(site == "shopping" and kind == "retrieve" for site, kind in sites_types) == 7
     assert sum(site == "shopping" and kind == "navigate" for site, kind in sites_types) == 4
     assert sum(site == "shopping-admin" and kind == "navigate" for site, kind in sites_types) == 1
+    navigation2 = {"wa-275", "wa-285", "wa-301", "wa-326", "wa-705"}
+    sites_types2 = [(task.app, "navigate" if task.id in navigation2 else "retrieve") for task in HELDOUT2_TASKS]
+    assert sum(site == "shopping-admin" and kind == "retrieve" for site, kind in sites_types2) == 8
+    assert sum(site == "shopping" and kind == "retrieve" for site, kind in sites_types2) == 7
+    assert sum(site == "shopping" and kind == "navigate" for site, kind in sites_types2) == 4
+    assert sum(site == "shopping-admin" and kind == "navigate" for site, kind in sites_types2) == 1
 
 
 def test_task_group_listing_is_offline_and_repeatable(capsys):
@@ -62,35 +78,46 @@ def test_task_group_listing_is_offline_and_repeatable(capsys):
     assert all(line.split("\t")[1:3] == [task_group, category] for line, task_group, category in zip(
         lines, ["heldout"] * 20, [task.category for task in HELDOUT_TASKS], strict=True,
     ))
+    assert canary.main(["--list", "--task-group", "heldout2"]) == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert len(lines) == 20
+    assert all(line.split("\t")[1:3] == [task_group, category] for line, task_group, category in zip(
+        lines, ["heldout2"] * 20, [task.category for task in HELDOUT2_TASKS], strict=True,
+    ))
     assert canary.main(["--list", "--task-group", "tune", "--task-group", "heldout"]) == 0
     assert len(capsys.readouterr().out.strip().splitlines()) == 25
+    assert canary.main(["--list", "--task-group", "tune", "--task-group", "heldout", "--task-group", "heldout2"]) == 0
+    assert len(capsys.readouterr().out.strip().splitlines()) == 45
     with pytest.raises(SystemExit):
         canary.main(["--list", "--task-group", "heldout", "--task-group", "not-a-group"])
-
-
-def split_member_ids(path: Path, member: str) -> set[int]:
-    """Read one integer ID array from the frozen split manifest; never decode task records."""
-    match = re.search(rb'"' + member.encode() + rb'"\s*:\s*(\[[\d,\s]*\])', path.read_bytes())
-    if match is None:
-        raise ValueError(f"missing split member {member}")
-    return set(json.loads(match[1]))
 
 
 def provisioned_webarena_root() -> Path:
     return Path(os.environ.get("CANARY_WEBARENA_ROOT", canary.REPO / "runs/webarena"))
 
 
-def test_heldout_ids_are_membership_checked_against_the_frozen_test_split():
+def test_heldout_ids_are_membership_checked_against_the_frozen_dev_split():
     split = provisioned_webarena_root() / "split/split.json"
     if not split.is_file():
         pytest.skip("requires the ignored frozen WebArena split manifest")
     heldout = {int(task.id.removeprefix("wa-")) for task in HELDOUT_TASKS}
-    # Membership uses integer IDs only. No test-split task text, expected value, URL, or eval payload is decoded.
-    assert not heldout & split_member_ids(split, "test")
-    assert heldout <= split_member_ids(split, "dev") - split_member_ids(split, "pilot_exposed")
+    # Validate integer ID membership only: dev membership and pilot exclusion, never the locked test split.
+    assert heldout <= split_ids(split, "dev") - split_ids(split, "pilot_exposed")
 
 
-def test_heldout_dry_run_selection_passes_verifier_controls_without_an_agent(tmp_path, monkeypatch, capsys):
+def test_heldout2_ids_are_membership_checked_against_the_frozen_dev_split():
+    split = provisioned_webarena_root() / "split/split.json"
+    if not split.is_file():
+        pytest.skip("requires the ignored frozen WebArena split manifest")
+    heldout2 = {int(task.id.removeprefix("wa-")) for task in HELDOUT2_TASKS}
+    # Validate integer ID membership only: dev membership and pilot exclusion, never the locked test split.
+    assert heldout2 <= split_ids(split, "dev") - split_ids(split, "pilot_exposed")
+
+
+@pytest.mark.parametrize("group,tasks", (("heldout", HELDOUT_TASKS), ("heldout2", HELDOUT2_TASKS)))
+def test_heldout_dry_run_selection_passes_verifier_controls_without_an_agent(
+    tmp_path, monkeypatch, group, tasks,
+):
     from tools import canary_web
 
     seen = []
@@ -109,13 +136,13 @@ def test_heldout_dry_run_selection_passes_verifier_controls_without_an_agent(tmp
     monkeypatch.setattr(canary, "REPO", tmp_path)
     monkeypatch.setattr(canary_web, "prepare_web", setup)
     monkeypatch.setattr(canary, "run_arm", forbidden)
-    assert canary.main(["--dry-run", "--task-group", "heldout", "--webarena-root", str(tmp_path)]) == 0
-    assert seen == [task.id for task in HELDOUT_TASKS]
+    assert canary.main(["--dry-run", "--task-group", group, "--webarena-root", str(tmp_path)]) == 0
+    assert seen == [task.id for task in tasks]
     rows = [json.loads(line) for line in next(tmp_path.rglob("results.jsonl")).read_text().splitlines()]
     task_rows = [row for row in rows if row["type"] == "task"]
     assert len(task_rows) == 20
     assert all(row["status"] == "passed" and row["mode"] == "dry-run" for row in task_rows)
-    assert {row["task_group"] for row in task_rows} == {"heldout"}
+    assert {row["task_group"] for row in task_rows} == {group}
     assert not any(row.get("agent") for row in task_rows)
 
 
