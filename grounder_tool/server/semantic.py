@@ -686,7 +686,10 @@ def canonical_navigation_hint(page: Page, state: SurfaceState | None = None) -> 
     A hint is emitted only from an observed navigation edge whose label is independently
     present in the current heading, terminal URL tokens, query value, breadcrumb, or collection name.
     Ancestor routes and refined versions of the canonical route are deliberately not enough: `/a/b/c` does not make `/a` canonical, and `/a/b?filter=x` is a refinement of `/a/b`, not a detour.
+    Because correct non-search destinations have nothing to correct, hints are emitted only for search-like URLs.
     """
+    if not _search_like_url(page.url):
+        return None
     edges = observable_navigation_edges(page, state)
     if not edges:
         return None

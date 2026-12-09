@@ -1,0 +1,52 @@
+<!doctype html><title>Admin navigation fixture</title>
+<style>
+.submenu { display: none; }
+.item-sales.open .submenu { display: block; }
+nav > ul > li > a { text-transform: uppercase; }
+</style>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  document.querySelector('.item-sales > a').addEventListener('click', (event) => {
+    event.preventDefault();
+    document.querySelector('.item-sales').classList.toggle('open');
+  });
+});
+</script>
+<nav aria-label="Admin"><ul>
+  <li class="item-sales">
+    <a href="#">Sales</a>
+    <div class="submenu">
+      <ul>
+        <li class="item-sales-operation">
+          <strong class="title"><span>Operations</span></strong>
+          <div class="submenu">
+            <ul>
+              <li class="item-sales-order"><a href="/admin/sales/order/">Orders</a></li>
+              <li><a href="/admin/sales/invoice/">Invoices</a></li>
+            </ul>
+          </div>
+        </li>
+      </ul>
+    </div>
+  </li>
+  <li class="item-reports">
+    <a href="javascript:void(0)">Reports</a>
+    <div class="submenu">
+      <ul>
+        <li class="column">
+          <ul>
+            <li class="item-reports-sales">
+              <strong class="title"><span>Sales</span></strong>
+              <div class="submenu">
+                <ul>
+                  <li><a href="/admin/reports/report_sales/sales/">Orders</a></li>
+                  <li><a href="/admin/reports/report_sales/tax/">Tax</a></li>
+                </ul>
+              </div>
+            </li>
+          </ul>
+        </li>
+      </ul>
+    </div>
+  </li>
+</ul></nav><main><h1>Dashboard</h1></main>

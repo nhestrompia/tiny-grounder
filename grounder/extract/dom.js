@@ -2106,8 +2106,9 @@
   function navLabel(el) {
     const own = flat(el.innerText !== undefined ? el.innerText : "");
     const content = flat(el.textContent);
+    const visibleOwn = own && content && own.toLowerCase() === content.toLowerCase() ? content : own;
     return clip(
-      flat(el.getAttribute("aria-label")) || labelledByText(el) || own || content ||
+      flat(el.getAttribute("aria-label")) || labelledByText(el) || visibleOwn || content ||
       flat(el.getAttribute("title")) || iconText(el),
       MAX_TEXT,
     );
@@ -2157,7 +2158,10 @@
   }
 
   function listMenuContainer(node) {
-    return node.matches('ul,ol,[role="menu"]');
+    if (!node.matches('ul,ol,[role="menu"]')) return false;
+    const parent = parentOf(node);
+    if ((node.tagName === 'UL' || node.tagName === 'OL') && parent && /(?:^|\s)column(?:\s|$)/i.test(`${parent.className || ''}`)) return false;
+    return true;
   }
 
   function panelMenuContainer(node) {
@@ -2189,10 +2193,42 @@
     return null;
   }
 
+  function titleElement(node) {
+    if (!node.matches('strong,span,h2,h3,h4,h5,h6')) {
+      const classText = `${node.className || ''}`;
+      if (!/title/i.test(classText)) return false;
+    }
+    return Boolean(navLabel(node));
+  }
+
+  function titleWithinItem(item, boundary) {
+    const walk = (node) => {
+      if (!node || node === boundary || node.contains(boundary)) return null;
+      if (titleElement(node)) return node;
+      if (menuContainer(node)) return null;
+      for (const child of node.children || []) {
+        const found = walk(child);
+        if (found) return found;
+      }
+      return null;
+    };
+    for (const child of item.children || []) {
+      const found = walk(child);
+      if (found) return found;
+    }
+    return null;
+  }
+
   function directItemTrigger(container) {
-    for (let item = parentOf(container); item; item = parentOf(item)) {
+    let item = parentOf(container);
+    while (item && panelMenuContainer(item) && !listMenuContainer(item)) {
+      item = parentOf(item);
+    }
+    for (; item; item = parentOf(item)) {
       if (item !== container && menuContainer(item)) return null;
-      if (item.matches('li,[role="treeitem"]')) return controlWithinItem(item, container);
+      if (item.matches('li,[role="treeitem"]')) {
+        return controlWithinItem(item, container) || titleWithinItem(item, container);
+      }
       if (item.matches('ul,ol,[role="menu"],nav,[role="navigation"],header,aside,body,html')) return null;
     }
     return null;

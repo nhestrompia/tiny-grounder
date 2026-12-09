@@ -8,11 +8,12 @@ import pytest
 from grounder.extract.web import extract_page_sync
 from grounder.records import Page
 from grounder_tool.server.core import GrounderCore
+from grounder_tool.server.destination_match import DiscoveredPath, choose_path_match
 from grounder_tool.server.done_check import EvidenceIndex, done_check_payload
 from grounder_tool.server.find_text import find_text_data
 from grounder_tool.server.receipts import compact_act_receipt
 from grounder_tool.server.refs import SurfaceState, commit_page
-from grounder_tool.server.semantic import canonical_navigation_hint, view_control_state
+from grounder_tool.server.semantic import NavigationEdge, canonical_navigation_hint, view_control_state
 from grounder_tool.server.snapshot import compact_post_state, snapshot_data
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -155,12 +156,12 @@ def test_canonical_hint_suppressed_for_parent_breadcrumb_product_suffix_and_refi
     assert canonical_navigation_hint(product, state_for(product)) is None
 
 
-def test_done_check_drops_nonsearch_canonical_note(extract_fixture):
+def test_nonsearch_page_has_no_canonical_hint_or_done_block(extract_fixture):
     page = extract_fixture("navigation_duplicate_sidebar")
     page = copy.copy(page)
     page.url = "http://shop.test/lighting"
     state = state_for(page)
-    assert canonical_navigation_hint(page, state) is not None
+    assert canonical_navigation_hint(page, state) is None
     payload = done_check_payload(
         {"type": "done", "reason": "Finished."},
         page,
@@ -168,6 +169,37 @@ def test_done_check_drops_nonsearch_canonical_note(extract_fixture):
         EvidenceIndex(),
     )
     assert payload == {"ok": True}
+
+
+def test_admin_nested_menu_paths_use_noninteractive_group_titles(extract_fixture):
+    page = extract_fixture("navigation_admin_nested")
+    state = state_for(page)
+    found = find_text_data(state, page, "Orders", 8)
+    matches = [item for item in found["matches"] if item["type"] == "navigation" and item["text"] == "Orders"]
+    paths = {tuple(item["path"]) for item in matches}
+    assert ("Sales", "Operations", "Orders") in paths
+    assert ("Reports", "Sales", "Orders") in paths
+
+
+def test_sales_orders_path_match_prefers_top_level_branch_over_report_suffix():
+    def edge(label: str, path: tuple[str, ...], href: str) -> NavigationEdge:
+        return NavigationEdge(-1, "", label, label.casefold(), "link", "a", path[:-1], href, kind="menu", hidden=True)
+
+    entries = [
+        DiscoveredPath(("Sales", "Operations", "Orders"), edge("Orders", ("Sales", "Operations", "Orders"), "/admin/sales/order/")),
+        DiscoveredPath(("Reports", "Sales", "Orders"), edge("Orders", ("Reports", "Sales", "Orders"), "/admin/reports/report_sales/sales/")),
+    ]
+    match, _candidates = choose_path_match(("Sales", "Orders"), entries)
+    assert match is not None
+    assert match.path == ("Sales", "Operations", "Orders")
+    assert match.edge.href == "/admin/sales/order/"
+
+
+def test_canonical_hint_not_emitted_for_nonsearch_admin_grid_terminal_word(extract_fixture):
+    page = extract_fixture("admin_product_grid")
+    page = copy.copy(page)
+    page.url = "http://admin.test/x/catalog/product/"
+    assert canonical_navigation_hint(page, state_for(page)) is None
 
 
 def test_sort_dropdown_selected_direction_is_reported_in_view_state(extract_fixture):
@@ -249,7 +281,7 @@ def test_open_compact_receipt_reports_observed_canonical_navigation_hint(extract
 def test_canonical_hint_uses_visible_navigation_ref_when_available(extract_fixture):
     page = extract_fixture("navigation_duplicate_sidebar")
     page = copy.copy(page)
-    page.url = "http://shop.test/lighting"
+    page.url = "http://shop.test/search?q=lighting"
     state = state_for(page)
     hint = canonical_navigation_hint(page, state)
     assert hint is not None
@@ -261,7 +293,7 @@ def test_canonical_hint_uses_visible_navigation_ref_when_available(extract_fixtu
 def test_act_compact_receipt_preserves_canonical_hint(extract_fixture):
     page = extract_fixture("navigation_mega_menu")
     page = copy.copy(page)
-    page.url = "http://shop.test/lighting"
+    page.url = "http://shop.test/search?q=lighting"
     state = state_for(page)
     hint = canonical_navigation_hint(page, state)
     assert hint is not None

@@ -7,7 +7,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 
 from grounder.records import Page
 from grounder_tool.server.adapter import AdapterError, SurfaceAdapter
@@ -468,10 +468,14 @@ class NavigationWalk:
     match_candidates: list[Any] = field(default_factory=list)
 
 
-def state_signature(page: Page, edges: list[NavigationEdge]) -> str:
-    edge_bits = "|".join(
+def edges_signature(edges: list[NavigationEdge]) -> str:
+    return "|".join(
         f"{edge.canonical}:{edge.kind}:{edge.expanded}:{edge.selected}:{edge.href}" for edge in edges[:80]
     )
+
+
+def state_signature(page: Page, edges: list[NavigationEdge]) -> str:
+    edge_bits = edges_signature(edges)
     collections = "|".join(
         f"{c.id}:{c.coverage.get('state', 'loaded')}:{len(c.rows)}:{c.sort}:{c.filter}" for c in page.collections
     )
@@ -481,6 +485,19 @@ def state_signature(page: Page, edges: list[NavigationEdge]) -> str:
 def _path_query(url: str) -> str:
     parsed = urlparse(url)
     return (parsed.path.rstrip("/") or "/") + ("?" + parsed.query if parsed.query else "")
+
+
+def _href_navigates_away(href: str, current_url: str) -> bool:
+    if not href:
+        return False
+    resolved = urljoin(current_url, href)
+    if urlparse(resolved).scheme == "javascript":
+        return False
+    current = urlparse(current_url)
+    target = urlparse(resolved)
+    current_route = (current.scheme, current.netloc, current.path.rstrip("/") or "/", current.query)
+    target_route = (target.scheme, target.netloc, target.path.rstrip("/") or "/", target.query)
+    return target_route != current_route
 
 
 def _probably_native_menu_path(destination: Destination, page: Page) -> bool:
@@ -909,14 +926,16 @@ class DestinationNavigator:
     ) -> None:
         before_url = walk.page.url
         before_title = walk.page.title
+        before_edges = [item for item in navigation_edges(walk.page, state) if self._eligible_edge(state, item)]
+        before_edge_signature = edges_signature(before_edges)
         try:
             op = self._dispatch_edge(state, edge, final=final)
         except (AdapterError, ServerError) as exc:
             detail = exc.detail if hasattr(exc, "detail") else str(exc)
             walk.failures.append(f"{edge.label}: {detail}")
             return
-        walk.page = self._settled_page(state, signature, require_content=bool(op in {"click", "select"} and edge.href and edge.href != before_url))
-        after_edges = navigation_edges(walk.page, state)
+        walk.page = self._settled_page(state, signature, require_content=bool(op in {"click", "select"} and _href_navigates_away(edge.href, before_url)))
+        after_edges = [edge for edge in navigation_edges(walk.page, state) if self._eligible_edge(state, edge)]
         self._record_discovered_edges(walk, after_edges)
         changed = state_signature(walk.page, after_edges) != signature
         outcome = "changed" if changed else "no visible change"
@@ -926,7 +945,7 @@ class DestinationNavigator:
         # Some click-driven menus use a link as their parent trigger. Trying hover first preserves
         # hover-menu hierarchy, but a no-op hover must not strand paths that previously clicked the
         # visible parent. Fall back to the same visible edge rather than guessing a URL.
-        if op == "hover" and not changed and self.adapter_for(state).capabilities.get("click"):
+        if op == "hover" and edges_signature(after_edges) == before_edge_signature and self.adapter_for(state).capabilities.get("click"):
             click_started = time.perf_counter()
             before_click_url = walk.page.url
             before_click_title = walk.page.title
@@ -937,8 +956,8 @@ class DestinationNavigator:
                 detail = exc.detail if hasattr(exc, "detail") else str(exc)
                 walk.failures.append(f"{edge.label}: {detail}")
                 return
-            walk.page = self._settled_page(state, click_signature, require_content=bool(edge.href and edge.href != before_click_url))
-            click_edges = navigation_edges(walk.page, state)
+            walk.page = self._settled_page(state, click_signature, require_content=bool(_href_navigates_away(edge.href, before_click_url)))
+            click_edges = [edge for edge in navigation_edges(walk.page, state) if self._eligible_edge(state, edge)]
             self._record_discovered_edges(walk, click_edges)
             click_changed = state_signature(walk.page, click_edges) != click_signature
             walk.steps.append(NavigationStep(
