@@ -108,6 +108,10 @@ DOM_QUIESCENCE_JS = r"""
   const startCount = state.count;
   const clock = () => performance.timeOrigin + performance.now();
   const started = clock();
+  let localLast = 0;
+  let timer = 0;
+  let observer = null;
+  let done = false;
   const relevantPending = (now) => {
     if (inputStartedAt == null) return 0;
     let pending = 0;
@@ -122,22 +126,47 @@ DOM_QUIESCENCE_JS = r"""
     }
     return pending;
   };
+  const finish = (result) => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    if (observer) observer.disconnect();
+    resolve(result);
+  };
   const check = () => {
+    if (done) return;
     const now = clock();
-    const quietSince = Math.max(started, state.last || 0);
+    const quietSince = Math.max(started, state.last || 0, localLast);
     const elapsed = now - started;
     const pending = relevantPending(now);
     const domReady = now - quietSince >= quietMs || elapsed >= capMs;
     if (pending === 0 && domReady) {
-      resolve({ elapsedMs: elapsed, mutations: state.count - startCount, pending, capped: elapsed >= capMs && now - quietSince < quietMs });
+      finish({ elapsedMs: elapsed, mutations: state.count - startCount, pending, capped: elapsed >= capMs && now - quietSince < quietMs });
       return;
     }
     if (elapsed >= networkCapMs + quietMs) {
-      resolve({ elapsedMs: elapsed, mutations: state.count - startCount, pending, capped: true });
+      finish({ elapsedMs: elapsed, mutations: state.count - startCount, pending, capped: true });
       return;
     }
-    setTimeout(check, 8);
+    clearTimeout(timer);
+    if (pending) {
+      timer = setTimeout(check, 8);
+      return;
+    }
+    const delay = Math.max(1, Math.min(
+      quietMs - (now - quietSince),
+      capMs - elapsed,
+      networkCapMs + quietMs - elapsed,
+    ));
+    timer = setTimeout(check, delay);
   };
+  try {
+    observer = new MutationObserver(() => {
+      localLast = clock();
+      check();
+    });
+    observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+  } catch (e) {}
   check();
 })
 """
@@ -383,8 +412,12 @@ class WebAdapter:
         if self.settle_ms:
             cap_ms = max(1, int(self.settle_ms))
             quiet_ms = max(50, round(cap_ms / 3))
+            document_navigation = bool(
+                navigation is not None and navigation.get("requested") and navigation.get("committed")
+            )
+            quiescence_input_started = None if document_navigation else input_started
             try:
-                page.evaluate(DOM_QUIESCENCE_JS, {"capMs": cap_ms, "quietMs": quiet_ms, "networkCapMs": 2_000, "inputStartedAt": input_started})
+                page.evaluate(DOM_QUIESCENCE_JS, {"capMs": cap_ms, "quietMs": quiet_ms, "networkCapMs": 2_000, "inputStartedAt": quiescence_input_started})
             except PlaywrightError:
                 pass
         self.settle_ms_total += (time.perf_counter() - started) * 1000

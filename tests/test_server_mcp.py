@@ -349,6 +349,7 @@ def test_password_values_are_never_emitted(mcp_client, fixture_server):
     assert "Password" in blob
 
 
+@pytest.mark.skipif(bool(os.environ.get("CI")), reason="startup preload timing is calibrated for developer hardware, not shared CI runners")
 def test_start_url_preload_does_not_block_mcp_initialize(fixture_server):
     started = time.monotonic()
     client = SyncMCP(extra_args=("--no-desktop", "--start-url", f"{fixture_server}/slow.html")).start()
