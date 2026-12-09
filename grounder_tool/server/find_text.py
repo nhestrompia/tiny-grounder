@@ -34,10 +34,12 @@ class _SearchCandidate:
     row: Row | None = None
     aliases: tuple[str, ...] = ()
 
+
 def _direct_control_entry(entry: DiscoveredPath) -> bool:
     canonical = canonical_label(f"{entry.edge.canonical} {entry.edge.label}")
     direction_toggle = "direction" in canonical and ("ascending" in canonical or "descending" in canonical)
     return direction_toggle or bool(ITEM_COUNT_RE.search(entry.edge.label or ""))
+
 
 def _action_value(candidate: _SearchCandidate) -> int:
     """Rank executable filters/view controls above generic navigation and display rows."""
@@ -53,8 +55,10 @@ def _action_value(candidate: _SearchCandidate) -> int:
         return 2
     return 1
 
+
 def _control_call(element: Element, ref: str) -> dict[str, Any]:
     return {"tool": "act", "arguments": {"action": {"op": "click", "ref": ref}}}
+
 
 def _control_match(state: SurfaceState, element: Element, score: float) -> dict[str, Any] | None:
     ref = ref_for_element(state, element)
@@ -70,6 +74,7 @@ def _control_match(state: SurfaceState, element: Element, score: float) -> dict[
         "call": _control_call(element, ref),
     }
 
+
 def _navigation_match(state: SurfaceState, entry: DiscoveredPath, score: float) -> dict[str, Any]:
     ref = make_ref(state.id, state.revision, entry.edge.node_id) if entry.edge.node_id else ""
     path = " > ".join(entry.path)
@@ -84,6 +89,7 @@ def _navigation_match(state: SurfaceState, entry: DiscoveredPath, score: float) 
         "score": round(score, 2),
         "call": {"tool": "act", "arguments": {"action": {"op": "click", "ref": ref}}} if direct_control and ref else {"tool": "open", "arguments": {"destination": path}},
     }
+
 
 def _row_match(state: SurfaceState, names: dict[str, str], handles: dict[str, str], by_id: dict[int, Element], item: tuple[float, Any, Any], text: str) -> dict[str, Any]:
     score, collection, row = item
@@ -108,6 +114,7 @@ def _row_match(state: SurfaceState, names: dict[str, str], handles: dict[str, st
         "call": call,
     }
 
+
 def _display_score(tier: int, strong: bool, bm25: float) -> float:
     if tier == 3:
         return 100.0
@@ -115,6 +122,7 @@ def _display_score(tier: int, strong: bool, bm25: float) -> float:
         return 85.0
     base = 65.0 if tier == 1 and strong else 40.0 if strong else 12.0
     return base + 24.0 * bm25 / (1.0 + bm25)
+
 
 def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[str, Any]:
     """Return compact matches and copyable next calls; near matches beat an empty answer."""

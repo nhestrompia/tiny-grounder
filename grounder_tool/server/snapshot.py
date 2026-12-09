@@ -127,7 +127,15 @@ def _sample_text(text: str, limit: int = 180) -> tuple[str, bool]:
     return (text, False) if len(text) <= limit else (text[:limit] + "…", True)
 
 
-def _sample_row(state: SurfaceState, page: Page, collection: Collection, fields: list[ColumnSpec], row_index: int = 0) -> dict[str, Any] | None:
+def _sample_row(
+    state: SurfaceState,
+    page: Page,
+    collection: Collection,
+    fields: list[ColumnSpec],
+    row_index: int = 0,
+    *,
+    preserve_display_text: bool = False,
+) -> dict[str, Any] | None:
     if len(collection.rows) <= row_index:
         return None
     row = collection.rows[row_index]
@@ -162,6 +170,15 @@ def _sample_row(state: SurfaceState, page: Page, collection: Collection, fields:
             text, clipped = _sample_text(cell.text)
             abbreviated = abbreviated or clipped
             cells[label] = {"text": text, "ref": ref}
+        elif preserve_display_text and cell.text and (cell.unit or (cell.value is not None and cell.text != str(cell.value))):
+            text, clipped = _sample_text(cell.text)
+            abbreviated = abbreviated or clipped
+            typed = {"text": text}
+            if cell.value is not None:
+                typed["value"] = cell.value
+            if cell.unit:
+                typed["unit"] = cell.unit
+            cells[label] = typed
     out = {"key": row.key, "cells": cells, "actions": actions[:4]}
     if abbreviated:
         out["abbreviated"] = True
@@ -169,16 +186,16 @@ def _sample_row(state: SurfaceState, page: Page, collection: Collection, fields:
     return out
 
 
-
 def collection_row_previews(state: SurfaceState, page: Page, collection: Collection, count: int = 2) -> list[dict[str, Any]]:
     """First rows in the collection's already-extracted order, with executable refs."""
     fields = _field_specs(collection)
     rows = []
     for index in range(min(count, len(collection.rows))):
-        row = _sample_row(state, page, collection, fields, index)
+        row = _sample_row(state, page, collection, fields, index, preserve_display_text=True)
         if row is not None:
             rows.append(row)
     return rows
+
 
 def collection_snapshot(state: SurfaceState, page: Page, collection: Collection, semantic_name: str) -> dict[str, Any]:
     coverage = dict(collection.coverage or {})

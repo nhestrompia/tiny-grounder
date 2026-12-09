@@ -10,10 +10,12 @@ from grounder.extract.web import extract_page_sync
 from grounder.records import Cell, Collection, Element, Page, Row
 from grounder_tool.server.core import GrounderCore
 from grounder_tool.server.find_text import find_text_data
-from grounder_tool.server.inputs import normalize_read_rows_plan
+from grounder_tool.server.inputs import normalize_read_rows_plan, normalize_sort_with_notes
+from grounder_tool.server.navigation_model import Destination
 from grounder_tool.server.receipts import compact_act_receipt, compact_open_receipt
 from grounder_tool.server.refs import SurfaceState, commit_page
 from grounder_tool.server.semantic import semantic_collection_names, view_control_state
+from grounder_tool.server.snapshot import collection_row_previews
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -64,6 +66,32 @@ def test_minus_sort_is_echoed_and_sorted_limit_reads_default_to_population_scope
     scope_note = next(note for note in plan["interpreted_as"] if note["field"] == "scope")
     assert scope_note["interpreted_as"] == "traverse"
     assert "whole population" in scope_note["reason"]
+
+
+def test_limit_only_read_stays_visible_by_default():
+    page = paginated_grid()
+    _collection_id, plan = normalize_read_rows_plan(page, collection="Orders", limit=1, state=SurfaceState("web-1", "web", "web"))
+    assert plan["scope"] == "visible"
+    assert not any(note.get("field") == "scope" for note in plan["interpreted_as"])
+
+
+def test_limit_beyond_visible_rows_defaults_to_population_scope():
+    page = paginated_grid()
+    _collection_id, plan = normalize_read_rows_plan(page, collection="Orders", limit=3, state=SurfaceState("web-1", "web", "web"))
+    assert plan["scope"] == "traverse"
+    scope_note = next(note for note in plan["interpreted_as"] if note.get("field") == "scope")
+    assert scope_note["interpreted_as"] == "traverse"
+
+
+def test_canonical_sort_objects_do_not_add_interpretation_notes():
+    for sort in (
+        {"field": "total", "direction": "desc"},
+        [{"field": "total", "direction": "desc"}],
+        [{"column": "total", "direction": "asc"}, {"field": "customer", "direction": "desc"}],
+    ):
+        normalized, notes = normalize_sort_with_notes(sort)
+        assert normalized
+        assert notes == []
 
 
 class TwoPageAdapter:
@@ -158,6 +186,19 @@ def test_view_control_state_exposes_sort_direction_toggle_without_navigation():
     assert direction["ref"].endswith(":direction")
 
 
+def test_collection_row_previews_preserve_displayed_currency_text():
+    collection = Collection(
+        "products", "table", "Products", [{"id": "price", "label": "Price"}],
+        [Row("r1", cells=[Cell("price", "$45.00", 45.0, "$")])], {"seen": 1, "total": 1, "complete": True},
+    )
+    page = Page("p", "http://x", "x", "Products", [800, 600], [800, 600], [], collections=[collection])
+    state = SurfaceState("web-1", "web", "web")
+    commit_page(state, page)
+    preview = collection_row_previews(state, page, collection, 1)[0]
+    assert preview["cells"]["Price"]["text"] == "$45.00"
+    assert preview["cells"]["Price"]["value"] == 45.0
+
+
 def test_find_prefers_counted_facet_control_over_generic_navigation():
     elements = [
         Element(1, "link", "Shoes", "main navigation", href="/shoes", node_id="nav-shoes"),
@@ -199,6 +240,17 @@ class ReceiptAdapter:
         pass
 
 
+def collection_receipt_summary(page: Page, destination: Destination | None = None):
+    state = SurfaceState("web-1", "web", "web")
+    commit_page(state, page)
+    core = GrounderCore([ReceiptAdapter()])
+    try:
+        summary, _first = core._collection_receipt(state, page, destination)
+    finally:
+        core.close()
+    return summary
+
+
 def test_order_detail_receipt_uses_heading_names_and_first_rows(extract_fixture):
     page = extract_fixture("collection_order_detail")
     assert len(page.collections) >= 2
@@ -219,6 +271,35 @@ def test_order_detail_receipt_uses_heading_names_and_first_rows(extract_fixture)
     product = summary["first_rows"][0]["cells"].get("Product Name")
     assert product is not None
     assert first["key"] == summary["first_rows"][0]["key"]
+    assert first["cells"]["Price"]["text"] == "$41.00"
+
+
+@pytest.mark.parametrize("target", ["Order Totals", "Totals"])
+def test_matched_key_value_collection_is_not_replaced_by_data_table(extract_fixture, target):
+    page = extract_fixture("collection_order_detail")
+    page.collections = list(reversed(page.collections))
+    summary = collection_receipt_summary(page, Destination((target,)))
+    assert summary["name"] == "Order Totals"
+    assert summary["kind"] == "key_value"
+
+
+def test_default_key_value_override_skips_empty_and_structural_collections():
+    key_value = Collection(
+        "totals", "key_value", "Order Totals", [{"id": "label", "label": "Label"}],
+        [Row("total-row", cells=[Cell("label", "Grand Total")])], {"seen": 1, "total": 1, "complete": True},
+    )
+    empty = Collection("empty-table", "table", "Empty Table", [{"id": "name", "label": "Name"}], [], {"seen": 0, "total": 0, "complete": True})
+    structural = Collection(
+        "tree", "table", "Categories", [{"id": "name", "label": "Name"}],
+        [Row("child", cells=[Cell("name", "Shoes")], depth=1)], {"seen": 1, "total": 1, "complete": True},
+    )
+    data = Collection(
+        "data-table", "table", "Data Table", [{"id": "name", "label": "Name"}],
+        [Row("data-row", cells=[Cell("name", "Alpha")])], {"seen": 1, "total": 1, "complete": True},
+    )
+    page = Page("p", "http://x", "x", "Collections", [800, 600], [800, 600], [], collections=[key_value, empty, structural, data])
+    summary = collection_receipt_summary(page)
+    assert summary["name"] == "Data Table"
 
 
 def test_admin_section_titles_name_order_detail_collections(extract_fixture):
@@ -239,7 +320,7 @@ def test_compact_open_receipt_keeps_row_refs_and_view_state():
             "fields": ["Name", "Price"],
             "first_rows": [{
                 "key": "r1",
-                "cells": {"Name": {"text": "Alpha", "ref": "web-1:r1:n8"}, "Price": {"$bad": True}, "Extra": "x", "Fourth": "y", "Fifth": "z"},
+                "cells": {"Name": {"text": "Alpha", "ref": "web-1:r1:n8"}, "Price": {"text": "$45.00", "value": 45.0, "currency_symbol": "$"}, "Extra": "x", "Fourth": "y", "Fifth": "z"},
                 "actions": [{"ref": "web-1:r1:n9", "role": "button", "label": "Add to Cart"}],
             }],
         },
@@ -251,6 +332,7 @@ def test_compact_open_receipt_keeps_row_refs_and_view_state():
     out = compact_open_receipt(data)
     row = out["collection"]["first_rows"][0]
     assert row["cells"]["Name"] == {"text": "Alpha", "ref": "web-1:r1:n8"}
+    assert row["cells"]["Price"] == "$45.00"
     assert row["actions"] == [{"ref": "web-1:r1:n9", "label": "Add to Cart"}]
     assert out["view_state"]["sort"] == {"field": "Price", "direction": "asc"}
 

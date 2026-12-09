@@ -71,7 +71,22 @@ Live-trace-derived output-token estimates sum only the traced calls that remain 
 
 Additional fixture checks:
 
-- `open(collection_order_detail)` now names `Items Ordered` and includes typed first-row cells in declared column order (`Product Name`, `SKU`, `Price`, `Qty`), removing screenshots/scrolls needed only to identify anonymous tables.
+- `open(collection_order_detail)` now names `Items Ordered` and includes first-row cells in declared column order (`Product Name`, `SKU`, `Price`, `Qty`), removing screenshots/scrolls needed only to identify anonymous tables.
 - `open(category, view={'sort': {'field': 'Price', 'direction': 'desc'}})` returns machine-readable `view_state.sort`, the direction-toggle ref, the first two rows and a `read_rows` next call carrying the same descending sort.
 - `read_rows(collection='Products', sort='-price', limit=1)` against a two-page products fixture returned the global maximum after static population traversal: coverage `seen=6`, `pages=2`, `complete=true`, `population_scope='traverse'`.
 - MCP guidance/schema measurement uses the prior compact-object method: instructions 246 tokens (was 252), schema 996 tokens (was 1,005), total 1,242 tokens (was 1,257).
+
+## Compact receipt token impact (review verification)
+
+Exact `cl100k_base` counts of normalized compact JSON envelopes. Open receipts are real fixture opens. Act receipts use the same extracted fixture page shaped as a same-page changed-collection action, so the first-row-bearing path is measured rather than a static fixture no-op. `without first_rows` removes only the new row-preview array from the after receipt; it isolates the non-row overhead.
+
+| fixture | receipt | before | after | growth | after without first_rows |
+|---|---:|---:|---:|---:|---:|
+| collection_products | open | 207 | 352 | +145 (70.0%) | 208 |
+| collection_products | act | 226 | 365 | +139 (61.5%) | 221 |
+| collection_admin_grid | open | 238 | 407 | +169 (71.0%) | 240 |
+| collection_admin_grid | act | 224 | 384 | +160 (71.4%) | 217 |
+| order_detail_admin_sections | open | 204 | 236 | +32 (15.7%) | 184 |
+| order_detail_admin_sections | act | 260 | 299 | +39 (15.0%) | 220 |
+
+Every measured after receipt carries `first_rows` for the opened or changed collection—the rows the agent would otherwise inspect with another read/snapshot. Nearly all growth is attributable to those rows: with only that array removed, products and admin-grid act receipts are below their parent-revision counts, while the corresponding opens are within 1-2 tokens because `first_relevant_row` now preserves displayed currency text. The order-detail fixture remains below 25% growth even with previews. Generated previews preserve displayed currency text (for example `$45.00`) while retaining typed values in the full receipt.

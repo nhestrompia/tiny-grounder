@@ -24,6 +24,7 @@ DATA_ACTION_WORDS = {
 }
 TREE_COLLECTION_WORDS = {"tree", "outline", "sidebar", "folder", "folders", "category", "categories", "places"}
 
+
 def canonical_label(text: str) -> str:
     """Case/punctuation-normalised label with visible counts removed for destination matching."""
     value = " ".join(str(text or "").split()).strip()
@@ -34,8 +35,10 @@ def canonical_label(text: str) -> str:
     value = re.sub(r"[^a-z0-9]+", " ", value.casefold())
     return " ".join(value.split())
 
+
 def label_slug(text: str) -> str:
     return canonical_label(text).replace(" ", "-")
+
 
 def context_path(context: str) -> tuple[str, ...]:
     """Best-effort native/semantic ancestor path encoded in an element context."""
@@ -46,8 +49,10 @@ def context_path(context: str) -> tuple[str, ...]:
             parts.append(part[:80])
     return tuple(parts[-4:])
 
+
 def element_ref(state: SurfaceState, element: Element | None) -> str:
     return ref_for_element(state, element)
+
 
 def collection_element_ids(collection: Collection) -> set[int]:
     ids: set[int] = set()
@@ -56,18 +61,22 @@ def collection_element_ids(collection: Collection) -> set[int]:
         ids.update(cell.ref for cell in row.cells if cell.ref is not None)
     return ids
 
+
 def all_collection_element_ids(page: Page) -> set[int]:
     ids: set[int] = set()
     for collection in page.collections:
         ids.update(collection_element_ids(collection))
     return ids
 
+
 def _meaningful_label(label: str) -> bool:
     return canonical_label(label) not in GENERIC_COLLECTION_LABELS
+
 
 def _page_place_title(page: Page) -> str:
     title = re.split(r"\s+[|/–—-]\s+", page.title or "")[0].strip()
     return title or page.site or "Surface"
+
 
 def semantic_collection_names(page: Page) -> dict[str, str]:
     """Stable display names in source order, independent of goal ordering.
@@ -98,6 +107,7 @@ def semantic_collection_names(page: Page) -> dict[str, str]:
         out[collection.id] = name
     return out
 
+
 def collection_state(collection: Collection) -> str:
     state = str((collection.coverage or {}).get("state") or "")
     if state in {"loading", "empty", "loaded"}:
@@ -105,6 +115,7 @@ def collection_state(collection: Collection) -> str:
     if not collection.rows and (collection.coverage or {}).get("total") == 0:
         return "empty"
     return "loaded"
+
 
 def collection_ready(collection: Collection) -> bool:
     return collection_state(collection) in {"loaded", "empty"}
@@ -131,6 +142,7 @@ class NavigationEdge:
     def expandable(self) -> bool:
         return self.expanded is not None or self.tag in {"axdisclosuretriangle", "treeitem"}
 
+
 def _navigation_kind(element: Element) -> str:
     tag = element.tag.casefold()
     if element.role == "tab" or tag == "tabitem":
@@ -142,6 +154,7 @@ def _navigation_kind(element: Element) -> str:
     if element.role == "link":
         return "link"
     return element.role or "control"
+
 
 def is_navigation_element(element: Element, collection_member_ids: set[int]) -> bool:
     in_page_anchor = bool(element.href and "#" in element.href)
@@ -161,6 +174,7 @@ def is_navigation_element(element: Element, collection_member_ids: set[int]) -> 
         return True
     # Expand/collapse buttons are navigation structure even when the adapter classes them as ordinary buttons.
     return element.role == "button" and element.expanded is not None
+
 
 def navigation_edges(page: Page, state: SurfaceState | None = None) -> list[NavigationEdge]:
     # Rows in hierarchical outlines/sidebars are navigation even though they also appear in collections.
@@ -268,6 +282,7 @@ def navigation_edges(page: Page, state: SurfaceState | None = None) -> list[Navi
             existing_nodes.add(backing.node_id)
     return edges
 
+
 def navigation_collection(collection: Collection) -> bool:
     """Whether a collection is structural navigation rather than a data population."""
     label = canonical_label(collection.label)
@@ -293,6 +308,7 @@ class CollectionSummary:
     sample_refs: tuple[str, ...] = ()
     read_rows_example: dict[str, Any] = field(default_factory=dict)
 
+
 def collection_fields(collection: Collection) -> tuple[dict[str, str], ...]:
     specs: dict[str, dict[str, str]] = {}
     for spec in collection.columns:
@@ -303,6 +319,7 @@ def collection_fields(collection: Collection) -> tuple[dict[str, str], ...]:
         for cell in row.cells:
             specs.setdefault(cell.column, {"id": cell.column, "label": cell.column})
     return tuple(specs.values())
+
 
 def collection_summary(collection: Collection, handle: str, semantic_name: str, page: Page, state: SurfaceState) -> CollectionSummary:
     coverage = collection.coverage or {}
@@ -354,6 +371,7 @@ def collection_summary(collection: Collection, handle: str, semantic_name: str, 
         read_rows_example=example,
     )
 
+
 def collection_summaries(page: Page, state: SurfaceState) -> tuple[CollectionSummary, ...]:
     names = semantic_collection_names(page)
     return tuple(
@@ -361,13 +379,16 @@ def collection_summaries(page: Page, state: SurfaceState) -> tuple[CollectionSum
         for index, collection in enumerate(page.collections, 1)
     )
 
+
 def selected_navigation(edges: Iterable[NavigationEdge]) -> list[NavigationEdge]:
     return [edge for edge in edges if edge.selected is True]
+
 
 def infer_breadcrumb(page: Page, edges: Iterable[NavigationEdge]) -> list[str]:
     """Conservative breadcrumb: selected structural items, never guessed page-title fragments."""
     selected = [edge.label for edge in edges if edge.selected is True and edge.kind in {"tab", "tree", "menu", "link"}]
     return list(dict.fromkeys(selected))[:6]
+
 
 def edge_public(edge: NavigationEdge) -> dict[str, Any]:
     operations = ["select"] if edge.kind in {"tab", "tree", "option"} or edge.selected is not None else []
@@ -392,6 +413,7 @@ def edge_public(edge: NavigationEdge) -> dict[str, Any]:
         "example": example,
     }
 
+
 def sample_text(sample: Iterable[dict[str, Any]]) -> str:
     parts = []
     for cell in sample:
@@ -401,8 +423,10 @@ def sample_text(sample: Iterable[dict[str, Any]]) -> str:
         parts.append(f"{cell.get('label') or cell.get('id')}={value}")
     return "; ".join(parts)
 
+
 def payload_tokens(payload: Any) -> int:
     return est_tokens(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+
 
 def resolve_collection_name(page: Page, wanted: str) -> tuple[Collection | None, list[dict[str, str]], str]:
     """Resolve an id, semantic name, label or unique kind; return collection, choices and status."""
@@ -431,6 +455,7 @@ def resolve_collection_name(page: Page, wanted: str) -> tuple[Collection | None,
     ]
     return None, choices, "ambiguous" if len(unique) > 1 else "unknown"
 
+
 def view_control_state(page: Page, state: SurfaceState) -> dict[str, Any]:
     """Machine-readable sort/filter controls most useful immediately after a view change."""
     controls: list[dict[str, Any]] = []
@@ -440,7 +465,6 @@ def view_control_state(page: Page, state: SurfaceState) -> dict[str, Any]:
         if element.enabled is False or not element.in_viewport:
             continue
         label = canonical_label(f"{element.text} {element.context}")
-        own = canonical_label(element.text)
         ref = ref_for_element(state, element)
         if not ref or not label:
             continue
@@ -474,6 +498,7 @@ def view_control_state(page: Page, state: SurfaceState) -> dict[str, Any]:
     if controls:
         out["controls"] = controls[:3]
     return out
+
 
 def active_view_state(page: Page) -> tuple[list[str], list[str]]:
     """Observed active filters/sort labels, in collection order, without inferring hidden state."""

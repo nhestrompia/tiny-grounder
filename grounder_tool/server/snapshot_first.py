@@ -25,6 +25,7 @@ from grounder_tool.server.semantic import (
     active_view_state,
     canonical_label,
     infer_breadcrumb,
+    navigation_collection,
     navigation_edges,
     semantic_collection_names,
 )
@@ -204,6 +205,7 @@ class SnapshotOperationsMixin:
         if not page.collections:
             return None, None
         chosen = page.collections[0]
+        default_choice = True
         if destination is not None:
             target = destination.canonical_final
             exact = [
@@ -212,6 +214,7 @@ class SnapshotOperationsMixin:
             ]
             if exact:
                 chosen = exact[0]
+                default_choice = False
             else:
                 lexical = [
                     collection for collection in page.collections
@@ -220,8 +223,12 @@ class SnapshotOperationsMixin:
                 unique_lexical = list({collection.id: collection for collection in lexical}.values())
                 if len(unique_lexical) == 1:
                     chosen = unique_lexical[0]
-        if chosen.kind == "key_value":
-            data_rows = next((item for item in page.collections if item.kind in {"table", "grid", "cards", "list"} and item.rows), None)
+                    default_choice = False
+        if default_choice and chosen.kind == "key_value":
+            data_rows = next((
+                item for item in page.collections
+                if item.kind in {"table", "grid", "cards", "list"} and item.rows and not navigation_collection(item)
+            ), None)
             if data_rows is not None:
                 chosen = data_rows
         summary = collection_snapshot(state, page, chosen, names[chosen.id])
@@ -230,7 +237,7 @@ class SnapshotOperationsMixin:
             summary["first_rows"] = first_rows
         if headers := receipt_headers(chosen):
             summary["headers"] = headers
-        return summary, summary.get("sample_row")
+        return summary, first_rows[0] if first_rows else summary.get("sample_row")
 
     @staticmethod
     def _merge_observed_view_state(
