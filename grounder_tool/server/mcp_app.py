@@ -43,16 +43,12 @@ from grounder_tool.server.web import WebAdapter
 from grounder_tool.server.visual import ImageToolResult
 
 INSTRUCTIONS = (
-    "Start with snapshot: it returns navigation, controls, named collections with one fresh sample row, and refs. "
-    "Use open for URLs/apps/windows or a destination path ('A > B'); it performs bounded visible navigation and returns an arrival receipt. "
-    "Native menu dispatch is limited to deterministic navigation items, never commands. Use find(text) to grep controls, navigation and rows. "
-    "Use act with action as one op object or actions as a list of up to 16; use refs from the latest snapshot because surface and revision are embedded in them. "
-    "Use read_rows for typed retrieval or one read-only SQL SELECT; aggregate reads default to traverse "
-    f"(up to {DEFAULT_TRAVERSE_MAX_PAGES} pages/{DEFAULT_TRAVERSE_ROW_LIMIT:,} rows), plain reads to visible. "
-    f"Static population coverage is bounded by population_time_budget_seconds (default {DEFAULT_POPULATION_TIME_BUDGET_SECONDS:g}s); incomplete coverage returns a copyable cursor. "
-    "Control refs are clickable by default even when operations is omitted; operations lists only additional or non-default actions. "
-    "read_rows is compact by default; pass detail=\"full\" for diagnostic metadata. "
-    "Refs are fail-closed: after stale_ref, call snapshot instead of reusing indices. "
+    "Start with snapshot: navigation, controls, named collections, sample rows and refs. "
+    "Use open for URLs/apps/windows or destination paths ('A > B'); pass view={'sort':{'field':'Price','direction':'desc'},'filters':[...]} to navigate and apply a view. Receipts include active view state, sort-direction refs, first rows and the next best call. "
+    "Use find(text) to grep controls, navigation and rows; prefer its exact facet/control next_call. "
+    "Use act with one action object or actions as a list of up to 16; use refs from the latest snapshot. "
+    "Use read_rows for typed retrieval or one read-only SQL SELECT. Ranked retrieval: sort='-price' or [{'field':'price','direction':'desc'}] plus limit; sorted/limited reads traverse whole paginated/sortable populations by default. Plain reads stay visible. "
+    "Control refs are clickable by default; operations lists only non-default actions. read_rows is compact by default; pass detail=\"full\" for diagnostics. Refs are fail-closed: after stale_ref, call snapshot. "
     "Finish by calling the done tool (the host may prefix its name) with result={\"answered\": value}; other tags are completed, blocked and not_found."
 )
 
@@ -452,11 +448,11 @@ def build_mcp(
         ]
     else:
         tools = [
-            (snapshot_, "snapshot", "Capture navigation, controls, collections and fresh refs. Example: snapshot(text='Orders')"),
-            (open_destination, "open", "Open one URL/app/window or visible destination path. Example: open(destination='Beauty > Skin Care')"),
-            (find_text, "find", "Grep controls, navigation and rows; returns refs/handles and a copyable next call. Example: find(text='orders')"),
+            (snapshot_, "snapshot", "Capture navigation/controls/collections/refs. Example: snapshot(text='Orders')"),
+            (open_destination, "open", "Open one URL/app/window or destination path; optional view applies sort/filter. Example: open(destination='Beauty > Skin Care')"),
+            (find_text, "find", "Grep controls/navigation/rows; returns refs/handles and next call. Example: find(text='orders')"),
             (act_inferred_ref, "act", ACTION_DESCRIPTION),
-            (read_rows, "read_rows", "Read/filter/sort/aggregate rows or run one read-only SELECT. Example: read_rows(collection='Orders', columns=['status'], scope='traverse')"),
+            (read_rows, "read_rows", "Read/filter/sort/aggregate rows or one read-only SELECT. Ranked: sort='-price', limit=1."),
             (run_code, "run", "Run sandboxed async JS with open/snapshot/rows/fetchRows/checkpoint/timeLeft, fill-only act and read-only evaluate."),
             (done, "done", DONE_DESCRIPTION),
         ]

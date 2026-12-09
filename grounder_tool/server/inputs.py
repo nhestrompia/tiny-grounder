@@ -290,10 +290,15 @@ def _as_list(value: Any, field: str, notes: list[dict[str, Any]]) -> list[Any]:
 
 
 def _sort_text(item: str) -> tuple[str, str]:
-    parts = item.strip().rsplit(None, 1)
+    text = item.strip()
+    if len(text) > 1 and text.startswith("-"):
+        return text[1:].strip(), "desc"
+    if len(text) > 1 and text.startswith("+"):
+        return text[1:].strip(), "asc"
+    parts = text.rsplit(None, 1)
     if len(parts) == 2 and parts[1].casefold() in {"asc", "ascending", "desc", "descending"}:
         return parts[0], parts[1]
-    return item.strip(), "asc"
+    return text, "asc"
 
 
 def _sort_parts(item: Any, index: int) -> tuple[Any, Any]:
@@ -309,12 +314,28 @@ def _sort_parts(item: Any, index: int) -> tuple[Any, Any]:
     raise ServerError(
         "invalid_argument",
         f"sort[{index}] must be a column string, [column, direction], or {{column, direction}}",
-        {"valid_options": [{"column": "Price", "direction": "desc"}, ["Price", "desc"], "Price desc"]},
+        {"valid_options": [{"column": "Price", "direction": "desc"}, ["Price", "desc"], "Price desc", "-price"]},
     )
+
+
+def _canonical_sort_object(item: Any) -> bool:
+    if not isinstance(item, dict) or item.get("direction") not in {"asc", "desc"} or "dir" in item:
+        return False
+    columns = [key for key in ("column", "field", "key") if item.get(key) not in (None, "")]
+    return len(columns) == 1
+
+
+def _canonical_sort_input(sort: Any) -> bool:
+    if isinstance(sort, dict):
+        return _canonical_sort_object(sort)
+    if isinstance(sort, (list, tuple)) and sort:
+        return all(_canonical_sort_object(item) for item in sort)
+    return False
 
 
 def normalize_sort_with_notes(sort: Any) -> tuple[list[Any], list[dict[str, Any]]]:
     notes: list[dict[str, Any]] = []
+    canonical_input = _canonical_sort_input(sort)
     if isinstance(sort, dict) and not any(key in sort for key in ("column", "field", "key", "direction", "dir")):
         raw_items = [{"column": key, "direction": value} for key, value in sort.items()]
         notes.append({"field": "sort", "given": sort, "interpreted_as": raw_items, "reason": "natural column/direction object"})
@@ -322,7 +343,8 @@ def normalize_sort_with_notes(sort: Any) -> tuple[list[Any], list[dict[str, Any]
         raw_items = []
     elif isinstance(sort, (str, dict)):
         raw_items = [sort]
-        notes.append({"field": "sort", "given": sort, "interpreted_as": raw_items, "reason": "single sort means one sort key"})
+        if not canonical_input:
+            notes.append({"field": "sort", "given": sort, "interpreted_as": raw_items, "reason": "single sort means one sort key"})
     elif (
         isinstance(sort, (list, tuple))
         and len(sort) == 2
@@ -341,6 +363,12 @@ def normalize_sort_with_notes(sort: Any) -> tuple[list[Any], list[dict[str, Any]
         if direction not in {"asc", "desc"}:
             raise ServerError("invalid_argument", f"sort[{index}].direction must be asc or desc", {"valid_options": ["asc", "desc"]})
         out.append({"column": str(key), "direction": direction})
+    if out and not canonical_input:
+        for note in notes:
+            if note.get("field") == "sort":
+                note["interpreted_as"] = list(out)
+        if not any(note.get("field") == "sort" for note in notes):
+            notes.append({"field": "sort", "given": sort, "interpreted_as": list(out), "reason": "parsed sort keys"})
     return out, notes
 
 
@@ -576,9 +604,16 @@ def _normalize_column_references(normalized: dict[str, Any], collection: Collect
     _remember_unknown_references(normalized, specs, measure_names)
 
 
-def normalize_scope(scope: str | None, *, aggregate: bool, notes: list[dict[str, Any]]) -> str:
+def normalize_scope(scope: str | None, *, aggregate: bool, population_default: bool = False, notes: list[dict[str, Any]]) -> str:
     if scope in (None, ""):
-        return "traverse" if aggregate else "visible"
+        if aggregate or population_default:
+            if population_default and not aggregate:
+                notes.append({
+                    "field": "scope", "given": None, "interpreted_as": "traverse",
+                    "reason": "sorted reads, or limits beyond the visible rows, default to the whole population of a paginated or sortable collection",
+                })
+            return "traverse"
+        return "visible"
     word = _canonical_word(scope)
     canonical = SCOPE_ALIASES.get(word)
     if canonical is None:
@@ -712,6 +747,25 @@ def _validate_collection_columns(page: Page, state: SurfaceState | None, collect
     _drop_nongroup_projection(normalized, notes)
 
 
+def _collection_population_scoped(page: Page, collection: Collection) -> bool:
+    coverage = collection.coverage or {}
+    pager = collection.pager or {}
+    if pager.get("next_ref") is not None or pager.get("prev_ref") is not None:
+        return True
+    total = coverage.get("total")
+    if coverage.get("complete") is False or (isinstance(total, int) and total > len(collection.rows)):
+        return True
+    if collection.sort:
+        return True
+    for element in page.elements:
+        label = canonical_label(f"{element.text} {element.context}")
+        if element.role in {"combobox", "listbox", "button", "link"} and (
+            "sort by" in label or "sort direction" in label or "set ascending direction" in label or "set descending direction" in label
+        ):
+            return True
+    return False
+
+
 def normalize_read_rows_plan(
     page: Page,
     *,
@@ -737,6 +791,12 @@ def normalize_read_rows_plan(
     aggregate = bool(group_by or normalized_measures)
     normalized_sort, sort_notes = normalize_sort_with_notes(sort)
     notes.extend(sort_notes)
+    collection_obj = next((item for item in page.collections if item.id == collection_id), None)
+    population_default = bool(
+        collection_obj is not None
+        and _collection_population_scoped(page, collection_obj)
+        and (normalized_sort or (isinstance(limit, int) and not isinstance(limit, bool) and limit > len(collection_obj.rows)))
+    )
     normalized = {
         "collection": collection_id,
         "collection_match": collection_match,
@@ -746,9 +806,8 @@ def normalize_read_rows_plan(
         "measures": normalized_measures,
         "sort": normalized_sort,
         "limit": limit,
-        "scope": normalize_scope(scope, aggregate=aggregate, notes=notes),
+        "scope": normalize_scope(scope, aggregate=aggregate, population_default=population_default, notes=notes),
     }
-    collection_obj = next((item for item in page.collections if item.id == collection_id), None)
     if collection_obj is not None:
         _validate_collection_columns(page, state, collection_obj, normalized, notes)
     normalized["interpreted_as"] = notes

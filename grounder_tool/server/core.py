@@ -21,12 +21,12 @@ from grounder_tool.server.binder import BINDER_ROW_BATCH, Binder, BindingRequest
 from grounder_tool.server.collection_identity import remember_collection_aliases
 from grounder_tool.server.code_mode import run_script
 from grounder_tool.server.completion import corrected_answer_example, interpret_common_done_shape, lenient_answer_value, normalise_done, validate_answer_schema
-from grounder_tool.server.snapshot import compact_post_state
+from grounder_tool.server.snapshot import collection_row_previews, compact_post_state
 from grounder_tool.server.snapshot_first import SnapshotOperationsMixin
 from grounder_tool.server.population_cache import StaticPopulationCache
 from grounder_tool.server.query_api import QueryOperationsMixin
 from grounder_tool.server.receipts import receipt_headers
-from grounder_tool.server.semantic import navigation_edges
+from grounder_tool.server.semantic import navigation_edges, semantic_collection_names
 from grounder_tool.server.diff import diff_pages
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.find import FindService
@@ -733,21 +733,27 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if record_diff.get("page_replaced"):
             changed_ids.update(collection.id for collection in page.collections)
         handles = {collection_id: handle for handle, collection_id in state.handles.items()}
+        names = semantic_collection_names(page)
         relevant = []
         for collection in page.collections:
             if collection.id not in changed_ids:
                 continue
             coverage = collection.coverage or {}
-            relevant.append({
+            item = {
                 "handle": handles.get(collection.id, collection.id),
                 "id": collection.id,
                 "label": collection.label,
+                "name": names.get(collection.id, collection.label),
                 "kind": collection.kind,
                 "state": coverage.get("state", "loaded"),
                 "rows_visible": len(collection.rows),
                 "total": coverage.get("total"),
                 "complete": bool(coverage.get("complete", True)),
-            })
+            }
+            first_rows = collection_row_previews(state, page, collection, 2)
+            if first_rows:
+                item["first_rows"] = first_rows
+            relevant.append(item)
             if len(relevant) == 3:
                 break
         return relevant
