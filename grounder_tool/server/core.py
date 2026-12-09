@@ -28,6 +28,7 @@ from grounder_tool.server.query_api import QueryOperationsMixin
 from grounder_tool.server.receipts import receipt_headers
 from grounder_tool.server.semantic import navigation_edges, semantic_collection_names
 from grounder_tool.server.diff import diff_pages
+from grounder_tool.server.done_check import EvidenceIndex, done_check_payload
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.find import FindService
 from grounder_tool.server.form_fill import resolve_fill_fields
@@ -97,6 +98,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self.static_population_cache = StaticPopulationCache()
         self.max_population_captures = 16
         self.done_result: dict[str, Any] | None = None
+        self._done_check_blocked = False
+        self._evidence_index = EvidenceIndex()
         self._action_failures: dict[tuple[str, int, str], dict[str, Any]] = {}
         self.views = ViewService(self._extract, instrument_timing=instrument_timing)
         self.finder = FindService(self._extract, self.views, self.ranker)
@@ -191,9 +194,15 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             adapter.close()
 
     def _envelope(self, surface: str, revision: int, kind: str, data: Any, next_: Any = None) -> dict[str, Any]:
-        out = {"surface": surface, "revision": revision, "kind": kind, "data": self.safety.redact(jsonable(data))}
+        redacted = self.safety.redact(jsonable(data))
+        out = {"surface": surface, "revision": revision, "kind": kind, "data": redacted}
         if next_ is not None:
             out["next"] = next_
+        if kind != "done":
+            try:
+                self._evidence_index.add_envelope(kind, redacted)
+            except Exception:
+                pass
         return out
 
     def _error_envelope(self, surface: str, error: ServerError, *, tool: str = "", arguments: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1260,8 +1269,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
     # ---- typed completion --------------------------------------------------------------------
 
-    def done(self, result: dict[str, Any], schema: dict[str, Any] | None = None) -> dict[str, Any]:
+    def done(self, result: dict[str, Any], schema: dict[str, Any] | None = None, check: bool = False) -> dict[str, Any]:
         def impl():
+            if not isinstance(check, bool):
+                raise ServerError("invalid_argument", "check must be a boolean")
             embedded_schema = result.get("schema") if isinstance(result, dict) else None
             answer_schema = schema if schema is not None else embedded_schema
             _interpreted_shape, interpretation_note = interpret_common_done_shape(result)
@@ -1291,12 +1302,32 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                             "valid_options": {"done_kinds": ["answered", "completed", "blocked", "not_found"]},
                         },
                     )
-            self.done_result = validated
             surfaces = self._sync_surfaces()
             active = next((item for item in surfaces if item.get("active")), surfaces[0] if surfaces else None)
             surface = active["id"] if active else ""
-            revision = self.states.get(surface, SurfaceState(surface, "", "")).revision if active else 0
+            state = self.states.get(surface) if active else None
+            check_payload = None
+            if check:
+                page = state.page if state is not None else None
+                if page is None and state is not None:
+                    try:
+                        page = self._extract(state)
+                    except Exception:
+                        page = None
+                check_payload = done_check_payload(validated, page, state, self._evidence_index)
+            revision = state.revision if state is not None else 0
+            blocked = bool(check_payload and check_payload.get("ok") is False)
+            already_blocked = self._done_check_blocked
+            if blocked and not already_blocked:
+                self._done_check_blocked = True
+                data = {"acknowledged": False, "check": check_payload}
+                return self._envelope(surface, revision, "done", data)
+            self.done_result = validated
             data = {"acknowledged": True, "result": validated}
+            if check_payload is not None:
+                if blocked and already_blocked:
+                    check_payload = {**check_payload, "enforced": False}
+                data["check"] = check_payload
             notes = [interpretation_note] if interpretation_note is not None else []
             notes.extend(schema_notes)
             if notes:

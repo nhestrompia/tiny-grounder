@@ -95,7 +95,8 @@ def test_mcp_tools_use_unstructured_text_results() -> None:
     assert "title" not in json.dumps(read_rows_schema)
     done_schema = next(tool.inputSchema for tool in tools if tool.name == "done")
     properties = done_schema["properties"]
-    assert list(properties) == ["result"]
+    assert list(properties) == ["result", "check"]
+    assert properties["check"] == {"type": "boolean"}
     assert done_schema["required"] == ["result"]
     assert properties["result"]["description"] == "Tagged outcome: answered, completed, blocked, or not_found."
     assert "default" not in properties["result"]

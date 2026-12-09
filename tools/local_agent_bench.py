@@ -404,6 +404,15 @@ def error_code(text: str) -> str:
     return re.sub(r"\W+", "_", first[:48]).strip("_").casefold() or "mcp_error"
 
 
+def server_done_acknowledged(text: str) -> bool:
+    try:
+        payload = json.loads(text)
+    except (json.JSONDecodeError, TypeError):
+        return True
+    data = payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else {}
+    return not (data.get("acknowledged") is False and isinstance(data.get("check"), dict))
+
+
 def server_done_answer(text: str, args: dict[str, Any]) -> str:
     try:
         payload = json.loads(text)
@@ -447,7 +456,7 @@ async def execute_call(
         code = error_code(text) if is_error else ""
     except Exception as exc:
         text, is_error, code = f"{type(exc).__name__}: {exc}", True, "mcp_exception"
-    terminal = name == "done" and not is_error
+    terminal = name == "done" and not is_error and server_done_acknowledged(text)
     outcome = {"name": name, "text": text, "is_error": is_error, "code": code,
                "invalid_json": False, "hallucinated": False, "schema_invalid": False,
                "terminal": terminal, "args": args}

@@ -296,7 +296,9 @@ class BenchRecorder:
                 self.image_tokens += -(-image["width"] * image["height"] // IMAGE_PX_PER_TOKEN) if image["width"] else 0
                 event.update(image)
             self._log(event)
-            if name == "done" and (payload.get("error") or {}).get("code") != DONE_ARGUMENT_CONFLICT:
+            done_data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+            blocked_done = done_data.get("acknowledged") is False and isinstance(done_data.get("check"), dict)
+            if name == "done" and (payload.get("error") or {}).get("code") != DONE_ARGUMENT_CONFLICT and not blocked_done:
                 self.done_called = True
                 self._record_done_answer(payload, args)
                 self.finish("done")

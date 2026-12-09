@@ -164,7 +164,11 @@ Finish the host task exactly once with a tagged result.
 {"result": {"answered": 308}}
 ```
 
-When an output schema is configured, `done` validates the shape and reports answer-format notes.
+When an output schema is configured, `done` validates the shape and reports answer-format notes. Pass optional `"check": true` to compare the result once with already returned evidence, active navigation state and row coverage; a mismatch returns correction guidance instead of acknowledging completion, and a later `done` always finishes.
+
+```json
+{"result": {"answered": 308}, "check": true}
+```
 
 ## Defaults and configuration
 

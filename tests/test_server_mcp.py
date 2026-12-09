@@ -338,6 +338,38 @@ def test_wait_for_and_done_validation(mcp_client, fixture_server):
     assert invalid["error"]["code"] == "invalid_result"
 
 
+def test_done_check_uses_fixture_evidence_and_blocks_once(fixture_server):
+    client = SyncMCP(extra_args=("--no-desktop",)).start()
+    try:
+        opened = call(client, "open", {"destination": f"{fixture_server}/cat.html"})
+        assert "error" not in opened, opened
+
+        grounded = call(client, "done", {"result": {"answered": "Alpha Headphones"}, "check": True})
+        assert grounded["data"]["acknowledged"] is True
+        assert grounded["data"]["check"] == {"ok": True}
+
+        rows = call(client, "read_rows", {"collection": "cards-1", "columns": ["Title"]})
+        assert "error" not in rows, rows
+        assert rows["data"]["coverage"]["complete"] is False
+        blocked = call(client, "done", {
+            "result": {"answered": ["Alpha Headphones", "Beta Earbuds"]},
+            "check": True,
+        })
+        assert blocked["data"]["acknowledged"] is False
+        assert blocked["data"]["check"]["ok"] is False
+        assert blocked["data"]["check"]["issues"][0]["kind"] == "incomplete_coverage"
+
+        second = call(client, "done", {
+            "result": {"answered": ["Alpha Headphones", "Beta Earbuds"]},
+            "check": True,
+        })
+        assert second["data"]["acknowledged"] is True
+        assert second["data"]["check"]["ok"] is False
+        assert second["data"]["check"]["enforced"] is False
+    finally:
+        client.close()
+
+
 def test_password_values_are_never_emitted(mcp_client, fixture_server):
     opened = open_page(mcp_client, f"{fixture_server}/collection_adversarial.html")
     surface = opened["surface"]

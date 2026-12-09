@@ -155,13 +155,19 @@ def test_noncompat_done_exposes_and_accepts_only_the_tagged_result() -> None:
     mcp, pool = build_mcp(core, profile="full")
     try:
         tool = next(tool for tool in asyncio.run(mcp.list_tools()) if tool.name == "done")
-        assert list(tool.inputSchema["properties"]) == ["result"]
+        assert list(tool.inputSchema["properties"]) == ["result", "check"]
+        assert tool.inputSchema["properties"]["check"]["type"] == "boolean"
         assert tool.inputSchema["required"] == ["result"]
         result = asyncio.run(mcp.call_tool("done", {"result": {"answered": "42"}}))
         blocks = result[0] if isinstance(result, tuple) else result
         payload = json.loads(blocks[0].text)
         assert "error" not in payload, payload
         assert payload["data"]["result"] == {"type": "answered", "value": "42"}
+        assert "check" not in payload["data"]
+        checked = asyncio.run(mcp.call_tool("done", {"result": {"completed": True}, "check": True}))
+        checked_blocks = checked[0] if isinstance(checked, tuple) else checked
+        checked_payload = json.loads(checked_blocks[0].text)
+        assert checked_payload["data"]["check"] == {"ok": True}
     finally:
         pool.shutdown()
         core.close()

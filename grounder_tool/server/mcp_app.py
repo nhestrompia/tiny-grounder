@@ -45,16 +45,16 @@ from grounder_tool.server.visual import ImageToolResult
 INSTRUCTIONS = (
     "Start with snapshot. Prefer visible links or destination paths over guessed URLs; missing pages return status=http_error. "
     "view={'sort':{'field':'Price','direction':'desc'},'filters':[...]} navigates and applies a view. "
-    "Open/act receipts are current state: use first_rows, refs, fields, view state and next; re-snapshot only for stale refs or missing data. "
+    "Open/act receipts are current: use first_rows, refs, fields, view state and next; re-snapshot only for stale refs/missing data. "
     "find(text) greps controls, navigation and rows; prefer its exact next_call. "
-    "act takes one action object or up to 16 batched actions. "
+    "act takes one action or up to 16 batched actions. "
     "Use read_rows for rows or one read-only SELECT. If coverage is incomplete and all rows are needed, rerun with scope='traverse'. Ranked retrieval: sort='-price' or [{'field':'price','direction':'desc'}] plus limit; ranked/limited reads use native site sort, else traverse. Plain reads stay visible. "
-    "Control refs are clickable by default; operations contain only non-default actions. read_rows is compact by default; pass detail=\"full\" for diagnostics. Refs are fail-closed: after stale_ref, call snapshot. "
-    "Finish with the done tool (the host may prefix its name) using result={\"answered\": value}; other tags are completed, blocked and not_found."
+    "Control refs clickable by default; operations contain only non-default actions. read_rows compact by default; pass detail=\"full\" for diagnostics. Refs are fail-closed: after stale_ref, call snapshot. "
+    "Finish with the done tool (the host may prefix its name) using result={\"answered\": value}; other tags are completed, blocked and not_found; check=true self-checks once."
 )
 
 _OMITTED = object()
-DONE_DESCRIPTION = "Finish with result tagged exactly once: {'answered': value}, {'completed': true}, {'blocked': reason}, or {'not_found': reason}."
+DONE_DESCRIPTION = "Finish with result tagged exactly once: {'answered': value}, {'completed': true}, {'blocked': reason}, or {'not_found': reason}. Set check=true to self-check once."
 DONE_COMPAT_DESCRIPTION = "Finish with tagged result. Legacy answer/schema are accepted only for compatibility; non-null answer and result must not conflict."
 ACTION_DESCRIPTION = (
     "Run action as one op object or actions as a batch of 1-16; batches stop at the first failure or target change. "
@@ -396,12 +396,15 @@ def build_mcp(
         args = {"script": script}
         return invoke("run", core.run, args, script)
 
-    def finish_done(result: Any, answer: Any = _OMITTED, schema: dict[str, Any] | None = None) -> str:
+    def finish_done(result: Any, answer: Any = _OMITTED, schema: dict[str, Any] | None = None, check: bool = False) -> str:
         effective_schema = schema if schema is not None else default_done_schema
         answer_supplied = answer is not _OMITTED
         answer_value = legacy_answer_value(answer, effective_schema) if answer_supplied else None
         answer_terminal = {"answered": answer_value}
-        args = {"result": None if result is _OMITTED else result, "schema": schema, "answer": None if answer is _OMITTED else answer}
+        args = {
+            "result": None if result is _OMITTED else result, "schema": schema,
+            "answer": None if answer is _OMITTED else answer, "check": check,
+        }
         result_supplied = result is not _OMITTED and result is not None
         if result_supplied and answer_supplied and answer is not None:
             try:
@@ -424,19 +427,21 @@ def build_mcp(
             terminal = answer_terminal
         else:
             terminal = {}
-        return invoke("done", core.done, args, terminal, effective_schema)
+        return invoke("done", core.done, args, terminal, effective_schema, check)
 
     def done(
         result: Annotated[dict[str, Any] | None, Field(default_factory=lambda: _OMITTED, description="Tagged outcome: answered, completed, blocked, or not_found.")],
+        check: bool = False,
     ) -> str:
-        return finish_done(result)
+        return finish_done(result, check=check)
 
     def done_compat(
         result: Annotated[dict[str, Any] | None, Field(default_factory=lambda: _OMITTED, description="Tagged outcome: answered, completed, blocked, or not_found.")],
         answer: Annotated[Any, Field(default_factory=lambda: _OMITTED, description="Legacy raw answer. Omit result.")],
         schema: dict[str, Any] | None = None,
+        check: bool = False,
     ) -> str:
-        return finish_done(result, answer, schema)
+        return finish_done(result, answer, schema, check)
 
     if compat_v1:
         tools = [

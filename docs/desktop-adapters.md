@@ -10,7 +10,7 @@ Web, AX, and UIA use the same MCP actions and reads. The server exposes native v
 - `screenshot(surface?, ref?, inline?)` — desktop only: capture exactly one registered window, or the element behind a ref, as PNG. Returns a private file path by default; `inline=true` inlines base64 only for images up to 64 KiB.
 - `ocr(surface?, ref?)` — desktop only on macOS: read text lines from the captured window with the bundled Vision helper. Not available on UIA.
 - `read_rows(collection, ...)` — typed row reads (visible preview by default) and aggregates (full-population traversal by default) with forgiving normalization: operator aliases (`=`, `==`, `!=`, `>=`, `<=`, `>`, `<`), measure `count`, and collection resolution by semantic name, label or unique kind. The normalized plan is echoed in the reply.
-- `done(result?)` — validate and acknowledge the terminal result.
+- `done(result?, check?)` — validate and acknowledge the terminal result; optional `check=true` performs at most one evidence/navigation/coverage self-check before acknowledgement.
 
 The legacy `surfaces/open/observe/find/act/wait_for/query/done` surface is registered only with the explicit `--compat-v1` server flag.
 
