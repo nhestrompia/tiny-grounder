@@ -1,23 +1,29 @@
 import json
+import os
+import re
 import sys
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
 from tools import canary
 from tools.canary import Attempt, Prepared, Target, Task, run_task, summarize
-from tools.canary_web import ACTIVE_IDS, load_configs, response_matches, route_matches, terminal_prompts
+from tools.canary_web import (
+    ACTIVE_IDS, HELDOUT_SELECTION_REASONS, HELDOUT_TASKS, TUNE_TASKS, load_configs, response_matches, route,
+    route_matches, terminal_prompts,
+)
 
 
 def test_task_registry_has_expanded_surface_slices():
     specs = canary.task_set()
-    assert len({task.id for task in specs}) == len(specs) == 30
-    assert sum(task.surface == "web" and task.status != "pending" for task in specs) == 10
+    assert len({task.id for task in specs}) == len(specs) == 50
+    assert sum(task.surface == "web" and task.status != "pending" for task in specs) == 30
     assert sum(task.surface == "macos" and task.status != "pending" for task in specs) == 15
     assert sum(task.surface == "windows" and task.status != "pending" for task in specs) == 5
     assert sum(task.status == "pending" for task in specs) == 0
     assert all(task.status == "not-live-verified" for task in specs if task.surface == "windows")
-    assert len(ACTIVE_IDS) == 5
+    assert len(ACTIVE_IDS) == 25
     ax_gap = {task.id for task in specs if task.ax_gap_slice}
     assert ax_gap == {
         "mac-fixture-icon-bold", "mac-fixture-icon-brush", "mac-fixture-icon-star", "mac-fixture-icon-tag",
@@ -27,6 +33,127 @@ def test_task_registry_has_expanded_surface_slices():
     assert {"mac-safari-bookmarks-sidebar", "mac-vscode-search-panel", "mac-finder-gallery-view"}.isdisjoint(
         task.id for task in specs
     )
+
+
+def test_webarena_task_groups_are_disjoint_and_stratified():
+    tune = {task.id for task in TUNE_TASKS}
+    heldout = {task.id for task in HELDOUT_TASKS}
+    assert tune == {"wa-25", "wa-43", "wa-204", "wa-238", "wa-269"}
+    assert len(heldout) == 20 and not tune & heldout
+    assert set(HELDOUT_SELECTION_REASONS) == heldout
+    assert "wa-793" not in heldout  # cart-changing objective; dev membership alone is not sufficient
+    assert not heldout & {"wa-25", "wa-121", "wa-241", "wa-289"}  # smoke-exposed development IDs
+    categories = [task.category for task in HELDOUT_TASKS]
+    assert {name: categories.count(name) for name in sorted(set(categories))} == {
+        "admin-grid": 4, "aggregation-sort": 5, "filter-heavy": 4, "navigation-url": 4, "string-answer": 3,
+    }
+    navigation = {"wa-274", "wa-284", "wa-300", "wa-325", "wa-704"}
+    sites_types = [(task.app, "navigate" if task.id in navigation else "retrieve") for task in HELDOUT_TASKS]
+    assert sum(site == "shopping-admin" and kind == "retrieve" for site, kind in sites_types) == 8
+    assert sum(site == "shopping" and kind == "retrieve" for site, kind in sites_types) == 7
+    assert sum(site == "shopping" and kind == "navigate" for site, kind in sites_types) == 4
+    assert sum(site == "shopping-admin" and kind == "navigate" for site, kind in sites_types) == 1
+
+
+def test_task_group_listing_is_offline_and_repeatable(capsys):
+    assert canary.main(["--list", "--task-group", "heldout"]) == 0
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert len(lines) == 20
+    assert all(line.split("\t")[1:3] == [task_group, category] for line, task_group, category in zip(
+        lines, ["heldout"] * 20, [task.category for task in HELDOUT_TASKS], strict=True,
+    ))
+    assert canary.main(["--list", "--task-group", "tune", "--task-group", "heldout"]) == 0
+    assert len(capsys.readouterr().out.strip().splitlines()) == 25
+    with pytest.raises(SystemExit):
+        canary.main(["--list", "--task-group", "heldout", "--task-group", "not-a-group"])
+
+
+def split_member_ids(path: Path, member: str) -> set[int]:
+    """Read one integer ID array from the frozen split manifest; never decode task records."""
+    match = re.search(rb'"' + member.encode() + rb'"\s*:\s*(\[[\d,\s]*\])', path.read_bytes())
+    if match is None:
+        raise ValueError(f"missing split member {member}")
+    return set(json.loads(match[1]))
+
+
+def provisioned_webarena_root() -> Path:
+    return Path(os.environ.get("CANARY_WEBARENA_ROOT", canary.REPO / "runs/webarena"))
+
+
+def test_heldout_ids_are_membership_checked_against_the_frozen_test_split():
+    split = provisioned_webarena_root() / "split/split.json"
+    if not split.is_file():
+        pytest.skip("requires the ignored frozen WebArena split manifest")
+    heldout = {int(task.id.removeprefix("wa-")) for task in HELDOUT_TASKS}
+    # Membership uses integer IDs only. No test-split task text, expected value, URL, or eval payload is decoded.
+    assert not heldout & split_member_ids(split, "test")
+    assert heldout <= split_member_ids(split, "dev") - split_member_ids(split, "pilot_exposed")
+
+
+def test_heldout_dry_run_selection_passes_verifier_controls_without_an_agent(tmp_path, monkeypatch, capsys):
+    from tools import canary_web
+
+    seen = []
+
+    @contextmanager
+    def setup(task, *_args, **_kwargs):
+        seen.append(task.id)
+        yield Prepared(
+            "prompt", lambda attempt: attempt.answer == "solved", lambda: Attempt(answer="solved"), "fake",
+        )
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("a dry run started an agent")
+
+    (tmp_path / "runs").mkdir()
+    monkeypatch.setattr(canary, "REPO", tmp_path)
+    monkeypatch.setattr(canary_web, "prepare_web", setup)
+    monkeypatch.setattr(canary, "run_arm", forbidden)
+    assert canary.main(["--dry-run", "--task-group", "heldout", "--webarena-root", str(tmp_path)]) == 0
+    assert seen == [task.id for task in HELDOUT_TASKS]
+    rows = [json.loads(line) for line in next(tmp_path.rglob("results.jsonl")).read_text().splitlines()]
+    task_rows = [row for row in rows if row["type"] == "task"]
+    assert len(task_rows) == 20
+    assert all(row["status"] == "passed" and row["mode"] == "dry-run" for row in task_rows)
+    assert {row["task_group"] for row in task_rows} == {"heldout"}
+    assert not any(row.get("agent") for row in task_rows)
+
+
+def test_heldout_verifier_controls_match_their_development_configs_offline():
+    root = provisioned_webarena_root()
+    if not (root / "webarena-verified/assets/dataset/webarena-verified.json").is_file():
+        pytest.skip("requires the ignored WebArena-Verified development dataset")
+    from tools.webarena import resolve
+
+    ids = {int(task.id.removeprefix("wa-")) for task in HELDOUT_TASKS}
+    configs = load_configs(root, ids)
+    assert len(configs) == 20
+    assert len({str(config["intent_template_id"]) for config in configs.values()}) == 20
+    for tid, config in configs.items():
+        evaluator, *navigation = config["eval"]
+        expected_url = route(navigation[0]) if navigation else ""
+        ignored = (navigation[0].get("ignored_query_params_patterns") or []) if navigation else []
+
+        def verify(attempt):
+            return response_matches(attempt, evaluator) and (
+                not expected_url or route_matches(attempt.final_url, expected_url, ignored)
+            )
+
+        oracle = Attempt(
+            answer=dict(evaluator["expected"]), final_url=expected_url or resolve(config["start_urls"][0]), done=True,
+        )
+        kind = evaluator["expected"]["task_type"]
+        negative = {
+            "task_type": kind, "status": "SUCCESS",
+            "retrieved_data": None if expected_url else [], "error_details": None,
+        }
+        start = Attempt(answer=negative, final_url=resolve(config["start_urls"][0]), done=True)
+        assert verify(oracle), tid
+        assert not verify(start), tid
+        for check in navigation:
+            assert str(check["expected"].get("http_method", "GET")).upper() == "GET"
+            assert check["expected"].get("post_data") is None
+            assert check["expected"].get("event_type") != "modification"
 
 
 def test_fixture_icon_declared_labels_are_safe_and_truly_unnamed():
@@ -370,6 +497,82 @@ def test_web_arm_reads_cli_usage_and_server_receipt_without_launching_a_cli(tmp_
     assert (attempt.screenshot_calls, attempt.screenshot_image_bytes, attempt.screenshot_tokens_est) == (2, 4096, 1180)
 
 
+def synthetic_claude_stdout(calls: list[tuple[str, str, str, bool]]) -> str:
+    events = [{"type": "system", "subtype": "init", "tools": ["mcp__ui__open", "mcp__ui__done"]}]
+    for call_id, name, result, is_error in calls:
+        events.append({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": call_id, "name": name, "input": {}},
+        ]}})
+        result_event = {"type": "tool_result", "tool_use_id": call_id, "content": result}
+        if is_error:
+            result_event["is_error"] = True
+        events.append({"type": "user", "message": {"content": [result_event]}})
+    events.append({"type": "result", "is_error": False, "num_turns": 2,
+                   "usage": {"input_tokens": 10, "output_tokens": 2}})
+    return "\n".join(json.dumps(event) for event in events)
+
+
+def run_synthetic_claude(tmp_path, monkeypatch, stdout: str):
+    from demo import cli_bench
+
+    def fake_agent(_command, _cwd, _timeout, _env, log):
+        log.write_text(json.dumps({
+            "type": "summary", "done_called": True, "answer_ok": True, "calls": 2, "answer": "correct",
+        }), encoding="utf-8")
+        return stdout, "", 0, False
+
+    monkeypatch.setattr(cli_bench, "run_agent", fake_agent)
+    verified = []
+
+    @contextmanager
+    def setup(_):
+        def verify(attempt):
+            verified.append(attempt)
+            return attempt.answer == "correct"
+
+        yield Prepared("prompt", verify, lambda: Attempt(), "fake", start_url="http://localhost:7770/")
+
+    def runner(task, ready):
+        return canary.run_arm(task, ready, arm="tiny-grounder", agent=cli_bench.parse_agent("claude:fake"),
+                              out=tmp_path, timeout=1, max_calls=5)
+
+    row = run_task(Task("task", "web", "fake", "fake"), setup, runner, "tiny-grounder")
+    return row, verified
+
+
+def test_claude_host_rejected_tool_is_not_foreign_and_verification_runs(tmp_path, monkeypatch):
+    stdout = synthetic_claude_stdout([
+        ("bad", "open", "<tool_use_error>Error: No such tool available: open</tool_use_error>", True),
+        ("good", "mcp__ui__open", "ok", False),
+        ("done", "mcp__ui__done", "ok", False),
+    ])
+    row, verified = run_synthetic_claude(tmp_path, monkeypatch, stdout)
+    assert row["status"] == "passed"
+    assert row["verified_success"] is True
+    assert row["foreign_tools"] == ()
+    assert row["rejected_tool_names"] == ("open",)
+    assert len(verified) == 1
+
+
+def test_executed_foreign_tool_stays_invalid_but_verified_state_is_kept(tmp_path, monkeypatch):
+    stdout = synthetic_claude_stdout([
+        ("foreign", "Bash", "executed", False),
+        ("done", "mcp__ui__done", "ok", False),
+    ])
+    row, verified = run_synthetic_claude(tmp_path, monkeypatch, stdout)
+    assert row["status"] == "invalid"
+    assert row["verified_success"] is True
+    assert row["foreign_tools"] == ("Bash",)
+    assert row["rejected_tool_names"] == ()
+    assert row["failure_class"] == "harness or isolation"
+    assert row["failure_class_source"] == "deterministic"
+    assert row["input_tokens_per_success"] is None
+    assert row["verification_error"] is None
+    assert len(verified) == 1
+    totals = summarize([row], "tiny-grounder")
+    assert (totals["attempts"], totals["invalid_attempts"], totals["verified_successes"]) == (0, 1, 0)
+
+
 def test_loader_never_decodes_unselected_records_or_locked_split(tmp_path):
     split = tmp_path / "split"
     dataset = tmp_path / "webarena-verified/assets/dataset"
@@ -428,6 +631,44 @@ def test_summary_accounts_for_screenshot_tokens_and_new_failure_classes():
     assert summary["screenshot_tokens_est"] == 800
     assert summary["failure_classes"]["macos:ax-gap"]["missing structure (absent from AX)"] == 1
     assert "unnamed control" in summary["failure_classes"]["macos:ax-gap"]
+
+
+def test_wilson_interval_reference_values_and_edges():
+    low, high = canary.wilson_interval(1, 4)
+    assert low == pytest.approx(0.04558726080970055)
+    assert high == pytest.approx(0.6993581574175981)
+    assert canary.wilson_interval(0, 5) == (0.0, pytest.approx(0.43448246478317476))
+    assert canary.wilson_interval(5, 5) == (pytest.approx(0.5655175352168251), 1.0)
+    assert canary.wilson_interval(0, 0) == (None, None)
+
+
+def test_summary_reports_wilson_intervals_per_task_group():
+    def row(group, success, status=None):
+        return {
+            "mode": "agent", "status": status or ("passed" if success else "failed"), "surface": "web",
+            "ax_gap_slice": False, "verified_success": success, "input_tokens": 10, "wall_seconds": 1.0,
+            "failure_class": None, "task_group": group,
+        }
+
+    rows = [row("tune", True), row("tune", False), row("tune", False), row("tune", False)]
+    rows += [row("heldout", True), row("heldout", True), row("heldout", False)]
+    rows.append({**row("heldout", False), "status": "invalid", "verified_success": False})
+    summary = summarize(rows, "tiny-grounder")
+    assert summary["attempts"] == 7
+    assert summary["invalid_attempts"] == 1
+    assert summary["wilson95"] == {
+        "low": pytest.approx(canary.wilson_interval(3, 7)[0]),
+        "high": pytest.approx(canary.wilson_interval(3, 7)[1]),
+    }
+    tune = summary["by_task_group"]["tune"]
+    assert (tune["attempts"], tune["verified_successes"], tune["valid_failures"]) == (4, 1, 3)
+    assert tune["success_rate"] == 0.25
+    assert tune["wilson95"]["low"] == pytest.approx(0.04558726080970055)
+    assert tune["wilson95"]["high"] == pytest.approx(0.6993581574175981)
+    heldout = summary["by_task_group"]["heldout"]
+    assert (heldout["attempts"], heldout["verified_successes"], heldout["valid_failures"]) == (3, 2, 1)
+    assert heldout["wilson95"]["low"] == pytest.approx(canary.wilson_interval(2, 3)[0])
+
 
 
 def test_native_ax_diagnostic_is_machine_readable_raw_json(tmp_path, monkeypatch):
