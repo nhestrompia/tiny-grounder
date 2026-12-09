@@ -1041,13 +1041,48 @@
   }
 
   function totalFromText(text) {
-    let m = text.match(/Items\s+\d[\d,]*\s*[-–]\s*\d[\d,]*\s+of\s+(\d[\d,]*)/i);
-    if (m) return { total: parseInt(m[1].replace(/,/g, ""), 10), label: m[0] };
-    m = text.match(/(\d[\d,]*)\s+records\s+found/i);
-    if (m) return { total: parseInt(m[1].replace(/,/g, ""), 10), label: m[0] };
-    m = text.match(/\bof\s+(\d[\d,]*)\s+items\b/i);
-    if (m) return { total: parseInt(m[1].replace(/,/g, ""), 10), label: m[0] };
-    return { total: null, label: "" };
+    const number = "\\d[\\d,]*";
+    let m = text.match(new RegExp(`\\b(${number})\\s*(?:[-–]|\\bto\\b)\\s*(${number})\\s+of\\s+(${number})(?:\\s+total)?`, "i"));
+    if (m) {
+      const first = parseInt(m[1].replace(/,/g, ""), 10);
+      const last = parseInt(m[2].replace(/,/g, ""), 10);
+      return {
+        total: parseInt(m[3].replace(/,/g, ""), 10),
+        label: m[0],
+        page_size: Math.max(0, last - first + 1) || null,
+      };
+    }
+    m = text.match(/(\d[\d,]*)\s+(?:records\s+found|total\s+(?:items|records|results|entries))/i);
+    if (m) return { total: parseInt(m[1].replace(/,/g, ""), 10), label: m[0], page_size: null };
+    m = text.match(/\bof\s+(\d[\d,]*)\s+(?:items|results|entries)\b/i);
+    if (m) return { total: parseInt(m[1].replace(/,/g, ""), 10), label: m[0], page_size: null };
+    return { total: null, label: "", page_size: null };
+  }
+
+  function limiterControl(scope, idByNode) {
+    for (const select of scope.querySelectorAll ? scope.querySelectorAll("select") : []) {
+      if (!isVisible(select)) continue;
+      const labels = select.labels ? [...select.labels].map((label) => nodeText(label)).join(" ") : "";
+      const context = `${flat(select.getAttribute("aria-label"))} ${flat(select.getAttribute("title"))} ${labels} ${nodeText(select.parentElement)}`;
+      if (!/\bper\s+page\b|\bitems?\s+per\s+page\b/i.test(context)) continue;
+      const option = select.selectedOptions && select.selectedOptions[0];
+      const value = flat(option ? option.textContent : select.value);
+      const refs = refsIn(select, idByNode);
+      return {
+        ref: refs.length ? refs[0] : null,
+        label: "Items per page",
+        value: clip(value, 30),
+        page_size: parseInt(value, 10) || null,
+      };
+    }
+    return null;
+  }
+
+  function publicPager(pager) {
+    const out = { next_ref: pager.next_ref, prev_ref: pager.prev_ref, page_label: pager.page_label };
+    if (pager.page_size) out.page_size = pager.page_size;
+    if (pager.limiter) out.limiter = pager.limiter;
+    return out;
   }
 
   function pagerControl(scope, direction, idByNode) {
@@ -1080,14 +1115,17 @@
     const total = totalFromText(nodeText(scope));
     const next = pagerControl(scope, "next", idByNode);
     const prev = pagerControl(scope, "prev", idByNode);
-    let evidence = { next_ref: null, prev_ref: null, page_label: "", total: null };
+    let evidence = { next_ref: null, prev_ref: null, page_label: "", total: null, page_size: null, limiter: null };
     if (total.total !== null || next !== null || prev !== null) {
       const current = scope.querySelector(".current,[aria-current=page],.pages-item-current");
+      const limiter = limiterControl(scope, idByNode);
       evidence = {
         next_ref: next,
         prev_ref: prev,
         page_label: clip(nodeText(current) || total.label, 80),
         total: total.total,
+        page_size: total.page_size || (limiter && limiter.page_size) || null,
+        limiter,
       };
     }
     pagerEvidenceCache.set(scope, evidence);
@@ -1424,7 +1462,7 @@
         complete: loading ? false : empty ? true : !truncated && (pager.total !== null ? outRows.length >= pager.total : pager.next_ref === null),
         state: loading ? "loading" : empty ? "empty" : "loaded",
       },
-      pager: { next_ref: pager.next_ref, prev_ref: pager.prev_ref, page_label: pager.page_label },
+      pager: publicPager(pager),
       sort: fs.sort,
       filter: fs.filter,
     };
@@ -1961,7 +1999,7 @@
             complete: loading ? false : !truncated && (pager.total !== null ? rows.length >= pager.total : pager.next_ref === null),
             state: loading ? "loading" : "loaded",
           },
-          pager: { next_ref: pager.next_ref, prev_ref: pager.prev_ref, page_label: pager.page_label },
+          pager: publicPager(pager),
           sort: fs.sort,
           filter: fs.filter,
         });
@@ -2046,6 +2084,134 @@
       sort: "",
       filter: "",
     }];
+  }
+
+  function syntheticTextNode(doc, text) {
+    const node = doc.createElement("span");
+    node.textContent = text;
+    return node;
+  }
+
+  function removeNodes(root, selector) {
+    for (const node of [...root.querySelectorAll(selector)]) node.remove();
+  }
+
+  function textEntries(root) {
+    const clone = root.cloneNode(true);
+    removeNodes(clone, 'script,style,nav,header,footer,form,input,select,button,table,[role="table"],[role="grid"]');
+    for (const br of [...clone.querySelectorAll("br")]) br.replaceWith(root.ownerDocument.createTextNode("\n"));
+    const raw = clone.innerText !== undefined ? clone.innerText : clone.textContent;
+    const lines = String(raw || "").split(/\n+/).map((line) => flat(line)).filter(Boolean);
+    const entries = [];
+    const doc = root.ownerDocument;
+    for (const line of lines) {
+      const match = line.match(/^([^:]{2,64}):\s*(.{1,260})$/);
+      if (!match) continue;
+      entries.push([
+        syntheticTextNode(doc, match[1].trim()),
+        syntheticTextNode(doc, match[2].trim()),
+      ]);
+      if (entries.length >= 12) break;
+    }
+    return entries;
+  }
+
+  function labeledBodyEntries(root) {
+    if (!root.querySelector) return [];
+    const labelNode = root.querySelector([
+      ':scope > h1', ':scope > h2', ':scope > h3', ':scope > h4',
+      ':scope > .title', ':scope > .block-title', ':scope > .box-title',
+      ':scope > [class*="title"]', ':scope > strong', ':scope > b',
+    ].join(","));
+    const label = labelNode ? clip(nodeText(labelNode), 80) : "";
+    if (!label) return [];
+    const clone = root.cloneNode(true);
+    removeNodes(clone, 'script,style,nav,header,footer,form,input,select,button,table,[role="table"],[role="grid"],dl');
+    for (const br of [...clone.querySelectorAll("br")]) br.replaceWith(root.ownerDocument.createTextNode("\n"));
+    const cloneLabel = clone.querySelector('h1,h2,h3,h4,.title,.block-title,.box-title,[class*="title"],strong,b');
+    if (cloneLabel) cloneLabel.remove();
+    const text = clip(clone.innerText !== undefined ? clone.innerText : clone.textContent, 320);
+    if (!text || text === label || text.length < 8) return [];
+    return [[syntheticTextNode(root.ownerDocument, label), syntheticTextNode(root.ownerDocument, text)]];
+  }
+
+  function detailKeyValueCollections(idByNode, truncated) {
+    const out = [];
+    const seen = new Set();
+    const addCollection = (root, entries, preferredLabel = "", suffix = "") => {
+      if (!entries.length || out.length >= 8) return;
+      const signature = entries.map(([name, value]) => `${flat(name.textContent)}=${flat(value.textContent)}`).join("|");
+      if (!signature || seen.has(signature)) return;
+      seen.add(signature);
+      const label = preferredLabel || labelForCollection(root) || "Details";
+      out.push(keyValueCollection(root, out.length + 1, entries, truncated, label, suffix || `-detail-${out.length + 1}`));
+    };
+
+    const componentSelector = '[class*="box"],[class*="method"]';
+    const groupedEntries = new Map();
+    for (const root of document.querySelectorAll(componentSelector)) {
+      if (!isVisible(root) || root.closest('table,[role="table"],[role="grid"],dl')) continue;
+      if (root.querySelector('table,[role="table"],[role="grid"]')) continue;
+      const entries = labeledBodyEntries(root);
+      const parent = root.parentElement;
+      const context = [
+        root.className, root.getAttribute("aria-label"), entries.length ? flat(entries[0][0].textContent) : "",
+        parent && parent.className, parent && parent.getAttribute("aria-label"), parent && labelForCollection(parent),
+      ].join(" ");
+      if (!/\border\b|\baccount\b|address|shipping|billing|payment|customer|detail|summary|information/i.test(context)) continue;
+      const container = root.parentElement;
+      if (container && entries.length && container.querySelectorAll(componentSelector).length >= 2) {
+        if (!groupedEntries.has(container)) groupedEntries.set(container, []);
+        groupedEntries.get(container).push(...entries);
+      } else {
+        addCollection(root, entries);
+      }
+    }
+    for (const [container, entries] of groupedEntries) addCollection(container, entries.slice(0, 12));
+
+    const selector = [
+      'section[aria-label]', 'article[aria-label]', 'aside[aria-label]',
+      '[aria-label*="detail" i]', '[aria-label*="summary" i]', '[aria-label*="information" i]', '[aria-label*="address" i]',
+      '[class*="detail"]', '[class*="summary"]', '[class*="information"]', '[class*="address"]',
+      'address',
+    ].join(",");
+    for (const root of document.querySelectorAll(selector)) {
+      if (!isVisible(root) || root.closest('table,[role="table"],[role="grid"],dl')) continue;
+      if (root.querySelector('table,[role="table"],[role="grid"]')) continue;
+      if (root.querySelectorAll(componentSelector).length >= 2) continue;
+      const rect = root.getBoundingClientRect();
+      if (!rect.width || !rect.height || rect.height > Math.max(500, vh * 0.9)) continue;
+      const text = clip(root.innerText !== undefined ? root.innerText : root.textContent, 600);
+      if (text.length < 12 || text.length > 600) continue;
+      let entries = textEntries(root);
+      if (!entries.length) entries = labeledBodyEntries(root);
+      addCollection(root, entries);
+    }
+
+    if (out.length) {
+      const facts = [];
+      const doc = document;
+      const main = doc.querySelector("main") || doc.body;
+      const statusNode = [...main.querySelectorAll('[class*="status"],[class*="state"]')].find((node) => !node.closest('table,[role="table"],[role="grid"]'));
+      const status = statusNode ? clip(nodeText(statusNode), 60) : "";
+      if (status && status.length <= 40) {
+        facts.push([syntheticTextNode(doc, "Status"), syntheticTextNode(doc, status)]);
+      }
+      const factRoot = main.cloneNode(true);
+      removeNodes(factRoot, 'table,[role="table"],[role="grid"],nav,script,style');
+      const timeNode = [...factRoot.querySelectorAll("time[datetime]")][0];
+      let dateText = timeNode ? clip(nodeText(timeNode) || timeNode.getAttribute("datetime"), 80) : "";
+      if (!dateText) {
+        const dateMatch = flat(factRoot.innerText || factRoot.textContent).match(/\b(?:\d{1,2}\/\d{1,2}\/\d{2,4}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},\s+\d{4})\b/i);
+        if (dateMatch) dateText = dateMatch[0];
+      }
+      if (dateText) facts.push([syntheticTextNode(doc, "Date"), syntheticTextNode(doc, dateText)]);
+      const heading = main.querySelector("h1") || doc.querySelector("h1");
+      const headingText = heading ? clip(nodeText(heading), 100) : "";
+      if (headingText) facts.push([syntheticTextNode(doc, "Heading"), syntheticTextNode(doc, headingText)]);
+      if (facts.length >= 2) addCollection(main, facts, "Page details", "-page-details");
+    }
+    return out;
   }
 
   function dedupeCollections(collections) {
@@ -2197,12 +2363,19 @@
   } catch (e) {
     semanticLists = { collections: [], claimed: new Set() };
   }
+  let detailKeyValues = [];
+  try {
+    detailKeyValues = detailKeyValueCollections(idByNode, truncated);
+  } catch (e) {
+    detailKeyValues = [];
+  }
   let collections = tableCollections;
   try {
     collections = dedupeCollections([
       ...tableCollections,
       ...detectCardCollections(idByNode, truncated, semanticLists.claimed),
       ...detectStarRadioCollections(idByNode, truncated),
+      ...detailKeyValues,
     ]);
   } catch (e) {
     collections = tableCollections;

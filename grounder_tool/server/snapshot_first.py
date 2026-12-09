@@ -90,6 +90,30 @@ def _same_url(observed: str, requested: str) -> bool:
     return (a.scheme, a.netloc, a.path.rstrip("/"), a_query) == (b.scheme, b.netloc, b.path.rstrip("/"), b_query)
 
 
+def key_value_receipts(collections: list[Any], exclude_id: str = "") -> dict[str, Any]:
+    def sort_key(collection: Any) -> int:
+        return 1 if str(collection.label or "").endswith(" Totals") else 0
+
+    out: dict[str, Any] = {}
+    candidates = sorted(
+        (item for item in collections if item.kind == "key_value" and item.id != exclude_id),
+        key=sort_key,
+    )
+    for collection in candidates:
+        if len(out) >= 3:
+            break
+        fields: dict[str, str] = {}
+        for row in collection.rows[:5]:
+            field = next((cell for cell in row.cells if cell.column == "field"), None)
+            value = next((cell for cell in row.cells if cell.column == "value"), None)
+            if field is None or value is None or not field.text or field.text in fields:
+                continue
+            fields[receipt_label(field.text, 48)] = receipt_label(value.text, 120)
+        if fields:
+            out[receipt_label(collection.label or collection.id, 48)] = fields
+    return out
+
+
 class SnapshotOperationsMixin:
     """Primary five-tool API. These methods share storage, revision and traversal invariants with the core."""
 
@@ -291,6 +315,8 @@ class SnapshotOperationsMixin:
             summary["first_rows"] = first_rows
         if headers := receipt_headers(chosen):
             summary["headers"] = headers
+        if key_values := key_value_receipts(page.collections, chosen.id):
+            summary["key_values"] = key_values
         return summary, first_rows[0] if first_rows else summary.get("sample_row")
 
     @staticmethod

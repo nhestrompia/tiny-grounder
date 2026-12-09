@@ -1,0 +1,20 @@
+<!doctype html><meta charset="utf-8"><title>Order history fixture page 2</title>
+<style>body{font:16px sans-serif;margin:16px}table{border-collapse:collapse;width:100%;margin:12px 0}td,th{border:1px solid #ddd;padding:6px;text-align:left}.toolbar{display:flex;gap:24px;align-items:center;margin:10px 0}.pages a,.pages span{margin:4px}.limiter label{margin-right:4px}.nav a{margin-right:12px}</style>
+<body><nav class="nav" aria-label="Account"><a href="/account">Account Dashboard</a><a href="/orders" aria-current="page">My Orders</a><a href="/addresses">Address Book</a></nav>
+<main><h1>My Orders</h1>
+<div class="toolbar toolbar-orders">
+  <p class="toolbar-amount"><span>Items <span class="toolbar-number">5</span> to <span class="toolbar-number">8</span> of <span class="toolbar-number">9</span> total</span></p>
+  <div class="limiter"><label for="limiter">Show</label><select id="limiter" name="limiter" aria-label="Items per page"><option value="4" selected>4</option><option value="8">8</option><option value="16">16</option></select><span>per page</span></div>
+  <div class="pages"><ul class="items pages-items"><li class="item pages-item-previous"><a class="action previous" href="/orders?p=1" title="Previous"><span>Previous</span></a></li><li class="item"><a href="/orders?p=1">1</a></li><li class="item current"><span>2</span></li><li class="item"><a href="/orders?p=3">3</a></li><li class="item pages-item-next"><a class="action next" href="/orders?p=3" title="Next"><span>Next</span></a></li></ul></div>
+</div>
+<div class="table-wrapper orders-history">
+<table class="data table table-order-items history" id="my-orders-table">
+<caption class="table-caption">Orders</caption>
+<thead><tr><th class="col id">Order #</th><th class="col date">Date</th><th class="col shipping">Ship To</th><th class="col total">Order Total</th><th class="col status">Status</th><th class="col actions">Action</th></tr></thead>
+<tbody>
+<tr><td data-th="Order #" class="col id">100000005</td><td data-th="Date" class="col date">12/18/23</td><td data-th="Ship To" class="col shipping">Avery Stone</td><td data-th="Order Total" class="col total">$64.00</td><td data-th="Status" class="col status">Complete</td><td data-th="Action" class="col actions"><a class="action view" href="/orders/100000005"><span>View Order</span></a></td></tr>
+<tr><td data-th="Order #" class="col id">100000004</td><td data-th="Date" class="col date">Nov 3, 2023</td><td data-th="Ship To" class="col shipping">Avery Stone</td><td data-th="Order Total" class="col total">$28.50</td><td data-th="Status" class="col status">Processing</td><td data-th="Action" class="col actions"><a class="action view" href="/orders/100000004"><span>View Order</span></a></td></tr>
+<tr><td data-th="Order #" class="col id">100000003</td><td data-th="Date" class="col date">10/14/23</td><td data-th="Ship To" class="col shipping">Avery Stone</td><td data-th="Order Total" class="col total">$49.28</td><td data-th="Status" class="col status">Complete</td><td data-th="Action" class="col actions"><a class="action view" href="/orders/100000003"><span>View Order</span></a></td></tr>
+<tr><td data-th="Order #" class="col id">100000002</td><td data-th="Date" class="col date">9/1/23</td><td data-th="Ship To" class="col shipping">Avery Stone</td><td data-th="Order Total" class="col total">$22.00</td><td data-th="Status" class="col status">Complete</td><td data-th="Action" class="col actions"><a class="action view" href="/orders/100000002"><span>View Order</span></a></td></tr>
+</tbody></table></div>
+</main></body>

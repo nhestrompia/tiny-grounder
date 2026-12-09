@@ -48,7 +48,7 @@ INSTRUCTIONS = (
     "Open/act receipts are current: use first_rows, refs, fields, view state and next; re-snapshot only for stale refs/missing data. "
     "find(text) greps controls, navigation and rows; prefer its exact next_call. "
     "act takes one action or up to 16 batched actions. "
-    "Use read_rows for rows or one read-only SELECT. If coverage is incomplete and all rows are needed, rerun with scope='traverse'. Ranked retrieval: sort='-price' or [{'field':'price','direction':'desc'}] plus limit; ranked/limited reads use native site sort, else traverse. Plain reads stay visible. "
+    "Use read_rows for rows/SELECT; scope='traverse' reads all pages. Ranked reads use sort='-price' plus limit. In run, lookupRows(parent,parentOptions,detail,{where},{budget}) finds item rows across linked detail pages; it is bounded and reports partial coverage. "
     "Control refs clickable by default; operations contain only non-default actions. read_rows detail=\"full\" adds diagnostics. Refs are fail-closed: after stale_ref, call snapshot. "
     "Finish with the done tool (the host may prefix its name) using result={\"answered\": value}; other tags are completed, blocked and not_found; for navigate/reach-a-page tasks pass check=true."
 )
@@ -460,8 +460,8 @@ def build_mcp(
             (open_destination, "open", "Open a URL/app/window/path; prefer visible paths over guessed URLs. Optional view applies sort/filter."),
             (find_text, "find", "Grep controls/navigation/rows; returns refs/handles and next call. Example: find(text='orders')"),
             (act_inferred_ref, "act", ACTION_DESCRIPTION),
-            (read_rows, "read_rows", "Read/filter/sort/aggregate rows or one read-only SELECT. scope='traverse' reads all pages."),
-            (run_code, "run", "Run sandboxed async JS with open/snapshot/rows/fetchRows/checkpoint/timeLeft, fill-only act and read-only evaluate."),
+            (read_rows, "read_rows", "Read/filter/sort/aggregate rows or one read-only SELECT. scope='traverse' reads all pages; row_links expose detail hrefs/next_call."),
+            (run_code, "run", "Run sandboxed async JS with open/snapshot/rows/fetchRows/lookupRows/checkpoint/timeLeft, fill-only act and read-only evaluate. lookupRows(parent,parentOptions,detail,{where},{budget}) scans linked detail pages within budget and reports partial coverage."),
             (done, "done", DONE_DESCRIPTION),
         ]
     from grounder_tool.server.adapter import DesktopAdapter

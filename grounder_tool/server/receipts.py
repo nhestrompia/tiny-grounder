@@ -63,6 +63,7 @@ def slim_collection(collection: dict[str, Any] | None) -> dict[str, Any] | None:
         "complete": collection.get("complete", coverage.get("complete")),
         "fields": fields,
         **({"headers": collection["headers"]} if collection.get("headers") else {}),
+        "key_values": collection.get("key_values"),
         "sample_refs": sample_refs[:2],
         "first_rows": first_rows,
     })
