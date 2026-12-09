@@ -12,8 +12,6 @@ import re
 import time
 from typing import Any
 
-import quickjs
-
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.static_fetch import fetch_rows
 from grounder_tool.server.static_population import DEFAULT_POPULATION_TIME_BUDGET_SECONDS
@@ -472,6 +470,8 @@ def _evaluate_child_script(context: Any, script: str, started: float) -> dict[st
 def _sandbox_child(connection: Any, script: str, runtime_seconds: float) -> None:
     """Run the interpreter in a short-lived process so pure-JS infinite loops are terminable."""
     try:
+        import quickjs
+
         context = quickjs.Context()
         context.set_memory_limit(MEMORY_LIMIT_BYTES)
         context.set_max_stack_size(STACK_LIMIT_BYTES)

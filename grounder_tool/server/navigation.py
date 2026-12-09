@@ -496,27 +496,36 @@ class DestinationNavigator:
         latest = self.extract(state)
         started = time.monotonic()
         last_signature = state_signature(latest, navigation_edges(latest, state))
+        adapter_settled = bool(getattr(self.adapter_for(state), "settled_after_dispatch", False))
+
+        def content_ready(page: Page, elapsed: float) -> bool:
+            populated_collection = any(collection.rows or collection.coverage.get("state") not in {"", "empty"} for collection in page.collections)
+            return not require_content or bool(page.title and populated_collection) or elapsed >= 5.0
+
+        def loading(page: Page) -> bool:
+            return any(c.coverage.get("state") == "loading" for c in page.collections)
+
+        if adapter_settled and not loading(latest) and content_ready(latest, 0.0):
+            return latest
 
         def settled_or_changed() -> Page | None:
             nonlocal latest, last_signature
             elapsed = time.monotonic() - started
-            if elapsed < 0.25:
+            if not adapter_settled and elapsed < 0.25:
                 return None
             latest = self.extract(state)
             edges = navigation_edges(latest, state)
             signature = state_signature(latest, edges)
-            loading = any(c.coverage.get("state") == "loading" for c in latest.collections)
-            if loading:
+            if loading(latest):
                 last_signature = signature
                 return None
             changed = signature != before_signature
             if not changed:
-                return latest if elapsed >= 0.25 else None
-            populated_collection = any(collection.rows or collection.coverage.get("state") not in {"", "empty"} for collection in latest.collections)
-            content_ready = not require_content or bool(latest.title and populated_collection) or elapsed >= 5.0
-            stable = signature == last_signature and elapsed >= 0.25
+                return latest if adapter_settled or elapsed >= 0.25 else None
+            ready = content_ready(latest, elapsed)
+            stable = adapter_settled or (signature == last_signature and elapsed >= 0.25)
             last_signature = signature
-            return latest if content_ready and stable else None
+            return latest if ready and stable else None
 
         return wait_until(settled_or_changed, POST_DISPATCH_TIMEOUT_SECONDS, interval=0.1) or latest
 

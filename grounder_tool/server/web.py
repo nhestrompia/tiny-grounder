@@ -13,19 +13,62 @@ from pathlib import Path
 from typing import Any, ClassVar
 from urllib.parse import urlparse
 
-from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import sync_playwright
-
 from grounder.extract.web import EXTRACTOR_INIT_JS, extract_page_sync
 from grounder.records import Page
 from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.safety import SafetyPolicy
 from grounder_tool.server.netlog import NetLog
-from grounder_tool.server.static_http import fetch_html_documents
 from grounder_tool.server.web_js import META_JS, NODE_PROBE_JS, NODE_STATE_JS, STATIC_PARSE_COLLECTIONS_JS
 
 VIEWPORT = {"width": 1280, "height": 800}
 NAV_TIMEOUT_MS = 30_000
+
+sync_playwright = None
+PlaywrightError = Exception
+
+
+def _playwright_api() -> None:
+    global sync_playwright, PlaywrightError
+    if sync_playwright is None:
+        from playwright.sync_api import Error as error_type
+        from playwright.sync_api import sync_playwright as playwright_factory
+
+        sync_playwright = playwright_factory
+        PlaywrightError = error_type
+
+
+MUTATION_TRACKER_INIT_JS = r"""
+(() => {
+  if (window.__grounderMutationState) return;
+  const state = { count: 0, last: 0 };
+  window.__grounderMutationState = state;
+  const mark = () => { state.count += 1; state.last = performance.now(); };
+  try {
+    new MutationObserver(mark).observe(document, {
+      subtree: true, childList: true, attributes: true, characterData: true,
+    });
+  } catch (e) {}
+})();
+"""
+
+DOM_QUIESCENCE_JS = r"""
+({ capMs, quietMs }) => new Promise((resolve) => {
+  const state = window.__grounderMutationState || { count: 0, last: 0 };
+  const startCount = state.count;
+  const started = performance.now();
+  const check = () => {
+    const now = performance.now();
+    const quietSince = Math.max(started, state.last || 0);
+    const elapsed = now - started;
+    if (now - quietSince >= quietMs || elapsed >= capMs) {
+      resolve({ elapsedMs: elapsed, mutations: state.count - startCount, capped: elapsed >= capMs && now - quietSince < quietMs });
+      return;
+    }
+    setTimeout(check, Math.min(8, Math.max(1, quietMs - (now - quietSince))));
+  };
+  check();
+})
+"""
 
 WEB_CAPABILITIES: dict[str, bool] = {
     "surfaces": True,
@@ -62,6 +105,8 @@ class WebAdapter:
     name = "web"
     capabilities: ClassVar[dict[str, bool]] = dict(WEB_CAPABILITIES)
     capability_notes: ClassVar[dict[str, str]] = dict(CAPABILITY_NOTES)
+    settled_after_open = True
+    settled_after_dispatch = True
 
     def __init__(
         self,
@@ -97,6 +142,7 @@ class WebAdapter:
     def _ensure_browser(self) -> None:
         if self._context is not None:
             return
+        _playwright_api()
         self._playwright = sync_playwright().start()
         try:
             self._browser = self._playwright.chromium.launch(headless=self.headless)
@@ -104,7 +150,7 @@ class WebAdapter:
             if self.storage_state:
                 kwargs["storage_state"] = self.storage_state
             self._context = self._browser.new_context(**kwargs)
-            self._context.add_init_script(EXTRACTOR_INIT_JS)
+            self._context.add_init_script(MUTATION_TRACKER_INIT_JS + "\n" + EXTRACTOR_INIT_JS)
             self._context.set_default_timeout(NAV_TIMEOUT_MS)
             if self.net_log is not None:
                 self.net_log.attach(self._context)
@@ -229,13 +275,27 @@ class WebAdapter:
             """(items) => ((items.find(item => item.matches('h1, [aria-level="1"]')) || items[0])?.innerText || '')"""
         ))
 
-    def _settle(self, page) -> None:
+    def _settle(self, page, *, after_input: bool = False) -> None:
+        """Wait for navigation/rendering causes rather than a fixed post-action sleep.
+
+        `settle_ms` is the bounded mutation-quiescence budget. A very small input propagation yield lets
+        the browser turn a click into an in-progress navigation; the following load-state wait is then
+        event-driven instead of racy. DOM mutations only cost time while they are actually observed.
+        """
         started = time.perf_counter()
+        if after_input and self.settle_ms:
+            page.wait_for_timeout(min(15, max(2, self.settle_ms // 10)))
         try:
             page.wait_for_load_state("load", timeout=3_000)
         except PlaywrightError:
             pass
-        page.wait_for_timeout(self.settle_ms)
+        if self.settle_ms:
+            cap_ms = max(1, int(self.settle_ms))
+            quiet_ms = min(cap_ms, max(2, round(cap_ms / 3)))
+            try:
+                page.evaluate(DOM_QUIESCENCE_JS, {"capMs": cap_ms, "quietMs": quiet_ms})
+            except PlaywrightError:
+                pass
         self.settle_ms_total += (time.perf_counter() - started) * 1000
 
     def extract(self, surface: str) -> Page:
@@ -271,6 +331,8 @@ class WebAdapter:
         cookies = self._context.cookies() if self._context is not None else []
         if not self._static_user_agent:
             self._static_user_agent = self._guard(lambda: page.evaluate("() => navigator.userAgent"))
+        from grounder_tool.server.static_http import fetch_html_documents
+
         fetched = fetch_html_documents(
             urls,
             origin=page.url,
@@ -612,7 +674,7 @@ class WebAdapter:
             raise
         except PlaywrightError as exc:
             raise AdapterError("browser_error", str(exc).splitlines()[0]) from exc
-        self._settle(page)
+        self._settle(page, after_input=True)
         try:
             after = self.meta(surface)
         except AdapterError:

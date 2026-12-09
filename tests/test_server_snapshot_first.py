@@ -5,6 +5,7 @@ import copy
 import dataclasses
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -67,6 +68,12 @@ DANGER_HTML = """<!doctype html><title>Danger</title><main>
 </main>"""
 
 
+DELAYED_HTML = """<!doctype html><title>Delayed</title><main>
+<button id="reveal">Reveal</button><div id="revealed" hidden>Revealed panel</div>
+<script>reveal.onclick=()=>setTimeout(()=>{revealed.hidden=false},25)</script>
+</main>"""
+
+
 AMBIGUOUS_HTML = """<!doctype html><title>Ambiguous</title><main>
 <nav aria-label="Product"><a href="/product/reviews">Reviews</a></nav>
 <nav aria-label="Customer"><a href="/customer/reviews">Reviews</a></nav>
@@ -102,6 +109,8 @@ class NavigationHandler(BaseHTTPRequestHandler):
             body = OPTIONS_HTML
         elif self.path.startswith("/danger"):
             body = DANGER_HTML
+        elif self.path.startswith("/delayed"):
+            body = DELAYED_HTML
         else:
             body = HOME_HTML
         payload = body.encode("utf-8")
@@ -302,6 +311,32 @@ def test_read_rows_normalizes_operators_measure_and_unique_kind(web_core, nav_se
     assert rows["data"]["measures"][0]["op"] == "count_rows"
     assert rows["data"]["scope"]["requested"] == "traverse"
     assert any(note.get("reason") == "unique kind match" for note in rows["data"]["interpreted_as"])
+
+
+def test_web_settle_returns_after_dom_quiescence_instead_of_fixed_sleep(web_core, nav_server):
+    adapter = web_core.adapters["web"]
+    adapter.settle_ms = 180
+    out = web_core.open(f"{nav_server}/delayed")
+    assert "error" not in out, out
+    page = adapter._page(adapter.active_surface)
+    started = time.monotonic()
+    adapter._settle(page)
+    elapsed_ms = (time.monotonic() - started) * 1000
+    assert elapsed_ms < 150
+
+
+def test_web_settle_observes_delayed_mutations_within_budget(web_core, nav_server):
+    adapter = web_core.adapters["web"]
+    adapter.settle_ms = 120
+    out = web_core.open(f"{nav_server}/delayed")
+    assert "error" not in out, out
+    snap = web_core.snapshot(text="Reveal", budget=300)
+    matches = snap["data"]["find"]["matches"]
+    ref = matches[0]["ref"]
+    acted = web_core.act({"op": "click", "ref": ref})
+    assert "error" not in acted, acted
+    after = web_core.snapshot(text="Revealed panel", budget=300)
+    assert after["data"]["find"]["matches"]
 
 
 def test_act_infers_surface_revision_and_exact_stale_ref_rebinds(web_core, nav_server):

@@ -136,6 +136,8 @@ class SnapshotOperationsMixin:
 
     def _extract_opened_stable(self, state: SurfaceState) -> Any:
         """Wait briefly for post-open client-side navigation chrome to become observable and stable."""
+        if getattr(self._adapter(state), "settled_after_open", False):
+            return self._extract(state)
         latest = self._extract(state)
         last_fingerprint = fingerprint_page(latest)
         started = time.monotonic()

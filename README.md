@@ -185,7 +185,7 @@ User-facing defaults are intentionally conservative and low-cost:
 | `--storage-state <json>` | unset | Loads a Playwright storage state into the browser context. |
 | `--no-desktop` | off | Exposes only web surfaces. |
 | `--headed` | off | Shows the Chromium window. |
-| `--settle-ms` | `150` | Post-navigation/input settle time. |
+| `--settle-ms` | `150` | Maximum post-navigation/input DOM-quiescence budget; quiet pages return sooner. |
 | `--run-timeout-seconds` | `100` | Wall-clock cap for one `run` script. |
 
 Benchmark-only flags such as `--start-url`, `--goal`, `--check`, `--task-id`, `--log`, `--max-calls`, `--answer-regex`, `--answer-schema` and `--net-log` remain accepted for harness compatibility. Harnesses should pass explicit profile/context/answer-format flags rather than relying on defaults.

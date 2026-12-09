@@ -105,6 +105,25 @@ def test_destination_navigation_dispatch_clears_coordinate_authority():
     core.close()
 
 
+def test_event_settled_adapter_reuses_single_post_dispatch_extraction():
+    adapter = ActionAdapter(action_page(), action_page(selected=True, reviews=True))
+    adapter.settled_after_dispatch = True
+    core, _ref, _revision = core_and_ref(adapter)
+    state = core.states["s-1"]
+    adapter.index = 1
+    navigator = DestinationNavigator(
+        extract=lambda current: core._extract(current),
+        adapter_for=lambda current: adapter,
+        safety_policy=SafetyPolicy.default(),
+        allowed_schemes={"http", "https"},
+    )
+    extract_count = adapter.extract_count
+    page = navigator._settled_page(state, "before-signature", require_content=True)
+    assert page.collections
+    assert adapter.extract_count == extract_count + 1
+    core.close()
+
+
 def test_query_pager_dispatch_clears_coordinate_authority():
     adapter = ActionAdapter(action_page(), action_page())
     core, _ref, _revision = core_and_ref(adapter)

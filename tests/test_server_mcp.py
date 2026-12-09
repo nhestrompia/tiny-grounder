@@ -7,6 +7,7 @@ import os
 import re
 import sys
 import threading
+import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -60,6 +61,9 @@ class FixtureHandler(SimpleHTTPRequestHandler):
             body = CONTROLS_HTML
         elif parsed.path == "/wait.html":
             body = WAIT_HTML
+        elif parsed.path == "/slow.html":
+            time.sleep(1.0)
+            body = CONTROLS_HTML
         else:
             return super().do_GET()
         payload = body.encode("utf-8")
@@ -343,6 +347,18 @@ def test_password_values_are_never_emitted(mcp_client, fixture_server):
     blob = json.dumps(replies, ensure_ascii=False)
     assert "hunter2" not in blob
     assert "Password" in blob
+
+
+def test_start_url_preload_does_not_block_mcp_initialize(fixture_server):
+    started = time.monotonic()
+    client = SyncMCP(extra_args=("--no-desktop", "--start-url", f"{fixture_server}/slow.html")).start()
+    elapsed = time.monotonic() - started
+    try:
+        assert elapsed < 0.8
+        snap = call(client, "snapshot", {})
+        assert "error" not in snap, snap
+    finally:
+        client.close()
 
 
 def test_open_new_surface_and_non_http_refused(mcp_client, fixture_server):

@@ -658,10 +658,19 @@ def main(argv: list[str] | None = None) -> int:
     mcp, pool = build_mcp(core, recorder=recorder, default_done_schema=args.answer_schema, compat_v1=args.compat_v1,
                           profile=args.profile, context_enabled=args.goal_context == "on")
     if args.start_url:
-        opened = pool.submit(core.open, args.start_url).result()
-        if "error" in opened:
-            error = opened["error"]
-            raise RuntimeError(f"could not open --start-url: {error.get('code')}: {error.get('detail')}")
+        startup_open = pool.submit(core.open, args.start_url)
+
+        def report_startup_open(future) -> None:
+            try:
+                opened = future.result()
+            except Exception as exc:
+                logging.getLogger(__name__).warning("could not open --start-url: %s: %s", type(exc).__name__, exc)
+                return
+            if "error" in opened:
+                error = opened["error"]
+                logging.getLogger(__name__).warning("could not open --start-url: %s: %s", error.get("code"), error.get("detail"))
+
+        startup_open.add_done_callback(report_startup_open)
     if recorder is not None:
         recorder.ready()
 
