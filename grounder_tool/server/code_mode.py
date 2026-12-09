@@ -78,10 +78,13 @@ async function lookupRows(parentCollection, parentOptions, detailCollection, det
   const parentLimit = budget + 1;
   parentPlan.limit = Math.min(__grounderPositiveInt(parentPlan.limit, parentLimit, parentLimit), parentLimit);
   const parent = await rows(parentCollection, parentPlan);
-  const links = Array.isArray(parent.row_links) ? parent.row_links : [];
+  const rawLinks = Array.isArray(parent.row_links) ? parent.row_links
+    : Array.isArray(parent.row_link_details) ? parent.row_link_details
+    : Array.isArray(parent.links) ? parent.links.map((href, row) => ({href, row}))
+    : [];
   const seen = new Set();
   const candidates = [];
-  for (const link of links) {
+  for (const link of rawLinks) {
     if (!link || typeof link.href !== 'string' || !link.href || typeof link.row !== 'number') continue;
     const key = link.row + '|' + link.href;
     if (seen.has(key)) continue;

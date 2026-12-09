@@ -100,21 +100,39 @@ def _compact_ties(ties: dict[str, Any]) -> dict[str, Any] | None:
     return {key: value for key, value in ties.items() if _present(value) or key in {"boundary", "groups"}}
 
 
-def _compact_row_links(data: dict[str, Any]) -> list[dict[str, Any]]:
-    details = data.get("row_link_details") or []
-    if details:
-        return details
+def _relative_link(href: str, base_url: str) -> str:
+    """Keep compact row actions host-relative when they stay on the current origin."""
+    if not href or not base_url:
+        return href
+    target, base = urlparse(href), urlparse(base_url)
+    if target.scheme and (target.scheme, target.hostname, target.port) != (base.scheme, base.hostname, base.port):
+        return href
+    if not target.netloc:
+        return href
+    out = target.path or "/"
+    if target.query:
+        out += f"?{target.query}"
+    if target.fragment:
+        out += f"#{target.fragment}"
+    return out
+
+
+def _compact_row_links(data: dict[str, Any], page_url: str) -> list[str | None]:
     links = data.get("links") or {}
-    if not links:
+    row_keys = data.get("row_keys") or []
+    if not links or not row_keys:
         return []
-    compact = []
-    for index, item in enumerate(data.get("row_keys") or []):
+    compact: list[str | None] = []
+    row_count = len(data.get("rows") or row_keys)
+    for item in row_keys[:row_count]:
         if isinstance(item, list):
+            compact.append(None)
             continue
         href = links.get(str(item))
-        if href:
-            compact.append({"row": index, "href": href})
-    return compact
+        compact.append(_relative_link(href, page_url) if href else None)
+    while len(compact) < row_count:
+        compact.append(None)
+    return compact if any(compact) else []
 
 
 def _project_binding_rows(binding: dict[str, Any], row_keys: list[Any]) -> dict[str, Any]:
@@ -137,7 +155,7 @@ def _project_binding_rows(binding: dict[str, Any], row_keys: list[Any]) -> dict[
     return out
 
 
-def compact_query_data(data: dict[str, Any]) -> dict[str, Any]:
+def compact_query_data(data: dict[str, Any], page_url: str = "") -> dict[str, Any]:
     """Project a query result to the operational default while `detail="full"` retains diagnostics."""
     full_coverage = dict(data.get("coverage") or {})
     coverage = _compact_coverage(full_coverage)
@@ -200,9 +218,10 @@ def compact_query_data(data: dict[str, Any]) -> dict[str, Any]:
         compact["continuation_hint"] = data["continuation_hint"]
     if isinstance(compact.get("binding"), dict):
         compact["binding"] = _project_binding_rows(compact["binding"], data.get("row_keys") or [])
-    row_links = _compact_row_links(data)
+    row_links = _compact_row_links(data, page_url)
     if row_links:
-        compact["row_links"] = row_links
+        compact["links"] = row_links
+        compact["link_call"] = {"tool": "open", "arguments": {"destination": "<link>"}}
         if _present(data.get("links_note")):
             compact["links_note"] = data["links_note"]
     return compact
@@ -933,7 +952,7 @@ class QueryOperationsMixin:
         data = _evidence_surfaces_before_rows(data)
         next_cursor = self._continuation_cursor(state, request, canonical, merged, traversal, data)
         if request.detail == "compact":
-            data = compact_query_data(data)
+            data = compact_query_data(data, page.url)
         return self._envelope(request.surface, state.revision, "query", data, next_cursor)
 
     def query(

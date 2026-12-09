@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -78,8 +79,8 @@ def test_order_detail_extracts_items_totals_fields_and_page_facts(extract):
     assert key_values["Order Information"]["Shipping Method"] == "Flat Rate - Fixed"
     assert "Portland, OR 97205" in key_values["Order Information"]["Shipping Address"]
     assert key_values["Order Information"]["Payment Method"] == "Check / Money order"
-    assert key_values["Page details"]["Status"] == "Complete"
-    assert key_values["Page details"]["Date"] == "March 14, 2023"
+    assert key_values["Summary"]["Status"] == "Complete"
+    assert key_values["Summary"]["Date"] == "March 14, 2023"
 
 
 class AccountFixtureHandler(BaseHTTPRequestHandler):
@@ -140,6 +141,7 @@ def test_traversed_history_is_typed_filterable_sorted_and_linked(web_core, accou
     open_orders(web_core, account_server)
     result = web_core.read_rows(
         "Orders",
+        scope="traverse",
         sort=[("Date", "desc")],
         limit=9,
     )
@@ -150,15 +152,22 @@ def test_traversed_history_is_typed_filterable_sorted_and_linked(web_core, accou
     assert data["coverage"]["total"] == 9
     assert data["rows"][0][0] == 100000009
     assert data["rows"][-1][0] == 100000001
-    links = data["row_links"]
-    assert len(links) == 9
-    assert links[0]["href"].endswith("/orders/100000009")
-    assert links[0]["label"] == "View Order"
-    assert links[0]["next_call"] == {"tool": "open", "arguments": {"destination": links[0]["href"]}}
+    links = data["links"]
+    assert len(links) == data["row_count"] == 9
+    assert links[0] == "/orders/100000009"
+    assert data["link_call"] == {"tool": "open", "arguments": {"destination": "<link>"}}
+    assert "row_links" not in data
 
-    visible = web_core.read_rows("Orders", limit=1)
+    envelope_chars = len(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+    baseline = json.loads(json.dumps(result))
+    for key in ("links", "link_call", "row_links", "links_note"):
+        baseline["data"].pop(key, None)
+    baseline_chars = len(json.dumps(baseline, ensure_ascii=False, separators=(",", ":")))
+    assert envelope_chars <= int(baseline_chars * 1.25)
+
+    visible = web_core.read_rows("Orders", limit=1, detail="full")
     assert "error" not in visible, visible
-    assert visible["data"]["row_links"][0]["ref"]
+    assert visible["data"]["row_link_details"][0]["ref"]
 
     latest_complete = web_core.read_rows(
         "Orders",
@@ -180,15 +189,21 @@ def test_traversed_history_is_typed_filterable_sorted_and_linked(web_core, accou
 
 
 def test_order_detail_open_receipt_contains_compact_fields(web_core, account_server):
-    opened = web_core.open(f"{account_server}/orders/100000001")
+    opened = web_core.open(f"{account_server}/orders/100000001", detail="compact")
     assert "error" not in opened, opened
     collection = opened["data"].get("collection") or {}
     assert collection.get("name") == "Items Ordered"
     key_values = collection.get("key_values") or {}
-    assert key_values["Page details"]["Status"] == "Complete"
-    assert key_values["Page details"]["Date"] == "March 14, 2023"
+    assert key_values["Summary"]["Status"] == "Complete"
+    assert key_values["Summary"]["Date"] == "March 14, 2023"
     assert key_values["Order Information"]["Shipping Method"] == "Flat Rate - Fixed"
+    assert key_values["Order Information"]["Payment Method"] == "Check / Money order"
     assert key_values["Items Ordered Totals"]["Grand Total"] == "$36.00"
+    handles = (opened["data"].get("handles") or {}).get("collections") or []
+    inlined = [item for item in handles if item.get("name") in key_values]
+    assert inlined
+    assert all("first_rows" not in item for item in inlined)
+    assert all(set(item) <= {"handle", "name", "kind", "total"} for item in inlined)
 
 
 def test_lookup_rows_finds_item_across_bounded_detail_pages(web_core, account_server):

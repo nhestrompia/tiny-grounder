@@ -2126,11 +2126,16 @@
     const label = labelNode ? clip(nodeText(labelNode), 80) : "";
     if (!label) return [];
     const clone = root.cloneNode(true);
-    removeNodes(clone, 'script,style,nav,header,footer,form,input,select,button,table,[role="table"],[role="grid"],dl');
+    const definitionTerm = clone.querySelector("dl dt");
+    removeNodes(clone, 'script,style,nav,header,footer,form,input,select,button,table,[role="table"],[role="grid"]');
     for (const br of [...clone.querySelectorAll("br")]) br.replaceWith(root.ownerDocument.createTextNode("\n"));
     const cloneLabel = clone.querySelector('h1,h2,h3,h4,.title,.block-title,.box-title,[class*="title"],strong,b');
     if (cloneLabel) cloneLabel.remove();
-    const text = clip(clone.innerText !== undefined ? clone.innerText : clone.textContent, 320);
+    let text = clip(clone.innerText !== undefined ? clone.innerText : clone.textContent, 320);
+    if (definitionTerm && /payment|method/i.test(label)) {
+      const termText = clip(nodeText(definitionTerm), 120);
+      if (termText) text = termText;
+    }
     if (!text || text === label || text.length < 8) return [];
     return [[syntheticTextNode(root.ownerDocument, label), syntheticTextNode(root.ownerDocument, text)]];
   }
@@ -2209,7 +2214,7 @@
       const heading = main.querySelector("h1") || doc.querySelector("h1");
       const headingText = heading ? clip(nodeText(heading), 100) : "";
       if (headingText) facts.push([syntheticTextNode(doc, "Heading"), syntheticTextNode(doc, headingText)]);
-      if (facts.length >= 2) addCollection(main, facts, "Page details", "-page-details");
+      if (facts.length >= 2) addCollection(main, facts, "Summary", "-page-details");
     }
     return out;
   }
