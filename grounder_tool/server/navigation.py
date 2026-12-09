@@ -46,31 +46,65 @@ OPEN_DEADLINE_SECONDS = 12.0
 POST_DISPATCH_TIMEOUT_SECONDS = 6.0
 
 
+def _collection_field_label(collection: Any, field: str) -> str | None:
+    """Return the exact row column matching a requested filter field, if one exists."""
+    requested = canonical_label(field)
+    if not requested:
+        return None
+    choices: list[tuple[str, str]] = []
+    for column in collection.columns or []:
+        label = str(column.get("label") or column.get("id") or "")
+        if label:
+            choices.append((canonical_label(label), label))
+    for row in collection.rows[:5]:
+        for cell in row.cells:
+            label = str(cell.column or "")
+            if label:
+                choices.append((canonical_label(label), label))
+    return next((label for canonical, label in choices if canonical == requested), None)
+
+
 def read_rows_filter_alternative(
     state: SurfaceState,
     page: Page,
     filter_request: FilterRequest,
     destination: Destination | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any] | None:
     """Copyable row-query fallback for a filter that visible controls cannot express."""
     names = semantic_collection_names(page)
-    data_collections = [item for item in page.collections if not navigation_collection(item)]
+    data_collections = [
+        item for item in page.collections
+        if not navigation_collection(item) and item.kind in {"cards", "grid", "table", "key_value"}
+    ]
+    compatible = [
+        (item, _collection_field_label(item, filter_request.field))
+        for item in data_collections
+    ]
+    compatible = [(item, field) for item, field in compatible if field]
+    if not compatible:
+        return None
     collection = None
+    column = None
     if destination is not None:
         target = destination.canonical_final
         exact = [
-            item for item in data_collections
+            (item, field) for item, field in compatible
             if target and target in {canonical_label(names.get(item.id, "")), canonical_label(item.label)}
         ]
-        collection = exact[0] if exact else next((item for item in data_collections if target and target in canonical_label(names.get(item.id, item.label))), None)
-    collection = collection or (data_collections[0] if data_collections else None)
+        if exact:
+            collection, column = exact[0]
+        else:
+            partial = next(((item, field) for item, field in compatible if target and target in canonical_label(names.get(item.id, item.label))), None)
+            if partial:
+                collection, column = partial
+    if collection is None:
+        collection, column = compatible[0]
     arguments: dict[str, Any] = {
         "surface": state.id,
-        "where": [{"column": filter_request.field, "op": filter_request.operator, "value": filter_request.value}],
+        "collection": names.get(collection.id, collection.label),
+        "where": [{"column": column, "op": filter_request.operator, "value": filter_request.value}],
         "limit": 20,
     }
-    if collection is not None:
-        arguments["collection"] = names.get(collection.id, collection.label)
     return {
         "tool": "read_rows",
         "arguments": arguments,

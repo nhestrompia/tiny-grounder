@@ -43,13 +43,14 @@ from grounder_tool.server.web import WebAdapter
 from grounder_tool.server.visual import ImageToolResult
 
 INSTRUCTIONS = (
-    "Start with snapshot: navigation, controls, named collections, sample rows and refs. "
-    "Use open for URLs/apps/windows or destination paths ('A > B'); pass view={'sort':{'field':'Price','direction':'desc'},'filters':[...]} to navigate and apply a view. Receipts include active view state, sort-direction refs, first rows and the next best call. "
-    "Use find(text) to grep controls, navigation and rows; prefer its exact facet/control next_call. "
-    "Use act with one action object or actions as a list of up to 16; use refs from the latest snapshot. "
-    "Use read_rows for typed retrieval or one read-only SQL SELECT. Ranked retrieval: sort='-price' or [{'field':'price','direction':'desc'}] plus limit; sorted/limited reads traverse whole paginated/sortable populations by default. Plain reads stay visible. "
-    "Control refs are clickable by default; operations lists only non-default actions. read_rows is compact by default; pass detail=\"full\" for diagnostics. Refs are fail-closed: after stale_ref, call snapshot. "
-    "Finish by calling the done tool (the host may prefix its name) with result={\"answered\": value}; other tags are completed, blocked and not_found."
+    "Start with snapshot. Open known URLs/apps/windows or destination paths ('A > B'); never invent URLs. "
+    "view={'sort':{'field':'Price','direction':'desc'},'filters':[...]} navigates and applies a view. "
+    "Open/act receipts are current state: use first_rows, refs, fields, view state and next; re-snapshot only for stale refs or missing data. "
+    "find(text) greps controls, navigation and rows; prefer its exact next_call. "
+    "act takes one action object or up to 16 batched actions. "
+    "Use read_rows for rows or one read-only SELECT. If coverage is incomplete and all rows are needed, rerun with scope='traverse'. Ranked retrieval: sort='-price' or [{'field':'price','direction':'desc'}] plus limit; ranked/limited reads traverse populations by default. Plain reads stay visible. "
+    "Control refs are clickable by default; operations contain only non-default actions. read_rows is compact by default; pass detail=\"full\" for diagnostics. Refs are fail-closed: after stale_ref, call snapshot. "
+    "Finish with the done tool (the host may prefix its name) using result={\"answered\": value}; other tags are completed, blocked and not_found."
 )
 
 _OMITTED = object()
@@ -448,11 +449,11 @@ def build_mcp(
         ]
     else:
         tools = [
-            (snapshot_, "snapshot", "Capture navigation/controls/collections/refs. Example: snapshot(text='Orders')"),
-            (open_destination, "open", "Open one URL/app/window or destination path; optional view applies sort/filter. Example: open(destination='Beauty > Skin Care')"),
+            (snapshot_, "snapshot", "Capture initial/stale/missing state; open/act receipts are current."),
+            (open_destination, "open", "Open a known URL/app/window or visible destination path; never invent URLs. Optional view applies sort/filter."),
             (find_text, "find", "Grep controls/navigation/rows; returns refs/handles and next call. Example: find(text='orders')"),
             (act_inferred_ref, "act", ACTION_DESCRIPTION),
-            (read_rows, "read_rows", "Read/filter/sort/aggregate rows or one read-only SELECT. Ranked: sort='-price', limit=1."),
+            (read_rows, "read_rows", "Read/filter/sort/aggregate rows or one read-only SELECT. scope='traverse' reads all pages."),
             (run_code, "run", "Run sandboxed async JS with open/snapshot/rows/fetchRows/checkpoint/timeLeft, fill-only act and read-only evaluate."),
             (done, "done", DONE_DESCRIPTION),
         ]

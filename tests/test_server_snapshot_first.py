@@ -164,6 +164,14 @@ class NavigationHandler(BaseHTTPRequestHandler):
                     break
                 time.sleep(0.2)
             return
+        if self.path.startswith("/missing"):
+            payload = b"missing"
+            self.send_response(404)
+            self.send_header("content-type", "text/plain")
+            self.send_header("content-length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         if self.path.startswith("/skin"):
             body = SKIN_HTML
         elif self.path.startswith("/home-kitchen/furniture/accent-furniture"):
@@ -339,6 +347,17 @@ def test_open_partial_nested_menu_path_uses_discovered_tree_and_compacts_path(we
 
 
 
+def test_open_http_error_is_explicit_not_a_snapshot_ambiguity(web_core, nav_server):
+    out = web_core.open(f"{nav_server}/missing")
+    assert "error" not in out, out
+    data = out["data"]
+    assert data["status"] == "http_error"
+    assert data["http_status"] == 404
+    assert data["error"] == "HTTP 404"
+    assert data["requested_predicates"][0]["satisfied"] is False
+    assert data["next_call"] is None
+
+
 def test_unknown_destination_returns_nearest_full_paths_and_copyable_open(web_core, nav_server):
     open_home(web_core, nav_server)
     out = web_core.open("zzzz unknown")
@@ -366,7 +385,7 @@ def test_open_natural_dict_filter_and_typed_embedded_operator_are_interpreted(we
     assert any(note.get("reason") == "natural field/direction sort object" for note in sorted_view["data"]["interpreted_as"])
 
 
-def test_unapplyable_view_filter_arrives_and_suggests_read_rows_alternative(web_core, nav_server):
+def test_unapplyable_view_filter_arrives_without_invalid_read_rows_alternative(web_core, nav_server):
     open_home(web_core, nav_server)
     out = web_core.open("Skin Care", view={"filters": [{"field": "color", "operator": "eq", "value": "blue"}]})
     assert "error" not in out, out
@@ -374,9 +393,18 @@ def test_unapplyable_view_filter_arrives_and_suggests_read_rows_alternative(web_
     assert data["status"] == "partial"
     destination = next(item for item in data["requested_predicates"] if item["type"] == "destination")
     assert destination["satisfied"] is True
+    assert data["next_call"]["tool"] != "read_rows"
+    assert "view_alternatives" not in data
+
+
+def test_unapplyable_view_filter_suggests_read_rows_when_column_exists(web_core, nav_server):
+    open_home(web_core, nav_server)
+    out = web_core.open("Skin Care", view={"filters": [{"field": "name", "operator": "eq", "value": "Alpha"}]})
+    assert "error" not in out, out
+    data = out["data"]
+    assert data["status"] == "partial"
     assert data["next_call"]["tool"] == "read_rows"
-    assert data["next_call"]["arguments"]["where"] == [{"column": "color", "op": "eq", "value": "blue"}]
-    assert data["view_alternatives"]
+    assert data["next_call"]["arguments"]["where"] == [{"column": "Name", "op": "eq", "value": "Alpha"}]
 
 
 def test_read_rows_normalizes_operators_measure_and_unique_kind(web_core, nav_server):

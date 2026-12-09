@@ -162,11 +162,13 @@ def compact_query_data(data: dict[str, Any]) -> dict[str, Any]:
             coverage["end_evidence"] = evidence[:180]
         if error_count:
             coverage["error_count"] = error_count
-        compact["continuation_action"] = (
-            "resume the top-level next cursor only if complete coverage is required"
-            if data.get("continuation") else
-            "narrow the query or inspect coverage before treating rows as definitive"
-        )
+        if data.get("continuation"):
+            action = "resume the top-level next cursor only if complete coverage is required"
+        elif (data.get("scope") or {}).get("requested") == "visible":
+            action = "if the task needs all rows, rerun this read_rows call with scope='traverse'"
+        else:
+            action = "narrow the query or inspect coverage before treating rows as definitive"
+        compact["continuation_action"] = action
     ties = _compact_ties(dict(data.get("ties") or {}))
     if ties is not None:
         compact["ties"] = ties

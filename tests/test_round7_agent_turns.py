@@ -11,11 +11,15 @@ from grounder.records import Cell, Collection, Element, Page, Row
 from grounder_tool.server.core import GrounderCore
 from grounder_tool.server.find_text import find_text_data
 from grounder_tool.server.inputs import normalize_read_rows_plan, normalize_sort_with_notes
-from grounder_tool.server.navigation_model import Destination
+from grounder_tool.server.navigation import read_rows_filter_alternative
+from grounder_tool.server.navigation_model import Destination, FilterRequest
+from grounder_tool.server.mcp_app import INSTRUCTIONS
+from grounder_tool.server.query_api import compact_query_data
 from grounder_tool.server.receipts import compact_act_receipt, compact_open_receipt
 from grounder_tool.server.refs import SurfaceState, commit_page
 from grounder_tool.server.semantic import semantic_collection_names, view_control_state
-from grounder_tool.server.snapshot import collection_row_previews
+from grounder_tool.server.snapshot import collection_row_previews, compact_post_state
+from grounder_tool.views import est_tokens
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -352,7 +356,10 @@ def test_compact_act_receipt_keeps_changed_collection_rows_and_view_controls():
             "rows_visible": 2, "total": 4, "complete": False, "first_rows": [row],
         }],
         "post_state": {
-            "collections": [], "navigation": [], "controls": [],
+            "collections": [
+                {"handle": "C1", "id": "products", "title": "Products", "kind": "table", "rows_visible": 2},
+                {"handle": "C2", "id": "facets", "title": "Shop By", "kind": "list", "rows_visible": 2},
+            ], "navigation": [], "controls": [],
             "active_filters": ["price: 0-20"], "active_sort": ["Price desc"],
             "view_state": {"sort": {"field": "Price", "direction": "desc"}, "controls": [{"kind": "sort_direction", "label": "Set Ascending Direction", "ref": "web-1:r2:n4"}]},
         },
@@ -362,3 +369,96 @@ def test_compact_act_receipt_keeps_changed_collection_rows_and_view_controls():
     assert changed_row["actions"] == [{"ref": "web-1:r2:n9", "label": "View"}]
     assert out["view_state"]["sort"] == {"field": "Price", "direction": "desc"}
     assert out["view_state"]["controls"][0]["ref"] == "web-1:r2:n4"
+    assert [item["handle"] for item in out["handles"]["collections"]] == ["C2"]
+
+
+def small_facet_page() -> Page:
+    facet_columns = [{"id": "category", "label": "Category"}]
+    facets = Collection(
+        "facets", "list", "Shop By", facet_columns,
+        [
+            Row("f1", cells=[Cell("category", "Accessories")]),
+            Row("f2", cells=[Cell("category", "Bags")]),
+        ],
+        {"seen": 2, "total": 2, "complete": True},
+    )
+    products = Collection(
+        "products", "cards", "Products", [{"id": "name", "label": "Name"}, {"id": "price", "label": "Price"}],
+        [Row("p1", cells=[Cell("name", "Alpha"), Cell("price", "$20.00", 20.0, "$")])],
+        {"seen": 1, "total": 20, "complete": False},
+    )
+    return Page("p", "http://x", "x", "Products", [800, 600], [800, 600], [], collections=[facets, products])
+
+
+def test_open_post_state_previews_small_facet_collections():
+    page = small_facet_page()
+    state = SurfaceState("web-1", "web", "web")
+    commit_page(state, page)
+    without_previews = compact_post_state(state, page)
+    with_previews = compact_post_state(state, page, include_row_previews=True)
+    before_facets = next(item for item in without_previews["collections"] if item["title"] == "Shop By")
+    after_facets = next(item for item in with_previews["collections"] if item["title"] == "Shop By")
+    assert "first_rows" not in before_facets
+    assert [row["cells"]["Category"] for row in after_facets["first_rows"]] == ["Accessories", "Bags"]
+
+
+def test_act_relevant_collections_expose_exact_field_labels():
+    page = small_facet_page()
+    state = SurfaceState("web-1", "web", "web")
+    commit_page(state, page)
+    core = GrounderCore([ReceiptAdapter()])
+    try:
+        relevant = core._relevant_collections(state, page, {"page_replaced": True, "entries": []})
+    finally:
+        core.close()
+    products = next(item for item in relevant if item["name"] == "Products")
+    assert products["fields"] == ["Name", "Price"]
+
+
+def test_visible_incomplete_read_rows_receipt_names_traverse_retry():
+    out = compact_query_data({
+        "coverage": {"seen": 2, "total": 4, "complete": False, "population_scope": "visible"},
+        "partial": False,
+        "rows": [["Alice"], ["Bob"]],
+        "scope": {"requested": "visible"},
+    })
+    assert out["coverage"]["complete"] is False
+    assert out["continuation_action"] == "if the task needs all rows, rerun this read_rows call with scope='traverse'"
+
+
+def test_agent_instructions_stay_within_prior_character_budget():
+    assert len(INSTRUCTIONS) <= 1140
+    assert est_tokens(INSTRUCTIONS) <= 326
+
+
+def test_filter_fallback_uses_a_real_collection_column():
+    page = small_facet_page()
+    state = SurfaceState("web-1", "web", "web")
+    commit_page(state, page)
+    out = read_rows_filter_alternative(state, page, FilterRequest("price", "le", 25))
+    assert out is not None
+    assert out["arguments"]["collection"] == "Products"
+    assert out["arguments"]["where"] == [{"column": "Price", "op": "le", "value": 25}]
+
+
+def test_filter_fallback_is_omitted_when_rows_do_not_have_the_column():
+    page = small_facet_page()
+    state = SurfaceState("web-1", "web", "web")
+    commit_page(state, page)
+    assert read_rows_filter_alternative(state, page, FilterRequest("Category", "eq", "Shoes")) is None
+
+
+def test_fixture_filter_fallback_uses_extracted_column_label(extract_fixture):
+    page = extract_fixture("collection_products")
+    state = SurfaceState("web-1", "web", "web")
+    commit_page(state, page)
+    out = read_rows_filter_alternative(state, page, FilterRequest("price", "le", 25))
+    assert out is not None
+    assert out["arguments"]["where"][0]["column"] == "Price"
+
+
+def test_fixture_filter_fallback_omits_unknown_category_column(extract_fixture):
+    page = extract_fixture("collection_products")
+    state = SurfaceState("web-1", "web", "web")
+    commit_page(state, page)
+    assert read_rows_filter_alternative(state, page, FilterRequest("Category", "eq", "Shoes")) is None

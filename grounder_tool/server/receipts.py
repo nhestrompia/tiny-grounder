@@ -105,6 +105,8 @@ def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
         "status": data.get("status"),
         "url": identity.get("url") or post.get("url"),
         "title": identity.get("title") or post.get("title"),
+        "http_status": data.get("http_status"),
+        "error": data.get("error"),
         "breadcrumb": data.get("breadcrumb"),
         "heading": data.get("heading"),
         "changed": changed,
@@ -112,8 +114,10 @@ def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
         "view_state": (data.get("post_state") or {}).get("view_state"),
         "handles": _drop_empty({
             "collections": [
-                item for item in post.get("collections", [])
+                slimmed for item in post.get("collections", [])
                 if item.get("handle") != (data.get("collection") or {}).get("handle")
+                for slimmed in [slim_collection(item)]
+                if slimmed
             ][:2],
             "navigation": post.get("navigation", [])[:4],
             "controls": post.get("controls", [])[:4],
@@ -178,8 +182,14 @@ def compact_act_receipt(data: dict[str, Any]) -> dict[str, Any]:
         ]
     post = data.get("post_state") or {}
     if post:
+        reported = {str(item.get("handle") or item.get("id")) for item in data.get("collections", [])[:3]}
         out["handles"] = _drop_empty({
-            "collections": post.get("collections", [])[:3],
+            "collections": [
+                slimmed for item in post.get("collections", [])
+                if str(item.get("handle") or item.get("id")) not in reported
+                for slimmed in [slim_collection(item)]
+                if slimmed
+            ][:3],
             "navigation": post.get("navigation", [])[:4],
             "controls": post.get("controls", [])[:4],
         })

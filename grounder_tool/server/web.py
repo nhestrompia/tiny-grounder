@@ -234,6 +234,7 @@ class WebAdapter:
         self._context = None
         self._pages: dict[str, Any] = {}
         self._ids_by_page: dict[int, str] = {}
+        self._response_status: dict[str, int] = {}
         self._next_surface = 1
         self.active_surface = ""
         self._static_user_agent = ""
@@ -275,6 +276,7 @@ class WebAdapter:
         self._playwright = self._browser = self._context = None
         self._pages.clear()
         self._ids_by_page.clear()
+        self._response_status.clear()
         self.active_surface = ""
 
     def _guard(self, action):
@@ -363,11 +365,18 @@ class WebAdapter:
             page = self._guard(self._context.new_page)
         else:
             page = self._page(self.active_surface)
-        self._guard(lambda: page.goto(target, wait_until="domcontentloaded", timeout=45_000))
+        response = self._guard(lambda: page.goto(target, wait_until="domcontentloaded", timeout=45_000))
         self._settle(page)
         sid = self._surface_id(page)
+        if response is not None:
+            self._response_status[sid] = int(response.status)
+        else:
+            self._response_status.pop(sid, None)
         self.active_surface = sid
         return sid
+
+    def response_status(self, surface: str) -> int | None:
+        return self._response_status.get(surface)
 
     def arrival_heading(self, surface: str) -> str:
         """Read the visible arrival heading without changing extraction or navigation."""

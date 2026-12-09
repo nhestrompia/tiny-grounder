@@ -252,7 +252,14 @@ def _slim_controls(state: SurfaceState, page: Page, limit: int = 4) -> list[dict
     return [item for _priority, _index, item in sorted(candidates)[:limit]]
 
 
-def compact_post_state(state: SurfaceState, page: Page, before: Page | None = None, *, max_collections: int = 3) -> dict[str, Any]:
+def compact_post_state(
+    state: SurfaceState,
+    page: Page,
+    before: Page | None = None,
+    *,
+    max_collections: int = 3,
+    include_row_previews: bool = False,
+) -> dict[str, Any]:
     """Bounded post-action/open state designed to remove most follow-up snapshots."""
     edges = navigation_edges(page, state)
     names = semantic_collection_names(page)
@@ -278,6 +285,10 @@ def compact_post_state(state: SurfaceState, page: Page, before: Page | None = No
             "total": coverage.get("total"),
             "complete": bool(coverage.get("complete", True)),
         }
+        if include_row_previews and 0 < len(collection.rows) <= 3:
+            first_rows = collection_row_previews(state, page, collection, 2)
+            if first_rows:
+                item["first_rows"] = first_rows
         if len(collections) < max_collections:
             collections.append(item)
         key = (collection.id, canonical_label(names.get(collection.id, collection.label)))

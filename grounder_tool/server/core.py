@@ -749,6 +749,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 "rows_visible": len(collection.rows),
                 "total": coverage.get("total"),
                 "complete": bool(coverage.get("complete", True)),
+                "fields": [
+                    str(column.get("label") or column.get("id") or "")
+                    for column in collection.columns[:6]
+                    if column.get("label") or column.get("id")
+                ],
             }
             first_rows = collection_row_previews(state, page, collection, 2)
             if first_rows:

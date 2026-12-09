@@ -341,7 +341,11 @@ class SnapshotOperationsMixin:
         self.views.remember_handles(state, page, "")
         collection, first_row = self._collection_receipt(state, page, destination)
         status = result.status
-        if status == "arrived" and collection is not None and not collection.get("ready", True):
+        response_status = getattr(self._adapter(state), "response_status", lambda _surface: None)(state.id)
+        http_error = isinstance(response_status, int) and response_status >= 400
+        if http_error:
+            status = "http_error"
+        elif status == "arrived" and collection is not None and not collection.get("ready", True):
             status = "pending"
         data = {
             "status": status,
@@ -359,8 +363,15 @@ class SnapshotOperationsMixin:
             "first_relevant_row": first_row,
             "next_call": self._open_next_call(status, state, destination, collection, view_request),
         }
+        if http_error:
+            data["http_status"] = response_status
+            data["error"] = f"HTTP {response_status}"
+            for predicate in data["requested_predicates"]:
+                if predicate.get("type") == "destination":
+                    predicate["satisfied"] = False
+                    predicate["error"] = f"HTTP {response_status}"
         _add_open_recovery(data, result, view_request, destination, status)
-        data["post_state"] = compact_post_state(state, page)
+        data["post_state"] = compact_post_state(state, page, include_row_previews=True)
         return data
 
     @staticmethod
