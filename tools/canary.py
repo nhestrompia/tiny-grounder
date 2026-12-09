@@ -66,6 +66,7 @@ class Attempt:
     final_answer: str | None = None
     agent_error: str | None = None
     foreign_tools: tuple[str, ...] = ()
+    rejected_tool_names: tuple[str, ...] = ()
     screenshot_calls: int | None = None
     screenshot_image_bytes: int | None = None
     screenshot_tokens_est: int | None = None
@@ -214,11 +215,18 @@ def run_task(task: Task, setup: Setup, run_arm: RunArm | None, arm: str, run_dir
                 arm_start = time.perf_counter()
                 attempt = run_arm(task, ready)
                 row["wall_seconds"] = round(time.perf_counter() - arm_start, 3)
-                # Do not invoke task verification for harness-invalid attempts: verification can be stateful
-                # and an invalid receipt must never be accepted by side effect. AX pre-tagging below is also
-                # restricted to valid attempts, so False is only a conservative placeholder here.
-                state_reached = ready.verify(attempt) if attempt.valid else False
-                verified = attempt.valid and attempt.done and state_reached
+                # Keep the verifier's state diagnostic even when harness isolation invalidates the attempt.
+                # Scoring remains valid-only; a verifier error on an invalid row must not erase the harness evidence.
+                verification_error = None
+                try:
+                    state_reached = ready.verify(attempt)
+                except Exception as exc:
+                    if attempt.valid:
+                        raise
+                    state_reached = False
+                    verification_error = type(exc).__name__
+                verified = attempt.done and state_reached
+                counted_success = attempt.valid and verified
                 failure_class = attempt.failure_class
                 failure_source = "reviewed" if attempt.failure_class else "provisional"
                 if attempt.valid and not state_reached and task.ax_gap_slice and ready.axdump is not None and arm in AX_ONLY_ARMS:
@@ -237,17 +245,18 @@ def run_task(task: Task, setup: Setup, run_arm: RunArm | None, arm: str, run_dir
                     failure_class = "harness or isolation"
                     failure_source = "deterministic"
                 row.update(
-                    status="invalid" if not attempt.valid else "passed" if verified else "failed", verified_success=verified,
+                    status="invalid" if not attempt.valid else "passed" if counted_success else "failed", verified_success=verified,
                     input_tokens=attempt.input_tokens, tool_calls=attempt.tool_calls,
-                    input_tokens_per_success=attempt.input_tokens if verified else None,
-                    failure_class=None if verified else (failure_class or "action or planning error"),
-                    failure_class_source=None if verified else failure_source,
+                    input_tokens_per_success=attempt.input_tokens if counted_success else None,
+                    failure_class=None if counted_success else (failure_class or "action or planning error"),
+                    failure_class_source=None if counted_success else failure_source,
                     trace=attempt.trace, cached_input_tokens=attempt.cached_input_tokens,
                     output_tokens=attempt.output_tokens, tool_response_bytes=attempt.tool_response_bytes,
                     agent_tool_calls=attempt.agent_tool_calls, final_answer=attempt.final_answer,
                     agent_error=attempt.agent_error, foreign_tools=attempt.foreign_tools,
                     screenshot_calls=attempt.screenshot_calls, screenshot_image_bytes=attempt.screenshot_image_bytes,
                     screenshot_tokens_est=attempt.screenshot_tokens_est,
+                    rejected_tool_names=attempt.rejected_tool_names, verification_error=verification_error,
                 )
     except Exception as exc:
         invalid_auth = isinstance(exc, InvalidAuth)
@@ -474,7 +483,8 @@ def run_arm(task: Task, ready: Prepared, *, arm: str, agent: Any, out: Path,
     missing_summary = summary is None
     risky_refusal = any("risky_action" in str(call.get("result", "")) for call in calls)
     summary = summary or {}
-    foreign = set(bench.foreign(parsed["agent_tools"])) - {
+    rejected = tuple(sorted(parsed.get("rejected_tool_names") or ()))
+    foreign = set(bench.foreign(parsed["agent_tools"], rejected)) - {
         "mcp:codex.list_mcp_resources", "mcp:codex.list_mcp_resource_templates",
     }
     valid = code == 0 and not timed_out and not foreign and not agent_error and not missing_summary
@@ -487,6 +497,7 @@ def run_arm(task: Task, ready: Prepared, *, arm: str, agent: Any, out: Path,
         cached_input_tokens=parsed.get("cached_input_tokens"), output_tokens=parsed.get("output_tokens"),
         tool_response_bytes=parsed.get("tool_response_bytes"), agent_tool_calls=parsed.get("agent_tool_calls"),
         final_answer=parsed.get("final_answer"), agent_error=agent_error, foreign_tools=tuple(sorted(foreign)),
+        rejected_tool_names=rejected,
         screenshot_calls=summary.get("images"), screenshot_image_bytes=summary.get("image_bytes"),
         screenshot_tokens_est=summary.get("image_tokens_est"), risky_action_refusal=risky_refusal,
     )

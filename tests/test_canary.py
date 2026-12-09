@@ -497,6 +497,82 @@ def test_web_arm_reads_cli_usage_and_server_receipt_without_launching_a_cli(tmp_
     assert (attempt.screenshot_calls, attempt.screenshot_image_bytes, attempt.screenshot_tokens_est) == (2, 4096, 1180)
 
 
+def synthetic_claude_stdout(calls: list[tuple[str, str, str, bool]]) -> str:
+    events = [{"type": "system", "subtype": "init", "tools": ["mcp__ui__open", "mcp__ui__done"]}]
+    for call_id, name, result, is_error in calls:
+        events.append({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": call_id, "name": name, "input": {}},
+        ]}})
+        result_event = {"type": "tool_result", "tool_use_id": call_id, "content": result}
+        if is_error:
+            result_event["is_error"] = True
+        events.append({"type": "user", "message": {"content": [result_event]}})
+    events.append({"type": "result", "is_error": False, "num_turns": 2,
+                   "usage": {"input_tokens": 10, "output_tokens": 2}})
+    return "\n".join(json.dumps(event) for event in events)
+
+
+def run_synthetic_claude(tmp_path, monkeypatch, stdout: str):
+    from demo import cli_bench
+
+    def fake_agent(_command, _cwd, _timeout, _env, log):
+        log.write_text(json.dumps({
+            "type": "summary", "done_called": True, "answer_ok": True, "calls": 2, "answer": "correct",
+        }), encoding="utf-8")
+        return stdout, "", 0, False
+
+    monkeypatch.setattr(cli_bench, "run_agent", fake_agent)
+    verified = []
+
+    @contextmanager
+    def setup(_):
+        def verify(attempt):
+            verified.append(attempt)
+            return attempt.answer == "correct"
+
+        yield Prepared("prompt", verify, lambda: Attempt(), "fake", start_url="http://localhost:7770/")
+
+    def runner(task, ready):
+        return canary.run_arm(task, ready, arm="tiny-grounder", agent=cli_bench.parse_agent("claude:fake"),
+                              out=tmp_path, timeout=1, max_calls=5)
+
+    row = run_task(Task("task", "web", "fake", "fake"), setup, runner, "tiny-grounder")
+    return row, verified
+
+
+def test_claude_host_rejected_tool_is_not_foreign_and_verification_runs(tmp_path, monkeypatch):
+    stdout = synthetic_claude_stdout([
+        ("bad", "open", "<tool_use_error>Error: No such tool available: open</tool_use_error>", True),
+        ("good", "mcp__ui__open", "ok", False),
+        ("done", "mcp__ui__done", "ok", False),
+    ])
+    row, verified = run_synthetic_claude(tmp_path, monkeypatch, stdout)
+    assert row["status"] == "passed"
+    assert row["verified_success"] is True
+    assert row["foreign_tools"] == ()
+    assert row["rejected_tool_names"] == ("open",)
+    assert len(verified) == 1
+
+
+def test_executed_foreign_tool_stays_invalid_but_verified_state_is_kept(tmp_path, monkeypatch):
+    stdout = synthetic_claude_stdout([
+        ("foreign", "Bash", "executed", False),
+        ("done", "mcp__ui__done", "ok", False),
+    ])
+    row, verified = run_synthetic_claude(tmp_path, monkeypatch, stdout)
+    assert row["status"] == "invalid"
+    assert row["verified_success"] is True
+    assert row["foreign_tools"] == ("Bash",)
+    assert row["rejected_tool_names"] == ()
+    assert row["failure_class"] == "harness or isolation"
+    assert row["failure_class_source"] == "deterministic"
+    assert row["input_tokens_per_success"] is None
+    assert row["verification_error"] is None
+    assert len(verified) == 1
+    totals = summarize([row], "tiny-grounder")
+    assert (totals["attempts"], totals["invalid_attempts"], totals["verified_successes"]) == (0, 1, 0)
+
+
 def test_loader_never_decodes_unselected_records_or_locked_split(tmp_path):
     split = tmp_path / "split"
     dataset = tmp_path / "webarena-verified/assets/dataset"

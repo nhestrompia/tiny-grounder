@@ -319,9 +319,15 @@ screenshot call count, image bytes, and estimated screenshot tokens. `BenchRecor
 from the actual PNG bytes (using the recorded image size as a fallback), not the viewport. The image-token
 estimate uses width × height / 750, the same rule as the existing benchmark log. Every attempt with
 `attempt.valid == false` has row status `invalid` for every agent kind, including a missing MCP server summary.
-Summaries count only valid attempts in attempts, valid failures, success rate, token denominators, wall-time
-denominators, and screenshot accounting. They report `invalid_attempts` separately and report failure classes per
-`(surface, ax_gap_slice)` stratum with keys such as `macos:ax-gap` and `web:general`. Attempt rows carry
+Task verifiers must be read-only because they can run after harness-invalid attempts. Invalid rows still run the
+verifier as a diagnostic when the arm produced an attempt, so `verified_success` can be true while the row remains
+excluded from every success denominator; `input_tokens_per_success` stays valid-only,
+and `verification_error` records the exception type if that diagnostic cannot run. Host-rejected nonexistent tool
+calls are recorded as `rejected_tool_names` rather than foreign tools, while executed non-canary tools remain
+`foreign_tools` and make the row invalid. Summaries count only valid attempts in attempts, valid failures,
+success rate, token denominators, wall-time denominators, and screenshot accounting. They report
+`invalid_attempts` separately and report failure classes per `(surface, ax_gap_slice)` stratum with keys such as
+`macos:ax-gap` and `web:general`. Attempt rows carry
 `task_group` and `category`. Each summary carries overall `wilson95` plus `by_task_group`; every group reports
 valid attempts, verified successes, valid failures, success rate, and a Wilson 95% score interval. For example,
 3 successes in 5 valid attempts is `0.6` with an interval of roughly `[0.231, 0.882]`, so small repeat counts

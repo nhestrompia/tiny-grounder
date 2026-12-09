@@ -29,7 +29,8 @@ Lock-down. Claude: `--tools ""` removes every built-in tool, `--strict-mcp-confi
 Codex: `--ignore-user-config` (no user plugins/MCP), read-only sandbox, empty temp cwd, web search, shell, browser,
 computer-use, plugins, apps and sub-agents switched off. (Codex still offers a JavaScript `exec` sandbox with no fetch,
 no require and no filesystem; probed, not removable.) Every run records the tools the agent
-used (`agent_tools`) and lists any outside our `ui` MCP server as `foreign_tools`.
+used (`agent_tools`) and lists any executed tools outside our `ui` MCP server as `foreign_tools`.
+Host-rejected nonexistent tool names are recorded separately as `rejected_tool_names`.
 """
 
 from __future__ import annotations
@@ -348,6 +349,8 @@ def parse_claude(stdout: str) -> dict[str, Any]:
     result: dict[str, Any] = {}
     offered: list[str] = []
     used: set[str] = set()
+    tool_use_names: dict[str, str] = {}
+    rejected: set[str] = set()
     seen_chars = oversized = 0
     for line in stdout.splitlines():
         try:
@@ -359,7 +362,9 @@ def parse_claude(stdout: str) -> dict[str, Any]:
         elif ev.get("type") == "assistant":
             for block in (ev.get("message") or {}).get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "tool_use":
-                    used.add(str(block.get("name")))
+                    name = str(block.get("name"))
+                    used.add(name)
+                    tool_use_names[str(block.get("id"))] = name
         elif ev.get("type") == "user":
             for block in (ev.get("message") or {}).get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "tool_result":
@@ -367,13 +372,22 @@ def parse_claude(stdout: str) -> dict[str, Any]:
                     text = content if isinstance(content, str) else "".join(
                         b.get("text", "") for b in content or [] if isinstance(b, dict))
                     seen_chars += len(text)
+                    rejection = re.fullmatch(
+                        r"<tool_use_error>\s*Error: No such tool available:\s*([^\s<]+?)\s*</tool_use_error>",
+                        text.strip(),
+                    ) if block.get("is_error") else None
+                    if rejection:
+                        called_name = tool_use_names.get(str(block.get("tool_use_id")))
+                        if called_name in (None, rejection[1]):
+                            rejected.add(rejection[1])
                     # Claude Code refuses / persists to disk MCP results over its token cap; the model sees a stub.
                     oversized += text.startswith(("<persisted-output>", "Error: result ("))
         elif ev.get("type") == "result":
             result = ev
     extra = {"model_visible_chars": seen_chars, "oversized_results": oversized}
     if not result:
-        return {"agent_error": "no result event", "agent_tools": sorted(used), "tools_offered": offered, **extra}
+        return {"agent_error": "no result event", "agent_tools": sorted(used), "tools_offered": offered,
+                "rejected_tool_names": sorted(rejected), **extra}
     usage = result.get("usage") or {}
     in_new, cache_r, cache_w = (usage.get(k, 0) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
     return {
@@ -382,7 +396,7 @@ def parse_claude(stdout: str) -> dict[str, Any]:
         "turns": result.get("num_turns"), "cost_usd": result.get("total_cost_usd"),
         "agent_duration_ms": result.get("duration_ms"),
         "agent_error": str(result.get("result", ""))[:300] if result.get("is_error") else "",
-        "agent_tools": sorted(used), "tools_offered": offered, **extra,
+        "agent_tools": sorted(used), "tools_offered": offered, "rejected_tool_names": sorted(rejected), **extra,
     }
 
 
@@ -414,13 +428,15 @@ def parse_codex(stdout: str) -> dict[str, Any]:
         "cache_read_tokens": tokens["cached_input_tokens"], "cache_creation_tokens": tokens["cache_write_input_tokens"],
         "output_tokens": tokens["output_tokens"], "reasoning_tokens": tokens["reasoning_output_tokens"],
         "turns": turns, "cost_usd": None, "agent_error": error, "agent_tools": sorted(tools),
+        "rejected_tool_names": [],
     }
 
 
-def foreign(agent_tools: list[str]) -> list[str]:
-    """Tools the agent used that are not our MCP server's."""
+def foreign(agent_tools: list[str], rejected_tool_names: list[str] | tuple[str, ...] = ()) -> list[str]:
+    """Executed tools outside our MCP server; host-rejected nonexistent tools are reported separately."""
     ours = (f"mcp__{SERVER_NAME}__", f"mcp:{SERVER_NAME}.")
-    return [t for t in agent_tools if not t.startswith(ours)]
+    rejected = set(rejected_tool_names)
+    return [t for t in agent_tools if not t.startswith(ours) and t not in rejected]
 
 
 def run_overhead(summary, calls, wall):
@@ -620,7 +636,7 @@ def execute(agent: Agent, task: Task, config: str, repeat: int, out: Path, ranke
                    "tool_chars": sum(c.get("chars", 0) for c in calls), "image_bytes": 0, "images": 0, "errors": 0}
         parsed["agent_error"] = parsed.get("agent_error") or f"no server summary; stderr: {stderr.strip()[-300:]}"
     tools_used = parsed.pop("agent_tools", [])
-    foreign_tools = foreign(tools_used)
+    foreign_tools = foreign(tools_used, parsed.get("rejected_tool_names", []))
     success = bool(summary["success"])
     if agent.kind == "devin":
         success = success and code == 0 and not (timed_out or foreign_tools or parsed.get("agent_error"))
