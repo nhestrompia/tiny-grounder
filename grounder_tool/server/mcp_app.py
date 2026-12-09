@@ -47,7 +47,7 @@ INSTRUCTIONS = (
     "Use open for URLs/apps/windows or destination paths ('A > B'); pass view={'sort':{'field':'Price','direction':'desc'},'filters':[...]} to navigate and apply a view. Receipts include active view state, sort-direction refs, first rows and the next best call. "
     "Use find(text) to grep controls, navigation and rows; prefer its exact facet/control next_call. "
     "Use act with one action object or actions as a list of up to 16; use refs from the latest snapshot. "
-    "Use read_rows for typed retrieval or one read-only SQL SELECT. Ranked retrieval: sort='-price' or [{'field':'price','direction':'desc'}] plus limit; sorted/limited reads traverse whole paginated/sortable populations by default. Plain reads stay visible. "
+    "Use read_rows for typed retrieval or one read-only SQL SELECT. Ranked retrieval: sort='-price' or [{'field':'price','direction':'desc'}] plus limit; sorted/limited reads use native server ordering when available, otherwise traverse paginated/sortable populations within the time budget. Plain reads stay visible. "
     "Control refs are clickable by default; operations lists only non-default actions. read_rows is compact by default; pass detail=\"full\" for diagnostics. Refs are fail-closed: after stale_ref, call snapshot. "
     "Finish by calling the done tool (the host may prefix its name) with result={\"answered\": value}; other tags are completed, blocked and not_found."
 )
@@ -201,11 +201,13 @@ def build_mcp(
     profile: str = "full",
     context_enabled: bool = False,
     startup_open: dict[str, Any] | None = None,
+    pool: ThreadPoolExecutor | None = None,
 ):
     from mcp.server.fastmcp import FastMCP, Image
 
     mcp = FastMCP("tiny-grounder", instructions=INSTRUCTIONS)
-    pool = ThreadPoolExecutor(max_workers=1)
+    if pool is None:
+        pool = ThreadPoolExecutor(max_workers=1)
 
     surface_tool_names = {"surfaces", "open", "snapshot", "find", "act", "read_rows", "run", "observe", "query", "wait_for", "ocr"}
 
@@ -645,6 +647,9 @@ def main(argv: list[str] | None = None) -> int:
                 adapters.append(UIAutomationAdapter(safety_policy=safety_policy))
             except Exception as exc:
                 logging.getLogger(__name__).warning("UIA adapter unavailable: %s", exc)
+    pool = ThreadPoolExecutor(max_workers=1)
+    if args.start_url:
+        pool.submit(adapters[0].open, args.start_url, "current")
     edge_ranker = None
     if args.edge_ranker.startswith("ettin:"):
         from grounder_tool.server.navigation_model import TinyBertEdgeRanker
@@ -682,10 +687,10 @@ def main(argv: list[str] | None = None) -> int:
             require_done=args.answer_schema is not None,
         )
     startup_open: dict[str, Any] = {}
-    mcp, pool = build_mcp(core, recorder=recorder, default_done_schema=args.answer_schema, compat_v1=args.compat_v1,
-                          profile=args.profile, context_enabled=args.goal_context == "on", startup_open=startup_open)
     if args.start_url:
         startup_open["future"] = pool.submit(core.open, args.start_url)
+    mcp, pool = build_mcp(core, recorder=recorder, default_done_schema=args.answer_schema, compat_v1=args.compat_v1,
+                          profile=args.profile, context_enabled=args.goal_context == "on", startup_open=startup_open, pool=pool)
     if recorder is not None:
         recorder.ready()
 
