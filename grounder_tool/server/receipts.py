@@ -48,7 +48,7 @@ def slim_collection(collection: dict[str, Any] | None) -> dict[str, Any] | None:
         sample_refs = [ref for ref in (sample.get("refs") or {}).values() if ref][:2]
     coverage = collection.get("coverage") or {}
     fields = [(field if isinstance(field, str) else field.get("label") or field.get("id")) for field in (collection.get("fields") or [])[:5]]
-    first_rows = [slim_row_preview(row) for row in (collection.get("first_rows") or [])[:2]]
+    first_rows = [slim_row_preview(row) for row in (collection.get("first_rows") or [])[:6]]
     preview_keys = list((first_rows[0].get("cells") or {}).keys()) if first_rows else []
     if fields == preview_keys:
         fields = []

@@ -1,0 +1,11 @@
+<!doctype html><meta charset="utf-8"><title>Delayed grid shell fixture</title>
+<style>main{position:relative}.loading-mask{width:320px;height:90px;background:#fff}.spinner{width:40px;height:40px}</style>
+<main><h1>Orders</h1><div class="loading-mask"><div class="spinner">Loading</div></div><div id="grid-host"></div>
+<script>
+setTimeout(() => {
+  fetch('/slow.html').then(() => {
+    document.querySelector('.loading-mask').remove();
+    document.querySelector('#grid-host').innerHTML = '<table class="data-grid"><thead><tr><th>Order</th><th>Total</th></tr></thead><tbody><tr><td>000000230</td><td>$15.00</td></tr></tbody></table>';
+  });
+}, 30);
+</script></main>

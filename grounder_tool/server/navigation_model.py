@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import re
 from typing import Any, Protocol
 from urllib.parse import urlparse
 
@@ -470,6 +471,38 @@ class Arrival:
     observed: dict[str, Any]
 
 
+def _url_token_sequence(url: str) -> list[str]:
+    path = urlparse(url).path.casefold()
+    return [token for token in re.split(r"[^a-z0-9]+", path) if token]
+
+
+def _label_tokens(label: str) -> list[str]:
+    return [token for token in re.split(r"[^a-z0-9]+", canonical_label(label)) if token]
+
+
+def _ordered_subsequence(needed: list[str], present: list[str]) -> bool:
+    position = 0
+    for token in needed:
+        try:
+            position = present.index(token, position) + 1
+        except ValueError:
+            return False
+    return bool(needed)
+
+
+def _hierarchical_route_matches(url: str, path: tuple[str, ...]) -> bool:
+    """Bare URL evidence must encode the immediate category hierarchy, not just a shared token.
+
+    A leaf such as `shoes` is often one hyphenated token in its parent's slug
+    (`clothing-shoes-jewelry`). That weak substring is not evidence that the child category
+    was reached. Requiring the parent and leaf tokens in order still admits both nested
+    (`/women/shoes`) and flat (`/women-shoes`) canonical routes.
+    """
+    labels = list(path[-2:]) if len(path) > 1 else list(path[-1:])
+    needed = [token for label in labels for token in _label_tokens(label)]
+    return _ordered_subsequence(needed, _url_token_sequence(url))
+
+
 def verify_destination(page: Page, destination: Destination, edges: list[NavigationEdge], last_edge: NavigationEdge | None = None) -> Arrival:
     """Verify destination state using semantics independent of the edge ranking score."""
     target = destination.canonical_final
@@ -530,7 +563,6 @@ def verify_destination(page: Page, destination: Destination, edges: list[Navigat
     parent_matched = len(destination.path) > 1 and canonical_label(destination.path[-2]) in title
     if parent_matched:
         return Arrival(False, True, f"parent {destination.path[-2]!r} is present; final destination is not verified", observed)
-    slug = label_slug(destination.final)
-    if slug and slug in page.url.casefold() and page.collections:
+    if _hierarchical_route_matches(page.url, destination.path) and page.collections:
         return Arrival(True, True, "destination route plus populated content", observed)
     return Arrival(False, False, "destination marker not observed", observed)
