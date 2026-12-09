@@ -204,17 +204,47 @@ def build_mcp(
     compat_v1: bool = False,
     profile: str = "full",
     context_enabled: bool = False,
+    startup_open: dict[str, Any] | None = None,
 ):
     from mcp.server.fastmcp import FastMCP, Image
 
     mcp = FastMCP("tiny-grounder", instructions=INSTRUCTIONS)
     pool = ThreadPoolExecutor(max_workers=1)
 
-    def run(fn, *args, **kwargs):
-        return pool.submit(lambda: dumps(fn(*args, **kwargs))).result()
+    surface_tool_names = {"surfaces", "open", "snapshot", "find", "act", "read_rows", "run", "observe", "query", "wait_for", "ocr"}
+
+    def consume_startup_error(tool_name: str) -> dict[str, Any] | None:
+        if startup_open is None or tool_name not in surface_tool_names or startup_open.get("reported"):
+            return None
+        future = startup_open.get("future")
+        if future is None or not future.done():
+            return None
+        startup_open["reported"] = True
+        try:
+            opened = future.result()
+        except Exception as exc:
+            return {"code": "startup_open_failed", "detail": f"{type(exc).__name__}: {exc}"}
+        if "error" not in opened:
+            return None
+        error = dict(opened["error"])
+        return {"code": "startup_open_failed", "detail": f"could not open --start-url: {error.get('code')}: {error.get('detail')}", "source_error": error}
+
+    def run(fn, *args, _tool_name: str = "", **kwargs):
+        def execute() -> str:
+            text = dumps(fn(*args, **kwargs))
+            startup_error = consume_startup_error(_tool_name)
+            if startup_error is None:
+                return text
+            payload = json.loads(text)
+            if isinstance(payload, dict):
+                payload["startup_error"] = startup_error
+                return dumps(payload)
+            return text
+
+        return pool.submit(execute).result()
 
     def invoke(name: str, fn, args: dict[str, Any], *fn_args, **fn_kwargs) -> str:
-        operation = lambda: run(fn, *fn_args, **fn_kwargs)
+        operation = lambda: run(fn, *fn_args, _tool_name=name, **fn_kwargs)
         if recorder is None:
             return operation()
         return recorder.invoke(name, operation, args)
@@ -655,22 +685,11 @@ def main(argv: list[str] | None = None) -> int:
             answer_regex=args.answer_regex,
             require_done=args.answer_schema is not None,
         )
+    startup_open: dict[str, Any] = {}
     mcp, pool = build_mcp(core, recorder=recorder, default_done_schema=args.answer_schema, compat_v1=args.compat_v1,
-                          profile=args.profile, context_enabled=args.goal_context == "on")
+                          profile=args.profile, context_enabled=args.goal_context == "on", startup_open=startup_open)
     if args.start_url:
-        startup_open = pool.submit(core.open, args.start_url)
-
-        def report_startup_open(future) -> None:
-            try:
-                opened = future.result()
-            except Exception as exc:
-                logging.getLogger(__name__).warning("could not open --start-url: %s: %s", type(exc).__name__, exc)
-                return
-            if "error" in opened:
-                error = opened["error"]
-                logging.getLogger(__name__).warning("could not open --start-url: %s: %s", error.get("code"), error.get("detail"))
-
-        startup_open.add_done_callback(report_startup_open)
+        startup_open["future"] = pool.submit(core.open, args.start_url)
     if recorder is not None:
         recorder.ready()
 

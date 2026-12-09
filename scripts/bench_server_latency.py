@@ -1,8 +1,8 @@
 """Serial before/after latency benchmark for the tiny-grounder MCP server.
 
 The benchmark uses the live read-only WebArena shop frontend. It never writes to the shop: the only
-action is a click that focuses the visible search control. A baseline implementation can come from a
-git ref (archived to a temporary directory) or from an explicit command prefix.
+actions type into the visible search control and click the read-only descending-sort link.
+A baseline implementation can come from a git ref (archived to a temporary directory) or from an explicit command prefix.
 
 Typical use:
     uv run --isolated --locked python scripts/bench_server_latency.py --samples 20 --baseline-ref main
@@ -31,7 +31,7 @@ from mcp.client.stdio import stdio_client
 REPO = Path(__file__).resolve().parents[1]
 SHOP_HOME = "http://localhost:7770/"
 CATEGORIES = ("Video Games", "Clothing, Shoes & Jewelry")
-TOOLS = ("snapshot", "open", "act", "read_rows")
+TOOLS = ("snapshot", "open_path", "act_inplace", "act_nav", "read_rows")
 STANDARD_SERVER_ARGS = (
     "--no-desktop",
     "--goal-context", "off",
@@ -168,16 +168,28 @@ class Arm:
         return command
 
 
-def choose_search_control(open_payload: dict[str, Any]) -> str:
-    data = open_payload.get("data") or {}
-    controls = ((data.get("post_state") or {}).get("controls") or (data.get("handles") or {}).get("controls") or [])
-    for control in controls:
-        if control.get("role") in {"searchbox", "combobox", "textbox"} and "search" in str(control.get("label", "")).casefold():
-            return str(control["ref"])
-    for control in controls:
-        if control.get("role") in {"searchbox", "combobox", "textbox"} and control.get("ref"):
-            return str(control["ref"])
-    raise RuntimeError(f"open receipt had no clickable search/text control: {controls!r}")
+def find_ref(payload: dict[str, Any], label: str) -> str:
+    wanted = label.casefold()
+
+    def walk(value: Any) -> str:
+        if isinstance(value, dict):
+            if str(value.get("label", "")).casefold() == wanted and value.get("ref"):
+                return str(value["ref"])
+            for child in value.values():
+                found = walk(child)
+                if found:
+                    return found
+        elif isinstance(value, list):
+            for child in value:
+                found = walk(child)
+                if found:
+                    return found
+        return ""
+
+    found = walk(payload)
+    if not found:
+        raise RuntimeError(f"payload had no {label!r} ref")
+    return found
 
 
 def collection_name(open_payload: dict[str, Any]) -> str:
@@ -192,7 +204,7 @@ async def warm_up(server: BenchServer) -> None:
     _elapsed, _text, opened = await server.call("open", {"destination": SHOP_HOME, "detail": "compact"})
     if "error" in opened:
         raise RuntimeError(f"warm-up open failed: {opened['error']}")
-    _elapsed, _text, snap = await server.call("snapshot", {})
+    _elapsed, _text, snap = await server.call("snapshot", {"budget": 8000})
     if "error" in snap:
         raise RuntimeError(f"warm-up snapshot failed: {snap['error']}")
 
@@ -202,7 +214,7 @@ async def run_startup_samples(arm: Arm, count: int, result: ArmResult, startup_u
         elapsed = await server.start()
         if startup_url:
             try:
-                await server.call("snapshot", {})
+                await server.call("snapshot", {"budget": 8000})
             except Exception:
                 pass
         return elapsed
@@ -221,32 +233,54 @@ async def run_startup_samples(arm: Arm, count: int, result: ArmResult, startup_u
 
 
 async def run_iteration(server: BenchServer, index: int, result: ArmResult) -> None:
+    """Run one measured sequence atomically: a late failure discards the partial iteration."""
     destination = CATEGORIES[index % len(CATEGORIES)]
-
-    elapsed, text, snap = await server.call("snapshot", {})
-    if "error" in snap:
-        raise RuntimeError(f"snapshot failed: {snap['error']}")
-    result.add("snapshot", elapsed, text)
+    measured: list[tuple[str, float, str]] = []
 
     elapsed, text, opened = await server.call("open", {"destination": destination, "detail": "compact"})
     if "error" in opened:
         raise RuntimeError(f"open {destination!r} failed: {opened['error']}")
     if (opened.get("data") or {}).get("status") != "arrived":
         raise RuntimeError(f"open {destination!r} did not arrive: {opened.get('data')}")
-    result.add("open", elapsed, text)
+    measured.append(("open_path", elapsed, text))
 
-    ref = choose_search_control(opened)
-    elapsed, text, acted = await server.call("act", {"action": {"op": "click", "ref": ref}, "detail": "compact"})
+    elapsed, text, snap = await server.call("snapshot", {"budget": 8000})
+    if "error" in snap:
+        raise RuntimeError(f"snapshot failed: {snap['error']}")
+    measured.append(("snapshot", elapsed, text))
+
+    search_ref = find_ref(snap, "Search")
+    elapsed, text, acted = await server.call("act", {"action": {"op": "type", "ref": search_ref, "text": "mario", "replace": True, "submit": False}, "detail": "compact"})
     if "error" in acted:
-        raise RuntimeError(f"act click failed: {acted['error']}")
-    result.add("act", elapsed, text)
+        raise RuntimeError(f"in-place act failed: {acted['error']}")
+    if "product_list_" in str((acted.get("data") or {}).get("url", "")):
+        raise RuntimeError(f"in-place act navigated unexpectedly: {acted.get('data')}")
+    measured.append(("act_inplace", elapsed, text))
+
+    descending_ref = find_ref(snap, "Set Descending Direction")
+    elapsed, text, acted = await server.call("act", {"action": {"op": "click", "ref": descending_ref}, "detail": "compact"})
+    if "error" in acted:
+        raise RuntimeError(f"navigating act failed: {acted['error']}")
+    if "product_list_dir=desc" not in str((acted.get("data") or {}).get("url", "")):
+        raise RuntimeError(f"navigating act did not reach the descending page: {acted.get('data')}")
+    measured.append(("act_nav", elapsed, text))
 
     collection = collection_name(opened)
     arguments = {"collection": collection, "columns": ["Title", "Price"], "limit": 2, "scope": "visible", "detail": "compact"}
     elapsed, text, rows = await server.call("read_rows", arguments)
     if "error" in rows:
         raise RuntimeError(f"read_rows failed: {rows['error']}")
-    result.add("read_rows", elapsed, text)
+    measured.append(("read_rows", elapsed, text))
+
+    for tool, elapsed, text in measured:
+        result.add(tool, elapsed, text)
+
+
+async def reset_after_error(server: BenchServer) -> None:
+    try:
+        await server.call("open", {"destination": SHOP_HOME, "detail": "compact"})
+    except Exception:
+        pass
 
 
 async def run_sequences_interleaved(baseline: Arm, candidate: Arm, samples: int, baseline_result: ArmResult, candidate_result: ArmResult) -> None:
@@ -262,15 +296,23 @@ async def run_sequences_interleaved(baseline: Arm, candidate: Arm, samples: int,
         await candidate_server.start()
         await warm_up(candidate_server)
 
-        for index in range(samples):
+        error_counts = {id(baseline_result): 0, id(candidate_result): 0}
+        while any(len(result.samples["read_rows"]) < samples for result in (baseline_result, candidate_result)):
+            progressed = False
             for server, result in ((baseline_server, baseline_result), (candidate_server, candidate_result)):
-                if result.errors:
+                completed = len(result.samples["read_rows"])
+                if completed >= samples:
                     continue
+                if error_counts[id(result)] >= samples * 2:
+                    continue
+                progressed = True
                 try:
-                    await run_iteration(server, index, result)
+                    await run_iteration(server, completed, result)
                 except Exception as exc:
                     result.errors.append(f"{type(exc).__name__}: {exc}")
-            if baseline_result.errors or candidate_result.errors:
+                    error_counts[id(result)] += 1
+                    await reset_after_error(server)
+            if not progressed:
                 break
     finally:
         for server in reversed(servers):
@@ -296,6 +338,11 @@ def result_json(result: ArmResult) -> dict[str, Any]:
         "tools": {tool: summary(values) for tool, values in result.samples.items()},
         "chars": {tool: summary(values) for tool, values in result.chars.items()},
         "errors": result.errors,
+        "composite": {
+            "real_path_ms": sum(percentile(result.samples[tool], 0.5) for tool in ("open_path", "act_inplace", "act_nav")),
+            "startup_plus_real_path_ms": percentile(result.startup_ms, 0.5) + sum(percentile(result.samples[tool], 0.5) for tool in ("open_path", "act_inplace", "act_nav")),
+            "full_sequence_ms": sum(percentile(result.samples[tool], 0.5) for tool in TOOLS),
+        },
         "raw": {"startup_ms": result.startup_ms, "tools": result.samples},
     }
 
@@ -309,6 +356,11 @@ def print_comparison(baseline: ArmResult, candidate: ArmResult) -> None:
         b50, c50 = percentile(before, 0.5), percentile(after, 0.5)
         delta = (c50 - b50) / b50 * 100 if b50 == b50 and b50 else float("nan")
         print(f"| {name} | {b50:.0f} ms | {c50:.0f} ms | {delta:+.0f}% | {percentile(before, 0.95):.0f} ms | {percentile(after, 0.95):.0f} ms |")
+    bcomp = sum(percentile(baseline.samples[tool], 0.5) for tool in ("open_path", "act_inplace", "act_nav"))
+    ccomp = sum(percentile(candidate.samples[tool], 0.5) for tool in ("open_path", "act_inplace", "act_nav"))
+    print(f"| real-path composite | {bcomp:.0f} ms | {ccomp:.0f} ms | {(ccomp - bcomp) / bcomp * 100:+.0f}% |  |  |")
+    bstart, cstart = percentile(baseline.startup_ms, 0.5), percentile(candidate.startup_ms, 0.5)
+    print(f"| startup + real-path composite | {bstart + bcomp:.0f} ms | {cstart + ccomp:.0f} ms | {((cstart + ccomp) - (bstart + bcomp)) / (bstart + bcomp) * 100:+.0f}% |  |  |")
     for result in (baseline, candidate):
         if result.errors:
             print(f"\n{result.name} errors:")
@@ -355,7 +407,8 @@ async def amain(argv: list[str] | None = None) -> int:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(output, indent=2) + "\n", encoding="utf-8")
         print(f"\nwrote {path}")
-    return 1 if baseline_result.errors or candidate_result.errors else 0
+    incomplete = any(len(result.samples[tool]) < args.samples for result in (baseline_result, candidate_result) for tool in TOOLS)
+    return 1 if incomplete else 0
 
 
 def main() -> int:

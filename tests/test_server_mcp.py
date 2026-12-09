@@ -355,8 +355,26 @@ def test_start_url_preload_does_not_block_mcp_initialize(fixture_server):
     elapsed = time.monotonic() - started
     try:
         assert elapsed < 0.8
+        first_started = time.monotonic()
         snap = call(client, "snapshot", {})
+        first_elapsed = time.monotonic() - first_started
         assert "error" not in snap, snap
+        assert first_elapsed >= 0.4
+        assert "startup_error" not in snap
+    finally:
+        client.close()
+
+
+def test_start_url_failure_is_structured_on_first_surface_call():
+    client = SyncMCP(extra_args=("--no-desktop", "--start-url", "ftp://example.invalid/")).start()
+    try:
+        first = call(client, "snapshot", {})
+        startup_error = first.get("startup_error")
+        assert startup_error is not None, first
+        assert startup_error["code"] == "startup_open_failed"
+        assert startup_error["source_error"]["code"] == "navigation_refused"
+        second = call(client, "snapshot", {})
+        assert "startup_error" not in second
     finally:
         client.close()
 

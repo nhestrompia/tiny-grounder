@@ -74,6 +74,36 @@ DELAYED_HTML = """<!doctype html><title>Delayed</title><main>
 </main>"""
 
 
+FETCH_ASYNC_HTML = """<!doctype html><title>Fetch Async</title><main>
+<button id="loadRows">Load rows</button><table aria-label="Async products"><thead><tr><th>Name</th></tr></thead><tbody id="rows"></tbody></table>
+<script>
+loadRows.onclick=()=>fetch('/rows-json').then(r=>r.json()).then(items=>{
+  rows.innerHTML=items.map(item=>`<tr><td>${item.name}</td></tr>`).join('')
+})
+</script></main>"""
+
+LONGPOLL_HTML = """<!doctype html><title>Long Poll</title><main>
+<button id="startPoll">Start poll</button><div id="status">idle</div>
+<script>
+startPoll.onclick=()=>{
+  status.textContent='polling'
+  const request=new XMLHttpRequest()
+  request.open('GET','/longpoll')
+  request.send()
+}
+</script></main>"""
+
+
+DELAYED_NAV_HTML = """<!doctype html><title>Delayed Nav</title><main>
+<button id="navGo">Navigate away</button><div>source page</div>
+<script>navGo.onclick=()=>setTimeout(()=>{location.href='/delayed-nav-target'},40)</script>
+</main>"""
+
+DELAYED_NAV_TARGET_HTML = """<!doctype html><title>Delayed Nav Target</title><main>
+<table aria-label="Navigated products"><thead><tr><th>Name</th></tr></thead><tbody><tr><td>Navigated row</td></tr></tbody></table>
+</main>"""
+
+
 AMBIGUOUS_HTML = """<!doctype html><title>Ambiguous</title><main>
 <nav aria-label="Product"><a href="/product/reviews">Reviews</a></nav>
 <nav aria-label="Customer"><a href="/customer/reviews">Reviews</a></nav>
@@ -97,6 +127,30 @@ for (const el of document.querySelectorAll('[role=option]')) el.onclick=()=>{
 
 class NavigationHandler(BaseHTTPRequestHandler):
     def do_GET(self):
+        delayed_nav_target = self.path.startswith("/delayed-nav-target")
+        if delayed_nav_target:
+            time.sleep(0.3)
+        if self.path.startswith("/rows-json"):
+            time.sleep(0.3)
+            payload = json.dumps([{"name": "Async row"}]).encode("utf-8")
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if self.path.split("?", 1)[0] == "/longpoll":
+            self.send_response(200)
+            self.send_header("content-type", "text/plain")
+            self.end_headers()
+            while True:
+                try:
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    break
+                time.sleep(0.2)
+            return
         if self.path.startswith("/skin"):
             body = SKIN_HTML
         elif self.path.startswith("/home-kitchen/furniture/accent-furniture"):
@@ -109,8 +163,16 @@ class NavigationHandler(BaseHTTPRequestHandler):
             body = OPTIONS_HTML
         elif self.path.startswith("/danger"):
             body = DANGER_HTML
-        elif self.path.startswith("/delayed"):
+        elif self.path == "/delayed":
             body = DELAYED_HTML
+        elif self.path.startswith("/fetch-async"):
+            body = FETCH_ASYNC_HTML
+        elif self.path.startswith("/longpoll-async"):
+            body = LONGPOLL_HTML
+        elif self.path.startswith("/delayed-nav-target"):
+            body = DELAYED_NAV_TARGET_HTML
+        elif self.path.startswith("/delayed-nav"):
+            body = DELAYED_NAV_HTML
         else:
             body = HOME_HTML
         payload = body.encode("utf-8")
@@ -337,6 +399,51 @@ def test_web_settle_observes_delayed_mutations_within_budget(web_core, nav_serve
     assert "error" not in acted, acted
     after = web_core.snapshot(text="Revealed panel", budget=300)
     assert after["data"]["find"]["matches"]
+
+
+def test_web_settle_waits_for_input_started_fetch_and_returns_rendered_rows(web_core, nav_server):
+    adapter = web_core.adapters["web"]
+    adapter.settle_ms = 120
+    out = web_core.open(f"{nav_server}/fetch-async")
+    assert "error" not in out, out
+    snap = web_core.snapshot(text="Load rows", budget=300)
+    ref = snap["data"]["find"]["matches"][0]["ref"]
+    started = time.monotonic()
+    acted = web_core.act({"op": "click", "ref": ref})
+    elapsed_ms = (time.monotonic() - started) * 1000
+    assert "error" not in acted, acted
+    assert elapsed_ms >= 250
+    assert "Async row" in json.dumps(acted["data"])
+
+
+def test_web_settle_caps_input_started_long_poll(web_core, nav_server):
+    adapter = web_core.adapters["web"]
+    adapter.settle_ms = 120
+    out = web_core.open(f"{nav_server}/longpoll-async")
+    assert "error" not in out, out
+    snap = web_core.snapshot(text="Start poll", budget=300)
+    ref = snap["data"]["find"]["matches"][0]["ref"]
+    started = time.monotonic()
+    acted = web_core.act({"op": "click", "ref": ref})
+    elapsed_ms = (time.monotonic() - started) * 1000
+    assert "error" not in acted, acted
+    assert 1_800 <= elapsed_ms < 3_500
+
+
+def test_web_settle_waits_for_input_started_navigation_commits_before_extracting(web_core, nav_server):
+    adapter = web_core.adapters["web"]
+    adapter.settle_ms = 120
+    out = web_core.open(f"{nav_server}/delayed-nav")
+    assert "error" not in out, out
+    snap = web_core.snapshot(text="Navigate away", budget=300)
+    ref = snap["data"]["find"]["matches"][0]["ref"]
+    started = time.monotonic()
+    acted = web_core.act({"op": "click", "ref": ref})
+    elapsed_ms = (time.monotonic() - started) * 1000
+    assert "error" not in acted, acted
+    assert elapsed_ms >= 280
+    assert acted["data"]["url"].endswith("/delayed-nav-target")
+    assert "Navigated row" in json.dumps(acted["data"])
 
 
 def test_act_infers_surface_revision_and_exact_stale_ref_rebinds(web_core, nav_server):

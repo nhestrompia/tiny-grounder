@@ -40,31 +40,103 @@ def _playwright_api() -> None:
 MUTATION_TRACKER_INIT_JS = r"""
 (() => {
   if (window.__grounderMutationState) return;
-  const state = { count: 0, last: 0 };
+  const state = { count: 0, last: 0, pending: 0, requests: new Map(), nextRequest: 1 };
   window.__grounderMutationState = state;
-  const mark = () => { state.count += 1; state.last = performance.now(); };
+  const now = () => performance.timeOrigin + performance.now();
+  const mark = () => { state.count += 1; state.last = now(); };
+  const begin = () => {
+    const id = state.nextRequest++;
+    state.requests.set(id, { started: now(), type: "", url: "" });
+    state.pending = state.requests.size;
+    return id;
+  };
+  const finish = (id) => {
+    if (state.requests.delete(id)) state.pending = state.requests.size;
+  };
   try {
-    new MutationObserver(mark).observe(document, {
+    state.observer = new MutationObserver(mark);
+    state.observer.observe(document, {
       subtree: true, childList: true, attributes: true, characterData: true,
     });
   } catch (e) {}
+  if (window.fetch && !window.fetch.__grounderNetworkWrapped) {
+    const originalFetch = window.fetch;
+    const wrappedFetch = function (...args) {
+      const id = begin();
+      const info = state.requests.get(id);
+      info.type = "fetch";
+      info.url = String(args[0] && args[0].url || args[0] || "");
+      let result;
+      try {
+        result = originalFetch.apply(this, args);
+      } catch (error) {
+        finish(id);
+        throw error;
+      }
+      Promise.resolve(result).then(() => finish(id), () => finish(id));
+      return result;
+    };
+    Object.defineProperty(wrappedFetch, "__grounderNetworkWrapped", { value: true });
+    window.fetch = wrappedFetch;
+  }
+  if (window.XMLHttpRequest && !XMLHttpRequest.prototype.send.__grounderNetworkWrapped) {
+    const originalOpen = XMLHttpRequest.prototype.open;
+    const originalSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function (method, url, ...args) {
+      this.__grounderRequestInfo = { type: "xhr", url: String(url || "") };
+      return originalOpen.call(this, method, url, ...args);
+    };
+    XMLHttpRequest.prototype.send = function (...args) {
+      const id = begin();
+      Object.assign(state.requests.get(id), this.__grounderRequestInfo || {});
+      this.addEventListener("loadend", () => finish(id), { once: true });
+      try {
+        return originalSend.apply(this, args);
+      } catch (error) {
+        finish(id);
+        throw error;
+      }
+    };
+    Object.defineProperty(XMLHttpRequest.prototype.send, "__grounderNetworkWrapped", { value: true });
+  }
 })();
 """
 
 DOM_QUIESCENCE_JS = r"""
-({ capMs, quietMs }) => new Promise((resolve) => {
-  const state = window.__grounderMutationState || { count: 0, last: 0 };
+({ capMs, quietMs, networkCapMs, inputStartedAt }) => new Promise((resolve) => {
+  const state = window.__grounderMutationState || { count: 0, last: 0, requests: new Map() };
   const startCount = state.count;
-  const started = performance.now();
+  const clock = () => performance.timeOrigin + performance.now();
+  const started = clock();
+  const relevantPending = (now) => {
+    if (inputStartedAt == null) return 0;
+    let pending = 0;
+    for (const [id, request] of state.requests) {
+      const requestStarted = request.started || request;
+      if (now - requestStarted > networkCapMs) {
+        state.requests.delete(id);
+        state.pending = state.requests.size;
+        continue;
+      }
+      if (requestStarted >= inputStartedAt - 5) pending += 1;
+    }
+    return pending;
+  };
   const check = () => {
-    const now = performance.now();
+    const now = clock();
     const quietSince = Math.max(started, state.last || 0);
     const elapsed = now - started;
-    if (now - quietSince >= quietMs || elapsed >= capMs) {
-      resolve({ elapsedMs: elapsed, mutations: state.count - startCount, capped: elapsed >= capMs && now - quietSince < quietMs });
+    const pending = relevantPending(now);
+    const domReady = now - quietSince >= quietMs || elapsed >= capMs;
+    if (pending === 0 && domReady) {
+      resolve({ elapsedMs: elapsed, mutations: state.count - startCount, pending, capped: elapsed >= capMs && now - quietSince < quietMs });
       return;
     }
-    setTimeout(check, Math.min(8, Math.max(1, quietMs - (now - quietSince))));
+    if (elapsed >= networkCapMs + quietMs) {
+      resolve({ elapsedMs: elapsed, mutations: state.count - startCount, pending, capped: true });
+      return;
+    }
+    setTimeout(check, 8);
   };
   check();
 })
@@ -275,25 +347,44 @@ class WebAdapter:
             """(items) => ((items.find(item => item.matches('h1, [aria-level="1"]')) || items[0])?.innerText || '')"""
         ))
 
-    def _settle(self, page, *, after_input: bool = False) -> None:
+    def _settle(
+        self,
+        page,
+        *,
+        after_input: bool = False,
+        input_started: float | None = None,
+        navigation: dict[str, bool] | None = None,
+        navigation_probe_ms: int = 15,
+    ) -> None:
         """Wait for navigation/rendering causes rather than a fixed post-action sleep.
 
-        `settle_ms` is the bounded mutation-quiescence budget. A very small input propagation yield lets
-        the browser turn a click into an in-progress navigation; the following load-state wait is then
-        event-driven instead of racy. DOM mutations only cost time while they are actually observed.
+        `settle_ms` is the bounded mutation-quiescence budget. Potentially navigating actions receive a
+        short propagation probe because Playwright's load-state wait only knows about a navigation after
+        the renderer has committed it. Once a navigation request or commit is observed, settling waits
+        for the commit and then the load event; otherwise it falls through to DOM/network quiescence.
         """
         started = time.perf_counter()
         if after_input and self.settle_ms:
-            page.wait_for_timeout(min(15, max(2, self.settle_ms // 10)))
+            probe_ms = max(2, navigation_probe_ms)
+            deadline = time.monotonic() + probe_ms / 1000
+            while time.monotonic() < deadline:
+                if navigation is not None and (navigation.get("requested") or navigation.get("committed")):
+                    break
+                remaining_ms = max(1, round((deadline - time.monotonic()) * 1000))
+                page.wait_for_timeout(min(4, remaining_ms))
+        if navigation is not None and navigation.get("requested") and not navigation.get("committed"):
+            deadline = time.monotonic() + 3.0
+            while not navigation.get("committed") and time.monotonic() < deadline:
+                page.wait_for_timeout(10)
         try:
             page.wait_for_load_state("load", timeout=3_000)
         except PlaywrightError:
             pass
         if self.settle_ms:
             cap_ms = max(1, int(self.settle_ms))
-            quiet_ms = min(cap_ms, max(2, round(cap_ms / 3)))
+            quiet_ms = max(50, round(cap_ms / 3))
             try:
-                page.evaluate(DOM_QUIESCENCE_JS, {"capMs": cap_ms, "quietMs": quiet_ms})
+                page.evaluate(DOM_QUIESCENCE_JS, {"capMs": cap_ms, "quietMs": quiet_ms, "networkCapMs": 2_000, "inputStartedAt": input_started})
             except PlaywrightError:
                 pass
         self.settle_ms_total += (time.perf_counter() - started) * 1000
@@ -668,13 +759,43 @@ class WebAdapter:
             else:
                 raise AdapterError("unsupported", f"unsupported web action {op!r}")
 
+        input_started = time.time() * 1000
+        navigation = {"requested": False, "committed": False}
+
+        def navigation_request(request) -> None:
+            try:
+                if request.is_navigation_request() and request.frame == page.main_frame:
+                    navigation["requested"] = True
+            except PlaywrightError:
+                pass
+
+        def frame_navigated(frame) -> None:
+            if frame == page.main_frame:
+                navigation["committed"] = True
+
+        page.on("request", navigation_request)
+        page.on("framenavigated", frame_navigated)
         try:
-            perform()
-        except AdapterError:
-            raise
-        except PlaywrightError as exc:
-            raise AdapterError("browser_error", str(exc).splitlines()[0]) from exc
-        self._settle(page, after_input=True)
+            try:
+                perform()
+            except AdapterError:
+                raise
+            except PlaywrightError as exc:
+                raise AdapterError("browser_error", str(exc).splitlines()[0]) from exc
+            submit_input = bool(action.get("submit")) or any(
+                bool(item.get("submit")) for item in action.get("fields") or [] if isinstance(item, dict)
+            )
+            navigation_probe = 50 if op in {"click", "select", "select_option", "set_checked"} or submit_input else 15
+            self._settle(
+                page,
+                after_input=True,
+                input_started=input_started,
+                navigation=navigation,
+                navigation_probe_ms=navigation_probe,
+            )
+        finally:
+            page.remove_listener("request", navigation_request)
+            page.remove_listener("framenavigated", frame_navigated)
         try:
             after = self.meta(surface)
         except AdapterError:
