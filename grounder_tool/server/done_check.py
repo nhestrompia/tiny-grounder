@@ -658,15 +658,16 @@ def grounding_issues(value: Any, evidence: EvidenceIndex) -> tuple[list[dict[str
         detail = "answer value not present in returned evidence"
         if len(ungrounded) > 1:
             detail = "answer values not present in returned evidence"
-        issue = _issue(
+        # Advisory only: prose, response-envelope labels and derived values are legitimately absent from
+        # tool output, so refusing the answer would lose correct work.
+        warnings.append(_issue(
             "ungrounded_answer",
-            "block" if len(ungrounded) == len(unique) else "warn",
+            "warn",
             detail,
             evidence_text,
-            {"tool": "find", "arguments": {"subgoal": str(ungrounded[0])[:80], "k": 5}},
+            {"tool": "find", "arguments": {"text": str(ungrounded[0])[:80], "k": 5}},
             values=detail_values,
-        )
-        (blocks if len(ungrounded) == len(unique) else warnings).append(issue)
+        ))
     for key, entry in incomplete_entries.items():
         atoms_for_entry = incomplete_atoms.get(key) or []
         blocks.append(_issue(

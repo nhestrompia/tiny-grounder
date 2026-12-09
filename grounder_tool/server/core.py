@@ -1320,7 +1320,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             already_blocked = self._done_check_blocked
             if blocked and not already_blocked:
                 self._done_check_blocked = True
-                data = {"acknowledged": False, "check": check_payload}
+                data = {
+                    "acknowledged": False,
+                    "check": check_payload,
+                    "next": "Not submitted yet. Fix the issues or keep your answer, then call done again; the next done is always accepted.",
+                }
                 return self._envelope(surface, revision, "done", data)
             self.done_result = validated
             data = {"acknowledged": True, "result": validated}

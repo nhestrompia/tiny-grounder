@@ -84,14 +84,14 @@ def test_answer_grounding_accepts_returned_count_sum_currency_and_prose():
         assert done_check_payload({"type": "answered", "value": value}, None, None, evidence) == {"ok": True}
 
 
-def test_answer_grounding_blocks_only_when_every_value_is_ungrounded():
+def test_answer_grounding_warns_but_never_blocks():
     evidence = read_evidence()
-    blocked = done_check_payload({"type": "answered", "value": "Zulu"}, None, None, evidence)
-    assert blocked["ok"] is False
-    assert blocked["issues"][0]["kind"] == "ungrounded_answer"
-    assert blocked["issues"][0]["severity"] == "block"
-    assert blocked["issues"][0]["next_call"]["tool"] == "find"
-    assert "subgoal" in blocked["issues"][0]["next_call"]["arguments"]
+    envelope = {"task_type": "NAVIGATE", "status": "SUCCESS", "retrieved_data": None, "error_details": None}
+    for value in ("Zulu", envelope):
+        out = done_check_payload({"type": "answered", "value": value}, None, None, evidence)
+        assert out["ok"] is True and "issues" not in out
+        assert out["warnings"][0]["kind"] == "ungrounded_answer"
+        assert "text" in out["warnings"][0]["next_call"]["arguments"]
 
     partial = done_check_payload({"type": "answered", "value": ["Alpha", "Zulu"]}, None, None, evidence)
     assert partial["ok"] is True
@@ -159,6 +159,7 @@ def test_core_check_blocks_once_and_second_done_always_finishes():
         assert blocked["data"]["acknowledged"] is False
         assert blocked["data"]["check"]["ok"] is False
         assert blocked["data"]["check"]["issues"][0]["kind"] == "incomplete_coverage"
+        assert "call done again" in blocked["data"]["next"]
         assert core.done_result is None
 
         finished_without_check = core.done({"answered": "Alpha"})

@@ -11,6 +11,7 @@ from urllib.parse import parse_qsl, urljoin, urlparse
 from grounder.records import Page
 from grounder_tool.server.actions import REF_ACTION_KEYS
 from grounder_tool.server.adapter import AdapterError
+from grounder_tool.server.destination_match import choose_path_match, discover_paths
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.find_text import find_text_data
 from grounder_tool.server.inputs import normalize_max_pages, normalize_read_rows_plan, resolve_collection_name
@@ -27,6 +28,7 @@ from grounder_tool.server.semantic import (
     infer_breadcrumb,
     navigation_collection,
     navigation_edges,
+    observable_navigation_edges,
     semantic_collection_names,
 )
 from grounder_tool.server.snapshot import DEFAULT_SNAPSHOT_BUDGET, collection_row_previews, collection_snapshot, compact_post_state, snapshot_data
@@ -35,6 +37,8 @@ from grounder_tool.server.sql_translate import needs_sql_translation, translate_
 from grounder_tool.server.static_population import DEFAULT_POPULATION_TIME_BUDGET_SECONDS
 from grounder_tool.server.traverse import DEFAULT_TRAVERSE_MAX_PAGES
 from grounder_tool.server.waits import wait_until
+
+MAX_OBSERVED_HREF_CHARS = 200  # matches MAX_HREF in grounder/extract/dom.js
 
 
 def _compact_path_taken(result: NavigationResult, destination: Destination) -> list[dict[str, Any]]:
@@ -497,6 +501,11 @@ class SnapshotOperationsMixin:
             receipt_detail = self._detail_value(detail)
             view_request = parse_view(view)
             open_target = self._resolve_root_relative_destination(destination)
+            menu_path = None
+            if not self._is_explicit_open_target(open_target):
+                observed = self._observed_menu_target(open_target)
+                if observed is not None:
+                    open_target, menu_path = observed
             if self._is_explicit_open_target(open_target):
                 target = open_target
                 if isinstance(open_target, dict) and len(open_target) == 1:
@@ -508,7 +517,11 @@ class SnapshotOperationsMixin:
                 result = NavigationResult(
                     "arrived",
                     page,
-                    arrival=Arrival(True, True, "explicit target opened", {"title": page.title, "url": page.url}),
+                    arrival=Arrival(
+                        True, True, "observed menu link opened" if menu_path else "explicit target opened",
+                        {"title": page.title, "url": page.url},
+                    ),
+                    matched_path=menu_path,
                 )
                 if view_request.sort or view_request.filters:
                     navigator = DestinationNavigator(
@@ -537,6 +550,36 @@ class SnapshotOperationsMixin:
             return self._open_envelope(state, data, receipt_detail)
 
         return self._call("", impl, tool="open", arguments={"destination": destination, "view": view, "disposition": disposition, "detail": detail})
+
+    def _observed_menu_target(self, destination: Any) -> tuple[str, tuple[str, ...]] | None:
+        """The real link behind a uniquely matched, currently hidden web menu path.
+
+        Walking a collapsed menu label by label can enter a same-named sibling branch (two menus that both
+        contain "Sales"). The full path already identifies one link present in the page, so open that link.
+        """
+        parsed = parse_destination(destination)
+        if len(parsed.path) < 2:
+            return None
+        state = self._resolve_surface(None)
+        if state.adapter != "web":
+            return None
+        page = self._extract(state)
+        match, _candidates = choose_path_match(parsed.path, discover_paths(observable_navigation_edges(page, state)))
+        if match is None or not match.edge.hidden or match.matched_by == "fuzzy":
+            return None
+        href = match.edge.href
+        if not href or "#" in href or len(href) >= MAX_OBSERVED_HREF_CHARS:  # extraction truncates at this length
+            return None
+        target, current = urlparse(urljoin(page.url, href)), urlparse(page.url)
+        if target.scheme not in {"http", "https"} or (target.scheme, target.netloc) != (current.scheme, current.netloc):
+            return None
+        navigator = DestinationNavigator(
+            extract=lambda s: self._extract(s), adapter_for=self._adapter,
+            safety_policy=self.safety_policy, allowed_schemes=self.allowed_schemes, ranker=self.edge_ranker,
+        )
+        if not navigator._eligible_edge(state, match.edge):
+            return None
+        return target.geturl(), match.path
 
     # ---- grep-like text find -------------------------------------------------------------
 

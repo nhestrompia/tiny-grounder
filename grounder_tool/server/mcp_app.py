@@ -44,12 +44,12 @@ from grounder_tool.server.visual import ImageToolResult
 
 INSTRUCTIONS = (
     "Start with snapshot. Prefer visible links/paths over guessed URLs; missing pages return status=http_error. "
-    "view={'sort':{'field':'Price','direction':'desc'},'filters':[...]} applies view state; never guess filter URLs. "
+    "view={'sort':{'field':'Price','direction':'desc'},'filters':[...]} applies view state; if no control fits, edit a filter URL seen on the site, never invent one. "
     "Open/act receipts are current: use first_rows, refs, fields, view state and next; re-snapshot only for stale refs/missing data. "
     "find(text) greps controls, navigation and rows; prefer its exact next_call. "
     "act takes one action or up to 16 batched actions. "
     "Use read_rows for rows or one read-only SELECT. If coverage is incomplete and all rows are needed, rerun with scope='traverse'. Ranked retrieval: sort='-price' or [{'field':'price','direction':'desc'}] plus limit; ranked/limited reads use native site sort, else traverse. Plain reads stay visible. "
-    "Control refs clickable by default; operations contain only non-default actions. read_rows detail=\"full\" adds diagnostics. Refs are fail-closed: after stale_ref, call snapshot. "
+    "Control refs clickable by default; operations contain only non-default actions. read_rows detail=\"full\" adds diagnostics. "
     "Finish with the done tool (the host may prefix its name) using result={\"answered\": value}; other tags are completed, blocked and not_found; for navigate/reach-a-page tasks pass check=true."
 )
 

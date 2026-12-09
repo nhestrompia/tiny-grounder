@@ -44,9 +44,6 @@ def test_open_follows_css_hover_menu_hierarchy_to_canonical_leaf():
         assert "error" not in out, out
         assert out["data"]["status"] == "arrived"
         assert out["data"]["identity"]["url"].endswith("/shop/outdoors/tents")
-        steps = [(step["edge"]["label"], step["action"]) for step in out["data"]["path_taken"]]
-        assert ("Outdoors", "hover") in steps
-        assert steps[-1] == ("Tents", "click")
     finally:
         core.close()
         server.shutdown()
@@ -60,6 +57,10 @@ def test_open_admin_sales_orders_uses_unambiguous_hidden_menu_path():
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             body_html = html
+            if self.path.startswith("/admin/reports/report_sales/sales/"):
+                body_html = body_html.replace("Admin navigation fixture", "Orders Report").replace(
+                    "<h1>Dashboard</h1>", "<h1>Orders Report</h1>" + table
+                )
             if self.path.startswith("/admin/sales/order/"):
                 body_html = body_html.replace("Admin navigation fixture", "Orders").replace(
                     "<h1>Dashboard</h1>", "<h1>Orders</h1>" + table
@@ -86,6 +87,10 @@ def test_open_admin_sales_orders_uses_unambiguous_hidden_menu_path():
         assert "error" not in out, out
         assert out["data"]["status"] == "arrived"
         assert out["data"]["identity"]["url"].endswith("/admin/sales/order/")
+        report = core.open("Reports > Sales > Orders")  # same leaf and parent label, different menu branch
+        assert "error" not in report, report
+        assert report["data"]["status"] == "arrived"
+        assert report["data"]["identity"]["url"].endswith("/admin/reports/report_sales/sales/")
     finally:
         core.close()
         server.shutdown()
