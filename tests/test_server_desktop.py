@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -308,6 +309,7 @@ def test_ax_batch_extracts_at_step_when_native_window_changes():
     core.close()
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="the default AX action path requires macOS")
 def test_default_ax_adapter_persistent_helper_threads_walk_token_into_action(tmp_path):
     import stat
     import sys

@@ -812,6 +812,7 @@ def test_screenshot_only_click_at_has_no_ax_receipt_leak(tmp_path, monkeypatch):
     assert "secret_ax_receipt" not in json.dumps(payload) and "node" not in payload
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="exercises the macOS AX baseline")
 def test_screenshot_only_screenshot_reports_surfaces_without_path(tmp_path, monkeypatch):
     tools, recorder, _calls = _vision_tools(tmp_path, monkeypatch)
     text, image = tools["screenshot"]("s0")
@@ -830,6 +831,7 @@ def test_screenshot_only_key_enforces_revision_and_returns_post_action_revision(
         tools["key"]("ctrl+s", "s0", 2)
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="exercises the macOS AX baseline")
 def test_screenshot_only_type_text_enforces_revision_read_only_and_ax_path(tmp_path, monkeypatch):
     tools, _recorder, calls = _vision_tools(tmp_path, monkeypatch)
     payload = json.loads(tools["type_text"]("a\r\nb", "s0", 3, press_enter=True))
