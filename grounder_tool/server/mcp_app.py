@@ -43,17 +43,14 @@ from grounder_tool.server.web import WebAdapter
 from grounder_tool.server.visual import ImageToolResult
 
 INSTRUCTIONS = (
-    "Start with snapshot: it returns navigation, controls, named collections with one fresh sample row, and refs. "
-    "Use open for URLs/apps/windows or a destination path ('A > B'); it performs bounded visible navigation and returns an arrival receipt. "
-    "Native menu dispatch is limited to deterministic navigation items, never commands. Use find(text) to grep controls, navigation and rows. "
-    "Use act with action as one op object or actions as a list of up to 16; use refs from the latest snapshot because surface and revision are embedded in them. "
-    "Use read_rows for typed retrieval or one read-only SQL SELECT; aggregate reads default to traverse "
-    f"(up to {DEFAULT_TRAVERSE_MAX_PAGES} pages/{DEFAULT_TRAVERSE_ROW_LIMIT:,} rows), plain reads to visible. "
-    f"Static population coverage is bounded by population_time_budget_seconds (default {DEFAULT_POPULATION_TIME_BUDGET_SECONDS:g}s); incomplete coverage returns a copyable cursor. "
-    "Control refs are clickable by default even when operations is omitted; operations lists only additional or non-default actions. "
-    "read_rows is compact by default; pass detail=\"full\" for diagnostic metadata. "
-    "Refs are fail-closed: after stale_ref, call snapshot instead of reusing indices. "
-    "Finish by calling the done tool (the host may prefix its name) with result={\"answered\": value}; other tags are completed, blocked and not_found."
+    "Start with snapshot. Prefer visible links or destination paths over guessed URLs; missing pages return status=http_error. "
+    "view={'sort':{'field':'Price','direction':'desc'},'filters':[...]} navigates and applies a view. "
+    "Open/act receipts are current state: use first_rows, refs, fields, view state and next; re-snapshot only for stale refs or missing data. "
+    "find(text) greps controls, navigation and rows; prefer its exact next_call. "
+    "act takes one action object or up to 16 batched actions. "
+    "Use read_rows for rows or one read-only SELECT. If coverage is incomplete and all rows are needed, rerun with scope='traverse'. Ranked retrieval: sort='-price' or [{'field':'price','direction':'desc'}] plus limit; ranked/limited reads use native site sort, else traverse. Plain reads stay visible. "
+    "Control refs are clickable by default; operations contain only non-default actions. read_rows is compact by default; pass detail=\"full\" for diagnostics. Refs are fail-closed: after stale_ref, call snapshot. "
+    "Finish with the done tool (the host may prefix its name) using result={\"answered\": value}; other tags are completed, blocked and not_found."
 )
 
 _OMITTED = object()
@@ -204,17 +201,49 @@ def build_mcp(
     compat_v1: bool = False,
     profile: str = "full",
     context_enabled: bool = False,
+    startup_open: dict[str, Any] | None = None,
+    pool: ThreadPoolExecutor | None = None,
 ):
     from mcp.server.fastmcp import FastMCP, Image
 
     mcp = FastMCP("tiny-grounder", instructions=INSTRUCTIONS)
-    pool = ThreadPoolExecutor(max_workers=1)
+    if pool is None:
+        pool = ThreadPoolExecutor(max_workers=1)
 
-    def run(fn, *args, **kwargs):
-        return pool.submit(lambda: dumps(fn(*args, **kwargs))).result()
+    surface_tool_names = {"surfaces", "open", "snapshot", "find", "act", "read_rows", "run", "observe", "query", "wait_for", "ocr"}
+
+    def consume_startup_error(tool_name: str) -> dict[str, Any] | None:
+        if startup_open is None or tool_name not in surface_tool_names or startup_open.get("reported"):
+            return None
+        future = startup_open.get("future")
+        if future is None or not future.done():
+            return None
+        startup_open["reported"] = True
+        try:
+            opened = future.result()
+        except Exception as exc:
+            return {"code": "startup_open_failed", "detail": f"{type(exc).__name__}: {exc}"}
+        if "error" not in opened:
+            return None
+        error = dict(opened["error"])
+        return {"code": "startup_open_failed", "detail": f"could not open --start-url: {error.get('code')}: {error.get('detail')}", "source_error": error}
+
+    def run(fn, *args, _tool_name: str = "", **kwargs):
+        def execute() -> str:
+            text = dumps(fn(*args, **kwargs))
+            startup_error = consume_startup_error(_tool_name)
+            if startup_error is None:
+                return text
+            payload = json.loads(text)
+            if isinstance(payload, dict):
+                payload["startup_error"] = startup_error
+                return dumps(payload)
+            return text
+
+        return pool.submit(execute).result()
 
     def invoke(name: str, fn, args: dict[str, Any], *fn_args, **fn_kwargs) -> str:
-        operation = lambda: run(fn, *fn_args, **fn_kwargs)
+        operation = lambda: run(fn, *fn_args, _tool_name=name, **fn_kwargs)
         if recorder is None:
             return operation()
         return recorder.invoke(name, operation, args)
@@ -422,11 +451,11 @@ def build_mcp(
         ]
     else:
         tools = [
-            (snapshot_, "snapshot", "Capture navigation, controls, collections and fresh refs. Example: snapshot(text='Orders')"),
-            (open_destination, "open", "Open one URL/app/window or visible destination path. Example: open(destination='Beauty > Skin Care')"),
-            (find_text, "find", "Grep controls, navigation and rows; returns refs/handles and a copyable next call. Example: find(text='orders')"),
+            (snapshot_, "snapshot", "Capture initial/stale/missing state; open/act receipts are current."),
+            (open_destination, "open", "Open a URL/app/window/path; prefer visible paths over guessed URLs. Optional view applies sort/filter."),
+            (find_text, "find", "Grep controls/navigation/rows; returns refs/handles and next call. Example: find(text='orders')"),
             (act_inferred_ref, "act", ACTION_DESCRIPTION),
-            (read_rows, "read_rows", "Read/filter/sort/aggregate rows or run one read-only SELECT. Example: read_rows(collection='Orders', columns=['status'], scope='traverse')"),
+            (read_rows, "read_rows", "Read/filter/sort/aggregate rows or one read-only SELECT. scope='traverse' reads all pages."),
             (run_code, "run", "Run sandboxed async JS with open/snapshot/rows/fetchRows/checkpoint/timeLeft, fill-only act and read-only evaluate."),
             (done, "done", DONE_DESCRIPTION),
         ]
@@ -619,6 +648,11 @@ def main(argv: list[str] | None = None) -> int:
                 adapters.append(UIAutomationAdapter(safety_policy=safety_policy))
             except Exception as exc:
                 logging.getLogger(__name__).warning("UIA adapter unavailable: %s", exc)
+    pool = ThreadPoolExecutor(max_workers=1)
+    if args.start_url:
+        web_adapter = next((adapter for adapter in adapters if isinstance(adapter, WebAdapter)), None)
+        if web_adapter is not None:
+            pool.submit(web_adapter._ensure_browser)
     edge_ranker = None
     if args.edge_ranker.startswith("ettin:"):
         from grounder_tool.server.navigation_model import TinyBertEdgeRanker
@@ -655,13 +689,11 @@ def main(argv: list[str] | None = None) -> int:
             answer_regex=args.answer_regex,
             require_done=args.answer_schema is not None,
         )
-    mcp, pool = build_mcp(core, recorder=recorder, default_done_schema=args.answer_schema, compat_v1=args.compat_v1,
-                          profile=args.profile, context_enabled=args.goal_context == "on")
+    startup_open: dict[str, Any] = {}
     if args.start_url:
-        opened = pool.submit(core.open, args.start_url).result()
-        if "error" in opened:
-            error = opened["error"]
-            raise RuntimeError(f"could not open --start-url: {error.get('code')}: {error.get('detail')}")
+        startup_open["future"] = pool.submit(core.open, args.start_url)
+    mcp, pool = build_mcp(core, recorder=recorder, default_done_schema=args.answer_schema, compat_v1=args.compat_v1,
+                          profile=args.profile, context_enabled=args.goal_context == "on", startup_open=startup_open, pool=pool)
     if recorder is not None:
         recorder.ready()
 

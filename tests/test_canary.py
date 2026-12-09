@@ -159,6 +159,126 @@ def test_cli_multi_arm_run_randomizes_order_and_records_seed(tmp_path, monkeypat
     assert {row["arm"] for row in rows if row["type"] == "summary"} == set(expected)
 
 
+def test_cli_web_repeat_shares_one_fresh_auth_state_across_arms(tmp_path, monkeypatch):
+    from tools import canary_web
+
+    shared = []
+
+    @contextmanager
+    def setup(task, root, *, oracle_setup=None, auth=None):
+        shared.append(auth)
+        yield Prepared("prompt", lambda attempt: attempt.answer == "solved", lambda: Attempt(), "fake")
+
+    def fake_run_arm(task, ready, *, arm, agent, out, timeout, max_calls):
+        return Attempt(answer="solved", done=True, input_tokens=5)
+
+    (tmp_path / "runs").mkdir()
+    monkeypatch.setattr(canary, "REPO", tmp_path)
+    monkeypatch.setattr(canary_web, "prepare_web", setup)
+    monkeypatch.setattr(canary, "run_arm", fake_run_arm)
+    code = canary.main([
+        "--task", "wa-43", "--agent", "codex:fake", "--repeats", "2",
+        "--arm", "tiny-grounder", "--arm", "pw-mcp", "--webarena-root", str(tmp_path),
+    ])
+    assert code == 0
+    assert len(shared) == 4
+    first_repeat, second_repeat = shared[:2], shared[2:]
+    assert first_repeat[0] is first_repeat[1]
+    assert second_repeat[0] is second_repeat[1]
+    assert first_repeat[0] is not second_repeat[0]
+    assert first_repeat[0].path != second_repeat[0].path
+    assert {auth.site for auth in shared} == {"shopping_admin"}
+
+
+def test_invalid_auth_setup_is_invalid_not_a_scored_failure():
+    calls = []
+
+    @contextmanager
+    def setup(_):
+        raise canary.InvalidAuth(
+            "shopping_admin storage state failed fresh-context validation: admin login form is visible"
+        )
+        yield
+
+    def runner(*_):
+        calls.append(True)
+        return Attempt(done=True)
+
+    row = run_task(Task("task", "web", "fake", "fake"), setup, runner, "pw-mcp")
+    assert row["status"] == "invalid"
+    assert row["verified_success"] is False
+    assert row["failure_class"] == "harness or isolation"
+    assert row["failure_class_source"] == "deterministic"
+    assert "admin login form is visible" in row["invalid_reason"]
+    assert calls == []
+    totals = summarize([row], "pw-mcp")
+    assert (totals["attempts"], totals["invalid_attempts"], totals["verified_successes"]) == (0, 1, 0)
+
+
+def test_storage_state_validation_scopes_local_cookies_without_reading_values():
+    from tools.canary_web import storage_state_problem
+
+    def document(domain="localhost", origins=None):
+        return {
+            "cookies": [{"name": "session", "domain": domain, "path": "/", "value": "not inspected"}],
+            "origins": [] if origins is None else origins,
+        }
+
+    assert storage_state_problem(document(), "shopping_admin") is None
+    assert storage_state_problem(document(origins=[{"origin": "http://localhost:7780", "localStorage": []}]),
+                                 "shopping_admin") is None
+    assert "no cookies" in storage_state_problem({"cookies": [], "origins": []}, "shopping")
+    assert "non-local" in storage_state_problem(document("example.com"), "shopping")
+    assert "unexpected origin" in storage_state_problem(
+        document(origins=[{"origin": "https://example.com", "localStorage": []}]), "shopping_admin",
+    )
+    assert "malformed" in storage_state_problem({"cookies": [{"domain": "localhost"}], "origins": []}, "shopping")
+
+
+def test_shared_auth_is_refreshed_once_and_revalidated_before_each_arm(tmp_path, monkeypatch):
+    from tools import canary_web
+
+    writes = []
+    validations = []
+
+    def fake_write(browser, site, path):
+        writes.append((browser, site))
+        path.write_text(json.dumps({"cookies": [{"name": "session", "domain": "localhost"}], "origins": []}))
+
+    def fake_validate(browser, site, path):
+        validations.append((browser, site, path))
+
+    monkeypatch.setattr(canary_web, "write_fresh_login_state", fake_write)
+    monkeypatch.setattr(canary_web, "validate_auth_state", fake_validate)
+    browser = object()
+    auth = canary_web.WebArenaAuthShare("shopping_admin", tmp_path / "state.json")
+    first = canary_web.ensure_webarena_auth(browser, auth)
+    second = canary_web.ensure_webarena_auth(browser, auth)
+    assert first == second == auth.path
+    assert writes == [(browser, "shopping_admin")]
+    assert validations == [
+        (browser, "shopping_admin", auth.path),
+        (browser, "shopping_admin", auth.path),
+    ]
+
+
+def test_shared_auth_failure_is_sticky_and_does_not_retry_mid_repeat(tmp_path, monkeypatch):
+    from tools import canary_web
+
+    writes = []
+
+    def fake_write(browser, site, path):
+        writes.append(site)
+        raise canary.InvalidAuth("shopping_admin login did not reach an authenticated page")
+
+    monkeypatch.setattr(canary_web, "write_fresh_login_state", fake_write)
+    auth = canary_web.WebArenaAuthShare("shopping_admin", tmp_path / "state.json")
+    for _ in range(2):
+        with pytest.raises(canary.InvalidAuth, match="did not reach an authenticated page"):
+            canary_web.ensure_webarena_auth(object(), auth)
+    assert writes == ["shopping_admin"]
+
+
 def test_dry_run_fails_when_the_start_already_passes():
     @contextmanager
     def setup(_):

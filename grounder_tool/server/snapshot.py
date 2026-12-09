@@ -30,6 +30,7 @@ from grounder_tool.server.semantic import (
     infer_breadcrumb,
     navigation_edges,
     semantic_collection_names,
+    view_control_state,
 )
 from grounder_tool.server.serialization import jsonable
 from grounder_tool.views import TOKEN_CHARS, est_tokens
@@ -126,10 +127,18 @@ def _sample_text(text: str, limit: int = 180) -> tuple[str, bool]:
     return (text, False) if len(text) <= limit else (text[:limit] + "…", True)
 
 
-def _sample_row(state: SurfaceState, page: Page, collection: Collection, fields: list[ColumnSpec]) -> dict[str, Any] | None:
-    if not collection.rows:
+def _sample_row(
+    state: SurfaceState,
+    page: Page,
+    collection: Collection,
+    fields: list[ColumnSpec],
+    row_index: int = 0,
+    *,
+    preserve_display_text: bool = False,
+) -> dict[str, Any] | None:
+    if len(collection.rows) <= row_index:
         return None
-    row = collection.rows[0]
+    row = collection.rows[row_index]
     labels = {spec["id"]: spec["label"] for spec in fields}
     by_id = {element.id: element for element in page.elements}
     actions = []
@@ -140,7 +149,15 @@ def _sample_row(state: SurfaceState, page: Page, collection: Collection, fields:
             actions.append({"ref": ref, "role": element.role, "label": element.text})
     cells: dict[str, Any] = {}
     abbreviated = False
-    for cell in row.cells:
+    ordered_cells = []
+    seen_cells = set()
+    for spec in fields:
+        cell = next((candidate for candidate in row.cells if candidate.column == spec["id"]), None)
+        if cell is not None and id(cell) not in seen_cells:
+            ordered_cells.append(cell)
+            seen_cells.add(id(cell))
+    ordered_cells.extend(cell for cell in row.cells if id(cell) not in seen_cells)
+    for cell in ordered_cells:
         label = labels.get(cell.column, cell.column)
         raw = cell.value if cell.value is not None else cell.text
         element = by_id.get(cell.ref) if cell.ref is not None else None
@@ -153,11 +170,31 @@ def _sample_row(state: SurfaceState, page: Page, collection: Collection, fields:
             text, clipped = _sample_text(cell.text)
             abbreviated = abbreviated or clipped
             cells[label] = {"text": text, "ref": ref}
+        elif preserve_display_text and cell.text and (cell.unit or (cell.value is not None and cell.text != str(cell.value))):
+            text, clipped = _sample_text(cell.text)
+            abbreviated = abbreviated or clipped
+            typed = {"text": text}
+            if cell.value is not None:
+                typed["value"] = cell.value
+            if cell.unit:
+                typed["unit"] = cell.unit
+            cells[label] = typed
     out = {"key": row.key, "cells": cells, "actions": actions[:4]}
     if abbreviated:
         out["abbreviated"] = True
         out["note"] = "sample text is abbreviated; use read_rows for the lossless row"
     return out
+
+
+def collection_row_previews(state: SurfaceState, page: Page, collection: Collection, count: int = 2) -> list[dict[str, Any]]:
+    """First rows in the collection's already-extracted order, with executable refs."""
+    fields = _field_specs(collection)
+    rows = []
+    for index in range(min(count, len(collection.rows))):
+        row = _sample_row(state, page, collection, fields, index, preserve_display_text=True)
+        if row is not None:
+            rows.append(row)
+    return rows
 
 
 def collection_snapshot(state: SurfaceState, page: Page, collection: Collection, semantic_name: str) -> dict[str, Any]:
@@ -215,7 +252,14 @@ def _slim_controls(state: SurfaceState, page: Page, limit: int = 4) -> list[dict
     return [item for _priority, _index, item in sorted(candidates)[:limit]]
 
 
-def compact_post_state(state: SurfaceState, page: Page, before: Page | None = None, *, max_collections: int = 3) -> dict[str, Any]:
+def compact_post_state(
+    state: SurfaceState,
+    page: Page,
+    before: Page | None = None,
+    *,
+    max_collections: int = 3,
+    include_row_previews: bool = False,
+) -> dict[str, Any]:
     """Bounded post-action/open state designed to remove most follow-up snapshots."""
     edges = navigation_edges(page, state)
     names = semantic_collection_names(page)
@@ -241,12 +285,17 @@ def compact_post_state(state: SurfaceState, page: Page, before: Page | None = No
             "total": coverage.get("total"),
             "complete": bool(coverage.get("complete", True)),
         }
+        if include_row_previews and 0 < len(collection.rows) <= 3:
+            first_rows = collection_row_previews(state, page, collection, 2)
+            if first_rows:
+                item["first_rows"] = first_rows
         if len(collections) < max_collections:
             collections.append(item)
         key = (collection.id, canonical_label(names.get(collection.id, collection.label)))
         if before is not None and key not in before_keys and len(newly_visible) < max_collections:
             newly_visible.append(item)
     active_filters, active_sort = active_view_state(page)
+    view_state = view_control_state(page, state)
     return {
         "title": page.title,
         "url": page.url,
@@ -256,6 +305,7 @@ def compact_post_state(state: SurfaceState, page: Page, before: Page | None = No
         "controls": _slim_controls(state, page),
         "active_filters": active_filters[:5],
         "active_sort": active_sort[:5],
+        "view_state": view_state,
         "collections": collections,
         "newly_visible_collections": newly_visible,
     }

@@ -6,7 +6,7 @@ import json
 import time
 
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urljoin, urlparse
 
 from grounder.records import Page
 from grounder_tool.server.actions import REF_ACTION_KEYS
@@ -25,10 +25,11 @@ from grounder_tool.server.semantic import (
     active_view_state,
     canonical_label,
     infer_breadcrumb,
+    navigation_collection,
     navigation_edges,
     semantic_collection_names,
 )
-from grounder_tool.server.snapshot import DEFAULT_SNAPSHOT_BUDGET, collection_snapshot, compact_post_state, snapshot_data
+from grounder_tool.server.snapshot import DEFAULT_SNAPSHOT_BUDGET, collection_row_previews, collection_snapshot, compact_post_state, snapshot_data
 from grounder_tool.server.sql_collection import resolve_sql_collection
 from grounder_tool.server.sql_translate import needs_sql_translation, translate_plan_to_sql
 from grounder_tool.server.static_population import DEFAULT_POPULATION_TIME_BUDGET_SECONDS
@@ -84,7 +85,9 @@ def _same_url(observed: str, requested: str) -> bool:
     if observed == requested:
         return True
     a, b = urlparse(observed), urlparse(requested)
-    return (a.scheme, a.netloc, a.path.rstrip("/"), a.query) == (b.scheme, b.netloc, b.path.rstrip("/"), b.query)
+    a_query = sorted(parse_qsl(a.query, keep_blank_values=True))
+    b_query = sorted(parse_qsl(b.query, keep_blank_values=True))
+    return (a.scheme, a.netloc, a.path.rstrip("/"), a_query) == (b.scheme, b.netloc, b.path.rstrip("/"), b_query)
 
 
 class SnapshotOperationsMixin:
@@ -136,6 +139,34 @@ class SnapshotOperationsMixin:
 
     def _extract_opened_stable(self, state: SurfaceState) -> Any:
         """Wait briefly for post-open client-side navigation chrome to become observable and stable."""
+        if getattr(self._adapter(state), "settled_after_open", False):
+            def loading_collections(page: Any) -> bool:
+                return any((collection.coverage or {}).get("state") == "loading" for collection in page.collections)
+
+            latest = self._extract(state)
+            adapter = self._adapter(state)
+            if not latest.collections and hasattr(adapter, "has_visible_loading") and adapter.has_visible_loading(state.id):
+                seed_deadline = time.monotonic() + 2.0
+                while not latest.collections and time.monotonic() < seed_deadline:
+                    time.sleep(0.05)
+                    latest = self._extract(state)
+            if not loading_collections(latest):
+                return latest
+            started = time.monotonic()
+            empty_since: float | None = None
+            while time.monotonic() - started < 8.0:
+                time.sleep(0.1)
+                latest = self._extract(state)
+                if loading_collections(latest):
+                    empty_since = None
+                    continue
+                if any(collection.rows for collection in latest.collections):
+                    return latest
+                now = time.monotonic()
+                empty_since = empty_since or now
+                if now - empty_since >= 2.0:
+                    return latest
+            return latest
         latest = self._extract(state)
         last_fingerprint = fingerprint_page(latest)
         started = time.monotonic()
@@ -167,6 +198,16 @@ class SnapshotOperationsMixin:
             return bool(urlparse(destination).scheme) or destination in self.states
         return isinstance(destination, dict) and len(destination) == 1 and next(iter(destination), "") in {"url", "surface", "app", "document", "window"}
 
+    def _resolve_root_relative_destination(self, destination: Any) -> Any:
+        """Resolve the root-relative href form exposed in navigation candidates against the current web page."""
+        if not isinstance(destination, str) or not destination.startswith("/"):
+            return destination
+        state = self._resolve_surface(None)
+        base = state.page.url if state.page is not None else ""
+        if not base:
+            base = next((str(item.get("url") or "") for item in self._sync_surfaces() if item.get("id") == state.id), "")
+        return urljoin(base, destination) if base else destination
+
     def _open_explicit_state(self, target: Any, disposition: str, stability: str = "standard") -> SurfaceState:
         kind, value = self._target_parts(target)
         if kind == "url" and urlparse(value).scheme not in self.allowed_schemes:
@@ -179,6 +220,17 @@ class SnapshotOperationsMixin:
             if not candidates:
                 raise ServerError("unsupported", f"no adapter can open {kind} targets")
             adapter = candidates[0]
+        if kind == "url" and disposition == "current":
+            active = [item for item in self._sync_surfaces() if item.get("active")]
+            if len(active) == 1:
+                current = active[0]
+                current_url = str(current.get("url") or "")
+                if current_url and _same_url(current_url, value):
+                    state = self._state(str(current["id"]))
+                    if not state.content_dirty:
+                        self._extract(state)
+                        if not state.content_dirty:
+                            return state
         if hasattr(adapter, "open_target"):
             sid = adapter.open_target(kind, value, disposition)  # type: ignore[attr-defined]
         elif kind in {"url", "surface"}:
@@ -193,6 +245,8 @@ class SnapshotOperationsMixin:
             self._extract_opened_stable(state)
         else:
             raise ServerError("invalid_argument", "stability must be standard or quick")
+        if kind == "url":
+            state.content_dirty = False
         return state
 
     @staticmethod
@@ -204,6 +258,7 @@ class SnapshotOperationsMixin:
         if not page.collections:
             return None, None
         chosen = page.collections[0]
+        default_choice = True
         if destination is not None:
             target = destination.canonical_final
             exact = [
@@ -212,6 +267,7 @@ class SnapshotOperationsMixin:
             ]
             if exact:
                 chosen = exact[0]
+                default_choice = False
             else:
                 lexical = [
                     collection for collection in page.collections
@@ -220,10 +276,22 @@ class SnapshotOperationsMixin:
                 unique_lexical = list({collection.id: collection for collection in lexical}.values())
                 if len(unique_lexical) == 1:
                     chosen = unique_lexical[0]
+                    default_choice = False
+        if default_choice and chosen.kind == "key_value":
+            data_rows = next((
+                item for item in page.collections
+                if item.kind in {"table", "grid", "cards", "list"} and item.rows and not navigation_collection(item)
+            ), None)
+            if data_rows is not None:
+                chosen = data_rows
         summary = collection_snapshot(state, page, chosen, names[chosen.id])
+        preview_count = 6 if (chosen.coverage or {}).get("complete") is True and len(chosen.rows) <= 6 else 2
+        first_rows = collection_row_previews(state, page, chosen, preview_count)
+        if first_rows:
+            summary["first_rows"] = first_rows
         if headers := receipt_headers(chosen):
             summary["headers"] = headers
-        return summary, summary.get("sample_row")
+        return summary, first_rows[0] if first_rows else summary.get("sample_row")
 
     @staticmethod
     def _merge_observed_view_state(
@@ -263,8 +331,8 @@ class SnapshotOperationsMixin:
         return predicates
 
     @staticmethod
-    def _open_next_call(status: str, state: SurfaceState, destination: Destination, collection: dict[str, Any] | None) -> dict[str, Any] | None:
-        if status == "arrived" and collection is not None:
+    def _open_next_call(status: str, state: SurfaceState, destination: Destination, collection: dict[str, Any] | None, view_request: Any = None) -> dict[str, Any] | None:
+        if collection is not None:
             fields = []
             for spec in (collection.get("fields") or [])[:2]:
                 fields.append(str(spec if isinstance(spec, str) else spec.get("label") or spec.get("id") or ""))
@@ -277,7 +345,20 @@ class SnapshotOperationsMixin:
             visible = visible_value if isinstance(visible_value, int) else coverage.get("seen", 0)
             if coverage.get("complete") is False or (isinstance(coverage.get("total"), int) and coverage.get("total") > visible):
                 arguments["scope"] = "traverse"
-            return {"tool": "read_rows", "arguments": arguments}
+            if view_request is not None and getattr(view_request, "sort", None) is not None:
+                arguments["sort"] = [{"field": view_request.sort.field, "direction": view_request.sort.direction}]
+                arguments["limit"] = 5
+            if status == "arrived":
+                rows = collection.get("first_rows") or []
+                seen = coverage.get("seen", visible)
+                total = coverage.get("total", seen)
+                if (
+                    view_request is None or getattr(view_request, "sort", None) is None
+                ) and coverage.get("complete") is True and isinstance(seen, int) and total in {None, seen} and len(rows) >= seen:
+                    return None
+                return {"tool": "read_rows", "arguments": arguments}
+            if status in {"partial", "pending"} and arguments.get("sort"):
+                return {"tool": "read_rows", "arguments": arguments}
         if status == "ambiguous":
             return {"tool": "open", "arguments": {"destination": {"path": [destination.final], "kind": destination.kind}, "note": "choose a candidate ref/parent before retrying"}}
         if status in {"partial", "pending"}:
@@ -322,7 +403,11 @@ class SnapshotOperationsMixin:
         self.views.remember_handles(state, page, "")
         collection, first_row = self._collection_receipt(state, page, destination)
         status = result.status
-        if status == "arrived" and collection is not None and not collection.get("ready", True):
+        response_status = getattr(self._adapter(state), "response_status", lambda _surface: None)(state.id)
+        http_error = isinstance(response_status, int) and response_status >= 400
+        if http_error:
+            status = "http_error"
+        elif status == "arrived" and collection is not None and not collection.get("ready", True):
             status = "pending"
         data = {
             "status": status,
@@ -338,10 +423,17 @@ class SnapshotOperationsMixin:
             "active_sort": active_sort,
             "collection": collection,
             "first_relevant_row": first_row,
-            "next_call": self._open_next_call(status, state, destination, collection),
+            "next_call": self._open_next_call(status, state, destination, collection, view_request),
         }
+        if http_error:
+            data["http_status"] = response_status
+            data["error"] = f"HTTP {response_status}"
+            for predicate in data["requested_predicates"]:
+                if predicate.get("type") == "destination":
+                    predicate["satisfied"] = False
+                    predicate["error"] = f"HTTP {response_status}"
         _add_open_recovery(data, result, view_request, destination, status)
-        data["post_state"] = compact_post_state(state, page)
+        data["post_state"] = compact_post_state(state, page, include_row_previews=True)
         return data
 
     @staticmethod
@@ -361,14 +453,15 @@ class SnapshotOperationsMixin:
         def impl():
             receipt_detail = self._detail_value(detail)
             view_request = parse_view(view)
-            if self._is_explicit_open_target(destination):
-                target = destination
-                if isinstance(destination, dict) and len(destination) == 1:
-                    key, value = next(iter(destination.items()))
+            open_target = self._resolve_root_relative_destination(destination)
+            if self._is_explicit_open_target(open_target):
+                target = open_target
+                if isinstance(open_target, dict) and len(open_target) == 1:
+                    key, value = next(iter(open_target.items()))
                     target = {key: value}
                 state = self._open_explicit_state(target, disposition, stability)
                 page = state.page or self._extract(state)
-                explicit_destination = parse_destination(destination.get("url") if isinstance(destination, dict) and "url" in destination else str(destination))
+                explicit_destination = parse_destination(open_target.get("url") if isinstance(open_target, dict) and "url" in open_target else str(open_target))
                 result = NavigationResult(
                     "arrived",
                     page,
@@ -385,7 +478,7 @@ class SnapshotOperationsMixin:
                 data["requested_target"] = destination
                 return self._open_envelope(state, data, receipt_detail)
 
-            parsed = parse_destination(destination)
+            parsed = parse_destination(open_target)
             state = self._resolve_surface(None)
             if not self._adapter(state).capabilities.get("extract"):
                 raise ServerError("unsupported", f"adapter {state.adapter} cannot extract surfaces for destination search")

@@ -1,0 +1,253 @@
+from __future__ import annotations
+
+import time
+
+from grounder.records import Cell, Collection, Element, Page, Row
+from grounder_tool.server.core import GrounderCore
+from grounder_tool.server.native_sort import build_sorted_url, infer_url_sort
+from grounder_tool.server.query_api import QueryOperationsMixin
+
+
+def row(key: str, title: str, price: float) -> Row:
+    return Row(key, "source_id", [
+        Cell("title", title),
+        Cell("price", f"${price:.2f}", price, "$", {"currency": "USD"}),
+    ])
+
+
+def catalog_page(url: str, rows: list[Row], *, sort_value: str = "position", descending_control: bool = True, sort_controls: bool = True, total: int = 30, complete: bool = False, pager: bool = True) -> Page:
+    elements = [Element(1, "link", "Next", "pager", href="/cat?p=2", node_id="next")] if pager else []
+    if sort_controls:
+        direction = "Set Descending Direction" if descending_control else "Set Ascending Direction"
+        elements.extend([
+            Element(2, "combobox", "Sort By", "sort controls", value=sort_value, node_id="sort"),
+            Element(3, "link", direction, "sort controls", node_id="direction"),
+        ])
+    collection = Collection(
+        "cards-1", "cards", "Products",
+        [{"id": "title", "label": "Title"}, {"id": "price", "label": "Price"}],
+        rows,
+        {"seen": len(rows), "total": total, "complete": complete},
+        {"next_ref": 1} if pager else None,
+    )
+    return Page("p", url, "shop", "Products", [800, 600], [800, 600], elements, collections=[collection])
+
+
+class NativeSortAdapter:
+    name = "web"
+    capabilities = {"extract": True, "open_url": True, "click": True, "wait": True}
+    capability_notes = {}
+
+    def __init__(self, page: Page, sorted_page: Page | None = None) -> None:
+        self.page = page
+        self.sorted_page = sorted_page
+        self.open_targets: list[str] = []
+        self.extract_count = 0
+        self.opened = True
+
+    def list_surfaces(self):
+        return [{"id": "s-1", "kind": "test", "title": "Scripted", "active": self.opened, "url": self.page.url}]
+
+    def supported_operations(self):
+        return sorted(key for key, value in self.capabilities.items() if value)
+
+    def open(self, target, disposition="current"):
+        self.open_targets.append(target)
+        self.opened = True
+        if self.sorted_page is not None:
+            self.page = self.sorted_page
+        return "s-1"
+
+    def extract(self, surface):
+        self.extract_count += 1
+        return self.page
+
+    def evaluate_readonly(self, surface, script, arg=None):
+        return [{
+            "label": "Sort By",
+            "data_role": "sorter",
+            "value": "position",
+            "selected_label": "Position",
+            "options": [
+                {"value": "position", "label": "Position", "selected": True},
+                {"value": "price", "label": "Price", "selected": False},
+            ],
+            "direction": {"text": "Set Descending Direction", "data_value": "desc", "class_name": "action sort-asc"},
+        }]
+
+    def body_text(self, surface):
+        return ""
+
+    def screenshot(self, surface):
+        raise AssertionError("not used")
+
+    def resolve(self, surface, node_id):
+        return {"enabled": True, "modal_owner": True, "visible": True}
+
+    def dispatch(self, surface, action, node_id=None):
+        return {"before": {}, "after": {}}
+
+    def close(self):
+        pass
+
+
+def sorted_rows() -> list[Row]:
+    return [row("a", "Alpha", 30), row("b", "Beta", 20), row("c", "Cara", 10)]
+
+
+def test_sort_url_parameters_are_inferred_and_expanded_without_ordering_state():
+    assert infer_url_sort("https://shop.test/cat?product_list_order=price&product_list_dir=desc").field == "price"
+    assert build_sorted_url(
+        "https://shop.test/cat?p=4&cat=67&price=10-20&product_list_order=name&product_list_dir=asc",
+        "product_list_order", "product_list_dir", "price", "desc",
+    ) == "https://shop.test/cat?cat=67&price=10-20&product_list_order=price&product_list_dir=desc"
+
+
+def test_native_order_verification_requires_enough_rows_for_the_population():
+    one_row_page = catalog_page("https://shop.test/cat", [row("a", "Alpha", 30)], total=30)
+    collection = one_row_page.collections[0]
+    assert QueryOperationsMixin._rows_match_native_order(collection, "price", "desc") is False
+
+    singleton_page = catalog_page("https://shop.test/cat", [row("a", "Alpha", 30)], total=1, complete=True)
+    singleton = singleton_page.collections[0]
+    assert QueryOperationsMixin._rows_match_native_order(singleton, "price", "desc") is True
+
+    assert QueryOperationsMixin._rows_match_native_order(catalog_page("https://shop.test/cat", sorted_rows()).collections[0], "price", "desc") is True
+
+
+def test_single_row_extremum_is_not_verified_unless_it_is_the_whole_population():
+    active = "https://shop.test/cat?product_list_order=price&product_list_dir=desc"
+    partial_page = catalog_page(active, [row("a", "Alpha", 30)], sort_value="price", descending_control=False, total=30, pager=False)
+    partial_core = GrounderCore(NativeSortAdapter(partial_page))
+    partial = partial_core.read_rows("Products", measures=[{"op": "max", "column": "price", "as": "best"}], detail="full")
+    assert partial["error"]["code"] == "incomplete_coverage"
+    partial_core.close()
+
+    singleton_page = catalog_page(active, [row("a", "Alpha", 30)], sort_value="price", descending_control=False, total=1, complete=True, pager=False)
+    singleton_core = GrounderCore(NativeSortAdapter(singleton_page))
+    singleton = singleton_core.read_rows("Products", measures=[{"op": "max", "column": "price", "as": "best"}], detail="full")
+    assert "error" not in singleton, singleton
+    assert singleton["data"]["coverage"]["stop_reason"] == "native_sort"
+    assert singleton["data"]["rows"][0][0]["value"] == 30
+    singleton_core.close()
+
+
+def test_filtered_sorted_url_preserves_filters_and_matches_traversal_extremum():
+    filtered = "https://shop.test/cat?cat=67&price=10-20"
+    initial_rows = [row("b", "Beta", 10), row("a", "Alpha", 20)]
+    initial = catalog_page(filtered, initial_rows, total=2, complete=True, pager=False)
+    sorted_url = build_sorted_url(filtered, "product_list_order", "product_list_dir", "price", "desc")
+    sorted_page = catalog_page(sorted_url, [row("a", "Alpha", 20), row("b", "Beta", 10)], sort_value="price", descending_control=False, total=2, complete=True, pager=False)
+    native_adapter = NativeSortAdapter(initial, sorted_page)
+    native_core = GrounderCore(native_adapter)
+    native = native_core.read_rows("Products", measures=[{"op": "max", "column": "price", "as": "best"}], detail="full")
+    assert "error" not in native, native
+    assert native_adapter.open_targets == [sorted_url]
+    assert "cat=67" in native_adapter.open_targets[0]
+    assert "price=10-20" in native_adapter.open_targets[0]
+    native_max = native["data"]["rows"][0][0]["value"]
+    assert native_max == 20
+    assert native["data"]["coverage"]["stop_reason"] == "native_sort"
+    assert native["data"]["coverage"]["native_sort"]["rows_required"] == 1
+    assert native["data"]["coverage"]["native_sort"]["rows_read"] == 2
+    native_core.close()
+
+    traversal_adapter = NativeSortAdapter(initial)
+    traversal_adapter.evaluate_readonly = lambda surface, script, arg=None: []
+    traversal_core = GrounderCore(traversal_adapter)
+    traversed = traversal_core.read_rows("Products", measures=[{"op": "max", "column": "price", "as": "best"}], detail="full")
+    assert "error" not in traversed, traversed
+    assert traversed["data"]["rows"][0][0]["value"] == native_max
+    assert traversed["data"]["coverage"]["complete"] is True
+    traversal_core.close()
+
+
+def test_sorted_read_uses_active_sort_url_params_without_navigating_or_scanning():
+    url = "https://shop.test/cat?product_list_order=price&product_list_dir=desc"
+    page = catalog_page(url, sorted_rows(), sort_value="price", descending_control=False)
+    adapter = NativeSortAdapter(page)
+    core = GrounderCore(adapter)
+    out = core.read_rows("Products", columns=["title", "price"], sort="-price", limit=2, detail="full")
+    assert "error" not in out, out
+    assert adapter.open_targets == []
+    assert [item[1]["value"] for item in out["data"]["rows"]] == [30, 20]
+    coverage = out["data"]["coverage"]
+    assert coverage["stop_reason"] == "native_sort"
+    assert coverage["query_sufficient"] is True
+    assert coverage["complete"] is False
+    assert out["data"]["answerability"]["definitive"] is True
+    core.close()
+
+
+def test_sorted_read_navigates_to_native_sort_url_and_reads_only_the_needed_prefix():
+    initial = catalog_page("https://shop.test/cat", [row("c", "Cara", 10), row("b", "Beta", 20), row("a", "Alpha", 30)])
+    sorted_url = "https://shop.test/cat?product_list_order=price&product_list_dir=desc"
+    sorted_page = catalog_page(sorted_url, sorted_rows(), sort_value="price", descending_control=False)
+    adapter = NativeSortAdapter(initial, sorted_page)
+    core = GrounderCore(adapter)
+    out = core.read_rows("Products", columns=["title", "price"], sort={"field": "Price", "direction": "desc"}, limit=2)
+    assert "error" not in out, out
+    assert adapter.open_targets == [sorted_url]
+    assert [item[0] for item in out["data"]["rows"]] == ["Alpha", "Beta"]
+    assert out["data"]["coverage"]["stop_reason"] == "native_sort"
+    assert out["data"]["coverage"]["query_sufficient"] is True
+    core.close()
+
+
+def test_reopening_the_current_url_reuses_the_fresh_page():
+    page = catalog_page("https://shop.test/cat", sorted_rows())
+    adapter = NativeSortAdapter(page)
+    adapter.opened = False
+    core = GrounderCore(adapter)
+    first = core.open("https://shop.test/cat")
+    second = core.open("https://shop.test/cat")
+    assert "error" not in first, first
+    assert "error" not in second, second
+    assert adapter.open_targets == ["https://shop.test/cat"]
+    core.close()
+
+
+class FallbackStaticAdapter(NativeSortAdapter):
+    def __init__(self, page: Page) -> None:
+        super().__init__(page)
+        self.fetch_calls = 0
+
+    def evaluate_readonly(self, surface, script, arg=None):
+        return []
+
+    def fetch_static_collections(self, surface, urls, **kwargs):
+        time.sleep(0.5)
+        self.fetch_calls += 1
+        out = []
+        for url in urls:
+            page_no = int(url.rsplit("p=", 1)[1].split("&", 1)[0])
+            item = Collection(
+                "cards-1", "cards", "Products",
+                [{"id": "title", "label": "Title"}, {"id": "price", "label": "Price"}],
+                [row(f"p{page_no}", f"Product {page_no}", float(page_no))],
+                {"seen": 1, "total": 30, "complete": False},
+            ).to_dict()
+            item.pop("pager", None)
+            out.append({"url": url, "finalUrl": url, "ok": True, "collections": [item]})
+        return out
+
+
+def test_sorted_fallback_time_budget_returns_honest_partial_coverage(monkeypatch):
+    import grounder_tool.server.static_population as static_population
+
+    monkeypatch.setattr(static_population, "STATIC_POPULATION_BATCH_SIZE", 2)
+    page = catalog_page("https://shop.test/cat", [row("p1", "Product 1", 1)], sort_controls=False)
+    adapter = FallbackStaticAdapter(page)
+    core = GrounderCore(adapter)
+    out = core.read_rows(
+        "Products", columns=["title"], sort="-price", limit=3,
+        scope="traverse", population_time_budget_seconds=1, detail="full",
+    )
+    assert "error" not in out, out
+    coverage = out["data"]["coverage"]
+    assert coverage["stop_reason"] == "time_budget"
+    assert coverage["complete"] is False
+    assert coverage["seen"] < coverage["total"]
+    assert coverage.get("query_sufficient") is not True
+    assert any("not a definitive population winner" in item for item in out["data"]["warnings"])
+    core.close()

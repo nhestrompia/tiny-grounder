@@ -21,12 +21,12 @@ from grounder_tool.server.binder import BINDER_ROW_BATCH, Binder, BindingRequest
 from grounder_tool.server.collection_identity import remember_collection_aliases
 from grounder_tool.server.code_mode import run_script
 from grounder_tool.server.completion import corrected_answer_example, interpret_common_done_shape, lenient_answer_value, normalise_done, validate_answer_schema
-from grounder_tool.server.snapshot import compact_post_state
+from grounder_tool.server.snapshot import collection_row_previews, compact_post_state
 from grounder_tool.server.snapshot_first import SnapshotOperationsMixin
 from grounder_tool.server.population_cache import StaticPopulationCache
 from grounder_tool.server.query_api import QueryOperationsMixin
 from grounder_tool.server.receipts import receipt_headers
-from grounder_tool.server.semantic import navigation_edges
+from grounder_tool.server.semantic import navigation_edges, semantic_collection_names
 from grounder_tool.server.diff import diff_pages
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.find import FindService
@@ -255,10 +255,34 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         return self.adapters[state.adapter]
 
     def _extract(self, state: SurfaceState, *, commit: bool = True) -> Page:
-        page = self._adapter(state).extract(state.id)
+        adapter = self._adapter(state)
+        page = adapter.extract(state.id)
         if commit:
             commit_page(state, page)
             remember_collection_aliases(state, page)
+            navigation_generation = getattr(adapter, "navigation_generation", None)
+            network_generation = getattr(adapter, "network_generation", None)
+            input_generation = getattr(adapter, "input_generation", None)
+            if navigation_generation is not None:
+                nav = navigation_generation(state.id)
+                net = network_generation(state.id) if network_generation is not None else None
+                inputs = input_generation(state.id) if input_generation is not None else None
+                if nav is not None and nav != state.navigation_generation:
+                    state.navigation_generation = nav
+                    state.network_generation = net
+                    state.input_generation = inputs
+                    state.content_dirty = False
+                else:
+                    if net is not None and state.network_generation is not None and net != state.network_generation:
+                        state.network_generation = net
+                        state.content_dirty = True
+                    elif state.network_generation is None:
+                        state.network_generation = net
+                    if inputs is not None and state.input_generation is not None and inputs != state.input_generation:
+                        state.input_generation = inputs
+                        state.content_dirty = True
+                    elif state.input_generation is None:
+                        state.input_generation = inputs
         return page
 
     def _stale_recovery(self, state: SurfaceState, stale: Element | None = None) -> dict[str, Any]:
@@ -733,21 +757,32 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if record_diff.get("page_replaced"):
             changed_ids.update(collection.id for collection in page.collections)
         handles = {collection_id: handle for handle, collection_id in state.handles.items()}
+        names = semantic_collection_names(page)
         relevant = []
         for collection in page.collections:
             if collection.id not in changed_ids:
                 continue
             coverage = collection.coverage or {}
-            relevant.append({
+            item = {
                 "handle": handles.get(collection.id, collection.id),
                 "id": collection.id,
                 "label": collection.label,
+                "name": names.get(collection.id, collection.label),
                 "kind": collection.kind,
                 "state": coverage.get("state", "loaded"),
                 "rows_visible": len(collection.rows),
                 "total": coverage.get("total"),
                 "complete": bool(coverage.get("complete", True)),
-            })
+                "fields": [
+                    str(column.get("label") or column.get("id") or "")
+                    for column in collection.columns[:6]
+                    if column.get("label") or column.get("id")
+                ],
+            }
+            first_rows = collection_row_previews(state, page, collection, 2)
+            if first_rows:
+                item["first_rows"] = first_rows
+            relevant.append(item)
             if len(relevant) == 3:
                 break
         return relevant
@@ -772,6 +807,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         # adapter then reports an unknown/failed outcome.
         state.image_revision = None
         state.image_frame = None
+        state.content_dirty = True
         try:
             outcome = adapter.dispatch(state.id, spec, node)
         except AdapterError as exc:

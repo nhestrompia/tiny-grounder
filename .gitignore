@@ -7,6 +7,7 @@ __pycache__/
 /runs/roadmap/*
 !/runs/roadmap/relevance-finetune-v2.md
 !/runs/roadmap/ax-gap-audit.md
+!/runs/roadmap/agent-turns-analysis.md
 !/runs/roadmap/preregistered-ax-corpus.json
 *.onnx
 .pytest_cache/

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-
-import numpy as np
+from typing import TYPE_CHECKING
 
 from grounder.records import Element, Example, Page, format_query
+
+if TYPE_CHECKING:
+    import numpy as np
 
 
 @dataclass
@@ -43,6 +45,8 @@ def example_query(example: Example) -> str:
 
 def ranked_from_logits(element_ids: list[int], logits: np.ndarray) -> Ranked:
     """Softmax over [NULL ; elements] logits, elements sorted best-first (ties keep page order)."""
+    import numpy as np
+
     exp = np.exp(logits - logits.max())
     probs = exp / exp.sum()
     order = np.argsort(-probs[1:], kind="stable")

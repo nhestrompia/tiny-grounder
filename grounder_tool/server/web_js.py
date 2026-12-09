@@ -252,7 +252,7 @@ STATIC_COLLECTIONS_CORE_JS = r"""  const flat = (s) => (s || "").replace(/\s+/g,
     const caption = table.querySelector("caption");
     if (caption && textOf(caption)) return cut(textOf(caption), 80);
     for (let node = table.parentElement, depth = 0; node && depth < 4; node = node.parentElement, depth++) {
-      const label = node.querySelector(":scope > .block-title, :scope > .order-title, :scope > legend, :scope > .legend");
+      const label = node.querySelector(":scope > .block-title, :scope > .order-title, :scope > .admin__page-section-title .title, :scope > legend, :scope > .legend");
       if (label && textOf(label) && textOf(label) !== textOf(node)) return cut(textOf(label), 80);
     }
     const headings = [...table.ownerDocument.querySelectorAll("h1,h2,h3,h4,h5,h6,[role=heading]")];

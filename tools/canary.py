@@ -99,6 +99,10 @@ class Unavailable(RuntimeError):
     """The task cannot run in this environment."""
 
 
+class InvalidAuth(RuntimeError):
+    """The prepared browser authentication failed validation before agent handoff."""
+
+
 Setup = Callable[[Task], AbstractContextManager[Prepared]]
 RunArm = Callable[[Task, Prepared], Attempt]
 
@@ -189,6 +193,7 @@ def run_task(task: Task, setup: Setup, run_arm: RunArm | None, arm: str, run_dir
         "mode": "dry-run" if run_arm is None else "agent",
         "status": "error", "verified_success": None, "input_tokens": None, "ax_gap_slice": task.ax_gap_slice,
         "input_tokens_per_success": None, "wall_seconds": None, "tool_calls": None, "failure_class": None,
+        "invalid_reason": None,
     }
     if task.status == "pending":
         return {**row, "status": "pending"}
@@ -242,10 +247,14 @@ def run_task(task: Task, setup: Setup, run_arm: RunArm | None, arm: str, run_dir
                     screenshot_tokens_est=attempt.screenshot_tokens_est,
                 )
     except Exception as exc:
+        invalid_auth = isinstance(exc, InvalidAuth)
         row.update(
-            status="unavailable" if isinstance(exc, Unavailable) else "error",
-            verified_success=None, input_tokens_per_success=None, failure_class=None,
-            error=str(exc) if isinstance(exc, Unavailable) else type(exc).__name__,
+            status="invalid" if invalid_auth else "unavailable" if isinstance(exc, Unavailable) else "error",
+            verified_success=False if invalid_auth else None, input_tokens_per_success=None,
+            failure_class="harness or isolation" if invalid_auth else None,
+            failure_class_source="deterministic" if invalid_auth else None,
+            invalid_reason=str(exc) if invalid_auth else None,
+            error=str(exc) if isinstance(exc, (Unavailable, InvalidAuth)) else type(exc).__name__,
         )
     row["elapsed_seconds"] = round(time.perf_counter() - start, 3)
     return row
@@ -564,14 +573,14 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("tiny-grounder-visual is a native visual-fallback arm; select --surface macos or windows")
 
     from tools.canary_desktop import prepare_desktop
-    from tools.canary_web import prepare_web
+    from tools.canary_web import prepare_web, shared_webarena_auth
 
-    def setup_for(task: Task, arm_name: str) -> AbstractContextManager[Prepared]:
+    def setup_for(task: Task, arm_name: str, auth=None) -> AbstractContextManager[Prepared]:
         use_oracle = arm_name == ORACLE_ARM and not args.dry_run
         if task.surface == "web":
             if use_oracle:
-                return prepare_web(task, args.webarena_root.resolve(), oracle_setup=write_web_annotations)
-            return prepare_web(task, args.webarena_root.resolve())
+                return prepare_web(task, args.webarena_root.resolve(), oracle_setup=write_web_annotations, auth=auth)
+            return prepare_web(task, args.webarena_root.resolve(), auth=auth)
         prepared = prepare_desktop(task, args.axdump, args.fixture)
         return prepare_native_oracle(task, prepared) if use_oracle else prepared
 
@@ -604,19 +613,20 @@ def main(argv: list[str] | None = None) -> int:
                     args.arm_seed, args.agent or "", slice_key, task_arms, repeat_index,
                     task_index_in_slice=task_index_in_slice,
                 )
-                for index, arm_name in enumerate(order):
-                    row = run_task(
-                        task, lambda selected, arm_name=arm_name: setup_for(selected, arm_name),
-                        runners.get(arm_name), arm_name, run_dir=out, repeat_index=repeat_index,
-                    )
-                    if args.agent:
-                        row["agent"] = args.agent
-                        row["arm_order"] = order
-                        row["arm_order_seed"] = args.arm_seed
-                        row["arm_order_index"] = index
-                        row["repeat_index"] = repeat_index
-                    rows.append(row)
-                    yield row
+                with shared_webarena_auth(task) as auth:
+                    for index, arm_name in enumerate(order):
+                        row = run_task(
+                            task, lambda selected, arm_name=arm_name: setup_for(selected, arm_name, auth),
+                            runners.get(arm_name), arm_name, run_dir=out, repeat_index=repeat_index,
+                        )
+                        if args.agent:
+                            row["agent"] = args.agent
+                            row["arm_order"] = order
+                            row["arm_order_seed"] = args.arm_seed
+                            row["arm_order_index"] = index
+                            row["repeat_index"] = repeat_index
+                        rows.append(row)
+                        yield row
         for arm_name in arms:
             yield summarize([row for row in rows if row["arm"] == arm_name], arm_name)
 

@@ -13,19 +13,168 @@ from pathlib import Path
 from typing import Any, ClassVar
 from urllib.parse import urlparse
 
-from playwright.sync_api import Error as PlaywrightError
-from playwright.sync_api import sync_playwright
-
 from grounder.extract.web import EXTRACTOR_INIT_JS, extract_page_sync
 from grounder.records import Page
 from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.safety import SafetyPolicy
 from grounder_tool.server.netlog import NetLog
-from grounder_tool.server.static_http import fetch_html_documents
 from grounder_tool.server.web_js import META_JS, NODE_PROBE_JS, NODE_STATE_JS, STATIC_PARSE_COLLECTIONS_JS
 
 VIEWPORT = {"width": 1280, "height": 800}
 NAV_TIMEOUT_MS = 30_000
+
+sync_playwright = None
+PlaywrightError = Exception
+
+
+def _playwright_api() -> None:
+    global sync_playwright, PlaywrightError
+    if sync_playwright is None:
+        from playwright.sync_api import Error as error_type
+        from playwright.sync_api import sync_playwright as playwright_factory
+
+        sync_playwright = playwright_factory
+        PlaywrightError = error_type
+
+
+MUTATION_TRACKER_INIT_JS = r"""
+(() => {
+  if (window.__grounderMutationState) return;
+  const state = { count: 0, last: 0, pending: 0, requests: new Map(), nextRequest: 1, networkCount: 0, inputStartedAt: null, inputNetworkCount: 0 };
+  window.__grounderMutationState = state;
+  const now = () => performance.timeOrigin + performance.now();
+  const mark = () => { state.count += 1; state.last = now(); };
+  const begin = () => {
+    state.networkCount = (state.networkCount || 0) + 1;
+    const started = now();
+    if (state.inputStartedAt != null && started >= state.inputStartedAt - 5) {
+      state.inputNetworkCount = (state.inputNetworkCount || 0) + 1;
+    }
+    const id = state.nextRequest++;
+    state.requests.set(id, { started, type: "", url: "" });
+    state.pending = state.requests.size;
+    return id;
+  };
+  const finish = (id) => {
+    if (state.requests.delete(id)) state.pending = state.requests.size;
+  };
+  try {
+    state.observer = new MutationObserver(mark);
+    state.observer.observe(document, {
+      subtree: true, childList: true, attributes: true, characterData: true,
+    });
+  } catch (e) {}
+  if (window.fetch && !window.fetch.__grounderNetworkWrapped) {
+    const originalFetch = window.fetch;
+    const wrappedFetch = function (...args) {
+      const id = begin();
+      const info = state.requests.get(id);
+      info.type = "fetch";
+      info.url = String(args[0] && args[0].url || args[0] || "");
+      let result;
+      try {
+        result = originalFetch.apply(this, args);
+      } catch (error) {
+        finish(id);
+        throw error;
+      }
+      Promise.resolve(result).then(() => finish(id), () => finish(id));
+      return result;
+    };
+    Object.defineProperty(wrappedFetch, "__grounderNetworkWrapped", { value: true });
+    window.fetch = wrappedFetch;
+  }
+  if (window.XMLHttpRequest && !XMLHttpRequest.prototype.send.__grounderNetworkWrapped) {
+    const originalOpen = XMLHttpRequest.prototype.open;
+    const originalSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function (method, url, ...args) {
+      this.__grounderRequestInfo = { type: "xhr", url: String(url || "") };
+      return originalOpen.call(this, method, url, ...args);
+    };
+    XMLHttpRequest.prototype.send = function (...args) {
+      const id = begin();
+      Object.assign(state.requests.get(id), this.__grounderRequestInfo || {});
+      this.addEventListener("loadend", () => finish(id), { once: true });
+      try {
+        return originalSend.apply(this, args);
+      } catch (error) {
+        finish(id);
+        throw error;
+      }
+    };
+    Object.defineProperty(XMLHttpRequest.prototype.send, "__grounderNetworkWrapped", { value: true });
+  }
+})();
+"""
+
+DOM_QUIESCENCE_JS = r"""
+({ capMs, quietMs, networkCapMs, inputStartedAt }) => new Promise((resolve) => {
+  const state = window.__grounderMutationState || { count: 0, last: 0, requests: new Map() };
+  const startCount = state.count;
+  const clock = () => performance.timeOrigin + performance.now();
+  const started = clock();
+  let localLast = 0;
+  let timer = 0;
+  let observer = null;
+  let done = false;
+  const relevantPending = (now) => {
+    if (inputStartedAt == null) return 0;
+    let pending = 0;
+    for (const [id, request] of state.requests) {
+      const requestStarted = request.started || request;
+      if (now - requestStarted > networkCapMs) {
+        state.requests.delete(id);
+        state.pending = state.requests.size;
+        continue;
+      }
+      if (requestStarted >= inputStartedAt - 5) pending += 1;
+    }
+    return pending;
+  };
+  const finish = (result) => {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    if (observer) observer.disconnect();
+    resolve(result);
+  };
+  const check = () => {
+    if (done) return;
+    const now = clock();
+    const quietSince = Math.max(started, state.last || 0, localLast);
+    const elapsed = now - started;
+    const pending = relevantPending(now);
+    const domReady = now - quietSince >= quietMs || elapsed >= capMs;
+    if (pending === 0 && domReady) {
+      finish({ elapsedMs: elapsed, mutations: state.count - startCount, pending, capped: elapsed >= capMs && now - quietSince < quietMs });
+      return;
+    }
+    if (elapsed >= networkCapMs + quietMs) {
+      finish({ elapsedMs: elapsed, mutations: state.count - startCount, pending, capped: true });
+      return;
+    }
+    clearTimeout(timer);
+    if (pending) {
+      timer = setTimeout(check, 8);
+      return;
+    }
+    const delay = Math.max(1, Math.min(
+      quietMs - (now - quietSince),
+      capMs - elapsed,
+      networkCapMs + quietMs - elapsed,
+    ));
+    timer = setTimeout(check, delay);
+  };
+  try {
+    observer = new MutationObserver(() => {
+      localLast = clock();
+      check();
+    });
+    observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+  } catch (e) {}
+  check();
+})
+"""
 
 WEB_CAPABILITIES: dict[str, bool] = {
     "surfaces": True,
@@ -62,6 +211,8 @@ class WebAdapter:
     name = "web"
     capabilities: ClassVar[dict[str, bool]] = dict(WEB_CAPABILITIES)
     capability_notes: ClassVar[dict[str, str]] = dict(CAPABILITY_NOTES)
+    settled_after_open = True
+    settled_after_dispatch = True
 
     def __init__(
         self,
@@ -88,6 +239,11 @@ class WebAdapter:
         self._context = None
         self._pages: dict[str, Any] = {}
         self._ids_by_page: dict[int, str] = {}
+        self._document_responses: dict[str, dict[str, Any]] = {}
+        self._status_tracked_pages: set[str] = set()
+        self._navigation_generations: dict[str, int] = {}
+        self._network_generations: dict[str, int] = {}
+        self._input_generations: dict[str, int] = {}
         self._next_surface = 1
         self.active_surface = ""
         self._static_user_agent = ""
@@ -97,6 +253,7 @@ class WebAdapter:
     def _ensure_browser(self) -> None:
         if self._context is not None:
             return
+        _playwright_api()
         self._playwright = sync_playwright().start()
         try:
             self._browser = self._playwright.chromium.launch(headless=self.headless)
@@ -104,7 +261,7 @@ class WebAdapter:
             if self.storage_state:
                 kwargs["storage_state"] = self.storage_state
             self._context = self._browser.new_context(**kwargs)
-            self._context.add_init_script(EXTRACTOR_INIT_JS)
+            self._context.add_init_script(MUTATION_TRACKER_INIT_JS + "\n" + EXTRACTOR_INIT_JS)
             self._context.set_default_timeout(NAV_TIMEOUT_MS)
             if self.net_log is not None:
                 self.net_log.attach(self._context)
@@ -128,6 +285,11 @@ class WebAdapter:
         self._playwright = self._browser = self._context = None
         self._pages.clear()
         self._ids_by_page.clear()
+        self._document_responses.clear()
+        self._status_tracked_pages.clear()
+        self._navigation_generations.clear()
+        self._network_generations.clear()
+        self._input_generations.clear()
         self.active_surface = ""
 
     def _guard(self, action):
@@ -136,6 +298,35 @@ class WebAdapter:
         except PlaywrightError as exc:
             raise AdapterError("browser_error", str(exc).splitlines()[0]) from exc
 
+    def _track_document_responses(self, page, surface: str) -> None:
+        """Track the main-frame document response for both goto and click-driven navigation."""
+        if surface in self._status_tracked_pages:
+            return
+        self._status_tracked_pages.add(surface)
+
+        def navigation_request(request) -> bool:
+            try:
+                return bool(request.is_navigation_request() and request.frame == page.main_frame)
+            except Exception:
+                return False
+
+        def started(request) -> None:
+            if navigation_request(request):
+                self._document_responses[surface] = {"url": request.url, "status": None}
+
+        def finished(response) -> None:
+            try:
+                main_frame_document = bool(
+                    response.request.is_navigation_request() and response.frame == page.main_frame
+                )
+                if main_frame_document:
+                    self._document_responses[surface] = {"url": response.url, "status": int(response.status)}
+            except Exception:
+                pass
+
+        page.on("request", started)
+        page.on("response", finished)
+
     def _page_id(self, page) -> str:
         key = id(page)
         if key not in self._ids_by_page:
@@ -143,7 +334,24 @@ class WebAdapter:
             self._next_surface += 1
             self._ids_by_page[key] = sid
             self._pages[sid] = page
-        return self._ids_by_page[key]
+            self._navigation_generations[sid] = 0
+
+            def document_loaded(*, surface=sid) -> None:
+                self._navigation_generations[surface] = self._navigation_generations.get(surface, 0) + 1
+
+            page.on("load", lambda _page: document_loaded())
+        sid = self._ids_by_page[key]
+        self._track_document_responses(page, sid)
+        return sid
+
+    def navigation_generation(self, surface: str) -> int | None:
+        return self._navigation_generations.get(surface)
+
+    def network_generation(self, surface: str) -> int | None:
+        return self._network_generations.get(surface)
+
+    def input_generation(self, surface: str) -> int:
+        return self._input_generations.get(surface, 0)
 
     def _live_pages(self) -> list[Any]:
         if self._context is None:
@@ -216,11 +424,25 @@ class WebAdapter:
             page = self._guard(self._context.new_page)
         else:
             page = self._page(self.active_surface)
+        self._surface_id(page)
         self._guard(lambda: page.goto(target, wait_until="domcontentloaded", timeout=45_000))
         self._settle(page)
         sid = self._surface_id(page)
         self.active_surface = sid
         return sid
+
+    def response_status(self, surface: str) -> int | None:
+        try:
+            page = self._page(surface)
+        except AdapterError:
+            return None
+        record = self._document_responses.get(surface) or {}
+        status = record.get("status")
+        response_url = str(record.get("url") or "").split("#", 1)[0]
+        page_url = str(page.url or "").split("#", 1)[0]
+        if status is None or response_url != page_url:
+            return None
+        return int(status)
 
     def arrival_heading(self, surface: str) -> str:
         """Read the visible arrival heading without changing extraction or navigation."""
@@ -229,13 +451,64 @@ class WebAdapter:
             """(items) => ((items.find(item => item.matches('h1, [aria-level="1"]')) || items[0])?.innerText || '')"""
         ))
 
-    def _settle(self, page) -> None:
+    def has_visible_loading(self, surface: str) -> bool:
+        """Whether a visible progress/spinner indicator is present, regardless of collection extraction state."""
+        page = self._page(surface)
+        script = """() => [...document.querySelectorAll('.loading-mask,[data-role="spinner"],[role="progressbar"],.spinner,.loader')]
+            .some((node) => {
+              const style = getComputedStyle(node);
+              const rect = node.getBoundingClientRect();
+              return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
+            })"""
+        try:
+            return bool(self._guard(lambda: page.evaluate(script)))
+        except AdapterError:
+            return False
+
+    def _settle(
+        self,
+        page,
+        *,
+        after_input: bool = False,
+        input_started: float | None = None,
+        navigation: dict[str, bool] | None = None,
+        navigation_probe_ms: int = 15,
+    ) -> None:
+        """Wait for navigation/rendering causes rather than a fixed post-action sleep.
+
+        `settle_ms` is the bounded mutation-quiescence budget. Potentially navigating actions receive a
+        short propagation probe because Playwright's load-state wait only knows about a navigation after
+        the renderer has committed it. Once a navigation request or commit is observed, settling waits
+        for the commit and then the load event; otherwise it falls through to DOM/network quiescence.
+        """
         started = time.perf_counter()
+        if after_input and self.settle_ms:
+            probe_ms = max(2, navigation_probe_ms)
+            deadline = time.monotonic() + probe_ms / 1000
+            while time.monotonic() < deadline:
+                if navigation is not None and (navigation.get("requested") or navigation.get("committed")):
+                    break
+                remaining_ms = max(1, round((deadline - time.monotonic()) * 1000))
+                page.wait_for_timeout(min(4, remaining_ms))
+        if navigation is not None and navigation.get("requested") and not navigation.get("committed"):
+            deadline = time.monotonic() + 3.0
+            while not navigation.get("committed") and time.monotonic() < deadline:
+                page.wait_for_timeout(10)
         try:
             page.wait_for_load_state("load", timeout=3_000)
         except PlaywrightError:
             pass
-        page.wait_for_timeout(self.settle_ms)
+        if self.settle_ms:
+            cap_ms = max(1, int(self.settle_ms))
+            quiet_ms = max(50, round(cap_ms / 3))
+            document_navigation = bool(
+                navigation is not None and navigation.get("requested") and navigation.get("committed")
+            )
+            quiescence_input_started = None if document_navigation else input_started
+            try:
+                page.evaluate(DOM_QUIESCENCE_JS, {"capMs": cap_ms, "quietMs": quiet_ms, "networkCapMs": 2_000, "inputStartedAt": quiescence_input_started})
+            except PlaywrightError:
+                pass
         self.settle_ms_total += (time.perf_counter() - started) * 1000
 
     def extract(self, surface: str) -> Page:
@@ -244,7 +517,10 @@ class WebAdapter:
         last_error: AdapterError | None = None
         for _attempt in range(4):
             try:
-                return self._guard(lambda: extract_page_sync(page, page_id=surface, site="web"))
+                metadata: dict[str, Any] = {}
+                extracted = self._guard(lambda: extract_page_sync(page, page_id=surface, site="web", metadata=metadata))
+                self._network_generations[surface] = int(metadata.get("network_generation") or 0)
+                return extracted
             except AdapterError as exc:
                 last_error = exc
                 if exc.code != "browser_error" or "Execution context was destroyed" not in exc.detail:
@@ -271,6 +547,8 @@ class WebAdapter:
         cookies = self._context.cookies() if self._context is not None else []
         if not self._static_user_agent:
             self._static_user_agent = self._guard(lambda: page.evaluate("() => navigator.userAgent"))
+        from grounder_tool.server.static_http import fetch_html_documents
+
         fetched = fetch_html_documents(
             urls,
             origin=page.url,
@@ -536,6 +814,7 @@ class WebAdapter:
     def dispatch(self, surface: str, action: dict[str, Any], node_id: str | None = None) -> dict[str, Any]:
         """Perform one already-validated action and return before/after browser metadata."""
         page = self._page(surface)
+        self._input_generations[surface] = self._input_generations.get(surface, 0) + 1
         op = action.get("op")
         before = self.meta(surface)
         field_receipts: list[dict[str, Any]] = []
@@ -606,13 +885,50 @@ class WebAdapter:
             else:
                 raise AdapterError("unsupported", f"unsupported web action {op!r}")
 
+        input_started = time.time() * 1000
         try:
-            perform()
-        except AdapterError:
-            raise
-        except PlaywrightError as exc:
-            raise AdapterError("browser_error", str(exc).splitlines()[0]) from exc
-        self._settle(page)
+            page.evaluate(
+                "(value) => { if (window.__grounderMutationState) window.__grounderMutationState.inputStartedAt = value; }",
+                input_started,
+            )
+        except PlaywrightError:
+            pass
+        navigation = {"requested": False, "committed": False}
+
+        def navigation_request(request) -> None:
+            try:
+                if request.is_navigation_request() and request.frame == page.main_frame:
+                    navigation["requested"] = True
+            except PlaywrightError:
+                pass
+
+        def frame_navigated(frame) -> None:
+            if frame == page.main_frame:
+                navigation["committed"] = True
+
+        page.on("request", navigation_request)
+        page.on("framenavigated", frame_navigated)
+        try:
+            try:
+                perform()
+            except AdapterError:
+                raise
+            except PlaywrightError as exc:
+                raise AdapterError("browser_error", str(exc).splitlines()[0]) from exc
+            submit_input = bool(action.get("submit")) or any(
+                bool(item.get("submit")) for item in action.get("fields") or [] if isinstance(item, dict)
+            )
+            navigation_probe = 50 if op in {"click", "select", "select_option", "set_checked"} or submit_input else 15
+            self._settle(
+                page,
+                after_input=True,
+                input_started=input_started,
+                navigation=navigation,
+                navigation_probe_ms=navigation_probe,
+            )
+        finally:
+            page.remove_listener("request", navigation_request)
+            page.remove_listener("framenavigated", frame_navigated)
         try:
             after = self.meta(surface)
         except AdapterError:

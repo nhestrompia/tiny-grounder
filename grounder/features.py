@@ -12,11 +12,10 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import TYPE_CHECKING, Iterable
 
-import numpy as np
-
 from grounder.records import ROLE_TO_ID, Element, normalize_role
 
 if TYPE_CHECKING:
+    import numpy as np
     from tokenizers import Tokenizer
 
 PAD_ID = 0  # grounder.tokenizer's fixed [PAD] id; importing it here would require the optional model extra.
@@ -78,6 +77,8 @@ def overlap(query: str, text: str) -> float:
 
 
 def _element_features(el: Element, q_tokens: frozenset[str]) -> np.ndarray:
+    import numpy as np
+
     text_tokens = content_tokens(el.text)
     x, y, w, h = el.box
     return np.array(
@@ -107,11 +108,15 @@ def combine_chunk_logits(chunks: list[np.ndarray]) -> np.ndarray:
     Element logits are concatenated as they are; the NULL logit is the mean of the chunks' NULL logits.
     One softmax over the result then gives probabilities that sum to 1 across the whole page.
     """
+    import numpy as np
+
     null = np.mean([c[0] for c in chunks])
     return np.concatenate([[null], *[c[1:] for c in chunks]])
 
 
 def _pad(rows: list[list[int]], width: int) -> np.ndarray:
+    import numpy as np
+
     out = np.full((len(rows), width), PAD_ID, dtype=np.int64)
     for i, row in enumerate(rows):
         out[i, : len(row)] = row
@@ -158,6 +163,8 @@ def encode_page(
 
     With a `cache`, only strings it does not know are tokenized; the result is identical either way.
     """
+    import numpy as np
+
     from grounder.tokenizer import encode_ids
 
     q_tokens = query_tokens(query)

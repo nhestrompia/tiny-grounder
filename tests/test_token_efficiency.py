@@ -159,7 +159,7 @@ def test_compact_open_keeps_one_next_hint_at_envelope_level() -> None:
     assert envelope["next"] == example
     assert "next_call" not in envelope["data"]
     assert "read_rows_example" not in (envelope["data"].get("collection") or {})
-    assert envelope["data"]["first_relevant_row"] == {"key": "row-0", "cells": {"Order #": "000000001", "Total": "$41.99", "Status": "complete"}}
+    assert envelope["data"]["first_relevant_row"] == {"key": "row-0", "cells": {"Order #": "000000001", "Total": 41.99, "Status": "complete"}}
     handles = envelope["data"]["handles"]
     assert [item["handle"] for item in handles["collections"]] == ["C2"]
     duplicated = json.loads(json.dumps(envelope))

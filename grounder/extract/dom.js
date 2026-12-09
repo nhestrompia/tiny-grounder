@@ -1006,7 +1006,7 @@
     const caption = node.querySelector ? node.querySelector(":scope > caption") : null;
     if (caption && nodeText(caption)) return clip(nodeText(caption), 80);
     for (let n = node, depth = 0; n && n.nodeType === 1 && depth < 4; n = parentOf(n), depth++) {
-      const label = n.querySelector && n.querySelector(":scope > .block-title, :scope > legend, :scope > .legend, :scope > caption");
+      const label = n.querySelector && n.querySelector(":scope > .block-title, :scope > .order-title, :scope > .admin__page-section-title .title, :scope > legend, :scope > .legend, :scope > caption");
       const text = label ? nodeText(label) : "";
       if (text && text !== nodeText(node)) return clip(text, 80);
     }
@@ -1132,6 +1132,10 @@
     return /we couldn['’]t find any records|no records found|no items found|no data available/i.test(nodeText(row));
   }
 
+  function loadingPlaceholder(row) {
+    return /^\s*(loading|please wait)[.…\s]*$/i.test(nodeText(row));
+  }
+
   function collectionContainer(scope) {
     for (let node = parentOf(scope), depth = 0; node && node.nodeType === 1 && depth < 6; node = parentOf(node), depth++) {
       const cls = typeof node.className === "string" ? node.className : "";
@@ -1156,7 +1160,17 @@
       ".spinner",
       ".loader",
     ].join(",");
-    return [...container.querySelectorAll(selectors)].some((node) => isVisible(node));
+    if ([...container.querySelectorAll(selectors)].some((node) => isVisible(node))) return true;
+    const scopeRect = scope.getBoundingClientRect();
+    if (!scopeRect.width || !scopeRect.height) return false;
+    for (const node of document.querySelectorAll(selectors)) {
+      if (!isVisible(node)) continue;
+      const rect = node.getBoundingClientRect();
+      const x = Math.min(scopeRect.right, rect.right) - Math.max(scopeRect.left, rect.left);
+      const y = Math.min(scopeRect.bottom, rect.bottom) - Math.max(scopeRect.top, rect.top);
+      if (x > 4 && y > 4) return true;
+    }
+    return false;
   }
 
 
@@ -1212,6 +1226,48 @@
     }
   }
 
+  function productStructure(cellNode, cell) {
+    if (!/product/i.test(cell.column || "")) return null;
+    const options = definitionListOptions(cellNode);
+    const skuNode = cellNode.querySelector('.product-sku,[class*="product-sku"],[class*="product-sku-block"]');
+    let sku = skuNode ? nodeText(skuNode) : "";
+    if (!sku) {
+      const match = flat(cellNode.textContent).match(/\bSKU\s*:\s*([^\s]+)/i);
+      sku = match ? match[1] : "";
+    }
+    sku = flat(sku).replace(/^SKU\s*:\s*/i, "");
+    const titled = cellNode.querySelector('.product-title,.product-name,[class*="product-title"],[class*="product-name"]');
+    let title = titled ? nodeText(titled) : "";
+    if (!title && options.length) {
+      const links = [...cellNode.querySelectorAll("a[href]")].filter((node) => isVisible(node) && nodeText(node));
+      if (links.length === 1) title = nodeText(links[0]);
+    }
+    if (!title || flat(title) === cell.text || (!options.length && !sku)) return null;
+    return { title: flat(title), sku, hasOptions: options.length > 0 };
+  }
+
+  function appendProductMetadata(cellNode, cell, cells, ids, columns, tableHadSkuColumn) {
+    const structured = productStructure(cellNode, cell);
+    if (!structured) return;
+    cell.text = structured.title;
+    cell.value = null;
+    cell.unit = "";
+    if (!structured.sku || tableHadSkuColumn) return;
+    if (!ids.includes("sku")) {
+      ids.push("sku");
+      columns.push({ id: "sku", label: "SKU" });
+    }
+    cells.push({
+      column: "sku",
+      text: structured.sku,
+      value: null,
+      unit: "",
+      state: {},
+      ref: null,
+      href: "",
+    });
+  }
+
   function keyValueEntries(table, rows) {
     if (table.tagName !== "TABLE" || table.querySelector("table")) return [];
     if (rows.length < 2) return [];
@@ -1264,11 +1320,12 @@
     const role = (table.getAttribute("role") || "").toLowerCase();
     const aria = table.tagName !== "TABLE" && ["table", "grid", "treegrid"].includes(role);
     if (!isVisible(table)) return null;
-    const loading = loadingNear(table);
+    const loadingMask = loadingNear(table);
     const { rows, grid, maxCols } = buildTableGrid(table, aria);
     if (!rows.length || !maxCols || isLayoutTable(table, rows, grid, maxCols)) return null;
     const classified = classifyTableRows(rows, grid, maxCols, aria);
     const dataNodes = classified.dataRows.map(({ index }) => rows[index]);
+    const loading = loadingMask || rows.some(loadingPlaceholder);
     const hasSections = classified.dataRows.some(({ section }) => !!section);
     if (!classified.headerRows.length && !hasSections) {
       const keyValues = keyValueEntries(table, dataNodes);
@@ -1316,6 +1373,7 @@
 
     const usedKeys = new Set();
     const outRows = [];
+    const tableHadSkuColumn = ids.includes("sku");
     for (const { index: r, section } of classified.dataRows) {
       const arr = grid[r] || [];
       const cells = [];
@@ -1329,6 +1387,7 @@
         } else {
           const cell = makeCell(ids[c], obj.node, idByNode);
           cells.push(cell);
+          appendProductMetadata(obj.node, cell, cells, ids, columns, tableHadSkuColumn);
           appendDefinitionOptions(obj.node, cells, ids, columns);
         }
       }

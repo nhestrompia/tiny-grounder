@@ -456,6 +456,88 @@ def resolve_collection_name(page: Page, wanted: str) -> tuple[Collection | None,
     return None, choices, "ambiguous" if len(unique) > 1 else "unknown"
 
 
+def view_control_state(page: Page, state: SurfaceState) -> dict[str, Any]:
+    """Machine-readable sort/filter controls most useful immediately after a view change."""
+    controls: list[dict[str, Any]] = []
+    sort_field = None
+    direction_control = None
+    for element in page.elements:
+        if element.enabled is False or not element.in_viewport:
+            continue
+        label = canonical_label(f"{element.text} {element.context}")
+        ref = ref_for_element(state, element)
+        if not ref or not label:
+            continue
+        if sort_field is None and element.role in {"combobox", "listbox"} and "sort" in label:
+            sort_field = {"kind": "sort_field", "label": element.text, "ref": ref, **({"value": element.value} if element.value else {})}
+        if direction_control is None and "direction" in label and any(word in label for word in ("ascending", "descending", "sort")):
+            direction_control = {"kind": "sort_direction", "label": element.text, "ref": ref}
+    if sort_field:
+        controls.append(sort_field)
+    if direction_control:
+        controls.append(direction_control)
+    current_sort = None
+    for collection in page.collections:
+        raw = str(collection.sort or "")
+        match = re.match(r"^(.+?)(?::|\s+)(asc|desc|ascending|descending)$", raw, re.I)
+        if match:
+            current_sort = {
+                "field": match.group(1).strip(),
+                "direction": "desc" if match.group(2).lower().startswith("desc") else "asc",
+            }
+            break
+    if current_sort is None and direction_control is not None:
+        action_label = canonical_label(str(direction_control.get("label") or ""))
+        inferred_direction = "desc" if "ascending" in action_label else "asc" if "descending" in action_label else ""
+        inferred_field = str((sort_field or {}).get("value") or "")
+        if inferred_direction and inferred_field:
+            current_sort = {"field": inferred_field, "direction": inferred_direction}
+    out: dict[str, Any] = {}
+    if current_sort:
+        out["sort"] = current_sort
+    if controls:
+        out["controls"] = controls[:3]
+    return out
+
+
+REMOVE_CONTROL_TEXT_RE = re.compile(r"\b(?:remove|clear|delete|reset)\b|\bx\b|[×✕✖]", re.IGNORECASE)
+REMOVE_CONTROL_HREF_RE = re.compile(
+    r"(?:remove|clear|delete|reset)[-_/?=&]+(?:filter|facet|selection)|"
+    r"(?:filter|facet|selection)[-_/?=&]+(?:remove|clear|delete|reset)|"
+    r"(?:remove|clear|delete|reset)-?(?:filter|facet|selection)",
+    re.IGNORECASE,
+)
+
+
+def _row_remove_controls(page: Page, row: Row) -> list[str]:
+    elements = {element.id: element for element in page.elements}
+    controls: list[str] = []
+    for ref in row.actions:
+        element = elements.get(ref)
+        if element is None:
+            continue
+        text = " ".join(str(element.text or "").split())
+        href = str(element.href or "")
+        if REMOVE_CONTROL_TEXT_RE.search(text) or REMOVE_CONTROL_HREF_RE.search(href):
+            if text not in controls:
+                controls.append(text)
+    return controls
+
+
+def _strip_remove_control_text(value: str, controls: list[str]) -> str:
+    value = " ".join(str(value or "").split())
+    for control in controls:
+        if control:
+            value = value.replace(control, " ")
+    value = re.sub(
+        r"\s*(?:remove|clear|delete|reset)(?:\s+(?:this\s+)?(?:item|filter|selection))?\s*$",
+        "",
+        value,
+        flags=re.IGNORECASE,
+    )
+    return re.sub(r"[\s×✕✖]+$", "", value).strip()
+
+
 def active_view_state(page: Page) -> tuple[list[str], list[str]]:
     """Observed active filters/sort labels, in collection order, without inferring hidden state."""
     filters: list[str] = []
@@ -465,4 +547,15 @@ def active_view_state(page: Page) -> tuple[list[str], list[str]]:
             filters.append(collection.filter)
         if collection.sort and collection.sort not in sorts:
             sorts.append(collection.sort)
+        for row in collection.rows:
+            cells = {str(cell.column).casefold(): str(cell.text or "") for cell in row.cells}
+            label = cells.get("label") or cells.get("field") or cells.get("term") or cells.get("filter") or cells.get("name")
+            value = cells.get("value") or cells.get("description") or cells.get("selection")
+            controls = _row_remove_controls(page, row)
+            if not label or not value or not controls:
+                continue
+            value = _strip_remove_control_text(value, controls)
+            entry = f"{label}: {value}" if value else str(label)
+            if entry not in filters:
+                filters.append(entry)
     return filters, sorts

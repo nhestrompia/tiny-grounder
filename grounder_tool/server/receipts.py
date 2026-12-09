@@ -47,6 +47,11 @@ def slim_collection(collection: dict[str, Any] | None) -> dict[str, Any] | None:
         sample = collection.get("sample_row") or {}
         sample_refs = [ref for ref in (sample.get("refs") or {}).values() if ref][:2]
     coverage = collection.get("coverage") or {}
+    fields = [(field if isinstance(field, str) else field.get("label") or field.get("id")) for field in (collection.get("fields") or [])[:5]]
+    first_rows = [slim_row_preview(row) for row in (collection.get("first_rows") or [])[:6]]
+    preview_keys = list((first_rows[0].get("cells") or {}).keys()) if first_rows else []
+    if fields == preview_keys:
+        fields = []
     return _drop_empty({
         "handle": collection.get("handle"),
         "name": collection.get("name") or collection.get("title") or collection.get("label"),
@@ -56,20 +61,36 @@ def slim_collection(collection: dict[str, Any] | None) -> dict[str, Any] | None:
         "visible": collection.get("visible", collection.get("rows_visible", coverage.get("seen"))),
         "total": collection.get("total", coverage.get("total")),
         "complete": collection.get("complete", coverage.get("complete")),
-        "fields": [(field if isinstance(field, str) else field.get("label") or field.get("id")) for field in (collection.get("fields") or [])[:5]],
+        "fields": fields,
         **({"headers": collection["headers"]} if collection.get("headers") else {}),
         "sample_refs": sample_refs[:2],
+        "first_rows": first_rows,
     })
+
+
+def slim_row_preview(row: dict[str, Any]) -> dict[str, Any]:
+    cells: dict[str, Any] = {}
+    for key, value in list((row.get("cells") or {}).items())[:4]:
+        if isinstance(value, dict):
+            if value.get("ref"):
+                value = {part: value.get(part) for part in ("text", "ref") if value.get(part) not in (None, "")}
+            else:
+                text = value.get("text")
+                value = text if text not in (None, "") else value.get("value")
+        cells[key] = value
+    out = {key: value for key, value in {"key": row.get("key"), "cells": cells}.items() if value not in (None, "", {}, [])}
+    actions = row.get("actions") or []
+    if actions:
+        out["actions"] = [{key: item.get(key) for key in ("ref", "label") if item.get(key)} for item in actions[:2]]
+    return out
 
 
 def _slim_first_row(first: dict[str, Any]) -> dict[str, Any]:
     cells: dict[str, Any] = {}
     for key, value in list((first.get("cells") or {}).items())[:3]:
         if isinstance(value, dict):
-            if value.get("currency_symbol") and value.get("value") is not None:
-                value = f"{value['currency_symbol']}{value['value']}"
-            else:
-                value = value.get("text", value.get("value"))
+            text = value.get("text")
+            value = text if text not in (None, "") else value.get("value")
         cells[key] = value
     return {key: value for key, value in {"key": first.get("key"), "cells": cells}.items() if value not in (None, "", {}, [])}
 
@@ -89,14 +110,19 @@ def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
         "status": data.get("status"),
         "url": identity.get("url") or post.get("url"),
         "title": identity.get("title") or post.get("title"),
+        "http_status": data.get("http_status"),
+        "error": data.get("error"),
         "breadcrumb": data.get("breadcrumb"),
         "heading": data.get("heading"),
         "changed": changed,
         "collection": slim_collection(data.get("collection")),
+        "view_state": (data.get("post_state") or {}).get("view_state"),
         "handles": _drop_empty({
             "collections": [
-                item for item in post.get("collections", [])
+                slimmed for item in post.get("collections", [])
                 if item.get("handle") != (data.get("collection") or {}).get("handle")
+                for slimmed in [slim_collection(item)]
+                if slimmed
             ][:2],
             "navigation": post.get("navigation", [])[:4],
             "controls": post.get("controls", [])[:4],
@@ -144,7 +170,7 @@ def compact_act_receipt(data: dict[str, Any]) -> dict[str, Any]:
         "title": data.get("title"),
         "changed": _act_changes(data),
         "target_ref": target.get("ref"),
-        "collections": data.get("collections", [])[:3],
+        "collections": [item for item in (slim_collection(collection) for collection in data.get("collections", [])[:3]) if item],
         "detail": "compact",
     }
     for key in ("interpreted_as", "resolution"):
@@ -161,11 +187,20 @@ def compact_act_receipt(data: dict[str, Any]) -> dict[str, Any]:
         ]
     post = data.get("post_state") or {}
     if post:
+        reported = {str(item.get("handle") or item.get("id")) for item in data.get("collections", [])[:3]}
         out["handles"] = _drop_empty({
-            "collections": post.get("collections", [])[:3],
+            "collections": [
+                slimmed for item in post.get("collections", [])
+                if str(item.get("handle") or item.get("id")) not in reported
+                for slimmed in [slim_collection(item)]
+                if slimmed
+            ][:3],
             "navigation": post.get("navigation", [])[:4],
             "controls": post.get("controls", [])[:4],
         })
+        view = dict(post.get("view_state") or {})
         if post.get("active_filters") or post.get("active_sort"):
-            out["view_state"] = {"active_filters": post.get("active_filters", [])[:3], "active_sort": post.get("active_sort", [])[:3]}
+            view.update({"active_filters": post.get("active_filters", [])[:3], "active_sort": post.get("active_sort", [])[:3]})
+        if view:
+            out["view_state"] = view
     return _drop_empty(out)

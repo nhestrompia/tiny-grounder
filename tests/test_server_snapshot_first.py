@@ -4,9 +4,13 @@ import asyncio
 import copy
 import dataclasses
 import json
+import os
 import threading
+import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 
@@ -67,6 +71,54 @@ DANGER_HTML = """<!doctype html><title>Danger</title><main>
 </main>"""
 
 
+DELAYED_HTML = """<!doctype html><title>Delayed</title><main>
+<button id="reveal">Reveal</button><div id="revealed" hidden>Revealed panel</div>
+<script>reveal.onclick=()=>setTimeout(()=>{revealed.hidden=false},25)</script>
+</main>"""
+
+
+FETCH_ASYNC_HTML = """<!doctype html><title>Fetch Async</title><main>
+<button id="loadRows">Load rows</button><table aria-label="Async products"><thead><tr><th>Name</th></tr></thead><tbody id="rows"></tbody></table>
+<script>
+loadRows.onclick=()=>fetch('/rows-json').then(r=>r.json()).then(items=>{
+  rows.innerHTML=items.map(item=>`<tr><td>${item.name}</td></tr>`).join('')
+})
+</script></main>"""
+
+LONGPOLL_HTML = """<!doctype html><title>Long Poll</title><main>
+<button id="startPoll">Start poll</button><div id="status">idle</div>
+<script>
+startPoll.onclick=()=>{
+  status.textContent='polling'
+  const request=new XMLHttpRequest()
+  request.open('GET','/longpoll')
+  request.send()
+}
+</script></main>"""
+
+
+DELAYED_NAV_HTML = """<!doctype html><title>Delayed Nav</title><main>
+<button id="navGo">Navigate away</button><div>source page</div>
+<script>navGo.onclick=()=>setTimeout(()=>{location.href='/delayed-nav-target'},40)</script>
+</main>"""
+
+DELAYED_NAV_TARGET_HTML = """<!doctype html><title>Delayed Nav Target</title><main>
+<table aria-label="Navigated products"><thead><tr><th>Name</th></tr></thead><tbody><tr><td>Navigated row</td></tr></tbody></table>
+</main>"""
+
+
+PUSHSTATE_ASYNC_HTML = """<!doctype html><title>PushState Async</title><main>
+<button id="pushstateRows">Pushstate rows</button><table aria-label="Pushstate products"><thead><tr><th>Name</th></tr></thead><tbody id="rows"></tbody></table>
+<script>
+pushstateRows.onclick=()=>{
+  history.pushState({},'', '/pushstate-async?rows=1')
+  fetch('/rows-json').then(r=>r.json()).then(items=>{
+    rows.innerHTML=items.map(item=>`<tr><td>${item.name}</td></tr>`).join('')
+  })
+}
+</script></main>"""
+
+
 AMBIGUOUS_HTML = """<!doctype html><title>Ambiguous</title><main>
 <nav aria-label="Product"><a href="/product/reviews">Reviews</a></nav>
 <nav aria-label="Customer"><a href="/customer/reviews">Reviews</a></nav>
@@ -88,9 +140,82 @@ for (const el of document.querySelectorAll('[role=option]')) el.onclick=()=>{
 </script></main>"""
 
 
+MUTABLE_COUNTS: dict[str, int] = {}
+MUTABLE_DOCUMENT_HITS: dict[str, int] = {}
+
+
+def mutable_html(case: str, count: int) -> str:
+    return f"""<!doctype html><title>Mutable</title><main>
+<div id="serverState">Server count {count}</div>
+<button id="bumpServer">Bump server</button>
+<script>
+bumpServer.onclick=()=>fetch('/mutable-bump?case={case}').then(r=>r.json()).then(data=>{{
+  serverState.textContent=`Server count ${{data.count}}`
+}})
+</script></main>"""
+
+
 class NavigationHandler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path.startswith("/skin"):
+        parsed = urlparse(self.path)
+        query = parse_qs(parsed.query)
+        case = str((query.get("case") or [""])[0])
+        if parsed.path == "/mutable-bump" and case:
+            MUTABLE_COUNTS[case] = MUTABLE_COUNTS.get(case, 0) + 1
+            payload = json.dumps({"count": MUTABLE_COUNTS[case]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if parsed.path == "/mutable" and case:
+            MUTABLE_DOCUMENT_HITS[case] = MUTABLE_DOCUMENT_HITS.get(case, 0) + 1
+            body = mutable_html(case, MUTABLE_COUNTS.get(case, 0))
+            payload = body.encode("utf-8")
+            self.send_response(200)
+            self.send_header("content-type", "text/html; charset=utf-8")
+            self.send_header("content-length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        delayed_nav_target = self.path.startswith("/delayed-nav-target")
+        if delayed_nav_target:
+            time.sleep(0.3)
+        if self.path.startswith("/rows-json"):
+            time.sleep(0.3)
+            payload = json.dumps([{"name": "Async row"}]).encode("utf-8")
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if self.path.split("?", 1)[0] == "/longpoll":
+            self.send_response(200)
+            self.send_header("content-type", "text/plain")
+            self.end_headers()
+            while True:
+                try:
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    break
+                time.sleep(0.2)
+            return
+        if self.path.startswith("/missing"):
+            payload = b'<!doctype html><title>Missing</title><main><a href="/success">Success</a></main>'
+            self.send_response(404)
+            self.send_header("content-type", "text/html; charset=utf-8")
+            self.send_header("content-length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if self.path.startswith("/linkhub"):
+            body = '<!doctype html><title>Link Hub</title><main><a href="/missing">Missing</a><a href="/success">Success</a></main>'
+        elif self.path.startswith("/success"):
+            body = '<!doctype html><title>Success</title><main><h1>Success</h1></main>'
+        elif self.path.startswith("/skin"):
             body = SKIN_HTML
         elif self.path.startswith("/home-kitchen/furniture/accent-furniture"):
             body = ACCENT_HTML
@@ -102,6 +227,18 @@ class NavigationHandler(BaseHTTPRequestHandler):
             body = OPTIONS_HTML
         elif self.path.startswith("/danger"):
             body = DANGER_HTML
+        elif self.path == "/delayed":
+            body = DELAYED_HTML
+        elif self.path.startswith("/fetch-async"):
+            body = FETCH_ASYNC_HTML
+        elif self.path.startswith("/longpoll-async"):
+            body = LONGPOLL_HTML
+        elif self.path.startswith("/delayed-nav-target"):
+            body = DELAYED_NAV_TARGET_HTML
+        elif self.path.startswith("/delayed-nav"):
+            body = DELAYED_NAV_HTML
+        elif self.path.startswith("/pushstate-async"):
+            body = PUSHSTATE_ASYNC_HTML
         else:
             body = HOME_HTML
         payload = body.encode("utf-8")
@@ -187,7 +324,14 @@ def test_open_destination_path_applies_verified_sort_and_returns_fresh_row_ref(w
     assert data["collection"]["name"] == "Products"
     assert data["collection"]["headers"] == ["Name", "Price"]
     assert data["first_relevant_row"]["cells"]["Name"] == "Alpha"
+    assert data["collection"]["first_rows"][0]["cells"]["Name"] == "Alpha"
+    assert data["post_state"]["view_state"]["sort"] == {"field": "Price", "direction": "desc"}
+    direction = next(item for item in data["post_state"]["view_state"]["controls"] if item["kind"] == "sort_direction")
+    assert direction["label"] == "Set Ascending Direction"
+    assert direction["ref"]
     assert data["next_call"]["tool"] == "read_rows"
+    assert data["next_call"]["arguments"]["sort"] == [{"field": "Price", "direction": "desc"}]
+    assert data["next_call"]["arguments"]["limit"] == 5
 
 
 def test_open_reviews_tab_uses_selected_state_and_read_rows_defaults_visible(web_core, nav_server):
@@ -244,6 +388,40 @@ def test_open_partial_nested_menu_path_uses_discovered_tree_and_compacts_path(we
     assert "Sports & Outdoors" not in labels
 
 
+def test_open_http_error_is_explicit_not_a_snapshot_ambiguity(web_core, nav_server):
+    out = web_core.open(f"{nav_server}/missing")
+    assert "error" not in out, out
+    data = out["data"]
+    assert data["status"] == "http_error"
+    assert data["http_status"] == 404
+    assert data["error"] == "HTTP 404"
+    assert data["requested_predicates"][0]["satisfied"] is False
+    assert data["next_call"] is None
+
+
+def test_open_http_error_with_fragment_still_matches_document_response(web_core, nav_server):
+    out = web_core.open(f"{nav_server}/missing#section")
+    assert "error" not in out, out
+    assert out["data"]["status"] == "http_error"
+    assert out["data"]["http_status"] == 404
+
+
+def test_click_navigation_after_404_does_not_reuse_stale_http_status(web_core, nav_server):
+    missing = web_core.open(f"{nav_server}/missing")
+    assert missing["data"]["status"] == "http_error"
+    out = web_core.open("Success")
+    assert "error" not in out, out
+    assert out["data"]["status"] == "arrived"
+    assert "http_status" not in out["data"]
+
+
+def test_click_navigation_to_404_reports_http_error(web_core, nav_server):
+    opened = web_core.open(f"{nav_server}/linkhub")
+    assert opened["data"]["status"] == "arrived"
+    out = web_core.open("Missing")
+    assert "error" not in out, out
+    assert out["data"]["status"] == "http_error"
+    assert out["data"]["http_status"] == 404
 
 
 def test_unknown_destination_returns_nearest_full_paths_and_copyable_open(web_core, nav_server):
@@ -273,7 +451,7 @@ def test_open_natural_dict_filter_and_typed_embedded_operator_are_interpreted(we
     assert any(note.get("reason") == "natural field/direction sort object" for note in sorted_view["data"]["interpreted_as"])
 
 
-def test_unapplyable_view_filter_arrives_and_suggests_read_rows_alternative(web_core, nav_server):
+def test_unapplyable_view_filter_arrives_without_invalid_read_rows_alternative(web_core, nav_server):
     open_home(web_core, nav_server)
     out = web_core.open("Skin Care", view={"filters": [{"field": "color", "operator": "eq", "value": "blue"}]})
     assert "error" not in out, out
@@ -281,9 +459,18 @@ def test_unapplyable_view_filter_arrives_and_suggests_read_rows_alternative(web_
     assert data["status"] == "partial"
     destination = next(item for item in data["requested_predicates"] if item["type"] == "destination")
     assert destination["satisfied"] is True
+    assert data["next_call"]["tool"] != "read_rows"
+    assert "view_alternatives" not in data
+
+
+def test_unapplyable_view_filter_suggests_read_rows_when_column_exists(web_core, nav_server):
+    open_home(web_core, nav_server)
+    out = web_core.open("Skin Care", view={"filters": [{"field": "name", "operator": "eq", "value": "Alpha"}]})
+    assert "error" not in out, out
+    data = out["data"]
+    assert data["status"] == "partial"
     assert data["next_call"]["tool"] == "read_rows"
-    assert data["next_call"]["arguments"]["where"] == [{"column": "color", "op": "eq", "value": "blue"}]
-    assert data["view_alternatives"]
+    assert data["next_call"]["arguments"]["where"] == [{"column": "Name", "op": "eq", "value": "Alpha"}]
 
 
 def test_read_rows_normalizes_operators_measure_and_unique_kind(web_core, nav_server):
@@ -302,6 +489,115 @@ def test_read_rows_normalizes_operators_measure_and_unique_kind(web_core, nav_se
     assert rows["data"]["measures"][0]["op"] == "count_rows"
     assert rows["data"]["scope"]["requested"] == "traverse"
     assert any(note.get("reason") == "unique kind match" for note in rows["data"]["interpreted_as"])
+
+
+@pytest.mark.skipif(bool(os.environ.get("CI")), reason="DOM quiescence timing is calibrated for developer hardware, not shared CI runners")
+def test_web_settle_returns_after_dom_quiescence_instead_of_fixed_sleep(web_core, nav_server):
+    adapter = web_core.adapters["web"]
+    adapter.settle_ms = 180
+    out = web_core.open(f"{nav_server}/delayed")
+    assert "error" not in out, out
+    page = adapter._page(adapter.active_surface)
+    started = time.monotonic()
+    adapter._settle(page)
+    elapsed_ms = (time.monotonic() - started) * 1000
+    assert elapsed_ms < 150
+
+
+def test_web_settle_observes_delayed_mutations_within_budget(web_core, nav_server):
+    adapter = web_core.adapters["web"]
+    adapter.settle_ms = 120
+    out = web_core.open(f"{nav_server}/delayed")
+    assert "error" not in out, out
+    snap = web_core.snapshot(text="Reveal", budget=300)
+    matches = snap["data"]["find"]["matches"]
+    ref = matches[0]["ref"]
+    acted = web_core.act({"op": "click", "ref": ref})
+    assert "error" not in acted, acted
+    after = web_core.snapshot(text="Revealed panel", budget=300)
+    assert after["data"]["find"]["matches"]
+
+
+def test_web_settle_waits_for_input_started_fetch_and_returns_rendered_rows(web_core, nav_server):
+    adapter = web_core.adapters["web"]
+    adapter.settle_ms = 120
+    out = web_core.open(f"{nav_server}/fetch-async")
+    assert "error" not in out, out
+    snap = web_core.snapshot(text="Load rows", budget=300)
+    ref = snap["data"]["find"]["matches"][0]["ref"]
+    acted = web_core.act({"op": "click", "ref": ref})
+    assert "error" not in acted, acted
+    assert "Async row" in json.dumps(acted["data"])
+
+
+def test_reopen_current_url_reuses_clean_page_and_navigates_after_input(web_core, nav_server):
+    case = uuid.uuid4().hex
+    target = f"{nav_server}/mutable?case={case}"
+    first = web_core.open(target)
+    assert "error" not in first, first
+    assert MUTABLE_DOCUMENT_HITS[case] == 1
+
+    clean = web_core.open(target)
+    assert "error" not in clean, clean
+    assert MUTABLE_DOCUMENT_HITS[case] == 1
+
+    snap = web_core.snapshot(text="Bump server", budget=300)
+    ref = snap["data"]["find"]["matches"][0]["ref"]
+    adapter = web_core.adapters["web"]
+    surface = next(iter(web_core.states))
+    assert adapter.network_generation(surface) == 0
+    nav_before = adapter.navigation_generation(surface)
+    assert nav_before is not None
+    acted = web_core.act({"op": "click", "ref": ref})
+    assert "error" not in acted, acted
+    assert adapter.network_generation(surface) == 1
+
+    reopened = web_core.open(target)
+    assert "error" not in reopened, reopened
+    assert MUTABLE_DOCUMENT_HITS[case] == 2
+    assert adapter.navigation_generation(surface) == nav_before + 1
+    refreshed = web_core.snapshot(text="Server count 1", budget=300)
+    assert refreshed["data"]["find"]["matches"]
+
+
+def test_web_settle_caps_input_started_long_poll(web_core, nav_server):
+    adapter = web_core.adapters["web"]
+    adapter.settle_ms = 120
+    out = web_core.open(f"{nav_server}/longpoll-async")
+    assert "error" not in out, out
+    snap = web_core.snapshot(text="Start poll", budget=300)
+    ref = snap["data"]["find"]["matches"][0]["ref"]
+    started = time.monotonic()
+    acted = web_core.act({"op": "click", "ref": ref})
+    elapsed_ms = (time.monotonic() - started) * 1000
+    assert "error" not in acted, acted
+    assert 1_000 <= elapsed_ms < 10_000
+
+
+def test_web_settle_waits_for_fetch_after_same_document_pushstate(web_core, nav_server):
+    adapter = web_core.adapters["web"]
+    adapter.settle_ms = 120
+    out = web_core.open(f"{nav_server}/pushstate-async")
+    assert "error" not in out, out
+    snap = web_core.snapshot(text="Pushstate rows", budget=300)
+    ref = snap["data"]["find"]["matches"][0]["ref"]
+    acted = web_core.act({"op": "click", "ref": ref})
+    assert "error" not in acted, acted
+    assert acted["data"]["url"].endswith("/pushstate-async?rows=1")
+    assert "Async row" in json.dumps(acted["data"])
+
+
+def test_web_settle_waits_for_input_started_navigation_commits_before_extracting(web_core, nav_server):
+    adapter = web_core.adapters["web"]
+    adapter.settle_ms = 120
+    out = web_core.open(f"{nav_server}/delayed-nav")
+    assert "error" not in out, out
+    snap = web_core.snapshot(text="Navigate away", budget=300)
+    ref = snap["data"]["find"]["matches"][0]["ref"]
+    acted = web_core.act({"op": "click", "ref": ref})
+    assert "error" not in acted, acted
+    assert acted["data"]["url"].endswith("/delayed-nav-target")
+    assert "Navigated row" in json.dumps(acted["data"])
 
 
 def test_act_infers_surface_revision_and_exact_stale_ref_rebinds(web_core, nav_server):

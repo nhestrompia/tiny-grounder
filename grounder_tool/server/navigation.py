@@ -46,31 +46,65 @@ OPEN_DEADLINE_SECONDS = 12.0
 POST_DISPATCH_TIMEOUT_SECONDS = 6.0
 
 
+def _collection_field_label(collection: Any, field: str) -> str | None:
+    """Return the exact row column matching a requested filter field, if one exists."""
+    requested = canonical_label(field)
+    if not requested:
+        return None
+    choices: list[tuple[str, str]] = []
+    for column in collection.columns or []:
+        label = str(column.get("label") or column.get("id") or "")
+        if label:
+            choices.append((canonical_label(label), label))
+    for row in collection.rows[:5]:
+        for cell in row.cells:
+            label = str(cell.column or "")
+            if label:
+                choices.append((canonical_label(label), label))
+    return next((label for canonical, label in choices if canonical == requested), None)
+
+
 def read_rows_filter_alternative(
     state: SurfaceState,
     page: Page,
     filter_request: FilterRequest,
     destination: Destination | None = None,
-) -> dict[str, Any]:
+) -> dict[str, Any] | None:
     """Copyable row-query fallback for a filter that visible controls cannot express."""
     names = semantic_collection_names(page)
-    data_collections = [item for item in page.collections if not navigation_collection(item)]
+    data_collections = [
+        item for item in page.collections
+        if not navigation_collection(item) and item.kind in {"cards", "grid", "table", "key_value"}
+    ]
+    compatible = [
+        (item, _collection_field_label(item, filter_request.field))
+        for item in data_collections
+    ]
+    compatible = [(item, field) for item, field in compatible if field]
+    if not compatible:
+        return None
     collection = None
+    column = None
     if destination is not None:
         target = destination.canonical_final
         exact = [
-            item for item in data_collections
+            (item, field) for item, field in compatible
             if target and target in {canonical_label(names.get(item.id, "")), canonical_label(item.label)}
         ]
-        collection = exact[0] if exact else next((item for item in data_collections if target and target in canonical_label(names.get(item.id, item.label))), None)
-    collection = collection or (data_collections[0] if data_collections else None)
+        if exact:
+            collection, column = exact[0]
+        else:
+            partial = next(((item, field) for item, field in compatible if target and target in canonical_label(names.get(item.id, item.label))), None)
+            if partial:
+                collection, column = partial
+    if collection is None:
+        collection, column = compatible[0]
     arguments: dict[str, Any] = {
         "surface": state.id,
-        "where": [{"column": filter_request.field, "op": filter_request.operator, "value": filter_request.value}],
+        "collection": names.get(collection.id, collection.label),
+        "where": [{"column": column, "op": filter_request.operator, "value": filter_request.value}],
         "limit": 20,
     }
-    if collection is not None:
-        arguments["collection"] = names.get(collection.id, collection.label)
     return {
         "tool": "read_rows",
         "arguments": arguments,
@@ -496,27 +530,36 @@ class DestinationNavigator:
         latest = self.extract(state)
         started = time.monotonic()
         last_signature = state_signature(latest, navigation_edges(latest, state))
+        adapter_settled = bool(getattr(self.adapter_for(state), "settled_after_dispatch", False))
+
+        def content_ready(page: Page, elapsed: float) -> bool:
+            populated_collection = any(collection.rows or collection.coverage.get("state") not in {"", "empty"} for collection in page.collections)
+            return not require_content or bool(page.title and populated_collection) or elapsed >= 5.0
+
+        def loading(page: Page) -> bool:
+            return any(c.coverage.get("state") == "loading" for c in page.collections)
+
+        if adapter_settled and not loading(latest) and content_ready(latest, 0.0):
+            return latest
 
         def settled_or_changed() -> Page | None:
             nonlocal latest, last_signature
             elapsed = time.monotonic() - started
-            if elapsed < 0.25:
+            if not adapter_settled and elapsed < 0.25:
                 return None
             latest = self.extract(state)
             edges = navigation_edges(latest, state)
             signature = state_signature(latest, edges)
-            loading = any(c.coverage.get("state") == "loading" for c in latest.collections)
-            if loading:
+            if loading(latest):
                 last_signature = signature
                 return None
             changed = signature != before_signature
             if not changed:
-                return latest if elapsed >= 0.25 else None
-            populated_collection = any(collection.rows or collection.coverage.get("state") not in {"", "empty"} for collection in latest.collections)
-            content_ready = not require_content or bool(latest.title and populated_collection) or elapsed >= 5.0
-            stable = signature == last_signature and elapsed >= 0.25
+                return latest if adapter_settled or elapsed >= 0.25 else None
+            ready = content_ready(latest, elapsed)
+            stable = adapter_settled or (signature == last_signature and elapsed >= 0.25)
             last_signature = signature
-            return latest if content_ready and stable else None
+            return latest if ready and stable else None
 
         return wait_until(settled_or_changed, POST_DISPATCH_TIMEOUT_SECONDS, interval=0.1) or latest
 

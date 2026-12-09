@@ -97,6 +97,29 @@ def cmd_tasks(args: argparse.Namespace) -> None:
     print(f"{len(out)} tasks -> {args.out}")
 
 
+def login_page(page, site: str) -> bool:
+    """Log one fresh browser page into a local WebArena site and report the observed authentication state."""
+    cfg = SITES[site]
+    if site == "shopping":  # official handlers: examples/agents/utils.py
+        page.goto(f"{cfg['url']}/customer/account/login/")
+        page.get_by_label("Email", exact=True).fill(cfg["user"])
+        page.get_by_label("Password", exact=True).fill(cfg["password"])
+        page.get_by_role("button", name="Sign In").click()
+        page.wait_for_url(lambda u: "/login" not in u and "loginPost" not in u, timeout=180_000)
+    else:
+        page.goto(cfg["url"])
+        username = page.get_by_label("Username")
+        if username.count():
+            username.fill(cfg["user"])
+            page.get_by_label("Password").fill(cfg["password"])
+            page.get_by_role("button", name="Sign in").click(no_wait_after=True)
+        page.locator("#nav").wait_for(timeout=30_000)
+    page.wait_for_load_state("load")
+    return ("Sign Out" in page.content() or "/customer/account" in page.url) if site == "shopping" else (
+        "/admin/dashboard" in page.url or "Dashboard" in page.title()
+    )
+
+
 def login_sites(sites: list[str]) -> None:
     from playwright.sync_api import sync_playwright
 
@@ -108,20 +131,7 @@ def login_sites(sites: list[str]) -> None:
             ctx = browser.new_context()
             page = ctx.new_page()
             page.set_default_timeout(120_000)
-            if site == "shopping":  # official handlers: examples/agents/utils.py
-                page.goto(f"{cfg['url']}/customer/account/login/")
-                page.get_by_label("Email", exact=True).fill(cfg["user"])
-                page.get_by_label("Password", exact=True).fill(cfg["password"])
-                page.get_by_role("button", name="Sign In").click()
-                page.wait_for_url(lambda u: "/login" not in u and "loginPost" not in u, timeout=180_000)
-            else:
-                page.goto(cfg["url"])
-                page.get_by_label("Username").fill(cfg["user"])
-                page.get_by_label("Password").fill(cfg["password"])
-                page.get_by_role("button", name="Sign in").click()
-            page.wait_for_load_state("load")
-            ok = ("Sign Out" in page.content() or "/customer/account" in page.url) if site == "shopping" else ("/admin/dashboard" in page.url or
-                                                                            "Dashboard" in page.title())
+            ok = login_page(page, site)
             ctx.storage_state(path=str(REPO / cfg["state"]))
             print(f"{site}: logged_in={ok} url={page.url}")
             ctx.close()
