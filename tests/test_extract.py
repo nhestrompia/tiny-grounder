@@ -419,14 +419,14 @@ def test_admin_grid_collection_preserves_headers_checkbox_state_and_coverage(ext
     page = extract("collection_admin_grid")
     collection = only_collection(page)
     assert collection.kind == "grid"
-    assert [c["id"] for c in collection.columns] == ["select", "id", "customer", "total", "status", "action"]
+    assert [c["id"] for c in collection.columns] == ["select", "identity-id", "identity-customer", "total", "status", "action"]
     assert [row.key for row in collection.rows] == ["17", "225"]
     assert all(row.key_quality == "source_id" for row in collection.rows)
     first, second = collection.rows
     assert cell(first, "select").state["checked"] is False
     assert cell(second, "select").state["checked"] is True
-    assert cell(first, "id").text == "000000017"
-    assert cell(first, "customer").text == "Adam Garcia"
+    assert cell(first, "identity-id").text == "000000017"
+    assert cell(first, "identity-customer").text == "Adam Garcia"
     assert cell(first, "total").value == 112
     assert cell(first, "action").href == "/admin/sales/order/view/order_id/17/"
     assert collection.coverage == {"seen": 2, "total": 308, "complete": False, "state": "loaded"}
@@ -487,3 +487,135 @@ def test_final_card_page_with_pager_evidence_keeps_two_structured_rows(extract):
     assert {row.key_quality for row in collection.rows} == {"position"}
     assert collection.pager["prev_ref"] in {element.id for element in page.elements}
     assert collection.coverage["complete"] is True
+
+
+def test_semantic_lists_extract_definitions_key_values_and_links_without_chrome(extract):
+    page = extract("collection_definition_lists")
+    collections = {collection.label: collection for collection in page.collections}
+    assert set(collections) == {"Specifications", "Resources", "Facts", "States"}
+    assert "Navigation" not in collections
+    assert all(collection.kind == "list" for collection in collections.values())
+
+    specifications = collections["Specifications"]
+    assert [cell(row, "term").text for row in specifications.rows] == ["Color", "Size", "Dimensions", "Manual"]
+    assert cell(specifications.rows[0], "description").text == "Green"
+    assert cell(specifications.rows[1], "description").text == "55 cm\nWidth 20 cm"
+    assert cell(specifications.rows[1], "description").value is None
+    assert cell(specifications.rows[2], "description").text == "55 cm\nWidth 20 cm"
+    manual = cell(specifications.rows[3], "description")
+    assert manual.text == "Read manual" and manual.href == "/manual"
+    assert all("Hidden" not in c.text for row in specifications.rows for c in row.cells)
+    assert all("Orphaned" not in c.text for row in specifications.rows for c in row.cells)
+
+    resources = collections["Resources"]
+    assert [cell(row, "link").text for row in resources.rows] == ["Guide", "Support"]
+    assert [cell(row, "link").href for row in resources.rows] == ["/guide", "/support"]
+    assert not any(cell(row, "link").href.startswith("/nav-") for row in resources.rows)
+
+    facts = collections["Facts"]
+    assert [(cell(row, "label").text, cell(row, "value").text) for row in facts.rows] == [
+        ("Material", "Steel"), ("Weight", "2 kg"),
+    ]
+    assert cell(facts.rows[1], "value").value == 2
+    assert cell(facts.rows[1], "value").unit == "kg"
+
+    states = collections["States"]
+    assert [(cell(row, "label").text, cell(row, "value").text) for row in states.rows] == [
+        ("Status", "Active"), ("Mode", "Enabled"),
+    ]
+    assert all(collection.coverage["complete"] and collection.coverage["seen"] == len(collection.rows)
+               for collection in collections.values())
+
+
+def test_grouped_table_sections_repeated_headers_and_row_keyed_tables(extract):
+    page = extract("collection_grouped_table")
+    collections = {collection.label: collection for collection in page.collections}
+    inventory = collections["Inventory"]
+    assert inventory.kind == "table"
+    assert [c["id"] for c in inventory.columns] == ["name", "section", "value", "section-2"]
+    assert len(inventory.rows) == 4
+    section_of = [
+        next((c.text for c in row.cells if c.column == "section-2"), "")
+        for row in inventory.rows
+    ]
+    assert section_of == ["Finished goods", "Fragile", "Fragile", ""]
+    assert [cell(row, "name").text for row in inventory.rows] == ["Chair", "Vase", "Plate", "Loose part"]
+    assert all(cell(row, "name").text not in {"Name", "Fragile", "Finished goods"} for row in inventory.rows)
+
+    keyed = collections["Row keyed details"]
+    assert keyed.kind == "key_value"
+    assert [(cell(row, "field").text, cell(row, "value").text) for row in keyed.rows] == [
+        ("Material", "Steel"), ("Weight", "2 kg"),
+    ]
+
+    standard = collections["Actual two column"]
+    assert standard.kind == "table"
+    assert [c["id"] for c in standard.columns] == ["name", "value"]
+    assert [cell(row, "name").text for row in standard.rows] == ["Alpha", "Beta"]
+
+
+def test_multilevel_headers_keep_explicit_top_group_and_full_paths(extract):
+    collection = only_collection(extract("collection_multilevel_headers"))
+    assert [c["id"] for c in collection.columns] == [
+        "sample-name", "sample-measures-mass-metric-kg", "sample-measures-mass-metric-g",
+        "sample-measures-dimensions", "sample-owner", "sample-owner-2", "sample-softhyphen",
+    ]
+    assert [c["label"] for c in collection.columns] == [
+        "Sample / Name", "Sample / Measures / Mass / Metric / kg", "Sample / Measures / Mass / Metric / g",
+        "Sample / Measures / Dimensions", "Sample / Owner", "Sample / Owner", "Sample / Softhyphen",
+    ]
+    first = collection.rows[0]
+    assert cell(first, "sample-name").text == "Alpha"
+    assert cell(first, "sample-measures-mass-metric-kg").value == 2
+    assert cell(first, "sample-measures-mass-metric-g").value == 2000
+    assert cell(first, "sample-measures-dimensions").text == "10 cm"
+    assert cell(first, "sample-owner").text == "Ada"
+    assert cell(first, "sample-owner-2").text == "Ada"
+
+
+class CaptureAdapter:
+    name = "web"
+    capabilities = {}
+    capability_notes = {}
+
+    def __init__(self, page):
+        self.page = page
+
+    def list_surfaces(self):
+        return [{"id": "web-1", "kind": "browser", "title": self.page.title, "url": self.page.url, "active": True}]
+
+    def extract(self, surface):
+        return self.page
+
+    def close(self):
+        return None
+
+
+def test_unnamed_columns_roundtrip_and_read_rows_population_metadata(extract):
+    page = extract("collection_unnamed_headers")
+    mixed = next(collection for collection in page.collections if collection.label == "Mixed headings")
+    columns = mixed.columns
+    assert [c["id"] for c in columns] == ["c1", "c2", "identifier", "c4"]
+    assert [c["label"] for c in columns] == ["", "***", "Identifier", ""]
+    assert [c.get("unnamed") for c in columns] == [True, None, None, True]
+
+    headerless = next(collection for collection in page.collections if collection.label == "Headerless values")
+    assert [c["id"] for c in headerless.columns] == ["c1", "c2"]
+    assert all(c.get("unnamed") is True for c in headerless.columns)
+    one_named = next(collection for collection in page.collections if collection.label == "One named column")
+    assert one_named.columns == [{"id": "c1", "label": "", "unnamed": True}, {"id": "name", "label": "Name"}]
+    assert cell(one_named.rows[0], "c1").state["checked"] is True
+    roundtripped = Page.from_dict(page.to_dict())
+    assert roundtripped.collections == page.collections
+
+    from grounder_tool.server.core import GrounderCore
+
+    core = GrounderCore(CaptureAdapter(page))
+    try:
+        out = core.read_rows("Headerless values", scope="visible", detail="full")
+    finally:
+        core.close()
+    assert "error" not in out, out
+    fields = out["data"]["population"]["fields"]
+    assert [field["id"] for field in fields] == ["c1", "c2"]
+    assert [field.get("unnamed") for field in fields] == [True, True]

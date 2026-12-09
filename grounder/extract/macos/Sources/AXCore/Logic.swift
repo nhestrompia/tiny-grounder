@@ -232,3 +232,60 @@ public func isVisible(_ rect: [Double], window: [Double]) -> Bool {
     return rect[0] < window[0] + window[2] && rect[0] + rect[2] > window[0]
         && rect[1] < window[1] + window[3] && rect[1] + rect[3] > window[1]
 }
+
+// MARK: - cached-action validation decisions
+
+/// Whether an element may use the cached-element fast path at all. Borrowed-label elements (collection
+/// rows, cells, cards and their descendants) are excluded because their visible text cannot be
+/// revalidated exactly with one batched read; they always fall back to the fresh walk.
+public func cacheableOwnText(ownText: String, inCollectionContext: Bool, secure: Bool = false) -> Bool {
+    // Secure text is never cache-eligible: validating the hit would require reading the protected value.
+    !ownText.isEmpty && !inCollectionContext && !secure
+}
+
+/// Exact own-text comparison for a cache hit, with no empty escape: a cleared or changed label
+/// invalidates the hit just as much as a wrong one.
+public func cachedTextMatches(freshText: String, recordedText: String) -> Bool {
+    freshText == recordedText
+}
+
+/// Pure part of the window drift signal: structural changes that must set window_changed even when the
+/// target window itself was not focused before the action. Focused-window identity is compared by the
+/// caller because element handles are not pure values.
+public func windowDrifted(
+    openBefore: Bool, openAfter: Bool,
+    titleBefore: String, titleAfter: String,
+    focusLost: Bool,
+    windowCountBefore: Int, windowCountAfter: Int,
+    sheetCountBefore: Int, sheetCountAfter: Int,
+    frameBefore: [Double], frameAfter: [Double],
+    tolerance: Double = 0.5
+) -> Bool {
+    if openBefore != openAfter || titleBefore != titleAfter || focusLost { return true }
+    if windowCountBefore != windowCountAfter || sheetCountBefore != sheetCountAfter { return true }
+    guard frameBefore.count == 4, frameAfter.count == 4 else { return frameBefore.count != frameAfter.count }
+    return zip(frameBefore, frameAfter).contains { abs($0 - $1) > tolerance }
+}
+
+/// Enabled-state transition rules for a cache hit: missing AXEnabled means enabled (matching the
+/// walker default); an actionable-but-disabled target is a deterministic pre-dispatch failure.
+public enum CachedEnabledDecision: Equatable {
+    case proceed
+    case rejectMismatch
+    case failDisabled
+}
+
+public func cachedEnabledDecision(current: Bool?, recorded: Bool, requireEnabled: Bool) -> CachedEnabledDecision {
+    let value = current ?? true
+    if requireEnabled && !value { return .failDisabled }
+    return value == recorded ? .proceed : .rejectMismatch
+}
+
+/// Attributes re-read in one batched IPC when validating a cached element before dispatch. AXIdentifier
+/// is part of the identity: an element whose identifier appears, disappears or changes is not the same
+/// target, so it must always be in this list.
+public let cacheValidationAttributeNames = [
+    "AXRole", "AXSubrole", "AXIdentifier", "AXTitle", "AXDescription",
+    "AXValue", "AXHelp", "AXPlaceholderValue",
+    "AXPosition", "AXSize", "AXEnabled", "AXWindow",
+]

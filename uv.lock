@@ -1540,6 +1540,25 @@ wheels = [
 ]
 
 [[package]]
+name = "tiktoken"
+version = "0.14.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "regex" },
+    { name = "requests" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/66/62/167a842aa0429d45f5e797354fd4343a96f6043d67d0513c675c7b8d36e6/tiktoken-0.14.0.tar.gz", hash = "sha256:231dec90efcdccf1b565a1416107736f1e09b1a08fe736ef9d6363e626d03874", size = 38898, upload-time = "2026-08-17T19:49:49.514Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/8c/da/e273746b9d24a63c776bc60fba914351573ad9c575b52601eb5e60632564/tiktoken-0.14.0-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:8e947aefe98ef74cce94923f90e48c98fe34eb1ec0a6bfdfadfc5a96359bfc36", size = 1094408, upload-time = "2026-08-17T19:48:49.269Z" },
+    { url = "https://files.pythonhosted.org/packages/69/9f/fe6b1aca23331aa5271df5a4bd07bf68a7059254d47faee1b8272592a777/tiktoken-0.14.0-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:d6cebe67765569df3dafac8474e4eccf5c19d24140492567a5e58a11445732a4", size = 1038499, upload-time = "2026-08-17T19:48:50.666Z" },
+    { url = "https://files.pythonhosted.org/packages/0b/35/e9f47647c9e163bd1de30fe1a491669b7248cfc67b7404c35c009a701e1a/tiktoken-0.14.0-cp312-cp312-manylinux_2_28_aarch64.whl", hash = "sha256:7db45b98e94adf4173a5cd7422b150999a7ee11ff847783a14f6e1b80cc38cb6", size = 1186355, upload-time = "2026-08-17T19:48:51.93Z" },
+    { url = "https://files.pythonhosted.org/packages/51/11/9976ad86980a00cdef05e730a0127a2578a1bc6d11644d8d47246de2eb26/tiktoken-0.14.0-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:7896eea257fe497a2b7134474d909156c6744ce8da35bce88011a960e008aa0d", size = 1204197, upload-time = "2026-08-17T19:48:53.18Z" },
+    { url = "https://files.pythonhosted.org/packages/d4/9c/7035b0bcfaa68d1ee4803fc5be5214ad865669b05bd20e7105ae8a18afc6/tiktoken-0.14.0-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:b950248272f1b303dc32986396e2dccfa10cf6d1e83ec8f0bba1776660305482", size = 1250635, upload-time = "2026-08-17T19:48:54.392Z" },
+    { url = "https://files.pythonhosted.org/packages/bc/1d/69cabf18bed7f4366da076735816abce0d4db3fae491ae338a6612128777/tiktoken-0.14.0-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:3de75343041a1c57333b1e707ac8a9769738241d7d6a55d39e12cf84548337c6", size = 1316085, upload-time = "2026-08-17T19:48:55.525Z" },
+    { url = "https://files.pythonhosted.org/packages/bd/bd/a2e884fb1402cba5be08836590320012b2d8ada0e2eef9911a64df4bcd2d/tiktoken-0.14.0-cp312-cp312-win_amd64.whl", hash = "sha256:087538c080e5ff421abd3a0785ed63c5111d06af98e6cd0d374dbe5969147ca3", size = 941208, upload-time = "2026-08-17T19:48:56.938Z" },
+]
+
+[[package]]
 name = "tiny-grounder"
 version = "0.1.0b1"
 source = { editable = "." }
@@ -1547,6 +1566,7 @@ dependencies = [
     { name = "httpx" },
     { name = "mcp" },
     { name = "numpy" },
+    { name = "pillow" },
     { name = "playwright" },
     { name = "quickjs" },
     { name = "rank-bm25" },
@@ -1555,6 +1575,10 @@ dependencies = [
 [package.optional-dependencies]
 baselines = [
     { name = "transformers" },
+]
+binder = [
+    { name = "onnxruntime" },
+    { name = "tokenizers" },
 ]
 datasets-convert = [
     { name = "aiohttp" },
@@ -1593,6 +1617,7 @@ train = [
     { name = "tldextract" },
     { name = "tokenizers" },
     { name = "torch" },
+    { name = "transformers" },
 ]
 windows = [
     { name = "pywinauto", marker = "sys_platform == 'win32'" },
@@ -1606,6 +1631,7 @@ dev = [
     { name = "pillow" },
     { name = "pytest" },
     { name = "pyyaml" },
+    { name = "tiktoken" },
     { name = "tldextract" },
     { name = "tokenizers" },
 ]
@@ -1629,8 +1655,10 @@ requires-dist = [
     { name = "mcp", marker = "extra == 'tool'", specifier = ">=1.2,<2" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "onnx", marker = "extra == 'train'", specifier = ">=1.16" },
+    { name = "onnxruntime", marker = "extra == 'binder'", specifier = ">=1.18" },
     { name = "onnxruntime", marker = "extra == 'model'", specifier = ">=1.18" },
     { name = "onnxruntime", marker = "extra == 'train'", specifier = ">=1.18" },
+    { name = "pillow", specifier = ">=11" },
     { name = "pillow", marker = "extra == 'demo'", specifier = ">=11" },
     { name = "playwright", specifier = ">=1.45" },
     { name = "playwright", marker = "extra == 'demo'", specifier = ">=1.45" },
@@ -1647,12 +1675,14 @@ requires-dist = [
     { name = "rank-bm25", marker = "extra == 'tool'", specifier = ">=0.2.2" },
     { name = "rank-bm25", marker = "extra == 'train'", specifier = ">=0.2.2" },
     { name = "tldextract", marker = "extra == 'train'", specifier = ">=5" },
+    { name = "tokenizers", marker = "extra == 'binder'", specifier = ">=0.19" },
     { name = "tokenizers", marker = "extra == 'model'", specifier = ">=0.19" },
     { name = "tokenizers", marker = "extra == 'train'", specifier = ">=0.19" },
     { name = "torch", marker = "extra == 'train'", specifier = ">=2.4" },
     { name = "transformers", marker = "extra == 'baselines'", specifier = ">=4.40" },
+    { name = "transformers", marker = "extra == 'train'", specifier = ">=4.40" },
 ]
-provides-extras = ["model", "train", "baselines", "datasets-convert", "demo", "tool", "windows"]
+provides-extras = ["binder", "model", "train", "baselines", "datasets-convert", "demo", "tool", "windows"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1662,6 +1692,7 @@ dev = [
     { name = "pillow", specifier = ">=11" },
     { name = "pytest", specifier = ">=8" },
     { name = "pyyaml", specifier = ">=6" },
+    { name = "tiktoken", specifier = ">=0.7" },
     { name = "tldextract", specifier = ">=5" },
     { name = "tokenizers", specifier = ">=0.19" },
 ]

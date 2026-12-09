@@ -42,7 +42,7 @@ WEB_CAPABILITIES: dict[str, bool] = {
     "key": True,
     "back": True,
     "scroll": True,
-    "click_at": True,
+    "click_at": False,
     "select": True,
     "fill": True,
     "focus": True,
@@ -52,7 +52,7 @@ WEB_CAPABILITIES: dict[str, bool] = {
 }
 
 CAPABILITY_NOTES: dict[str, str] = {
-    "frames": "same-origin frames are extracted; coordinate input inside nested frames is best-effort",
+    "frames": "same-origin frames are extracted; actions inside frames use refs rather than coordinates",
 }
 
 
@@ -221,6 +221,13 @@ class WebAdapter:
         sid = self._surface_id(page)
         self.active_surface = sid
         return sid
+
+    def arrival_heading(self, surface: str) -> str:
+        """Read the visible arrival heading without changing extraction or navigation."""
+        page = self._page(surface)
+        return self._guard(lambda: page.locator('h1:visible, h2:visible, [role=heading]:visible').evaluate_all(
+            """(items) => ((items.find(item => item.matches('h1, [aria-level="1"]')) || items[0])?.innerText || '')"""
+        ))
 
     def _settle(self, page) -> None:
         started = time.perf_counter()
@@ -536,8 +543,7 @@ class WebAdapter:
         def perform() -> None:
             nonlocal field_receipts
             if op == "click_at":
-                page.mouse.click(float(action["x"]), float(action["y"]))
-                return
+                raise AdapterError("unsupported", "click_at is desktop-only; use a ref from snapshot/find")
             if op == "key":
                 if node_id:
                     state = self.resolve(surface, node_id)

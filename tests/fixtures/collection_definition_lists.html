@@ -1,0 +1,27 @@
+<!doctype html><meta charset="utf-8"><title>Definition and semantic lists</title>
+<style>body{font:16px sans-serif;margin:16px}main,nav{display:block}li,dt,dd{padding:3px}.hidden{display:none}</style>
+<main>
+<h1>Product evidence</h1>
+<nav><ul aria-label="Navigation"><li><a href="/nav-one">Nav one</a></li><li><a href="/nav-two">Nav two</a></li></ul></nav>
+<dl aria-label="Specifications">
+  <dd>Orphaned value</dd>
+  <div><dt id="term-color">Color</dt><dd>Green</dd></div>
+  <dt>Size</dt><dt>Dimensions</dt><dd>55 cm</dd><dd>Width 20 cm</dd>
+  <dt class="hidden">Hidden term</dt><dd class="hidden">Hidden value</dd>
+  <dt>Manual</dt><dd><a href="/manual">Read manual</a></dd>
+  <dt>Orphaned term</dt>
+</dl>
+<ul aria-label="Resources">
+  <li><a href="/guide">Guide</a></li>
+  <li><a href="/support">Support</a></li>
+</ul>
+<ul aria-label="Facts">
+  <li><strong>Material:</strong> Steel</li>
+  <li>Weight: 2 kg</li>
+</ul>
+<h2 id="state-heading">States</h2>
+<div role="list" aria-labelledby="state-heading">
+  <div role="listitem">Status: Active</div>
+  <div role="listitem"><strong>Mode:</strong> Enabled</div>
+</div>
+</main>

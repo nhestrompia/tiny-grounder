@@ -203,13 +203,39 @@ def is_included_uia_node(node: dict[str, Any]) -> bool:
     return role != "unknown" and (ctype in ACTIONABLE_TYPES or (ctype == "text" and bool(name)))
 
 
+def _is_dialog(node: dict[str, Any]) -> bool:
+    if bool(node.get("is_dialog")) or bool(node.get("CurrentIsDialog")):
+        return True
+    window = _patterns(node).get("window")
+    return bool(window and any(window.get(key) for key in ("modal", "is_modal", "CurrentIsModal", "IsModal")))
+
+
 def _flatten_tree(root: dict[str, Any], window: list[float]) -> tuple[list[Element], dict[int, int]]:
     elements: list[Element] = []
     object_to_element: dict[int, int] = {}
     used_ids: set[str] = set()
 
-    def visit(node: dict[str, Any], path: str, ancestors: tuple[dict[str, Any], ...]) -> None:
+    def focused_ancestors(node: dict[str, Any], ancestors: tuple[dict[str, Any], ...] = ()) -> tuple[dict[str, Any], ...] | None:
+        if node.get("focused"):
+            return ancestors
+        for child in _children(node):
+            found = focused_ancestors(child, (*ancestors, node))
+            if found is not None:
+                return found
+        return None
+
+    focus_region = None
+    ancestors_to_focus = focused_ancestors(root)
+    if ancestors_to_focus:
+        focus_region = next(
+            (node for node in reversed(ancestors_to_focus) if node is not root and _ctype(node) in {"group", "pane", "groupbox", "toolbar", "tab"}),
+            None,
+        )
+
+    def visit(node: dict[str, Any], path: str, ancestors: tuple[dict[str, Any], ...], active: bool = False) -> None:
         ctype = _ctype(node)
+        offscreen = bool(node.get("offscreen", node.get("is_offscreen", False)))
+        active = active or node is focus_region or (not offscreen and (ctype == "menu" or _is_dialog(node)))
         role = CONTROL_ROLES.get(ctype, "unknown")
         name = _name(node) or str(_value(node) or "")
         if is_included_uia_node(node):
@@ -231,7 +257,7 @@ def _flatten_tree(root: dict[str, Any], window: list[float]) -> tuple[list[Eleme
                 "tag": ctype,
                 "box": _relative_box(rect, window),
                 "abs_box": rect,
-                "in_viewport": not bool(node.get("offscreen", node.get("is_offscreen", False))),
+                "in_viewport": not offscreen,
                 "enabled": bool(node.get("enabled", node.get("is_enabled", True))),
                 "source": "ax",
                 "checked": checked,
@@ -240,11 +266,13 @@ def _flatten_tree(root: dict[str, Any], window: list[float]) -> tuple[list[Eleme
                 "expanded": expanded,
                 "group": _group_name(ancestors) if ctype in {"radiobutton", "checkbox"} else "",
                 "node_id": node_id,
+                "focused": bool(node.get("focused")),
+                "active_region": active,
             })
             object_to_element[id(node)] = element.id
             elements.append(element)
         for index, child in enumerate(_children(node)):
-            visit(child, f"{path}.{index}", (*ancestors, node))
+            visit(child, f"{path}.{index}", (*ancestors, node), active)
 
     visit(root, "0", ())
     return elements, object_to_element
@@ -474,6 +502,8 @@ def _live_uia_patterns(info: Any) -> dict[str, dict[str, Any]]:
             "vertical": bool(current(scroll, "CurrentVerticallyScrollable")),
             "horizontal": bool(current(scroll, "CurrentHorizontallyScrollable")),
         }
+    if (window := interface("Window")) is not None:
+        patterns["Window"] = {"modal": bool(current(window, "CurrentIsModal"))}
     return patterns
 
 
@@ -492,6 +522,21 @@ def shallow_uia_element(info: Any) -> dict[str, Any]:
             bounds = [int(rect.left), int(rect.top), int(rect.width()), int(rect.height())]
         except Exception:
             pass
+    element = getattr(info, "element", None)
+
+    def element_property(*names: str) -> Any:
+        for name in names:
+            try:
+                return getattr(element, name)
+            except Exception:
+                continue
+        return None
+
+    patterns = _live_uia_patterns(info)
+    raw_dialog = element_property("CurrentIsDialog", "IsDialog")
+    if raw_dialog is None:
+        raw_dialog = get("is_dialog", None)
+    is_dialog = bool(raw_dialog) or bool((patterns.get("Window") or {}).get("modal"))
     return {
         "control_type": str(get("control_type", "") or ""),
         "name": str(get("name", "") or ""),
@@ -500,7 +545,9 @@ def shallow_uia_element(info: Any) -> dict[str, Any]:
         "rect": bounds,
         "enabled": bool(get("enabled", True)),
         "offscreen": not bool(get("visible", True)),
-        "patterns": _live_uia_patterns(info),
+        "focused": bool(element_property("CurrentHasKeyboardFocus", "HasKeyboardFocus") or False),
+        "is_dialog": is_dialog,
+        "patterns": patterns,
         "children": [],
     }
 

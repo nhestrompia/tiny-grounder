@@ -2,7 +2,12 @@
 __pycache__/
 *.pyc
 /data/
-/runs/
+/runs/*
+!/runs/roadmap/
+/runs/roadmap/*
+!/runs/roadmap/relevance-finetune-v2.md
+!/runs/roadmap/ax-gap-audit.md
+!/runs/roadmap/preregistered-ax-corpus.json
 *.onnx
 .pytest_cache/
 /dist/

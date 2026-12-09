@@ -83,7 +83,7 @@ def _column_mapping(collection: Collection) -> tuple[list[dict[str, Any]], dict[
     names = _unique_names([spec["id"] for spec in specs], "column")
     mapping = {spec["id"]: name for spec, name in zip(specs, names)}
     columns = [
-        {"id": spec["id"], "label": spec["label"], "sql": mapping[spec["id"]]}
+        {**spec, "sql": mapping[spec["id"]]}
         for spec in specs
     ]
     return columns, mapping

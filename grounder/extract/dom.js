@@ -760,13 +760,17 @@
     };
   }
 
+  const headerText = (text) => flat(text.normalize('NFKC').replace(/\p{Cf}/gu, ''));
+  const columnSlug = (label) => headerText(label).toLowerCase().replace(/[^\p{L}\p{N}\p{M}]+/gu, '-').replace(/^-+|-+$/g, '');
   function uniqueColumnIds(labels) {
-    const used = new Map();
-    return labels.map((label, index) => {
-      const base = (label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || `c${index + 1}`);
-      const count = used.get(base) || 0;
-      used.set(base, count + 1);
-      return count ? `${base}-${count + 1}` : base;
+    const bases = labels.map(columnSlug);
+    const used = new Set(bases.flatMap((base, i) => base ? [] : [`c${i + 1}`]));
+    return bases.map((base, i) => {
+      if (!base) return `c${i + 1}`;
+      let id = base;
+      for (let suffix = 2; used.has(id); suffix++) id = `${base}-${suffix}`;
+      used.add(id);
+      return id;
     });
   }
 
@@ -790,9 +794,15 @@
   function buildTableGrid(table, aria) {
     const rows = tableRows(table, aria);
     const grid = [];
-    const carry = new Map();
+    let carry = new Map();
     let maxCols = 0;
+    let currentGroup = null;
     for (const row of rows) {
+      const group = aria ? row.closest('[role="rowgroup"]') : row.parentElement;
+      if (group !== currentGroup) {
+        carry = new Map();
+        currentGroup = group;
+      }
       const arr = [];
       for (const [col, span] of carry) arr[col] = span.obj;
       let col = 0;
@@ -801,11 +811,19 @@
         if (Number.isFinite(explicit) && explicit > 0) col = explicit - 1;
         while (arr[col]) col++;
         const colspan = Math.max(1, parseInt(cell.getAttribute("colspan") || cell.getAttribute("aria-colspan") || "1", 10) || 1);
-        const rowspan = Math.max(1, parseInt(cell.getAttribute("rowspan") || cell.getAttribute("aria-rowspan") || "1", 10) || 1);
+        const rawRowspan = cell.getAttribute("rowspan") || cell.getAttribute("aria-rowspan") || "1";
+        const parsedRowspan = parseInt(rawRowspan, 10) || 1;
+        const rowspan = !aria && rawRowspan === "0" ? Infinity : Math.max(1, parsedRowspan);
         const role = (cell.getAttribute("role") || "").toLowerCase();
+        const scope = (cell.getAttribute("scope") || "").toLowerCase();
+        const columnHeader = role === "columnheader" || scope === "col" || scope === "colgroup";
+        const rowHeader = role === "rowheader" || scope === "row" || scope === "rowgroup";
         const obj = {
           node: cell,
-          header: cell.tagName === "TH" || role === "columnheader" || role === "rowheader",
+          header: cell.tagName === "TH" || columnHeader || rowHeader,
+          columnHeader,
+          rowHeader,
+          colSpan: colspan,
         };
         for (let i = 0; i < colspan; i++) {
           arr[col + i] = obj;
@@ -816,7 +834,7 @@
       maxCols = Math.max(maxCols, arr.length);
       grid.push(arr);
       for (const [c, span] of [...carry]) {
-        span.remaining -= 1;
+        if (span.remaining !== Infinity) span.remaining -= 1;
         if (span.remaining <= 0) carry.delete(c);
       }
     }
@@ -833,29 +851,166 @@
     return false;
   }
 
-  function leadingHeaderRows(rows, grid) {
-    let count = 0;
-    while (count < Math.min(3, grid.length)) {
-      if (rows[count].matches('.data-grid-filters,[data-role="filter-form"]')) break;
-      const distinct = [...new Set(grid[count].filter(Boolean))];
-      if (!distinct.length) break;
-      const headers = distinct.filter((obj) => obj.header).length;
-      if (headers / distinct.length < 0.5) break;
-      count++;
-    }
-    return count;
+  const POPULATED_CONTROL_SELECTOR = 'a[href],img,svg,[role="img"],button,input,select,textarea,[role="button"],[role="checkbox"]';
+
+  function cellIsPopulated(cell) {
+    if (!isVisible(cell)) return false;
+    return !!nodeText(cell) || cell.matches(POPULATED_CONTROL_SELECTOR) || !!cell.querySelector(POPULATED_CONTROL_SELECTOR);
   }
 
-  function labelForCollection(node) {
+  function populatedRowCells(row, aria) {
+    return rowCells(row, aria).filter(cellIsPopulated);
+  }
+
+  function iconOnlyCell(cell) {
+    if (nodeText(cell)) return false;
+    return cell.matches('button,input,select,textarea,[role="button"],[role="checkbox"]') ||
+      !!cell.querySelector('button,input,select,textarea,img,svg,[role="img"],[role="button"],[role="checkbox"]');
+  }
+
+  function cellHasControl(cell, includeLinks = true) {
+    const widget = 'button,input,select,textarea,[role="button"],[role="checkbox"]';
+    const selector = includeLinks ? `a[href],${widget}` : widget;
+    return cell.matches(selector) || !!cell.querySelector(selector);
+  }
+
+  function boldStandalone(cell) {
+    const text = nodeText(cell);
+    if (!text) return false;
+    const bolds = [...cell.children].filter((child) => ["STRONG", "B"].includes(child.tagName) && isVisible(child));
+    return bolds.length === 1 && nodeText(bolds[0]) === text;
+  }
+
+  function rowSignature(gridRow) {
+    return [...new Set(gridRow.filter(Boolean))].map((obj) => `${obj.colSpan}:${nodeText(obj.node)}`).join("\u0000");
+  }
+
+  function dividerText(arr, direct, populated, maxCols) {
+    const dataPopulated = populated.filter((cell) => !iconOnlyCell(cell));
+    if (dataPopulated.length !== 1) return "";
+    const cell = dataPopulated[0];
+    const text = nodeText(cell);
+    if (!text) return "";
+    const obj = arr.find((entry) => entry && entry.node === cell);
+    const scope = (cell.getAttribute("scope") || "").toLowerCase();
+    if (arr.length <= 1 || (obj?.rowHeader && scope !== "rowgroup") || obj?.columnHeader) return "";
+    const fullWidth = obj?.colSpan >= maxCols;
+    if (cellHasControl(cell, !(fullWidth && obj?.header))) return "";
+    if (populated.some((other) => other !== cell && cellHasControl(other))) return "";
+    const boldGroup = direct.length > 1 && boldStandalone(cell);
+    return fullWidth || scope === "rowgroup" || boldGroup ? text : "";
+  }
+
+  function explicitColumnHeaderCell(cell) {
+    const role = (cell.getAttribute("role") || "").toLowerCase();
+    const scope = (cell.getAttribute("scope") || "").toLowerCase();
+    return role === "columnheader" || scope === "col" || scope === "colgroup";
+  }
+
+  function isStructuralColumnHeaderRow(direct, populated) {
+    const headerCells = direct.filter((cell) => {
+      const role = (cell.getAttribute("role") || "").toLowerCase();
+      const scope = (cell.getAttribute("scope") || "").toLowerCase();
+      return cell.tagName === "TH" || role === "columnheader" || scope === "col" || scope === "colgroup";
+    });
+    if (!headerCells.length) return false;
+    const rowHeader = direct.some((cell) => {
+      const role = (cell.getAttribute("role") || "").toLowerCase();
+      const scope = (cell.getAttribute("scope") || "").toLowerCase();
+      return role === "rowheader" || scope === "row" || scope === "rowgroup";
+    });
+    if (rowHeader) return false;
+    const ordinaryData = populated.some((cell) => !headerCells.includes(cell));
+    return !ordinaryData;
+  }
+
+  function classifyTableRows(rows, grid, maxCols, aria) {
+    const headerRows = [];
+    const dataRows = [];
+    const headerSignatures = new Set();
+    let title = "";
+    let hasEmptyPlaceholder = false;
+    let section = "";
+    let currentGroup = null;
+    let seenData = false;
+    let titleUsed = false;
+    const table = rows[0] && (aria ? rows[0].closest('[role="table"],[role="grid"],[role="treegrid"]') : rows[0].closest("table"));
+    const caption = table && table.tagName === "TABLE" ? table.querySelector(":scope > caption") : null;
+    const hasCaption = !!(caption && nodeText(caption));
+
+    for (let index = 0; index < rows.length; index++) {
+      const row = rows[index];
+      const group = aria ? row.closest('[role="rowgroup"]') : row.parentElement;
+      if (group !== currentGroup) {
+        section = "";
+        currentGroup = group;
+      }
+      if (!isVisible(row)) continue;
+      if (row.matches('.data-grid-filters,[data-role="filter-form"]')) continue;
+      const arr = grid[index] || [];
+      const direct = rowCells(row, aria);
+      const populated = populatedRowCells(row, aria);
+      const explicitThead = !aria && !!row.closest("thead");
+      const structuralHeader = isStructuralColumnHeaderRow(direct, populated);
+      const divider = dividerText(arr, direct, populated, maxCols);
+
+      if (!explicitThead && populated.length === 1 && (!structuralHeader || divider) && emptyPlaceholder(row)) {
+        hasEmptyPlaceholder = true;
+        continue;
+      }
+
+      if (divider) {
+        if (!seenData && !headerRows.length && !titleUsed && !(hasCaption && !aria && row.closest("tbody"))) {
+          title = divider;
+          titleUsed = true;
+        } else {
+          section = divider;
+        }
+        continue;
+      }
+
+      if (explicitThead) {
+        if (!seenData) {
+          headerRows.push(index);
+          headerSignatures.add(rowSignature(arr));
+        }
+        continue;
+      }
+
+      if (structuralHeader) {
+        if (!seenData && !section) {
+          headerRows.push(index);
+          headerSignatures.add(rowSignature(arr));
+          continue;
+        }
+        if (direct.some(explicitColumnHeaderCell) || headerSignatures.has(rowSignature(arr))) continue;
+      }
+
+      if (seenData && headerSignatures.has(rowSignature(arr)) && populated.length && direct.every((cell) => cell.tagName === "TH" || (cell.getAttribute("role") || "").toLowerCase() === "columnheader")) {
+        continue;
+      }
+
+      if (!populated.length) continue;
+
+      dataRows.push({ index, section });
+      seenData = true;
+    }
+    return { headerRows, dataRows, title, hasEmptyPlaceholder };
+  }
+
+  function labelForCollection(node, ownTitle = "") {
     const aria = flat(node.getAttribute("aria-label"));
     if (aria) return clip(aria, 80);
-    const caption = node.querySelector ? node.querySelector("caption") : null;
+    const labelled = labelledByText(node);
+    if (labelled) return clip(labelled, 80);
+    const caption = node.querySelector ? node.querySelector(":scope > caption") : null;
     if (caption && nodeText(caption)) return clip(nodeText(caption), 80);
     for (let n = node, depth = 0; n && n.nodeType === 1 && depth < 4; n = parentOf(n), depth++) {
       const label = n.querySelector && n.querySelector(":scope > .block-title, :scope > legend, :scope > .legend, :scope > caption");
       const text = label ? nodeText(label) : "";
       if (text && text !== nodeText(node)) return clip(text, 80);
     }
+    if (ownTitle) return clip(ownTitle, 80);
     return clip(headingBefore(node), 80);
   }
 
@@ -1057,11 +1212,12 @@
     }
   }
 
-  function keyValueEntries(table) {
+  function keyValueEntries(table, rows) {
     if (table.tagName !== "TABLE" || table.querySelector("table")) return [];
-    const rows = [...table.querySelectorAll("tr")].filter((row) => row.closest("table") === table && isVisible(row));
     if (rows.length < 2) return [];
-    const entries = rows.map((row) => rowCells(row, false)).filter((cells) => cells.length === 2);
+    const singleSpan = (cell) => cell.colSpan === 1 && cell.rowSpan === 1;
+    const entries = rows.map((row) => rowCells(row, false))
+      .filter((cells) => cells.length === 2 && cells.every(singleSpan));
     if (entries.length < 2 || entries.length / rows.length < 0.75) return [];
     const keyed = entries.filter(([name, value]) => name.tagName === "TH" && value.tagName === "TD");
     if (keyed.length / entries.length < 0.75) return [];
@@ -1106,49 +1262,66 @@
 
   function tableCollection(table, index, idByNode, truncated) {
     const role = (table.getAttribute("role") || "").toLowerCase();
-    const aria = ["table", "grid", "treegrid"].includes(role);
+    const aria = table.tagName !== "TABLE" && ["table", "grid", "treegrid"].includes(role);
     if (!isVisible(table)) return null;
     const loading = loadingNear(table);
-    const keyValues = keyValueEntries(table);
-    if (keyValues.length) return keyValueCollection(table, index, keyValues, truncated);
     const { rows, grid, maxCols } = buildTableGrid(table, aria);
     if (!rows.length || !maxCols || isLayoutTable(table, rows, grid, maxCols)) return null;
-    const headerCount = leadingHeaderRows(rows, grid);
+    const classified = classifyTableRows(rows, grid, maxCols, aria);
+    const dataNodes = classified.dataRows.map(({ index }) => rows[index]);
+    const hasSections = classified.dataRows.some(({ section }) => !!section);
+    if (!classified.headerRows.length && !hasSections) {
+      const keyValues = keyValueEntries(table, dataNodes);
+      if (keyValues.length) return keyValueCollection(table, index, keyValues, truncated, labelForCollection(table, classified.title));
+    }
     const explicitDataGrid = table.classList.contains("data-grid") || role === "grid" || role === "treegrid";
-    if (headerCount >= rows.length && !explicitDataGrid && !loading) return null;
+    if (classified.headerRows.length >= rows.length && !explicitDataGrid && !loading) return null;
+
+    const objectLabel = (obj) => {
+      const visibleText = isVisible(obj.node) ? nodeText(obj.node) : "";
+      let label = visibleText || flat(obj.node.getAttribute("aria-label"));
+      if (!label) {
+        const dataColumn = flat(obj.node.getAttribute("data-column"));
+        if (dataColumn === "massaction") label = "Select";
+        else if (dataColumn) label = dataColumn.replace(/[_-]+/g, " ");
+      }
+      return headerText(label);
+    };
     const labels = [];
     for (let c = 0; c < maxCols; c++) {
-      let label = "";
-      for (let r = headerCount - 1; r >= 0; r--) {
+      const parts = [];
+      const seen = new Set();
+      for (const r of classified.headerRows) {
         const obj = grid[r] && grid[r][c];
-        if (!obj || (c > 0 && grid[r][c - 1] === obj)) continue;
-        const text = nodeText(obj.node);
-        if (text) {
-          label = text;
-          break;
-        }
+        if (!obj || seen.has(obj)) continue;
+        seen.add(obj);
+        const label = objectLabel(obj);
+        if (label) parts.push(label);
       }
-      if (!label) {
-        for (let r = 0; r < headerCount; r++) {
-          const obj = grid[r] && grid[r][c];
-          if (!obj) continue;
-          const dataColumn = flat(obj.node.getAttribute("data-column"));
-          if (dataColumn === "massaction") label = "Select";
-          else if (dataColumn) label = dataColumn.replace(/[_-]+/g, " ");
-          if (label) break;
-        }
-      }
-      labels.push(clip(label, 80));
+      labels.push(parts.join(" / "));
     }
     const ids = uniqueColumnIds(labels);
-    const columns = ids.map((id, i) => ({ id, label: labels[i] }));
+    const columns = ids.map((id, i) => {
+      const spec = { id, label: labels[i] };
+      if (labels[i] === "") spec.unnamed = true;
+      return spec;
+    });
+    let sectionId = "";
+    if (hasSections) {
+      sectionId = "section";
+      for (let suffix = 2; ids.includes(sectionId); suffix++) sectionId = `section-${suffix}`;
+      ids.push(sectionId);
+      columns.push({ id: sectionId, label: "Section" });
+    }
+
     const usedKeys = new Set();
     const outRows = [];
-    let hasEmptyPlaceholder = false;
-    for (let r = headerCount; r < rows.length; r++) {
-      if (!isVisible(rows[r]) || rows[r].closest("thead")) continue;
+    for (const { index: r, section } of classified.dataRows) {
       const arr = grid[r] || [];
       const cells = [];
+      if (section) {
+        cells.push({ column: sectionId, text: section, value: null, unit: "", state: {}, ref: null, href: "" });
+      }
       for (let c = 0; c < maxCols; c++) {
         const obj = arr[c];
         if (!obj || (c > 0 && arr[c - 1] === obj)) {
@@ -1172,22 +1345,18 @@
         for (const ref of cell.__refs || []) addAction(ref);
         delete cell.__refs;
       }
-      if (emptyPlaceholder(rows[r])) {
-        hasEmptyPlaceholder = true;
-        continue;
-      }
       const [key, quality] = rowKey(rows[r], outRows.length, usedKeys);
       outRows.push({ key, key_quality: quality, cells, actions: rowActions });
     }
     const pager = pagerFor(table, idByNode);
-    if (!outRows.length && !hasEmptyPlaceholder && pager.total !== 0 && !loading && !explicitDataGrid) return null;
+    if (!outRows.length && !classified.hasEmptyPlaceholder && pager.total !== 0 && !loading && !explicitDataGrid) return null;
     const fs = filterAndSortFor(table);
-    const empty = !loading && !outRows.length && (hasEmptyPlaceholder || pager.total === null || pager.total === 0);
+    const empty = !loading && !outRows.length && (classified.hasEmptyPlaceholder || pager.total === null || pager.total === 0);
     const total = loading ? null : empty ? 0 : pager.total;
     return {
       id: `table-${index}`,
       kind: role === "grid" || role === "treegrid" || table.classList.contains("data-grid") ? "grid" : "table",
-      label: labelForCollection(table),
+      label: labelForCollection(table, classified.title),
       columns,
       rows: outRows,
       coverage: {
@@ -1200,6 +1369,226 @@
       sort: fs.sort,
       filter: fs.filter,
     };
+  }
+
+  function semanticListBase(list) {
+    if (!isVisible(list)) return false;
+    if (!list.closest('main,[role="main"],article,[role="article"]')) return false;
+    if (list.closest('nav,[role="navigation"],aside,[role="complementary"],footer,[role="contentinfo"],header,[role="banner"],table,[role="row"]')) return false;
+    for (let node = parentOf(list); node && node.nodeType === 1; node = parentOf(node)) {
+      if (node.matches('dl,ul,ol,[role="list"]')) return false;
+    }
+    return true;
+  }
+
+  function meaningfulDescription(node) {
+    if (!isVisible(node)) return false;
+    return !!nodeText(node) || [...node.querySelectorAll('a[href],button,input,select,textarea,img,svg,[role="button"],[role="checkbox"]')].some(isVisible);
+  }
+
+  function definitionItems(list) {
+    const out = [];
+    for (const child of [...list.children]) {
+      if (!isVisible(child)) continue;
+      if (child.tagName === "DIV") {
+        for (const grouped of [...child.children]) {
+          if (["DT", "DD"].includes(grouped.tagName) && isVisible(grouped)) out.push(grouped);
+        }
+      } else if (["DT", "DD"].includes(child.tagName)) {
+        out.push(child);
+      }
+    }
+    return out;
+  }
+
+  function mergeDescriptionCells(dds, idByNode) {
+    const made = dds.map((dd) => makeCell("description", dd, idByNode));
+    if (made.length === 1) return made[0];
+    const refs = [];
+    for (const cell of made) {
+      for (const ref of cell.__refs || []) if (!refs.includes(ref)) refs.push(ref);
+    }
+    const firstRef = made.find((cell) => cell.ref !== null);
+    const firstHref = made.find((cell) => cell.href);
+    return {
+      column: "description",
+      text: made.map((cell) => cell.text).filter(Boolean).join("\n"),
+      value: null,
+      unit: "",
+      state: {},
+      ref: firstRef ? firstRef.ref : null,
+      href: firstHref ? firstHref.href : "",
+      __refs: refs,
+    };
+  }
+
+  function definitionListCollection(list, position, idByNode, truncated) {
+    const nodes = definitionItems(list);
+    const rows = [];
+    const usedKeys = new Set();
+    let pendingTerms = [];
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i];
+      if (node.tagName === "DT") {
+        if (nodeText(node) || meaningfulDescription(node)) pendingTerms.push(node);
+        continue;
+      }
+      if (!pendingTerms.length) continue;
+      const dds = [];
+      while (i < nodes.length && nodes[i].tagName === "DD") {
+        if (meaningfulDescription(nodes[i])) dds.push(nodes[i]);
+        i++;
+      }
+      i--;
+      if (!dds.length) {
+        pendingTerms = [];
+        continue;
+      }
+      for (const termNode of new Set(pendingTerms)) {
+        const term = makeCell("term", termNode, idByNode);
+        const description = mergeDescriptionCells(dds, idByNode);
+        const actions = [];
+        for (const cell of [term, description]) {
+          for (const ref of cell.__refs || []) if (!actions.includes(ref)) actions.push(ref);
+          delete cell.__refs;
+        }
+        const [key, quality] = rowKey(termNode, rows.length, usedKeys);
+        rows.push({ key, key_quality: quality, cells: [term, description], actions });
+      }
+      pendingTerms = [];
+    }
+    if (!rows.length) return null;
+    if (rows.length === 1 && !list.hasAttribute("aria-label") && !list.hasAttribute("aria-labelledby") &&
+        list.querySelector("dd dl,dd pre,dd table,dd h1,dd h2,dd h3,dd h4,dd h5,dd h6")) return null;
+    return {
+      id: `list-${position}`,
+      kind: "list",
+      label: labelForCollection(list),
+      columns: [{ id: "term", label: "Term" }, { id: "description", label: "Description" }],
+      rows,
+      coverage: { seen: rows.length, total: rows.length, complete: !truncated, state: "loaded" },
+      pager: null,
+      sort: "",
+      filter: "",
+    };
+  }
+
+  function directListItems(list) {
+    return [...list.children].filter((child) =>
+      isVisible(child) && (child.tagName === "LI" || (child.getAttribute("role") || "").toLowerCase() === "listitem"),
+    );
+  }
+
+  function compactListLabel(label) {
+    return label.length <= 60 && label.split(/\s+/).length <= 6 && !/[.!?]/.test(label);
+  }
+
+  function valueAfterLabel(text, labelText) {
+    if (!labelText) return "";
+    const index = text.indexOf(labelText);
+    if (index < 0) return "";
+    return flat(text.slice(index + labelText.length).replace(/^\s*:\s*/, ""));
+  }
+
+  function listKeyValue(item) {
+    if (item.querySelector('dl,ul,ol,[role="list"]')) return null;
+    if (item.querySelector('input,select,textarea,button,[role="button"],[role="checkbox"]')) return null;
+    const text = nodeText(item);
+    if (!text) return null;
+    const direct = [...item.children].filter(isVisible);
+    const labelNode = direct.find((child) => ["STRONG", "B", "LABEL"].includes(child.tagName) && /:\s*$/.test(nodeText(child)));
+    if (labelNode) {
+      const raw = nodeText(labelNode);
+      const label = flat(raw.replace(/:\s*$/, ""));
+      const value = valueAfterLabel(text, raw);
+      if (label && value && compactListLabel(label)) return { label, value };
+    }
+    const ariaNodes = [item, ...direct];
+    for (const node of ariaNodes) {
+      const aria = flat(node.getAttribute && node.getAttribute("aria-label"));
+      if (!/:\s*$/.test(aria)) continue;
+      const label = flat(aria.replace(/:\s*$/, ""));
+      const own = node === item ? "" : nodeText(node);
+      const value = node === item ? text : (valueAfterLabel(text, own) || (text !== own ? flat(text.replace(own, "")) : ""));
+      if (label && value && compactListLabel(label)) return { label, value };
+    }
+    const labeled = direct.find((child) => child.matches('.label,[class*="label"]') && nodeText(child));
+    if (labeled) {
+      const raw = nodeText(labeled);
+      const label = flat(raw.replace(/:\s*$/, ""));
+      const value = valueAfterLabel(text, raw);
+      if (label && value && compactListLabel(label)) return { label, value };
+    }
+    const match = text.match(/^([^:]{1,60}):\s+(\S[\s\S]*)$/);
+    if (match && compactListLabel(flat(match[1]))) return { label: flat(match[1]), value: flat(match[2]) };
+    return null;
+  }
+
+  function simpleListCollection(list, position, idByNode, truncated) {
+    const items = directListItems(list);
+    if (items.length < 2) return null;
+    if (items.some((item) => item.querySelector('dl,ul,ol,[role="list"]'))) return null;
+    const keyed = items.map(listKeyValue);
+    const allKeyed = keyed.every(Boolean);
+    const links = items.map((item) => {
+      const anchors = [...item.querySelectorAll("a[href]")].filter(isVisible);
+      return anchors.length === 1 && nodeText(anchors[0]) === nodeText(item) ? anchors[0] : null;
+    });
+    const allLinks = links.every(Boolean);
+    if (!allKeyed && !allLinks) return null;
+    const usedKeys = new Set();
+    const rows = items.map((item, index) => {
+      const cells = [];
+      if (allKeyed) {
+        const value = makeCell("value", item, idByNode);
+        const parsed = parseNumberUnit(keyed[index].value);
+        value.text = keyed[index].value;
+        value.value = parsed.value;
+        value.unit = parsed.unit;
+        cells.push({ column: "label", text: keyed[index].label, value: null, unit: "", state: {}, ref: null, href: "" }, value);
+      } else {
+        const link = makeCell("link", links[index], idByNode);
+        link.href = hrefOf(links[index]);
+        cells.push(link);
+      }
+      const actions = [];
+      for (const ref of refsIn(item, idByNode)) if (!actions.includes(ref)) actions.push(ref);
+      for (const cell of cells) {
+        for (const ref of cell.__refs || []) if (!actions.includes(ref)) actions.push(ref);
+        delete cell.__refs;
+      }
+      const [key, quality] = rowKey(item, index, usedKeys);
+      return { key, key_quality: quality, cells, actions };
+    });
+    return {
+      id: `list-${position}`,
+      kind: "list",
+      label: labelForCollection(list),
+      columns: allKeyed ? [{ id: "label", label: "Label" }, { id: "value", label: "Value" }] : [{ id: "link", label: "Link" }],
+      rows,
+      coverage: { seen: rows.length, total: rows.length, complete: !truncated, state: "loaded" },
+      pager: null,
+      sort: "",
+      filter: "",
+    };
+  }
+
+  function detectSemanticLists(idByNode, truncated) {
+    const collections = [];
+    const claimed = new Set();
+    let position = 0;
+    for (const list of document.querySelectorAll('dl,ul,ol,[role="list"]')) {
+      if (!semanticListBase(list)) continue;
+      position++;
+      const collection = list.tagName === "DL" ?
+        definitionListCollection(list, position, idByNode, truncated) :
+        simpleListCollection(list, position, idByNode, truncated);
+      if (collection) {
+        collections.push(collection);
+        claimed.add(list);
+      }
+    }
+    return { collections, claimed };
   }
 
   function itemSignature(el) {
@@ -1454,11 +1843,12 @@
     return !!item.querySelector('.rating-result,[class*="author"],[itemprop="author"],time,[class*="date"]');
   }
 
-  function detectCardCollections(idByNode, truncated) {
+  function detectCardCollections(idByNode, truncated, claimed = new Set()) {
     const collections = [];
     const usedItems = [];
     const containers = [...document.querySelectorAll('ol,ul,div,section,main,[role="list"]')];
     for (const container of containers) {
+      if (claimed.has(container)) continue;
       if (!isVisible(container)) continue;
       const groups = new Map();
       for (const child of [...container.children]) {
@@ -1616,6 +2006,7 @@
     const out = { ...element };
     for (const key of ["context", "tag", "href", "group", "node_id"]) if (out[key] === "") delete out[key];
     for (const key of ["checked", "selected", "value", "expanded"]) if (out[key] === null) delete out[key];
+    for (const key of ["focused", "active_region", "current"]) if (out[key] === false) delete out[key];
     if (out.in_viewport === true) delete out.in_viewport;
     if (out.enabled === true) delete out.enabled;
     if (out.conf === 1.0) delete out.conf;
@@ -1652,6 +2043,34 @@
   }
 
 
+  const focusRegions = new WeakMap();
+
+  function observationState(el) {
+    const root = el.getRootNode();
+    const focusedNode = root.activeElement || null;
+    if (!focusRegions.has(root)) {
+      let region = null;
+      if (focusedNode) {
+        for (let node = parentOf(focusedNode); node; node = parentOf(node)) {
+          if (node.matches('form,fieldset,section,[role="group"],[role="toolbar"],[role="tabpanel"]')) {
+            region = node;
+            break;
+          }
+        }
+      }
+      focusRegions.set(root, region);
+    }
+    const focusRegion = focusRegions.get(root);
+    let activeRegion = false;
+    let current = false;
+    for (let node = el; node; node = parentOf(node)) {
+      const ariaCurrent = node.getAttribute('aria-current');
+      current ||= !!ariaCurrent && ariaCurrent !== 'false';
+      activeRegion ||= node === focusRegion || node.matches('dialog[open],[role="dialog"],[role="alertdialog"],[role="menu"]');
+    }
+    return { focused: el === focusedNode && el !== el.ownerDocument.body, active_region: activeRegion, current };
+  }
+
   function describe(entry) {
     const { el, kind, href, inViewport, abs } = entry;
     const { text, own } = textOf(el);
@@ -1669,6 +2088,7 @@
       source: "dom",
       href,
       node_id: liveNodeId(el),
+      ...observationState(el),
       ...stateOf(el),
     };
   }
@@ -1712,16 +2132,23 @@
       // Collection extraction is additive; a malformed table must not affect elements.
     }
   });
+  let semanticLists = { collections: [], claimed: new Set() };
+  try {
+    semanticLists = detectSemanticLists(idByNode, truncated);
+  } catch (e) {
+    semanticLists = { collections: [], claimed: new Set() };
+  }
   let collections = tableCollections;
   try {
     collections = dedupeCollections([
       ...tableCollections,
-      ...detectCardCollections(idByNode, truncated),
+      ...detectCardCollections(idByNode, truncated, semanticLists.claimed),
       ...detectStarRadioCollections(idByNode, truncated),
     ]);
   } catch (e) {
     collections = tableCollections;
   }
+  collections = [...collections, ...semanticLists.collections];
   const root = document.documentElement || document.body;
   return {
     viewport: [vw, vh],

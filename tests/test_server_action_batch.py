@@ -1,0 +1,376 @@
+"""Bounded action-batch tests: strict refs, stop conditions, routing and the MCP union interface."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, ClassVar
+
+import pytest
+
+from grounder.records import Cell, Collection, Element, Page, Row
+from grounder_tool.server.adapter import AdapterError
+from grounder_tool.server.core import GrounderCore
+from tests.test_server_mcp import SyncMCP, call
+
+URL = "http://example.test/app"
+TITLE = "Batch App"
+
+
+def make_page(elements: list[Element], collections: list[Collection] | None = None, *, url: str = URL, title: str = TITLE) -> Page:
+    return Page("p", url, "test", title, [800, 600], [800, 600], elements, collections=collections or [])
+
+
+def base_elements() -> list[Element]:
+    return [
+        Element(0, "button", "Save draft", node_id="n1", source="dom"),
+        Element(1, "button", "Publish", node_id="n2", source="dom"),
+        Element(2, "static", "idle", node_id="n3", source="dom"),
+    ]
+
+
+class BatchAdapter:
+    """Controllable two-surface fake: dispatch effects and failures are scripted per test."""
+
+    name = "batch"
+    capabilities: ClassVar[dict[str, bool]] = {
+        "extract": True, "click": True, "type": True, "key": True, "scroll": True, "focus": True,
+    }
+    capability_notes: ClassVar[dict[str, str]] = {}
+
+    def __init__(self, pages: dict[str, Page] | None = None) -> None:
+        self.pages = dict(pages or {"s-1": make_page(base_elements())})
+        self.dispatched: list[dict[str, Any]] = []
+        self.effect = None  # fn(surface, action, node_id) mutating self.pages after a dispatch
+        self.dispatch_error: AdapterError | None = None
+        self.fail_extract_after_dispatch = False
+
+    def list_surfaces(self):
+        active = sorted(self.pages)[:1]
+        return [
+            {"id": sid, "kind": "test", "title": sid, "active": sid in active}
+            for sid in sorted(self.pages)
+        ]
+
+    def supported_operations(self):
+        return sorted(k for k, v in self.capabilities.items() if v)
+
+    def open(self, target, disposition="current"):
+        return sorted(self.pages)[0]
+
+    def extract(self, surface):
+        if self.fail_extract_after_dispatch and self.dispatched:
+            raise AdapterError("browser_error", "extract exploded after dispatch")
+        return self.pages[surface]
+
+    def body_text(self, surface):
+        return ""
+
+    def screenshot(self, surface):
+        raise AssertionError("not used")
+
+    def resolve(self, surface, node_id):
+        element = next((e for e in self.pages[surface].elements if e.node_id == node_id), None)
+        if element is None:
+            return None
+        return {
+            "exists": True,
+            "text": element.text,
+            "enabled": element.enabled,
+            "modal_owner": True,
+            "visible": True,
+        }
+
+    def dispatch(self, surface, action, node_id=None):
+        self.dispatched.append({"surface": surface, "action": dict(action), "node_id": node_id})
+        if self.dispatch_error is not None:
+            raise self.dispatch_error
+        if self.effect is not None:
+            self.effect(surface, action, node_id)
+        return {"before": {}, "after": {}}
+
+    def close(self):
+        pass
+
+
+def observe_ref(core: GrounderCore, surface: str, node: str) -> str:
+    out = core.observe(surface)
+    assert "error" not in out, out
+    return f"{surface}:r{out['revision']}:{node}"
+
+
+def test_two_refs_survive_unrelated_revision_change_in_order():
+    adapter = BatchAdapter()
+    mutated = []
+
+    def effect(surface, action, node_id):
+        if mutated:
+            return
+        mutated.append(True)
+        elements = base_elements()
+        elements[2] = Element(2, "static", "busy", node_id="n3", source="dom")  # unrelated change
+        adapter.pages[surface] = make_page(elements)
+
+    adapter.effect = effect
+    core = GrounderCore(adapter)
+    ref1 = observe_ref(core, "s-1", "n1")
+    ref2 = observe_ref(core, "s-1", "n2")
+
+    out = core.act([{"op": "click", "ref": ref1}, {"op": "click", "ref": ref2}])
+    assert "error" not in out, out
+    data = out["data"]
+    assert data["status"] == "completed"
+    assert [step["status"] for step in data["steps"]] == ["settled", "settled"]
+    assert [item["node_id"] for item in adapter.dispatched] == ["n1", "n2"]
+    assert data["record_diff"]["changed"] is True
+    core.close()
+
+
+def test_lookalike_at_new_node_id_stops_before_dispatch():
+    adapter = BatchAdapter()
+
+    def effect(surface, action, node_id):
+        # The same visible entity is renumbered to a fresh node id; strict refs must not rebind to it.
+        elements = [
+            Element(0, "button", "Save draft", node_id="n1", source="dom"),
+            Element(1, "button", "Publish", node_id="n9", source="dom"),
+            Element(2, "static", "idle", node_id="n3", source="dom"),
+        ]
+        adapter.pages[surface] = make_page(elements)
+
+    adapter.effect = effect
+    core = GrounderCore(adapter)
+    ref1 = observe_ref(core, "s-1", "n1")
+    ref2 = observe_ref(core, "s-1", "n2")
+
+    out = core.act([{"op": "click", "ref": ref1}, {"op": "click", "ref": ref2}])
+    assert "error" not in out, out
+    data = out["data"]
+    assert data["status"] == "stopped"
+    assert data["stopped_at"] == 1
+    assert data["steps"][0]["status"] == "settled"
+    assert data["steps"][1]["status"] == "failed"
+    assert data["steps"][1]["error"]["code"] == "stale_ref"
+    assert len(adapter.dispatched) == 1
+    core.close()
+
+
+def row_page(row_key: str) -> Page:
+    button = Element(0, "button", "Save draft", node_id="n1", source="dom")
+    row_button = Element(1, "button", "Publish", node_id="n2", source="dom")
+    collection = Collection(
+        id="table-1", kind="table", label="Documents",
+        columns=[{"id": "name", "label": "Name"}],
+        rows=[Row(row_key, key_quality="source_id", cells=[Cell("name", "alpha", ref=1)], actions=[1])],
+        coverage={"seen": 1, "total": 1, "complete": True, "state": "loaded"},
+    )
+    return make_page([button, row_button], [collection])
+
+
+def test_changed_row_key_stops_before_dispatch():
+    adapter = BatchAdapter({"s-1": row_page("row-a")})
+
+    def effect(surface, action, node_id):
+        adapter.pages[surface] = row_page("row-b")
+
+    adapter.effect = effect
+    core = GrounderCore(adapter)
+    ref1 = observe_ref(core, "s-1", "n1")
+    ref2 = observe_ref(core, "s-1", "n2")
+
+    out = core.act([{"op": "click", "ref": ref1}, {"op": "click", "ref": ref2}])
+    assert "error" not in out, out
+    assert out["data"]["status"] == "stopped"
+    assert out["data"]["steps"][1]["error"]["code"] == "stale_ref"
+    assert len(adapter.dispatched) == 1
+    core.close()
+
+
+def test_disabled_target_stops_batch_and_returns_prior_diff():
+    adapter = BatchAdapter()
+
+    def effect(surface, action, node_id):
+        elements = base_elements()
+        elements[1] = Element(1, "button", "Publish", node_id="n2", source="dom", enabled=False)
+        elements[2] = Element(2, "static", "busy", node_id="n3", source="dom")
+        adapter.pages[surface] = make_page(elements)
+
+    adapter.effect = effect
+    core = GrounderCore(adapter)
+    ref1 = observe_ref(core, "s-1", "n1")
+    ref2 = observe_ref(core, "s-1", "n2")
+
+    out = core.act([{"op": "click", "ref": ref1}, {"op": "click", "ref": ref2}])
+    assert "error" not in out, out
+    data = out["data"]
+    assert data["status"] == "stopped"
+    assert data["steps"][1]["error"]["code"] == "disabled"
+    assert len(adapter.dispatched) == 1
+    assert data["record_diff"] is not None and data["record_diff"]["changed"] is True
+    core.close()
+
+
+def test_missing_target_stops_before_dispatch():
+    adapter = BatchAdapter()
+
+    def effect(surface, action, node_id):
+        elements = [e for e in base_elements() if e.node_id != "n2"]
+        adapter.pages[surface] = make_page(elements)
+
+    adapter.effect = effect
+    core = GrounderCore(adapter)
+    ref1 = observe_ref(core, "s-1", "n1")
+    ref2 = observe_ref(core, "s-1", "n2")
+
+    out = core.act([{"op": "click", "ref": ref1}, {"op": "click", "ref": ref2}])
+    assert "error" not in out, out
+    assert out["data"]["status"] == "stopped"
+    assert out["data"]["steps"][1]["error"]["code"] == "stale_ref"
+    assert len(adapter.dispatched) == 1
+    core.close()
+
+
+def test_dispatch_error_marks_diff_incomplete_and_stops():
+    adapter = BatchAdapter()
+    core = GrounderCore(adapter)
+    ref1 = observe_ref(core, "s-1", "n1")
+    ref2 = observe_ref(core, "s-1", "n2")
+
+    def dispatch(surface, action, node_id=None):
+        adapter.dispatched.append({"surface": surface, "action": dict(action), "node_id": node_id})
+        if len(adapter.dispatched) >= 2:
+            raise AdapterError("timeout", "action outcome unknown; the helper broke")
+        return {"before": {}, "after": {}}
+
+    adapter.dispatch = dispatch
+    out = core.act([{"op": "click", "ref": ref1}, {"op": "click", "ref": ref2}])
+    assert "error" not in out, out
+    data = out["data"]
+    assert data["status"] == "stopped"
+    assert data["steps"][0]["status"] == "settled"
+    assert data["steps"][1]["status"] == "failed"
+    assert data["diff_complete"] is False
+    assert data["record_diff"] is not None
+    core.close()
+
+
+def test_pending_post_extract_stops_with_partial_diff():
+    adapter = BatchAdapter()
+    adapter.fail_extract_after_dispatch = True
+    core = GrounderCore(adapter)
+    ref1 = observe_ref(core, "s-1", "n1")
+    ref2 = observe_ref(core, "s-1", "n2")
+
+    out = core.act([{"op": "click", "ref": ref1}, {"op": "click", "ref": ref2}])
+    assert "error" not in out, out
+    data = out["data"]
+    assert data["status"] == "stopped"
+    assert data["steps"][0]["status"] == "sent_result_pending"
+    assert data["diff_complete"] is False
+    assert len(adapter.dispatched) == 1
+    core.close()
+
+
+def test_shape_rejection_dispatches_nothing():
+    adapter = BatchAdapter()
+    core = GrounderCore(adapter)
+    observe_ref(core, "s-1", "n1")
+
+    for bad in ([], [{"op": "focus"}] * 17, ["click", {"op": "focus"}]):
+        out = core.act(bad)
+        assert out["error"]["code"] == "invalid_argument", (bad, out)
+    assert adapter.dispatched == []
+    core.close()
+
+
+def test_mixed_surfaces_rejected_before_second_dispatch():
+    pages = {"s-1": make_page(base_elements()), "s-2": make_page(base_elements())}
+    adapter = BatchAdapter(pages)
+    core = GrounderCore(adapter)
+    ref1 = observe_ref(core, "s-1", "n1")
+    ref_other = observe_ref(core, "s-2", "n1")
+
+    out = core.act([{"op": "click", "ref": ref1}, {"op": "click", "ref": ref_other}])
+    assert "error" not in out, out
+    data = out["data"]
+    assert data["status"] == "stopped"
+    assert data["steps"][0]["status"] == "settled"
+    assert data["steps"][1]["error"]["code"] == "wrong_surface"
+    assert len(adapter.dispatched) == 1
+    core.close()
+
+
+def test_single_action_object_still_uses_full_receipt():
+    adapter = BatchAdapter()
+    core = GrounderCore(adapter)
+    ref1 = observe_ref(core, "s-1", "n1")
+
+    out = core.act({"op": "click", "ref": ref1})
+    assert "error" not in out, out
+    assert out["data"]["dispatched"] is True
+    assert "view" in out["data"]  # full single-act receipt, not the compact batch step shape
+    core.close()
+
+
+BATCH_HTML = """<!doctype html><title>Batch Page</title><main>
+<button id="first">First action</button>
+<button id="second">Second action</button>
+</main>"""
+
+
+class BatchHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        payload = BATCH_HTML.encode("utf-8")
+        self.send_response(200)
+        self.send_header("content-type", "text/html; charset=utf-8")
+        self.send_header("content-length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, *args):
+        return
+
+
+@pytest.fixture(scope="module")
+def batch_server():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), BatchHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+    server.server_close()
+
+
+def test_mcp_stdio_act_schema_split_and_batch_calls_succeed(batch_server):
+    client = SyncMCP().start()
+    try:
+        tools_future = asyncio.run_coroutine_threadsafe(client.session.list_tools(), client.loop)
+        tools = tools_future.result(timeout=10)
+        act_tool = next(tool for tool in tools.tools if tool.name == "act")
+        schema_text = json.dumps(act_tool.inputSchema)
+        assert "anyOf" not in schema_text
+        properties = act_tool.inputSchema["properties"]
+        assert properties["action"]["type"] == "object"
+        assert properties["actions"]["type"] == "array"
+        assert properties["actions"]["minItems"] == 1 and properties["actions"]["maxItems"] == 16
+
+        opened = call(client, "open", {"destination": f"{batch_server}/"})
+        assert "error" not in opened, opened
+        snap = call(client, "snapshot", {})
+        assert "error" not in snap, snap
+        controls = snap["data"].get("navigation", []) + snap["data"].get("other_controls", [])
+        refs = [item["ref"] for item in controls if item.get("ref")][:2]
+        assert len(refs) == 2, snap["data"]
+
+        out = call(client, "act", {"action": [{"op": "click", "ref": refs[0]}, {"op": "click", "ref": refs[1]}]})
+        assert "error" not in out, out
+        assert out["data"]["status"] == "completed"
+        assert [step["status"] for step in out["data"]["steps"]] == ["settled", "settled"]
+
+        batch = call(client, "act", {"actions": [{"op": "key", "chord": "TAB"}]})
+        assert "error" not in batch, batch
+        assert batch["data"]["status"] == "completed"
+    finally:
+        client.close()

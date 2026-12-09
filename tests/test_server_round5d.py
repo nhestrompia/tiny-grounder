@@ -4,6 +4,7 @@ import json
 
 from grounder.records import Cell, Collection, Element, Page, Row
 from grounder_tool.server.completion import lenient_answer_value, validate_answer_schema
+from grounder_tool.server.core import GrounderCore
 from grounder_tool.server.inputs import (
     normalize_measures_with_notes,
     normalize_read_rows_plan,
@@ -11,10 +12,11 @@ from grounder_tool.server.inputs import (
     normalize_where_with_notes,
 )
 from grounder_tool.server.find_text import find_text_data
+from grounder_tool.server.receipts import bounded_receipt_labels, receipt_headers, receipt_label, slim_collection
 from grounder_tool.server.refs import SurfaceState
 from grounder_tool.server.sql_rows import execute_sql
 from grounder_tool.server.sql_translate import translate_plan_to_sql
-from tests.test_server_mcp import SyncMCP
+from tests.test_server_mcp import SyncMCP, fixture_server  # noqa: F401
 from tests.test_server_snapshot_first import nav_server, web_core  # noqa: F401
 
 
@@ -149,7 +151,7 @@ def test_read_rows_sql_mongo_and_expression_work_end_to_end(web_core, nav_server
     assert "error" not in mongo, mongo
     assert [row[0] for row in mongo["data"]["rows"]] == ["Beta", "Gamma"]
     grouped = web_core.read_rows(
-        "Products", columns=["Name", "Price"], group_by=["Name"], measures=[{"sum": "Price"}], sort={"sum_price": -1},
+        "Products", columns=["Name", "Price"], group_by=["Name"], measures=[{"sum": "Price"}], sort={"sum_price": -1}, detail="full",
     )
     assert "error" not in grouped, grouped
     assert "normalized_plan" not in grouped
@@ -262,3 +264,81 @@ def test_small_profile_hides_run_and_full_profile_exposes_find():
         assert "run" in full_names and "find" in full_names
     finally:
         small.close(); full.close()
+
+
+def test_open_receipts_include_real_heading_and_all_grid_headers(web_core, fixture_server):  # noqa: F811
+    for detail in ("compact", "full"):
+        out = web_core.open(f"{fixture_server}/collection_aria_grid.html", detail=detail)
+        assert "error" not in out, out
+        data = out["data"]
+        assert (data["title"] if detail == "compact" else data["identity"]["title"]) == "ARIA grid"
+        assert data["heading"] == "People"
+        assert data["collection"]["headers"] == ["Name", "Selected", "Open"]
+
+
+def test_open_receipt_admin_grid_headers_extend_beyond_the_first_five(web_core, fixture_server):  # noqa: F811
+    out = web_core.open(f"{fixture_server}/collection_admin_grid.html", detail="compact")
+    assert "error" not in out, out
+    headers = out["data"]["collection"]["headers"]
+    assert len(headers) > 5
+    assert headers[-1] == "Action"
+
+
+def test_open_receipt_unnamed_headers_do_not_use_synthetic_column_ids(web_core, fixture_server):  # noqa: F811
+    out = web_core.open(f"{fixture_server}/collection_unnamed_headers.html", detail="full")
+    assert "error" not in out, out
+    headers = out["data"]["collection"]["headers"]
+    assert headers == ["***", "Identifier"]
+    assert not {"c1", "c2", "c4"} & set(headers)
+
+
+def test_receipt_label_count_character_and_heading_caps():
+    columns = [{"id": f"h{index}", "label": f"H{index}"} for index in range(1, 14)]
+    collection = Collection("table-1", "table", "T", columns)
+    assert receipt_headers(collection) == [f"H{index}" for index in range(1, 13)]
+
+    long_header = "x" * 70
+    assert receipt_label(long_header, 48) == "x" * 45 + "..."
+    capped = bounded_receipt_labels(["x" * 60, "y" * 60, "z" * 60, "w" * 60, "v" * 60], 12, 160)
+    assert capped == ["x" * 45 + "...", "y" * 45 + "...", "z" * 45 + "...", "w" * 13 + "..."]
+    assert sum(len(label) for label in capped) == 160
+
+    heading = receipt_label("heading " * 20, 80)
+    assert len(heading) == 80 and heading.endswith("...")
+
+    class HeadingAdapter:
+        name = "web"
+        capabilities = {}
+        capability_notes = {}
+
+        def list_surfaces(self):
+            return []
+
+        def extract(self, surface):
+            return page
+
+        def arrival_heading(self, surface):
+            return "heading " * 20
+
+        def close(self):
+            return None
+
+    page = Page("p", "http://x", "x", "T", [800, 600], [800, 600], [])
+    core = GrounderCore(HeadingAdapter())
+    try:
+        arrival = core._arrival_location(SurfaceState("web-1", "web", "web"), page, [])
+    finally:
+        core.close()
+    assert len(arrival["heading"]) == 80 and arrival["heading"].endswith("...")
+
+    breadcrumb = bounded_receipt_labels(["x" * 60, "y" * 60, "z" * 60], 6, 100)
+    assert breadcrumb == ["x" * 45 + "...", "y" * 45 + "...", "z..."]
+    assert sum(len(label) for label in breadcrumb) == 100
+
+
+def test_receipt_headers_are_omitted_for_lists_cards_and_unlabeled_tables():
+    assert receipt_headers(Collection("cards-1", "cards", "Cards")) == []
+    assert receipt_headers(Collection("list-1", "list", "List")) == []
+    unlabeled = Collection("table-1", "table", "T", [{"id": "c1", "label": "", "unnamed": True}])
+    assert receipt_headers(unlabeled) == []
+    assert "headers" not in slim_collection({"kind": "cards", "fields": [], "headers": []})

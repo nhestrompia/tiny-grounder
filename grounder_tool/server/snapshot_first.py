@@ -8,19 +8,23 @@ import time
 from typing import Any
 from urllib.parse import urlparse
 
+from grounder.records import Page
 from grounder_tool.server.actions import REF_ACTION_KEYS
+from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.find_text import find_text_data
 from grounder_tool.server.inputs import normalize_max_pages, normalize_read_rows_plan, resolve_collection_name
 from grounder_tool.server.navigation import DestinationNavigator, NavigationResult
 from grounder_tool.server.navigation_model import Arrival, Destination, classify_menu_path, parse_destination, parse_view
 from grounder_tool.server.recovery import enrich_error_payload
-from grounder_tool.server.receipts import compact_act_receipt, compact_open_receipt
+from grounder_tool.server.receipts import bounded_receipt_labels, compact_act_receipt, compact_open_receipt, receipt_headers, receipt_label
 from grounder_tool.server.refs import SurfaceState, fingerprint_page, parse_ref
 from grounder_tool.server.row_actions import action_needs_row_resolution, resolve_row_scoped_action
 from grounder_tool.server.semantic import (
+    NavigationEdge,
     active_view_state,
     canonical_label,
+    infer_breadcrumb,
     navigation_edges,
     semantic_collection_names,
 )
@@ -123,7 +127,7 @@ class SnapshotOperationsMixin:
         def impl():
             state = self._resolve_surface(surface)
             page = self._extract(state)
-            data = snapshot_data(state, page, text=text, root=root, budget=budget, view_service=self.views, capabilities=self._adapter(state).capabilities)
+            data = snapshot_data(state, page, text=text, root=root, budget=budget, view_service=self.views, capabilities=self._adapter(state).capabilities, redact=self.safety.redact)
             return self._envelope(state.id, state.revision, "snapshot", data)
 
         probe = surface if isinstance(surface, str) and surface not in {"current", "active"} and not urlparse(surface).scheme else ""
@@ -217,6 +221,8 @@ class SnapshotOperationsMixin:
                 if len(unique_lexical) == 1:
                     chosen = unique_lexical[0]
         summary = collection_snapshot(state, page, chosen, names[chosen.id])
+        if headers := receipt_headers(chosen):
+            summary["headers"] = headers
         return summary, summary.get("sample_row")
 
     @staticmethod
@@ -259,7 +265,19 @@ class SnapshotOperationsMixin:
     @staticmethod
     def _open_next_call(status: str, state: SurfaceState, destination: Destination, collection: dict[str, Any] | None) -> dict[str, Any] | None:
         if status == "arrived" and collection is not None:
-            return collection.get("read_rows_example")
+            fields = []
+            for spec in (collection.get("fields") or [])[:2]:
+                fields.append(str(spec if isinstance(spec, str) else spec.get("label") or spec.get("id") or ""))
+            arguments = {
+                "collection": collection.get("name") or collection.get("handle"),
+                **({"columns": [field for field in fields if field]} if any(fields) else {}),
+            }
+            coverage = collection.get("coverage") or {}
+            visible_value = collection.get("visible")
+            visible = visible_value if isinstance(visible_value, int) else coverage.get("seen", 0)
+            if coverage.get("complete") is False or (isinstance(coverage.get("total"), int) and coverage.get("total") > visible):
+                arguments["scope"] = "traverse"
+            return {"tool": "read_rows", "arguments": arguments}
         if status == "ambiguous":
             return {"tool": "open", "arguments": {"destination": {"path": [destination.final], "kind": destination.kind}, "note": "choose a candidate ref/parent before retrying"}}
         if status in {"partial", "pending"}:
@@ -276,6 +294,26 @@ class SnapshotOperationsMixin:
             **({"filters": [{"field": f.field, "operator": f.operator, "value": f.value} for f in view_request.filters]} if view_request.filters else {}),
         }
 
+    def _arrival_location(self, state: SurfaceState, page: Page, edges: list[NavigationEdge]) -> dict[str, Any]:
+        current_ids = {item.id for item in page.elements if item.current}
+        labels = dict.fromkeys([
+            *infer_breadcrumb(page, edges),
+            *(edge.label for edge in edges if edge.element_id in current_ids and edge.kind in {"tab", "tree", "menu", "link"}),
+        ])
+        breadcrumb = bounded_receipt_labels(labels, 6, 100)
+        if breadcrumb:
+            return {"breadcrumb": breadcrumb}
+        heading = next((item.text for item in page.elements if item.text and (item.tag == "h1" or item.role == "heading")), "")
+        if not heading:
+            read_heading = getattr(self._adapter(state), "arrival_heading", None)
+            if read_heading is not None:
+                try:
+                    heading = read_heading(state.id)
+                except AdapterError:
+                    pass
+        label = receipt_label(heading, 80)
+        return {"heading": label} if label else {}
+
     def _open_receipt(self, state: SurfaceState, result: NavigationResult, destination: Destination, view_request: Any) -> dict[str, Any]:
         page = result.page
         edges = navigation_edges(page, state)
@@ -284,12 +322,12 @@ class SnapshotOperationsMixin:
         self.views.remember_handles(state, page, "")
         collection, first_row = self._collection_receipt(state, page, destination)
         status = result.status
-        if status == "arrived" and collection is not None and not collection.get("ready"):
+        if status == "arrived" and collection is not None and not collection.get("ready", True):
             status = "pending"
         data = {
             "status": status,
             "identity": self._surface_identity(state, page),
-            "breadcrumb": [edge.label for edge in edges if edge.selected is True],
+            "breadcrumb": [], **self._arrival_location(state, page, edges),
             "selected_tab": next((edge.label for edge in edges if edge.kind == "tab" and edge.selected is True), None),
             "normalized_destination": {"path": list(destination.path), "kind": destination.kind},
             "normalized_view": self._normalized_open_view(view_request),
@@ -415,6 +453,13 @@ class SnapshotOperationsMixin:
         if op in REF_ACTION_KEYS:
             raise ServerError("invalid_argument", f"act operation {op!r} requires a ref from the latest snapshot")
         state = self._resolve_surface(action.get("surface"))
+        if op == "click_at" and action.get("revision") is not None:
+            # Coordinate tokens are revisioned: never silently substitute the latest revision for an
+            # explicit (possibly stale) screenshot revision the caller supplied.
+            revision = action["revision"]
+            if isinstance(revision, bool) or not isinstance(revision, int):
+                raise ServerError("invalid_argument", "revision must be the integer revision returned with the screenshot")
+            return clean, state.id, revision
         return clean, state.id, state.revision
 
     def _finish_act_receipt(self, out: dict[str, Any], clean: dict[str, Any], notes: list[dict[str, Any]], detail: str) -> dict[str, Any]:
@@ -431,8 +476,10 @@ class SnapshotOperationsMixin:
             out["data"] = compact_act_receipt(out["data"])
         return out
 
-    def act(self, action: dict[str, Any], detail: str = "full") -> dict[str, Any]:
+    def act(self, action: dict[str, Any] | list[dict[str, Any]], detail: str = "full") -> dict[str, Any]:
         def impl():
+            if isinstance(action, list):
+                return self._act_batch(action)
             effective_action, action_notes = self._effective_action(action)
             clean, surface_id, revision = self._action_target(effective_action)
             out = self._act_target(surface_id, revision, clean)
@@ -488,17 +535,18 @@ class SnapshotOperationsMixin:
 
     # ---- read_rows ----------------------------------------------------------------------
 
-    def _read_rows_sql(self, state: Any, sql_plan: tuple[str, dict[str, Any], str], scope: str | None, max_pages: int, cursor: str | None) -> tuple[dict[str, Any], dict[str, Any]]:
+    def _read_rows_sql(self, state: Any, sql_plan: tuple[str, dict[str, Any], str], scope: str | None, max_pages: int, cursor: str | None, detail: str, static_max_pages: int | None, max_pages_explicit: bool) -> tuple[dict[str, Any], dict[str, Any]]:
         collection_id, normalized, sql_text = sql_plan
         normalized["scope"] = scope or "traverse"
         out = self.sql_query(
             state.id, collection_id, sql_text, normalized["scope"], max_pages,
             cursor=cursor, collection_match=normalized["collection_match"], subgoal=str(sql_plan[1].get("subgoal") or ""),
             population_time_budget_seconds=normalized.get("population_time_budget_seconds", DEFAULT_POPULATION_TIME_BUDGET_SECONDS),
+            detail=detail, use_static_index=True, static_max_pages=static_max_pages, max_pages_explicit=max_pages_explicit,
         )
         return out, normalized
 
-    def _read_rows_structured(self, state: Any, page: Any, request: dict[str, Any], cursor: str | None, max_pages: int) -> tuple[dict[str, Any], dict[str, Any]]:
+    def _read_rows_structured(self, state: Any, page: Any, request: dict[str, Any], cursor: str | None, max_pages: int, detail: str, static_max_pages: int | None, max_pages_explicit: bool) -> tuple[dict[str, Any], dict[str, Any]]:
         plan_request = {key: request.get(key) for key in ("collection", "columns", "where", "group_by", "measures", "sort", "limit", "scope")}
         collection_id, normalized = normalize_read_rows_plan(page, state=state, **plan_request)
         plan = [normalized[key] for key in ("columns", "where", "group_by", "measures", "sort", "limit", "scope")]
@@ -508,12 +556,16 @@ class SnapshotOperationsMixin:
             state.id, collection_id, *plan, cursor, max_pages,
             collection_match=normalized["collection_match"], subgoal=str(request.get("subgoal") or ""),
             population_time_budget_seconds=request.get("population_time_budget_seconds", DEFAULT_POPULATION_TIME_BUDGET_SECONDS),
+            detail=detail, use_static_index=True, static_max_pages=static_max_pages, max_pages_explicit=max_pages_explicit,
         )
         return out, normalized
 
-    def _execute_read_rows(self, state: Any, page: Any, request: dict[str, Any], cursor: str | None, max_pages: int) -> tuple[dict[str, Any], dict[str, Any]]:
+    def _execute_read_rows(self, state: Any, page: Any, request: dict[str, Any], cursor: str | None, max_pages: int | None) -> tuple[dict[str, Any], dict[str, Any]]:
         notes = []
         normalized_max_pages = normalize_max_pages(max_pages, notes)
+        max_pages_explicit = normalized_max_pages is not None
+        effective_max_pages = normalized_max_pages if max_pages_explicit else DEFAULT_TRAVERSE_MAX_PAGES
+        static_max_pages = normalized_max_pages if max_pages_explicit else None
         sql_plan = self._sql_read_plan(
             page, state, request["collection"], request.get("columns"), request.get("where"), request.get("group_by"),
             request.get("measures"), request.get("sort"), request.get("limit"), request.get("scope"), request.get("sql"),
@@ -524,10 +576,11 @@ class SnapshotOperationsMixin:
             sql_plan[1]["population_time_budget_seconds"] = request.get(
                 "population_time_budget_seconds", DEFAULT_POPULATION_TIME_BUDGET_SECONDS,
             )
+        detail = str(request.get("detail") or "compact")
         if sql_plan is not None:
-            out, normalized = self._read_rows_sql(state, sql_plan, request.get("scope"), normalized_max_pages, cursor)
+            out, normalized = self._read_rows_sql(state, sql_plan, request.get("scope"), effective_max_pages, cursor, detail, static_max_pages, max_pages_explicit)
         else:
-            out, normalized = self._read_rows_structured(state, page, request, cursor, normalized_max_pages)
+            out, normalized = self._read_rows_structured(state, page, request, cursor, effective_max_pages, detail, static_max_pages, max_pages_explicit)
         if notes:
             normalized["interpreted_as"] = [*notes, *normalized.get("interpreted_as", [])]
         return out, normalized
@@ -556,20 +609,21 @@ class SnapshotOperationsMixin:
         limit: int | None = None,
         scope: str | None = None,
         cursor: str | None = None,
-        max_pages: int = DEFAULT_TRAVERSE_MAX_PAGES,
+        max_pages: int | None = None,
         sql: str | None = None,
         subgoal: str | None = None,
         population_time_budget_seconds: float = DEFAULT_POPULATION_TIME_BUDGET_SECONDS,
+        detail: str = "compact",
     ) -> dict[str, Any]:
         arguments = {"collection": collection, "surface": surface, "columns": columns, "where": where, "group_by": group_by,
                      "measures": measures, "sort": sort, "limit": limit, "scope": scope, "cursor": cursor, "max_pages": max_pages, "sql": sql,
-                     "subgoal": subgoal, "population_time_budget_seconds": population_time_budget_seconds}
+                     "subgoal": subgoal, "population_time_budget_seconds": population_time_budget_seconds, "detail": detail}
 
         def impl():
             state = self._resolve_surface(surface)
             page = self._extract(state)
             self.views.remember_handles(state, page, "")
-            request = {key: arguments[key] for key in ("collection", "columns", "where", "group_by", "measures", "sort", "limit", "scope", "sql", "subgoal", "population_time_budget_seconds")}
+            request = {key: arguments[key] for key in ("collection", "columns", "where", "group_by", "measures", "sort", "limit", "scope", "sql", "subgoal", "population_time_budget_seconds", "detail")}
             out, normalized = self._execute_read_rows(state, page, request, cursor, max_pages)
             if "error" in out:
                 out["error"] = enrich_error_payload(out["error"], tool="read_rows", arguments=arguments)

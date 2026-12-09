@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import json
+import math
 from collections.abc import Iterable
 from dataclasses import replace
 from typing import Any
@@ -14,7 +16,7 @@ from grounder_tool.rankers import ExactRanker, Ranker
 from grounder_tool.server.actions import action_alternatives, REF_ACTION_KEYS, normalise_action
 from grounder_tool.server.answer_format import analyze_collection, compact_answer_format, result_row_keys
 from grounder_tool.server.answer_notes import answer_format_notes
-from grounder_tool.server.adapter import AdapterError, SurfaceAdapter
+from grounder_tool.server.adapter import AdapterError, DesktopAdapter, SurfaceAdapter
 from grounder_tool.server.binder import BINDER_ROW_BATCH, Binder, BindingRequest, GoalContext, compact_binding, merge_binding_results
 from grounder_tool.server.collection_identity import remember_collection_aliases
 from grounder_tool.server.code_mode import run_script
@@ -23,27 +25,38 @@ from grounder_tool.server.snapshot import compact_post_state
 from grounder_tool.server.snapshot_first import SnapshotOperationsMixin
 from grounder_tool.server.population_cache import StaticPopulationCache
 from grounder_tool.server.query_api import QueryOperationsMixin
+from grounder_tool.server.receipts import receipt_headers
+from grounder_tool.server.semantic import navigation_edges
 from grounder_tool.server.diff import diff_pages
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.find import FindService
 from grounder_tool.server.form_fill import resolve_fill_fields
 from grounder_tool.server.refs import (
     SurfaceState,
+    parse_ref,
     ref_for_element,
     commit_page,
     fingerprint_page,
     stale_recovery,
     validate_ref,
 )
+from grounder_tool.server.row_actions import action_needs_row_resolution
 from grounder_tool.server.recovery import enrich_error_payload
+from grounder_tool.server.relevance_oracle import RelevanceOracle
 from grounder_tool.server.redaction import Safety
 from grounder_tool.server.safety import SafetyPolicy
 from grounder_tool.server.serialization import jsonable
 from grounder_tool.server.traverse import CursorStore
 from grounder_tool.server.view import ViewService
+from grounder_tool.server.visual import crop_viewport_png, desktop_image_data, prepare_mcp_image, validate_mcp_max_side
 from grounder_tool.server.waitops import normalise_predicate, wait_match
 from grounder_tool.server.waits import wait_until
 
+
+# axdump error codes thrown before the action is performed; they can never mean "outcome unknown".
+PRE_DISPATCH_FAILURE_CODES = {"stale_ref", "invalid_bounds", "disabled"}
+# Operations whose effect is a structural tree change; batch deferral is disabled for them.
+BATCH_STRUCTURE_MUTATING_OPS = {"expand", "menu", "select"}
 
 class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     """Orchestrate adapter surfaces, revisions, actions, typed queries and terminal results."""
@@ -63,6 +76,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         binder: Binder | None = None,
         session_context: GoalContext | None = None,
         answer_format: bool = False,
+        relevance_oracle: RelevanceOracle | None = None,
     ) -> None:
         if hasattr(adapters, "extract"):
             adapters = [adapters]  # type: ignore[list-item]
@@ -75,6 +89,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self.allowed_schemes = set(allowed_schemes)
         self.instrument_timing = instrument_timing
         self.edge_ranker = edge_ranker
+        self.relevance_oracle = relevance_oracle
         self.code_timeout_seconds = None if code_timeout_seconds is None else float(code_timeout_seconds)
         self.states: dict[str, SurfaceState] = {}
         self.cursors = CursorStore(max_size=max_cursors)
@@ -223,7 +238,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 info["adapter"] = adapter.name
                 out.append(info)
                 if sid not in self.states:
-                    self.states[sid] = SurfaceState(sid, adapter.name, str(info.get("kind", "surface")))
+                    self.states[sid] = SurfaceState(
+                        sid, adapter.name, str(info.get("kind", "surface")), relevance_oracle=self.relevance_oracle,
+                    )
         return out
 
     def _state(self, surface: str) -> SurfaceState:
@@ -292,6 +309,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             surface_info = next((item for item in self._sync_surfaces() if item["id"] == sid), {"id": sid})
             page = state.page
             destination = {"title": page.title if page else surface_info.get("title", ""), "url": page.url if page else surface_info.get("url", "")}
+            if page is not None:
+                destination.update(self._arrival_location(state, page, navigation_edges(page, state)))
+                if headers := receipt_headers(next(iter(page.collections), None)):
+                    destination["headers"] = headers
             return self._envelope(sid, state.revision, "open", {"surface": surface_info, "destination": destination, "view": view})
 
         return self._call("", impl)
@@ -313,6 +334,141 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             return self._envelope(surface, state.revision, "find", data)
 
         return self._call(surface, impl)
+
+    # ---- visual reads -----------------------------------------------------------------
+
+    def _visual_target(self, surface: str | None, ref: str | None, capability: str):
+        """Resolve one surface plus optional ref crop target for a visual read.
+
+        Reads never use the action ref validation: cropping a disabled or otherwise non-actionable element
+        is legitimate. The ref must still be a live member of the current committed revision.
+        """
+        ref_surface = None
+        node = None
+        if ref:
+            ref_surface, ref_revision, node = parse_ref(str(ref))
+        else:
+            ref_revision = None
+        if surface and ref_surface and str(surface) != ref_surface:
+            raise ServerError("wrong_surface", f"reference {ref!r} belongs to {ref_surface}, not {surface}")
+        state = self._resolve_surface(surface or ref_surface)
+        adapter = self._adapter(state)
+        if not adapter.capabilities.get(capability):
+            raise ServerError("unsupported", f"adapter {adapter.name} does not implement {capability}")
+        self._extract(state)
+        if ref:
+            if ref_revision != state.revision or str(ref) not in state.refs:
+                raise ServerError(
+                    "stale_ref",
+                    f"reference {ref!r} is not part of the current revision {state.revision}",
+                    {"action": "capture a fresh snapshot and use a fresh ref"},
+                )
+        return state, adapter, node
+
+    def _capture_visual(self, state: SurfaceState, adapter: SurfaceAdapter, node: str | None) -> tuple[bytes, dict[str, Any]]:
+        """Capture one full viewport/window or ref crop, burning prior coordinate authority first."""
+        # Invalidate any previous coordinate token before attempting the next capture, including crops:
+        # a crop after a full capture at the same revision must not retain coordinate authority.
+        state.image_revision = None
+        state.image_frame = None
+        if isinstance(adapter, DesktopAdapter):
+            return adapter.screenshot(state.id, node)
+        png, frame = adapter.screenshot(state.id)
+        if node is None:
+            return png, frame
+        element = next((item for item in (state.page.elements if state.page else []) if item.node_id == node), None)
+        if element is None or len(element.abs_box) != 4:
+            raise ServerError("stale_ref", "the crop target is not part of the current extraction")
+        scroll = frame.get("scroll") if isinstance(frame.get("scroll"), list) and len(frame["scroll"]) == 2 else [0.0, 0.0]
+        crop = [
+            float(element.abs_box[0]) - float(scroll[0]),
+            float(element.abs_box[1]) - float(scroll[1]),
+            float(element.abs_box[2]),
+            float(element.abs_box[3]),
+        ]
+        return crop_viewport_png(png, frame, crop)
+
+    def screenshot(self, surface: str | None = None, ref: str | None = None, inline: bool = False) -> dict[str, Any]:
+        def impl():
+            state, adapter, node = self._visual_target(surface, ref, "screenshot")
+            full_window = node is None
+            png, frame = self._capture_visual(state, adapter, node)
+            if isinstance(adapter, DesktopAdapter):
+                data = desktop_image_data(adapter, png, frame, inline=bool(inline))
+            else:
+                data = {
+                    "view": "image",
+                    "mime_type": "image/png",
+                    "image_base64": base64.b64encode(png).decode("ascii"),
+                    "coordinate_frame": frame,
+                }
+            data["revision"] = state.revision
+            if full_window and isinstance(adapter, DesktopAdapter):
+                state.image_revision = state.revision
+                state.image_frame = frame
+            return self._envelope(state.id, state.revision, "screenshot", data)
+
+        return self._call(str(surface or ""), impl, tool="screenshot", arguments={"surface": surface, "ref": ref, "inline": inline})
+
+    def screenshot_image(self, surface: str | None = None, ref: str | None = None, max_side: int = 1280):
+        """Capture and compress one visual read for MCP ImageContent.
+
+        Success returns `(envelope, image_bytes, mime_type)`; failure returns the ordinary error envelope.
+        The coordinate token is minted only after compression succeeds, so it always denotes an image the
+        client actually received.
+        """
+        def impl():
+            validate_mcp_max_side(max_side)
+            state, adapter, node = self._visual_target(surface, ref, "screenshot")
+            full_window = node is None
+            png, frame = self._capture_visual(state, adapter, node)
+            image, mime_type, visual = prepare_mcp_image(png, frame, max_side=max_side)
+            coordinate_frame = visual["coordinate_frame"]
+            public_frame = dict(coordinate_frame)
+            public_frame.pop("image_size", None)
+            units = coordinate_frame.get("units", "viewport units")
+            if not isinstance(adapter, DesktopAdapter):
+                coordinate_use = "visual read only; act with refs"
+            elif not self.safety_policy.allow_desktop_click_at:
+                coordinate_use = "visual read only; desktop click_at is disabled by policy"
+            elif not full_window:
+                coordinate_use = "cropped element read; does not authorize click_at (take a full screenshot for click_at)"
+            else:
+                coordinate_use = f"click_at uses {units} within coordinate_frame.viewport; divide image pixels by image.scale"
+            data = {
+                "view": "image",
+                "revision": state.revision,
+                "coordinate_frame": public_frame,
+                "image": visual["image"],
+                "coordinate_use": coordinate_use,
+            }
+            if full_window and isinstance(adapter, DesktopAdapter):
+                state.image_revision = state.revision
+                state.image_frame = coordinate_frame
+            return self._envelope(state.id, state.revision, "screenshot", data), image, mime_type
+
+        return self._call(
+            str(surface or ""), impl, tool="screenshot",
+            arguments={"surface": surface, "ref": ref, "max_side": max_side},
+        )
+
+    def ocr(self, surface: str | None = None, ref: str | None = None) -> dict[str, Any]:
+        def impl():
+            state, adapter, node = self._visual_target(surface, ref, "ocr")
+            if not isinstance(adapter, DesktopAdapter):
+                raise ServerError("unsupported", f"adapter {adapter.name} does not implement ocr")
+            # OCR performs its own capture. Treat a full-window OCR read exactly like the screenshot whose
+            # coordinates it returns; a crop still never authorizes coordinates.
+            state.image_revision = None
+            state.image_frame = None
+            data = adapter.ocr(state.id, node)
+            frame = data.get("coordinate_frame") if isinstance(data, dict) else None
+            if node is None and isinstance(frame, dict) and frame.get("scope") == "window":
+                state.image_revision = state.revision
+                state.image_frame = frame
+            return self._envelope(state.id, state.revision, "ocr", data)
+
+        return self._call(str(surface or ""), impl, tool="ocr", arguments={"surface": surface, "ref": ref})
 
     # ---- actions ----------------------------------------------------------------------
 
@@ -371,6 +527,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         adapter: SurfaceAdapter,
         before_page: Page,
         spec: dict[str, Any],
+        *,
+        strict_refs: bool = False,
     ) -> tuple[dict[str, Any], str | None, dict[str, Any] | None]:
         node = None
         resolution = None
@@ -381,6 +539,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 adapter,
                 spec["fields"],
                 lambda stale: self._stale_recovery(state, stale),
+                strict=strict_refs,
             )
             spec = dict(spec)
             spec["fields"] = resolved_fields
@@ -390,6 +549,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 adapter,
                 str(spec["ref"]),
                 lambda stale: self._stale_recovery(state, stale),
+                strict=strict_refs,
             )
             if resolution.get("re_resolved"):
                 spec = dict(spec)
@@ -401,21 +561,65 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
     @staticmethod
     def _validate_click_at(state: SurfaceState, revision: int, spec: dict[str, Any]) -> None:
+        if state.revision != revision:
+            raise ServerError(
+                "stale_revision",
+                f"revision {revision} is stale; current revision is {state.revision}",
+                {"action": "capture a fresh image and click within that revision"},
+            )
         if state.image_revision != revision:
             raise ServerError(
                 "unsupported",
-                "coordinate actions require the revision returned by observe(view=image)",
+                "coordinate actions require the revision returned by a full image capture",
                 {"action": "capture a fresh image and click within that revision"},
             )
         frame = state.image_frame or {}
         viewport = frame.get("viewport") or []
-        x, y = float(spec["x"]), float(spec["y"])
-        if len(viewport) == 2 and not (0 <= x < float(viewport[0]) and 0 <= y < float(viewport[1])):
+        if not isinstance(viewport, list) or len(viewport) != 2 or any(isinstance(item, bool) for item in viewport):
+            raise ServerError("invalid_bounds", "the image coordinate frame has no valid positive viewport")
+        try:
+            viewport_width, viewport_height = float(viewport[0]), float(viewport[1])
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ServerError("invalid_bounds", "the image coordinate frame has no valid positive viewport") from exc
+        if not math.isfinite(viewport_width) or not math.isfinite(viewport_height) or viewport_width <= 0 or viewport_height <= 0:
+            raise ServerError("invalid_bounds", "the image coordinate frame has no valid positive viewport")
+        try:
+            x, y = float(spec["x"]), float(spec["y"])
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ServerError("invalid_bounds", "click_at coordinates must be finite numbers") from exc
+        if not math.isfinite(x) or not math.isfinite(y):
+            raise ServerError("invalid_bounds", "click_at coordinates must be finite numbers")
+        if not (0 <= x < viewport_width and 0 <= y < viewport_height):
             raise ServerError(
                 "invalid_bounds",
                 f"coordinates ({x:g}, {y:g}) are outside the image viewport {viewport}",
                 {"action": "capture a fresh image and choose coordinates inside its viewport"},
             )
+        # One coordinate attempt per full image, whether adapter validation or dispatch later fails.
+        state.image_frame = None
+        state.image_revision = None
+
+    def _validate_desktop_click_at(self, state: SurfaceState, revision: int, spec: dict[str, Any]) -> None:
+        """One-shot coordinate token: policy first, exact current revision, full-window frame, then geometry."""
+        if not self.safety_policy.allow_desktop_click_at:
+            raise ServerError("risky_action", "desktop click_at is disabled by policy")
+        if state.revision != revision:
+            raise ServerError(
+                "stale_revision",
+                f"revision {revision} is stale; current revision is {state.revision}",
+                {"action": "capture a fresh screenshot and click within that revision"},
+            )
+        frame = state.image_frame or {}
+        if frame.get("scope") != "window":
+            raise ServerError(
+                "invalid_argument",
+                "desktop click_at requires the coordinate frame of a full-window screenshot; cropped reads never authorize coordinates",
+                {"action": "capture a full-window screenshot and click within that revision"},
+            )
+        if spec.get("app") or spec.get("target_app"):
+            raise ServerError("invalid_argument", "click_at does not accept app overrides; act on the captured window's own surface")
+        self._validate_click_at(state, revision, spec)
+        spec["_coordinate_frame"] = dict(frame)
 
     def _validate_action_target(self, spec: dict[str, Any], resolution: dict[str, Any] | None) -> None:
         if spec["op"] == "click" and resolution is not None:
@@ -440,21 +644,71 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     if target_resolution and target_resolution.get("password"):
                         self.safety.remember(str(item.get("text", "")))
 
-    def _prepare_action(self, surface: str, revision: int, action: dict[str, Any]):
+    @staticmethod
+    def _cached_action_node(
+        state: SurfaceState,
+        adapter: SurfaceAdapter,
+        spec: dict[str, Any],
+        revision: int,
+    ) -> str | None:
+        """Return the node whose native cached-element validation can replace a pre-action full extraction.
+
+        This fast path is deliberately narrow: one explicit ref, the exact committed revision, and a live
+        AX cache generation exported by the same snapshot. Anything else uses the conservative extraction path.
+        """
+        if spec.get("op") == "fill" or not isinstance(spec.get("ref"), str):
+            return None
+        ref = str(spec["ref"])
+        try:
+            _surface, ref_revision, node = parse_ref(ref, state)
+        except ServerError:
+            return None
+        if ref_revision != revision or revision != state.revision or ref not in state.refs:
+            return None
+        available = getattr(adapter, "cached_action_available", None)
+        if callable(available) and available(state.id, node):
+            return node
+        return None
+
+    def _prepare_action(
+        self,
+        surface: str,
+        revision: int,
+        action: dict[str, Any],
+        *,
+        strict_refs: bool = False,
+        window_identity: tuple[str, str] | None = None,
+        use_cache: bool = True,
+    ):
         state = self._state(surface)
         spec = normalise_action(action)
         self._validate_revision_type(revision)
         adapter = self._adapter(state)
-        before_page = self._refresh_action_page(state, adapter)
+        cached_node = self._cached_action_node(state, adapter, spec, revision) if use_cache else None
+        if cached_node is not None and state.page is not None:
+            before_page = state.page
+        else:
+            before_page = self._refresh_action_page(state, adapter)
+        if window_identity is not None and (before_page.url, before_page.title) != window_identity:
+            raise ServerError(
+                "stale_ref",
+                "the surface window changed since the batch started",
+                {"action": "capture a fresh snapshot before continuing", "dispatched": False},
+            )
         self._validate_committed_revision(revision, state)
+        # Coordinate validation runs before the generic capability check so a policy-disabled
+        # click_at reports risky_action rather than a bare unsupported.
+        desktop_click_at = spec["op"] == "click_at" and isinstance(adapter, DesktopAdapter)
+        if spec["op"] == "click_at" and not desktop_click_at:
+            raise ServerError("unsupported", "click_at is desktop-only; use a ref from snapshot/find")
+        if desktop_click_at:
+            self._validate_desktop_click_at(state, revision, spec)
         if not adapter.capabilities.get(spec["op"]):
             raise ServerError("unsupported", f"adapter {adapter.name} does not implement {spec['op']}")
-        spec, node, resolution = self._resolve_action_target(state, adapter, before_page, spec)
-        if spec["op"] == "click_at":
-            self._validate_click_at(state, revision, spec)
+        spec, node, resolution = self._resolve_action_target(state, adapter, before_page, spec, strict_refs=strict_refs)
         self._validate_action_target(spec, resolution)
         self._remember_action_secrets(state, adapter, spec, resolution)
-        return state, spec, before_page, adapter, node, resolution
+        return state, spec, before_page, adapter, node, resolution, cached_node is not None
 
     @staticmethod
     def _selected_elements(state: SurfaceState, page: Page) -> list[dict[str, Any]]:
@@ -514,9 +768,22 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     ) -> dict[str, Any]:
         op = spec["op"]
         failure_key = self._failure_key(state, spec, node)
+        # Any action that reaches dispatch invalidates prior image-coordinate authority, even if the
+        # adapter then reports an unknown/failed outcome.
+        state.image_revision = None
+        state.image_frame = None
         try:
             outcome = adapter.dispatch(state.id, spec, node)
         except AdapterError as exc:
+            if exc.code in PRE_DISPATCH_FAILURE_CODES and getattr(exc, "pre_dispatch", False):
+                # The helper tagged this as raised before any mutation: the action deterministically
+                # did not dispatch, so this is a validation failure, not an unknown outcome. Mid-action
+                # failures (partial fills, menu traversal) never carry the flag and stay unknown.
+                raise ServerError(
+                    exc.code, exc.detail,
+                    {"dispatched": False, "pre_dispatch": True,
+                     "action": "capture a fresh snapshot and retry with a current ref"},
+                ) from exc
             previous = self._action_failures.get(failure_key)
             count = int((previous or {}).get("count", 0)) + 1
             self._action_failures[failure_key] = {"code": exc.code, "count": count}
@@ -561,10 +828,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             return None, False, self._envelope(surface, state.revision, "act", data)
 
     @staticmethod
-    def _action_readback(adapter: SurfaceAdapter, state: SurfaceState, node: str | None, surface_closed: bool) -> dict[str, Any]:
+    def _action_readback(adapter: SurfaceAdapter, state: SurfaceState, node: str | None, page: Page, surface_closed: bool) -> dict[str, Any]:
         readback: dict[str, Any] = {}
         if node and not surface_closed:
-            now = adapter.resolve(state.id, node)
+            now = adapter.resolve_page(page, node) if isinstance(adapter, DesktopAdapter) else adapter.resolve(state.id, node)
             if now:
                 for key in ("checked", "selected", "expanded", "value", "enabled"):
                     if now.get(key) is not None and not (key == "value" and now.get("password")):
@@ -592,7 +859,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             "title": page.title,
             "record_diff": record_diff,
             "change_hint": "records changed" if record_diff["changed"] else "same revision content; no record changes observed",
-            "readback": self._action_readback(adapter, state, node, surface_closed),
+            "readback": self._action_readback(adapter, state, node, page, surface_closed),
             "selected_elements": self._selected_elements(state, page),
             "view": text,
             "view_tokens": tokens,
@@ -657,30 +924,269 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         data["post_state"] = compact_post_state(state, page, before_page)
         return data
 
-    def _act_target(self, surface: str, revision: int, action: dict[str, Any]) -> dict[str, Any]:
-        def impl():
-            try:
-                state, spec, before_page, adapter, node, resolution = self._prepare_action(surface, revision, action)
-            except ServerError as exc:
-                undispatched = self._undispatched_error(exc)
-                raise self._record_validation_failure(surface, revision, action, undispatched) from exc
-            except AdapterError as exc:
-                raise ServerError(exc.code, exc.detail, {"dispatched": False}) from exc
+    def _execute_action(
+        self,
+        surface: str,
+        revision: int,
+        action: dict[str, Any],
+        *,
+        step: dict[str, Any] | None = None,
+        window_identity: tuple[str, str] | None = None,
+        use_cache: bool = True,
+    ) -> dict[str, Any]:
+        """Run one preflight/dispatch/post-extract cycle. `step` marks compact batch execution: strict ref
+        validation, internal before/after metadata capture, and a compact settled receipt without the
+        per-step diff/view the full single-action receipt carries."""
+        try:
+            state, spec, before_page, adapter, node, resolution, used_cached = self._prepare_action(
+                surface, revision, action, strict_refs=step is not None, window_identity=window_identity,
+                use_cache=use_cache,
+            )
+        except ServerError as exc:
+            undispatched = self._undispatched_error(exc)
+            raise self._record_validation_failure(surface, revision, action, undispatched) from exc
+        except AdapterError as exc:
+            raise ServerError(exc.code, exc.detail, {"dispatched": False}) from exc
+        if step is not None:
+            step["before"] = before_page
+            step["dispatch_started"] = True
+        try:
             outcome = self._dispatch_with_failure_accounting(state, adapter, spec, node, resolution)
-            self._action_failures.pop(self._validation_failure_key(surface, revision, action), None)
+        except ServerError as exc:
+            if (used_cached and exc.code in PRE_DISPATCH_FAILURE_CODES
+                    and isinstance(exc.recovery, dict) and exc.recovery.get("pre_dispatch") is True):
+                # The cached fast path skipped the pre-action extraction, so a deterministic pre-dispatch
+                # failure never got the normal transparent re-resolution. Retry once through the
+                # conservative path: fresh extraction, strict target resolution, one dispatch.
+                if step is not None:
+                    step["dispatch_started"] = False
+                return self._execute_action(
+                    surface, revision, action, step=step, window_identity=window_identity, use_cache=False,
+                )
+            raise
+        self._action_failures.pop(self._validation_failure_key(surface, revision, action), None)
+        # Structure-mutating operations (opening menus, expanding disclosures, selecting rows) change the
+        # tree later steps validate against, so they keep strict per-step extraction.
+        defer_extract = (
+            step is not None
+            and outcome.get("window_changed") is False
+            and outcome.get("window_open") is not False
+            and spec["op"] not in BATCH_STRUCTURE_MUTATING_OPS
+        )
+        if defer_extract:
+            # Native batch dispatch has just validated the exact target and reported the bound window unchanged.
+            # Keep the committed page in place and let the batch perform one authoritative extraction at its end.
+            page = state.page or before_page
+            surface_closed = False
+            pending = None
+            step["deferred_extract"] = True
+        else:
             page, surface_closed, pending = self._post_dispatch_page(surface, state, before_page, spec["op"])
-            if pending is not None:
-                return pending
-            data = self._act_receipt(state, adapter, spec, node, before_page, page, outcome, surface_closed)
-            if resolution and resolution.get("re_resolved"):
-                data["resolution"] = {
-                    "re_resolved": True,
-                    "identity_match": resolution.get("identity_match"),
-                    "original_ref": resolution.get("original_ref"),
-                }
+        if step is not None:
+            step["before_meta"] = outcome.get("before", {})
+            step["after_meta"] = outcome.get("after", {})
+        if pending is not None:
+            return pending
+        if step is not None:
+            data = {
+                "status": "settled",
+                "action": spec["op"],
+                "dispatched": True,
+                "surface_closed": surface_closed,
+            }
+            if step.get("deferred_extract"):
+                # No post-action extraction happened for this step, so there is no committed page to
+                # read back; reporting pre-action state here would masquerade as a live readback.
+                data["readback_deferred"] = True
+            else:
+                data["readback"] = self._action_readback(adapter, state, node, page, surface_closed)
+            self._add_outcome_receipts(data, outcome, spec, node)
             return self._envelope(surface, state.revision, "act", data)
+        data = self._act_receipt(state, adapter, spec, node, before_page, page, outcome, surface_closed)
+        if resolution and resolution.get("re_resolved"):
+            data["resolution"] = {
+                "re_resolved": True,
+                "identity_match": resolution.get("identity_match"),
+                "original_ref": resolution.get("original_ref"),
+            }
+        return self._envelope(surface, state.revision, "act", data)
 
-        return self._call(surface, impl, tool="act", arguments={"action": action})
+    def _act_target(self, surface: str, revision: int, action: dict[str, Any]) -> dict[str, Any]:
+        return self._call(
+            surface,
+            lambda: self._execute_action(surface, revision, action),
+            tool="act",
+            arguments={"action": action},
+        )
+
+    def _batch_step_route(
+        self,
+        raw: dict[str, Any],
+        pinned_surface: str | None,
+        index: int,
+    ) -> tuple[str, int, dict[str, Any]]:
+        """Canonicalize one batch step and decide its surface/revision at step time.
+
+        Steps are pinned to the first step's surface: ref-less later steps without an explicit surface
+        inherit it instead of recomputing active focus, and any step resolving elsewhere is a wrong_surface
+        step error before dispatch.
+        """
+        if action_needs_row_resolution(raw):
+            raise ServerError(
+                "invalid_argument",
+                "row-scoped shorthand is not supported in action batches; use a ref from a snapshot for each target",
+            )
+        clean = normalise_action({key: value for key, value in raw.items() if key not in {"surface", "revision"}})
+        if clean.get("app") or clean.get("target_app"):
+            raise ServerError(
+                "invalid_argument",
+                "explicit app/target_app routing is not supported in action batches; perform cross-app actions as individual actions",
+            )
+        if clean.get("op") == "fill":
+            fields = clean.get("fields") or []
+            if any(not isinstance(item, dict) or not item.get("ref") for item in fields):
+                raise ServerError(
+                    "invalid_argument",
+                    "batch fill fields must each name a ref; use a ref from a snapshot for each target",
+                )
+        routed = dict(clean)
+        for key in ("surface", "revision"):
+            if raw.get(key) is not None:
+                routed[key] = raw[key]
+        if routed.get("surface") is None:
+            first_field = (clean.get("fields") or [{}])[0] if clean.get("op") == "fill" else {}
+            if isinstance(first_field, dict) and first_field.get("ref"):
+                field_surface, _field_revision, _field_node = parse_ref(str(first_field["ref"]))
+                routed["surface"] = field_surface
+            elif pinned_surface is not None:
+                routed["surface"] = pinned_surface
+        _payload, surface_id, revision = self._action_target(routed)
+        if pinned_surface is not None and surface_id != pinned_surface:
+            raise ServerError(
+                "wrong_surface",
+                f"batch step {index} targets surface {surface_id!r} but the batch is pinned to {pinned_surface!r}",
+            )
+        return surface_id, revision, clean
+
+    def _act_batch(self, actions: list[dict[str, Any]]) -> dict[str, Any]:
+        """Run an ordered batch of 1-16 actions on one pinned surface, stopping at the first failure or
+        target change. Steps validate refs strictly: a batch never rebinds to a lookalike element."""
+        if not 1 <= len(actions) <= 16 or any(not isinstance(item, dict) for item in actions):
+            raise ServerError("invalid_argument", "action list must contain 1 to 16 action objects")
+
+        steps: list[dict[str, Any]] = []
+        pinned_surface: str | None = None
+        identity: tuple[str, str] | None = None
+        first_before: Page | None = None
+        first_before_meta: dict[str, Any] | None = None
+        last_after_meta: dict[str, Any] | None = None
+        initial_page: Page | None = None
+        stopped_at: int | None = None
+        diff_complete = True
+        deferred_extract = False
+        final_extraction_error: dict[str, str] | None = None
+
+        for index, raw in enumerate(actions):
+            details: dict[str, Any] = {}
+            routing: dict[str, Any] = {}
+
+            def run_step(raw=raw, index=index, details=details, routing=routing):
+                surface_id, revision, clean = self._batch_step_route(raw, pinned_surface, index)
+                routing["surface"] = surface_id
+                if index == 0:
+                    state = self.states.get(surface_id)
+                    routing["initial_page"] = state.page if state is not None else None
+                return self._execute_action(
+                    surface_id, revision, clean, step=details,
+                    window_identity=identity if index > 0 else None,
+                )
+
+            out = self._call(pinned_surface or "", run_step, tool="act", arguments={"action": raw})
+            if pinned_surface is None and routing.get("surface"):
+                pinned_surface = str(routing["surface"])
+                initial_page = routing.get("initial_page")
+
+            if "error" in out:
+                steps.append({
+                    "index": index,
+                    "revision": out.get("revision", 0),
+                    "status": "failed",
+                    "error": out["error"],
+                })
+                stopped_at = index
+                recovery = out["error"].get("recovery") if isinstance(out["error"], dict) else None
+                undispatched = isinstance(recovery, dict) and recovery.get("dispatched") is False
+                if not undispatched and details.get("dispatch_started"):
+                    diff_complete = False
+                break
+
+            data = out["data"]
+            steps.append({"index": index, "revision": out.get("revision", 0), **data})
+            if first_before is None and details.get("before") is not None:
+                first_before = details["before"]
+                first_before_meta = details.get("before_meta")
+            if details.get("after_meta") is not None:
+                last_after_meta = details["after_meta"]
+            deferred_extract = bool(details.get("deferred_extract"))
+            if index == 0 and identity is None and details.get("before") is not None:
+                before = details["before"]
+                identity = (before.url, before.title)
+
+            if data.get("result_pending") or data.get("status") == "sent_result_pending":
+                diff_complete = False
+                deferred_extract = False
+                stopped_at = index
+                break
+            verification = data.get("verification")
+            if isinstance(verification, dict) and (verification.get("ok") is False or verification.get("satisfied") is False):
+                stopped_at = index
+                break
+            receipts = data.get("field_receipts")
+            if isinstance(receipts, list) and any(isinstance(item, dict) and item.get("ok") is False for item in receipts):
+                stopped_at = index
+                break
+            if data.get("surface_closed"):
+                # The window is gone: a deferred final extraction would only be a redundant failing read.
+                deferred_extract = False
+                if index < len(actions) - 1:
+                    stopped_at = index
+                    break
+
+        if deferred_extract and pinned_surface:
+            state_for_extract = self.states.get(pinned_surface)
+            if state_for_extract is not None:
+                try:
+                    self._extract(state_for_extract)
+                except AdapterError as exc:
+                    diff_complete = False
+                    final_extraction_error = {"code": exc.code, "detail": exc.detail}
+
+        state = self.states.get(pinned_surface) if pinned_surface else None
+        last_committed = state.page if state is not None else None
+        base_page = first_before if first_before is not None else initial_page
+        final_diff = None
+        if base_page is not None and last_committed is not None:
+            final_diff = diff_pages(
+                base_page, last_committed, cap=8,
+                before_meta=first_before_meta, after_meta=last_after_meta,
+            )
+        data: dict[str, Any] = {
+            "status": "stopped" if stopped_at is not None else "completed",
+            "steps": steps,
+            "record_diff": final_diff,
+        }
+        if stopped_at is not None:
+            data["stopped_at"] = stopped_at
+        if not diff_complete:
+            data["diff_complete"] = False
+        if final_extraction_error is not None:
+            data["final_extraction_error"] = final_extraction_error
+        return self._envelope(
+            pinned_surface or "",
+            state.revision if state is not None else 0,
+            "act",
+            data,
+        )
 
     # ---- wait ----------------------------------------------------------------------------
 

@@ -7,7 +7,9 @@ from grounder_tool.server.actions import normalise_action
 from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.core import GrounderCore
 from grounder_tool.server import compat_v1
-from grounder_tool.server.refs import same_element_identity
+from grounder_tool.server.navigation import DestinationNavigator
+from grounder_tool.server.refs import SurfaceState, same_element_identity
+from grounder_tool.server.safety import SafetyPolicy
 
 
 class ActionAdapter:
@@ -79,6 +81,41 @@ def core_and_ref(adapter: ActionAdapter) -> tuple[GrounderCore, str, int]:
     assert "error" not in observed, observed
     revision = observed["revision"]
     return core, f"s-1:r{revision}:n1", revision
+
+
+def seed_image_authority(state: SurfaceState) -> None:
+    state.image_revision = state.revision
+    state.image_frame = {"scope": "window", "viewport": [100, 100]}
+
+
+def test_destination_navigation_dispatch_clears_coordinate_authority():
+    adapter = ActionAdapter(action_page(), action_page())
+    core, _ref, _revision = core_and_ref(adapter)
+    state = core.states["s-1"]
+    seed_image_authority(state)
+    navigator = DestinationNavigator(
+        extract=lambda current: current.page,
+        adapter_for=lambda current: adapter,
+        safety_policy=SafetyPolicy.default(),
+        allowed_schemes={"http", "https"},
+    )
+    navigator._dispatch_action(state, {"op": "click"}, "n1")
+    assert adapter.dispatch_count == 1
+    assert state.image_revision is None and state.image_frame is None
+    core.close()
+
+
+def test_query_pager_dispatch_clears_coordinate_authority():
+    adapter = ActionAdapter(action_page(), action_page())
+    core, _ref, _revision = core_and_ref(adapter)
+    state = core.states["s-1"]
+    seed_image_authority(state)
+    collection = Collection(id="grid-1", kind="grid", label="Rows", pager={"next_ref": 0})
+    assert state.page is not None
+    core._click_collection_control(state, state.page, collection, "next")
+    assert adapter.dispatch_count == 1
+    assert state.image_revision is None and state.image_frame is None
+    core.close()
 
 
 def test_invalid_revision_type_is_rejected_before_pre_action_refresh():

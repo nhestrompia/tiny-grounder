@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import dataclasses
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,6 +16,7 @@ from grounder.records import Cell, Collection, Element, Page, Row
 from grounder_tool.server.ax import AXAdapter
 from grounder_tool.server.core import GrounderCore
 from grounder_tool.server.refs import SurfaceState, commit_page
+from grounder_tool.server.safety import SafetyPolicy
 from grounder_tool.server.semantic import navigation_edges, semantic_collection_names
 from grounder_tool.server.web import WebAdapter
 from tests.test_server_mcp import SyncMCP, call
@@ -60,6 +62,11 @@ PRODUCT_HTML = """<!doctype html><title>Alpha Product</title><main><h1>Alpha Pro
 <section id="panel" hidden><table aria-label="Product reviews"><thead><tr><th>Review</th><th>Rating</th></tr></thead><tbody><tr><td>Great</td><td>5</td></tr></tbody></table></section>
 <script>reviews.onclick=()=>{panel.hidden=false;reviews.setAttribute('aria-selected','true');document.querySelector('[role=tab]').setAttribute('aria-selected','false')}</script></main>"""
 
+DANGER_HTML = """<!doctype html><title>Danger</title><main>
+<button id="danger" style="position:fixed;left:100px;top:100px;width:220px;height:56px">Delete Account</button>
+</main>"""
+
+
 AMBIGUOUS_HTML = """<!doctype html><title>Ambiguous</title><main>
 <nav aria-label="Product"><a href="/product/reviews">Reviews</a></nav>
 <nav aria-label="Customer"><a href="/customer/reviews">Reviews</a></nav>
@@ -93,6 +100,8 @@ class NavigationHandler(BaseHTTPRequestHandler):
             body = AMBIGUOUS_HTML
         elif self.path.startswith("/options"):
             body = OPTIONS_HTML
+        elif self.path.startswith("/danger"):
+            body = DANGER_HTML
         else:
             body = HOME_HTML
         payload = body.encode("utf-8")
@@ -136,12 +145,14 @@ def test_snapshot_is_navigation_first_semantic_budgeted_and_echoes_surface(web_c
     assert "error" not in snap, snap
     assert snap["kind"] == "snapshot"
     data = snap["data"]
-    assert list(data)[:5] == ["surface", "breadcrumb", "navigation", "active_filters", "active_sort"]
+    canonical = ["surface", "breadcrumb", "navigation", "active_filters", "active_sort", "collections", "other_controls", "find", "root", "budget"]
+    positions = [canonical.index(key) for key in data if key in canonical]
+    assert positions == sorted(positions)
     assert data["surface"]["id"] == snap["surface"]
     assert data["navigation"][0]["label"] == "Beauty & Personal Care"
     assert data["find"]["matches"]
     assert data["budget"]["estimated_tokens"] <= 500
-    assert data["budget"]["exceeded"] is False
+    assert "exceeded" not in data["budget"]
 
 
 def test_snapshot_never_fails_when_the_minimum_exceeds_the_budget(web_core, nav_server):
@@ -151,7 +162,7 @@ def test_snapshot_never_fails_when_the_minimum_exceeds_the_budget(web_core, nav_
     assert "error" not in snap, snap
     budget = snap["data"]["budget"]
     assert budget["requested"] == 80
-    if budget["exceeded"]:
+    if budget.get("exceeded"):
         assert budget["estimated_tokens"] > 80 and "root=" in budget["note"]
     else:
         assert budget["estimated_tokens"] <= 80
@@ -172,7 +183,9 @@ def test_open_destination_path_applies_verified_sort_and_returns_fresh_row_ref(w
     sort = next(item for item in data["requested_predicates"] if item["type"] == "sort")
     assert sort["satisfied"] is True
     assert data["active_sort"] == ["Price desc"]
+    assert data["breadcrumb"] == ["Skin Care"]
     assert data["collection"]["name"] == "Products"
+    assert data["collection"]["headers"] == ["Name", "Price"]
     assert data["first_relevant_row"]["cells"]["Name"] == "Alpha"
     assert data["next_call"]["tool"] == "read_rows"
 
@@ -186,7 +199,7 @@ def test_open_reviews_tab_uses_selected_state_and_read_rows_defaults_visible(web
     assert data["status"] == "arrived"
     assert data["selected_tab"] == "Reviews"
     assert data["collection"]["name"] == "Product reviews"
-    rows = web_core.read_rows("reviews", columns=["Review"], limit=1)
+    rows = web_core.read_rows("reviews", columns=["Review"], limit=1, detail="full")
     assert "error" not in rows, rows
     assert "normalized_plan" not in rows
     assert rows["data"]["scope"]["requested"] == "visible"
@@ -282,7 +295,7 @@ def test_read_rows_normalizes_operators_measure_and_unique_kind(web_core, nav_se
         columns=["Name", "Price"],
         where=[{"column": "Price", "operator": ">=", "value": 10}],
         measures=[{"fn": "count"}],
-        group_by=["Name"],
+        group_by=["Name"], detail="full",
     )
     assert "normalized_plan" not in rows
     assert rows["data"]["filters"][0]["op"] == "ge"
@@ -307,13 +320,21 @@ def test_act_infers_surface_revision_and_exact_stale_ref_rebinds(web_core, nav_s
 
 
 def test_mcp_stdio_advertises_snapshot_first_tools_and_executes_end_to_end(nav_server):
-    client = SyncMCP().start()
+    client = SyncMCP(extra_args=("--no-desktop",)).start()
     try:
         tools_future = asyncio.run_coroutine_threadsafe(client.session.list_tools(), client.loop)
         tools = tools_future.result(timeout=10)
-        assert sorted(tool.name for tool in tools.tools) == ["act", "context", "done", "find", "open", "read_rows", "run", "snapshot"]
+        assert sorted(tool.name for tool in tools.tools) == ["act", "context", "done", "find", "open", "read_rows", "run", "screenshot", "snapshot"]
         opened = call(client, "open", {"destination": f"{nav_server}/"})
         assert "error" not in opened, opened
+        shot_result = client.call("screenshot", {"surface": opened["surface"]})
+        shot_parts = shot_result.content
+        assert [getattr(part, "type", "") for part in shot_parts] == ["text", "image"]
+        shot_meta = json.loads(shot_parts[0].text)
+        assert "error" not in shot_meta, shot_meta
+        assert shot_meta["data"]["coordinate_frame"]["units"] == "css_pixels"
+        assert "image_base64" not in shot_meta["data"] and "path" not in shot_meta["data"]
+        assert getattr(shot_parts[1], "mimeType", getattr(shot_parts[1], "mime_type", "")).startswith("image/")
         snap = call(client, "snapshot", {"text": "Beauty", "budget": 500})
         assert snap["kind"] == "snapshot"
         assert snap["data"]["navigation"][0]["label"] == "Beauty & Personal Care"
@@ -333,19 +354,21 @@ def test_mcp_stdio_advertises_snapshot_first_tools_and_executes_end_to_end(nav_s
             "limit": 1,
         })
         assert "error" not in natural_rows, natural_rows
-        assert natural_rows["data"]["filters"] == [{"column": "price", "op": "lt", "value": 11}]
-        assert natural_rows["data"]["sort"] == [{"key": "price", "direction": "desc", "type": "column"}]
+        assert natural_rows["data"]["row_count"] == 1
+        assert natural_rows["data"]["rows"] == [["Beta", 10]]
+        assert "filters" not in natural_rows["data"]
+        assert "sort" not in natural_rows["data"]
     finally:
         client.close()
 
 
 def test_mcp_compat_v1_keeps_legacy_tool_names(nav_server):
-    client = SyncMCP(extra_args=("--compat-v1",)).start()
+    client = SyncMCP(extra_args=("--compat-v1", "--no-desktop")).start()
     try:
         tools_future = asyncio.run_coroutine_threadsafe(client.session.list_tools(), client.loop)
         tools = tools_future.result(timeout=10)
         assert sorted(tool.name for tool in tools.tools) == [
-            "act", "context", "done", "find", "observe", "open", "query", "surfaces", "wait_for",
+            "act", "context", "done", "find", "observe", "open", "query", "screenshot", "surfaces", "wait_for",
         ]
     finally:
         client.close()
@@ -458,7 +481,7 @@ def test_batch_fill_custom_option_and_operation_examples_have_verified_receipts(
     assert period["example"]["op"] == "type"
     option_edge = next(item for item in snap["data"]["navigation"] if item["label"] == "M")
     assert "select" in option_edge["operations"]
-    assert option_edge["example"]["op"] == "select"
+    assert "example" not in option_edge
 
     filled = web_core.act({"op": "fill", "fields": {"Period": "Winter", "From": "01/01/2024", "To": "02/01/2024"}})
     assert "error" not in filled, filled
@@ -531,3 +554,64 @@ def test_semantic_collection_name_wins_over_shared_raw_labels() -> None:
 
     assert resolve_collection_name(page, "Bestsellers Report")[0] == "table-1"
     assert resolve_collection_name(page, "Bestsellers Report / Products")[0] == "cards-1"
+
+
+def _open_danger(core: GrounderCore, base: str) -> tuple[str, int]:
+    out = core.open(f"{base}/danger")
+    assert "error" not in out, out
+    surface = out["surface"]
+    envelope, _image, _mime = core.screenshot_image(surface)
+    assert "error" not in envelope, envelope
+    return surface, int(envelope["revision"])
+
+
+def test_web_click_at_is_refused_by_default_policy(web_core, nav_server):
+    surface, revision = _open_danger(web_core, nav_server)
+    result = web_core.act({"op": "click_at", "x": 150, "y": 120, "surface": surface, "revision": revision})
+    assert result["error"]["code"] == "unsupported"
+    assert "desktop-only" in result["error"]["detail"]
+
+
+def test_cropped_web_screenshot_image_is_visual_only(web_core, nav_server):
+    open_home(web_core, nav_server)
+    snap = web_core.snapshot()
+    assert "error" not in snap, snap
+    ref = snap["data"]["navigation"][0]["ref"]
+    surface = snap["surface"]
+    envelope, _image, _mime = web_core.screenshot_image(surface, ref)
+    assert "error" not in envelope, envelope
+    assert envelope["data"]["coordinate_frame"]["scope"] == "element"
+    assert envelope["data"]["coordinate_use"] == "visual read only; act with refs"
+    state = web_core.states[surface]
+    assert state.image_revision is None and state.image_frame is None
+
+
+def test_web_click_at_refused_and_screenshot_never_authorizes_when_policy_enabled(nav_server):
+    policy = dataclasses.replace(SafetyPolicy.default(), allow_desktop_click_at=True)
+    adapter = WebAdapter(headless=True, settle_ms=20, safety_policy=policy)
+    core = GrounderCore(adapter, safety_policy=policy)
+    try:
+        surface, revision = _open_danger(core, nav_server)
+        state = core.states[surface]
+        assert state.image_revision is None and state.image_frame is None
+        envelope, _image, _mime = core.screenshot_image(surface)
+        assert envelope["data"]["coordinate_use"] == "visual read only; act with refs"
+        assert state.image_revision is None and state.image_frame is None
+        result = core.act({"op": "click_at", "x": 150, "y": 120, "surface": surface, "revision": revision})
+        assert result["error"]["code"] == "unsupported"
+        assert "desktop-only" in result["error"]["detail"]
+        with pytest.raises(Exception, match="desktop-only"):
+            adapter.dispatch(surface, {"op": "click_at", "x": 150, "y": 120})
+    finally:
+        core.close()
+
+
+
+def test_compat_style_web_image_observe_clears_prior_coordinate_authority(web_core, nav_server):
+    open_home(web_core, nav_server)
+    state = next(iter(web_core.states.values()))
+    state.image_revision = state.revision
+    state.image_frame = {"scope": "window", "viewport": [1, 1]}
+    result = web_core.observe(state.id, view="image")
+    assert "error" not in result, result
+    assert state.image_revision is None and state.image_frame is None

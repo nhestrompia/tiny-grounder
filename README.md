@@ -78,7 +78,7 @@ Capture the active page: visible navigation, controls, collection summaries, sam
 {"text": "orders", "budget": 500}
 ```
 
-`text` prioritizes matching content. `budget` bounds the approximate output size.
+`text` prioritizes matching content. `budget` bounds the approximate output size. Every control ref is clickable by default; `operations` lists only non-default or parameterized actions.
 
 ### `context`
 
@@ -114,13 +114,21 @@ Grep controls, navigation and rows on the current page. Results include refs or 
 
 ### `act`
 
-Perform one typed action on a ref from the latest snapshot.
+Run one typed action with `action` or pass 1 to 16 actions with `actions` on one surface.
 
 ```json
-{"action": {"op": "click", "ref": "web-1:r3:n12"}}
+{"actions": [{"op": "click", "ref": "web-1:r3:n12"}, {"op": "click", "ref": "web-1:r3:n15"}]}
 ```
 
+A batch returns per-step receipts in `steps` plus one final `record_diff`; it stops at the first failure or target change, does not roll back completed steps, and requires a fresh ref from a new snapshot before continuing. Every entry still goes through the individual action safety checks.
+
 Other operations include `type`, batch `fill`, `select_option`, `set_checked`, `select`, `expand`, `key`, `back`, `scroll`, `hover` and, on desktop surfaces, scoped `menu` dispatch. Potentially destructive or account-changing actions are refused by default; see [SECURITY.md](SECURITY.md).
+
+### `screenshot` / `ocr`
+
+`screenshot` captures the active web viewport or exactly one registered desktop window — or the element behind a ref — and returns MCP image content compressed as JPEG or PNG. The longest delivered side is 1280 pixels by default; `max_side` changes it. Web screenshots are visual reads only: web actions use DOM refs from snapshot/find. On desktop, `click_at` coordinates use unscaled screen points, not resized image pixels.
+
+`ocr` reads text lines from a captured macOS window with the bundled Vision helper (not available on UIA). OCR boxes and centers use the same screen-point coordinates as `click_at`. On desktop surfaces, a full-window screenshot or full-window OCR read at the current revision is the coordinate token for policy-gated `click_at`; cropped reads never authorize coordinates.
 
 ### `read_rows`
 
@@ -169,6 +177,7 @@ User-facing defaults are intentionally conservative and low-cost:
 | `--answer-format on|off` | `on` | Emits deterministic exact-value, unit and shape hints. This is local and free. |
 | `--binder none|oracle:<file>` | `none` | Evidence binder plug-in; off until the learned binder ships. |
 | `--allow-actions` | off | Disables default action-refusal rules. Only use for disposable benchmark surfaces. |
+| `--allow-desktop-click-at` | off | Enables desktop coordinate `click_at` for fresh full-window desktop screenshots/OCR reads. Independent of `--allow-actions`. |
 | `--safety-policy <json>` | unset | Loads a policy that disables or extends named rules globally, per surface kind or per app. |
 | `--allow-schemes` | `http,https` | URL schemes `open` and clicks may navigate to. |
 | `--allow-origins` | empty | Optional comma-separated web origins scope; empty allows every enabled http(s) origin. |
@@ -184,8 +193,8 @@ Benchmark-only flags such as `--start-url`, `--goal`, `--check`, `--task-id`, `-
 ## Platform support
 
 - Web/Chromium: supported on macOS, Linux and Windows.
-- macOS accessibility surfaces: preview.
-- Windows UI Automation surfaces: planned; the experimental adapter requires the `windows` extra on Windows.
+- macOS accessibility surfaces: preview, including scoped window capture, OCR and policy-gated coordinate input.
+- Windows UI Automation surfaces: experimental; requires the `windows` extra on Windows. Capture and coordinate input are implemented but so far exercised only through fakes, not on a live Windows VM.
 
 ## Security model
 

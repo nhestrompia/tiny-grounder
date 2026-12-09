@@ -85,7 +85,7 @@ def compact(measured: dict[str, Any]) -> dict[str, Any]:
 
 
 def read_men(core: GrounderCore) -> dict[str, Any]:
-    return timed(lambda: core.read_rows("Men / Products", scope="traverse", sql=MEN_SQL))
+    return timed(lambda: core.read_rows("Men / Products", scope="traverse", sql=MEN_SQL, detail="full"))
 
 
 def phase_metrics(metrics: dict[str, Any]) -> dict[str, Any]:
@@ -118,7 +118,7 @@ def check_men(core: GrounderCore, metrics: dict[str, Any]) -> dict[str, Any]:
     guidance = data.get("coverage_guidance") or {}
     continuation = None
     if guidance.get("next_call"):
-        continuation = timed(lambda: core.read_rows(**guidance["next_call"]["arguments"]))
+        continuation = timed(lambda: core.read_rows(**{**guidance["next_call"]["arguments"], "detail": "full"}))
     repeat = read_men(core)
     return {
         "url": MEN_URL,
@@ -140,7 +140,7 @@ def sony_name() -> str:
 
 def read_sony(core: GrounderCore) -> dict[str, Any]:
     sql = "SELECT title, price FROM c1 ORDER BY price ASC LIMIT 10"
-    return timed(lambda: core.read_rows(sony_name(), scope="traverse", sql=sql))
+    return timed(lambda: core.read_rows(sony_name(), scope="traverse", sql=sql, detail="full"))
 
 
 def continuation_read(core: GrounderCore, measured: dict[str, Any]) -> dict[str, Any] | None:
@@ -148,7 +148,7 @@ def continuation_read(core: GrounderCore, measured: dict[str, Any]) -> dict[str,
     guidance = data.get("coverage_guidance") or {}
     if not guidance.get("next_call"):
         return None
-    return timed(lambda: core.read_rows(**guidance["next_call"]["arguments"]))
+    return timed(lambda: core.read_rows(**{**guidance["next_call"]["arguments"], "detail": "full"}))
 
 
 def check_sony(core: GrounderCore) -> dict[str, Any]:

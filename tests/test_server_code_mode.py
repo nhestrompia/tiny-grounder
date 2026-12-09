@@ -241,3 +241,34 @@ def test_run_operation_limit_preserves_checkpoint_as_partial(web_core, nav_serve
     assert out["data"]["checkpoint"] == {"done": 2}
     assert out["data"]["continuation"] == {"remaining": [3]}
     assert out["receipt"]["operation_count"] == 100
+
+
+def test_rows_omitted_and_null_max_pages_use_full_static_indexing():
+    from grounder_tool.server.core import GrounderCore
+    from tests.test_round6_static_population import StaticScriptedAdapter, static_page_fixture
+
+    core = GrounderCore(StaticScriptedAdapter(static_page_fixture(total=25)))
+    try:
+        omitted = core.run("const r=await rows('Products',{columns:['title'],scope:'traverse'}); return {rows:r.rows.length, complete:r.coverage.complete};")
+        assert "error" not in omitted, omitted
+        assert omitted["data"]["returned"] == {"rows": 25, "complete": True}
+
+        explicit_null = core.run("const r=await rows('Products',{columns:['title'],scope:'traverse',max_pages:null}); return r.coverage.complete;")
+        assert "error" not in explicit_null, explicit_null
+        assert explicit_null["data"]["returned"] is True
+    finally:
+        core.close()
+
+
+def test_rows_boolean_max_pages_is_rejected_as_invalid_argument():
+    from grounder_tool.server.core import GrounderCore
+    from tests.test_round6_static_population import StaticScriptedAdapter, static_page_fixture
+
+    core = GrounderCore(StaticScriptedAdapter(static_page_fixture(total=3)))
+    try:
+        out = core.run("return await rows('Products',{columns:['title'],scope:'traverse',max_pages:true});")
+        assert out["error"]["code"] == "script_error"
+        assert out["error"]["operation_error"]["code"] == "invalid_argument"
+        assert "max_pages" in out["error"]["operation_error"]["detail"]
+    finally:
+        core.close()

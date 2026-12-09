@@ -7,18 +7,25 @@ surface contract shared by macOS AX and Windows UI Automation implementations.
 
 from __future__ import annotations
 
+import os
+import tempfile
 from abc import ABC, abstractmethod
 from typing import Any, ClassVar, Protocol
 
 from grounder.records import Page
 
+SCREENSHOT_RETENTION_LIMIT = 16
+
 
 class AdapterError(Exception):
     """A live adapter operation failed. `code` is stable enough for the core to return to clients."""
 
-    def __init__(self, code: str, detail: str) -> None:
+    def __init__(self, code: str, detail: str, pre_dispatch: bool = False) -> None:
         self.code = code
         self.detail = detail
+        # True only when the adapter proves the failure happened before any mutation: the action
+        # deterministically never dispatched. Everything else keeps "dispatched unknown" semantics.
+        self.pre_dispatch = pre_dispatch
         super().__init__(f"{code}: {detail}")
 
 
@@ -99,7 +106,10 @@ class DesktopAdapter(ABC):
         return "\n".join(parts)
 
     def resolve(self, surface: str, node_id: str) -> dict[str, Any] | None:
-        page = self.snapshot(surface)
+        return self.resolve_page(self.snapshot(surface), node_id)
+
+    @staticmethod
+    def resolve_page(page: Page, node_id: str) -> dict[str, Any] | None:
         element = next((e for e in page.elements if e.node_id == node_id), None)
         if element is None:
             return None
@@ -119,8 +129,34 @@ class DesktopAdapter(ABC):
     def dispatch(self, surface: str, action: dict[str, Any], node_id: str | None = None) -> dict[str, Any]:
         return self.act(surface, action, node_id)
 
-    def screenshot(self, surface: str) -> tuple[bytes, dict[str, Any]]:
+    def screenshot(self, surface: str, node_id: str | None = None) -> tuple[bytes, dict[str, Any]]:
         raise AdapterError("unsupported", f"{self.name} does not implement screenshots")
 
+    def ocr(self, surface: str, node_id: str | None = None) -> dict[str, Any]:
+        raise AdapterError("unsupported", f"{self.name} does not implement OCR")
+
+    def store_screenshot(self, png: bytes) -> str:
+        """Persist one verified capture in a private per-adapter directory, retaining at most 16 files."""
+        store = self.__dict__.get("_screenshot_store")
+        if store is None:
+            store = {"dir": tempfile.TemporaryDirectory(prefix="grounder-shots-"), "files": []}
+            self.__dict__["_screenshot_store"] = store
+        files: list[str] = store["files"]
+        while len(files) >= SCREENSHOT_RETENTION_LIMIT:
+            oldest = files.pop(0)
+            try:
+                os.unlink(oldest)
+            except OSError:
+                pass
+        handle = tempfile.NamedTemporaryFile(dir=store["dir"].name, suffix=".png", delete=False)
+        try:
+            handle.write(png)
+        finally:
+            handle.close()
+        files.append(handle.name)
+        return handle.name
+
     def close(self) -> None:
-        return None
+        store = self.__dict__.pop("_screenshot_store", None)
+        if store is not None:
+            store["dir"].cleanup()

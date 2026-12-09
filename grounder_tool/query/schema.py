@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 
-from grounder.records import Cell, Collection, Row
+from grounder.records import Cell, Collection, ColumnSpec, Row
 
 from .base import QueryError, RowCtx, clean_text
 
@@ -11,12 +11,12 @@ def cell_for_column(row: Row, column: str) -> Cell | None:
     return next((cell for cell in row.cells if cell.column == column), None)
 
 
-def column_specs(collection: Collection) -> list[dict[str, str]]:
-    specs: dict[str, dict[str, str]] = {}
+def column_specs(collection: Collection) -> list[ColumnSpec]:
+    specs: dict[str, ColumnSpec] = {}
     for spec in collection.columns:
         ident = spec.get("id", "")
         if ident and ident not in specs:
-            specs[ident] = {"id": ident, "label": spec.get("label", ident)}
+            specs[ident] = {**spec, "label": spec.get("label", ident)}
     for row in collection.rows:
         for cell in row.cells:
             if cell.column not in specs:
@@ -24,8 +24,8 @@ def column_specs(collection: Collection) -> list[dict[str, str]]:
     return list(specs.values())
 
 
-def _available_columns(specs: list[dict[str, str]]) -> list[str]:
-    return [f"{s['id']} ({s['label']})" if s["label"] != s["id"] else s["id"] for s in specs]
+def _available_columns(specs: list[ColumnSpec]) -> list[str]:
+    return [f"{s['id']} ({s['label']})" if s["label"] and s["label"] != s["id"] else s["id"] for s in specs]
 
 
 def canonical_column_name(value: str) -> str:

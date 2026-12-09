@@ -10,11 +10,13 @@ from dataclasses import replace
 from typing import Any
 
 from grounder.records import Collection, Page
+from grounder_tool.server.adapter import DesktopAdapter
 from grounder_tool.server.collection_identity import remember_handle_aliases
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.records_view import element_line, element_state
 from grounder_tool.server.refs import SurfaceState, ref_for_element
 from grounder_tool.server.semantic import canonical_label, navigation_edges, semantic_collection_names
+from grounder_tool.server.visual import desktop_image_data
 from grounder.features import content_tokens
 from grounder_tool.views import (
     _cell_text,
@@ -323,9 +325,17 @@ class ViewService:
         if view == "image":
             if not adapter.capabilities.get("screenshot"):
                 raise ServerError("unsupported", f"adapter {adapter.name} does not implement screenshots")
+            # Every new image read invalidates the prior coordinate token before capture.
+            state.image_revision = None
+            state.image_frame = None
+            if isinstance(adapter, DesktopAdapter):
+                png, frame = adapter.screenshot(state.id)
+                data = desktop_image_data(adapter, png, frame)
+                state.image_revision = state.revision
+                state.image_frame = frame
+                data["revision"] = state.revision
+                return data
             png, frame = adapter.screenshot(state.id)
-            state.image_revision = state.revision
-            state.image_frame = frame
             return {
                 "view": "image",
                 "mime_type": "image/png",
