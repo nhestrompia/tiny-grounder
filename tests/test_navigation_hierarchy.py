@@ -38,6 +38,15 @@ def extract_fixture(browser_page):
     return run
 
 
+@pytest.fixture
+def extract_html(browser_page):
+    def run(html: str) -> Page:
+        browser_page.set_content(html)
+        return extract_page_sync(browser_page)
+
+    return run
+
+
 def state_for(page: Page) -> SurfaceState:
     state = SurfaceState("web-1", "web", "web")
     commit_page(state, page)
@@ -62,6 +71,7 @@ def test_hover_menu_hidden_leaves_are_exposed_as_openable_hierarchy(extract_fixt
     assert found["status"] == "ok"
     match = next(item for item in found["matches"] if item["type"] == "navigation" and item["text"] == "Tents")
     assert match["path"] == ["Shop", "Outdoors", "Tents"]
+    assert match["hidden"] is True
     assert match["call"] == {"tool": "open", "arguments": {"destination": "Shop > Outdoors > Tents"}}
 
 
@@ -83,6 +93,81 @@ def test_mega_menu_hidden_leaves_use_full_parent_path_without_duplicate_sidebar_
     assert len(lighting_entries) == 1
     assert lighting_entries[0].get("hidden") is not True
     assert lighting_entries[0].get("ref")
+
+
+def test_nested_list_menu_paths_follow_list_containers_not_siblings(extract_fixture):
+    page = extract_fixture("navigation_nested_list")
+    state = state_for(page)
+    floss = find_text_data(state, page, "Dental Floss", 5)
+    match = next(item for item in floss["matches"] if item["type"] == "navigation")
+    assert match["path"] == ["Beauty & Personal Care", "Oral Care", "Dental Floss & Picks"]
+    manual = find_text_data(state, page, "Manual Brushes", 5)
+    match = next(item for item in manual["matches"] if item["type"] == "navigation")
+    assert match["path"] == [
+        "Beauty & Personal Care",
+        "Oral Care",
+        "Toothbrushes & Accessories",
+        "Manual Brushes",
+    ]
+
+
+def test_breadth_first_hidden_collection_reaches_last_top_level_depth_two_item(extract_html):
+    parts = ["<!doctype html><title>Wide nav</title><nav><ul>"]
+    for top in range(10):
+        parts.append(f'<li><button>Category {top}</button><ul style="display:none">')
+        for group in range(18):
+            parts.append(f'<li><a href="/c{top}/g{group}">Group {top}-{group}</a><ul>')
+            label = "Target Leaf" if top == 9 and group == 17 else f"Leaf {top}-{group}"
+            parts.append(f'<li><a href="/c{top}/g{group}/leaf">{label}</a>')
+            if top == 0 and group == 0:
+                parts.append("<ul>")
+                for deep in range(250):
+                    parts.append(f'<li><a href="/c0/g0/deep{deep}">Deep {deep}</a></li>')
+                parts.append("</ul>")
+            parts.append("</li></ul></li>")
+        parts.append("</ul></li>")
+    parts.append("</ul></nav><main>wide</main>")
+    page = extract_html("".join(parts))
+    state = state_for(page)
+    found = find_text_data(state, page, "Target Leaf", 5)
+    assert found["status"] == "ok"
+    match = next(item for item in found["matches"] if item["type"] == "navigation" and item["text"] == "Target Leaf")
+    assert match["path"] == ["Category 9", "Group 9-17", "Target Leaf"]
+
+
+def test_canonical_hint_suppressed_for_parent_breadcrumb_product_suffix_and_refined_routes(extract_fixture):
+    page = extract_fixture("canonical_catalog")
+    correct = copy.copy(page)
+    correct.url = "http://shop.test/electronics/headphones.html"
+    assert canonical_navigation_hint(correct, state_for(correct)) is None
+
+    filtered = copy.copy(page)
+    filtered.url = "http://shop.test/electronics/headphones.html?color=black&sort=price"
+    assert canonical_navigation_hint(filtered, state_for(filtered)) is None
+
+    admin_filtered = copy.copy(page)
+    admin_filtered.url = "http://shop.test/electronics/headphones/filter/Y29sb3I9YmxhY2s/"
+    assert canonical_navigation_hint(admin_filtered, state_for(admin_filtered)) is None
+
+    product = copy.copy(page)
+    product.title = "H2 Wireless Headphones"
+    product.url = "http://shop.test/products/p37292.html"
+    assert canonical_navigation_hint(product, state_for(product)) is None
+
+
+def test_done_check_drops_nonsearch_canonical_note(extract_fixture):
+    page = extract_fixture("navigation_duplicate_sidebar")
+    page = copy.copy(page)
+    page.url = "http://shop.test/lighting"
+    state = state_for(page)
+    assert canonical_navigation_hint(page, state) is not None
+    payload = done_check_payload(
+        {"type": "done", "reason": "Finished."},
+        page,
+        state,
+        EvidenceIndex(),
+    )
+    assert payload == {"ok": True}
 
 
 def test_sort_dropdown_selected_direction_is_reported_in_view_state(extract_fixture):

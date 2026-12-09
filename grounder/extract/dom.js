@@ -2156,25 +2156,100 @@
     return null;
   }
 
+  function listMenuContainer(node) {
+    return node.matches('ul,ol,[role="menu"]');
+  }
+
+  function panelMenuContainer(node) {
+    if (!node.matches('div,section,[role="menu"]')) return false;
+    const classText = `${node.className || ''} ${node.getAttribute('data-role') || ''}`;
+    if (/(?:submenu|dropdown|mega|flyout|menu-panel|nav-panel)/i.test(classText)) return true;
+    return Boolean(node.id && controlledTrigger(node));
+  }
+
+  function menuContainer(node) {
+    return listMenuContainer(node) || panelMenuContainer(node);
+  }
+
+  function controlWithinItem(item, boundary) {
+    const walk = (node) => {
+      if (!node || node === boundary || node.contains(boundary)) return null;
+      if (navInteractive(node) && navLabel(node)) return node;
+      if (menuContainer(node)) return null;
+      for (const child of node.children || []) {
+        const found = walk(child);
+        if (found) return found;
+      }
+      return null;
+    };
+    for (const child of item.children || []) {
+      const found = walk(child);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function directItemTrigger(container) {
+    for (let item = parentOf(container); item; item = parentOf(item)) {
+      if (item !== container && menuContainer(item)) return null;
+      if (item.matches('li,[role="treeitem"]')) return controlWithinItem(item, container);
+      if (item.matches('ul,ol,[role="menu"],nav,[role="navigation"],header,aside,body,html')) return null;
+    }
+    return null;
+  }
+
+  function precedingColumnTrigger(container) {
+    const parent = parentOf(container);
+    if (!parent || !parent.matches('div,section')) return null;
+    let inHiddenPanel = false;
+    for (let node = parent; node; node = parentOf(node)) {
+      if (panelMenuContainer(node) && menuHidden(node)) {
+        inHiddenPanel = true;
+        break;
+      }
+      if (node.matches('nav,[role="navigation"],header,aside,li,body,html')) break;
+    }
+    if (!inHiddenPanel) return null;
+    for (let sibling = container.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
+      if (sibling.matches('li')) continue;
+      if (navInteractive(sibling) && navLabel(sibling)) return sibling;
+      if (!menuContainer(sibling)) {
+        const direct = firstControlIn(sibling, container);
+        if (direct) return direct;
+      }
+    }
+    return null;
+  }
+
+  function nearestListScope(node) {
+    for (let current = node; current; current = parentOf(current)) {
+      if (listMenuContainer(current)) return current;
+    }
+    return null;
+  }
+
   function triggerForContainer(container) {
     const explicit = controlledTrigger(container);
     if (explicit) return explicit;
+    const itemTrigger = directItemTrigger(container);
+    if (itemTrigger) return itemTrigger;
+
+    if (listMenuContainer(container)) return precedingColumnTrigger(container);
+
     let host = container;
     for (let depth = 0; depth < 4 && host; depth += 1) {
+      const hostList = nearestListScope(host);
       for (let sibling = host.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
+        if (sibling.matches('li')) continue;
+        if (hostList && nearestListScope(sibling) === hostList) continue;
         if (navInteractive(sibling) && navLabel(sibling)) return sibling;
-      }
-      const parent = parentOf(host);
-      if (!parent || parent.matches('nav,[role="navigation"],header,aside,body,html')) break;
-      for (const child of parent.children || []) {
-        if (child === host || child.contains(host)) break;
-        if (navInteractive(child) && navLabel(child)) return child;
-        const nestedHidden = [...child.querySelectorAll('ul,div,section,[role="menu"]')].some((node) => menuHidden(node));
-        if (!nestedHidden) {
-          const direct = firstControlIn(child, host);
+        if (!menuContainer(sibling)) {
+          const direct = firstControlIn(sibling, host);
           if (direct) return direct;
         }
       }
+      const parent = parentOf(host);
+      if (!parent || parent.matches('nav,[role="navigation"],header,aside,body,html')) break;
       host = parent;
     }
     return null;
@@ -2182,7 +2257,7 @@
 
   function nearestHiddenMenuContainer(el, root) {
     for (let node = parentOf(el); node && node !== root && node.tagName !== 'BODY'; node = parentOf(node)) {
-      if (node.matches('ul,li,div,section,[role="menu"]') && menuHidden(node)) return node;
+      if (menuContainer(node) && menuHidden(node)) return node;
     }
     return null;
   }
@@ -2191,12 +2266,17 @@
     const rootSelector = 'nav,[role="navigation"],[role="menu"],[role="menubar"],header,aside';
     const allRoots = [...document.querySelectorAll(rootSelector)];
     const roots = allRoots.filter((root) => !allRoots.some((other) => other !== root && other.contains(root)));
-    const items = [];
+    const scannedItems = [];
     const seenNodes = new Set();
+    const MAX_SCANNED_CONTROLS = 1600;
+    const MAX_ITEMS = 400;
+    let scanned = 0;
+    let order = 0;
     for (const root of roots) {
-      if (items.length >= 80) break;
+      if (scanned >= MAX_SCANNED_CONTROLS) break;
       for (const el of root.querySelectorAll('a[href],button,summary,[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"],[role="treeitem"]')) {
-        if (items.length >= 80) break;
+        if (scanned >= MAX_SCANNED_CONTROLS) break;
+        scanned += 1;
         if (seenNodes.has(el)) continue;
         seenNodes.add(el);
         const label = navLabel(el);
@@ -2217,21 +2297,25 @@
           current = trigger;
           currentContainer = nearestHiddenMenuContainer(current, root);
         }
-        items.push({
+        scannedItems.push({
           label,
           role: roleOf(el),
           tag: el.tagName.toLowerCase(),
           href: hrefOf(el),
           path: [...chain, label],
+          order: order += 1,
         });
       }
     }
+    scannedItems.sort((left, right) => (left.path.length - right.path.length) || (left.order - right.order));
     const out = [];
     const seen = new Set();
-    for (const item of items) {
+    for (const item of scannedItems) {
+      if (out.length >= MAX_ITEMS) break;
       const key = `${item.label}|${item.href}|${item.path.join('>')}`;
       if (!seen.has(key)) {
         seen.add(key);
+        delete item.order;
         out.push(item);
       }
     }

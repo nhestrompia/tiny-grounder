@@ -17,3 +17,16 @@
 
 - Hidden-menu structure inference is heuristic for deeply nested or unusual markup, especially mega-menu columns that do not use nested lists or ARIA relationships.
 - Canonical hints are conservative but can still identify an alternate nav route as canonical when a site intentionally exposes multiple equivalent category routes.
+
+## Round 12 corrective update
+
+- Nested-list hierarchy is now derived only from list/menu containers (`ul`/`ol`/`menu`, semantic menu panels, or ARIA-controlled panels). Item wrappers are never treated as levels; triggers come from the containing item or controlled-owner relationship, with tightly scoped column sibling lookup only for mega-menu heading links. This prevents sibling entries such as dental floss from being nested under toothbrushes.
+- Hidden navigation collection is breadth-first by menu depth and retains up to 400 compact server-side entries, so large real catalogs do not exhaust the budget inside the first top-level category. Agent-visible output remains bounded by `find` top-k and snapshot budgets.
+- Canonical hints are suppressed for ancestor routes, non-terminal breadcrumb matches, refined canonical routes with added query or path filter segments, and inexact heading suffixes. `done(check=true)` blocks canonical-navigation mismatches only for search-like URLs.
+- `find` now marks hidden navigation matches with `hidden: true` while keeping the copyable open call compact.
+
+## Round 12 verification
+
+- Live read-only localhost:7770 check: `find("Headphones")` returned hidden path `Electronics > Headphones`; destination navigation landed on `/electronics/headphones.html`; that canonical page receipt had no canonical hint; `/catalogsearch/result/?q=headphones` did receive the Headphones canonical hint.
+- Live nested-menu check: `find("Dental Floss")` returned `Beauty & Personal Care > Oral Care > Dental Floss & Picks`, correcting the sibling-nesting failure.
+- Full non-live suite: 1694 passed, 72 skipped. Latency test: 1 passed. Open/snapshot growth in the live check stayed below 10% against the supplied base measurements.

@@ -6,7 +6,7 @@ import json
 import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Iterable
-from urllib.parse import parse_qsl, urlparse
+from urllib.parse import parse_qsl, unquote, urlparse
 
 from grounder.records import Collection, Element, Page, Row
 from grounder_tool.server.refs import SurfaceState, ref_for_element
@@ -285,7 +285,7 @@ def navigation_edges(page: Page, state: SurfaceState | None = None) -> list[Navi
 
     hidden_parents = {
         canonical_label(part)
-        for entry in (getattr(page, "hidden_navigation", []) or [])[:80]
+        for entry in (getattr(page, "hidden_navigation", []) or [])[:400]
         if isinstance(entry, dict) and isinstance(entry.get("path"), list)
         for part in entry["path"][:-1]
     }
@@ -299,7 +299,7 @@ def hidden_navigation_edges(page: Page) -> list[NavigationEdge]:
     """Synthetic hidden menu edges exposed for observation; they are intentionally not dispatchable."""
     raw_entries = getattr(page, "hidden_navigation", []) or []
     edges: list[NavigationEdge] = []
-    for index, entry in enumerate(raw_entries[:80]):
+    for index, entry in enumerate(raw_entries[:400]):
         if not isinstance(entry, dict):
             continue
         label = " ".join(str(entry.get("label") or "").split())[:80]
@@ -612,16 +612,50 @@ def view_control_state(page: Page, state: SurfaceState) -> dict[str, Any]:
     return out
 
 
+def _route_path_parts(url: str) -> list[str]:
+    parts = []
+    for part in urlparse(url).path.split("/"):
+        part = unquote(part).casefold()
+        if part.endswith((".html", ".htm")):
+            part = part.rsplit(".", 1)[0]
+        if part:
+            parts.append(part)
+    return parts
+
+
+def _query_pairs(url: str) -> list[tuple[str, str]]:
+    return sorted((key.casefold(), value.casefold()) for key, value in parse_qsl(urlparse(url).query, keep_blank_values=True))
+
+
 def _route_same(current_url: str, href: str) -> bool:
     if not current_url or not href:
         return False
     current = urlparse(current_url)
     wanted = urlparse(href)
-    if (current.path.rstrip("/") or "/") != (wanted.path.rstrip("/") or "/"):
+    if _route_path_parts(current_url) != _route_path_parts(href):
         return False
     if not wanted.query:
+        return not current.query
+    return _query_pairs(current_url) == _query_pairs(href)
+
+
+def _route_extends_or_refines(current_url: str, href: str) -> bool:
+    current_parts = _route_path_parts(current_url)
+    wanted_parts = _route_path_parts(href)
+    if not wanted_parts or current_parts[:len(wanted_parts)] != wanted_parts:
+        return False
+    if len(current_parts) > len(wanted_parts):
         return True
-    return sorted(parse_qsl(current.query, keep_blank_values=True)) == sorted(parse_qsl(wanted.query, keep_blank_values=True))
+    wanted_query = _query_pairs(href)
+    current_query = _query_pairs(current_url)
+    if not wanted_query:
+        return bool(current_query)
+    remaining = list(current_query)
+    for pair in wanted_query:
+        if pair not in remaining:
+            return False
+        remaining.remove(pair)
+    return bool(remaining)
 
 
 def _url_words(url: str) -> tuple[list[str], list[list[str]]]:
@@ -651,7 +685,7 @@ def canonical_navigation_hint(page: Page, state: SurfaceState | None = None) -> 
 
     A hint is emitted only from an observed navigation edge whose label is independently
     present in the current heading, terminal URL tokens, query value, breadcrumb, or collection name.
-    Parent prefix matches are deliberately not enough: `/a/b/c` does not make the `/a` nav item canonical.
+    Ancestor routes and refined versions of the canonical route are deliberately not enough: `/a/b/c` does not make `/a` canonical, and `/a/b?filter=x` is a refinement of `/a/b`, not a detour.
     """
     edges = observable_navigation_edges(page, state)
     if not edges:
@@ -662,16 +696,19 @@ def canonical_navigation_hint(page: Page, state: SurfaceState | None = None) -> 
     path_words, query_values = _url_words(page.url)
     candidates: list[tuple[int, int, NavigationEdge]] = []
     for edge in edges:
-        if not edge.href or _route_same(page.url, edge.href) or _search_like_url(edge.href):
+        if not edge.href or _route_same(page.url, edge.href) or _route_extends_or_refines(page.url, edge.href) or _search_like_url(edge.href):
             continue
         label = canonical_label(edge.label)
         if not label or label in {"home", "index"}:
             continue
+        breadcrumb_labels = [canonical_label(text) for text in breadcrumb]
+        if label in breadcrumb_labels[:-1]:
+            continue
         wanted = label.split()
         score = 0
-        if any(canonical_label(text) == label or canonical_label(text).endswith(label) for text in headings):
+        if any(canonical_label(text) == label for text in headings):
             score = max(score, 5)
-        if any(canonical_label(text) == label for text in breadcrumb):
+        if breadcrumb_labels and breadcrumb_labels[-1] == label:
             score = max(score, 4)
         if _terminal_sequence(path_words, wanted) or any(_terminal_sequence(words, wanted) or sorted(words) == sorted(wanted) for words in query_values):
             score = max(score, 4)

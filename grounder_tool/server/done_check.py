@@ -504,9 +504,7 @@ def navigation_issues(texts: list[str], page: Page | None, state: SurfaceState |
     active_sort.extend(item for item in view_sorts if item not in active_sort)
     issues: list[dict[str, Any]] = []
     canonical = canonical_navigation_hint(page, state)
-    canonical_path = urlparse(str(canonical.get("href") or "")).path.rstrip("/") or "/" if canonical else ""
-    current_path = urlparse(page.url).path.rstrip("/") or "/"
-    if canonical and (_search_like_url(page.url) or canonical_path != current_path):
+    if canonical and _search_like_url(page.url):
         destination = str(canonical.get("openable") or canonical.get("label") or canonical.get("href") or "")
         detail = "current page was reached through a non-canonical route while a matching navigation link exists"
         evidence = f"current url: {urlparse(page.url).path}; canonical: {canonical.get('label')} -> {canonical.get('href')}"
