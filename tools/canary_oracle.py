@@ -19,7 +19,7 @@ from grounder_tool.server.relevance_oracle import RelevanceOracle, TargetMatcher
 from grounder_tool.server.semantic import navigation_edges
 from tools.canary import REPO, Prepared, Task, Unavailable, task_set
 from tools.canary_desktop import CALC_OPERANDS, SETTINGS_PANE, mac_page, prepare_desktop
-from tools.canary_web import ACTIVE_IDS, prepare_web, route, visit
+from tools.canary_web import prepare_web, route, visit
 
 
 ORDERS = r"^/admin/sales/order(?:/index)?(?:/key/[^/?#]+)?/?(?:[?#]|$)"
@@ -77,7 +77,8 @@ def native_targets(task_id: str, filename: str = "grounder-canary-example.txt") 
 
 
 NATIVE_TASKS = {"mac-fixture", "mac-document", "mac-settings", "mac-calculator"}
-ANNOTATED_TASKS = NATIVE_TASKS | {f"wa-{id}" for id in ACTIVE_IDS}
+ORACLE_WEB_IDS = {25, 43, 204, 238, 269}
+ANNOTATED_TASKS = NATIVE_TASKS | {f"wa-{id}" for id in ORACLE_WEB_IDS}
 
 
 @dataclass(frozen=True)

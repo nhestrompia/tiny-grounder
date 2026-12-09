@@ -45,6 +45,8 @@ class Task:
     status: str = "ready"
     ax_gap_slice: bool = False
     gap_type: str | None = None
+    task_group: str = "core"
+    category: str = "general"
 
 
 @dataclass(frozen=True)
@@ -190,6 +192,7 @@ def run_task(task: Task, setup: Setup, run_arm: RunArm | None, arm: str, run_dir
     start = time.perf_counter()
     row: dict[str, Any] = {
         "type": "task", "task_id": task.id, "surface": task.surface, "app": task.app, "arm": arm,
+        "task_group": task.task_group, "category": task.category,
         "mode": "dry-run" if run_arm is None else "agent",
         "status": "error", "verified_success": None, "input_tokens": None, "ax_gap_slice": task.ax_gap_slice,
         "input_tokens_per_success": None, "wall_seconds": None, "tool_calls": None, "failure_class": None,
@@ -260,6 +263,34 @@ def run_task(task: Task, setup: Setup, run_arm: RunArm | None, arm: str, run_dir
     return row
 
 
+def wilson_interval(successes: int, attempts: int, z: float = 1.959963984540054) -> tuple[float | None, float | None]:
+    """Wilson 95% score interval for a binomial success proportion."""
+    if attempts <= 0:
+        return None, None
+    p = successes / attempts
+    z2 = z * z
+    denominator = 1 + z2 / attempts
+    center = (p + z2 / (2 * attempts)) / denominator
+    half = z * ((p * (1 - p) / attempts + z2 / (4 * attempts * attempts)) ** 0.5) / denominator
+    return max(0.0, center - half), min(1.0, center + half)
+
+
+def grouped_success(attempts: list[dict[str, Any]], key: str) -> dict[str, dict[str, Any]]:
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in attempts:
+        grouped.setdefault(str(row.get(key)), []).append(row)
+    out = {}
+    for label, rows in sorted(grouped.items()):
+        successes = sum(bool(row["verified_success"]) for row in rows)
+        low, high = wilson_interval(successes, len(rows))
+        out[label] = {
+            "attempts": len(rows), "verified_successes": successes,
+            "valid_failures": sum(row.get("verified_success") is False for row in rows),
+            "success_rate": successes / len(rows), "wilson95": {"low": low, "high": high},
+        }
+    return out
+
+
 def summarize(rows: list[dict[str, Any]], arm: str) -> dict[str, Any]:
     agent_rows = [row for row in rows if row.get("mode") == "agent"]
     invalid_rows = [row for row in agent_rows if row.get("status") == "invalid"]
@@ -297,10 +328,13 @@ def summarize(rows: list[dict[str, Any]], arm: str) -> dict[str, Any]:
         round(sum(times) / successes, 3) if successes and all(seconds is not None for seconds in times) else None
     )
     success_rate = successes / len(attempts) if attempts else None
+    wilson_low, wilson_high = wilson_interval(successes, len(attempts))
     return {
         "type": "summary", "arm": arm, "attempts": len(attempts), "verified_successes": successes,
         "invalid_attempts": len(invalid_rows), "success_rate": success_rate,
+        "wilson95": {"low": wilson_low, "high": wilson_high},
         "by_surface": strata("surface"), "by_ax_gap_slice": strata("ax_gap_slice"),
+        "by_task_group": grouped_success(attempts, "task_group"),
         "input_tokens_per_success": input_per_success,
         "wall_seconds_per_success": wall_per_success,
         "screenshot_calls": sum(row.get("screenshot_calls") or 0 for row in attempts),
@@ -520,6 +554,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--surface", choices=("web", "macos", "windows"), action="append")
     parser.add_argument("--task", action="append", help="task ID, repeatable")
+    parser.add_argument("--task-group", action="append", help="named task group, repeatable (for example tune or heldout)")
     parser.add_argument(
         "--arm", choices=("tiny-grounder", "grounder", ORACLE_ARM, VISUAL_ARM, LABEL_ORACLE_ARM, SCREENSHOT_ARM, *COMPETITOR_CONFIGS),
         action="append", help="arm to run; repeat for a paired randomized-order run",
@@ -542,12 +577,14 @@ def main(argv: list[str] | None = None) -> int:
 
     tasks = [task for task in task_set()
              if (not args.surface or task.surface in args.surface) and (not args.task or task.id in args.task)
+             and (not args.task_group or task.task_group in args.task_group)
              and (not oracle_enabled or task.id in ANNOTATED_TASKS)]
-    if not tasks or (args.task and set(args.task) != {task.id for task in tasks}):
-        parser.error("task selection contains an unknown or excluded ID")
+    if (not tasks or (args.task and set(args.task) != {task.id for task in tasks})
+            or (args.task_group and set(args.task_group) != {task.task_group for task in tasks})):
+        parser.error("task selection contains an unknown or excluded ID or task group")
     if args.list:
         for task in tasks:
-            print(f"{task.id}\t{task.surface}\t{task.app}\t{task.status}\t{task.check}")
+            print(f"{task.id}\t{task.task_group}\t{task.category}\t{task.surface}\t{task.app}\t{task.status}\t{task.check}")
         return 0
     if args.timeout <= 0 or args.max_calls <= 0 or args.repeats <= 0:
         parser.error("--timeout, --max-calls, and --repeats must be positive")
