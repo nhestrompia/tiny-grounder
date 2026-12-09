@@ -234,7 +234,8 @@ class WebAdapter:
         self._context = None
         self._pages: dict[str, Any] = {}
         self._ids_by_page: dict[int, str] = {}
-        self._response_status: dict[str, int] = {}
+        self._document_responses: dict[str, dict[str, Any]] = {}
+        self._status_tracked_pages: set[str] = set()
         self._next_surface = 1
         self.active_surface = ""
         self._static_user_agent = ""
@@ -276,7 +277,8 @@ class WebAdapter:
         self._playwright = self._browser = self._context = None
         self._pages.clear()
         self._ids_by_page.clear()
-        self._response_status.clear()
+        self._document_responses.clear()
+        self._status_tracked_pages.clear()
         self.active_surface = ""
 
     def _guard(self, action):
@@ -285,6 +287,35 @@ class WebAdapter:
         except PlaywrightError as exc:
             raise AdapterError("browser_error", str(exc).splitlines()[0]) from exc
 
+    def _track_document_responses(self, page, surface: str) -> None:
+        """Track the main-frame document response for both goto and click-driven navigation."""
+        if surface in self._status_tracked_pages:
+            return
+        self._status_tracked_pages.add(surface)
+
+        def navigation_request(request) -> bool:
+            try:
+                return bool(request.is_navigation_request() and request.frame == page.main_frame)
+            except Exception:
+                return False
+
+        def started(request) -> None:
+            if navigation_request(request):
+                self._document_responses[surface] = {"url": request.url, "status": None}
+
+        def finished(response) -> None:
+            try:
+                main_frame_document = bool(
+                    response.request.is_navigation_request() and response.frame == page.main_frame
+                )
+                if main_frame_document:
+                    self._document_responses[surface] = {"url": response.url, "status": int(response.status)}
+            except Exception:
+                pass
+
+        page.on("request", started)
+        page.on("response", finished)
+
     def _page_id(self, page) -> str:
         key = id(page)
         if key not in self._ids_by_page:
@@ -292,7 +323,9 @@ class WebAdapter:
             self._next_surface += 1
             self._ids_by_page[key] = sid
             self._pages[sid] = page
-        return self._ids_by_page[key]
+        sid = self._ids_by_page[key]
+        self._track_document_responses(page, sid)
+        return sid
 
     def _live_pages(self) -> list[Any]:
         if self._context is None:
@@ -365,18 +398,25 @@ class WebAdapter:
             page = self._guard(self._context.new_page)
         else:
             page = self._page(self.active_surface)
-        response = self._guard(lambda: page.goto(target, wait_until="domcontentloaded", timeout=45_000))
+        self._surface_id(page)
+        self._guard(lambda: page.goto(target, wait_until="domcontentloaded", timeout=45_000))
         self._settle(page)
         sid = self._surface_id(page)
-        if response is not None:
-            self._response_status[sid] = int(response.status)
-        else:
-            self._response_status.pop(sid, None)
         self.active_surface = sid
         return sid
 
     def response_status(self, surface: str) -> int | None:
-        return self._response_status.get(surface)
+        try:
+            page = self._page(surface)
+        except AdapterError:
+            return None
+        record = self._document_responses.get(surface) or {}
+        status = record.get("status")
+        response_url = str(record.get("url") or "").split("#", 1)[0]
+        page_url = str(page.url or "").split("#", 1)[0]
+        if status is None or response_url != page_url:
+            return None
+        return int(status)
 
     def arrival_heading(self, surface: str) -> str:
         """Read the visible arrival heading without changing extraction or navigation."""

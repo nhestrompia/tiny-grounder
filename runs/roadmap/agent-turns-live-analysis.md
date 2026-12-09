@@ -126,12 +126,12 @@ Expected saving: only **1-3 calls** unless the agent uses the correct bounded pr
 
 1. **Agents did not trust receipts as current state.** They re-snapshotted after successful open/act calls even when receipts already had rows, refs and view state. Fixed in instructions and tool descriptions: receipts are current; snapshot is for initial, stale or missing state.
 2. **Small facet collections were handles without answers.** A two-row Shop By facet still required `find`, scoped snapshots and `read_rows`. Fixed: open post-state now includes up to two preview rows for collections with at most three rows, so small facet groups answer the next likely question directly.
-3. **Changed-collection receipts omitted exact column labels.** Agents guessed plural/visible column names and retried after errors. Fixed: act collection summaries now carry exact `fields` labels.
+3. **Changed-collection receipts omitted exact column labels.** Agents guessed plural/visible column names and retried after errors. Fixed: act collection summaries now carry exact `fields` labels when row previews do not already expose the same keys.
 4. **Incomplete visible reads did not say what to do.** Fixed: compact read receipts now say to rerun the same read with `scope='traverse'` when complete coverage is required and no cursor exists.
 5. **Fallback suggestions could be impossible.** Fixed: filter fallbacks choose a data-shaped collection only when the requested field really exists in its columns/rows, use the exact extracted label, and are omitted otherwise.
-6. **HTTP errors looked like ordinary partial arrivals.** Guessed missing URLs cost snapshots and screenshots because the receipt did not say “HTTP 404”. Fixed: explicit opens now return `status="http_error"`, `http_status` and a failed destination predicate rather than a snapshot hint.
+6. **HTTP errors looked like ordinary partial arrivals.** Guessed missing URLs cost snapshots and screenshots because the receipt did not say “HTTP 404”. Fixed: opens now return `status="http_error"`, `http_status` and a failed destination predicate rather than a snapshot hint. Main-frame document status is tracked for both goto and click-driven navigation and only when its URL matches the current document, ignoring fragments.
 7. **Act receipts duplicated collections.** Changed collections appeared both in the main collection list and again under handles. Fixed: handles omit collections already reported, reducing receipt size.
-8. **Instructions invited inefficient paths.** Fixed: instructions now explicitly prohibit invented URLs, say when to use traversal, and describe the receipt-first policy while staying below the prior token budget.
+8. **Instructions invited inefficient paths.** Fixed: instructions now prefer visible links or destination paths over guessed URLs, say when to use traversal, and describe the receipt-first policy while staying below the prior token budget.
 
 ## Receipt token impact
 
@@ -140,10 +140,10 @@ Exact `cl100k_base` counts of compact JSON receipts for the same synthetic produ
 | receipt | before chars/tokens | after chars/tokens | delta | reason |
 |---|---:|---:|---:|---|
 | open handles with small facet collection | 363 / 95 | 425 / 112 | **+62 chars / +17 tokens** | two small facet row previews, partially offset by slimmer handles |
-| act changed collections + handles | 874 / 240 | 634 / 175 | **-240 chars / -65 tokens** | exact fields added, but duplicate changed collections removed from handles |
-| one open + one act combined | 1,237 / 335 | 1,059 / 287 | **-178 chars / -48 tokens** | net reduction while carrying more actionable state |
+| act changed collections + handles | 874 / 240 | 586 / 165 | **-288 chars / -75 tokens** | duplicate changed collections removed from handles; redundant fields omitted when first-row cells already carry the same keys |
+| one open + one act combined | 1,237 / 335 | 1,011 / 277 | **-226 chars / -58 tokens** | net reduction while carrying more actionable state |
 
-Model-facing guidance also stayed below baseline. Exact `cl100k_base` measurements: instructions 245 tokens (was 246); tool descriptions 223 (was 229); instructions + descriptions 468 (was 475); compact instruction+schema measurement 925 (was 926); advertised byte surface 3,866 (was 3,892).
+Model-facing guidance also stayed below baseline. Exact `cl100k_base` measurements: instructions 245 tokens (was 246); tool descriptions 222 (was 229); instructions + descriptions 467 (was 475); compact instruction+schema measurement 925 (was 926); advertised byte surface 3,858 (was 3,892).
 
 ## Expected live call savings
 

@@ -165,14 +165,18 @@ class NavigationHandler(BaseHTTPRequestHandler):
                 time.sleep(0.2)
             return
         if self.path.startswith("/missing"):
-            payload = b"missing"
+            payload = b'<!doctype html><title>Missing</title><main><a href="/success">Success</a></main>'
             self.send_response(404)
-            self.send_header("content-type", "text/plain")
+            self.send_header("content-type", "text/html; charset=utf-8")
             self.send_header("content-length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
             return
-        if self.path.startswith("/skin"):
+        if self.path.startswith("/linkhub"):
+            body = '<!doctype html><title>Link Hub</title><main><a href="/missing">Missing</a><a href="/success">Success</a></main>'
+        elif self.path.startswith("/success"):
+            body = '<!doctype html><title>Success</title><main><h1>Success</h1></main>'
+        elif self.path.startswith("/skin"):
             body = SKIN_HTML
         elif self.path.startswith("/home-kitchen/furniture/accent-furniture"):
             body = ACCENT_HTML
@@ -345,8 +349,6 @@ def test_open_partial_nested_menu_path_uses_discovered_tree_and_compacts_path(we
     assert "Sports & Outdoors" not in labels
 
 
-
-
 def test_open_http_error_is_explicit_not_a_snapshot_ambiguity(web_core, nav_server):
     out = web_core.open(f"{nav_server}/missing")
     assert "error" not in out, out
@@ -356,6 +358,31 @@ def test_open_http_error_is_explicit_not_a_snapshot_ambiguity(web_core, nav_serv
     assert data["error"] == "HTTP 404"
     assert data["requested_predicates"][0]["satisfied"] is False
     assert data["next_call"] is None
+
+
+def test_open_http_error_with_fragment_still_matches_document_response(web_core, nav_server):
+    out = web_core.open(f"{nav_server}/missing#section")
+    assert "error" not in out, out
+    assert out["data"]["status"] == "http_error"
+    assert out["data"]["http_status"] == 404
+
+
+def test_click_navigation_after_404_does_not_reuse_stale_http_status(web_core, nav_server):
+    missing = web_core.open(f"{nav_server}/missing")
+    assert missing["data"]["status"] == "http_error"
+    out = web_core.open("Success")
+    assert "error" not in out, out
+    assert out["data"]["status"] == "arrived"
+    assert "http_status" not in out["data"]
+
+
+def test_click_navigation_to_404_reports_http_error(web_core, nav_server):
+    opened = web_core.open(f"{nav_server}/linkhub")
+    assert opened["data"]["status"] == "arrived"
+    out = web_core.open("Missing")
+    assert "error" not in out, out
+    assert out["data"]["status"] == "http_error"
+    assert out["data"]["http_status"] == 404
 
 
 def test_unknown_destination_returns_nearest_full_paths_and_copyable_open(web_core, nav_server):

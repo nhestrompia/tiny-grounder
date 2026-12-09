@@ -43,7 +43,7 @@ from grounder_tool.server.web import WebAdapter
 from grounder_tool.server.visual import ImageToolResult
 
 INSTRUCTIONS = (
-    "Start with snapshot. Open known URLs/apps/windows or destination paths ('A > B'); never invent URLs. "
+    "Start with snapshot. Prefer visible links or destination paths over guessed URLs; missing pages return status=http_error. "
     "view={'sort':{'field':'Price','direction':'desc'},'filters':[...]} navigates and applies a view. "
     "Open/act receipts are current state: use first_rows, refs, fields, view state and next; re-snapshot only for stale refs or missing data. "
     "find(text) greps controls, navigation and rows; prefer its exact next_call. "
@@ -450,7 +450,7 @@ def build_mcp(
     else:
         tools = [
             (snapshot_, "snapshot", "Capture initial/stale/missing state; open/act receipts are current."),
-            (open_destination, "open", "Open a known URL/app/window or visible destination path; never invent URLs. Optional view applies sort/filter."),
+            (open_destination, "open", "Open a URL/app/window/path; prefer visible paths over guessed URLs. Optional view applies sort/filter."),
             (find_text, "find", "Grep controls/navigation/rows; returns refs/handles and next call. Example: find(text='orders')"),
             (act_inferred_ref, "act", ACTION_DESCRIPTION),
             (read_rows, "read_rows", "Read/filter/sort/aggregate rows or one read-only SELECT. scope='traverse' reads all pages."),

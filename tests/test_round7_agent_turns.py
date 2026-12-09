@@ -402,17 +402,51 @@ def test_open_post_state_previews_small_facet_collections():
     assert [row["cells"]["Category"] for row in after_facets["first_rows"]] == ["Accessories", "Bags"]
 
 
-def test_act_relevant_collections_expose_exact_field_labels():
-    page = small_facet_page()
+def relevant_collections_for(page: Page) -> list[dict]:
     state = SurfaceState("web-1", "web", "web")
     commit_page(state, page)
     core = GrounderCore([ReceiptAdapter()])
     try:
-        relevant = core._relevant_collections(state, page, {"page_replaced": True, "entries": []})
+        return core._relevant_collections(state, page, {"page_replaced": True, "entries": []})
     finally:
         core.close()
+
+
+def test_act_relevant_collections_expose_exact_field_labels():
+    relevant = relevant_collections_for(small_facet_page())
     products = next(item for item in relevant if item["name"] == "Products")
     assert products["fields"] == ["Name", "Price"]
+
+
+def compact_collections_for(fields: list[str], cells: dict[str, object]) -> list[dict]:
+    return compact_act_receipt({
+        "status": "ok",
+        "collections": [{
+            "handle": "C1",
+            "name": "Products",
+            "fields": fields,
+            "first_rows": [{"key": "r1", "cells": cells}],
+        }],
+    })["collections"]
+
+
+def test_compact_act_receipt_omits_fields_duplicated_by_first_row():
+    collections = compact_collections_for(["Name", "Price"], {"Name": "Alpha", "Price": "$19.99"})
+    assert "fields" not in collections[0]
+    assert list(collections[0]["first_rows"][0]["cells"]) == ["Name", "Price"]
+
+
+def test_compact_act_receipt_keeps_fields_missing_from_first_row():
+    collections = compact_collections_for(["Name", "Price", "Rating"], {"Name": "Alpha", "Price": "$19.99"})
+    assert collections[0]["fields"] == ["Name", "Price", "Rating"]
+
+
+def test_compact_act_receipt_keeps_fields_beyond_visible_preview_cells():
+    fields = ["Name", "Price", "Rating", "Stock", "SKU"]
+    cells = {"Name": "Alpha", "Price": "$19.99", "Rating": "4", "Stock": "3", "SKU": "a-1"}
+    collections = compact_collections_for(fields, cells)
+    assert collections[0]["fields"] == fields
+    assert list(collections[0]["first_rows"][0]["cells"]) == fields[:4]
 
 
 def test_visible_incomplete_read_rows_receipt_names_traverse_retry():
