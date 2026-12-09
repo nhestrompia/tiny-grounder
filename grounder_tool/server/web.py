@@ -425,9 +425,8 @@ class WebAdapter:
         else:
             page = self._page(self.active_surface)
         self._surface_id(page)
-        open_started = time.time() * 1000
         self._guard(lambda: page.goto(target, wait_until="domcontentloaded", timeout=45_000))
-        self._settle(page, input_started=open_started)
+        self._settle(page)
         sid = self._surface_id(page)
         self.active_surface = sid
         return sid
@@ -451,6 +450,20 @@ class WebAdapter:
         return self._guard(lambda: page.locator('h1:visible, h2:visible, [role=heading]:visible').evaluate_all(
             """(items) => ((items.find(item => item.matches('h1, [aria-level="1"]')) || items[0])?.innerText || '')"""
         ))
+
+    def has_visible_loading(self, surface: str) -> bool:
+        """Whether a visible progress/spinner indicator is present, regardless of collection extraction state."""
+        page = self._page(surface)
+        script = """() => [...document.querySelectorAll('.loading-mask,[data-role="spinner"],[role="progressbar"],.spinner,.loader')]
+            .some((node) => {
+              const style = getComputedStyle(node);
+              const rect = node.getBoundingClientRect();
+              return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
+            })"""
+        try:
+            return bool(self._guard(lambda: page.evaluate(script)))
+        except AdapterError:
+            return False
 
     def _settle(
         self,

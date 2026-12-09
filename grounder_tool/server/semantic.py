@@ -500,6 +500,44 @@ def view_control_state(page: Page, state: SurfaceState) -> dict[str, Any]:
     return out
 
 
+REMOVE_CONTROL_TEXT_RE = re.compile(r"\b(?:remove|clear|delete|reset)\b|\bx\b|[×✕✖]", re.IGNORECASE)
+REMOVE_CONTROL_HREF_RE = re.compile(
+    r"(?:remove|clear|delete|reset)[-_/?=&]+(?:filter|facet|selection)|"
+    r"(?:filter|facet|selection)[-_/?=&]+(?:remove|clear|delete|reset)|"
+    r"(?:remove|clear|delete|reset)-?(?:filter|facet|selection)",
+    re.IGNORECASE,
+)
+
+
+def _row_remove_controls(page: Page, row: Row) -> list[str]:
+    elements = {element.id: element for element in page.elements}
+    controls: list[str] = []
+    for ref in row.actions:
+        element = elements.get(ref)
+        if element is None:
+            continue
+        text = " ".join(str(element.text or "").split())
+        href = str(element.href or "")
+        if REMOVE_CONTROL_TEXT_RE.search(text) or REMOVE_CONTROL_HREF_RE.search(href):
+            if text not in controls:
+                controls.append(text)
+    return controls
+
+
+def _strip_remove_control_text(value: str, controls: list[str]) -> str:
+    value = " ".join(str(value or "").split())
+    for control in controls:
+        if control:
+            value = value.replace(control, " ")
+    value = re.sub(
+        r"\s*(?:remove|clear|delete|reset)(?:\s+(?:this\s+)?(?:item|filter|selection))?\s*$",
+        "",
+        value,
+        flags=re.IGNORECASE,
+    )
+    return re.sub(r"[\s×✕✖]+$", "", value).strip()
+
+
 def active_view_state(page: Page) -> tuple[list[str], list[str]]:
     """Observed active filters/sort labels, in collection order, without inferring hidden state."""
     filters: list[str] = []
@@ -511,12 +549,12 @@ def active_view_state(page: Page) -> tuple[list[str], list[str]]:
             sorts.append(collection.sort)
         for row in collection.rows:
             cells = {str(cell.column).casefold(): str(cell.text or "") for cell in row.cells}
-            label = cells.get("label") or cells.get("field") or cells.get("term")
-            value = cells.get("value") or cells.get("description")
-            if not label or not value or "remove this item" not in value.casefold():
+            label = cells.get("label") or cells.get("field") or cells.get("term") or cells.get("filter") or cells.get("name")
+            value = cells.get("value") or cells.get("description") or cells.get("selection")
+            controls = _row_remove_controls(page, row)
+            if not label or not value or not controls:
                 continue
-            value = " ".join(value.split())
-            value = re.sub(r"\s*Remove This Item\s*$", "", value, flags=re.IGNORECASE).strip()
+            value = _strip_remove_control_text(value, controls)
             entry = f"{label}: {value}" if value else str(label)
             if entry not in filters:
                 filters.append(entry)

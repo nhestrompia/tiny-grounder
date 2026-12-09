@@ -266,15 +266,53 @@ def _execute_lenient(
 
 
 def _rewrite_collection_identifier(sql: str, collection: Collection) -> tuple[str, dict[str, Any] | None]:
-    """Map the exact hyphenated collection handle exposed in receipts to its SQL-safe view name."""
+    """Map the exact hyphenated collection handle exposed in receipts to its SQL-safe view name.
+
+    Only unquoted SQL text is rewritten. Quoted literals are data, not table identifiers.
+    """
     raw = str(collection.id or "")
     if not re.search(r"[^a-zA-Z0-9_]", raw):
         return sql, None
     safe = sql_name(raw, fallback="rows")
     pattern = re.compile(rf"(?<![\w]){re.escape(raw)}(?![\w])", re.IGNORECASE)
-    if not pattern.search(sql):
+    replaced = False
+    out: list[str] = []
+    unquoted: list[str] = []
+    quote = ""
+    index = 0
+
+    def flush_unquoted() -> None:
+        nonlocal replaced
+        segment = "".join(unquoted)
+        segment, count = pattern.subn(safe, segment)
+        replaced = replaced or bool(count)
+        out.append(segment)
+        unquoted.clear()
+
+    while index < len(sql):
+        char = sql[index]
+        if quote:
+            out.append(char)
+            if char == quote:
+                if index + 1 < len(sql) and sql[index + 1] == quote:
+                    out.append(sql[index + 1])
+                    index += 1
+                else:
+                    quote = ""
+            index += 1
+            continue
+        if char in {"'", '"'}:
+            flush_unquoted()
+            quote = char
+            out.append(char)
+            index += 1
+            continue
+        unquoted.append(char)
+        index += 1
+    flush_unquoted()
+    if not replaced:
         return sql, None
-    return pattern.sub(safe, sql), {"field": "sql", "given": raw, "interpreted_as": safe, "reason": "SQL identifiers cannot contain hyphens unquoted"}
+    return "".join(out), {"field": "sql", "given": raw, "interpreted_as": safe, "reason": "SQL identifiers cannot contain hyphens unquoted"}
 
 
 def execute_sql(collection: Collection, sql: str, *, handle: str, title: str, max_rows: int = MAX_SQL_ROWS) -> dict[str, Any]:

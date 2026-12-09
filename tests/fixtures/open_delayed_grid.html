@@ -1,9 +1,13 @@
-<!doctype html><meta charset="utf-8"><title>Delayed grid fixture</title><main>
+<!doctype html><meta charset="utf-8"><title>Delayed grid fixture</title>
+<style>main{position:relative}.data-grid-wrap{margin-top:20px}.loading-mask{position:absolute;top:20px;left:0;width:520px;height:90px;background:rgba(255,255,255,.75)}</style>
+<main>
 <h1>Orders</h1>
-<table class="data-grid"><thead><tr><th>Order</th><th>Purchase Date</th><th>Total</th></tr></thead><tbody><tr><td colspan="3">Loading...</td></tr></tbody></table>
+<div class="data-grid-wrap"><table class="data-grid"><thead><tr><th>Order</th><th>Purchase Date</th><th>Total</th></tr></thead><tbody><tr><td colspan="3">No records found</td></tr></tbody></table></div>
+<div class="loading-mask"><div class="spinner">Loading</div></div>
 <script>
 setTimeout(() => {
   fetch('/slow.html').then(() => {
+    document.querySelector('.loading-mask').remove();
     document.querySelector('tbody').innerHTML = '<tr><td>000000230</td><td>May 1, 2024</td><td>$15.00</td></tr><tr><td>000000229</td><td>Apr 1, 2024</td><td>$25.00</td></tr>';
   });
 }, 30);

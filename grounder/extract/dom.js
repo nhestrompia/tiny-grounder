@@ -1160,7 +1160,17 @@
       ".spinner",
       ".loader",
     ].join(",");
-    return [...container.querySelectorAll(selectors)].some((node) => isVisible(node));
+    if ([...container.querySelectorAll(selectors)].some((node) => isVisible(node))) return true;
+    const scopeRect = scope.getBoundingClientRect();
+    if (!scopeRect.width || !scopeRect.height) return false;
+    for (const node of document.querySelectorAll(selectors)) {
+      if (!isVisible(node)) continue;
+      const rect = node.getBoundingClientRect();
+      const x = Math.min(scopeRect.right, rect.right) - Math.max(scopeRect.left, rect.left);
+      const y = Math.min(scopeRect.bottom, rect.bottom) - Math.max(scopeRect.top, rect.top);
+      if (x > 4 && y > 4) return true;
+    }
+    return false;
   }
 
 

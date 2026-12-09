@@ -158,3 +158,12 @@ def test_admin_product_cells_split_configuration_noise_and_sku(extract):
     assert sku is not None and sku.text == "CFG-SHOE-9"
     assert size is not None and size.text == "9"
     assert price is not None and price.value == 45
+
+
+def test_active_filter_rows_are_detected_from_generic_remove_controls(extract):
+    from grounder_tool.server.semantic import active_view_state
+
+    page = extract("active_filters_generic")
+    filters, _sorts = active_view_state(page)
+    assert "Brand: Acme" in filters
+    assert "Color: Green" in filters

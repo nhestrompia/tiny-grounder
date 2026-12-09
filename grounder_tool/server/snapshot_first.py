@@ -140,14 +140,31 @@ class SnapshotOperationsMixin:
     def _extract_opened_stable(self, state: SurfaceState) -> Any:
         """Wait briefly for post-open client-side navigation chrome to become observable and stable."""
         if getattr(self._adapter(state), "settled_after_open", False):
+            def loading_collections(page: Any) -> bool:
+                return any((collection.coverage or {}).get("state") == "loading" for collection in page.collections)
+
             latest = self._extract(state)
-            if not any((collection.coverage or {}).get("state") == "loading" for collection in latest.collections):
+            adapter = self._adapter(state)
+            if not latest.collections and hasattr(adapter, "has_visible_loading") and adapter.has_visible_loading(state.id):
+                seed_deadline = time.monotonic() + 2.0
+                while not latest.collections and time.monotonic() < seed_deadline:
+                    time.sleep(0.05)
+                    latest = self._extract(state)
+            if not loading_collections(latest):
                 return latest
             started = time.monotonic()
-            while time.monotonic() - started < 2.0:
+            empty_since: float | None = None
+            while time.monotonic() - started < 8.0:
                 time.sleep(0.1)
                 latest = self._extract(state)
-                if not any((collection.coverage or {}).get("state") == "loading" for collection in latest.collections):
+                if loading_collections(latest):
+                    empty_since = None
+                    continue
+                if any(collection.rows for collection in latest.collections):
+                    return latest
+                now = time.monotonic()
+                empty_since = empty_since or now
+                if now - empty_since >= 2.0:
                     return latest
             return latest
         latest = self._extract(state)
