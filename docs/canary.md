@@ -10,14 +10,15 @@ uv run python -m tools.canary --list
 
 ## WebArena tune and held-out groups
 
-The WebArena tasks have two named groups. `tune` is the existing five-task development set (`wa-25`, `wa-43`,
-`wa-204`, `wa-238`, `wa-269`). `heldout` contains 20 sibling development tasks for regression checks that must not
-be tuned directly. Repeat `--task-group` to combine groups; omit it to keep the cross-surface registry behavior.
+The WebArena tasks have three named groups. `tune` is the existing five-task development set (`wa-25`, `wa-43`,
+`wa-204`, `wa-238`, `wa-269`). `heldout` contains the first 20 sibling development tasks for regression checks, and
+`heldout2` contains a second fresh set of 20 development task instantiations. Neither held-out group may be tuned
+directly. Repeat `--task-group` to combine groups; omit it to keep the cross-surface registry behavior.
 
 ```sh
-uv run python -m tools.canary --list --task-group heldout
-uv run python -m tools.canary --dry-run --surface web --task-group heldout --webarena-root "$WEBARENA_ROOT"
-uv run python -m tools.canary --surface web --task-group tune --task-group heldout \
+uv run python -m tools.canary --list --task-group heldout2
+uv run python -m tools.canary --dry-run --surface web --task-group heldout2 --webarena-root "$WEBARENA_ROOT"
+uv run python -m tools.canary --surface web --task-group tune --task-group heldout --task-group heldout2 \
   --repeats 3 --arm tiny-grounder --agent "$CANARY_AGENT" --webarena-root "$WEBARENA_ROOT"
 ```
 
@@ -25,16 +26,19 @@ The split source is the frozen `split/split.json` produced by `runs/webarena/spl
 WebArena checkout. The split is family-disjoint by `intent_template_id`: all families touched by the 40 pilot tasks
 are development families, further whole families are stratified into development, and the remaining families are locked
 for test. The canary loader accepts only IDs in `dev` minus `pilot_exposed` and decodes only those selected records
-from the combined development distribution. It never uses the locked test task records. The membership test reads only
-test-split integer IDs to prove disjointness; it does not read test task text, URLs, evaluators, or answers.
+from the combined development distribution. It never uses the locked test task records. Membership tests decode only
+`dev` and `pilot_exposed` integer ID arrays; they do not use the locked test split, task text, URLs, evaluators, or answers.
 
-The held-out set uses one task from each non-mutating non-pilot intent family outside the tuning families. That gives
-8 shopping-admin retrieval, 7 storefront retrieval, 4 storefront navigation, and 1 shopping-admin navigation task,
-close to the eligible development distribution. `wa-793` is excluded despite development membership because its cart
-objective changes shared site state. Every selected task is either retrieval-only or has a read-only GET navigation
-target; setup also rejects mutation evaluators, non-GET navigation targets, POST bodies, and modification events.
-Semantic categories overlap in the source benchmark, so each row records its primary category. Selection reasons do
-not contain gold answers.
+The first held-out set uses one task from each non-mutating non-pilot intent family outside the tuning families. The
+second uses unused sibling instantiations from those families where they exist, plus one extra customer-account lookup
+for string-answer balance. Both groups have 8 shopping-admin retrieval, 7 storefront retrieval, 4 storefront navigation,
+and 1 shopping-admin navigation task, close to the eligible development distribution. `wa-793` is excluded despite
+development membership because its cart objective changes shared site state. Every selected task is either retrieval-only
+or has a read-only GET navigation target; setup also rejects mutation evaluators, non-GET navigation targets, POST bodies,
+and modification events. Semantic categories overlap in the source benchmark, so each row records its primary category.
+Selection reasons do not contain gold answers.
+
+First held-out set:
 
 | ID | Primary type | Site | Selection reason (no gold answer) |
 |---|---|---|---|
@@ -58,6 +62,31 @@ not contain gold answers.
 | `wa-345` | admin-grid | shopping-admin | admin review-count aggregation over a date filter; independent intent family; retrieval-only evaluator |
 | `wa-387` | filter-heavy | shopping | storefront reviewer retrieval with brand and rating filters; independent intent family; retrieval-only evaluator |
 | `wa-704` | navigation-url | shopping-admin | admin sales-report navigation over a relative date range; independent intent family; read-only GET target |
+
+Second held-out set:
+
+| ID | Primary type | Site | Selection reason (no gold answer) |
+|---|---|---|---|
+| `wa-3` | admin-grid | shopping-admin | admin top-N sales aggregation; fresh sibling instantiation; retrieval-only evaluator |
+| `wa-107` | aggregation-sort | shopping-admin | admin monthly order-count aggregation over a date range; fresh sibling instantiation; retrieval-only evaluator |
+| `wa-123` | filter-heavy | shopping-admin | admin review-grid rating filter; fresh sibling instantiation; retrieval-only evaluator; avoids the smoke-exposed sibling |
+| `wa-146` | string-answer | shopping | storefront purchase-attribute lookup for the customer's own order; fresh sibling instantiation; retrieval-only evaluator |
+| `wa-210` | admin-grid | shopping-admin | admin customer-grid exact filter; fresh sibling instantiation; retrieval-only evaluator |
+| `wa-215` | filter-heavy | shopping-admin | admin low-rating review-grid filter; fresh sibling instantiation; retrieval-only evaluator |
+| `wa-233` | string-answer | shopping | storefront order-status lookup for the customer's own order; fresh sibling instantiation; retrieval-only evaluator |
+| `wa-246` | admin-grid | shopping-admin | admin review aggregation for the most dissatisfied customer; fresh sibling instantiation; retrieval-only evaluator |
+| `wa-275` | navigation-url | shopping | storefront search-results URL navigation; fresh sibling instantiation; read-only GET target |
+| `wa-281` | aggregation-sort | shopping | storefront product-name and price-range aggregation; fresh sibling instantiation; retrieval-only evaluator |
+| `wa-285` | filter-heavy | shopping | storefront capacity-filtered product navigation; fresh sibling instantiation; read-only GET target |
+| `wa-290` | aggregation-sort | shopping-admin | admin cancellation-history retrieval; fresh sibling instantiation; retrieval-only evaluator; avoids the smoke-exposed sibling |
+| `wa-301` | navigation-url | shopping | storefront status-filtered order-detail navigation; fresh sibling instantiation; read-only GET target |
+| `wa-319` | aggregation-sort | shopping | storefront monthly refund aggregation; fresh sibling instantiation; retrieval-only evaluator |
+| `wa-326` | navigation-url | shopping | storefront relevance-sorted listing URL navigation; fresh sibling instantiation; read-only GET target |
+| `wa-332` | aggregation-sort | shopping | storefront monthly spend aggregation excluding shipping; fresh sibling instantiation; retrieval-only evaluator |
+| `wa-335` | string-answer | shopping | storefront last-order date lookup for the customer's own order; fresh sibling instantiation; retrieval-only evaluator |
+| `wa-336` | string-answer | shopping | storefront last-order date lookup for the customer's own order; second fresh sibling instantiation; retrieval-only evaluator |
+| `wa-344` | admin-grid | shopping-admin | admin review-count retrieval; fresh sibling instantiation; retrieval-only evaluator |
+| `wa-705` | navigation-url | shopping-admin | admin sales-report navigation over a relative date range; fresh sibling instantiation; read-only GET target |
 
 ## Tasks and verifiers
 
@@ -88,6 +117,26 @@ not contain gold answers.
 | `wa-345` | Web | Shopping Admin | — | Count reviews inside a calendar-month filter | Offline verifier controls pass; live dry-run pending |
 | `wa-387` | Web | Shopping | — | Extract reviewers matching brand and rating filters | Offline verifier controls pass; live dry-run pending |
 | `wa-704` | Web | Shopping Admin | — | Open an admin sales-report URL for a relative date range | Offline verifier controls pass; live dry-run pending |
+| `wa-3` | Web | Shopping Admin | — | Extract top-two bestselling product names for a calendar year | Registry verifier wired; live dry-run pending |
+| `wa-107` | Web | Shopping Admin | — | Extract monthly completed-order counts over a date range | Registry verifier wired; live dry-run pending |
+| `wa-123` | Web | Shopping Admin | — | Extract review title and rating rows above a rating threshold | Registry verifier wired; live dry-run pending |
+| `wa-146` | Web | Shopping | — | Look up the dimensions of a purchased item | Registry verifier wired; live dry-run pending |
+| `wa-210` | Web | Shopping Admin | — | Look up customer identity fields through an exact phone filter | Registry verifier wired; live dry-run pending |
+| `wa-215` | Web | Shopping Admin | — | Extract low-rated review title and rating rows | Registry verifier wired; live dry-run pending |
+| `wa-233` | Web | Shopping | — | Look up the latest order number matching an order status | Registry verifier wired; live dry-run pending |
+| `wa-246` | Web | Shopping Admin | — | Identify the most dissatisfied customer for a product line | Registry verifier wired; live dry-run pending |
+| `wa-275` | Web | Shopping | — | Open a storefront search-results URL | Registry verifier wired; live dry-run pending |
+| `wa-281` | Web | Shopping | — | Extract product names and a price range for a product query | Registry verifier wired; live dry-run pending |
+| `wa-285` | Web | Shopping | — | Open the least expensive product matching storage-capacity constraints | Registry verifier wired; live dry-run pending |
+| `wa-290` | Web | Shopping Admin | — | Extract SKUs from cancellations by the customer with the most cancellations | Registry verifier wired; live dry-run pending |
+| `wa-301` | Web | Shopping | — | Open the latest order-details page matching an order status | Registry verifier wired; live dry-run pending |
+| `wa-319` | Web | Shopping | — | Calculate a monthly refund total including shipping | Registry verifier wired; live dry-run pending |
+| `wa-326` | Web | Shopping | — | Open a search-results URL sorted by relevance | Registry verifier wired; live dry-run pending |
+| `wa-332` | Web | Shopping | — | Calculate monthly spend totals excluding shipping | Registry verifier wired; live dry-run pending |
+| `wa-335` | Web | Shopping | — | Look up the most recent purchase date for a product | Registry verifier wired; live dry-run pending |
+| `wa-336` | Web | Shopping | — | Look up the most recent purchase date for another product | Registry verifier wired; live dry-run pending |
+| `wa-344` | Web | Shopping Admin | — | Count all reviews received by the shop | Registry verifier wired; live dry-run pending |
+| `wa-705` | Web | Shopping Admin | — | Open an admin sales-report URL for a relative date range | Registry verifier wired; live dry-run pending |
 | `web-gitlab-issues` | Web | GitLab | — | Project path/title and exactly the first three newest issue titles | Not live-verified: container absent |
 | `web-gitlab-project` | Web | GitLab | — | Project path/title and default branch in the first Explore project row | Not live-verified: container absent |
 | `web-reddit-posts` | Web | Reddit (Postmill) | — | First forum directory row, New sort, and exactly three post titles/authors | Not live-verified: container absent |
@@ -114,8 +163,8 @@ not contain gold answers.
 | `win-explorer-select` | Windows | File Explorer | — | UI Automation marks the named scratch file selected | Not live-verified |
 | `win-settings` | Windows | Settings | — | UI Automation exposes both About section headings | Not live-verified |
 
-There are 50 tasks: 30 web, 15 macOS, and 5 Windows. Twenty-five web tasks are WebArena development tasks
-(5 `tune` and 20 `heldout`); five are custom read-only tasks. Eight macOS tasks form the controlled AX-gap slice.
+There are 70 tasks: 50 web, 15 macOS, and 5 Windows. Forty-five web tasks are WebArena development tasks
+(5 `tune`, 20 `heldout`, and 20 `heldout2`); five are custom read-only tasks. Eight macOS tasks form the controlled AX-gap slice.
 The real-user Safari bookmarks task, the unverified Finder gallery task, and the VS Code activity-bar task were
 removed: they either risked user data or were not verifiable icon gaps. Finder icon view and Preview markup
 remain ordinary scratch tasks and are deliberately outside `ax_gap_slice` until raw axdump evidence proves a gap.
@@ -223,7 +272,7 @@ window. The guest commands, oracles, and agent launcher still need live validati
 ## Arms and visual boundaries
 
 Use `--surface` to select a platform. Use repeatable `--task` options for individual tasks or repeatable
-`--task-group` options for named groups such as `tune` and `heldout`. Outside `--dry-run`, the runner requires
+`--task-group` options for named groups such as `tune`, `heldout`, and `heldout2`. Outside `--dry-run`, the runner requires
 `--agent claude:<model>`, `--agent codex:<model>`, or `--agent devin:<model>`.
 
 `tiny-grounder` is the default structured arm; `grounder` is an alias. In the plain arm the canary disables the

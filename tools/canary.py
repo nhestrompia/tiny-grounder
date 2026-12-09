@@ -565,7 +565,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--surface", choices=("web", "macos", "windows"), action="append")
     parser.add_argument("--task", action="append", help="task ID, repeatable")
-    parser.add_argument("--task-group", action="append", help="named task group, repeatable (for example tune or heldout)")
+    parser.add_argument("--task-group", action="append", help="named task group, repeatable (for example tune, heldout, or heldout2)")
     parser.add_argument(
         "--arm", choices=("tiny-grounder", "grounder", ORACLE_ARM, VISUAL_ARM, LABEL_ORACLE_ARM, SCREENSHOT_ARM, *COMPETITOR_CONFIGS),
         action="append", help="arm to run; repeat for a paired randomized-order run",
