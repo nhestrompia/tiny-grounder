@@ -16,13 +16,18 @@ DOM_JS = (Path(__file__).with_name("dom.js")).read_text(encoding="utf-8")
 DOM_JSON_JS = "() => JSON.stringify((" + DOM_JS + ")())"
 EXTRACTOR_INIT_JS = "window.__grounderExtractV1 = (" + DOM_JS + ");"
 EXTRACTOR_JSON_JS = (
-    "() => typeof window.__grounderExtractV1 === 'function' "
-    "? JSON.stringify(window.__grounderExtractV1()) : null"
+    "() => {"
+    "const extracted = typeof window.__grounderExtractV1 === 'function' ? window.__grounderExtractV1() : null;"
+    "if (extracted) extracted.networkCount = (window.__grounderMutationState || {}).inputNetworkCount || 0;"
+    "return extracted ? JSON.stringify(extracted) : null;"
+    "}"
 )
 EXTRACTOR_BOOTSTRAP_JSON_JS = (
     "() => {\n"
     "  if (typeof window.__grounderExtractV1 !== 'function') window.__grounderExtractV1 = (" + DOM_JS + ");\n"
-    "  return JSON.stringify(window.__grounderExtractV1());\n"
+    "  const extracted = window.__grounderExtractV1();\n"
+    "  extracted.networkCount = (window.__grounderMutationState || {}).inputNetworkCount || 0;\n"
+    "  return JSON.stringify(extracted);\n"
     "}"
 )
 
@@ -70,9 +75,11 @@ async def extract_page(page, page_id: str | None = None, site: str | None = None
     return page_from_raw(raw, page.url, pid, site_name)
 
 
-def extract_page_sync(page, page_id: str | None = None, site: str | None = None) -> Page:
+def extract_page_sync(page, page_id: str | None = None, site: str | None = None, metadata: dict[str, Any] | None = None) -> Page:
     """Extract the current state of a sync Playwright page."""
     raw = json.loads(extract_json_sync(page))
+    if metadata is not None:
+        metadata["network_generation"] = int(raw.get("networkCount") or 0)
     pid, site_name = _identity(page.url, page_id, site)
     return page_from_raw(raw, page.url, pid, site_name)
 

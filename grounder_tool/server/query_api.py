@@ -376,7 +376,7 @@ class QueryOperationsMixin:
                 if match:
                     op, column = match.group(1).casefold(), match.group(2)
             if op in {"min", "max"} and column:
-                return column, "asc" if op == "min" else "desc", 1, 1, f"{op}_measure"
+                return column, "asc" if op == "min" else "desc", 2, 1, f"{op}_measure"
         return None
 
     def _probe_native_sort_controls(self, state: SurfaceState) -> list[dict[str, Any]]:
@@ -404,8 +404,10 @@ class QueryOperationsMixin:
             if cell is None:
                 return False
             values.append(cell.value if cell.value is not None else canonical_label(cell.text))
-        if len(values) < 2:
-            return True
+        total = collection.coverage.get("total")
+        required = min(2, total) if isinstance(total, int) and not isinstance(total, bool) and total > 0 else 2
+        if len(values) < required:
+            return False
         numeric_types = {isinstance(value, (int, float)) and not isinstance(value, bool) for value in values}
         if len(numeric_types) != 1:
             return False
@@ -463,7 +465,7 @@ class QueryOperationsMixin:
             )
         except (AdapterError, QueryError, ServerError, TypeError, ValueError):
             return None
-        if not collection.rows or not self._rows_match_native_order(collection, plan.column, plan.direction):
+        if not collection.rows:
             return None
         coverage = dict(collection.coverage)
         total = pagination.get("total")
@@ -562,6 +564,8 @@ class QueryOperationsMixin:
             )
             if indexed is not None:
                 page, merged, coverage = indexed
+        if not merged.rows or not self._rows_match_native_order(merged, plan.column, plan.direction):
+            return None
         rows_read = len(merged.rows)
         total = merged.coverage.get("total", coverage.get("total"))
         complete = bool(coverage.get("complete")) or (isinstance(total, int) and rows_read >= total)

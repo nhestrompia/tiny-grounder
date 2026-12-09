@@ -5,6 +5,7 @@ import time
 from grounder.records import Cell, Collection, Element, Page, Row
 from grounder_tool.server.core import GrounderCore
 from grounder_tool.server.native_sort import build_sorted_url, infer_url_sort
+from grounder_tool.server.query_api import QueryOperationsMixin
 
 
 def row(key: str, title: str, price: float) -> Row:
@@ -14,8 +15,8 @@ def row(key: str, title: str, price: float) -> Row:
     ])
 
 
-def catalog_page(url: str, rows: list[Row], *, sort_value: str = "position", descending_control: bool = True, sort_controls: bool = True) -> Page:
-    elements = [Element(1, "link", "Next", "pager", href="/cat?p=2", node_id="next")]
+def catalog_page(url: str, rows: list[Row], *, sort_value: str = "position", descending_control: bool = True, sort_controls: bool = True, total: int = 30, complete: bool = False, pager: bool = True) -> Page:
+    elements = [Element(1, "link", "Next", "pager", href="/cat?p=2", node_id="next")] if pager else []
     if sort_controls:
         direction = "Set Descending Direction" if descending_control else "Set Ascending Direction"
         elements.extend([
@@ -26,8 +27,8 @@ def catalog_page(url: str, rows: list[Row], *, sort_value: str = "position", des
         "cards-1", "cards", "Products",
         [{"id": "title", "label": "Title"}, {"id": "price", "label": "Price"}],
         rows,
-        {"seen": len(rows), "total": 30, "complete": False},
-        {"next_ref": 1},
+        {"seen": len(rows), "total": total, "complete": complete},
+        {"next_ref": 1} if pager else None,
     )
     return Page("p", url, "shop", "Products", [800, 600], [800, 600], elements, collections=[collection])
 
@@ -97,9 +98,68 @@ def sorted_rows() -> list[Row]:
 def test_sort_url_parameters_are_inferred_and_expanded_without_ordering_state():
     assert infer_url_sort("https://shop.test/cat?product_list_order=price&product_list_dir=desc").field == "price"
     assert build_sorted_url(
-        "https://shop.test/cat?p=4&cat=67&product_list_order=name&product_list_dir=asc",
+        "https://shop.test/cat?p=4&cat=67&price=10-20&product_list_order=name&product_list_dir=asc",
         "product_list_order", "product_list_dir", "price", "desc",
-    ) == "https://shop.test/cat?cat=67&product_list_order=price&product_list_dir=desc"
+    ) == "https://shop.test/cat?cat=67&price=10-20&product_list_order=price&product_list_dir=desc"
+
+
+def test_native_order_verification_requires_enough_rows_for_the_population():
+    one_row_page = catalog_page("https://shop.test/cat", [row("a", "Alpha", 30)], total=30)
+    collection = one_row_page.collections[0]
+    assert QueryOperationsMixin._rows_match_native_order(collection, "price", "desc") is False
+
+    singleton_page = catalog_page("https://shop.test/cat", [row("a", "Alpha", 30)], total=1, complete=True)
+    singleton = singleton_page.collections[0]
+    assert QueryOperationsMixin._rows_match_native_order(singleton, "price", "desc") is True
+
+    assert QueryOperationsMixin._rows_match_native_order(catalog_page("https://shop.test/cat", sorted_rows()).collections[0], "price", "desc") is True
+
+
+def test_single_row_extremum_is_not_verified_unless_it_is_the_whole_population():
+    active = "https://shop.test/cat?product_list_order=price&product_list_dir=desc"
+    partial_page = catalog_page(active, [row("a", "Alpha", 30)], sort_value="price", descending_control=False, total=30, pager=False)
+    partial_core = GrounderCore(NativeSortAdapter(partial_page))
+    partial = partial_core.read_rows("Products", measures=[{"op": "max", "column": "price", "as": "best"}], detail="full")
+    assert partial["error"]["code"] == "incomplete_coverage"
+    partial_core.close()
+
+    singleton_page = catalog_page(active, [row("a", "Alpha", 30)], sort_value="price", descending_control=False, total=1, complete=True, pager=False)
+    singleton_core = GrounderCore(NativeSortAdapter(singleton_page))
+    singleton = singleton_core.read_rows("Products", measures=[{"op": "max", "column": "price", "as": "best"}], detail="full")
+    assert "error" not in singleton, singleton
+    assert singleton["data"]["coverage"]["stop_reason"] == "native_sort"
+    assert singleton["data"]["rows"][0][0]["value"] == 30
+    singleton_core.close()
+
+
+def test_filtered_sorted_url_preserves_filters_and_matches_traversal_extremum():
+    filtered = "https://shop.test/cat?cat=67&price=10-20"
+    initial_rows = [row("b", "Beta", 10), row("a", "Alpha", 20)]
+    initial = catalog_page(filtered, initial_rows, total=2, complete=True, pager=False)
+    sorted_url = build_sorted_url(filtered, "product_list_order", "product_list_dir", "price", "desc")
+    sorted_page = catalog_page(sorted_url, [row("a", "Alpha", 20), row("b", "Beta", 10)], sort_value="price", descending_control=False, total=2, complete=True, pager=False)
+    native_adapter = NativeSortAdapter(initial, sorted_page)
+    native_core = GrounderCore(native_adapter)
+    native = native_core.read_rows("Products", measures=[{"op": "max", "column": "price", "as": "best"}], detail="full")
+    assert "error" not in native, native
+    assert native_adapter.open_targets == [sorted_url]
+    assert "cat=67" in native_adapter.open_targets[0]
+    assert "price=10-20" in native_adapter.open_targets[0]
+    native_max = native["data"]["rows"][0][0]["value"]
+    assert native_max == 20
+    assert native["data"]["coverage"]["stop_reason"] == "native_sort"
+    assert native["data"]["coverage"]["native_sort"]["rows_required"] == 1
+    assert native["data"]["coverage"]["native_sort"]["rows_read"] == 2
+    native_core.close()
+
+    traversal_adapter = NativeSortAdapter(initial)
+    traversal_adapter.evaluate_readonly = lambda surface, script, arg=None: []
+    traversal_core = GrounderCore(traversal_adapter)
+    traversed = traversal_core.read_rows("Products", measures=[{"op": "max", "column": "price", "as": "best"}], detail="full")
+    assert "error" not in traversed, traversed
+    assert traversed["data"]["rows"][0][0]["value"] == native_max
+    assert traversed["data"]["coverage"]["complete"] is True
+    traversal_core.close()
 
 
 def test_sorted_read_uses_active_sort_url_params_without_navigating_or_scanning():

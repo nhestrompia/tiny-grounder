@@ -7,8 +7,10 @@ import json
 import os
 import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 
@@ -138,8 +140,45 @@ for (const el of document.querySelectorAll('[role=option]')) el.onclick=()=>{
 </script></main>"""
 
 
+MUTABLE_COUNTS: dict[str, int] = {}
+MUTABLE_DOCUMENT_HITS: dict[str, int] = {}
+
+
+def mutable_html(case: str, count: int) -> str:
+    return f"""<!doctype html><title>Mutable</title><main>
+<div id="serverState">Server count {count}</div>
+<button id="bumpServer">Bump server</button>
+<script>
+bumpServer.onclick=()=>fetch('/mutable-bump?case={case}').then(r=>r.json()).then(data=>{{
+  serverState.textContent=`Server count ${{data.count}}`
+}})
+</script></main>"""
+
+
 class NavigationHandler(BaseHTTPRequestHandler):
     def do_GET(self):
+        parsed = urlparse(self.path)
+        query = parse_qs(parsed.query)
+        case = str((query.get("case") or [""])[0])
+        if parsed.path == "/mutable-bump" and case:
+            MUTABLE_COUNTS[case] = MUTABLE_COUNTS.get(case, 0) + 1
+            payload = json.dumps({"count": MUTABLE_COUNTS[case]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if parsed.path == "/mutable" and case:
+            MUTABLE_DOCUMENT_HITS[case] = MUTABLE_DOCUMENT_HITS.get(case, 0) + 1
+            body = mutable_html(case, MUTABLE_COUNTS.get(case, 0))
+            payload = body.encode("utf-8")
+            self.send_response(200)
+            self.send_header("content-type", "text/html; charset=utf-8")
+            self.send_header("content-length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         delayed_nav_target = self.path.startswith("/delayed-nav-target")
         if delayed_nav_target:
             time.sleep(0.3)
@@ -434,6 +473,35 @@ def test_web_settle_waits_for_input_started_fetch_and_returns_rendered_rows(web_
     acted = web_core.act({"op": "click", "ref": ref})
     assert "error" not in acted, acted
     assert "Async row" in json.dumps(acted["data"])
+
+
+def test_reopen_current_url_reuses_clean_page_and_navigates_after_input(web_core, nav_server):
+    case = uuid.uuid4().hex
+    target = f"{nav_server}/mutable?case={case}"
+    first = web_core.open(target)
+    assert "error" not in first, first
+    assert MUTABLE_DOCUMENT_HITS[case] == 1
+
+    clean = web_core.open(target)
+    assert "error" not in clean, clean
+    assert MUTABLE_DOCUMENT_HITS[case] == 1
+
+    snap = web_core.snapshot(text="Bump server", budget=300)
+    ref = snap["data"]["find"]["matches"][0]["ref"]
+    adapter = web_core.adapters["web"]
+    surface = next(iter(web_core.states))
+    assert adapter.network_generation(surface) == 0
+    assert adapter.navigation_generation(surface) == 0
+    acted = web_core.act({"op": "click", "ref": ref})
+    assert "error" not in acted, acted
+    assert adapter.network_generation(surface) == 1
+
+    reopened = web_core.open(target)
+    assert "error" not in reopened, reopened
+    assert MUTABLE_DOCUMENT_HITS[case] == 2
+    assert adapter.navigation_generation(surface) == 1
+    refreshed = web_core.snapshot(text="Server count 1", budget=300)
+    assert refreshed["data"]["find"]["matches"]
 
 
 def test_web_settle_caps_input_started_long_poll(web_core, nav_server):

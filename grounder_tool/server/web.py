@@ -40,13 +40,18 @@ def _playwright_api() -> None:
 MUTATION_TRACKER_INIT_JS = r"""
 (() => {
   if (window.__grounderMutationState) return;
-  const state = { count: 0, last: 0, pending: 0, requests: new Map(), nextRequest: 1 };
+  const state = { count: 0, last: 0, pending: 0, requests: new Map(), nextRequest: 1, networkCount: 0, inputStartedAt: null, inputNetworkCount: 0 };
   window.__grounderMutationState = state;
   const now = () => performance.timeOrigin + performance.now();
   const mark = () => { state.count += 1; state.last = now(); };
   const begin = () => {
+    state.networkCount = (state.networkCount || 0) + 1;
+    const started = now();
+    if (state.inputStartedAt != null && started >= state.inputStartedAt - 5) {
+      state.inputNetworkCount = (state.inputNetworkCount || 0) + 1;
+    }
     const id = state.nextRequest++;
-    state.requests.set(id, { started: now(), type: "", url: "" });
+    state.requests.set(id, { started, type: "", url: "" });
     state.pending = state.requests.size;
     return id;
   };
@@ -234,6 +239,9 @@ class WebAdapter:
         self._context = None
         self._pages: dict[str, Any] = {}
         self._ids_by_page: dict[int, str] = {}
+        self._navigation_generations: dict[str, int] = {}
+        self._network_generations: dict[str, int] = {}
+        self._input_generations: dict[str, int] = {}
         self._next_surface = 1
         self.active_surface = ""
         self._static_user_agent = ""
@@ -275,6 +283,9 @@ class WebAdapter:
         self._playwright = self._browser = self._context = None
         self._pages.clear()
         self._ids_by_page.clear()
+        self._navigation_generations.clear()
+        self._network_generations.clear()
+        self._input_generations.clear()
         self.active_surface = ""
 
     def _guard(self, action):
@@ -290,7 +301,22 @@ class WebAdapter:
             self._next_surface += 1
             self._ids_by_page[key] = sid
             self._pages[sid] = page
+            self._navigation_generations[sid] = 0
+
+            def document_loaded(*, surface=sid) -> None:
+                self._navigation_generations[surface] = self._navigation_generations.get(surface, 0) + 1
+
+            page.on("load", lambda _page: document_loaded())
         return self._ids_by_page[key]
+
+    def navigation_generation(self, surface: str) -> int | None:
+        return self._navigation_generations.get(surface)
+
+    def network_generation(self, surface: str) -> int | None:
+        return self._network_generations.get(surface)
+
+    def input_generation(self, surface: str) -> int:
+        return self._input_generations.get(surface, 0)
 
     def _live_pages(self) -> list[Any]:
         if self._context is None:
@@ -428,7 +454,10 @@ class WebAdapter:
         last_error: AdapterError | None = None
         for _attempt in range(4):
             try:
-                return self._guard(lambda: extract_page_sync(page, page_id=surface, site="web"))
+                metadata: dict[str, Any] = {}
+                extracted = self._guard(lambda: extract_page_sync(page, page_id=surface, site="web", metadata=metadata))
+                self._network_generations[surface] = int(metadata.get("network_generation") or 0)
+                return extracted
             except AdapterError as exc:
                 last_error = exc
                 if exc.code != "browser_error" or "Execution context was destroyed" not in exc.detail:
@@ -722,6 +751,7 @@ class WebAdapter:
     def dispatch(self, surface: str, action: dict[str, Any], node_id: str | None = None) -> dict[str, Any]:
         """Perform one already-validated action and return before/after browser metadata."""
         page = self._page(surface)
+        self._input_generations[surface] = self._input_generations.get(surface, 0) + 1
         op = action.get("op")
         before = self.meta(surface)
         field_receipts: list[dict[str, Any]] = []
@@ -793,6 +823,13 @@ class WebAdapter:
                 raise AdapterError("unsupported", f"unsupported web action {op!r}")
 
         input_started = time.time() * 1000
+        try:
+            page.evaluate(
+                "(value) => { if (window.__grounderMutationState) window.__grounderMutationState.inputStartedAt = value; }",
+                input_started,
+            )
+        except PlaywrightError:
+            pass
         navigation = {"requested": False, "committed": False}
 
         def navigation_request(request) -> None:

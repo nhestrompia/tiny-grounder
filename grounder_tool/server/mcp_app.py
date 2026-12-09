@@ -649,7 +649,9 @@ def main(argv: list[str] | None = None) -> int:
                 logging.getLogger(__name__).warning("UIA adapter unavailable: %s", exc)
     pool = ThreadPoolExecutor(max_workers=1)
     if args.start_url:
-        pool.submit(adapters[0].open, args.start_url, "current")
+        web_adapter = next((adapter for adapter in adapters if isinstance(adapter, WebAdapter)), None)
+        if web_adapter is not None:
+            pool.submit(web_adapter._ensure_browser)
     edge_ranker = None
     if args.edge_ranker.startswith("ettin:"):
         from grounder_tool.server.navigation_model import TinyBertEdgeRanker

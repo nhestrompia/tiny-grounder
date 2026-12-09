@@ -191,8 +191,10 @@ class SnapshotOperationsMixin:
                 current_url = str(current.get("url") or "")
                 if current_url and _same_url(current_url, value):
                     state = self._state(str(current["id"]))
-                    self._extract(state)
-                    return state
+                    if not state.content_dirty:
+                        self._extract(state)
+                        if not state.content_dirty:
+                            return state
         if hasattr(adapter, "open_target"):
             sid = adapter.open_target(kind, value, disposition)  # type: ignore[attr-defined]
         elif kind in {"url", "surface"}:
@@ -207,6 +209,8 @@ class SnapshotOperationsMixin:
             self._extract_opened_stable(state)
         else:
             raise ServerError("invalid_argument", "stability must be standard or quick")
+        if kind == "url":
+            state.content_dirty = False
         return state
 
     @staticmethod

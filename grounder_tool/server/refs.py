@@ -42,6 +42,10 @@ class SurfaceState:
     image_revision: int | None = None
     image_frame: dict[str, Any] | None = None
     relevance_oracle: RelevanceOracle | None = None
+    content_dirty: bool = False
+    navigation_generation: int | None = None
+    network_generation: int | None = None
+    input_generation: int | None = None
 
 
 def make_ref(surface: str, revision: int, node_id: str) -> str:
