@@ -38,7 +38,8 @@ class _SearchCandidate:
 def _direct_control_entry(entry: DiscoveredPath) -> bool:
     canonical = canonical_label(f"{entry.edge.canonical} {entry.edge.label}")
     direction_toggle = "direction" in canonical and ("ascending" in canonical or "descending" in canonical)
-    return direction_toggle or bool(ITEM_COUNT_RE.search(entry.edge.label or ""))
+    selectable = entry.edge.selected is not None and entry.edge.role in {"option", "tab", "menuitemradio", "menuitemcheckbox", "treeitem"}
+    return direction_toggle or selectable or bool(ITEM_COUNT_RE.search(entry.edge.label or ""))
 
 
 def _action_value(candidate: _SearchCandidate) -> int:
@@ -57,6 +58,15 @@ def _action_value(candidate: _SearchCandidate) -> int:
 
 
 def _control_call(element: Element, ref: str) -> dict[str, Any]:
+    """Copyable control execution that is idempotent for binary filter state.
+
+    Clicking an already-checked facet toggles it off. `set_checked`/`select` express the desired
+    end state instead, so repeating a found control cannot undo a filter that is already active.
+    """
+    if element.checked is not None:
+        return {"tool": "act", "arguments": {"action": {"op": "set_checked", "ref": ref, "checked": True}}}
+    if element.selected is not None and element.role in {"tab", "option", "menuitemradio", "radio"}:
+        return {"tool": "act", "arguments": {"action": {"op": "select", "ref": ref}}}
     return {"tool": "act", "arguments": {"action": {"op": "click", "ref": ref}}}
 
 
@@ -69,13 +79,15 @@ def _control_match(state: SurfaceState, element: Element, score: float) -> dict[
         "text": element.text,
         "role": element.role,
         **({"parent": element.context} if element.context else {}),
+        **({"checked": element.checked} if element.checked is not None else {}),
+        **({"selected": element.selected} if element.selected is not None else {}),
         "ref": ref,
         "score": round(score, 2),
         "call": _control_call(element, ref),
     }
 
 
-def _navigation_match(state: SurfaceState, entry: DiscoveredPath, score: float) -> dict[str, Any]:
+def _navigation_match(state: SurfaceState, entry: DiscoveredPath, score: float, element: Element | None = None) -> dict[str, Any]:
     ref = make_ref(state.id, state.revision, entry.edge.node_id) if entry.edge.node_id else ""
     path = " > ".join(entry.path)
     parent = " > ".join(entry.path[:-1])
@@ -86,20 +98,23 @@ def _navigation_match(state: SurfaceState, entry: DiscoveredPath, score: float) 
         **({"parent": parent} if parent else {}),
         **({"path": list(entry.path)} if len(entry.path) > 1 else {}),
         **({"ref": ref} if ref else {}),
+        **({"selected": element.selected} if element is not None and element.selected is not None else {}),
+        **({"checked": element.checked} if element is not None and element.checked is not None else {}),
         "score": round(score, 2),
-        "call": {"tool": "act", "arguments": {"action": {"op": "click", "ref": ref}}} if direct_control and ref else {"tool": "open", "arguments": {"destination": path}},
+        "call": (_control_call(element, ref) if element is not None else {"tool": "act", "arguments": {"action": {"op": "click", "ref": ref}}}) if direct_control and ref else {"tool": "open", "arguments": {"destination": path}},
     }
 
 
 def _row_match(state: SurfaceState, names: dict[str, str], handles: dict[str, str], by_id: dict[int, Element], item: tuple[float, Any, Any], text: str) -> dict[str, Any]:
     score, collection, row = item
-    first_ref = next((ref_for_element(state, by_id.get(element_id)) for element_id in row.actions if ref_for_element(state, by_id.get(element_id))), "")
+    first_element = next((by_id.get(element_id) for element_id in row.actions if by_id.get(element_id) is not None and ref_for_element(state, by_id.get(element_id))), None)
+    first_ref = ref_for_element(state, first_element) if first_element is not None else ""
     cells = [{"column": cell.column, "text": cell.text[:100]} for cell in row.cells[:4] if canonical_label(text) in canonical_label(cell.text) or len(row.cells) <= 4]
     if not cells:
         cells = [{"column": cell.column, "text": cell.text[:100]} for cell in row.cells[:3]]
     name = names.get(collection.id, collection.label or collection.id)
     handle = handles.get(collection.id, collection.id)
-    call = {"tool": "act", "arguments": {"action": {"op": "click", "ref": first_ref}}} if first_ref else {
+    call = _control_call(first_element, first_ref) if first_element is not None and first_ref else {
         "tool": "read_rows", "arguments": {"collection": handle, "scope": "visible", "limit": 5}
     }
     return {
@@ -280,7 +295,7 @@ def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[s
         if candidate.row is not None and candidate.collection is not None:
             match = _row_match(state, names, handles, by_id, (score, candidate.collection, candidate.row), query_text)
         elif candidate.entry is not None:
-            match = _navigation_match(state, candidate.entry, score)
+            match = _navigation_match(state, candidate.entry, score, candidate.element)
         elif candidate.element is not None:
             match = _control_match(state, candidate.element, score)
         else:

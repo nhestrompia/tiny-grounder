@@ -409,6 +409,22 @@ class SnapshotOperationsMixin:
             status = "http_error"
         elif status == "arrived" and collection is not None and not collection.get("ready", True):
             status = "pending"
+        filter_results = [
+            {
+                "field": item.get("field"),
+                "operator": item.get("operator"),
+                "value": item.get("value"),
+                "outcome": item.get("outcome") or ("applied" if item.get("satisfied") else "not_applied"),
+                "satisfied": bool(item.get("satisfied")),
+                "actions": list(item.get("actions") or []),
+                **({"evidence": item.get("evidence")} if item.get("evidence") is not None else {}),
+                **({"available_values": item.get("available_values")} if item.get("available_values") is not None else {}),
+                **({"candidates": item.get("candidates")} if item.get("candidates") is not None else {}),
+                **({"error": item.get("error")} if item.get("error") else {}),
+            }
+            for item in result.view_observations
+            if item.get("type") == "filter"
+        ]
         data = {
             "status": status,
             "identity": self._surface_identity(state, page),
@@ -417,6 +433,7 @@ class SnapshotOperationsMixin:
             "normalized_destination": {"path": list(destination.path), "kind": destination.kind},
             "normalized_view": self._normalized_open_view(view_request),
             "requested_predicates": self._open_predicates(result, destination),
+            "filter_results": filter_results,
             "path_taken": _compact_path_taken(result, destination),
             "side_effects": result.side_effects,
             "active_filters": active_filters,
