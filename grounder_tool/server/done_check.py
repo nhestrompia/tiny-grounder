@@ -546,6 +546,8 @@ def navigation_issues(texts: list[str], page: Page | None, state: SurfaceState |
             if _negated(text, match.start()):
                 continue
             claim = " ".join((match.group("dest") or match.group("dest2") or "").split())
+            if text.startswith("://", match.end()):  # a URL, not a page name
+                continue
             key = ("destination", _fold_text(claim))
             if key in seen or len(claim) < 2:
                 continue

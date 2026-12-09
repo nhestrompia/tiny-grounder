@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from grounder.records import Collection, Element, Page, Row
 from grounder_tool.relevance import (
@@ -20,6 +21,7 @@ from grounder_tool.server.records_view import row_search_text
 from grounder_tool.server.refs import SurfaceState, make_ref, ref_for_element
 from grounder_tool.server.semantic import canonical_label, observable_navigation_edges, semantic_collection_names
 
+RANGE_VALUE_RE = re.compile(r"\d+(?:\.\d+)?-(?:\d+(?:\.\d+)?)?")
 STATIC_ROLES = {"text", "static", "image", "row", "cell"}
 ITEM_COUNT_RE = re.compile(r"\b\d[\d,]*\s+(?:items?|results?|records?|reviews?)\b", re.I)
 
@@ -129,6 +131,28 @@ def _row_match(state: SurfaceState, names: dict[str, str], handles: dict[str, st
         "score": round(float(score), 2),
         "call": call,
     }
+
+
+def observed_range_filter(page: Page, query_text: str) -> dict[str, Any] | None:
+    """Numeric range links (`?price=0-1000`) the page offers, when the search is about that facet or a number."""
+    groups: dict[tuple[str, str], list[str]] = {}
+    for element in page.elements:
+        parsed = urlparse(element.href or "")
+        for key, value in parse_qsl(parsed.query):
+            if RANGE_VALUE_RE.fullmatch(value):
+                groups.setdefault((parsed.path, key), []).append(element.href)
+    has_number = bool(re.search(r"\d", query_text))
+    words = set(canonical_label(query_text).split())
+    for (_path, key), hrefs in groups.items():
+        if len(set(hrefs)) >= 2 and (has_number or canonical_label(key) in words):
+            first = urlparse(hrefs[0])
+            pairs = [(name, "MIN-MAX" if name == key else value) for name, value in parse_qsl(first.query)]
+            return {
+                "field": key,
+                "url": urlunparse(first._replace(query=urlencode(pairs))),
+                "note": "listed ranges are presets; for another range open this url with your own numbers and check the rows",
+            }
+    return None
 
 
 def _display_score(tier: int, strong: bool, bm25: float) -> float:
@@ -311,6 +335,9 @@ def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[s
     matches = [match for match, _strong in selected]
     status = "ok" if strong_matches else "near_matches" if matches else "absent"
     data = {"status": status, "query": query_text, "matches": matches}
+    range_filter = observed_range_filter(page, query_text)
+    if range_filter:
+        data["range_filter"] = range_filter
     if strong_matches:
         data["next_call"] = strong_matches[0]["call"]
     return data

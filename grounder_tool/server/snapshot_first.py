@@ -182,11 +182,21 @@ class SnapshotOperationsMixin:
                 return latest
             started = time.monotonic()
             empty_since: float | None = None
+            populated_since: float | None = None
+            populated_fingerprint = ""
             while time.monotonic() - started < 8.0:
                 time.sleep(0.1)
                 latest = self._extract(state)
                 if loading_collections(latest):
                     empty_since = None
+                    # A spinner that outlives its own, unchanging rows is decoration (dashboard widgets leave
+                    # masks behind); only a collection still missing its rows is worth the full wait.
+                    waiting = [item for item in latest.collections if (item.coverage or {}).get("state") == "loading"]
+                    fingerprint = fingerprint_page(latest)
+                    if not all(item.rows for item in waiting) or fingerprint != populated_fingerprint:
+                        populated_since, populated_fingerprint = time.monotonic(), fingerprint
+                    elif populated_since is not None and time.monotonic() - populated_since >= 1.0:
+                        return latest
                     continue
                 if any(collection.rows for collection in latest.collections):
                     return latest

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import time
 from dataclasses import asdict, dataclass, replace
 from typing import Any
 from urllib.parse import urljoin, urlparse
@@ -36,6 +37,11 @@ from grounder_tool.server.traverse import (
     rediscover_collection,
     traverse_collection,
 )
+
+
+LONG_PAGED_READ_PAGES = 5
+MAX_PAGE_SIZE = 500
+PAGE_SIZE_TIMEOUT_SECONDS = 10.0
 
 
 @dataclass(frozen=True)
@@ -631,6 +637,64 @@ class QueryOperationsMixin:
         page = replace(page, collections=[merged, *[item for item in page.collections if item.id != merged.id]])
         return page, merged, coverage
 
+    def _select_page_size(self, state: SurfaceState, page: Page, collection: Collection, value: str) -> bool:
+        limiter = (collection.pager or {}).get("limiter") or {}
+        element = next((item for item in page.elements if item.id == limiter.get("ref")), None)
+        if element is None or not element.node_id:
+            return False
+        state.image_revision = None
+        state.image_frame = None
+        try:
+            self._adapter(state).dispatch(state.id, {"op": "select_option", "values": [value]}, element.node_id)
+        except (AdapterError, ServerError):
+            return False
+        return True
+
+    def _larger_page_size(self, state: SurfaceState, page: Page, collection: Collection) -> str | None:
+        """The page-size option that makes a long paged read cheap, or None when paging is already short."""
+        limiter = (collection.pager or {}).get("limiter") or {}
+        total, rows = collection.coverage.get("total"), len(collection.rows)
+        if not isinstance(total, int) or not rows or total < LONG_PAGED_READ_PAGES * rows or pager_next(collection) is None:
+            return None
+        element = next((item for item in page.elements if item.id == limiter.get("ref")), None)
+        if element is None or not element.node_id:
+            return None
+        resolution = self._adapter(state).resolve(state.id, element.node_id) or {}
+        sizes = {
+            int(label): label for option in resolution.get("options") or []
+            if not option.get("disabled") and (label := str(option.get("label") or "").strip()).isdigit()
+        }
+        larger = sorted(size for size in sizes if rows < size <= MAX_PAGE_SIZE)
+        if not larger:
+            return None
+        return sizes[next((size for size in larger if size >= total), larger[-1])]
+
+    def _with_larger_pages(
+        self, state: SurfaceState, initial_page: Page, initial_collection: Collection,
+    ) -> tuple[Page, Collection]:
+        if getattr(self._adapter(state), "name", "") != "web":
+            return initial_page, initial_collection
+        size = self._larger_page_size(state, initial_page, initial_collection)
+        if size is None or not self._select_page_size(state, initial_page, initial_collection, size):
+            return initial_page, initial_collection
+        before, deadline = len(initial_collection.rows), time.monotonic() + PAGE_SIZE_TIMEOUT_SECONDS
+        page = initial_page
+        while time.monotonic() < deadline:
+            page = self._extract(state)
+            found = next((item for item in page.collections if item.id == initial_collection.id), None)
+            if found is not None and len(found.rows) > before and found.coverage.get("state") != "loading":
+                return page, found
+            time.sleep(0.1)
+        return page, next((item for item in page.collections if item.id == initial_collection.id), initial_collection)
+
+    def _restore_page_size(self, state: SurfaceState, original: Collection) -> None:
+        """Sites may persist the page size as a user preference, so put the original value back."""
+        value = str(((original.pager or {}).get("limiter") or {}).get("value") or "")
+        page = self._extract(state)
+        current = next((item for item in page.collections if item.id == original.id), None)
+        if value and current is not None and self._select_page_size(state, page, current, value):
+            self._extract(state)
+
     def _traverse_population(
         self,
         state: SurfaceState,
@@ -643,6 +707,9 @@ class QueryOperationsMixin:
         cached = self._cached_population(initial_page, initial_collection, capture_key) if cursor_state is None else None
         if cached is not None:
             return cached
+        original = initial_collection
+        if cursor_state is None:
+            initial_page, initial_collection = self._with_larger_pages(state, initial_page, initial_collection)
         page, merged, traversal = self._traverse(
             state, request.collection, request.max_pages, cursor_state,
             reference_collection=initial_collection,
@@ -650,6 +717,8 @@ class QueryOperationsMixin:
             initial_page=initial_page,
             time_budget_seconds=float(request.population_time_budget_seconds),
         )
+        if initial_collection is not original and traversal.get("complete") is True:
+            self._restore_page_size(state, original)
         traversal["cache_reused"] = False
         if traversal.get("complete") is True and cursor_state is None:
             end_key = self._population_capture_key(state, merged, state.revision)
