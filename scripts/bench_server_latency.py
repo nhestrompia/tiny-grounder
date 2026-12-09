@@ -30,8 +30,34 @@ from mcp.client.stdio import stdio_client
 
 REPO = Path(__file__).resolve().parents[1]
 SHOP_HOME = "http://localhost:7770/"
-CATEGORIES = ("Video Games", "Clothing, Shoes & Jewelry")
-TOOLS = ("snapshot", "open_path", "act_inplace", "act_nav", "read_rows")
+CATEGORIES = (
+    "Video Games",
+    "Clothing, Shoes & Jewelry",
+    "Beauty & Personal Care",
+    "Sports & Outdoors",
+    "Home & Kitchen",
+    "Office Products",
+    "Tools & Home Improvement",
+    "Health & Household",
+    "Patio, Lawn & Garden",
+    "Electronics",
+    "Cell Phones & Accessories",
+    "Grocery & Gourmet Food",
+)
+SORT_CATEGORY_URLS = (
+    "http://localhost:7770/video-games/xbox-one.html",
+    "http://localhost:7770/video-games/xbox-one/accessories.html",
+    "http://localhost:7770/video-games/pc.html",
+    "http://localhost:7770/video-games/pc/accessories.html",
+    "http://localhost:7770/video-games/pc/virtual-reality.html",
+    "http://localhost:7770/video-games/legacy-systems/xbox-systems.html",
+    "http://localhost:7770/video-games/legacy-systems/playstation-systems.html",
+    "http://localhost:7770/video-games/legacy-systems/nintendo-systems.html",
+    "http://localhost:7770/video-games/playstation-4.html",
+    "http://localhost:7770/video-games/playstation-4/accessories.html",
+    "http://localhost:7770/video-games/nintendo-switch.html",
+)
+TOOLS = ("snapshot", "open_path", "repeated_open", "act_inplace", "act_nav", "read_rows", "sorted_read_rows")
 STANDARD_SERVER_ARGS = (
     "--no-desktop",
     "--goal-context", "off",
@@ -211,13 +237,14 @@ async def warm_up(server: BenchServer) -> None:
 
 async def run_startup_samples(arm: Arm, count: int, result: ArmResult, startup_url: str) -> None:
     async def start_and_drain(server: BenchServer) -> float:
-        elapsed = await server.start()
+        started = time.perf_counter()
+        await server.start()
         if startup_url:
             try:
                 await server.call("snapshot", {"budget": 8000})
             except Exception:
                 pass
-        return elapsed
+        return (time.perf_counter() - started) * 1000
 
     primer = BenchServer(arm.server_command(startup_url=startup_url), cwd=arm.cwd, env=arm.env)
     try:
@@ -243,6 +270,17 @@ async def run_iteration(server: BenchServer, index: int, result: ArmResult) -> N
     if (opened.get("data") or {}).get("status") != "arrived":
         raise RuntimeError(f"open {destination!r} did not arrive: {opened.get('data')}")
     measured.append(("open_path", elapsed, text))
+
+    open_data = opened.get("data") or {}
+    current_url = str(open_data.get("url") or ((open_data.get("identity") or {}).get("url")) or "")
+    if not current_url:
+        raise RuntimeError(f"open {destination!r} did not expose its final URL")
+    elapsed, text, repeated = await server.call("open", {"destination": current_url, "detail": "compact"})
+    if "error" in repeated:
+        raise RuntimeError(f"repeated open failed: {repeated['error']}")
+    if (repeated.get("data") or {}).get("status") != "arrived":
+        raise RuntimeError(f"repeated open did not arrive: {repeated.get('data')}")
+    measured.append(("repeated_open", elapsed, text))
 
     elapsed, text, snap = await server.call("snapshot", {"budget": 8000})
     if "error" in snap:
@@ -272,6 +310,26 @@ async def run_iteration(server: BenchServer, index: int, result: ArmResult) -> N
         raise RuntimeError(f"read_rows failed: {rows['error']}")
     measured.append(("read_rows", elapsed, text))
 
+    sorted_url = SORT_CATEGORY_URLS[index % len(SORT_CATEGORY_URLS)]
+    _open_elapsed, _open_text, sorted_open = await server.call("open", {"destination": sorted_url, "detail": "compact"})
+    if "error" in sorted_open:
+        raise RuntimeError(f"sorted-category open failed: {sorted_open['error']}")
+    sorted_collection = collection_name(sorted_open)
+    sorted_arguments = {
+        "collection": sorted_collection,
+        "columns": ["Title", "Price"],
+        "sort": [{"field": "Price", "direction": "desc"}],
+        "limit": 1,
+        "detail": "compact",
+    }
+    elapsed, text, sorted_rows = await server.call("read_rows", sorted_arguments)
+    if "error" in sorted_rows:
+        raise RuntimeError(f"sorted read_rows failed: {sorted_rows['error']}")
+    sorted_data = sorted_rows.get("data") or {}
+    if not (sorted_data.get("rows") or []):
+        raise RuntimeError(f"sorted read_rows returned no rows: {sorted_data}")
+    measured.append(("sorted_read_rows", elapsed, text))
+
     for tool, elapsed, text in measured:
         result.add(tool, elapsed, text)
 
@@ -284,39 +342,27 @@ async def reset_after_error(server: BenchServer) -> None:
 
 
 async def run_sequences_interleaved(baseline: Arm, candidate: Arm, samples: int, baseline_result: ArmResult, candidate_result: ArmResult) -> None:
-    servers: list[BenchServer] = []
-    try:
-        baseline_server = BenchServer(baseline.server_command(), cwd=baseline.cwd, env=baseline.env)
-        servers.append(baseline_server)
-        await baseline_server.start()
-        await warm_up(baseline_server)
+    """Measure one arm at a time so the live shop never serves concurrent benchmark browsers."""
 
-        candidate_server = BenchServer(candidate.server_command(), cwd=candidate.cwd, env=candidate.env)
-        servers.append(candidate_server)
-        await candidate_server.start()
-        await warm_up(candidate_server)
-
-        error_counts = {id(baseline_result): 0, id(candidate_result): 0}
-        while any(len(result.samples["read_rows"]) < samples for result in (baseline_result, candidate_result)):
-            progressed = False
-            for server, result in ((baseline_server, baseline_result), (candidate_server, candidate_result)):
-                completed = len(result.samples["read_rows"])
-                if completed >= samples:
-                    continue
-                if error_counts[id(result)] >= samples * 2:
-                    continue
-                progressed = True
+    async def run_arm(arm: Arm, result: ArmResult) -> None:
+        server = BenchServer(arm.server_command(), cwd=arm.cwd, env=arm.env)
+        errors = 0
+        try:
+            await server.start()
+            await warm_up(server)
+            while len(result.samples["sorted_read_rows"]) < samples and errors < samples * 2:
+                completed = len(result.samples["sorted_read_rows"])
                 try:
                     await run_iteration(server, completed, result)
                 except Exception as exc:
                     result.errors.append(f"{type(exc).__name__}: {exc}")
-                    error_counts[id(result)] += 1
+                    errors += 1
                     await reset_after_error(server)
-            if not progressed:
-                break
-    finally:
-        for server in reversed(servers):
+        finally:
             await server.close()
+
+    await run_arm(baseline, baseline_result)
+    await run_arm(candidate, candidate_result)
 
 
 def build_parser() -> argparse.ArgumentParser:

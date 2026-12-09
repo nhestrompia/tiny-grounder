@@ -255,10 +255,34 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         return self.adapters[state.adapter]
 
     def _extract(self, state: SurfaceState, *, commit: bool = True) -> Page:
-        page = self._adapter(state).extract(state.id)
+        adapter = self._adapter(state)
+        page = adapter.extract(state.id)
         if commit:
             commit_page(state, page)
             remember_collection_aliases(state, page)
+            navigation_generation = getattr(adapter, "navigation_generation", None)
+            network_generation = getattr(adapter, "network_generation", None)
+            input_generation = getattr(adapter, "input_generation", None)
+            if navigation_generation is not None:
+                nav = navigation_generation(state.id)
+                net = network_generation(state.id) if network_generation is not None else None
+                inputs = input_generation(state.id) if input_generation is not None else None
+                if nav is not None and nav != state.navigation_generation:
+                    state.navigation_generation = nav
+                    state.network_generation = net
+                    state.input_generation = inputs
+                    state.content_dirty = False
+                else:
+                    if net is not None and state.network_generation is not None and net != state.network_generation:
+                        state.network_generation = net
+                        state.content_dirty = True
+                    elif state.network_generation is None:
+                        state.network_generation = net
+                    if inputs is not None and state.input_generation is not None and inputs != state.input_generation:
+                        state.input_generation = inputs
+                        state.content_dirty = True
+                    elif state.input_generation is None:
+                        state.input_generation = inputs
         return page
 
     def _stale_recovery(self, state: SurfaceState, stale: Element | None = None) -> dict[str, Any]:
@@ -783,6 +807,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         # adapter then reports an unknown/failed outcome.
         state.image_revision = None
         state.image_frame = None
+        state.content_dirty = True
         try:
             outcome = adapter.dispatch(state.id, spec, node)
         except AdapterError as exc:

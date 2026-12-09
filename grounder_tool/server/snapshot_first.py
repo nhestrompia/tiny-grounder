@@ -6,7 +6,7 @@ import json
 import time
 
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlparse
 
 from grounder.records import Page
 from grounder_tool.server.actions import REF_ACTION_KEYS
@@ -85,7 +85,9 @@ def _same_url(observed: str, requested: str) -> bool:
     if observed == requested:
         return True
     a, b = urlparse(observed), urlparse(requested)
-    return (a.scheme, a.netloc, a.path.rstrip("/"), a.query) == (b.scheme, b.netloc, b.path.rstrip("/"), b.query)
+    a_query = sorted(parse_qsl(a.query, keep_blank_values=True))
+    b_query = sorted(parse_qsl(b.query, keep_blank_values=True))
+    return (a.scheme, a.netloc, a.path.rstrip("/"), a_query) == (b.scheme, b.netloc, b.path.rstrip("/"), b_query)
 
 
 class SnapshotOperationsMixin:
@@ -182,6 +184,17 @@ class SnapshotOperationsMixin:
             if not candidates:
                 raise ServerError("unsupported", f"no adapter can open {kind} targets")
             adapter = candidates[0]
+        if kind == "url" and disposition == "current":
+            active = [item for item in self._sync_surfaces() if item.get("active")]
+            if len(active) == 1:
+                current = active[0]
+                current_url = str(current.get("url") or "")
+                if current_url and _same_url(current_url, value):
+                    state = self._state(str(current["id"]))
+                    if not state.content_dirty:
+                        self._extract(state)
+                        if not state.content_dirty:
+                            return state
         if hasattr(adapter, "open_target"):
             sid = adapter.open_target(kind, value, disposition)  # type: ignore[attr-defined]
         elif kind in {"url", "surface"}:
@@ -196,6 +209,8 @@ class SnapshotOperationsMixin:
             self._extract_opened_stable(state)
         else:
             raise ServerError("invalid_argument", "stability must be standard or quick")
+        if kind == "url":
+            state.content_dirty = False
         return state
 
     @staticmethod

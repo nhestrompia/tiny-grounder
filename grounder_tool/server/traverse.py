@@ -537,9 +537,14 @@ def _scan_population(
     max_pages: int,
     row_limit: int,
     cursor_state: dict[str, Any] | None,
+    deadline: float | None = None,
 ) -> None:
     prefetched_page: Page | None = None
     while progress.pages_seen < max_pages and progress.steps <= max_pages:
+        if deadline is not None and time.monotonic() >= deadline:
+            progress.stop_reason = "time_budget"
+            progress.end_evidence = "stopped at the population time budget before the pager was exhausted"
+            break
         progress.steps += 1
         page, collection = _scan_page(
             extract, locate_collection, boundary_page, boundary_collection, progress, prefetched_page,
@@ -558,6 +563,10 @@ def _scan_population(
         if not progress.last_resume_boundary and progress.pages_seen >= max_pages:
             progress.stop_reason = "page_bound"
             progress.end_evidence = f"stopped at max_pages={max_pages} with a next control still present"
+            break
+        if deadline is not None and time.monotonic() >= deadline:
+            progress.stop_reason = "time_budget"
+            progress.end_evidence = "stopped at the population time budget before dispatching to the next page"
             break
         try:
             click_next(page, collection)
@@ -652,6 +661,7 @@ def traverse_collection(
     reference_collection: Collection | None = None,
     semantic_name: str = "",
     initial_page: Page | None = None,
+    time_budget_seconds: float | None = None,
 ) -> tuple[Page, Collection, dict[str, Any]]:
     """Traverse one immutable population from its first page and merge rows without positional identity leaks.
 
@@ -661,6 +671,7 @@ def traverse_collection(
     (`no_next`) from a control that disappeared before the advertised total (`lost_next`).
     """
     progress = TraversalProgress.initial(collection_name, cursor_state)
+    deadline = time.monotonic() + float(time_budget_seconds) if time_budget_seconds is not None else None
     # Move to the population boundary before scanning. This is what prevents a second all-pages query from
     # becoming an unmarked suffix when the first scan left the pager on its last page.
     boundary_page, boundary_collection, locate_collection = _initial_boundary(
@@ -682,7 +693,7 @@ def traverse_collection(
     elif progress.stop_reason != "traversal_error":
         _scan_population(
             extract, extract_candidate, click_next, locate_collection, fingerprint_page,
-            boundary_page, boundary_collection, progress, max_pages, row_limit, cursor_state,
+            boundary_page, boundary_collection, progress, max_pages, row_limit, cursor_state, deadline,
         )
     return _traversal_result(boundary_page, boundary_collection, progress, collection_name, row_limit, extract)
 
