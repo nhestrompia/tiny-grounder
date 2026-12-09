@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from itertools import combinations
 from typing import Iterable
 from urllib.parse import unquote, urlparse
 
@@ -139,19 +140,38 @@ def _is_subsequence(short: str, long: str) -> bool:
 
 
 def _aligned_score(requested: tuple[str, ...], candidate: tuple[str, ...]) -> tuple[float, float] | None:
-    if len(requested) > len(candidate):
+    if not requested or len(requested) > len(candidate):
         return None
-    start = len(candidate) - len(requested)
-    scores = [
-        segment_score(requested[index], candidate[start + index])
-        for index in range(len(requested))
-    ]
-    if not scores or any(score == 0 for score in scores):
-        return None
-    average = sum(scores) / len(scores)
-    prefix_penalty = 3.0 * start
-    exact_bonus = 2.0 if all(score == 1.0 for score in scores) else 0.0
-    return min(100.0, 70.0 + 28.0 * average - prefix_penalty + exact_bonus), scores[-1]
+    terminal = len(candidate) - 1
+    if len(requested) == 1:
+        position_sets = [(terminal,)]
+    else:
+        position_sets = [
+            (*prefix, terminal)
+            for prefix in combinations(range(terminal), len(requested) - 1)
+        ]
+    best: tuple[float, float] | None = None
+    best_rank: tuple[float, float, int, int] | None = None
+    for positions in position_sets:
+        scores = [
+            segment_score(requested[index], candidate[positions[index]])
+            for index in range(len(requested))
+        ]
+        if any(score == 0 for score in scores):
+            continue
+        average = sum(scores) / len(scores)
+        leading = positions[0]
+        intermediate_gaps = sum(
+            positions[index + 1] - positions[index] - 1
+            for index in range(len(positions) - 1)
+        )
+        exact_bonus = 2.0 if all(score == 1.0 for score in scores) else 0.0
+        score = min(100.0, 70.0 + 28.0 * average - 3.0 * leading - 1.5 * intermediate_gaps + exact_bonus)
+        rank = (score, average, -leading, -intermediate_gaps)
+        if best_rank is None or rank > best_rank:
+            best_rank = rank
+            best = score, scores[-1]
+    return best
 
 
 def rank_path_matches(requested: tuple[str, ...], entries: list[DiscoveredPath]) -> list[PathMatch]:

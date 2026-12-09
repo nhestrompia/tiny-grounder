@@ -25,10 +25,12 @@ from grounder_tool.server.refs import SurfaceState, ref_for_element
 from grounder_tool.server.semantic import (
     active_view_state,
     canonical_label,
+    canonical_navigation_hint,
     collection_ready,
     edge_public,
     infer_breadcrumb,
     navigation_edges,
+    observable_navigation_edges,
     semantic_collection_names,
     view_control_state,
 )
@@ -91,6 +93,8 @@ def _compact_control_payload(payload: dict[str, Any], element: Any) -> dict[str,
 
 def _compact_navigation_payload(payload: dict[str, Any]) -> dict[str, Any]:
     out = dict(payload)
+    if not out.get("ref"):
+        out.pop("ref", None)
     if out.get("kind") == out.get("role"):
         out.pop("kind", None)
     if out.get("openable") == out.get("label"):
@@ -115,7 +119,7 @@ def _drop_empty_snapshot_sections(data: dict[str, Any]) -> dict[str, Any]:
     budget_data = data.get("budget")
     if isinstance(budget_data, dict) and budget_data.get("exceeded") is False:
         budget_data.pop("exceeded", None)
-    order = ("surface", "breadcrumb", "navigation", "active_filters", "active_sort", "collections", "other_controls", "find", "root", "budget", "omitted", "continuation")
+    order = ("surface", "canonical", "breadcrumb", "navigation", "active_filters", "active_sort", "collections", "other_controls", "find", "root", "budget", "omitted", "continuation")
     ordered = {key: data[key] for key in order if key in data}
     ordered.update((key, value) for key, value in data.items() if key not in ordered)
     data.clear()
@@ -296,9 +300,11 @@ def compact_post_state(
             newly_visible.append(item)
     active_filters, active_sort = active_view_state(page)
     view_state = view_control_state(page, state)
+    canonical = canonical_navigation_hint(page, state)
     return {
         "title": page.title,
         "url": page.url,
+        **({"canonical": canonical} if canonical else {}),
         "breadcrumb": infer_breadcrumb(page, edges),
         "selected": [edge.label for edge in edges if edge.selected is True][:4],
         "navigation": [{"label": edge.label, "ref": edge.ref, "kind": edge.kind} for edge in edges[:6] if edge.ref],
@@ -544,7 +550,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         view_service.remember_handles(state, page, "")
     scoped = view_service.scoped_page(state, page, root) if root and view_service is not None else page
     oracle = state.relevance_oracle.for_page(page) if state.relevance_oracle else None
-    edges = navigation_edges(scoped, state)
+    edges = observable_navigation_edges(scoped, state)
     names = semantic_collection_names(scoped)
     active_filters, active_sort = active_view_state(scoped)
     full_collections = [collection_snapshot(state, scoped, collection, names[collection.id]) for collection in scoped.collections]
@@ -799,6 +805,9 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
                 'url': page.url,
             },
         }
+        canonical = canonical_navigation_hint(scoped, state)
+        if canonical:
+            data['canonical'] = canonical
         if text:
             data['find'] = {'text': text, 'matches': []}
         if root:

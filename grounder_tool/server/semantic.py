@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable
+from urllib.parse import parse_qsl, unquote, urlparse
 
 from grounder.records import Collection, Element, Page, Row
 from grounder_tool.server.refs import SurfaceState, ref_for_element
@@ -137,6 +138,7 @@ class NavigationEdge:
     expanded: bool | None = None
     kind: str = "link"
     ref: str = ""
+    hidden: bool = False
 
     @property
     def expandable(self) -> bool:
@@ -280,7 +282,70 @@ def navigation_edges(page: Page, state: SurfaceState | None = None) -> list[Navi
                 ref=ref,
             ))
             existing_nodes.add(backing.node_id)
+
+    hidden_parents = {
+        canonical_label(part)
+        for entry in (getattr(page, "hidden_navigation", []) or [])[:400]
+        if isinstance(entry, dict) and isinstance(entry.get("path"), list)
+        for part in entry["path"][:-1]
+    }
+    for index, edge in enumerate(edges):
+        if edge.kind == "link" and edge.canonical in hidden_parents:
+            edges[index] = replace(edge, kind="menu")
     return edges
+
+
+def hidden_navigation_edges(page: Page) -> list[NavigationEdge]:
+    """Synthetic hidden menu edges exposed for observation; they are intentionally not dispatchable."""
+    raw_entries = getattr(page, "hidden_navigation", []) or []
+    edges: list[NavigationEdge] = []
+    for index, entry in enumerate(raw_entries[:400]):
+        if not isinstance(entry, dict):
+            continue
+        label = " ".join(str(entry.get("label") or "").split())[:80]
+        if not label:
+            continue
+        raw_path = entry.get("path") if isinstance(entry.get("path"), list) else []
+        path = [" ".join(str(part or "").split())[:80] for part in raw_path]
+        path = [part for part in path if part]
+        if not path or canonical_label(path[-1]) != canonical_label(label):
+            path.append(label)
+        parent_path = tuple(dict.fromkeys(path[:-1]))[-4:]
+        edges.append(NavigationEdge(
+            element_id=-(index + 1),
+            node_id="",
+            label=label,
+            canonical=canonical_label(label),
+            role=str(entry.get("role") or "link"),
+            tag=str(entry.get("tag") or ""),
+            parent_path=parent_path,
+            href=str(entry.get("href") or "")[:200],
+            kind="menu",
+            hidden=True,
+        ))
+    return edges
+
+
+def observable_navigation_edges(page: Page, state: SurfaceState | None = None) -> list[NavigationEdge]:
+    """Visible navigation plus hidden menu hierarchy for snapshot/find presentation.
+
+    Hidden entries have no ref and no live node id: they are evidence and copyable open paths,
+    never direct click targets. Visible edges win duplicates so a sidebar/top-nav mirror does not
+    produce two copies of one destination.
+    """
+    visible = navigation_edges(page, state)
+    visible_hrefs = {edge.href for edge in visible if edge.href}
+    visible_keys = {
+        (edge.canonical, edge.href, tuple(canonical_label(part) for part in edge.parent_path))
+        for edge in visible
+    }
+    out = list(visible)
+    for edge in hidden_navigation_edges(page):
+        key = (edge.canonical, edge.href, tuple(canonical_label(part) for part in edge.parent_path))
+        if (edge.href and edge.href in visible_hrefs) or key in visible_keys:
+            continue
+        out.append(edge)
+    return out
 
 
 def navigation_collection(collection: Collection) -> bool:
@@ -391,14 +456,18 @@ def infer_breadcrumb(page: Page, edges: Iterable[NavigationEdge]) -> list[str]:
 
 
 def edge_public(edge: NavigationEdge) -> dict[str, Any]:
-    operations = ["select"] if edge.kind in {"tab", "tree", "option"} or edge.selected is not None else []
-    if edge.expanded is not None:
+    operations = [] if edge.hidden else (["select"] if edge.kind in {"tab", "tree", "option"} or edge.selected is not None else [])
+    if not edge.hidden and edge.expanded is not None:
         operations.append("expand")
-    operations.append("click")
-    primary = operations[0]
-    example: dict[str, Any] = {"op": primary, "ref": edge.ref}
-    if primary == "expand":
-        example["expanded"] = not bool(edge.expanded)
+    if not edge.hidden:
+        operations.append("click")
+    example: dict[str, Any] = {}
+    if operations:
+        primary = operations[0]
+        example = {"op": primary, "ref": edge.ref}
+        if primary == "expand":
+            example["expanded"] = not bool(edge.expanded)
+    openable = " > ".join([*edge.parent_path, edge.label])
     return {
         "ref": edge.ref,
         "role": edge.role,
@@ -406,11 +475,13 @@ def edge_public(edge: NavigationEdge) -> dict[str, Any]:
         "label": edge.label,
         "parent": " / ".join(edge.parent_path),
         **({"href": edge.href} if edge.href else {}),
-        "openable": " > ".join([*edge.parent_path, edge.label]),
+        "openable": openable,
+        **({"hidden": True} if edge.hidden else {}),
+        **({"next_call": {"tool": "open", "arguments": {"destination": openable}}} if edge.hidden else {}),
         **({"selected": edge.selected} if edge.selected is not None else {}),
         **({"expanded": edge.expanded} if edge.expanded is not None else {}),
         "operations": operations,
-        "example": example,
+        **({"example": example} if example else {}),
     }
 
 
@@ -456,6 +527,23 @@ def resolve_collection_name(page: Page, wanted: str) -> tuple[Collection | None,
     return None, choices, "ambiguous" if len(unique) > 1 else "unknown"
 
 
+def _sort_direction_from_text(value: Any) -> str:
+    text = canonical_label(str(value or ""))
+    if not text:
+        return ""
+    if "descending" in text or re.search(r"(?:^| )desc(?:$| )", text) or "high to low" in text:
+        return "desc"
+    if "ascending" in text or re.search(r"(?:^| )asc(?:$| )", text) or "low to high" in text:
+        return "asc"
+    return ""
+
+
+def _sort_field_from_selected(value: Any) -> str:
+    text = canonical_label(str(value or ""))
+    text = re.sub(r"\b(?:ascending|descending|asc|desc|low to high|high to low)\b", " ", text)
+    return " ".join(text.split())
+
+
 def view_control_state(page: Page, state: SurfaceState) -> dict[str, Any]:
     """Machine-readable sort/filter controls most useful immediately after a view change."""
     controls: list[dict[str, Any]] = []
@@ -469,13 +557,29 @@ def view_control_state(page: Page, state: SurfaceState) -> dict[str, Any]:
         if not ref or not label:
             continue
         if sort_field is None and element.role in {"combobox", "listbox"} and "sort" in label:
-            sort_field = {"kind": "sort_field", "label": element.text, "ref": ref, **({"value": element.value} if element.value else {})}
+            sort_field = {"kind": "sort_field", "label": element.text, "ref": ref, **({"value": element.selected_option or element.value} if element.selected_option or element.value else {})}
         if direction_control is None and "direction" in label and any(word in label for word in ("ascending", "descending", "sort")):
             direction_control = {"kind": "sort_direction", "label": element.text, "ref": ref}
+    active_filters: list[dict[str, Any]] = []
+    for element in page.elements:
+        if element.enabled is False or not element.in_viewport:
+            continue
+        if element.role not in {"checkbox", "radio", "switch"} or element.checked is not True or not element.context:
+            continue
+        ref = ref_for_element(state, element)
+        label = " ".join(str(element.text or "").split())
+        if not ref or not label:
+            continue
+        value = str(element.value or "")
+        if value.casefold() in {"", "on", "off"}:
+            value = label
+        item = {"kind": "filter", "field": element.context, "label": label, "value": value, "active": True, "ref": ref}
+        active_filters.append(item)
     if sort_field:
         controls.append(sort_field)
     if direction_control:
         controls.append(direction_control)
+    controls.extend(active_filters[:3])
     current_sort = None
     for collection in page.collections:
         raw = str(collection.sort or "")
@@ -486,6 +590,12 @@ def view_control_state(page: Page, state: SurfaceState) -> dict[str, Any]:
                 "direction": "desc" if match.group(2).lower().startswith("desc") else "asc",
             }
             break
+    if current_sort is None and sort_field is not None:
+        selected = str(sort_field.get("value") or "")
+        selected_direction = _sort_direction_from_text(selected)
+        selected_field = _sort_field_from_selected(selected)
+        if selected_direction and selected_field:
+            current_sort = {"field": selected_field, "direction": selected_direction}
     if current_sort is None and direction_control is not None:
         action_label = canonical_label(str(direction_control.get("label") or ""))
         inferred_direction = "desc" if "ascending" in action_label else "asc" if "descending" in action_label else ""
@@ -495,9 +605,132 @@ def view_control_state(page: Page, state: SurfaceState) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if current_sort:
         out["sort"] = current_sort
+    if active_filters:
+        out["filters"] = active_filters[:3]
     if controls:
-        out["controls"] = controls[:3]
+        out["controls"] = controls[:4]
     return out
+
+
+def _route_path_parts(url: str) -> list[str]:
+    parts = []
+    for part in urlparse(url).path.split("/"):
+        part = unquote(part).casefold()
+        if part.endswith((".html", ".htm")):
+            part = part.rsplit(".", 1)[0]
+        if part:
+            parts.append(part)
+    return parts
+
+
+def _query_pairs(url: str) -> list[tuple[str, str]]:
+    return sorted((key.casefold(), value.casefold()) for key, value in parse_qsl(urlparse(url).query, keep_blank_values=True))
+
+
+def _route_same(current_url: str, href: str) -> bool:
+    if not current_url or not href:
+        return False
+    current = urlparse(current_url)
+    wanted = urlparse(href)
+    if _route_path_parts(current_url) != _route_path_parts(href):
+        return False
+    if not wanted.query:
+        return not current.query
+    return _query_pairs(current_url) == _query_pairs(href)
+
+
+def _route_extends_or_refines(current_url: str, href: str) -> bool:
+    current_parts = _route_path_parts(current_url)
+    wanted_parts = _route_path_parts(href)
+    if not wanted_parts or current_parts[:len(wanted_parts)] != wanted_parts:
+        return False
+    if len(current_parts) > len(wanted_parts):
+        return True
+    wanted_query = _query_pairs(href)
+    current_query = _query_pairs(current_url)
+    if not wanted_query:
+        return bool(current_query)
+    remaining = list(current_query)
+    for pair in wanted_query:
+        if pair not in remaining:
+            return False
+        remaining.remove(pair)
+    return bool(remaining)
+
+
+def _url_words(url: str) -> tuple[list[str], list[list[str]]]:
+    parsed = urlparse(url)
+    path_words = [token for token in re.split(r"[^a-z0-9]+", parsed.path.casefold()) if token not in {"", "html", "htm"}]
+    query_values = [
+        [token for token in re.split(r"[^a-z0-9]+", value.casefold()) if token]
+        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+        if value and key.casefold() in {"q", "query", "search", "searchterm", "keyword"}
+    ]
+    return path_words, query_values
+
+
+def _terminal_sequence(words: list[str], wanted: list[str]) -> bool:
+    return bool(wanted and len(words) >= len(wanted) and words[-len(wanted):] == wanted)
+
+
+def _search_like_url(url: str) -> bool:
+    parsed = urlparse(url)
+    path = canonical_label(parsed.path)
+    keys = {key.casefold() for key, _value in parse_qsl(parsed.query, keep_blank_values=True)}
+    return "search" in path.split() or bool(keys & {"q", "query", "search", "searchterm", "keyword"})
+
+
+def canonical_navigation_hint(page: Page, state: SurfaceState | None = None) -> dict[str, Any] | None:
+    """Best-effort canonical nav alternative for a page reached through a non-canonical route.
+
+    A hint is emitted only from an observed navigation edge whose label is independently
+    present in the current heading, terminal URL tokens, query value, breadcrumb, or collection name.
+    Ancestor routes and refined versions of the canonical route are deliberately not enough: `/a/b/c` does not make `/a` canonical, and `/a/b?filter=x` is a refinement of `/a/b`, not a detour.
+    Because correct non-search destinations have nothing to correct, hints are emitted only for search-like URLs.
+    """
+    if not _search_like_url(page.url):
+        return None
+    edges = observable_navigation_edges(page, state)
+    if not edges:
+        return None
+    headings = [page.title, *[element.text for element in page.elements if element.text and (element.tag.casefold() in {"h1", "h2"} or element.role == "heading")]]
+    names = list(semantic_collection_names(page).values())
+    breadcrumb = infer_breadcrumb(page, edges)
+    path_words, query_values = _url_words(page.url)
+    candidates: list[tuple[int, int, NavigationEdge]] = []
+    for edge in edges:
+        if not edge.href or _route_same(page.url, edge.href) or _route_extends_or_refines(page.url, edge.href) or _search_like_url(edge.href):
+            continue
+        label = canonical_label(edge.label)
+        if not label or label in {"home", "index"}:
+            continue
+        breadcrumb_labels = [canonical_label(text) for text in breadcrumb]
+        if label in breadcrumb_labels[:-1]:
+            continue
+        wanted = label.split()
+        score = 0
+        if any(canonical_label(text) == label for text in headings):
+            score = max(score, 5)
+        if breadcrumb_labels and breadcrumb_labels[-1] == label:
+            score = max(score, 4)
+        if _terminal_sequence(path_words, wanted) or any(_terminal_sequence(words, wanted) or sorted(words) == sorted(wanted) for words in query_values):
+            score = max(score, 4)
+        if len(wanted) > 1 and any(canonical_label(name) == label for name in names):
+            score = max(score, 3)
+        if not score:
+            continue
+        depth = len([part for part in urlparse(edge.href).path.split("/") if part])
+        candidates.append((score, depth, edge))
+    if not candidates:
+        return None
+    _score, _depth, edge = sorted(candidates, key=lambda item: (-item[0], -item[1], item[2].label))[0]
+    openable = " > ".join([*edge.parent_path, edge.label])
+    return {
+        "label": edge.label,
+        "href": edge.href,
+        **({"ref": edge.ref} if edge.ref else {}),
+        **({"openable": openable} if openable != edge.label else {}),
+    }
 
 
 REMOVE_CONTROL_TEXT_RE = re.compile(r"\b(?:remove|clear|delete|reset)\b|\bx\b|[×✕✖]", re.IGNORECASE)

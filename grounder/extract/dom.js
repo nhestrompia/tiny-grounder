@@ -538,6 +538,7 @@
       checked,
       selected,
       value,
+      selected_option: el.tagName === "SELECT" ? selectedOptionText(el) : "",
       expanded,
       group: el.tagName === "INPUT" && type === "radio" ? flat(el.getAttribute("name")) : "",
     };
@@ -2234,7 +2235,7 @@
 
   function sparseElement(element) {
     const out = { ...element };
-    for (const key of ["context", "tag", "href", "group", "node_id"]) if (out[key] === "") delete out[key];
+    for (const key of ["context", "tag", "href", "group", "node_id", "selected_option"]) if (out[key] === "") delete out[key];
     for (const key of ["checked", "selected", "value", "expanded"]) if (out[key] === null) delete out[key];
     for (const key of ["focused", "active_region", "current"]) if (out[key] === false) delete out[key];
     if (out.in_viewport === true) delete out.in_viewport;
@@ -2272,6 +2273,261 @@
     return out;
   }
 
+
+  function navLabel(el) {
+    const own = flat(el.innerText !== undefined ? el.innerText : "");
+    const content = flat(el.textContent);
+    const visibleOwn = own && content && own.toLowerCase() === content.toLowerCase() ? content : own;
+    return clip(
+      flat(el.getAttribute("aria-label")) || labelledByText(el) || visibleOwn || content ||
+      flat(el.getAttribute("title")) || iconText(el),
+      MAX_TEXT,
+    );
+  }
+
+  function navInteractive(el) {
+    return el.matches('a[href],button,summary,[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"],[role="treeitem"]');
+  }
+
+  function menuHidden(el) {
+    if (!isVisible(el)) return true;
+    const r = el.getBoundingClientRect();
+    const win = el.ownerDocument.defaultView;
+    return r.width < 1 || r.height < 1 || r.right < 0 || r.bottom < 0 || r.left > win.innerWidth;
+  }
+
+  function firstControlIn(node, excluded) {
+    if (!node || node.nodeType !== 1) return null;
+    if (node !== excluded && navInteractive(node) && navLabel(node)) return node;
+    for (const child of node.children || []) {
+      if (child === excluded || child.contains(excluded)) continue;
+      if (navInteractive(child) && navLabel(child)) return child;
+      if (!child.matches('ul,div[hidden],[role="menu"],.submenu,.mega-panel')) {
+        const found = firstControlIn(child, excluded);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+
+  function controlledTrigger(container) {
+    const id = flat(container.id);
+    if (id) {
+      const root = container.getRootNode();
+      const controls = [...root.querySelectorAll('[aria-controls],[aria-owns]')];
+      for (const control of controls) {
+        const ids = `${control.getAttribute('aria-controls') || ''} ${control.getAttribute('aria-owns') || ''}`;
+        if (ids.split(/\s+/).includes(id) && navLabel(control)) return control;
+      }
+      const labelled = flat(container.getAttribute('aria-labelledby')).split(/\s+/).filter(Boolean)[0];
+      if (labelled) {
+        const trigger = root.getElementById && root.getElementById(labelled);
+        if (trigger && navLabel(trigger)) return trigger;
+      }
+    }
+    return null;
+  }
+
+  function listMenuContainer(node) {
+    if (!node.matches('ul,ol,[role="menu"]')) return false;
+    const parent = parentOf(node);
+    if ((node.tagName === 'UL' || node.tagName === 'OL') && parent && /(?:^|\s)column(?:\s|$)/i.test(`${parent.className || ''}`)) return false;
+    return true;
+  }
+
+  function panelMenuContainer(node) {
+    if (!node.matches('div,section,[role="menu"]')) return false;
+    const classText = `${node.className || ''} ${node.getAttribute('data-role') || ''}`;
+    if (/(?:submenu|dropdown|mega|flyout|menu-panel|nav-panel)/i.test(classText)) return true;
+    return Boolean(node.id && controlledTrigger(node));
+  }
+
+  function menuContainer(node) {
+    return listMenuContainer(node) || panelMenuContainer(node);
+  }
+
+  function controlWithinItem(item, boundary) {
+    const walk = (node) => {
+      if (!node || node === boundary || node.contains(boundary)) return null;
+      if (navInteractive(node) && navLabel(node)) return node;
+      if (menuContainer(node)) return null;
+      for (const child of node.children || []) {
+        const found = walk(child);
+        if (found) return found;
+      }
+      return null;
+    };
+    for (const child of item.children || []) {
+      const found = walk(child);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function titleElement(node) {
+    if (!node.matches('strong,span,h2,h3,h4,h5,h6')) {
+      const classText = `${node.className || ''}`;
+      if (!/title/i.test(classText)) return false;
+    }
+    return Boolean(navLabel(node));
+  }
+
+  function titleWithinItem(item, boundary) {
+    const walk = (node) => {
+      if (!node || node === boundary || node.contains(boundary)) return null;
+      if (titleElement(node)) return node;
+      if (menuContainer(node)) return null;
+      for (const child of node.children || []) {
+        const found = walk(child);
+        if (found) return found;
+      }
+      return null;
+    };
+    for (const child of item.children || []) {
+      const found = walk(child);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function directItemTrigger(container) {
+    let item = parentOf(container);
+    while (item && panelMenuContainer(item) && !listMenuContainer(item)) {
+      item = parentOf(item);
+    }
+    for (; item; item = parentOf(item)) {
+      if (item !== container && menuContainer(item)) return null;
+      if (item.matches('li,[role="treeitem"]')) {
+        return controlWithinItem(item, container) || titleWithinItem(item, container);
+      }
+      if (item.matches('ul,ol,[role="menu"],nav,[role="navigation"],header,aside,body,html')) return null;
+    }
+    return null;
+  }
+
+  function precedingColumnTrigger(container) {
+    const parent = parentOf(container);
+    if (!parent || !parent.matches('div,section')) return null;
+    let inHiddenPanel = false;
+    for (let node = parent; node; node = parentOf(node)) {
+      if (panelMenuContainer(node) && menuHidden(node)) {
+        inHiddenPanel = true;
+        break;
+      }
+      if (node.matches('nav,[role="navigation"],header,aside,li,body,html')) break;
+    }
+    if (!inHiddenPanel) return null;
+    for (let sibling = container.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
+      if (sibling.matches('li')) continue;
+      if (navInteractive(sibling) && navLabel(sibling)) return sibling;
+      if (!menuContainer(sibling)) {
+        const direct = firstControlIn(sibling, container);
+        if (direct) return direct;
+      }
+    }
+    return null;
+  }
+
+  function nearestListScope(node) {
+    for (let current = node; current; current = parentOf(current)) {
+      if (listMenuContainer(current)) return current;
+    }
+    return null;
+  }
+
+  function triggerForContainer(container) {
+    const explicit = controlledTrigger(container);
+    if (explicit) return explicit;
+    const itemTrigger = directItemTrigger(container);
+    if (itemTrigger) return itemTrigger;
+
+    if (listMenuContainer(container)) return precedingColumnTrigger(container);
+
+    let host = container;
+    for (let depth = 0; depth < 4 && host; depth += 1) {
+      const hostList = nearestListScope(host);
+      for (let sibling = host.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
+        if (sibling.matches('li')) continue;
+        if (hostList && nearestListScope(sibling) === hostList) continue;
+        if (navInteractive(sibling) && navLabel(sibling)) return sibling;
+        if (!menuContainer(sibling)) {
+          const direct = firstControlIn(sibling, host);
+          if (direct) return direct;
+        }
+      }
+      const parent = parentOf(host);
+      if (!parent || parent.matches('nav,[role="navigation"],header,aside,body,html')) break;
+      host = parent;
+    }
+    return null;
+  }
+
+  function nearestHiddenMenuContainer(el, root) {
+    for (let node = parentOf(el); node && node !== root && node.tagName !== 'BODY'; node = parentOf(node)) {
+      if (menuContainer(node) && menuHidden(node)) return node;
+    }
+    return null;
+  }
+
+  function collectHiddenNavigation() {
+    const rootSelector = 'nav,[role="navigation"],[role="menu"],[role="menubar"],header,aside';
+    const allRoots = [...document.querySelectorAll(rootSelector)];
+    const roots = allRoots.filter((root) => !allRoots.some((other) => other !== root && other.contains(root)));
+    const scannedItems = [];
+    const seenNodes = new Set();
+    const MAX_SCANNED_CONTROLS = 1600;
+    const MAX_ITEMS = 400;
+    let scanned = 0;
+    let order = 0;
+    for (const root of roots) {
+      if (scanned >= MAX_SCANNED_CONTROLS) break;
+      for (const el of root.querySelectorAll('a[href],button,summary,[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"],[role="treeitem"]')) {
+        if (scanned >= MAX_SCANNED_CONTROLS) break;
+        scanned += 1;
+        if (seenNodes.has(el)) continue;
+        seenNodes.add(el);
+        const label = navLabel(el);
+        if (!label) continue;
+        const container = nearestHiddenMenuContainer(el, root);
+        if (!container && !menuHidden(el)) continue;
+        const chain = [];
+        const seenTriggers = new Set();
+        let current = el;
+        let currentContainer = container;
+        for (let depth = 0; currentContainer && depth < 6; depth += 1) {
+          const trigger = triggerForContainer(currentContainer);
+          if (!trigger || seenTriggers.has(trigger)) break;
+          seenTriggers.add(trigger);
+          const triggerLabel = navLabel(trigger);
+          if (!triggerLabel || triggerLabel === label) break;
+          chain.unshift(triggerLabel);
+          current = trigger;
+          currentContainer = nearestHiddenMenuContainer(current, root);
+        }
+        scannedItems.push({
+          label,
+          role: roleOf(el),
+          tag: el.tagName.toLowerCase(),
+          href: hrefOf(el),
+          path: [...chain, label],
+          order: order += 1,
+        });
+      }
+    }
+    scannedItems.sort((left, right) => (left.path.length - right.path.length) || (left.order - right.order));
+    const out = [];
+    const seen = new Set();
+    for (const item of scannedItems) {
+      if (out.length >= MAX_ITEMS) break;
+      const key = `${item.label}|${item.href}|${item.path.join('>')}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        delete item.order;
+        out.push(item);
+      }
+    }
+    return out;
+  }
 
   const focusRegions = new WeakMap();
 
@@ -2394,5 +2650,6 @@
     lang: flat((document.documentElement && document.documentElement.lang) || ""),
     elements: elements.map(sparseElement),
     collections: collections.map(sparseCollection),
+    hidden_navigation: collectHiddenNavigation(),
   };
 }

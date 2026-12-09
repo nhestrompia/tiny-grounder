@@ -7,7 +7,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 
 from grounder.records import Page
 from grounder_tool.server.adapter import AdapterError, SurfaceAdapter
@@ -52,6 +52,7 @@ from grounder_tool.server.semantic import (
     edge_public,
     navigation_collection,
     navigation_edges,
+    observable_navigation_edges,
     semantic_collection_names,
 )
 from grounder_tool.server.waits import wait_until
@@ -467,10 +468,14 @@ class NavigationWalk:
     match_candidates: list[Any] = field(default_factory=list)
 
 
-def state_signature(page: Page, edges: list[NavigationEdge]) -> str:
-    edge_bits = "|".join(
+def edges_signature(edges: list[NavigationEdge]) -> str:
+    return "|".join(
         f"{edge.canonical}:{edge.kind}:{edge.expanded}:{edge.selected}:{edge.href}" for edge in edges[:80]
     )
+
+
+def state_signature(page: Page, edges: list[NavigationEdge]) -> str:
+    edge_bits = edges_signature(edges)
     collections = "|".join(
         f"{c.id}:{c.coverage.get('state', 'loaded')}:{len(c.rows)}:{c.sort}:{c.filter}" for c in page.collections
     )
@@ -480,6 +485,19 @@ def state_signature(page: Page, edges: list[NavigationEdge]) -> str:
 def _path_query(url: str) -> str:
     parsed = urlparse(url)
     return (parsed.path.rstrip("/") or "/") + ("?" + parsed.query if parsed.query else "")
+
+
+def _href_navigates_away(href: str, current_url: str) -> bool:
+    if not href:
+        return False
+    resolved = urljoin(current_url, href)
+    if urlparse(resolved).scheme == "javascript":
+        return False
+    current = urlparse(current_url)
+    target = urlparse(resolved)
+    current_route = (current.scheme, current.netloc, current.path.rstrip("/") or "/", current.query)
+    target_route = (target.scheme, target.netloc, target.path.rstrip("/") or "/", target.query)
+    return target_route != current_route
 
 
 def _probably_native_menu_path(destination: Destination, page: Page) -> bool:
@@ -546,9 +564,9 @@ class DestinationNavigator:
             return {"op": "select", "ref": edge.ref}
         return {"op": "click", "ref": edge.ref}
 
-    def _dispatch_edge(self, state: SurfaceState, edge: NavigationEdge, *, final: bool) -> str:
+    def _dispatch_edge(self, state: SurfaceState, edge: NavigationEdge, *, final: bool, action_override: dict[str, Any] | None = None) -> str:
         adapter = self.adapter_for(state)
-        action = self._action_for_edge(edge, final=final, adapter=adapter)
+        action = action_override or self._action_for_edge(edge, final=final, adapter=adapter)
         op = str(action["op"])
         if not adapter.capabilities.get(op):
             raise ServerError("unsupported", f"adapter {adapter.name} does not implement {op} for navigation")
@@ -665,6 +683,32 @@ class DestinationNavigator:
             })
             walk.matched_path = match.path
         return Destination(match.path, destination.kind, destination.raw)
+
+    def _hidden_guide_edge(
+        self,
+        destination: Destination,
+        page: Page,
+        edges: list[NavigationEdge],
+        state: SurfaceState,
+    ) -> NavigationEdge | None:
+        """Choose the deepest visible ancestor of a matching hidden-menu path.
+
+        Hidden entries are evidence only. They never become dispatch targets; they tell the walk which
+        visible menu trigger can reveal the next hierarchy level, avoiding breadth-first exploration of
+        unrelated menus.
+        """
+        entries = discover_paths(observable_navigation_edges(page, state))
+        match, _candidates = choose_path_match(destination.path, entries)
+        if match is None:
+            return None
+        visible_by_canonical: dict[str, list[NavigationEdge]] = {}
+        for edge in edges:
+            visible_by_canonical.setdefault(edge.canonical, []).append(edge)
+        for part in reversed(match.path[:-1]):
+            visible = visible_by_canonical.get(canonical_label(part)) or []
+            if visible:
+                return visible[0]
+        return None
 
     def _exploration_edges(self, edges: list[NavigationEdge], attempted: set[str], page: Page, destination: Destination) -> list[NavigationEdge]:
         """Visible structural parents eligible for reversible discovery, shallow and relevant first."""
@@ -882,19 +926,45 @@ class DestinationNavigator:
     ) -> None:
         before_url = walk.page.url
         before_title = walk.page.title
+        before_edges = [item for item in navigation_edges(walk.page, state) if self._eligible_edge(state, item)]
+        before_edge_signature = edges_signature(before_edges)
         try:
             op = self._dispatch_edge(state, edge, final=final)
         except (AdapterError, ServerError) as exc:
             detail = exc.detail if hasattr(exc, "detail") else str(exc)
             walk.failures.append(f"{edge.label}: {detail}")
             return
-        walk.page = self._settled_page(state, signature, require_content=bool(edge.href and edge.href != before_url))
-        after_edges = navigation_edges(walk.page, state)
+        walk.page = self._settled_page(state, signature, require_content=bool(op in {"click", "select"} and _href_navigates_away(edge.href, before_url)))
+        after_edges = [edge for edge in navigation_edges(walk.page, state) if self._eligible_edge(state, edge)]
         self._record_discovered_edges(walk, after_edges)
         changed = state_signature(walk.page, after_edges) != signature
         outcome = "changed" if changed else "no visible change"
         walk.steps.append(NavigationStep(edge_public(edge), op, outcome, round((time.perf_counter() - hop_started) * 1000, 3), exploratory=chosen is None))
         self._record_hop_effects(destination, walk, edge, chosen, before_url, before_title, changed, after_edges)
+
+        # Some click-driven menus use a link as their parent trigger. Trying hover first preserves
+        # hover-menu hierarchy, but a no-op hover must not strand paths that previously clicked the
+        # visible parent. Fall back to the same visible edge rather than guessing a URL.
+        if op == "hover" and edges_signature(after_edges) == before_edge_signature and self.adapter_for(state).capabilities.get("click"):
+            click_started = time.perf_counter()
+            before_click_url = walk.page.url
+            before_click_title = walk.page.title
+            click_signature = state_signature(walk.page, after_edges)
+            try:
+                click_op = self._dispatch_edge(state, edge, final=final, action_override={"op": "click", "ref": edge.ref})
+            except (AdapterError, ServerError) as exc:
+                detail = exc.detail if hasattr(exc, "detail") else str(exc)
+                walk.failures.append(f"{edge.label}: {detail}")
+                return
+            walk.page = self._settled_page(state, click_signature, require_content=bool(_href_navigates_away(edge.href, before_click_url)))
+            click_edges = [edge for edge in navigation_edges(walk.page, state) if self._eligible_edge(state, edge)]
+            self._record_discovered_edges(walk, click_edges)
+            click_changed = state_signature(walk.page, click_edges) != click_signature
+            walk.steps.append(NavigationStep(
+                edge_public(edge), click_op, "changed" if click_changed else "no visible change",
+                round((time.perf_counter() - click_started) * 1000, 3), exploratory=chosen is None,
+            ))
+            self._record_hop_effects(destination, walk, edge, chosen, before_click_url, before_click_title, click_changed, click_edges)
 
     @staticmethod
     def _loop_count(walk: NavigationWalk, signature: str) -> int:
@@ -947,7 +1017,10 @@ class DestinationNavigator:
             if ambiguous:
                 return self._ambiguous_result(walk, arrival, ambiguous)
             if chosen is None:
-                exploration = self._exploration_edges(edges, walk.attempted, walk.page, effective_destination)
+                guided = self._hidden_guide_edge(effective_destination, walk.page, edges, state)
+                exploration = [guided] if guided is not None and self._edge_key(guided) not in walk.attempted else []
+                if not exploration:
+                    exploration = self._exploration_edges(edges, walk.attempted, walk.page, effective_destination)
                 if oracle:
                     query = " ".join(effective_destination.path)
                     exploration.sort(key=lambda edge: not oracle.edge(edge, query=query))

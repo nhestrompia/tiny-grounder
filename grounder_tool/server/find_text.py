@@ -18,7 +18,7 @@ from grounder_tool.relevance import (
 from grounder_tool.server.destination_match import DiscoveredPath, discover_paths
 from grounder_tool.server.records_view import row_search_text
 from grounder_tool.server.refs import SurfaceState, make_ref, ref_for_element
-from grounder_tool.server.semantic import canonical_label, navigation_edges, semantic_collection_names
+from grounder_tool.server.semantic import canonical_label, observable_navigation_edges, semantic_collection_names
 
 STATIC_ROLES = {"text", "static", "image", "row", "cell"}
 ITEM_COUNT_RE = re.compile(r"\b\d[\d,]*\s+(?:items?|results?|records?|reviews?)\b", re.I)
@@ -97,6 +97,7 @@ def _navigation_match(state: SurfaceState, entry: DiscoveredPath, score: float, 
         "text": entry.path[-1],
         **({"parent": parent} if parent else {}),
         **({"path": list(entry.path)} if len(entry.path) > 1 else {}),
+        **({"hidden": True} if entry.edge.hidden else {}),
         **({"ref": ref} if ref else {}),
         **({"selected": element.selected} if element is not None and element.selected is not None else {}),
         **({"checked": element.checked} if element is not None and element.checked is not None else {}),
@@ -144,7 +145,7 @@ def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[s
     query_text = str(text or "").strip()
     query = RelevanceQuery(query_text)
     oracle = state.relevance_oracle.for_page(page) if state.relevance_oracle else None
-    nav_edges = navigation_edges(page, state)
+    nav_edges = observable_navigation_edges(page, state)
     entries = discover_paths(nav_edges)
     edge_by_node = {entry.edge.node_id: entry for entry in entries if entry.edge.node_id}
     entry_path_by_edge_key = {
@@ -175,7 +176,8 @@ def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[s
         else:
             candidates.append(_SearchCandidate(element.text, element.context, element=element))
 
-    for entry in edge_by_node.values():
+    navigation_entries = [*edge_by_node.values(), *(entry for entry in entries if not entry.edge.node_id)]
+    for entry in navigation_entries:
         aliases = tuple(filter(None, (
             entry.path[-1],
             " ".join(entry.path) if ">" in query_text else "",

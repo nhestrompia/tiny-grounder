@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 
 from grounder.records import Page
 from grounder_tool.server.refs import SurfaceState
-from grounder_tool.server.semantic import active_view_state, infer_breadcrumb, navigation_edges
+from grounder_tool.server.semantic import active_view_state, canonical_navigation_hint, infer_breadcrumb, navigation_edges, view_control_state
 
 MAX_EVIDENCE_KEYS = 4096
 MAX_ENTRIES_PER_KEY = 3
@@ -465,13 +465,56 @@ def _snapshot_call() -> dict[str, Any]:
     return {"tool": "snapshot", "arguments": {"budget": 180}}
 
 
+def _search_like_url(url: str) -> bool:
+    parsed = urlparse(url)
+    path = _fold_text(parsed.path)
+    query = parsed.query.casefold()
+    return "search" in set(_WORD_RE.findall(path)) or bool(re.search(r"(?:^|&)(?:q|query|search|searchterm|keyword)=", query))
+
+
+def _view_state_texts(page: Page, state: SurfaceState | None) -> tuple[list[str], list[str]]:
+    if state is None:
+        return [], []
+    try:
+        view = view_control_state(page, state)
+    except Exception:
+        return [], []
+    filters: list[str] = []
+    sorts: list[str] = []
+    sort = view.get("sort") if isinstance(view.get("sort"), dict) else None
+    if sort and sort.get("field"):
+        sorts.append(" ".join(str(part) for part in (sort.get("field"), sort.get("direction")) if part))
+    for item in view.get("filters") or []:
+        if not isinstance(item, dict) or not item.get("active"):
+            continue
+        text = " ".join(str(part) for part in (item.get("field"), item.get("label"), item.get("value")) if part)
+        if text:
+            filters.append(text)
+    return filters, sorts
+
+
 def navigation_issues(texts: list[str], page: Page | None, state: SurfaceState | None) -> list[dict[str, Any]]:
     if page is None:
         return []
     active_filters, active_sort = active_view_state(page)
     active_filters = [str(item) for item in active_filters]
     active_sort = [str(item) for item in active_sort]
+    view_filters, view_sorts = _view_state_texts(page, state)
+    active_filters.extend(item for item in view_filters if item not in active_filters)
+    active_sort.extend(item for item in view_sorts if item not in active_sort)
     issues: list[dict[str, Any]] = []
+    canonical = canonical_navigation_hint(page, state)
+    if canonical and _search_like_url(page.url):
+        destination = str(canonical.get("openable") or canonical.get("label") or canonical.get("href") or "")
+        detail = "current page was reached through a non-canonical route while a matching navigation link exists"
+        evidence = f"current url: {urlparse(page.url).path}; canonical: {canonical.get('label')} -> {canonical.get('href')}"
+        issues.append(_issue(
+            "canonical_navigation",
+            "block",
+            detail,
+            evidence,
+            {"tool": "open", "arguments": {"destination": destination}},
+        ))
     seen: set[tuple[str, str]] = set()
     for text in texts:
         for match in _SORT_CLAIM_RE.finditer(text):

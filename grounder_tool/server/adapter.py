@@ -121,6 +121,7 @@ class DesktopAdapter(ABC):
             "selected": element.selected,
             "expanded": element.expanded,
             "value": element.value,
+            "selected_option": element.selected_option,
             "box": element.abs_box,
             "modal_owner": True,
             "visible": element.in_viewport,
