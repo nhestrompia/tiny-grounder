@@ -49,8 +49,8 @@ INSTRUCTIONS = (
     "find(text) greps controls, navigation and rows; prefer its exact next_call. "
     "act takes one action or up to 16 batched actions. "
     "Use read_rows for rows or one read-only SELECT. If coverage is incomplete and all rows are needed, rerun with scope='traverse'. Ranked retrieval: sort='-price' or [{'field':'price','direction':'desc'}] plus limit; ranked/limited reads use native site sort, else traverse. Plain reads stay visible. "
-    "Control refs clickable by default; operations contain only non-default actions. read_rows compact by default; pass detail=\"full\" for diagnostics. Refs are fail-closed: after stale_ref, call snapshot. "
-    "Finish with the done tool (the host may prefix its name) using result={\"answered\": value}; other tags are completed, blocked and not_found; check=true self-checks once."
+    "Control refs clickable by default; operations contain only non-default actions. read_rows detail=\"full\" adds diagnostics. Refs are fail-closed: after stale_ref, call snapshot. "
+    "Finish with the done tool (the host may prefix its name) using result={\"answered\": value}; other tags are completed, blocked and not_found; for navigate/reach-a-page tasks pass check=true."
 )
 
 _OMITTED = object()
