@@ -1006,7 +1006,7 @@
     const caption = node.querySelector ? node.querySelector(":scope > caption") : null;
     if (caption && nodeText(caption)) return clip(nodeText(caption), 80);
     for (let n = node, depth = 0; n && n.nodeType === 1 && depth < 4; n = parentOf(n), depth++) {
-      const label = n.querySelector && n.querySelector(":scope > .block-title, :scope > legend, :scope > .legend, :scope > caption");
+      const label = n.querySelector && n.querySelector(":scope > .block-title, :scope > .order-title, :scope > .admin__page-section-title .title, :scope > legend, :scope > .legend, :scope > caption");
       const text = label ? nodeText(label) : "";
       if (text && text !== nodeText(node)) return clip(text, 80);
     }

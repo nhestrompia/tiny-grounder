@@ -28,7 +28,7 @@ from grounder_tool.server.semantic import (
     navigation_edges,
     semantic_collection_names,
 )
-from grounder_tool.server.snapshot import DEFAULT_SNAPSHOT_BUDGET, collection_snapshot, compact_post_state, snapshot_data
+from grounder_tool.server.snapshot import DEFAULT_SNAPSHOT_BUDGET, collection_row_previews, collection_snapshot, compact_post_state, snapshot_data
 from grounder_tool.server.sql_collection import resolve_sql_collection
 from grounder_tool.server.sql_translate import needs_sql_translation, translate_plan_to_sql
 from grounder_tool.server.static_population import DEFAULT_POPULATION_TIME_BUDGET_SECONDS
@@ -220,7 +220,14 @@ class SnapshotOperationsMixin:
                 unique_lexical = list({collection.id: collection for collection in lexical}.values())
                 if len(unique_lexical) == 1:
                     chosen = unique_lexical[0]
+        if chosen.kind == "key_value":
+            data_rows = next((item for item in page.collections if item.kind in {"table", "grid", "cards", "list"} and item.rows), None)
+            if data_rows is not None:
+                chosen = data_rows
         summary = collection_snapshot(state, page, chosen, names[chosen.id])
+        first_rows = collection_row_previews(state, page, chosen, 2)
+        if first_rows:
+            summary["first_rows"] = first_rows
         if headers := receipt_headers(chosen):
             summary["headers"] = headers
         return summary, summary.get("sample_row")
@@ -263,7 +270,7 @@ class SnapshotOperationsMixin:
         return predicates
 
     @staticmethod
-    def _open_next_call(status: str, state: SurfaceState, destination: Destination, collection: dict[str, Any] | None) -> dict[str, Any] | None:
+    def _open_next_call(status: str, state: SurfaceState, destination: Destination, collection: dict[str, Any] | None, view_request: Any = None) -> dict[str, Any] | None:
         if status == "arrived" and collection is not None:
             fields = []
             for spec in (collection.get("fields") or [])[:2]:
@@ -272,6 +279,9 @@ class SnapshotOperationsMixin:
                 "collection": collection.get("name") or collection.get("handle"),
                 **({"columns": [field for field in fields if field]} if any(fields) else {}),
             }
+            if view_request is not None and getattr(view_request, "sort", None) is not None:
+                arguments["sort"] = [{"field": view_request.sort.field, "direction": view_request.sort.direction}]
+                arguments["limit"] = 5
             coverage = collection.get("coverage") or {}
             visible_value = collection.get("visible")
             visible = visible_value if isinstance(visible_value, int) else coverage.get("seen", 0)
@@ -338,7 +348,7 @@ class SnapshotOperationsMixin:
             "active_sort": active_sort,
             "collection": collection,
             "first_relevant_row": first_row,
-            "next_call": self._open_next_call(status, state, destination, collection),
+            "next_call": self._open_next_call(status, state, destination, collection, view_request),
         }
         _add_open_recovery(data, result, view_request, destination, status)
         data["post_state"] = compact_post_state(state, page)

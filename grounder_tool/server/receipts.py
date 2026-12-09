@@ -6,19 +6,15 @@ from typing import Any, Iterable
 
 from grounder.records import Collection
 
-
 def _present(value: Any) -> bool:
     return value is not None and value != "" and value != [] and value != {}
-
 
 def _drop_empty(data: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in data.items() if _present(value)}
 
-
 def receipt_label(label: str, limit: int) -> str:
     text = " ".join(label.split())
     return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
-
 
 def bounded_receipt_labels(labels: Iterable[str], count: int, characters: int) -> list[str]:
     out = []
@@ -31,13 +27,11 @@ def bounded_receipt_labels(labels: Iterable[str], count: int, characters: int) -
             characters -= len(label)
     return out
 
-
 def receipt_headers(collection: Collection | None) -> list[str]:
     if collection is None or collection.kind not in {"table", "grid"}:
         return []
     labels = (column.get("label", "") for column in collection.columns if not column.get("unnamed"))
     return bounded_receipt_labels(labels, 12, 160)
-
 
 def slim_collection(collection: dict[str, Any] | None) -> dict[str, Any] | None:
     if collection is None:
@@ -59,8 +53,25 @@ def slim_collection(collection: dict[str, Any] | None) -> dict[str, Any] | None:
         "fields": [(field if isinstance(field, str) else field.get("label") or field.get("id")) for field in (collection.get("fields") or [])[:5]],
         **({"headers": collection["headers"]} if collection.get("headers") else {}),
         "sample_refs": sample_refs[:2],
+        "first_rows": [slim_row_preview(row) for row in (collection.get("first_rows") or [])[:2]],
     })
 
+def slim_row_preview(row: dict[str, Any]) -> dict[str, Any]:
+    cells: dict[str, Any] = {}
+    for key, value in list((row.get("cells") or {}).items())[:4]:
+        if isinstance(value, dict):
+            if value.get("currency_symbol") and value.get("value") is not None:
+                value = f"{value['currency_symbol']}{value['value']}"
+            elif value.get("ref"):
+                value = {part: value.get(part) for part in ("text", "ref") if value.get(part) not in (None, "")}
+            else:
+                value = value.get("text", value.get("value"))
+        cells[key] = value
+    out = {key: value for key, value in {"key": row.get("key"), "cells": cells}.items() if value not in (None, "", {}, [])}
+    actions = row.get("actions") or []
+    if actions:
+        out["actions"] = [{key: item.get(key) for key in ("ref", "label") if item.get(key)} for item in actions[:2]]
+    return out
 
 def _slim_first_row(first: dict[str, Any]) -> dict[str, Any]:
     cells: dict[str, Any] = {}
@@ -72,7 +83,6 @@ def _slim_first_row(first: dict[str, Any]) -> dict[str, Any]:
                 value = value.get("text", value.get("value"))
         cells[key] = value
     return {key: value for key, value in {"key": first.get("key"), "cells": cells}.items() if value not in (None, "", {}, [])}
-
 
 def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
     """Keep destination evidence and executable handles, drop page dumps and verbose predicates."""
@@ -93,6 +103,7 @@ def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
         "heading": data.get("heading"),
         "changed": changed,
         "collection": slim_collection(data.get("collection")),
+        "view_state": (data.get("post_state") or {}).get("view_state"),
         "handles": _drop_empty({
             "collections": [
                 item for item in post.get("collections", [])
@@ -115,7 +126,6 @@ def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
             out["failed_predicates"] = failed[:3]
     return _drop_empty(out)
 
-
 def _act_changes(data: dict[str, Any]) -> list[str]:
     labels = {
         "url_changed": "url changed",
@@ -131,7 +141,6 @@ def _act_changes(data: dict[str, Any]) -> list[str]:
         changes.append("records changed")
     return changes or [data.get("change_hint") or "no visible change observed"]
 
-
 def compact_act_receipt(data: dict[str, Any]) -> dict[str, Any]:
     """Keep action outcome, change summary and handles needed for the next step."""
     target = data.get("target") or {}
@@ -144,7 +153,7 @@ def compact_act_receipt(data: dict[str, Any]) -> dict[str, Any]:
         "title": data.get("title"),
         "changed": _act_changes(data),
         "target_ref": target.get("ref"),
-        "collections": data.get("collections", [])[:3],
+        "collections": [item for item in (slim_collection(collection) for collection in data.get("collections", [])[:3]) if item],
         "detail": "compact",
     }
     for key in ("interpreted_as", "resolution"):
@@ -166,6 +175,9 @@ def compact_act_receipt(data: dict[str, Any]) -> dict[str, Any]:
             "navigation": post.get("navigation", [])[:4],
             "controls": post.get("controls", [])[:4],
         })
+        view = dict(post.get("view_state") or {})
         if post.get("active_filters") or post.get("active_sort"):
-            out["view_state"] = {"active_filters": post.get("active_filters", [])[:3], "active_sort": post.get("active_sort", [])[:3]}
+            view.update({"active_filters": post.get("active_filters", [])[:3], "active_sort": post.get("active_sort", [])[:3]})
+        if view:
+            out["view_state"] = view
     return _drop_empty(out)

@@ -68,7 +68,7 @@ def _sql_visible_columns(data: dict[str, Any], sql_text: str) -> set[str] | None
 
 
 MAX_RESULT_LINKS = 50
-COMPACT_COVERAGE_KEYS = ("seen", "total", "complete", "pages", "pages_expected", "state", "stop_reason")
+COMPACT_COVERAGE_KEYS = ("seen", "total", "complete", "pages", "pages_expected", "state", "stop_reason", "population_scope")
 
 
 def _present(value: Any) -> bool:
@@ -400,6 +400,7 @@ class QueryOperationsMixin:
             "pages": 1,
             "state": initial_collection.coverage.get("state", "loaded"),
             "stop_reason": "scope_visible" if request.scope == "visible" else "scope_loaded",
+            "population_scope": request.scope,
             "end_evidence": "only the extracted scope was requested",
             "cache_reused": False,
         }
@@ -418,7 +419,7 @@ class QueryOperationsMixin:
                 "incomplete_coverage",
                 "refusing a global sort/extremum over incomplete population coverage",
                 {
-                    "coverage": {key: value for key, value in traversal.items() if not key.startswith("_")},
+                    "coverage": {**{key: value for key, value in traversal.items() if not key.startswith("_")}, "population_scope": request.scope},
                     "action": "increase max_pages, continue the cursor, or request scope='visible' for a visibly scoped result",
                 },
             )
@@ -436,10 +437,11 @@ class QueryOperationsMixin:
         )
 
     @staticmethod
-    def _coverage_data(raw_data: dict[str, Any], traversal: dict[str, Any]) -> dict[str, Any]:
+    def _coverage_data(raw_data: dict[str, Any], traversal: dict[str, Any], request: QueryRequest) -> dict[str, Any]:
         coverage = dict(raw_data.get("coverage") or {})
         coverage.update({key: value for key, value in traversal.items() if not key.startswith("_")})
         coverage["complete"] = bool(coverage.get("complete")) and bool(traversal.get("complete", True))
+        coverage["population_scope"] = request.scope
         return {key: value for key, value in coverage.items() if not key.startswith("_")}
 
     @staticmethod
@@ -471,7 +473,7 @@ class QueryOperationsMixin:
     ) -> dict[str, Any]:
         result = self._run_collection_query(page, merged, request)
         raw_data = asdict(result)
-        coverage = self._coverage_data(raw_data, traversal)
+        coverage = self._coverage_data(raw_data, traversal, request)
         partial = bool(raw_data.get("partial"))
         if result.partial or not coverage["complete"]:
             partial = bool(result.measures) or partial
@@ -565,6 +567,7 @@ class QueryOperationsMixin:
         coverage = {key: value for key, value in traversal.items() if not key.startswith("_")}
         coverage.setdefault("seen", len(merged.rows))
         coverage.setdefault("complete", True)
+        coverage["population_scope"] = request.scope
         data["coverage"] = coverage
         data["partial"] = not bool(coverage.get("complete", True))
         if data["partial"]:

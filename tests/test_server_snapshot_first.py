@@ -187,7 +187,14 @@ def test_open_destination_path_applies_verified_sort_and_returns_fresh_row_ref(w
     assert data["collection"]["name"] == "Products"
     assert data["collection"]["headers"] == ["Name", "Price"]
     assert data["first_relevant_row"]["cells"]["Name"] == "Alpha"
+    assert data["collection"]["first_rows"][0]["cells"]["Name"] == "Alpha"
+    assert data["post_state"]["view_state"]["sort"] == {"field": "Price", "direction": "desc"}
+    direction = next(item for item in data["post_state"]["view_state"]["controls"] if item["kind"] == "sort_direction")
+    assert direction["label"] == "Set Ascending Direction"
+    assert direction["ref"]
     assert data["next_call"]["tool"] == "read_rows"
+    assert data["next_call"]["arguments"]["sort"] == [{"field": "Price", "direction": "desc"}]
+    assert data["next_call"]["arguments"]["limit"] == 5
 
 
 def test_open_reviews_tab_uses_selected_state_and_read_rows_defaults_visible(web_core, nav_server):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,6 +21,7 @@ from grounder_tool.server.refs import SurfaceState, make_ref, ref_for_element
 from grounder_tool.server.semantic import canonical_label, navigation_edges, semantic_collection_names
 
 STATIC_ROLES = {"text", "static", "image", "row", "cell"}
+ITEM_COUNT_RE = re.compile(r"\b\d[\d,]*\s+(?:items?|results?|records?|reviews?)\b", re.I)
 
 
 @dataclass
@@ -32,10 +34,27 @@ class _SearchCandidate:
     row: Row | None = None
     aliases: tuple[str, ...] = ()
 
+def _direct_control_entry(entry: DiscoveredPath) -> bool:
+    canonical = canonical_label(f"{entry.edge.canonical} {entry.edge.label}")
+    direction_toggle = "direction" in canonical and ("ascending" in canonical or "descending" in canonical)
+    return direction_toggle or bool(ITEM_COUNT_RE.search(entry.edge.label or ""))
+
+def _action_value(candidate: _SearchCandidate) -> int:
+    """Rank executable filters/view controls above generic navigation and display rows."""
+    if candidate.row is not None:
+        return 1
+    if candidate.entry is not None and _direct_control_entry(candidate.entry):
+        return 5
+    if candidate.element is not None and ITEM_COUNT_RE.search(candidate.element.text or ""):
+        return 5
+    if candidate.entry is not None:
+        return 4 if len(candidate.entry.path) > 1 else 3
+    if candidate.element is not None and candidate.element.enabled and candidate.element.role not in STATIC_ROLES:
+        return 2
+    return 1
 
 def _control_call(element: Element, ref: str) -> dict[str, Any]:
     return {"tool": "act", "arguments": {"action": {"op": "click", "ref": ref}}}
-
 
 def _control_match(state: SurfaceState, element: Element, score: float) -> dict[str, Any] | None:
     ref = ref_for_element(state, element)
@@ -51,21 +70,20 @@ def _control_match(state: SurfaceState, element: Element, score: float) -> dict[
         "call": _control_call(element, ref),
     }
 
-
 def _navigation_match(state: SurfaceState, entry: DiscoveredPath, score: float) -> dict[str, Any]:
     ref = make_ref(state.id, state.revision, entry.edge.node_id) if entry.edge.node_id else ""
     path = " > ".join(entry.path)
     parent = " > ".join(entry.path[:-1])
+    direct_control = _direct_control_entry(entry)
     return {
-        "type": "navigation",
+        "type": "view_control" if direct_control else "navigation",
         "text": entry.path[-1],
         **({"parent": parent} if parent else {}),
         **({"path": list(entry.path)} if len(entry.path) > 1 else {}),
         **({"ref": ref} if ref else {}),
         "score": round(score, 2),
-        "call": {"tool": "open", "arguments": {"destination": path}},
+        "call": {"tool": "act", "arguments": {"action": {"op": "click", "ref": ref}}} if direct_control and ref else {"tool": "open", "arguments": {"destination": path}},
     }
-
 
 def _row_match(state: SurfaceState, names: dict[str, str], handles: dict[str, str], by_id: dict[int, Element], item: tuple[float, Any, Any], text: str) -> dict[str, Any]:
     score, collection, row = item
@@ -90,7 +108,6 @@ def _row_match(state: SurfaceState, names: dict[str, str], handles: dict[str, st
         "call": call,
     }
 
-
 def _display_score(tier: int, strong: bool, bm25: float) -> float:
     if tier == 3:
         return 100.0
@@ -98,7 +115,6 @@ def _display_score(tier: int, strong: bool, bm25: float) -> float:
         return 85.0
     base = 65.0 if tier == 1 and strong else 40.0 if strong else 12.0
     return base + 24.0 * bm25 / (1.0 + bm25)
-
 
 def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[str, Any]:
     """Return compact matches and copyable next calls; near matches beat an empty answer."""
@@ -159,7 +175,7 @@ def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[s
     ranked = []
     lexical_info = []
     for source_order, (candidate, relevance) in enumerate(zip(candidates, scores)):
-        aliases = candidate.aliases
+        aliases = (*candidate.aliases, canonical_label(candidate.label))
         tier = max(relevance.tier, max((query.exact_tier(alias) for alias in aliases), default=0))
         lexical = bool(tier or relevance.hits)
         element = candidate.element
@@ -176,7 +192,8 @@ def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[s
         focused = int(bool(element and element.focused))
         active_region = int(bool(element and element.active_region))
         interactive = int(bool(candidate.entry is not None or (element and element.enabled and element.role not in STATIC_ROLES)))
-        key = (not boosted, -tier, -relevance.bm25, -int(strong), -focused, -active_region, -interactive, source_order)
+        action_value = _action_value(candidate)
+        key = (not boosted, -tier, -action_value, -relevance.bm25, -int(strong), -focused, -active_region, -interactive, source_order)
         item = (key, candidate, relevance, tier, strong)
         if use_relevance:
             lexical_info.append(item)
@@ -207,7 +224,7 @@ def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[s
                 item[0][-1]
                 for item in sorted(
                     lexical_info,
-                    key=lambda entry: (entry[0][1], entry[0][2], entry[0][4], entry[0][5], entry[0][6], entry[0][7]),
+                    key=lambda entry: (entry[0][1], entry[0][2], entry[0][3], entry[0][5], entry[0][6], entry[0][7], entry[0][8]),
                 )
             ]
             accepted = rerank_relevance(
