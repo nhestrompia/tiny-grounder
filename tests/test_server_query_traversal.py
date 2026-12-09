@@ -602,15 +602,27 @@ def test_compact_read_rows_grouped_ties_nulls_links_and_conditional_truncation()
     assert out["data"]["null_counts"] == {"total": 2}
     assert "row_keys" not in out["data"]
     assert "row_links" not in out["data"]
+    assert "links" not in out["data"]
 
     rows[0].cells[1] = Cell("total", "$10.00", 10, "$")
     rows[1].cells[1] = Cell("total", "$10.00", 10, "$")
     ungrouped = core.read_rows("grid-1", columns=["customer"], sort=[("total", "desc")], limit=2)
     assert "error" not in ungrouped, ungrouped
     assert ungrouped["data"]["truncated"] is True
-    assert ungrouped["data"]["row_links"] == [
-        {"row": 0, "href": "http://x/order/r1"},
-        {"row": 1, "href": "http://x/order/r2"},
+    assert ungrouped["data"]["links"] == ["/order/r1", "/order/r2"]
+    assert ungrouped["data"]["link_call"] == {"tool": "open", "arguments": {"destination": "<link>"}}
+    assert "row_links" not in ungrouped["data"]
+
+    full = core.read_rows("grid-1", columns=["customer"], sort=[("total", "desc")], limit=2, detail="full")
+    assert full["data"]["row_link_details"] == [
+        {
+            "row": 0, "key": "r1", "href": "http://x/order/r1", "label": "Alice",
+            "next_call": {"tool": "open", "arguments": {"destination": "http://x/order/r1"}},
+        },
+        {
+            "row": 1, "key": "r2", "href": "http://x/order/r2", "label": "Bob",
+            "next_call": {"tool": "open", "arguments": {"destination": "http://x/order/r2"}},
+        },
     ]
 
     unlimited_grouped = core.read_rows("grid-1", group_by=["total"], measures=[{"op": "count", "as": "n"}])

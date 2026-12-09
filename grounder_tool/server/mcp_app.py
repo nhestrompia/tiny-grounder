@@ -460,8 +460,8 @@ def build_mcp(
             (open_destination, "open", "Open a URL/app/window/path; prefer visible paths over guessed URLs. Optional view applies sort/filter."),
             (find_text, "find", "Grep controls/navigation/rows; returns refs/handles and next call. Example: find(text='orders')"),
             (act_inferred_ref, "act", ACTION_DESCRIPTION),
-            (read_rows, "read_rows", "Read/filter/sort/aggregate rows or one read-only SELECT. scope='traverse' reads all pages."),
-            (run_code, "run", "Run sandboxed async JS with open/snapshot/rows/fetchRows/checkpoint/timeLeft, fill-only act and read-only evaluate."),
+            (read_rows, "read_rows", "Read/filter/sort/aggregate rows or one read-only SELECT. scope='traverse' reads all pages; row_links expose detail hrefs/next_call."),
+            (run_code, "run", "Run sandboxed async JS with open/snapshot/rows/fetchRows/lookupRows/checkpoint/timeLeft, fill-only act and read-only evaluate. lookupRows(parent,parentOptions,detail,{where},{budget}) scans linked detail pages within budget and reports partial coverage."),
             (done, "done", DONE_DESCRIPTION),
         ]
     from grounder_tool.server.adapter import DesktopAdapter

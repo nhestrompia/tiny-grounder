@@ -14,7 +14,7 @@ from grounder_tool.pager import pager_next, pager_prev
 from grounder_tool.query import QueryError, run_query, validate_query_plan
 from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.errors import ServerError
-from grounder_tool.server.refs import SurfaceState, fingerprint_page
+from grounder_tool.server.refs import SurfaceState, fingerprint_page, ref_for_element
 from grounder_tool.server.semantic import canonical_label
 from grounder_tool.server.serialization import jsonable
 from grounder_tool.server.sql_rows import execute_sql
@@ -100,19 +100,39 @@ def _compact_ties(ties: dict[str, Any]) -> dict[str, Any] | None:
     return {key: value for key, value in ties.items() if _present(value) or key in {"boundary", "groups"}}
 
 
-def _compact_row_links(data: dict[str, Any]) -> list[dict[str, Any]]:
+def _relative_link(href: str, base_url: str) -> str:
+    """Keep compact row actions host-relative when they stay on the current origin."""
+    if not href or not base_url:
+        return href
+    target, base = urlparse(href), urlparse(base_url)
+    if target.scheme and (target.scheme, target.hostname, target.port) != (base.scheme, base.hostname, base.port):
+        return href
+    if not target.netloc:
+        return href
+    out = target.path or "/"
+    if target.query:
+        out += f"?{target.query}"
+    if target.fragment:
+        out += f"#{target.fragment}"
+    return out
+
+
+def _compact_row_links(data: dict[str, Any], page_url: str) -> list[str | None]:
     links = data.get("links") or {}
-    if not links:
+    row_keys = data.get("row_keys") or []
+    if not links or not row_keys:
         return []
-    compact = []
-    for index, item in enumerate(data.get("row_keys") or []):
+    compact: list[str | None] = []
+    row_count = len(data.get("rows") or row_keys)
+    for item in row_keys[:row_count]:
         if isinstance(item, list):
+            compact.append(None)
             continue
-        keys = [item]
-        href = next((links[str(key)] for key in keys if str(key) in links), None)
-        if href:
-            compact.append({"row": index, "href": href})
-    return compact
+        href = links.get(str(item))
+        compact.append(_relative_link(href, page_url) if href else None)
+    while len(compact) < row_count:
+        compact.append(None)
+    return compact if any(compact) else []
 
 
 def _project_binding_rows(binding: dict[str, Any], row_keys: list[Any]) -> dict[str, Any]:
@@ -135,7 +155,7 @@ def _project_binding_rows(binding: dict[str, Any], row_keys: list[Any]) -> dict[
     return out
 
 
-def compact_query_data(data: dict[str, Any]) -> dict[str, Any]:
+def compact_query_data(data: dict[str, Any], page_url: str = "") -> dict[str, Any]:
     """Project a query result to the operational default while `detail="full"` retains diagnostics."""
     full_coverage = dict(data.get("coverage") or {})
     coverage = _compact_coverage(full_coverage)
@@ -198,9 +218,10 @@ def compact_query_data(data: dict[str, Any]) -> dict[str, Any]:
         compact["continuation_hint"] = data["continuation_hint"]
     if isinstance(compact.get("binding"), dict):
         compact["binding"] = _project_binding_rows(compact["binding"], data.get("row_keys") or [])
-    row_links = _compact_row_links(data)
+    row_links = _compact_row_links(data, page_url)
     if row_links:
-        compact["row_links"] = row_links
+        compact["links"] = row_links
+        compact["link_call"] = {"tool": "open", "arguments": {"destination": "<link>"}}
         if _present(data.get("links_note")):
             compact["links_note"] = data["links_note"]
     return compact
@@ -734,14 +755,62 @@ class QueryOperationsMixin:
                 row = rows.get(str(key))
                 if row is None or str(key) in links:
                     continue
-                title = next((cell for cell in row.cells if cell.column == "title" and cell.href), None)
-                cell = title or next((candidate for candidate in row.cells if candidate.href), None)
+                cell = QueryOperationsMixin._link_cell(row, merged.columns or [])
                 if cell is not None:
                     links[str(key)] = urljoin(page.url, cell.href)
         return links
 
+
+    @staticmethod
+    def _link_cell(row: Any, columns: list[dict[str, Any]]) -> Any:
+        linked = [cell for cell in row.cells if cell.href]
+        if not linked:
+            return None
+        labels = {column.get("id"): canonical_label(str(column.get("label") or column.get("id") or "")) for column in columns}
+        action = next((cell for cell in linked if "action" in labels.get(cell.column, "") or "operations" in labels.get(cell.column, "")), None)
+        if action is not None:
+            return action
+        title = next((cell for cell in linked if cell.column == "title"), None)
+        return title or linked[0]
+
+    def _row_link_details(
+        self,
+        state: SurfaceState,
+        page: Page,
+        merged: Collection,
+        row_keys: list[Any],
+        links: dict[str, str],
+        *,
+        include_refs: bool,
+    ) -> list[dict[str, Any]]:
+        rows = {str(row.key): row for row in merged.rows}
+        columns = merged.columns or []
+        details: list[dict[str, Any]] = []
+        for index, item in enumerate(row_keys):
+            if len(details) >= MAX_RESULT_LINKS or isinstance(item, list):
+                continue
+            key = str(item)
+            href = links.get(key)
+            row = rows.get(key)
+            if not href or row is None:
+                continue
+            cell = self._link_cell(row, columns)
+            detail: dict[str, Any] = {"row": index, "key": key, "href": href}
+            if cell is not None:
+                if cell.text:
+                    detail["label"] = cell.text[:80]
+                if include_refs and cell.ref is not None:
+                    element = next((candidate for candidate in page.elements if candidate.id == cell.ref), None)
+                    ref = ref_for_element(state, element)
+                    if ref:
+                        detail["ref"] = ref
+            detail["next_call"] = {"tool": "open", "arguments": {"destination": href}}
+            details.append(detail)
+        return details
+
     def _query_data(
         self,
+        state: SurfaceState,
         page: Page,
         merged: Collection,
         traversal: dict[str, Any],
@@ -783,6 +852,9 @@ class QueryOperationsMixin:
         links = self._result_links(page, merged, result.row_keys)
         if links:
             data["links"] = links
+            data["row_link_details"] = self._row_link_details(
+                state, page, merged, result.row_keys, links, include_refs=request.scope != "traverse"
+            )
             if len(links) >= MAX_RESULT_LINKS:
                 data["links_note"] = "at most the first 50 returned row keys are linked; narrow or limit the query for complete row actions"
         return data
@@ -867,7 +939,7 @@ class QueryOperationsMixin:
             state, request, cursor_state, initial_page, initial_collection
         )
         self._check_global_coverage(request, traversal)
-        data = self._sql_data(merged, traversal, request) if request.sql is not None else self._query_data(page, merged, traversal, request)
+        data = self._sql_data(merged, traversal, request) if request.sql is not None else self._query_data(state, page, merged, traversal, request)
         binding = self._binding_for_collection(merged, merged.rows, data.get("coverage") or traversal, request.subgoal)
         if binding is not None:
             data["binding"] = binding
@@ -880,7 +952,7 @@ class QueryOperationsMixin:
         data = _evidence_surfaces_before_rows(data)
         next_cursor = self._continuation_cursor(state, request, canonical, merged, traversal, data)
         if request.detail == "compact":
-            data = compact_query_data(data)
+            data = compact_query_data(data, page.url)
         return self._envelope(request.surface, state.revision, "query", data, next_cursor)
 
     def query(

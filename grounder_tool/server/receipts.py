@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Iterable
 
 from grounder.records import Collection
+from grounder_tool.server.semantic import canonical_label
 
 
 def _present(value: Any) -> bool:
@@ -39,7 +40,7 @@ def receipt_headers(collection: Collection | None) -> list[str]:
     return bounded_receipt_labels(labels, 12, 160)
 
 
-def slim_collection(collection: dict[str, Any] | None) -> dict[str, Any] | None:
+def slim_collection(collection: dict[str, Any] | None, *, drop_first_rows: bool = False) -> dict[str, Any] | None:
     if collection is None:
         return None
     sample_refs = list(collection.get("sample_refs") or [])
@@ -48,7 +49,7 @@ def slim_collection(collection: dict[str, Any] | None) -> dict[str, Any] | None:
         sample_refs = [ref for ref in (sample.get("refs") or {}).values() if ref][:2]
     coverage = collection.get("coverage") or {}
     fields = [(field if isinstance(field, str) else field.get("label") or field.get("id")) for field in (collection.get("fields") or [])[:5]]
-    first_rows = [slim_row_preview(row) for row in (collection.get("first_rows") or [])[:6]]
+    first_rows = [] if drop_first_rows else [slim_row_preview(row) for row in (collection.get("first_rows") or [])[:6]]
     preview_keys = list((first_rows[0].get("cells") or {}).keys()) if first_rows else []
     if fields == preview_keys:
         fields = []
@@ -63,6 +64,7 @@ def slim_collection(collection: dict[str, Any] | None) -> dict[str, Any] | None:
         "complete": collection.get("complete", coverage.get("complete")),
         "fields": fields,
         **({"headers": collection["headers"]} if collection.get("headers") else {}),
+        "key_values": collection.get("key_values"),
         "sample_refs": sample_refs[:2],
         "first_rows": first_rows,
     })
@@ -141,6 +143,17 @@ def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
         **({"active_filters": data.get("active_filters")} if data.get("active_filters") else {}),
         **({"active_sort": data.get("active_sort")} if data.get("active_sort") else {}),
     }
+    collection = data.get("collection") or {}
+    inlined_key_values = {canonical_label(key) for key in (collection.get("key_values") or {})}
+
+    def handle_collection(item: dict[str, Any]) -> dict[str, Any] | None:
+        name = item.get("title") or item.get("name") or item.get("label")
+        inlined = item.get("kind") == "key_value" and canonical_label(str(name or "")) in inlined_key_values
+        slimmed = slim_collection(item, drop_first_rows=inlined)
+        if inlined and slimmed:
+            return {key: slimmed[key] for key in ("handle", "name", "kind", "total") if key in slimmed}
+        return slimmed
+
     out = {
         "status": data.get("status"),
         "url": identity.get("url") or post.get("url"),
@@ -150,13 +163,13 @@ def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
         "breadcrumb": data.get("breadcrumb"),
         "heading": data.get("heading"),
         "changed": changed,
-        "collection": slim_collection(data.get("collection")),
+        "collection": slim_collection(collection),
         "view_state": (data.get("post_state") or {}).get("view_state"),
         "handles": _drop_empty({
             "collections": [
                 slimmed for item in post.get("collections", [])
                 if item.get("handle") != (data.get("collection") or {}).get("handle")
-                for slimmed in [slim_collection(item)]
+                for slimmed in [handle_collection(item)]
                 if slimmed
             ][:2],
             "navigation": post.get("navigation", [])[:4],
