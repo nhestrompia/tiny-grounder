@@ -43,8 +43,8 @@ from grounder_tool.server.web import WebAdapter
 from grounder_tool.server.visual import ImageToolResult
 
 INSTRUCTIONS = (
-    "Start with snapshot. Prefer visible links or destination paths over guessed URLs; missing pages return status=http_error. "
-    "view={'sort':{'field':'Price','direction':'desc'},'filters':[...]} navigates and applies a view. "
+    "Start with snapshot. Prefer visible links/paths over guessed URLs; missing pages return status=http_error. "
+    "view={'sort':{'field':'Price','direction':'desc'},'filters':[...]} applies view state; never guess filter URLs. "
     "Open/act receipts are current: use first_rows, refs, fields, view state and next; re-snapshot only for stale refs/missing data. "
     "find(text) greps controls, navigation and rows; prefer its exact next_call. "
     "act takes one action or up to 16 batched actions. "

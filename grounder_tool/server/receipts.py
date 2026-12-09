@@ -95,6 +95,41 @@ def _slim_first_row(first: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in {"key": first.get("key"), "cells": cells}.items() if value not in (None, "", {}, [])}
 
 
+def _slim_filter_result(item: dict[str, Any]) -> dict[str, Any]:
+    evidence = item.get("evidence") or {}
+    collection = evidence.get("collection") or {}
+    control = evidence.get("control") or {}
+    slim_evidence = _drop_empty({
+        "mechanism": evidence.get("mechanism"),
+        "already_active": evidence.get("already_active"),
+        "active_filter": evidence.get("active_filter"),
+        "control": _drop_empty({
+            "ref": control.get("ref"),
+            "checked": control.get("checked"),
+            "selected": control.get("selected"),
+            "selected_option": control.get("selected_option"),
+        }),
+        "collection": _drop_empty({
+            "changed": collection.get("changed"),
+            "consistent": collection.get("consistent"),
+            "contradicted": collection.get("contradicted"),
+            "rows_checked": collection.get("rows_checked"),
+            "rows_consistent": collection.get("rows_consistent"),
+            "rows_outside": (collection.get("rows") or {}).get("rows_outside"),
+        }),
+        "url_filter_parameter": evidence.get("url_filter_parameter"),
+    })
+    return _drop_empty({
+        "field": item.get("field"),
+        "operator": item.get("operator"),
+        "value": item.get("value"),
+        "outcome": item.get("outcome"),
+        "available_values": item.get("available_values"),
+        "error": item.get("error"),
+        "evidence": slim_evidence,
+    })
+
+
 def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
     """Keep destination evidence and executable handles, drop page dumps and verbose predicates."""
     identity = data.get("identity") or {}
@@ -135,6 +170,8 @@ def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
     for key in ("interpreted_as", "candidates", "suggested_action", "matched_destination"):
         if data.get(key) not in (None, "", [], {}):
             out[key] = data[key]
+    if data.get("filter_results"):
+        out["filter_results"] = [_slim_filter_result(item) for item in data["filter_results"]]
     if data.get("requested_predicates"):
         failed = [item for item in data["requested_predicates"] if item.get("satisfied") is False]
         if failed:
