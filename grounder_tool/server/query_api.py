@@ -231,7 +231,7 @@ def compact_query_data(data: dict[str, Any], page_url: str = "") -> dict[str, An
         compact["links"] = row_links
         compact["link_call"] = {"tool": "open", "arguments": {"destination": "<link>"}}
         if len(row_links) >= 3 and not _present(data.get("linked")):
-            compact["link_hint"] = "read_rows again with linked='text' searches all these pages in one call"
+            compact["link_hint"] = "same read plus linked='text' searches all these pages in one call"
         if _present(data.get("links_note")):
             compact["links_note"] = data["links_note"]
     return compact
