@@ -44,7 +44,7 @@ def label_slug(text: str) -> str:
 def _quoted_parts(text: str) -> list[str]:
     return [
         canonical_label(match)
-        for match in re.findall(r"['\u2018\u2019\"]([^'\u2018\u2019\"]+)['\u2018\u2019\"]", str(text or ""))
+        for match in re.findall(r"(?<!\w)['\u2018\u201c\"]([^'\u2018\u2019\u201c\u201d\"]+)['\u2019\u201d\"](?!\w)", str(text or ""))
         if canonical_label(match)
     ]
 
@@ -52,6 +52,10 @@ def _quoted_parts(text: str) -> list[str]:
 def _composite_head(text: str) -> str:
     parts = re.split(r"\s+/\s+", str(text or ""), maxsplit=1)
     return canonical_label(parts[0]) if len(parts) == 2 else ""
+
+
+def _head_words(head: str) -> set[str]:
+    return {word for word in head.split() if not word.isdigit()}
 
 
 def collection_title_contradiction(requested: str, candidate_title: str, candidate_label: str = "") -> bool:
@@ -72,7 +76,8 @@ def collection_title_contradiction(requested: str, candidate_title: str, candida
         if requested_quotes and candidate_quotes and requested_quotes[0] != candidate_quotes[0]:
             return True
         candidate_head = _composite_head(candidate)
-        if requested_head and candidate_head and requested_head != candidate_head:
+        wanted, have = (_head_words(head) for head in (requested_head, candidate_head))
+        if wanted and have and not (wanted <= have or have <= wanted):
             return True
     return False
 

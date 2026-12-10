@@ -42,6 +42,17 @@ ITEM_B_HTML = """<!doctype html><title>Beta</title><main><h1>Beta</h1>
 <p>The kit was prepaired at the factory before packing.</p></main>"""
 
 
+PRODUCT_HTML = """<!doctype html><title>Boot Tray</title><main><h1>Boot Tray</h1>
+<form><label><input type="radio" name="c">Gray</label><label><input type="radio" name="c">Blue</label>
+<label><input type="radio" name="s">Small</label><label><input type="radio" name="s">Large</label>
+<input type="number" name="qty" value="1"></form>
+<div class="actions"><a href="/save">Save for later</a> <span>SKU 1122</span></div>
+<div id="description"><table><tr><td>Color family of the tray</td></tr></table>
+<p>Holds up to 9 muddy boots and drains into a removable channel.</p>
+<ul><li>Raised ridges keep soles dry overnight.</li><li>Wipes clean with a damp cloth.</li><li>Stacks flat for storage.</li></ul></div>
+</main>"""
+
+
 class FixtureHandler(BaseHTTPRequestHandler):
     requests: list[tuple[str, str]] = []
 
@@ -54,6 +65,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
             "/item-b": ITEM_B_HTML,
             "/remove-c": "<!doctype html><title>action</title>",
             "/missing": "missing",
+            "/product": PRODUCT_HTML,
         }
         body = body_by_path.get(self.path, "missing").encode()
         self.send_response(404 if self.path == "/missing" else 200)
@@ -191,10 +203,9 @@ def test_linked_row_cap_keeps_alignment_and_reports_unchecked_rows():
     adapter = LinkedScriptedAdapter([linked_fixture_page(21)])
     out = GrounderCore(adapter).read_rows("Products", linked="modular")
     data = out["data"]
-    assert len(data["linked"]) == 21
+    assert len(data["linked"]) == 20  # positional prefix of the rows; the note covers the rest
     assert data["linked"][0] == {"matches": ["hit modular"]}
     assert data["linked"][19] == {"matches": ["hit modular"]}
-    assert "unchecked" in data["linked"][20]
     assert "1 returned rows were not checked" in data["linked_note"]
     assert [url for call in adapter.fetched for url in call[0]] == [f"http://fixture.test/item-{index}" for index in range(20)]
 
@@ -249,6 +260,62 @@ def test_linked_time_budget_marks_unstarted_rows_unchecked():
         SlowAdapter(), "s-1", page, merged, [[row.cells[0].text] for row in merged.rows], row_keys, links, "modular",
         time_budget_seconds=0.3,
     )
-    assert linked[:8] == [{"matches": ["hit"]}] * 8
-    assert all("unchecked" in item for item in linked[8:])
-    assert "12 returned rows were not checked" in note
+    assert linked[:5] == [{"matches": ["hit"]}] * 5
+    assert all("unchecked" in item for item in linked[5:])
+    assert "15 returned rows were not checked" in note
+
+
+def test_product_page_with_option_radios_and_bullets_shows_its_description(web_core, fixture_server):
+    base, _requests = fixture_server
+    summary = web_core.open(f"{base}/product", detail="compact")["data"]["summary"]
+    assert summary.startswith("Holds up to 9 muddy boots")
+    assert "Stacks flat" in summary
+    assert "SKU" not in summary and "Save for later" not in summary
+
+
+def test_find_reports_readable_page_text_instead_of_absent(web_core, fixture_server):
+    base, _requests = fixture_server
+    web_core.open(f"{base}/product")
+    found = web_core.find_text("muddy boot")["data"]
+    assert found["status"] == "ok"
+    assert found["matches"][0]["type"] == "text"
+    assert "9 muddy boots" in found["matches"][0]["text"]
+    assert web_core.find_text("uddy boots")["data"]["status"] != "ok"  # word starts only
+    assert web_core.find_text("zeppelin")["data"]["status"] == "absent"
+
+
+def test_slow_linked_pages_get_time_to_answer():
+    from grounder_tool.server import linked_reads
+
+    seen = []
+    page = linked_fixture_page(6)
+    merged = page.collections[0]
+
+    class Adapter:
+        def fetch_linked_text(self, surface, urls, terms, *, concurrency, timeout_seconds):
+            seen.append((len(urls), concurrency, timeout_seconds))
+            return [{"ok": True, "url": url, "matches": []} for url in urls]
+
+    links = {row.key: f"http://fixture.test/item-{index}" for index, row in enumerate(merged.rows)}
+    linked_reads.attach_linked_results(
+        Adapter(), "s-1", page, merged, [[1]] * 6, [row.key for row in merged.rows], links, "x",
+    )
+    assert [item[:2] for item in seen] == [(5, 5), (1, 1)]
+    assert min(item[2] for item in seen) >= 5
+
+
+@pytest.mark.parametrize("href,label,expected", [
+    ("http://x.test/customer/logout", "Sign out", True),
+    ("http://x.test/cart/add/id/3", "Lamp", True),
+    ("http://x.test/post/deleteItem/3", "Post", True),
+    ("http://x.test/list?action=archive&id=2", "Row", True),
+    ("http://x.test/sales/order/reorder/id/3", "Order 3", True),
+    ("http://x.test/row/3", "Remove", True),
+    ("http://x.test/sales/order/view/order_id/3", "000000123", False),
+    ("http://x.test/heat-transfer-paper-for-dark-cotton-shirts.html", "Heat Transfer Paper for Dark Cotton Shirts", False),
+    ("http://x.test/stain-remover-that-helps-remove-ink.html", "Stain Remover That Helps Remove Ink", False),
+])
+def test_action_like_links_are_recognized_without_blocking_items(href, label, expected):
+    from grounder_tool.server.linked_reads import action_like_link
+
+    assert action_like_link(href, label) is expected

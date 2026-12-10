@@ -2668,7 +2668,7 @@
     const headings = [...document.querySelectorAll("h1")].filter((h) => flat(h.innerText) && isVisible(h));
     if (headings.length !== 1) return "";
     const heading = flat(headings[0].innerText);
-    const fields = [...main.querySelectorAll('input:not([type=hidden]),select,textarea')].filter((el) => isVisible(el));
+    const fields = [...main.querySelectorAll('input:not([type=hidden]):not([type=radio]):not([type=checkbox]):not([type=number]),select,textarea')].filter((el) => isVisible(el));
     if (fields.length >= 4) return "";
     const noiseAncestor = [
       "nav", "header", "footer", "form",
@@ -2680,29 +2680,27 @@
     ].join(",");
     const nodeByRef = new Map();
     for (const [node, ref] of idByNode.entries()) nodeByRef.set(ref, node);
-    const firstRowNode = (collection) => {
-      for (const row of (collection.rows || []).slice(0, 2)) {
-        for (const cell of (row.cells || [])) {
-          if (typeof cell.ref === "number" && nodeByRef.has(cell.ref)) return nodeByRef.get(cell.ref);
-        }
-        for (const ref of (row.actions || [])) {
-          if (nodeByRef.has(ref)) return nodeByRef.get(ref);
-        }
-      }
-      return null;
-    };
+    // A listing is several rows that lead elsewhere; specs, bullet lists and related items do not make a page a listing.
     for (const collection of collections) {
-      if (!collection || collection.kind === "key_value" || (collection.rows || []).length < 2) continue;
-      const rowNode = firstRowNode(collection);
-      if (!rowNode) return "";
-      if (!rowNode.closest(noiseAncestor)) return "";
+      if (!collection || collection.kind === "key_value") continue;
+      const listed = (collection.rows || []).filter((row) => {
+        const refs = [...(row.cells || []).map((cell) => cell.ref), ...(row.actions || [])];
+        const nodes = refs.map((ref) => nodeByRef.get(ref)).filter(Boolean);
+        return nodes.some((node) => !node.closest(noiseAncestor));
+      });
+      const dataTable = ["table", "grid"].includes(collection.kind) && (collection.rows || []).length >= 5;
+      if (listed.length >= 3 || dataTable) return "";
     }
+    // Prefer the page's own description block; otherwise read the main content in order.
+    const described = [...main.querySelectorAll('[itemprop="description"],[id="description" i],[class~="description" i],[class~="overview" i]')]
+      .filter((el) => !el.closest(noiseAncestor) && flat(el.innerText).length >= 40 && isVisible(el))
+      .sort((a, b) => b.innerText.length - a.innerText.length)[0];
     const skip = [
       "script", "style", "noscript", "template", "svg", "canvas", "select", "button",
-      "h1", "h2", "h3", "h4", "h5", "h6", '[role="heading"]', "[hidden]", '[aria-hidden="true"]', noiseAncestor,
+      "h1", "h2", "h3", "h4", "h5", "h6", '[role="heading"]', "a", "label", "table", "dl", "[hidden]", '[aria-hidden="true"]', noiseAncestor,
     ].join(",");
     const visibleCache = new WeakMap();
-    const walker = document.createTreeWalker(main, NodeFilter.SHOW_TEXT, {
+    const walker = document.createTreeWalker(described || main, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
         const parent = node.parentElement;
         if (!parent || parent.closest(skip) || !visibleCached(parent, visibleCache)) return NodeFilter.FILTER_REJECT;

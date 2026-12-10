@@ -79,3 +79,16 @@ def test_changed_visible_count_remains_forgiving():
     )
     page = Page("p", "http://shop.test/orders", "shop.test", "Orders", [1000, 700], [1000, 700], [], collections=[collection])
     assert resolve_collection_name(page, "orders")[0] == "table-1"
+
+
+@pytest.mark.parametrize("requested,current,expected", [
+    ("Orders (42) / Rows", "Orders (41) / Rows", False),
+    ("Storage / Products", "Home Storage / Products", False),
+    ("Garden / Products", "Kitchen / Products", True),
+    ("Men's and Women's / Products", "Men's and Women's / Products", False),
+    ("Search: 'red 12' / Products", "Search: 'red 14' / Products", True),
+])
+def test_contradiction_needs_a_positively_different_name(requested, current, expected):
+    from grounder_tool.server.semantic import collection_title_contradiction
+
+    assert collection_title_contradiction(requested, current) is expected

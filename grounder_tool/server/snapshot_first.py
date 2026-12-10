@@ -13,7 +13,7 @@ from grounder_tool.server.actions import REF_ACTION_KEYS
 from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.destination_match import choose_path_match, discover_paths
 from grounder_tool.server.errors import ServerError
-from grounder_tool.server.find_text import find_text_data
+from grounder_tool.server.find_text import find_text_data, text_matches
 from grounder_tool.server.inputs import normalize_max_pages, normalize_read_rows_plan, resolve_collection_name
 from grounder_tool.server.linked_reads import validate_linked_input
 from grounder_tool.server.navigation import DestinationNavigator, NavigationResult
@@ -605,6 +605,12 @@ class SnapshotOperationsMixin:
             page = self._extract(state)
             self.views.remember_handles(state, page, text)
             data = find_text_data(state, page, text, k)
+            if data["status"] != "ok":
+                # Controls and rows are not the whole page: never call text absent while a person can read it.
+                passages = text_matches(self._adapter(state).body_text(state.id), str(text).strip())
+                if passages:
+                    data["status"] = "ok"
+                    data["matches"] = [*passages, *data["matches"]][:k]
             intent = str(subgoal or text)
             bindings = []
             for collection in page.collections:

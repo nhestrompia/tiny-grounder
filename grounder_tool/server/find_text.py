@@ -155,6 +155,27 @@ def observed_range_filter(page: Page, query_text: str) -> dict[str, Any] | None:
     return None
 
 
+def text_matches(page_text: str, query_text: str, limit: int = 3) -> list[dict[str, str]]:
+    """Visible passages containing the searched text, matched literally at word starts."""
+    words = query_text.split()
+    if not words:
+        return []
+    pattern = re.compile(r"(?<!\w)" + r"\s+".join(re.escape(word) for word in words), re.I)
+    passages: list[dict[str, str]] = []
+    for line in str(page_text or "").splitlines():
+        line = " ".join(line.split())
+        match = pattern.search(line)
+        if match is None:
+            continue
+        start, end = max(0, match.start() - 80), min(len(line), match.end() + 100)
+        passage = ("…" if start else "") + line[start:end].strip() + ("…" if end < len(line) else "")
+        if not any(item["text"] == passage for item in passages):
+            passages.append({"type": "text", "text": passage})
+        if len(passages) >= limit:
+            break
+    return passages
+
+
 def _display_score(tier: int, strong: bool, bm25: float) -> float:
     if tier == 3:
         return 100.0

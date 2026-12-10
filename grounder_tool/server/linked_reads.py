@@ -14,16 +14,19 @@ from grounder_tool.server.semantic import canonical_label
 
 LINKED_MAX_ROWS = 20
 LINKED_MAX_TEXT_CHARS = 100
-LINKED_TIME_BUDGET_SECONDS = 12.0
-LINKED_FETCH_TIMEOUT_SECONDS = 1.5
+LINKED_TIME_BUDGET_SECONDS = 14.0
+LINKED_FETCH_TIMEOUT_SECONDS = 8.0
+LINKED_CONCURRENCY = 5
 LINKED_MAX_SNIPPETS = 2
 
-_ACTION_LINK_RE = re.compile(
-    r"(?:\b(?:log\s*out|sign\s*out|delete|remove|cancel|checkout|approve|unsubscribe|buy|purchase|place\s+order|submit|confirm|transfer|send)\b)"
-    r"|(?:\b(?:add|save)\b[^\n]{0,24}\b(?:cart|basket|wishlist)\b)"
-    r"|(?:\b(?:cart|basket|wishlist)\b[^\n]{0,24}\b(?:add|save)\b)",
-    re.I,
+_ACTION_VERBS = frozenset(
+    "logout logoff signout delete remove destroy cancel checkout approve reject accept decline unsubscribe subscribe buy "
+    "purchase submit confirm transfer send pay refund void reorder add cart basket wishlist archive reset clear flush "
+    "enable disable activate deactivate toggle execute run vote".split()
 )
+_ACTION_PHRASE_RE = re.compile(r"\b(?:log|sign)\s+(?:out|off)\b|\bplace\s+order\b", re.I)
+# A segment such as `delete` or `add-to-cart` names an action; a long slug that merely contains "remove" is an item name.
+_ACTION_MAX_WORDS = 3
 
 
 def validate_linked_input(linked: Any, *, sql: Any = None, group_by: Any = None, measures: Any = None) -> str | None:
@@ -74,18 +77,22 @@ def _primary_link_cell(row: Any, columns: list[dict[str, Any]]) -> Any:
     return title or linked[0]
 
 
+def _names_action(text: str) -> bool:
+    spaced = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text)
+    words = canonical_label(re.sub(r"[-_.+%]", " ", spaced)).split()
+    if not 0 < len(words) <= _ACTION_MAX_WORDS:
+        return False
+    return bool(_ACTION_VERBS.intersection(words) or _ACTION_PHRASE_RE.search(" ".join(words)))
+
+
 def action_like_link(href: str, label: str, safety_policy: SafetyPolicy | None = None) -> bool:
-    """Conservative side-effect guard for GET-able row links."""
+    """Whether a row link looks like it performs an action, so a background GET could change something."""
     parsed = urlparse(href)
-    path_text = f"{parsed.path} {parsed.query}"
-    label_text = canonical_label(label)
-    target_text = canonical_label(path_text)
-    if _ACTION_LINK_RE.search(label_text) or _ACTION_LINK_RE.search(target_text):
+    pieces = [*parsed.path.split("/"), *re.split(r"[&=;]", parsed.query)]
+    if _names_action(label) or any(_names_action(piece) for piece in pieces):
         return True
-    if safety_policy is not None:
-        # Reuse the deployment-configured action vocabulary, but only for exact whole-word/phrase rules.
-        return safety_policy.match(f"{label_text} {target_text}", surface_kind="web") is not None
-    return False
+    extra = safety_policy.additional_rules if safety_policy is not None else ()
+    return any("web" in rule.surfaces and rule.matches(f"{label} {href}") for rule in extra)
 
 
 def _error_text(item: dict[str, Any]) -> str:
@@ -122,8 +129,7 @@ def attach_linked_results(
     for index in range(row_count):
         key_item = row_keys[index] if index < len(row_keys) else None
         if index >= max_rows:
-            aligned[index] = {"unchecked": f"only the first {max_rows} returned rows are checked"}
-            continue
+            break
         if time.monotonic() - started >= time_budget_seconds:
             unchecked_time += 1
             aligned[index] = {"unchecked": "linked-page time budget was exhausted"}
@@ -169,7 +175,7 @@ def attach_linked_results(
             remaining = time_budget_seconds - (time.monotonic() - started)
             if remaining <= 0.2:
                 break
-            batch = unique_urls[position:position + 8]
+            batch = unique_urls[position:position + LINKED_CONCURRENCY]
             attempted_urls.update(batch)
             try:
                 fetched = adapter.fetch_linked_text(
@@ -204,10 +210,10 @@ def attach_linked_results(
         if aligned[candidate["row"]].get("unchecked"):
             unchecked_time += 1
 
-    out = [item or {"unchecked": "linked page was not checked"} for item in aligned]
+    out = [item or {"unchecked": "linked page was not checked"} for item in aligned[:max_rows]]
     notes = []
     if unchecked_beyond_limit:
-        notes.append(f"{unchecked_beyond_limit} returned rows were not checked because at most {max_rows} linked pages are checked")
+        notes.append(f"{unchecked_beyond_limit} returned rows were not checked because only the first {max_rows} are; narrow with where/sort/limit")
     if unchecked_time:
         notes.append(f"{unchecked_time} returned rows were not checked because the {int(time_budget_seconds)} second linked-page time budget was exhausted")
     return out, "; ".join(notes)
