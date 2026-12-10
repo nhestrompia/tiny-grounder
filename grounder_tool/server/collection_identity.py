@@ -14,7 +14,7 @@ from typing import Any
 from grounder.records import Collection, Page
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.refs import SurfaceState
-from grounder_tool.server.semantic import canonical_label, semantic_collection_names
+from grounder_tool.server.semantic import canonical_label, collection_title_contradiction, semantic_collection_names
 
 MAX_COLLECTION_ALIASES = 128
 _ALIAS_PREFIXES = ("id:", "name:", "label:", "handle:")
@@ -91,8 +91,11 @@ def rediscover_aliased_collection(page: Page, requested: str, state: SurfaceStat
     if not references:
         return None
     matches: list[tuple[float, Collection, Collection]] = []
+    names = semantic_collection_names(page)
     for reference in references:
         for candidate in page.collections:
+            if collection_title_contradiction(requested, names.get(candidate.id, candidate.label), candidate.label):
+                continue
             score = collection_match_score(reference, candidate, semantic_name=reference.label, page=page)
             if score >= 4.0:
                 matches.append((score, candidate, reference))

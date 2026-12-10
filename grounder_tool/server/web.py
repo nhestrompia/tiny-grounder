@@ -18,7 +18,7 @@ from grounder.records import Page
 from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.safety import SafetyPolicy
 from grounder_tool.server.netlog import NetLog
-from grounder_tool.server.web_js import META_JS, NODE_PROBE_JS, NODE_STATE_JS, STATIC_PARSE_COLLECTIONS_JS
+from grounder_tool.server.web_js import META_JS, NODE_PROBE_JS, NODE_STATE_JS, STATIC_LINKED_TEXT_JS, STATIC_PARSE_COLLECTIONS_JS
 
 VIEWPORT = {"width": 1280, "height": 800}
 NAV_TIMEOUT_MS = 30_000
@@ -575,6 +575,50 @@ class WebAdapter:
             for index, item in zip(positions, parsed):
                 results[index] = item
         return [item or {"url": urls[index], "ok": False, "error": "static fetch did not complete"} for index, item in enumerate(results)]
+
+    def fetch_linked_text(
+        self,
+        surface: str,
+        urls: list[str],
+        terms: list[str],
+        *,
+        concurrency: int = 8,
+        max_bytes: int = 1_000_000,
+        timeout_seconds: float = 3.5,
+    ) -> list[dict[str, Any]]:
+        """Fetch same-origin linked documents outside the browser and return literal-match snippets."""
+        page = self._page(surface)
+        cookies = self._context.cookies() if self._context is not None else []
+        if not self._static_user_agent:
+            self._static_user_agent = self._guard(lambda: page.evaluate("() => navigator.userAgent"))
+        from grounder_tool.server.static_http import fetch_html_documents
+
+        fetched = fetch_html_documents(
+            urls,
+            origin=page.url,
+            cookies=cookies,
+            concurrency=concurrency,
+            max_bytes=max_bytes,
+            user_agent=self._static_user_agent,
+            timeout_seconds=timeout_seconds,
+        )
+        results: list[dict[str, Any] | None] = [None] * len(fetched)
+        parse_items: list[dict[str, Any]] = []
+        positions: list[int] = []
+        for index, item in enumerate(fetched):
+            if item.get("ok"):
+                positions.append(index)
+                parse_items.append(item)
+            else:
+                item.pop("html", None)
+                results[index] = item
+        if parse_items:
+            parsed = self._guard(lambda: page.evaluate(STATIC_LINKED_TEXT_JS, {"items": parse_items, "terms": terms}))
+            if len(parsed) != len(positions):
+                raise AdapterError("browser_error", "linked-page extraction returned an incomplete result set")
+            for index, item in zip(positions, parsed):
+                results[index] = item
+        return [item or {"url": urls[index], "ok": False, "error": "linked fetch did not complete"} for index, item in enumerate(results)]
 
     def body_text(self, surface: str) -> str:
         page = self._page(surface)

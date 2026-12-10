@@ -93,6 +93,7 @@ def test_mcp_tools_use_unstructured_text_results() -> None:
     read_rows_schema = next(tool.inputSchema for tool in tools if tool.name == "read_rows")
     assert compact_json_size(read_rows_schema) < 900
     assert "title" not in json.dumps(read_rows_schema)
+    assert read_rows_schema["properties"]["linked"]["description"] == "linked='text' also checks each row's linked page for that text"
     done_schema = next(tool.inputSchema for tool in tools if tool.name == "done")
     properties = done_schema["properties"]
     assert list(properties) == ["result", "check"]

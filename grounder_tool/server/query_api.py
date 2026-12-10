@@ -15,6 +15,7 @@ from grounder_tool.pager import pager_next, pager_prev
 from grounder_tool.query import QueryError, run_query, validate_query_plan
 from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.errors import ServerError
+from grounder_tool.server.linked_reads import attach_linked_results
 from grounder_tool.server.refs import SurfaceState, fingerprint_page, ref_for_element
 from grounder_tool.server.semantic import canonical_label
 from grounder_tool.server.serialization import jsonable
@@ -67,6 +68,7 @@ class QueryRequest:
     use_static_index: bool = False
     static_max_pages: int | None = None
     max_pages_explicit: bool = True
+    linked: str | None = None
 
 
 def _sql_visible_columns(data: dict[str, Any], sql_text: str) -> set[str] | None:
@@ -166,7 +168,7 @@ def compact_query_data(data: dict[str, Any], page_url: str = "") -> dict[str, An
     full_coverage = dict(data.get("coverage") or {})
     coverage = _compact_coverage(full_coverage)
     compact: dict[str, Any] = {"coverage": coverage, "partial": bool(data.get("partial"))}
-    for key in ("warnings", "binding", "answer_format", "interpreted_as"):
+    for key in ("warnings", "binding", "answer_format", "interpreted_as", "linked", "linked_note"):
         if _present(data.get(key)):
             compact[key] = data[key]
     source = data.get("source_collection") if isinstance(data.get("source_collection"), dict) else {}
@@ -926,6 +928,14 @@ class QueryOperationsMixin:
             )
             if len(links) >= MAX_RESULT_LINKS:
                 data["links_note"] = "at most the first 50 returned row keys are linked; narrow or limit the query for complete row actions"
+        if request.linked:
+            linked_rows, linked_note = attach_linked_results(
+                self._adapter(state), state.id, page, merged, result.rows, result.row_keys, links, request.linked,
+                safety_policy=getattr(self, "safety_policy", None),
+            )
+            data["linked"] = linked_rows
+            if linked_note:
+                data["linked_note"] = linked_note
         return data
 
     @staticmethod
@@ -942,7 +952,7 @@ class QueryOperationsMixin:
             arguments["max_pages"] = request.max_pages
         if request.sql:
             arguments["sql"] = request.sql
-        for key in ("columns", "where", "group_by", "measures", "sort", "limit"):
+        for key in ("columns", "where", "group_by", "measures", "sort", "limit", "linked"):
             value = getattr(request, key)
             if value not in (None, [], {}):
                 arguments[key] = value
@@ -1044,6 +1054,7 @@ class QueryOperationsMixin:
         use_static_index: bool | None = None,
         static_max_pages: int | None = None,
         max_pages_explicit: bool = True,
+        linked: str | None = None,
     ) -> dict[str, Any]:
         resolved_static_index = max_pages >= DEFAULT_TRAVERSE_MAX_PAGES if use_static_index is None else bool(use_static_index)
         request = QueryRequest(
@@ -1054,6 +1065,7 @@ class QueryOperationsMixin:
             use_static_index=resolved_static_index,
             static_max_pages=static_max_pages,
             max_pages_explicit=max_pages_explicit,
+            linked=linked,
         )
         return self._call(surface, lambda: self._query_impl(request))
 
