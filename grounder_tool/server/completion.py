@@ -20,6 +20,20 @@ def schema_type(schema: dict[str, Any]) -> str | None:
     return str(raw) if raw else None
 
 
+def _omission_means_null(key: str, schema: Any) -> bool:
+    """Whether leaving out a required field plainly means null, so the answer need not be rejected over it."""
+    if not isinstance(schema, dict):
+        return False
+    kind = schema.get("type")
+    if kind == "null" or (isinstance(kind, list) and "null" in kind):
+        return True
+    branches = [item for name in ("anyOf", "oneOf") for item in schema.get(name) or [] if isinstance(item, dict)]
+    if any(item.get("type") == "null" for item in branches):
+        return True
+    unconstrained = not (set(schema) - {"title", "description", "default"})
+    return unconstrained and bool(re.search(r"error|warning|note|comment|reason|message", key, re.I))
+
+
 def validate_schema_value(value: Any, schema: dict[str, Any], path: str = "$") -> tuple[Any, list[dict[str, Any]], bool]:
     """Validate one JSON value against a conservative JSON-Schema subset.
 
@@ -41,6 +55,9 @@ def validate_schema_value(value: Any, schema: dict[str, Any], path: str = "$") -
         error(f"must equal {schema['const']!r}", schema["const"])
     if "enum" in schema and corrected not in schema["enum"]:
         error(f"must be one of {schema['enum']!r}", schema["enum"])
+
+    if corrected is None and isinstance(schema.get("type"), list) and "null" in schema["type"]:
+        return corrected, errors, changed
 
     kind = schema_type(schema)
     if kind in {"integer", "number"} and isinstance(corrected, str):
@@ -115,8 +132,11 @@ def validate_schema_value(value: Any, schema: dict[str, Any], path: str = "$") -
     if isinstance(corrected, dict):
         properties = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
         required = schema.get("required", []) if isinstance(schema.get("required"), list) else []
-        for key in required:
-            if key not in corrected:
+        missing = [key for key in required if key not in corrected]
+        for key in missing:
+            if len(missing) < len(required) and _omission_means_null(key, properties.get(key)):
+                corrected, changed = {**corrected, key: None}, True
+            else:
                 errors.append({
                     "path": f"{path}.{key}",
                     "message": "required field is missing",

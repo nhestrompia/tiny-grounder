@@ -229,3 +229,20 @@ def test_evidence_index_is_bounded_and_ignores_suggested_calls():
     assert len(evidence.values) <= 4
     assert evidence.match("Zulu") == []
     assert evidence.match(9)
+
+
+def test_omitted_nullable_field_does_not_reject_the_answer():
+    from grounder_tool.server.completion import validate_schema_value
+
+    schema = {
+        "type": "object", "required": ["status", "data", "error_details", "extra"],
+        "properties": {"status": {"type": "string"}, "data": {"type": "array"}, "error_details": {}, "extra": {"type": ["string", "null"]}},
+        "additionalProperties": False,
+    }
+    value, errors, changed = validate_schema_value({"status": "ok", "data": []}, schema)
+    assert errors == [] and changed
+    assert value == {"status": "ok", "data": [], "error_details": None, "extra": None}
+    _value, errors, _changed = validate_schema_value({"status": "ok"}, schema)
+    assert [item["path"] for item in errors] == ["$.data"]
+    _value, errors, _changed = validate_schema_value({"status": "ok"}, {**schema, "required": ["status", "total"], "properties": {"status": {}, "total": {}}})
+    assert [item["path"] for item in errors] == ["$.total"]

@@ -319,3 +319,9 @@ def test_action_like_links_are_recognized_without_blocking_items(href, label, ex
     from grounder_tool.server.linked_reads import action_like_link
 
     assert action_like_link(href, label) is expected
+
+
+def test_linkable_rows_mention_the_one_call_page_search_until_it_is_used():
+    core = GrounderCore(LinkedScriptedAdapter([linked_fixture_page(3)]))
+    assert "linked='text'" in core.read_rows("Products")["data"]["link_hint"]
+    assert "link_hint" not in core.read_rows("Products", linked="modular")["data"]
