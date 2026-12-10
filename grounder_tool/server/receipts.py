@@ -162,6 +162,7 @@ def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
         "error": data.get("error"),
         "breadcrumb": data.get("breadcrumb"),
         "heading": data.get("heading"),
+        **({"summary": data["summary"]} if data.get("summary") else {}),
         "changed": changed,
         "collection": slim_collection(collection),
         "view_state": (data.get("post_state") or {}).get("view_state"),

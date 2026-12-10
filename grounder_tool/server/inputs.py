@@ -21,7 +21,7 @@ from grounder_tool.server.collection_identity import (
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.natural_input import interpret_filter_value, natural_filter_entries
 from grounder_tool.server.refs import SurfaceState, ref_for_element
-from grounder_tool.server.semantic import canonical_label, semantic_collection_names
+from grounder_tool.server.semantic import canonical_label, collection_title_contradiction, semantic_collection_names
 
 OPERATOR_ALIASES = {
     "=": "eq", "==": "eq", "equals": "eq", "equal": "eq", "is": "eq", "eq": "eq",
@@ -422,19 +422,23 @@ def _resolution(requested: str, item: dict[str, Any], matched_by: str) -> tuple[
     }
 
 
-def _lexical_matches(candidates: list[dict[str, Any]], requested: str) -> list[dict[str, Any]]:
-    """Whole-token subset match either way, so 'Products' finds 'Video Games / Products' but 'item' never matches 'items'."""
+def _lexical_matches(candidates: list[dict[str, Any]], requested: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Whole-token subset match either way, excluding positively contradicted composite titles."""
     wanted_tokens = set(canonical_label(requested).split())
     if not wanted_tokens:
-        return []
+        return [], []
     matches = []
+    contradicted = []
     for item in candidates:
+        if collection_title_contradiction(requested, str(item.get("title") or ""), str(item.get("label") or "")):
+            contradicted.append(item)
+            continue
         for text in _candidate_canonicals(item):
             tokens = set(text.split())
             if wanted_tokens <= tokens or tokens <= wanted_tokens:
                 matches.append(item)
                 break
-    return _unique_match(matches)
+    return _unique_match(matches), _unique_match(contradicted)
 
 
 def _kind_matches(candidates: list[dict[str, Any]], wanted: str) -> list[dict[str, Any]]:
@@ -452,7 +456,7 @@ def resolve_collection_name(page: Page, requested: str, state: SurfaceState | No
     if exact is not None:
         return _resolution(requested, exact, matched_by)
 
-    unique_lexical = _lexical_matches(candidates, value)
+    unique_lexical, contradicted_lexical = _lexical_matches(candidates, value)
     if len(unique_lexical) == 1:
         return _resolution(requested, unique_lexical[0], "visible_title")
     if len(unique_lexical) > 1:
@@ -476,6 +480,16 @@ def resolve_collection_name(page: Page, requested: str, state: SurfaceState | No
         }
 
     available = candidates
+    if contradicted_lexical:
+        raise ServerError(
+            "unknown_collection",
+            f"collection {requested!r} is not on this page",
+            {
+                "available_collections": available,
+                "contradicted_collections": contradicted_lexical[:5],
+                "action": "copy a handle or visible title exactly as shown in snapshot",
+            },
+        )
     raise ServerError(
         "unknown_collection",
         f"unknown collection {requested!r}",

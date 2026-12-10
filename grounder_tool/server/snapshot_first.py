@@ -15,6 +15,7 @@ from grounder_tool.server.destination_match import choose_path_match, discover_p
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.find_text import find_text_data
 from grounder_tool.server.inputs import normalize_max_pages, normalize_read_rows_plan, resolve_collection_name
+from grounder_tool.server.linked_reads import validate_linked_input
 from grounder_tool.server.navigation import DestinationNavigator, NavigationResult
 from grounder_tool.server.navigation_model import Arrival, Destination, classify_menu_path, parse_destination, parse_view
 from grounder_tool.server.recovery import enrich_error_payload
@@ -479,6 +480,7 @@ class SnapshotOperationsMixin:
             "active_filters": active_filters,
             "active_sort": active_sort,
             "collection": collection,
+            **({"summary": page.detail_summary} if getattr(page, "detail_summary", "") else {}),
             "first_relevant_row": first_row,
             "next_call": self._open_next_call(status, state, destination, collection, view_request),
         }
@@ -746,6 +748,7 @@ class SnapshotOperationsMixin:
             collection_match=normalized["collection_match"], subgoal=str(request.get("subgoal") or ""),
             population_time_budget_seconds=request.get("population_time_budget_seconds", DEFAULT_POPULATION_TIME_BUDGET_SECONDS),
             detail=detail, use_static_index=True, static_max_pages=static_max_pages, max_pages_explicit=max_pages_explicit,
+            linked=request.get("linked"),
         )
         return out, normalized
 
@@ -803,16 +806,18 @@ class SnapshotOperationsMixin:
         subgoal: str | None = None,
         population_time_budget_seconds: float = DEFAULT_POPULATION_TIME_BUDGET_SECONDS,
         detail: str = "compact",
+        linked: str | None = None,
     ) -> dict[str, Any]:
         arguments = {"collection": collection, "surface": surface, "columns": columns, "where": where, "group_by": group_by,
                      "measures": measures, "sort": sort, "limit": limit, "scope": scope, "cursor": cursor, "max_pages": max_pages, "sql": sql,
-                     "subgoal": subgoal, "population_time_budget_seconds": population_time_budget_seconds, "detail": detail}
+                     "subgoal": subgoal, "population_time_budget_seconds": population_time_budget_seconds, "detail": detail, "linked": linked}
 
         def impl():
+            arguments["linked"] = validate_linked_input(linked, sql=sql, group_by=group_by, measures=measures)
             state = self._resolve_surface(surface)
             page = self._extract(state)
             self.views.remember_handles(state, page, "")
-            request = {key: arguments[key] for key in ("collection", "columns", "where", "group_by", "measures", "sort", "limit", "scope", "sql", "subgoal", "population_time_budget_seconds", "detail")}
+            request = {key: arguments[key] for key in ("collection", "columns", "where", "group_by", "measures", "sort", "limit", "scope", "sql", "subgoal", "population_time_budget_seconds", "detail", "linked")}
             out, normalized = self._execute_read_rows(state, page, request, cursor, max_pages)
             if "error" in out:
                 out["error"] = enrich_error_payload(out["error"], tool="read_rows", arguments=arguments)

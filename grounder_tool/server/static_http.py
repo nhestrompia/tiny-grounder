@@ -105,9 +105,11 @@ def _worker(
     cookies: list[dict[str, Any]],
     user_agent: str,
     out: list[dict[str, Any] | None],
+    timeout_seconds: float,
 ) -> None:
     headers = {"user-agent": user_agent} if user_agent else {}
-    with httpx.Client(timeout=FETCH_TIMEOUT_SECONDS, follow_redirects=False, headers=headers, trust_env=False) as client:
+    timeout = httpx.Timeout(timeout_seconds, connect=min(3.0, timeout_seconds))
+    with httpx.Client(timeout=timeout, follow_redirects=False, headers=headers, trust_env=False) as client:
         while True:
             item = work.get()
             if item is None:
@@ -123,6 +125,7 @@ def fetch_html_documents(
     concurrency: int,
     max_bytes: int,
     user_agent: str = "",
+    timeout_seconds: float = FETCH_TIMEOUT_SECONDS,
 ) -> list[dict[str, Any]]:
     """Fetch URLs concurrently with bounded per-host parallelism, preserving input order."""
     if not urls:
@@ -135,7 +138,7 @@ def fetch_html_documents(
         work.put(None)
     out: list[dict[str, Any] | None] = [None] * len(urls)
     threads = [
-        threading.Thread(target=_worker, args=(work, urls, origin, max_bytes, list(cookies), user_agent, out), daemon=True)
+        threading.Thread(target=_worker, args=(work, urls, origin, max_bytes, list(cookies), user_agent, out, timeout_seconds), daemon=True)
         for _ in range(workers)
     ]
     for thread in threads:

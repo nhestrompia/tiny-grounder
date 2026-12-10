@@ -41,6 +41,42 @@ def label_slug(text: str) -> str:
     return canonical_label(text).replace(" ", "-")
 
 
+def _quoted_parts(text: str) -> list[str]:
+    return [
+        canonical_label(match)
+        for match in re.findall(r"['\u2018\u2019\"]([^'\u2018\u2019\"]+)['\u2018\u2019\"]", str(text or ""))
+        if canonical_label(match)
+    ]
+
+
+def _composite_head(text: str) -> str:
+    parts = re.split(r"\s+/\s+", str(text or ""), maxsplit=1)
+    return canonical_label(parts[0]) if len(parts) == 2 else ""
+
+
+def collection_title_contradiction(requested: str, candidate_title: str, candidate_label: str = "") -> bool:
+    """Whether a composite collection request positively names a different collection.
+
+    Generic suffixes such as the final `/ Products` part are deliberately forgiving. A quoted query
+    or the heading before the composite slash is not: when both request and candidate carry one and
+    they differ, matching the shared suffix would silently read the wrong collection.
+    """
+    requested = str(requested or "")
+    candidate_texts = [str(candidate_title or "")]
+    if str(candidate_label or "") and str(candidate_label) != str(candidate_title):
+        candidate_texts.append(str(candidate_label))
+    requested_quotes = _quoted_parts(requested)
+    requested_head = _composite_head(requested)
+    for candidate in candidate_texts:
+        candidate_quotes = _quoted_parts(candidate)
+        if requested_quotes and candidate_quotes and requested_quotes[0] != candidate_quotes[0]:
+            return True
+        candidate_head = _composite_head(candidate)
+        if requested_head and candidate_head and requested_head != candidate_head:
+            return True
+    return False
+
+
 def context_path(context: str) -> tuple[str, ...]:
     """Best-effort native/semantic ancestor path encoded in an element context."""
     parts = []

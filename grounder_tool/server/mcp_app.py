@@ -326,16 +326,17 @@ def build_mcp(
         subgoal: str | None = None,
         population_time_budget_seconds: float = DEFAULT_POPULATION_TIME_BUDGET_SECONDS,
         detail: str = "compact",
+        linked: str | None = None,
     ) -> str:
         args = {
             "collection": collection, "surface": surface, "columns": columns, "where": where,
             "group_by": group_by, "measures": measures, "sort": sort, "limit": limit,
             "scope": scope, "cursor": cursor, "max_pages": max_pages, "sql": sql, "subgoal": subgoal,
-            "population_time_budget_seconds": population_time_budget_seconds, "detail": detail,
+            "population_time_budget_seconds": population_time_budget_seconds, "detail": detail, "linked": linked,
         }
         return invoke(
             "read_rows", core.read_rows, args, collection, surface, columns, where, group_by,
-            measures, sort, limit, scope, cursor, max_pages, sql, subgoal, population_time_budget_seconds, detail,
+            measures, sort, limit, scope, cursor, max_pages, sql, subgoal, population_time_budget_seconds, detail, linked,
         )
 
     def observe(
@@ -509,6 +510,10 @@ def build_mcp(
                 tool.parameters.setdefault("properties", {})["result"] = done_result_schema()
                 if fn is done:
                     tool.parameters["required"] = ["result"]
+            elif fn is read_rows:
+                properties = tool.parameters.setdefault("properties", {})
+                if isinstance(properties.get("linked"), dict):
+                    properties["linked"]["description"] = "linked='text' also checks each row's linked page for that text"
             elif fn is screenshot:
                 properties = tool.parameters.setdefault("properties", {})
                 if isinstance(properties.get("max_side"), dict):

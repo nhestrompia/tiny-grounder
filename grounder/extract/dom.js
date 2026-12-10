@@ -2642,11 +2642,93 @@
     collections = tableCollections;
   }
   collections = [...collections, ...semanticLists.collections];
+
+  function visibleCached(el, cache) {
+    if (!cache.has(el)) {
+      try {
+        cache.set(el, isVisible(el));
+      } catch (e) {
+        cache.set(el, false);
+      }
+    }
+    return cache.get(el);
+  }
+
+  function wordBoundaryCut(text, limit) {
+    if (text.length <= limit) return text;
+    const prefix = text.slice(0, limit + 1);
+    const space = prefix.lastIndexOf(" ", limit);
+    const end = space > 0 ? space : limit;
+    return text.slice(0, end).replace(/[\s,.;:–—-]+$/u, "");
+  }
+
+  function detailSummary(collections) {
+    const main = document.querySelector('main,[role="main"]') || document.body;
+    if (!main) return "";
+    const headings = [...document.querySelectorAll("h1")].filter((h) => flat(h.innerText) && isVisible(h));
+    if (headings.length !== 1) return "";
+    const heading = flat(headings[0].innerText);
+    const fields = [...main.querySelectorAll('input:not([type=hidden]),select,textarea')].filter((el) => isVisible(el));
+    if (fields.length >= 4) return "";
+    const noiseAncestor = [
+      "nav", "header", "footer", "form",
+      '[class*="breadcrumb" i]', '[id*="breadcrumb" i]', '[aria-label*="breadcrumb" i]',
+      '[class*="related" i]', '[id*="related" i]', '[data-testid*="related" i]', '[aria-label*="related" i]',
+      '[class*="recommend" i]', '[id*="recommend" i]', '[data-testid*="recommend" i]', '[aria-label*="recommend" i]',
+      '[class*="review" i]', '[id*="review" i]', '[data-testid*="review" i]', '[aria-label*="review" i]',
+      '[class*="upsell" i]', '[id*="upsell" i]',
+    ].join(",");
+    const nodeByRef = new Map();
+    for (const [node, ref] of idByNode.entries()) nodeByRef.set(ref, node);
+    const firstRowNode = (collection) => {
+      for (const row of (collection.rows || []).slice(0, 2)) {
+        for (const cell of (row.cells || [])) {
+          if (typeof cell.ref === "number" && nodeByRef.has(cell.ref)) return nodeByRef.get(cell.ref);
+        }
+        for (const ref of (row.actions || [])) {
+          if (nodeByRef.has(ref)) return nodeByRef.get(ref);
+        }
+      }
+      return null;
+    };
+    for (const collection of collections) {
+      if (!collection || collection.kind === "key_value" || (collection.rows || []).length < 2) continue;
+      const rowNode = firstRowNode(collection);
+      if (!rowNode) return "";
+      if (!rowNode.closest(noiseAncestor)) return "";
+    }
+    const skip = [
+      "script", "style", "noscript", "template", "svg", "canvas", "select", "button",
+      "h1", "h2", "h3", "h4", "h5", "h6", '[role="heading"]', "[hidden]", '[aria-hidden="true"]', noiseAncestor,
+    ].join(",");
+    const visibleCache = new WeakMap();
+    const walker = document.createTreeWalker(main, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        const parent = node.parentElement;
+        if (!parent || parent.closest(skip) || !visibleCached(parent, visibleCache)) return NodeFilter.FILTER_REJECT;
+        return flat(node.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+      },
+    });
+    const parts = [];
+    let chars = 0;
+    for (let node = walker.nextNode(); node && chars < 1600; node = walker.nextNode()) {
+      const text = flat(node.nodeValue);
+      if (!text) continue;
+      parts.push(text);
+      chars += text.length + 1;
+    }
+    let text = flat(parts.join(" "));
+    if (heading) text = flat(text.split(heading).join(" "));
+    if (text.length < 40) return "";
+    return wordBoundaryCut(text, 500);
+  }
+
   const root = document.documentElement || document.body;
   return {
     viewport: [vw, vh],
     doc_size: [Math.max((root && root.scrollWidth) || 0, vw), Math.max((root && root.scrollHeight) || 0, vh)],
     title: flat(document.title),
+    detail_summary: detailSummary(collections),
     lang: flat((document.documentElement && document.documentElement.lang) || ""),
     elements: elements.map(sparseElement),
     collections: collections.map(sparseCollection),

@@ -439,6 +439,7 @@ class _HostBridge:
             max_pages=options.get("max_pages"),
             population_time_budget_seconds=float(options.get("population_time_budget_seconds", DEFAULT_POPULATION_TIME_BUDGET_SECONDS)),
             detail=str(options.get("detail") or "compact"),
+            linked=options.get("linked"),
         )
 
     def _operation_surface(self, op: str, args: list[Any]) -> str | None:
