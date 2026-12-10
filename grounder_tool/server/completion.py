@@ -173,49 +173,7 @@ def _parse_json_text(value: Any) -> Any:
         return value
 
 
-def _enum_values(schema: dict[str, Any]) -> list[Any]:
-    values = schema.get("enum")
-    return list(values) if isinstance(values, list) else ([] if "const" not in schema else [schema["const"]])
-
-
-def _status_consistent(value: Any, schema: dict[str, Any]) -> bool:
-    if not isinstance(value, str):
-        return value in (None, "")
-    allowed = _enum_values(schema)
-    return not allowed or value.upper() in {str(item).upper() for item in allowed}
-
-
-def _data_shape_consistent(value: Any, schema: dict[str, Any]) -> bool:
-    kind = schema_type(schema) if isinstance(schema, dict) else None
-    if kind == "null":
-        return True  # non-null data can be dropped; it never changes the meaning required by the schema
-    if kind == "array":
-        return isinstance(value, (list, str)) or value is None
-    if kind == "object":
-        return isinstance(value, (dict, str)) or value is None
-    return True
-
-
-def _coerce_task_type(out: dict[str, Any], properties: dict[str, Any], data: Any, notes: list[dict[str, Any]]) -> None:
-    task_schema = properties.get("task_type") if isinstance(properties.get("task_type"), dict) else {}
-    expected = _enum_values(task_schema)
-    given = out.get("task_type")
-    if len(expected) != 1 or not isinstance(given, str) or given == expected[0]:
-        return
-    status_schema = properties.get("status") if isinstance(properties.get("status"), dict) else {}
-    data_schema = properties.get("retrieved_data") if isinstance(properties.get("retrieved_data"), dict) else {}
-    if not _status_consistent(out.get("status"), status_schema) or not _data_shape_consistent(data, data_schema):
-        return
-    out["task_type"] = expected[0]
-    notes.append(_schema_note("task_type", given, expected[0], "single host task_type enum is authoritative; status and retrieved_data were otherwise consistent"))
-
-
 def _coerce_retrieved_data(data: Any, expected: str | None, task_type: str, notes: list[dict[str, Any]]) -> Any:
-    if expected == "null":
-        if data is not None:
-            notes.append(_schema_note("retrieved_data", data, None, "this task schema requires no retrieved data; non-null data was dropped"))
-            return None
-        return data
     if task_type == "NAVIGATE" and data == []:
         notes.append(_schema_note("retrieved_data", data, None, "navigation tasks carry no retrieved data"))
         return None
@@ -257,7 +215,6 @@ def lenient_answer_value(value: Any, schema: dict[str, Any]) -> tuple[Any, list[
     if parsed_data != data:
         notes.append(_schema_note("retrieved_data", data, parsed_data, "stringified JSON retrieved_data"))
         data = parsed_data
-    _coerce_task_type(out, properties, data, notes)
     task_type = str(out.get("task_type") or "").upper()
     data = _coerce_retrieved_data(data, expected, task_type, notes)
     out["retrieved_data"] = data

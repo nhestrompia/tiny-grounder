@@ -32,6 +32,8 @@ from typing import Any, Iterable
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from demo.browser import blind_answer_schema
+
 REPO = Path(__file__).resolve().parent.parent
 FIXTURES = REPO / "tests" / "fixtures"
 PW_BIN = REPO / ".cache/competitors/node_modules/.bin/playwright-mcp"
@@ -855,7 +857,7 @@ def load_webarena_dev_tasks(path: Path = WA_TASKS) -> list[BenchTask]:
             item["id"], item["start_url"], item["goal"], AnswerCheck("external"),
             int(item.get("max_steps") or 25), bool(item.get("allow_actions")),
             str(item.get("storage_state") or ""), bool(item.get("record_har")),
-            item.get("answer_schema"), str(item.get("site") or ""), str(item.get("family") or ""),
+            blind_answer_schema(item.get("answer_schema")), str(item.get("site") or ""), str(item.get("family") or ""),
             tuple(item.get("tags") or ()),
         ))
     return tasks

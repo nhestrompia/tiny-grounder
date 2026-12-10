@@ -98,6 +98,23 @@ class Task:
     family: str = ""  # optional correlation cluster (for example WebArena intent_template_id)
 
 
+TASK_TYPES = ["RETRIEVE", "MUTATE", "NAVIGATE"]
+
+
+def blind_answer_schema(schema: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The response contract without the task's own answer type or data shape.
+
+    WebArena task files carry a schema built from the evaluator, whose single-value `task_type` and `retrieved_data`
+    shape are part of the scored answer. A server under test must only see what the task prompt already states.
+    """
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(properties, dict) or "task_type" not in properties:
+        return schema
+    return {**schema, "properties": {
+        **properties, "task_type": {"type": "string", "enum": list(TASK_TYPES)}, "retrieved_data": {},
+    }}
+
+
 def parse_tasks(raw: Any) -> list[Task]:
     """Validate the parsed YAML list; raises ValueError naming the offending task."""
     if not isinstance(raw, list) or not raw:
@@ -143,7 +160,7 @@ def parse_tasks(raw: Any) -> list[Task]:
             raise ValueError(f"task {name}: answer_schema must be a mapping")
         tasks.append(Task(item["id"], item["start_url"], item["goal"], {k: str(v) for k, v in check.items()}, item["max_steps"],
                           answer_regex, tuple(tags), str(item.get("har") or ""), str(item.get("site") or ""),
-                          allow_actions, str(item.get("storage_state") or ""), bool(item.get("record_har", False)), answer_schema,
+                          allow_actions, str(item.get("storage_state") or ""), bool(item.get("record_har", False)), blind_answer_schema(answer_schema),
                           str(item.get("family") or "")))
     if len({t.id for t in tasks}) != len(tasks):
         raise ValueError("duplicate task ids")

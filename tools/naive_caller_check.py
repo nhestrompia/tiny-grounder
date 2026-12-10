@@ -184,8 +184,8 @@ def _round5e_done_checks(record: Callable[[str, bool, Callable[[], dict[str, Any
     navigate_schema = json.loads(json.dumps(base))
     navigate_schema["properties"]["task_type"]["enum"] = ["NAVIGATE"]
     navigate_schema["properties"]["retrieved_data"] = {"type": "null"}
-    record("done task type and null row coercion", True, lambda: core.done({"answered": {"task_type": "MUTATE", "status": "SUCCESS", "retrieved_data": [None]}}, retrieve_schema))
-    record("done forbidden retrieved data dropped", True, lambda: core.done({"answered": {"task_type": "MUTATE", "status": "SUCCESS", "retrieved_data": {"answer": "done"}}}, navigate_schema))
+    record("done wrong task type is rejected, not rewritten", False, lambda: core.done({"answered": {"task_type": "MUTATE", "status": "SUCCESS", "retrieved_data": [None]}}, retrieve_schema))
+    record("done forbidden retrieved data is rejected, not dropped", False, lambda: core.done({"answered": {"task_type": "NAVIGATE", "status": "SUCCESS", "retrieved_data": {"answer": "done"}}}, navigate_schema))
 
 
 def _first_control(core: GrounderCore, label: str) -> str:
