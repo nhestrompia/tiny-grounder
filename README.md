@@ -4,67 +4,50 @@
 
 ## Quick start
 
-Requires Python 3.12. Pick one install method; `install-browser` downloads Playwright's Chromium once (not Google
-Chrome).
-
-Run without installing (uv):
-
-```bash
-uvx tiny-grounder install-browser
-```
-
-Install as a persistent command (uv):
-
-```bash
-uv tool install tiny-grounder
-tiny-grounder install-browser
-```
-
-Upgrade later with `uv tool upgrade tiny-grounder`.
-
-Or with pip, in a virtual environment:
-
-```bash
-pip install tiny-grounder
-tiny-grounder install-browser
-```
-
-The server speaks MCP over stdio. Configure one of the clients below, then ask the agent to open a page and call `snapshot`.
+Add one command to your agent. The only requirement is [uv](https://docs.astral.sh/uv/getting-started/installation/);
+`uvx` is part of it and fetches the right Python and the package for you. Chromium (Playwright's build, not Google
+Chrome) downloads itself on first use.
 
 ### Claude Code
 
 ```bash
-claude mcp add grounder -- uvx tiny-grounder
+claude mcp add grounder -- uvx tiny-grounder@latest
 ```
 
 ### Codex
 
-In `config.toml`:
-
-```toml
-[mcp_servers.grounder]
-command = "uvx"
-args = ["tiny-grounder"]
+```bash
+codex mcp add grounder -- uvx tiny-grounder@latest
 ```
 
-### Cursor or Claude Desktop
-
-In the client's MCP JSON configuration:
+### Cursor, Claude Desktop and other MCP clients
 
 ```json
 {
   "mcpServers": {
     "grounder": {
       "command": "uvx",
-      "args": ["tiny-grounder"]
+      "args": ["tiny-grounder@latest"]
     }
   }
 }
 ```
 
-If you installed with `uv tool install` or pip, you can use `"command": "tiny-grounder"` with no `args` (and
-`claude mcp add grounder -- tiny-grounder`). If `uvx` or `tiny-grounder` is not on the client's PATH, use the absolute
-path printed by `which uvx` or `which tiny-grounder`.
+Then ask the agent to open a page.
+
+<details>
+<summary>Other ways to install, and troubleshooting</summary>
+
+Install a persistent command with `uv tool install tiny-grounder` (upgrade with `uv tool upgrade tiny-grounder`), or with
+`pip install tiny-grounder` in a Python 3.12 virtual environment. Then use `tiny-grounder` as the command, with no
+arguments.
+
+- **The client cannot find `uvx`:** use the absolute path printed by `which uvx`.
+- **Download Chromium ahead of time:** `uvx tiny-grounder@latest install-browser`.
+- **Never download Chromium automatically:** set `TINY_GROUNDER_SKIP_BROWSER_DOWNLOAD=1`.
+- **Linux says system libraries are missing:** `sudo uvx playwright install-deps chromium`.
+
+</details>
 
 ## Tool reference
 

@@ -664,6 +664,7 @@ def main(argv: list[str] | None = None) -> int:
         safety_policy=safety_policy,
         net_log=args.net_log or None,
     )]
+    adapters[0].browser_installer.start_if_missing()
     if not args.no_desktop:
         if sys.platform == "darwin":
             from grounder_tool.server.ax import AXAdapter
