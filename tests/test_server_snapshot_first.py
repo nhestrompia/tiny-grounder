@@ -61,6 +61,19 @@ const range=(location.search.match(/price=([0-9]+(?:[.][0-9]+)?)-([0-9]+(?:[.][0
 if(range.length)document.querySelectorAll('#rows tr').forEach(r=>{const v=+r.children[1].textContent;if(v<range[0]||(range[1]!==undefined&&v>range[1]))r.remove()});
 </script>"""
 
+def paged_source_html(page_no: int) -> str:
+    start = (page_no - 1) * 2
+    rows = []
+    for index in range(start, min(6, start + 2)):
+        rows.append(f"<tr><td>Product {index + 1}</td><td>{(index + 1) * 10}</td></tr>")
+    next_link = f'<a rel="next" href="/paged-source?p={page_no + 1}">Next</a>' if page_no < 3 else ''
+    first, last = start + 1, min(6, start + 2)
+    return f"""<!doctype html><title>Paged Products</title><main>
+<div>Items {first}-{last} of 6</div>{next_link}
+<table aria-label="Products"><thead><tr><th>Name</th><th>Price</th></tr></thead><tbody>{''.join(rows)}</tbody></table>
+</main>"""
+
+
 PRODUCT_HTML = """<!doctype html><title>Alpha Product</title><main><h1>Alpha Product</h1>
 <div role="tablist"><button role="tab" aria-selected="true">Details</button><button id="reviews" role="tab" aria-selected="false">Reviews</button></div>
 <section id="panel" hidden><table aria-label="Product reviews"><thead><tr><th>Review</th><th>Rating</th></tr></thead><tbody><tr><td>Great</td><td>5</td></tr></tbody></table></section>
@@ -230,6 +243,11 @@ class NavigationHandler(BaseHTTPRequestHandler):
             body = '<!doctype html><title>Link Hub</title><main><a href="/missing">Missing</a><a href="/success">Success</a></main>'
         elif self.path.startswith("/success"):
             body = '<!doctype html><title>Success</title><main><h1>Success</h1></main>'
+        elif parsed.path == "/paged-source":
+            page_no = int((query.get("p") or ["1"])[0])
+            if page_no > 1:
+                time.sleep(1.1)
+            body = paged_source_html(page_no)
         elif self.path.startswith("/skin"):
             body = SKIN_HTML
         elif self.path.startswith("/home-kitchen/furniture/accent-furniture"):
@@ -557,6 +575,7 @@ def test_reopen_current_url_reuses_clean_page_and_navigates_after_input(web_core
     clean = web_core.open(target)
     assert "error" not in clean, clean
     assert clean["data"]["reused"] is True
+    assert clean["data"]["reload_with"] == {"url": target, "reload": True}
     assert MUTABLE_DOCUMENT_HITS[case] == 1
 
     snap = web_core.snapshot(text="Bump server", budget=300)
@@ -992,6 +1011,31 @@ def test_read_rows_reads_unique_collection_from_remembered_static_url(web_core, 
     state = web_core.states[surface]
     assert state.page is not None and state.page.url == f"{nav_server}/"
     assert skin_revision < rows["revision"]
+
+
+def test_read_rows_remembered_source_sort_limit_partial_is_not_definitive(web_core, nav_server, monkeypatch):
+    import grounder_tool.server.static_population as static_population
+
+    monkeypatch.setattr(static_population, "STATIC_POPULATION_BATCH_SIZE", 1)
+    monkeypatch.setattr(static_population, "STATIC_POPULATION_PROBE_BATCH_SIZE", 1)
+    opened = web_core.open(f"{nav_server}/paged-source")
+    assert "error" not in opened, opened
+    surface = opened["surface"]
+    moved = web_core.open(f"{nav_server}/")
+    assert "error" not in moved, moved
+
+    rows = web_core.read_rows(
+        "Products", columns=["Name", "Price"], sort="-price", limit=2,
+        scope="traverse", population_time_budget_seconds=1, surface=surface, detail="full",
+    )
+    assert "error" not in rows, rows
+    coverage = rows["data"]["coverage"]
+    assert coverage["complete"] is False
+    assert coverage["stop_reason"] == "time_budget"
+    assert coverage.get("query_sufficient") is not True
+    assert rows["data"]["answerability"]["definitive"] is False
+    assert rows["data"]["answerability"]["winner_definitive"] is False
+    assert rows["data"]["rows"] == [["Product 4", 40], ["Product 3", 30]]
 
 
 def test_read_rows_remembered_source_never_shadows_visible_collection_match(web_core, nav_server):

@@ -602,6 +602,9 @@ class SnapshotOperationsMixin:
                 data = self._open_receipt(state, result, explicit_destination, view_request)
                 if reused:
                     data["reused"] = True
+                    reload_target = dict(target) if isinstance(target, dict) else {"url": str(target)}
+                    reload_target["reload"] = True
+                    data["reload_with"] = reload_target
                 data["requested_target"] = destination
                 return self._open_envelope(state, data, receipt_detail)
 
@@ -841,7 +844,6 @@ class SnapshotOperationsMixin:
         if notes:
             normalized["interpreted_as"] = [*notes, *normalized.get("interpreted_as", [])]
         return out, normalized
-
 
     def _merge_read_rows_notes(self, out: dict[str, Any], normalized: dict[str, Any]) -> None:
         combined = [*out["data"].get("interpreted_as", []), *normalized.get("interpreted_as", [])]

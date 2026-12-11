@@ -314,7 +314,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             return kind, target
         if not isinstance(target, dict):
             raise ServerError("invalid_argument", "target must be a URL/surface string or a one-key object")
-        present = [(key, value) for key, value in target.items() if value not in (None, "")]
         meaningful = [(key, value) for key, value in target.items() if key != "reload" and value not in (None, "")]
         if len(meaningful) != 1 or meaningful[0][0] not in {"url", "surface", "app", "document", "window", "menu"}:
             raise ServerError("invalid_argument", "target must contain exactly one of url, surface, app, document, window or menu")

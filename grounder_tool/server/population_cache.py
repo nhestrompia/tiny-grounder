@@ -45,6 +45,20 @@ class StaticPopulationCache:
     def __init__(self, max_entries: int = 8) -> None:
         self.max_entries = max(1, int(max_entries))
         self._items: OrderedDict[str, StaticPopulationEntry] = OrderedDict()
+        self._plans: OrderedDict[str, dict[str, Any]] = OrderedDict()
+
+    def get_plan(self, base_key: str) -> dict[str, Any] | None:
+        plan = self._plans.get(base_key)
+        if plan is not None:
+            self._plans.move_to_end(base_key)
+            return dict(plan)
+        return None
+
+    def put_plan(self, base_key: str, plan: dict[str, Any]) -> None:
+        self._plans[base_key] = dict(plan)
+        self._plans.move_to_end(base_key)
+        while len(self._plans) > self.max_entries:
+            self._plans.popitem(last=False)
 
     def get(self, key: str) -> StaticPopulationEntry | None:
         entry = self._items.get(key)
@@ -60,3 +74,4 @@ class StaticPopulationCache:
 
     def clear(self) -> None:
         self._items.clear()
+        self._plans.clear()

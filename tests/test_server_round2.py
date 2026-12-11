@@ -160,7 +160,10 @@ def test_done_normalisation_accepts_json_encoded_and_double_encoded_results():
     assert normalise_done(encoded)["value"] == value
     assert normalise_done(json.dumps(encoded))["value"] == value
     assert normalise_done({"answered": json.dumps(value, ensure_ascii=False)})["value"] == value
-    assert normalise_done({"answered": json.dumps('16" sheet')})["value"] == '16" sheet'
+    encoded_scalar = json.dumps('16" sheet')
+    assert normalise_done({"answered": encoded_scalar})["value"] == encoded_scalar
+    encoded_list = json.dumps(["Alpha", "Beta"])
+    assert normalise_done({"answered": encoded_list})["value"] == encoded_list
 
 
 def test_done_normalisation_leaves_quoted_plain_strings_unchanged():

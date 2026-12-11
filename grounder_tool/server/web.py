@@ -516,20 +516,36 @@ class WebAdapter:
     def _freshness_probe(self, page, surface: str) -> dict[str, Any] | None:
         """Cheap in-page identity for the currently extracted DOM, or None while navigation is unstable."""
         script = """() => {
+          const tracker = !!window.__grounderMutationState;
           const state = window.__grounderMutationState || {};
+          let hash = 0;
+          let count = 0;
+          for (const el of document.querySelectorAll('input,select,textarea')) {
+            if (count >= 1000) break;
+            const text = [
+              el.tagName, el.getAttribute('type') || '', el.value || '',
+              'checked' in el ? String(!!el.checked) : '',
+              'selectedIndex' in el ? String(el.selectedIndex) : '',
+            ].join('\u0001');
+            for (let index = 0; index < text.length; index++) hash = (hash * 31 + text.charCodeAt(index)) | 0;
+            count += 1;
+          }
           return {
             url: location.href,
             mutationCount: state.count || 0,
             networkCount: state.inputNetworkCount || 0,
             viewPosition: [scrollX, scrollY, innerWidth, innerHeight],
+            tracker,
+            formState: `${count}:${hash >>> 0}`,
           };
         }"""
         try:
             probe = self._guard(lambda: page.evaluate(script))
         except Exception:
             return None
-        if not isinstance(probe, dict):
+        if not isinstance(probe, dict) or probe.get("tracker") is not True:
             return None
+        probe.pop("tracker", None)
         probe["navigationGeneration"] = self._navigation_generations.get(surface, 0)
         probe["inputGeneration"] = self._input_generations.get(surface, 0)
         return probe
@@ -539,11 +555,14 @@ class WebAdapter:
         view_position = metadata.get("view_position")
         if not isinstance(view_position, list) or len(view_position) != 4:
             return None
+        if metadata.get("tracker_present") is not True or int(metadata.get("unobserved_roots") or 0) > 0:
+            return None
         return {
             "url": url,
             "mutationCount": int(metadata.get("mutation_count") or 0),
             "networkCount": int(metadata.get("network_generation") or 0),
             "viewPosition": view_position,
+            "formState": str(metadata.get("form_state") or ""),
             "navigationGeneration": navigation_generation,
             "inputGeneration": input_generation,
         }

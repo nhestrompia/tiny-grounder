@@ -162,21 +162,30 @@ def _schema_note(field: str, given: Any, interpreted: Any, reason: str) -> dict[
 
 
 def _parse_json_text(value: Any) -> Any:
-    """Decode stringified JSON at most twice; malformed text remains the caller's string."""
+    """Decode stringified JSON at most twice, but only when the final value is structural."""
+    original = value
     for _round in range(2):
         if not isinstance(value, str):
-            return value
+            return value if isinstance(value, (dict, list)) else original
         text = value.strip()
         if not text.startswith(("{", "[", '"')):
-            return value
+            return original
         try:
             decoded = json.loads(text)
         except json.JSONDecodeError:
-            return value
-        if decoded == value:
+            return original
+        if isinstance(decoded, (dict, list)):
             return decoded
+        if decoded == value:
+            return original
         value = decoded
-    return value
+    return original
+
+
+def _parse_done_answer_text(value: Any) -> Any:
+    """Unwrap only a stringified response object; scalar/list text remains the agent's answer."""
+    parsed = _parse_json_text(value)
+    return parsed if isinstance(parsed, dict) else value
 
 
 def _coerce_retrieved_data(data: Any, expected: str | None, task_type: str, notes: list[dict[str, Any]]) -> Any:
@@ -367,7 +376,7 @@ def normalise_done(result: dict[str, Any]) -> dict[str, Any]:
         kind = present[0]
         payload = {k: v for k, v in result.items() if k != kind}
         if kind == "answered":
-            payload["value"] = _parse_json_text(result[kind])
+            payload["value"] = _parse_done_answer_text(result[kind])
         elif kind in {"blocked", "not_found"}:
             payload["reason"] = result[kind]
     if kind not in DONE_KINDS:
@@ -375,7 +384,7 @@ def normalise_done(result: dict[str, Any]) -> dict[str, Any]:
     if kind == "answered":
         if "value" not in payload:
             raise ServerError("invalid_result", "answered requires a JSON value")
-        payload["value"] = _parse_json_text(payload["value"])
+        payload["value"] = _parse_done_answer_text(payload["value"])
         try:
             json.dumps(payload["value"])
         except (TypeError, ValueError) as exc:

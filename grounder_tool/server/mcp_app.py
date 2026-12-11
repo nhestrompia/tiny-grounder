@@ -44,17 +44,15 @@ from grounder_tool.server.visual import ImageToolResult
 
 INSTRUCTIONS = (
     "Start with snapshot. Prefer visible links over guessed URLs. "
-    "Use view={'sort':...,'filters':[...]} for view state; if no control fits, edit a filter URL on the page, never invent one. "
+    "Use view={'sort':{'field':'Price','direction':'desc'},'filters':[...]} for view state; if no control fits, edit a filter URL on the page, never invent one. "
     "Receipts are current: use first_rows, refs, fields, view state and next; re-snapshot only for stale refs/missing data. "
     "find(text) greps controls, navigation and rows; prefer next_call. act accepts one or up to 16 batched actions. "
     "Use read_rows for rows or one read-only SELECT. If all rows are needed and coverage is incomplete, rerun with scope='traverse'. "
     "Ranked retrieval: sort='-price' plus limit; ranked/limited reads use native site sort, else traverse. Plain reads stay visible. "
     "Operations omit default actions. read_rows detail=\"full\" adds diagnostics. "
     "To show/open/view a page, report or filtered list, the displayed page is the outcome: finish on screen without transcribing its data; for values, return them. "
-    "Reload same URL with {'url':URL,'reload':true}. "
     "Finish with the done tool (the host may prefix its name) using result={\"answered\": value}; tags completed, blocked, not_found; navigation outcomes pass check=true."
 )
-
 
 _OMITTED = object()
 DONE_DESCRIPTION = "Finish with result tagged exactly once: {'answered': value}, {'completed': true}, {'blocked': reason}, or {'not_found': reason}. Set check=true to self-check once."

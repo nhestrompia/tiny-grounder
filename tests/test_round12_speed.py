@@ -182,3 +182,71 @@ def test_open_does_not_wait_for_slow_images_or_async_scripts(tmp_path):
         core.close()
         server.shutdown()
         server.server_close()
+
+
+def _counted_extractions(monkeypatch):
+    import grounder_tool.server.web as web_module
+
+    original = web_module.extract_page_sync
+    calls = 0
+
+    def counted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(web_module, "extract_page_sync", counted)
+    return lambda: calls
+
+
+def test_extraction_cache_is_disabled_when_mutation_tracker_is_missing(opened, monkeypatch):
+    core, _elapsed = opened("<!doctype html><title>Plain</title><main><button>Plain</button></main>")
+    adapter = core.adapters["web"]
+    state = next(iter(core.states.values()))
+    calls = _counted_extractions(monkeypatch)
+    adapter._extraction_cache.clear()
+    assert "error" not in core.snapshot()
+    assert "error" not in core.snapshot()
+    assert calls() == 1
+
+    adapter._page(state.id).evaluate("() => { delete window.__grounderMutationState; }")
+    assert "error" not in core.snapshot()
+    assert "error" not in core.snapshot()
+    assert calls() == 3
+
+
+def test_extraction_cache_tracks_live_form_property_state(opened, monkeypatch):
+    core, _elapsed = opened("<!doctype html><title>Form</title><main><input aria-label='Name' value='before'><button>Save</button></main>")
+    adapter = core.adapters["web"]
+    state = next(iter(core.states.values()))
+    calls = _counted_extractions(monkeypatch)
+    adapter._extraction_cache.clear()
+    assert "error" not in core.snapshot()
+    assert "error" not in core.snapshot()
+    assert calls() == 1
+
+    adapter._page(state.id).evaluate("() => { document.querySelector('input').value = 'changed'; }")
+    assert "error" not in core.snapshot()
+    assert calls() == 2
+    assert "error" not in core.snapshot()
+    assert calls() == 2
+
+
+def test_extraction_cache_is_disabled_for_extracted_iframe_content(opened, monkeypatch):
+    html = """<!doctype html><title>Frame</title><main><iframe srcdoc='<button>Inside frame</button>'></iframe></main>"""
+    core, _elapsed = opened(html)
+    calls = _counted_extractions(monkeypatch)
+    assert "error" not in core.snapshot()
+    assert "error" not in core.snapshot()
+    assert calls() == 2
+
+
+def test_extraction_cache_is_disabled_for_extracted_open_shadow_roots(opened, monkeypatch):
+    html = """<!doctype html><title>Shadow</title><main><div id='host'></div><script>
+    document.getElementById('host').attachShadow({mode:'open'}).innerHTML = '<button>Inside shadow</button>';
+    </script></main>"""
+    core, _elapsed = opened(html)
+    calls = _counted_extractions(monkeypatch)
+    assert "error" not in core.snapshot()
+    assert "error" not in core.snapshot()
+    assert calls() == 2

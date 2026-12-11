@@ -94,6 +94,9 @@ def extract_page_sync(page, page_id: str | None = None, site: str | None = None,
         metadata["network_generation"] = int(raw.get("networkCount") or 0)
         metadata["mutation_count"] = int(raw.get("mutationCount") or 0)
         metadata["view_position"] = list(raw.get("viewPosition") or [])
+        metadata["tracker_present"] = bool(raw.get("tracker_present"))
+        metadata["unobserved_roots"] = int(raw.get("unobserved_roots") or 0)
+        metadata["form_state"] = str(raw.get("form_state") or "")
     pid, site_name = _identity(page.url, page_id, site)
     return page_from_raw(raw, page.url, pid, site_name)
 
