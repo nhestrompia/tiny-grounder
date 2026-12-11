@@ -410,6 +410,22 @@ def test_wrong_final_page_blocks_once_after_three_detail_pages():
         core.close()
 
 
+def test_wrong_final_page_covers_typed_answers_without_data_but_not_value_answers():
+    for value, blocked in (
+        ({"kind": "SHOWN", "data": None}, True),
+        ({"kind": "FOUND", "data": ["Alpha"], "error": None}, False),
+        ({"kind": "FOUND", "data": "Alpha Beta", "error": None}, False),
+    ):
+        core = navigation_core()
+        try:
+            open_detail_sequence(core, "a", "b", "c")
+            out = core.done({"answered": value}, check=True)
+            kinds = [issue.get("kind") for issue in out["data"].get("check", {}).get("issues", [])]
+            assert ("wrong_final_page" in kinds) is blocked, value
+        finally:
+            core.close()
+
+
 def test_wrong_final_page_negative_cases():
     core = navigation_core()
     try:

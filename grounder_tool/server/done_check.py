@@ -888,8 +888,21 @@ def duplicate_answer_issue(validated: dict[str, Any], evidence: EvidenceIndex) -
     return None
 
 
+def _displayed_page_is_outcome(validated: dict[str, Any]) -> bool:
+    """A completed result, or a typed answer object that explicitly leaves every data field empty."""
+    if validated.get("type") == "completed":
+        return True
+    value = validated.get("value")
+    if validated.get("type") != "answered" or not isinstance(value, dict):
+        return False
+    fields = list(value.values())
+    has_empty = any(item is None or item == [] for item in fields)
+    labels_only = all(item is None or item == [] or (isinstance(item, str) and len(item.split()) == 1) for item in fields)
+    return has_empty and labels_only
+
+
 def wrong_final_page_issue(validated: dict[str, Any], page: Page | None, tracker: DetailNavigationTracker | None) -> dict[str, Any] | None:
-    if validated.get("type") != "completed" or page is None or tracker is None:
+    if page is None or tracker is None or not _displayed_page_is_outcome(validated):
         return None
     mismatch = tracker.final_detail_mismatch(page)
     if mismatch is None:
