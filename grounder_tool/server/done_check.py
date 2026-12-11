@@ -399,17 +399,21 @@ def _dedupe_entries(entries: list[EvidenceEntry]) -> list[EvidenceEntry]:
     return out
 
 
+LISTING_MIN_ROWS = 8
+
+
 def _has_primary_row_collection(page: Page) -> bool:
-    if not page.collections:
-        return False
-    row_kinds = {"table", "grid", "cards", "list"}
-    primary = page.collections[0]
-    if primary.kind == "key_value":
-        return any(
-            collection.kind in row_kinds and not navigation_collection(collection)
-            for collection in page.collections[1:]
-        )
-    return primary.kind in row_kinds and not navigation_collection(primary)
+    """Whether a page reads as a listing. Detail pages also carry small spec tables and related-item strips,
+    so a listing needs a pager, a larger known population, or a full set of rows."""
+    for collection in page.collections:
+        if collection.kind not in {"table", "grid", "cards", "list"} or navigation_collection(collection):
+            continue
+        total = (collection.coverage or {}).get("total")
+        known = max(len(collection.rows), total if isinstance(total, int) and not isinstance(total, bool) else 0)
+        pager = collection.pager or {}
+        if pager.get("next_ref") is not None or pager.get("prev_ref") is not None or known >= LISTING_MIN_ROWS:
+            return True
+    return False
 
 
 class DetailNavigationTracker:
@@ -919,7 +923,7 @@ def wrong_final_page_issue(validated: dict[str, Any], page: Page | None, tracker
         message,
         f"{mismatch['count']} distinct same-origin detail pages since the last collection page",
         None,
-        detail_limit=220,
+        detail_limit=300,
     )
 
 

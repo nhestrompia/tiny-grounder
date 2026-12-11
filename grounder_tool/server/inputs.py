@@ -182,12 +182,15 @@ def _plain_quoted_value(text: str) -> tuple[bool, Any]:
     return False, None
 
 
-def _plain_filter_value(text: str) -> Any:
+def _plain_filter_value(text: str, *, allow_words: bool = False) -> Any:
     text = text.strip()
     quoted, value = _plain_quoted_value(text)
     if quoted:
         return value
     if not _PLAIN_NUMBER_RE.fullmatch(text):
+        # `Title contains Shoe Rack`: bare words are one literal value when nothing else could be meant.
+        if allow_words and not re.search(r"""['"=<>]|\bcontains\b""", text, re.IGNORECASE):
+            return text
         _plain_where_error()
     number = float(text.replace(",", ""))
     return int(number) if number.is_integer() else number
@@ -207,7 +210,7 @@ def parse_plain_where(where: str) -> list[dict[str, Any]]:
         if not column or not value_text or any(char in column for char in "'\""):
             _plain_where_error()
         operator = "contains" if match.group(1).casefold() == "contains" else normalize_operator(match.group(1))
-        filters.append({"column": column, "op": operator, "value": _plain_filter_value(value_text)})
+        filters.append({"column": column, "op": operator, "value": _plain_filter_value(value_text, allow_words=operator in {"contains", "eq", "ne"})})
     return filters
 
 

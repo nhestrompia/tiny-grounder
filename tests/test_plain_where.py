@@ -52,6 +52,8 @@ def core() -> GrounderCore:
     [
         ("Name contains 'Alpha'", ["Alpha and Beta"]),
         ("Name = 'Beta'", ["Beta"]),
+        ("Name contains Alpha", ["Alpha and Beta"]),
+        ("Name = Beta and Price <= 20", ["Beta"]),
         ("Price >= 20", ["Beta", "Gamma"]),
         ("Price > 20", ["Gamma"]),
         ("Price < 20", ["Alpha and Beta"]),
@@ -117,7 +119,7 @@ def test_plain_string_where_passes_mcp_input_validation():
         "(Name contains 'A')",
         "Name not contains 'A'",
         "length(Name) >= 4",
-        "Name = Beta",
+        "Price > Beta",
     ],
 )
 def test_plain_string_where_rejects_unsupported_constructs_with_structured_shape(where: str):

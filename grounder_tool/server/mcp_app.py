@@ -50,7 +50,7 @@ INSTRUCTIONS = (
     "Use read_rows for rows or one read-only SELECT. If all rows are needed and coverage is incomplete, rerun with scope='traverse'. "
     "Ranked retrieval: sort='-price' plus limit; ranked/limited reads use native site sort, else traverse. Plain reads stay visible. "
     "Operations omit default actions. read_rows detail=\"full\" adds diagnostics. "
-    "Asked to show/open/view a page, report or list? Displaying it IS the result: finish as a navigation outcome with no data. Asked for values? Return them. "
+    "Asked to show/open/view a page, report or list? Displaying it IS the result: finish as a navigation outcome with no data. Asked for values? Return them. Add no unrequested sort or filter. "
     "Finish with the done tool (the host may prefix its name) using result={\"answered\": value}; tags completed, blocked, not_found; navigation outcomes pass check=true."
 )
 

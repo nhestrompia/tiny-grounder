@@ -365,7 +365,7 @@ def collection_page(url: str, first_href: str = "") -> Page:
     row = Row("r1", cells=[Cell("name", "Alpha")])
     collection = Collection(
         "items", "table", "Items", [{"id": "name", "label": "Name"}], [row],
-        {"seen": 1, "total": 1, "complete": True},
+        {"seen": 1, "total": 20, "complete": False},
     )
     elements = [Element(1, "link", "detail", href=first_href, node_id="n1")] if first_href else []
     return Page("items", url, "x", "Items", [800, 600], [800, 600], elements, collections=[collection])
@@ -373,7 +373,11 @@ def collection_page(url: str, first_href: str = "") -> Page:
 
 def detail_page(url: str, title: str, href: str = "") -> Page:
     elements = [Element(1, "link", "next", href=href, node_id="n1")] if href else []
-    return Page(title.lower(), url, "x", title, [800, 600], [800, 600], elements)
+    specs = Collection(
+        "specs", "table", "Specs", [{"id": "name", "label": "Name"}], [Row("s1", cells=[Cell("name", title)])],
+        {"seen": 1, "total": None, "complete": True}, {"next_ref": None, "prev_ref": None},
+    )
+    return Page(title.lower(), url, "x", title, [800, 600], [800, 600], elements, collections=[specs])
 
 
 def navigation_core() -> GrounderCore:
