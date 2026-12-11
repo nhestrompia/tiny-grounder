@@ -730,3 +730,26 @@ def test_filtered_native_sort_cursor_resumes_static_sorted_population():
     assert adapter.fetch_calls[-1] == ["https://shop.test/cat?product_list_order=price&product_list_dir=desc&p=2"]
     assert sum(len(call) for call in adapter.fetch_calls) == sum(len(call) for call in calls) + 1
     core.close()
+
+
+def test_native_order_numeric_compare_requires_one_unit_class():
+    same_unit_rows = [
+        Row("a", "source_id", [Cell("title", "Alpha"), Cell("price", "5 m")]),
+        Row("b", "source_id", [Cell("title", "Beta"), Cell("price", "40 m")]),
+    ]
+    same_unit = catalog_page("https://shop.test/cat", same_unit_rows).collections[0]
+    assert QueryOperationsMixin._rows_match_native_order(same_unit, "price", "asc") is True
+
+    mixed_unit_rows = [
+        Row("a", "source_id", [Cell("title", "Alpha"), Cell("price", "5 m")]),
+        Row("b", "source_id", [Cell("title", "Beta"), Cell("price", "40 in")]),
+    ]
+    mixed_units = catalog_page("https://shop.test/cat", mixed_unit_rows).collections[0]
+    assert QueryOperationsMixin._rows_match_native_order(mixed_units, "price", "asc") is False
+
+    mixed_currency_rows = [
+        Row("a", "source_id", [Cell("title", "Alpha"), Cell("price", "$5.00")]),
+        Row("b", "source_id", [Cell("title", "Beta"), Cell("price", "€40.00")]),
+    ]
+    mixed_currencies = catalog_page("https://shop.test/cat", mixed_currency_rows).collections[0]
+    assert QueryOperationsMixin._rows_match_native_order(mixed_currencies, "price", "asc") is False

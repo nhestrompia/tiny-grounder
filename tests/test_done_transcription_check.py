@@ -97,3 +97,25 @@ def test_nearly_all_values_and_rows_can_trigger():
         assert out["data"]["message"] == PAGE_TRANSCRIPTION_MESSAGE
     finally:
         core.close()
+
+
+def test_page_transcription_issue_has_no_steering_next_call():
+    core = core_for(products_page())
+    answer = {"status": "ok", "data": ["Alpha", "Bob"]}
+    try:
+        out = core.done({"answered": answer}, check=True)
+        issue = out["data"]["check"]["issues"][0]
+        assert issue["kind"] == "page_transcription"
+        assert "next_call" not in issue
+    finally:
+        core.close()
+
+
+def test_single_data_item_does_not_trigger_when_multiple_rows_are_visible():
+    core = core_for(rows_page(3))
+    try:
+        out = core.done({"answered": {"data": ["Item 1"]}}, check=True)
+        assert out["data"]["acknowledged"] is True
+        assert "message" not in out["data"]
+    finally:
+        core.close()

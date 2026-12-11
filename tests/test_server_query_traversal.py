@@ -694,3 +694,48 @@ def test_compact_binding_verdicts_include_projected_row_positions():
     assert "row" not in binding["abstained_sample"][0]
     assert "row_keys" not in out["data"]
     core.close()
+
+
+def limited_interactive_pages() -> list[Page]:
+    names = ["Alice", "Bob1", "Cara1", "Alice", "Cara2", "Bob2", "Alice", "Bob3"]
+    pages = []
+    for page_index in range(4):
+        rows = []
+        for column_index in range(2):
+            row_index = page_index * 2 + column_index
+            rows.append(position_row(row_index, names[row_index], float(row_index + 1)))
+        pages.append(positional_grid_page("table", rows, has_next=page_index < 3, total=8))
+    return pages
+
+
+def test_unsorted_limit_interactive_traversal_stops_at_enough_rows():
+    adapter = ScriptedAdapter(limited_interactive_pages())
+    core = FullDetailCore(adapter)
+    result = core.query("s-1", "grid-1", columns=["customer"], limit=4, scope="traverse")
+    assert "error" not in result, result
+    coverage = result["data"]["coverage"]
+    assert len(result["data"]["rows"]) == 4
+    assert coverage["pages"] == 2
+    assert coverage["seen"] == 4
+    assert coverage["complete"] is False
+    assert coverage["stop_reason"] == "row_bound"
+    assert adapter.dispatch_count == 1
+    core.close()
+
+
+def test_filtered_unsorted_interactive_traversal_stops_at_enough_matches():
+    adapter = ScriptedAdapter(limited_interactive_pages())
+    core = FullDetailCore(adapter)
+    result = core.query(
+        "s-1", "grid-1", columns=["customer"],
+        where=[{"column": "customer", "op": "eq", "value": "Alice"}],
+        limit=2, scope="traverse",
+    )
+    assert "error" not in result, result
+    coverage = result["data"]["coverage"]
+    assert result["data"]["rows"] == [["Alice"], ["Alice"]]
+    assert coverage["pages"] == 2
+    assert coverage["complete"] is False
+    assert coverage["stop_reason"] == "matched_row_bound"
+    assert adapter.dispatch_count == 1
+    core.close()

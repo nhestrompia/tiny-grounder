@@ -2754,7 +2754,6 @@
     return wordBoundaryCut(text, 500);
   }
 
-
   function formControlEvidence(idByNode, elements, collections) {
     const rowRefs = new Set();
     for (const collection of collections || []) {

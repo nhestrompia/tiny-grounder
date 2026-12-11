@@ -312,9 +312,6 @@ class SnapshotOperationsMixin:
             if len(active) == 1:
                 state = self._state(str(active[0]["id"]))
                 if self._reusable_explicit_open(state, value):
-                    note_reuse = getattr(adapter, "note_parallel_open_reuse", None)
-                    if note_reuse is not None:
-                        note_reuse(value)
                     self._extract(state)
                     return state, True
         if hasattr(adapter, "open_target"):

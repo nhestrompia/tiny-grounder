@@ -248,8 +248,6 @@ class WebAdapter:
         self._next_surface = 1
         self.active_surface = ""
         self._static_user_agent = ""
-        self._hidden_page_ids: set[int] = set()
-        self._parallel_open_batch: dict[str, Any] | None = None
 
     # ---- lifecycle and surfaces -----------------------------------------------------
 
@@ -294,8 +292,6 @@ class WebAdapter:
         self._network_generations.clear()
         self._input_generations.clear()
         self._extraction_cache.clear()
-        self._hidden_page_ids.clear()
-        self._parallel_open_batch = None
         self.active_surface = ""
 
     def _guard(self, action):
@@ -316,12 +312,9 @@ class WebAdapter:
             except Exception:
                 return False
 
-        def current_surface() -> str:
-            return self._ids_by_page.get(id(page), surface)
-
         def started(request) -> None:
             if navigation_request(request):
-                self._document_responses[current_surface()] = {"url": request.url, "status": None}
+                self._document_responses[surface] = {"url": request.url, "status": None}
 
         def finished(response) -> None:
             try:
@@ -329,7 +322,7 @@ class WebAdapter:
                     response.request.is_navigation_request() and response.frame == page.main_frame
                 )
                 if main_frame_document:
-                    self._document_responses[current_surface()] = {"url": response.url, "status": int(response.status)}
+                    self._document_responses[surface] = {"url": response.url, "status": int(response.status)}
             except Exception:
                 pass
 
@@ -345,9 +338,8 @@ class WebAdapter:
             self._pages[sid] = page
             self._navigation_generations[sid] = 0
 
-            def document_loaded(*, surface=sid, tracked_page=page) -> None:
-                current = self._ids_by_page.get(id(tracked_page), surface)
-                self._navigation_generations[current] = self._navigation_generations.get(current, 0) + 1
+            def document_loaded(*, surface=sid) -> None:
+                self._navigation_generations[surface] = self._navigation_generations.get(surface, 0) + 1
 
             page.on("domcontentloaded", lambda _page: document_loaded())
         sid = self._ids_by_page[key]
@@ -376,11 +368,7 @@ class WebAdapter:
             return []
         out = []
         live_ids = set()
-        live_page_ids = {id(page) for page in self._live_pages()}
-        self._hidden_page_ids.intersection_update(live_page_ids)
         for page in self._live_pages():
-            if id(page) in self._hidden_page_ids:
-                continue
             sid = self._surface_id(page)
             live_ids.add(sid)
             try:
@@ -411,203 +399,6 @@ class WebAdapter:
             raise AdapterError("unknown_surface", f"unknown or closed web surface {surface!r}")
         return page
 
-    # ---- queued parallel open preloads ----------------------------------------------
-
-    def set_parallel_open_batch(self, batch: dict[str, Any] | None) -> None:
-        self._parallel_open_batch = batch
-        if batch is not None:
-            batch.setdefault("started", False)
-
-    def _start_parallel_preloads(self, batch: dict[str, Any]) -> None:
-        if batch.get("started"):
-            return
-        batch["started"] = True
-        self._ensure_browser()
-        urls = list(batch.get("urls") or [])
-        preloads = batch.setdefault("preloads", {})
-        for index, url in enumerate(urls[1:4], 1):
-            item: dict[str, Any] = {"url": url, "navigated": False, "loaded": False, "failed": "", "adopted": False}
-            try:
-                page = self._guard(self._context.new_page)
-                self._hidden_page_ids.add(id(page))
-                item["page"] = page
-                item["surface"] = self._surface_id(page)
-                preloads[index] = item
-
-                def frame_navigated(frame, *, item=item, tracked=page) -> None:
-                    try:
-                        if frame == tracked.main_frame and str(frame.url) not in {"", "about:blank"}:
-                            item["navigated"] = True
-                    except Exception:
-                        pass
-
-                def dom_loaded(_page, *, item=item) -> None:
-                    if item.get("navigated"):
-                        item["loaded"] = True
-
-                def crashed(_page, *, item=item) -> None:
-                    item["failed"] = "page crashed"
-
-                def popup_opened(popup, *, item=item) -> None:
-                    self._hidden_page_ids.add(id(popup))
-                    item.setdefault("popups", []).append(popup)
-
-                page.on("framenavigated", frame_navigated)
-                page.on("domcontentloaded", dom_loaded)
-                page.on("crash", crashed)
-                page.on("popup", popup_opened)
-                # Assigning location returns before the navigation commits. Starting the navigations this
-                # way keeps every Playwright call on the owner thread while letting the browser network
-                # stack fetch the pages concurrently.
-                page.evaluate("url => { window.location.href = url; }", url)
-            except Exception as exc:
-                item["failed"] = str(exc).splitlines()[0]
-                preloads[index] = item
-
-    def note_parallel_open_reuse(self, target: str) -> None:
-        """Account for an open satisfied without adapter.open so batch positions cannot drift."""
-        batch = self._parallel_open_batch
-        if batch is None:
-            return
-        urls = list(batch.get("urls") or [])
-        if urls and target == urls[0]:
-            self._start_parallel_preloads(batch)
-            return
-        index = int(batch.get("next_index") or 1)
-        if index < len(urls):
-            batch["next_index"] = index + 1
-            item = (batch.get("preloads") or {}).get(index)
-            if item is not None and target == urls[index]:
-                item["adopted"] = True
-                self._discard_preload(item)
-
-    def _discard_preload(self, item: dict[str, Any]) -> None:
-        page = item.get("page")
-        if page is None:
-            return
-        surface = str(item.get("surface") or self._ids_by_page.get(id(page), ""))
-        for popup in item.get("popups") or []:
-            try:
-                if not popup.is_closed():
-                    popup.close()
-            except Exception:
-                pass
-            self._hidden_page_ids.discard(id(popup))
-            popup_surface = self._ids_by_page.pop(id(popup), None)
-            if popup_surface:
-                if self._pages.get(popup_surface) is popup:
-                    self._pages.pop(popup_surface, None)
-                self._document_responses.pop(popup_surface, None)
-                self._status_tracked_pages.discard(popup_surface)
-                self._navigation_generations.pop(popup_surface, None)
-                self._network_generations.pop(popup_surface, None)
-                self._input_generations.pop(popup_surface, None)
-                self._extraction_cache.pop(popup_surface, None)
-        try:
-            if not page.is_closed():
-                page.close()
-        except Exception:
-            pass
-        self._hidden_page_ids.discard(id(page))
-        self._ids_by_page.pop(id(page), None)
-        if surface:
-            if self._pages.get(surface) is page:
-                self._pages.pop(surface, None)
-            self._document_responses.pop(surface, None)
-            self._status_tracked_pages.discard(surface)
-            self._navigation_generations.pop(surface, None)
-            self._network_generations.pop(surface, None)
-            self._input_generations.pop(surface, None)
-            self._extraction_cache.pop(surface, None)
-
-    def finish_parallel_open_batch(self, batch: dict[str, Any]) -> None:
-        if self._parallel_open_batch is batch:
-            self._parallel_open_batch = None
-        for item in list((batch.get("preloads") or {}).values()):
-            if not item.get("adopted"):
-                self._discard_preload(item)
-        batch.get("preloads", {}).clear()
-
-    def _consume_parallel_preload(self, target: str) -> dict[str, Any] | None:
-        batch = self._parallel_open_batch
-        if batch is None:
-            return None
-        urls = list(batch.get("urls") or [])
-        if urls and target == urls[0]:
-            self._start_parallel_preloads(batch)
-            return None
-        index = int(batch.get("next_index") or 1)
-        if index >= len(urls):
-            return None
-        batch["next_index"] = index + 1
-        item = (batch.get("preloads") or {}).get(index)
-        if item is None or target != urls[index]:
-            return None
-        item["consumed"] = True
-        return item
-
-    def _wait_parallel_preload(self, item: dict[str, Any]) -> bool:
-        page = item.get("page")
-        if page is None:
-            return False
-        deadline = time.monotonic() + 45.0
-        while time.monotonic() < deadline:
-            if item.get("failed") or page.is_closed():
-                return False
-            if item.get("loaded"):
-                break
-            try:
-                page.wait_for_timeout(10)
-            except PlaywrightError:
-                return False
-        if not item.get("loaded"):
-            return False
-        record = self._document_responses.get(str(item.get("surface") or "")) or {}
-        if not isinstance(record.get("status"), int):
-            return False
-        try:
-            self._settle(page)
-        except Exception:
-            return False
-        return not item.get("failed") and not page.is_closed()
-
-    def _adopt_parallel_page(self, surface: str, item: dict[str, Any]) -> bool:
-        page = item.get("page")
-        old = self._pages.get(surface)
-        temp = self._ids_by_page.get(id(page)) if page is not None else None
-        if page is None or old is None or temp is None:
-            return False
-        self._pages[surface] = page
-        if temp != surface:
-            self._pages.pop(temp, None)
-        self._ids_by_page[id(page)] = surface
-        self._ids_by_page.pop(id(old), None)
-        response = self._document_responses.pop(temp, None)
-        if response is not None:
-            self._document_responses[surface] = response
-        self._status_tracked_pages.discard(temp)
-        self._status_tracked_pages.add(surface)
-        self._navigation_generations[surface] = self._navigation_generations.get(surface, 0) + 1
-        self._navigation_generations.pop(temp, None)
-        self._network_generations[surface] = self._network_generations.pop(temp, 0)
-        self._input_generations[surface] = self._input_generations.pop(temp, 0)
-        self._extraction_cache.pop(surface, None)
-        self._extraction_cache.pop(temp, None)
-        self._hidden_page_ids.discard(id(page))
-        for popup in item.get("popups") or []:
-            self._hidden_page_ids.discard(id(popup))
-        item["adopted"] = True
-        try:
-            page.bring_to_front()
-        except PlaywrightError:
-            pass
-        try:
-            old.close()
-        except Exception:
-            pass
-        self.active_surface = surface
-        return True
-
     # ---- opening and extraction -----------------------------------------------------
 
     def open(self, target: str, disposition: str = "current") -> str:
@@ -633,27 +424,11 @@ class WebAdapter:
             raise AdapterError("invalid_argument", "disposition must be current or new")
         if disposition == "new" or not self.active_surface or self.active_surface not in self._pages:
             page = self._guard(self._context.new_page)
-            surface = ""
         else:
-            surface = self.active_surface
-            page = self._page(surface)
+            page = self._page(self.active_surface)
         self._surface_id(page)
-        adopted = False
-        batch = self._parallel_open_batch
-        if batch is not None and list(batch.get("urls") or [])[:1] == [target]:
-            self._start_parallel_preloads(batch)
-        if disposition == "current" and surface:
-            preloaded = self._consume_parallel_preload(target)
-            if preloaded is not None:
-                if self._wait_parallel_preload(preloaded) and self._adopt_parallel_page(surface, preloaded):
-                    page = self._page(surface)
-                    adopted = True
-                else:
-                    self._discard_preload(preloaded)
-                    page = self._page(surface)
-        if not adopted:
-            self._guard(lambda: page.goto(target, wait_until="domcontentloaded", timeout=45_000))
-            self._settle(page)
+        self._guard(lambda: page.goto(target, wait_until="domcontentloaded", timeout=45_000))
+        self._settle(page)
         sid = self._surface_id(page)
         self.active_surface = sid
         return sid

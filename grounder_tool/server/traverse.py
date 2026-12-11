@@ -538,6 +538,7 @@ def _scan_population(
     row_limit: int,
     cursor_state: dict[str, Any] | None,
     deadline: float | None = None,
+    matched_stop: Callable[[list[Row]], bool] | None = None,
 ) -> None:
     prefetched_page: Page | None = None
     while progress.pages_seen < max_pages and progress.steps <= max_pages:
@@ -553,6 +554,10 @@ def _scan_population(
         if not _merge_collection_page(page, collection, progress, cursor_state, fingerprint_page):
             break
         next_ref = pager_next(collection)
+        if matched_stop is not None and next_ref is not None and matched_stop(list(progress.rows_by_key.values())):
+            progress.stop_reason = "matched_row_bound"
+            progress.end_evidence = "stopped after the requested matching rows were found with a next control still present"
+            break
         if len(progress.rows_by_key) >= row_limit and next_ref is not None:
             progress.stop_reason = "row_bound"
             progress.end_evidence = f"stopped at the traverse row bound of {row_limit} rows with a next control still present"
@@ -662,6 +667,7 @@ def traverse_collection(
     semantic_name: str = "",
     initial_page: Page | None = None,
     time_budget_seconds: float | None = None,
+    matched_stop: Callable[[list[Row]], bool] | None = None,
 ) -> tuple[Page, Collection, dict[str, Any]]:
     """Traverse one immutable population from its first page and merge rows without positional identity leaks.
 
@@ -693,9 +699,10 @@ def traverse_collection(
     elif progress.stop_reason != "traversal_error":
         _scan_population(
             extract, extract_candidate, click_next, locate_collection, fingerprint_page,
-            boundary_page, boundary_collection, progress, max_pages, row_limit, cursor_state, deadline,
+            boundary_page, boundary_collection, progress, max_pages, row_limit, cursor_state, deadline, matched_stop,
         )
     return _traversal_result(boundary_page, boundary_collection, progress, collection_name, row_limit, extract)
+
 
 def population_info(collection: Collection, result: Any, traversal: dict[str, Any]) -> dict[str, Any]:
     units: dict[str, set[str]] = {}

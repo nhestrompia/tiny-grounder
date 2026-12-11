@@ -43,32 +43,52 @@ from grounder_tool.server.traverse import (
 )
 
 
-
 _NUMBER_OR_UNIT_RE = re.compile(
     r"^(?:"
-    r"[$€£¥₹₩₽]\s*(-?\d[\d,]*(?:\.\d+)?)|"
-    r"(-?\d[\d,]*(?:\.\d+)?)\s*[$€£¥₹₩₽]|"
-    r"(-?\d[\d,]*(?:\.\d+)?)\s*%|"
-    r"(-?\d[\d,]*(?:\.\d+)?)\s*(?:mm|cm|m|km|in|inch|inches|ft|foot|feet|oz|lb|lbs|g|kg|ml|l)\.?|"
-    r"(-?\d[\d,]*(?:\.\d+)?)"
+    r"(?P<prefix_currency>[$€£¥₹₩₽])\s*(?P<prefix_number>-?\d[\d,]*(?:\.\d+)?)|"
+    r"(?P<suffix_number>-?\d[\d,]*(?:\.\d+)?)\s*(?P<suffix_currency>[$€£¥₹₩₽])|"
+    r"(?P<percent_number>-?\d[\d,]*(?:\.\d+)?)\s*(?P<percent>%)|"
+    r"(?P<unit_number>-?\d[\d,]*(?:\.\d+)?)\s*(?P<unit>(?:mm|cm|m|km|in|inch|inches|ft|foot|feet|oz|lb|lbs|g|kg|ml|l)\.?)|"
+    r"(?P<plain_number>-?\d[\d,]*(?:\.\d+)?)"
     r")$",
     re.IGNORECASE,
 )
 
 
-def _numeric_sort_value(value: Any) -> float | None:
+def _unit_sort_class(unit: str) -> str:
+    value = unit.strip().casefold().rstrip(".")
+    value = {"inch": "in", "inches": "in", "foot": "ft", "feet": "ft", "lbs": "lb"}.get(value, value)
+    if value in {"$", "€", "£", "¥", "₹", "₩", "₽"}:
+        return f"currency:{value}"
+    if value == "%":
+        return "unit:%"
+    return f"unit:{value}" if value else "number"
+
+
+def _numeric_sort_parts(value: Any, unit: str = "") -> tuple[float, str] | None:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
+        return float(value), _unit_sort_class(unit)
     if not isinstance(value, str):
         return None
     match = _NUMBER_OR_UNIT_RE.fullmatch(value.strip())
     if match is None:
         return None
-    token = next(part for part in match.groups() if part is not None)
+    parts = match.groupdict()
+    token = (
+        parts.get("prefix_number") or parts.get("suffix_number") or parts.get("percent_number")
+        or parts.get("unit_number") or parts.get("plain_number")
+    )
     try:
-        return float(token.replace(",", ""))
-    except ValueError:
+        number = float(str(token).replace(",", ""))
+    except (TypeError, ValueError):
         return None
+    if parts.get("prefix_currency") or parts.get("suffix_currency"):
+        return number, _unit_sort_class(str(parts.get("prefix_currency") or parts.get("suffix_currency")))
+    if parts.get("percent"):
+        return number, _unit_sort_class("%")
+    if parts.get("unit"):
+        return number, _unit_sort_class(str(parts["unit"]))
+    return number, _unit_sort_class(unit)
 
 LONG_PAGED_READ_PAGES = 5
 PAGE_SIZE_TIMEOUT_SECONDS = 10.0
@@ -326,7 +346,45 @@ class QueryOperationsMixin:
     def _click_collection_prev(self, state: SurfaceState, page: Page, collection: Collection) -> None:
         self._click_collection_control(state, page, collection, "prev")
 
-    def _traverse(self, state: SurfaceState, collection_name: str, max_pages: int, cursor_state: dict[str, Any] | None, reference_collection: Collection | None = None, semantic_name: str = "", initial_page: Page | None = None, time_budget_seconds: float | None = None):
+    @staticmethod
+    def _valid_limit(request: QueryRequest) -> int | None:
+        limit = request.limit
+        if isinstance(limit, int) and not isinstance(limit, bool) and limit >= 0:
+            return limit
+        return None
+
+    @classmethod
+    def _population_row_limit(cls, request: QueryRequest) -> int:
+        limit = cls._valid_limit(request)
+        if (
+            limit is not None
+            and not request.where
+            and not request.sort
+            and not request.sql
+            and not request.group_by
+            and not request.measures
+        ):
+            return min(DEFAULT_TRAVERSE_ROW_LIMIT, limit)
+        return DEFAULT_TRAVERSE_ROW_LIMIT
+
+    def _matched_limit_stop(self, request: QueryRequest, page: Page, collection: Collection):
+        limit = self._valid_limit(request)
+        if (
+            limit is None
+            or not request.where
+            or request.sort
+            or request.sql
+            or request.group_by
+            or request.measures
+        ):
+            return None
+
+        def enough_matches(rows) -> bool:
+            return self._matched_count(page, collection, list(rows), request) >= limit
+
+        return enough_matches
+
+    def _traverse(self, state: SurfaceState, collection_name: str, max_pages: int, cursor_state: dict[str, Any] | None, reference_collection: Collection | None = None, semantic_name: str = "", initial_page: Page | None = None, time_budget_seconds: float | None = None, row_limit: int = DEFAULT_TRAVERSE_ROW_LIMIT, matched_stop=None):
         """Compatibility orchestration shim used by older in-repo tooling."""
         return traverse_collection(
             extract=lambda: self._extract(state),
@@ -337,10 +395,12 @@ class QueryOperationsMixin:
             collection_name=collection_name,
             max_pages=max_pages,
             cursor_state=cursor_state,
+            row_limit=row_limit,
             reference_collection=reference_collection,
             semantic_name=semantic_name,
             initial_page=initial_page,
             time_budget_seconds=time_budget_seconds,
+            matched_stop=matched_stop,
         )
 
     @staticmethod
@@ -556,25 +616,31 @@ class QueryOperationsMixin:
 
     @staticmethod
     def _rows_match_native_order(collection: Collection, column: str, direction: str) -> bool:
-        values: list[Any] = []
+        entries: list[tuple[Any, tuple[float, str] | None]] = []
         for row in collection.rows:
             cell = next((item for item in row.cells if item.column == column), None)
             if cell is None:
                 return False
             raw = cell.value if cell.value is not None else canonical_label(cell.text)
-            numeric = _numeric_sort_value(cell.value)
+            numeric = _numeric_sort_parts(cell.text, cell.unit)
             if numeric is None:
-                numeric = _numeric_sort_value(cell.text)
-            values.append(numeric if numeric is not None else raw)
+                numeric = _numeric_sort_parts(cell.value, cell.unit)
+            entries.append((raw, numeric))
         total = collection.coverage.get("total")
         required = min(2, total) if isinstance(total, int) and not isinstance(total, bool) and total > 0 else 2
-        if len(values) < required:
+        if len(entries) < required:
             return False
-        numeric_types = {isinstance(value, (int, float)) and not isinstance(value, bool) for value in values}
+        numeric_types = {numeric is not None for _raw, numeric in entries}
         if len(numeric_types) != 1:
             return False
-        if not numeric_types.pop():
-            values = [str(value).casefold() for value in values]
+        if numeric_types.pop():
+            classes = {str(numeric[1]) for _raw, numeric in entries if numeric is not None}
+            if len(classes) == 1:
+                values = [float(numeric[0]) for _raw, numeric in entries if numeric is not None]
+            else:
+                values = [str(raw).casefold() for raw, _numeric in entries]
+        else:
+            values = [str(raw).casefold() for raw, _numeric in entries]
         if direction == "desc":
             return all(left >= right for left, right in zip(values, values[1:]))
         return all(left <= right for left, right in zip(values, values[1:]))
@@ -998,11 +1064,12 @@ class QueryOperationsMixin:
                     surface=state.id,
                     initial_page=static_page,
                     initial_collection=collection,
-                    row_limit=DEFAULT_TRAVERSE_ROW_LIMIT,
+                    row_limit=self._population_row_limit(query_request),
                     cache=self.static_population_cache,
                     cursor_state=cursor_state,
                     time_budget_seconds=float(query_request.population_time_budget_seconds),
                     max_pages=max_pages,
+                    matched_stop=self._matched_limit_stop(query_request, static_page, collection),
                 )
             except (AdapterError, ServerError):
                 indexed = None
@@ -1118,6 +1185,8 @@ class QueryOperationsMixin:
             semantic_name=str((request.collection_match or {}).get("name") or ""),
             initial_page=initial_page,
             time_budget_seconds=float(request.population_time_budget_seconds),
+            row_limit=self._population_row_limit(request),
+            matched_stop=self._matched_limit_stop(request, initial_page, initial_collection),
         )
         if initial_collection is not original and traversal.get("complete") is True:
             self._restore_page_size(state, original)
@@ -1170,11 +1239,12 @@ class QueryOperationsMixin:
                         surface=state.id,
                         initial_page=initial_page,
                         initial_collection=initial_collection,
-                        row_limit=DEFAULT_TRAVERSE_ROW_LIMIT,
+                        row_limit=self._population_row_limit(request),
                         cache=self.static_population_cache,
                         cursor_state=cursor_state if static_cursor else None,
                         time_budget_seconds=float(request.population_time_budget_seconds),
                         max_pages=request.static_max_pages,
+                        matched_stop=self._matched_limit_stop(request, initial_page, initial_collection),
                     )
                 except (AdapterError, ServerError):
                     if static_cursor:

@@ -450,15 +450,16 @@ def _destination_matches(page: Page, state: SurfaceState | None, claim: str) -> 
     return False
 
 
-def _issue(kind: str, severity: str, detail: str, evidence: str, next_call: dict[str, Any], **extra: Any) -> dict[str, Any]:
+def _issue(kind: str, severity: str, detail: str, evidence: str, next_call: dict[str, Any] | None, **extra: Any) -> dict[str, Any]:
     detail_limit = int(extra.pop("detail_limit", 140))
     out = {
         "kind": kind,
         "severity": severity,
         "detail": detail[:detail_limit],
         "evidence": evidence[:140],
-        "next_call": next_call,
     }
+    if next_call is not None:
+        out["next_call"] = next_call
     for key, value in extra.items():
         if value not in (None, [], ""):
             out[key] = value
@@ -814,16 +815,19 @@ def page_transcription_issue(validated: dict[str, Any], page: Page | None) -> di
     if data is None:
         return None
     row_keysets = _visible_row_keysets(page)
-    if row_keysets is None or not _page_transcription_matches(data, row_keysets):
+    if row_keysets is None or (len(data) < 2 and len(row_keysets) > 1):
+        return None
+    if not _page_transcription_matches(data, row_keysets):
         return None
     return _issue(
         "page_transcription",
         "block",
         PAGE_TRANSCRIPTION_MESSAGE,
         "the data list matches nearly all visible rows in the current page's single main collection",
-        {"tool": "done", "arguments": {"result": {"completed": True}, "check": True}},
+        None,
         detail_limit=len(PAGE_TRANSCRIPTION_MESSAGE),
     )
+
 
 def result_texts(validated: dict[str, Any]) -> list[str]:
     value = validated.get("value") if validated.get("type") == "answered" else validated.get("reason")

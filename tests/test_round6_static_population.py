@@ -764,3 +764,111 @@ def test_static_population_cache_reuses_verified_page_size_without_reprobing_fir
     assert second[2]["cache_reused"] is True
     assert second[2]["page_size"] == 50
     assert adapter.requests == ["https://shop.test/cat?limit=50"]
+
+
+class TwelveRowStaticAdapter(StaticScriptedAdapter):
+    def fetch_static_collections(self, surface, urls, **kwargs):
+        self.fetch_calls.append(list(urls))
+        out = []
+        for url in urls:
+            page_no = int(url.rsplit("p=", 1)[1].split("&", 1)[0])
+            rows = [row(f"p{page_no}-{index}", f"Product {page_no}-{index}") for index in range(12)]
+            item = coll("cards-1", rows).to_dict()
+            item.pop("pager", None)
+            out.append({"url": url, "finalUrl": url, "ok": True, "collections": [item]})
+        return out
+
+
+def twelve_row_catalog_page(total: int) -> Page:
+    rows = [row(f"p1-{index}", f"Product 1-{index}") for index in range(12)]
+    collection = coll("cards-1", rows)
+    collection.coverage = {"seen": len(rows), "total": total, "complete": False}
+    return Page(
+        "p", "https://shop.test/cat", "shop", "Products", [800, 600], [800, 600],
+        [Element(1, "link", "Next", "pager", href="/cat?p=2", node_id="n1")],
+        collections=[collection],
+    )
+
+
+def test_unsorted_limit_static_read_fetches_exactly_enough_pages():
+    from grounder_tool.server.core import GrounderCore
+
+    page = twelve_row_catalog_page(12 * 2306)
+    adapter = TwelveRowStaticAdapter(page)
+    core = GrounderCore(adapter)
+    result = core.read_rows("Products", limit=48, detail="full")
+    assert "error" not in result, result
+    coverage = result["data"]["coverage"]
+    assert len(result["data"]["rows"]) == 48
+    assert adapter.fetch_calls == [[
+        "https://shop.test/cat?p=2", "https://shop.test/cat?p=3", "https://shop.test/cat?p=4",
+    ]]
+    assert 1 + sum(len(call) for call in adapter.fetch_calls) == 4
+    assert coverage["pages"] == 4
+    assert coverage["seen"] == 48
+    assert coverage["complete"] is False
+    assert coverage["stop_reason"] == "row_bound"
+    assert result["data"]["answerability"]["definitive"] is False
+    core.close()
+
+
+def test_filtered_unsorted_static_read_stops_after_batch_reaches_limit():
+    from grounder_tool.server.core import GrounderCore
+
+    page = twelve_row_catalog_page(12 * 200)
+    for item in page.collections[0].rows:
+        item.cells[0].text = f"wanted {item.key}"
+    adapter = TwelveRowStaticAdapter(page)
+    original_fetch = adapter.fetch_static_collections
+
+    def matching_fetch(surface, urls, **kwargs):
+        out = original_fetch(surface, urls, **kwargs)
+        for item in out:
+            for collection in item["collections"]:
+                for raw_row in collection["rows"]:
+                    raw_row["cells"][0]["text"] = f"wanted {raw_row['key']}"
+        return out
+
+    adapter.fetch_static_collections = matching_fetch
+    core = GrounderCore(adapter)
+    result = core.read_rows("Products", where=["title", "contains", "wanted"], limit=24, detail="full")
+    assert "error" not in result, result
+    coverage = result["data"]["coverage"]
+    assert len(result["data"]["rows"]) == 24
+    assert len(adapter.fetch_calls) == 1
+    assert coverage["complete"] is False
+    assert coverage["stop_reason"] == "matched_row_bound"
+    assert result["data"]["answerability"]["definitive"] is False
+    core.close()
+
+
+def test_unsorted_limit_static_read_tops_up_after_short_and_duplicate_pages():
+    from grounder_tool.server.core import GrounderCore
+
+    page = twelve_row_catalog_page(12 * 200)
+    adapter = TwelveRowStaticAdapter(page)
+    original_fetch = adapter.fetch_static_collections
+
+    def irregular_fetch(surface, urls, **kwargs):
+        out = original_fetch(surface, urls, **kwargs)
+        for item in out:
+            page_no = int(item["url"].rsplit("p=", 1)[1].split("&", 1)[0])
+            rows = item["collections"][0]["rows"]
+            if page_no == 2:
+                item["collections"][0]["rows"] = rows[:6]
+            elif page_no == 3:
+                for index, raw_row in enumerate(item["collections"][0]["rows"]):
+                    raw_row["key"] = f"p1-{index}"
+        return out
+
+    adapter.fetch_static_collections = irregular_fetch
+    core = GrounderCore(adapter)
+    result = core.read_rows("Products", limit=48, detail="full")
+    assert "error" not in result, result
+    coverage = result["data"]["coverage"]
+    assert len(result["data"]["rows"]) == 48
+    assert [len(call) for call in adapter.fetch_calls] == [3, 2]
+    assert coverage["pages"] == 6
+    assert coverage["seen"] == 48
+    assert coverage["stop_reason"] == "row_bound"
+    core.close()
