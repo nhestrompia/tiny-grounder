@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urljoin, urlparse
 
-from grounder.records import Collection, Element, Page
+from grounder.records import Collection, Element, Page, Row
 from grounder_tool.pager import pager_next, pager_prev
 from grounder_tool.query import QueryError, run_query, validate_query_plan
 from grounder_tool.server.adapter import AdapterError
@@ -39,6 +39,7 @@ from grounder_tool.server.traverse import (
     find_collection,
     population_info,
     rediscover_collection,
+    row_content_fingerprint,
     traverse_collection,
 )
 
@@ -233,7 +234,7 @@ def compact_query_data(data: dict[str, Any], page_url: str = "") -> dict[str, An
     full_coverage = dict(data.get("coverage") or {})
     coverage = _compact_coverage(full_coverage)
     compact: dict[str, Any] = {"coverage": coverage, "partial": bool(data.get("partial"))}
-    for key in ("warnings", "binding", "answer_format", "interpreted_as", "linked", "linked_note", "duplicate_rows", "source_url"):
+    for key in ("warnings", "binding", "answer_format", "interpreted_as", "linked", "linked_coverage", "linked_note", "duplicate_rows", "source_url"):
         if _present(data.get(key)):
             compact[key] = data[key]
     source = data.get("source_collection") if isinstance(data.get("source_collection"), dict) else {}
@@ -295,10 +296,14 @@ def compact_query_data(data: dict[str, Any], page_url: str = "") -> dict[str, An
     if row_links:
         compact["links"] = row_links
         compact["link_call"] = {"tool": "open", "arguments": {"destination": "<link>"}}
-        if len(row_links) >= 3 and not _present(data.get("linked")):
-            compact["link_hint"] = "same read plus linked='text' searches all these pages in one call"
         if _present(data.get("links_note")):
             compact["links_note"] = data["links_note"]
+    guidance = data.get("coverage_guidance")
+    if isinstance(guidance, dict) and _present(guidance.get("next_call")):
+        compact["coverage_guidance"] = {
+            "action": guidance.get("action"),
+            "next_call": guidance["next_call"],
+        }
     return compact
 
 
@@ -1073,9 +1078,27 @@ class QueryOperationsMixin:
                 )
             except (AdapterError, ServerError):
                 indexed = None
-            if indexed is None:
-                return None
-            page, merged, traversal = indexed
+            if indexed is not None:
+                page, merged, traversal = indexed
+            else:
+                total = collection.coverage.get("total")
+                complete = bool(collection.coverage.get("complete", True)) and (
+                    not isinstance(total, int) or len(collection.rows) >= total
+                )
+                if not complete:
+                    return None
+                page, merged = static_page, collection
+                traversal = {
+                    "seen": len(collection.rows),
+                    "total": total,
+                    "complete": True,
+                    "pages": 1,
+                    "state": collection.coverage.get("state", "loaded"),
+                    "stop_reason": "no_next",
+                    "population_scope": scope,
+                    "end_evidence": "the remembered static document already contains the complete collection",
+                    "cache_reused": False,
+                }
         else:
             if cursor_state is not None:
                 return None
@@ -1091,7 +1114,7 @@ class QueryOperationsMixin:
                 "cache_reused": False,
             }
         self._check_global_coverage(query_request, traversal)
-        data = self._sql_data(merged, traversal, query_request) if query_request.sql is not None else self._query_data(state, page, merged, traversal, query_request, overall_started)
+        data = self._sql_data(merged, traversal, query_request) if query_request.sql is not None else self._query_data(state, page, merged, traversal, query_request, overall_started, cursor_state)
         binding = self._binding_for_collection(merged, merged.rows, data.get("coverage") or traversal, query_request.subgoal)
         if binding is not None:
             data["binding"] = binding
@@ -1205,6 +1228,60 @@ class QueryOperationsMixin:
             "matched_rows": self._matched_count(page, merged, list(merged.rows), request),
         }
 
+    @staticmethod
+    def _completed_cursor_population(initial_page: Page, initial_collection: Collection, cursor_state: dict[str, Any] | None) -> tuple[Page, Collection, dict[str, Any]] | None:
+        if not cursor_state or not cursor_state.get("population_complete"):
+            return None
+        schema = cursor_state.get("collection_schema") if isinstance(cursor_state.get("collection_schema"), dict) else {}
+        try:
+            rows = [Row.from_dict(raw) for raw in cursor_state.get("rows") or []]
+        except Exception:
+            return None
+        if str(initial_collection.filter or "") != str(schema.get("filter") or "") or str(initial_collection.sort or "") != str(schema.get("sort") or ""):
+            raise ServerError("invalid_cursor", "the collection filter or sort changed after this cursor was created; restart the read")
+        if initial_collection.rows:
+            cursor_fingerprints = {row_content_fingerprint(row) for row in rows}
+            visible_fingerprints = [row_content_fingerprint(row) for row in initial_collection.rows]
+            if len(initial_collection.rows) == len(rows):
+                compatible = visible_fingerprints == [row_content_fingerprint(row) for row in rows]
+            else:
+                compatible = all(fingerprint in cursor_fingerprints for fingerprint in visible_fingerprints)
+            if not compatible:
+                raise ServerError("invalid_cursor", "the population changed after this cursor was created; restart the read")
+        meta = dict(cursor_state.get("population_meta") or {})
+        coverage = dict(schema.get("coverage") or {})
+        coverage.update({
+            "seen": len(rows),
+            "total": meta.get("total", len(rows)),
+            "complete": True,
+            "state": meta.get("state", coverage.get("state", "loaded")),
+        })
+        merged = Collection(
+            str(schema.get("id") or ""),
+            str(schema.get("kind") or "table"),
+            str(schema.get("label") or ""),
+            list(schema.get("columns") or []),
+            rows,
+            coverage,
+            schema.get("pager"),
+            str(schema.get("sort") or ""),
+            str(schema.get("filter") or ""),
+        )
+        page = replace(initial_page, collections=[merged, *[item for item in initial_page.collections if item.id != merged.id]])
+        traversal = {
+            **meta,
+            "seen": len(rows),
+            "total": coverage["total"],
+            "complete": True,
+            "state": coverage["state"],
+            "pages": meta.get("pages", 1),
+            "stop_reason": meta.get("stop_reason", "no_next"),
+            "population_scope": "traverse",
+            "end_evidence": "reused the completed population stored in the cursor; no population pages were reread",
+            "cache_reused": True,
+        }
+        return page, merged, traversal
+
     def _population_for_scope(
         self,
         state: SurfaceState,
@@ -1214,6 +1291,9 @@ class QueryOperationsMixin:
         initial_collection: Collection,
     ) -> tuple[Page, Collection, dict[str, Any]]:
         if request.scope == "traverse":
+            completed = self._completed_cursor_population(initial_page, initial_collection, cursor_state)
+            if completed is not None:
+                return completed
             capture_key = self._population_capture_key(state, initial_collection, state.revision)
             cached = self._cached_population(initial_page, initial_collection, capture_key, request) if cursor_state is None else None
             if cached is not None:
@@ -1338,11 +1418,13 @@ class QueryOperationsMixin:
         if not linked:
             return None
         labels = {column.get("id"): canonical_label(str(column.get("label") or column.get("id") or "")) for column in columns}
-        action = next((cell for cell in linked if "action" in labels.get(cell.column, "") or "operations" in labels.get(cell.column, "")), None)
-        if action is not None:
-            return action
-        title = next((cell for cell in linked if cell.column == "title"), None)
-        return title or linked[0]
+        non_action = [
+            cell for cell in linked
+            if "action" not in labels.get(cell.column, "") and "operations" not in labels.get(cell.column, "")
+        ]
+        candidates = non_action or linked
+        title = next((cell for cell in candidates if cell.column == "title"), None)
+        return title or candidates[0]
 
     def _row_link_details(
         self,
@@ -1387,6 +1469,7 @@ class QueryOperationsMixin:
         traversal: dict[str, Any],
         request: QueryRequest,
         overall_started: float | None = None,
+        cursor_state: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         result = self._run_collection_query(page, merged, request)
         raw_data = asdict(result)
@@ -1402,18 +1485,27 @@ class QueryOperationsMixin:
                 data[key] = value
         query_sufficient = bool(coverage.get("query_sufficient"))
         definitive = bool(coverage["complete"]) or query_sufficient
+        filtered_rows = bool(request.where) and not (request.sort or request.measures or request.group_by)
+        partial_reason = (
+            "partial population coverage; matched rows are evidence only, not a complete population result"
+            if filtered_rows else
+            "partial population coverage; ranked rows and extrema are evidence only, not a definitive winner"
+        )
         data["answerability"] = {
             "definitive": definitive,
             "winner_definitive": definitive,
             "reason": "complete population coverage" if coverage["complete"] else (
                 "server-side native ordering makes the returned prefix definitive without scanning the population"
-                if query_sufficient else
-                "partial population coverage; ranked rows and extrema are evidence only, not a definitive winner"
+                if query_sufficient else partial_reason
             ),
         }
         if not definitive:
             warnings = list(data.get("warnings") or [])
-            notice = "partial coverage: the first row, min/max or argmax is not a definitive population winner"
+            notice = (
+                "partial coverage: matched rows are evidence only, not a complete population result"
+                if filtered_rows else
+                "partial coverage: the first row, min/max or argmax is not a definitive population winner"
+            )
             if notice not in warnings:
                 warnings.append(notice)
             data["warnings"] = warnings
@@ -1439,12 +1531,22 @@ class QueryOperationsMixin:
                     linked_budget,
                     READ_ROWS_TOTAL_TIME_BUDGET_SECONDS - (time.monotonic() - overall_started),
                 ))
-            linked_rows, linked_note = attach_linked_results(
+            prior_scan = (cursor_state or {}).get("linked_scan") if isinstance((cursor_state or {}).get("linked_scan"), dict) else {}
+            prior_outcomes = prior_scan.get("outcomes") if prior_scan.get("text") == request.linked else {}
+            linked_rows, linked_note, linked_coverage, linked_outcomes = attach_linked_results(
                 self._adapter(state), state.id, page, merged, result.rows, result.row_keys, links, request.linked,
                 safety_policy=getattr(self, "safety_policy", None),
                 time_budget_seconds=linked_budget,
+                prior_outcomes=prior_outcomes if isinstance(prior_outcomes, dict) else {},
+                return_state=True,
             )
             data["linked"] = linked_rows
+            data["linked_coverage"] = linked_coverage
+            data["_linked_scan"] = {
+                "text": request.linked,
+                "outcomes": linked_outcomes,
+                "unchecked": int(linked_coverage.get("unchecked") or 0),
+            }
             notes = [linked_note] if linked_note else []
             budget_unchecked = any(isinstance(item, dict) and item.get("unchecked") for item in linked_rows)
             if budget_unchecked and linked_budget + 0.05 < LINKED_TIME_BUDGET_SECONDS:
@@ -1472,11 +1574,23 @@ class QueryOperationsMixin:
             value = getattr(request, key)
             if value not in (None, [], {}):
                 arguments[key] = value
-        action = (
-            "the population is broad; narrow it with the site's filters or search before continuing unless the task requires exhaustive coverage"
-            if broad else
-            "continue this cursor only if the task requires complete population coverage; otherwise report that the evidence is non-definitive"
-        )
+        linked_coverage = data.get("linked_coverage") if isinstance(data.get("linked_coverage"), dict) else {}
+        matched = coverage.get("matched")
+        match_note = ""
+        if isinstance(matched, int) and isinstance(seen, int) and seen > 0 and matched < seen:
+            match_note = f"only {matched}/{seen} scanned rows match; "
+        if int(linked_coverage.get("unchecked") or 0):
+            action = "continue this cursor to check the remaining linked rows; skipped or errored rows are not verified"
+        elif broad:
+            action = (
+                f"the population is broad; {match_note}prefer a narrower visible category, filter or search first, "
+                "or continue this cursor when exhaustive coverage is required"
+            )
+        else:
+            action = (
+                match_note +
+                "continue this cursor only if the task requires complete population coverage; otherwise report that the evidence is non-definitive"
+            )
         return {"cursor": cursor, "next_call": {"tool": "read_rows", "arguments": arguments}, "action": action}
 
     def _continuation_cursor(
@@ -1488,8 +1602,14 @@ class QueryOperationsMixin:
         traversal: dict[str, Any],
         data: dict[str, Any],
     ) -> str | None:
-        if request.scope == "traverse" and traversal.get("stop_reason") in CONTINUATION_STOP_REASONS:
-            cursor = self.cursors.put({
+        linked_scan = data.pop("_linked_scan", None)
+        linked_unchecked = int(linked_scan.get("unchecked") or 0) if isinstance(linked_scan, dict) else 0
+        population_continues = traversal.get("stop_reason") in CONTINUATION_STOP_REASONS
+        if request.scope == "traverse" and (population_continues or linked_unchecked):
+            if request.cursor:
+                self.cursors.discard(request.cursor)
+            population_meta = {key: value for key, value in traversal.items() if not key.startswith("_")}
+            cursor_state = {
                 "canonical": canonical,
                 "surface": request.surface,
                 "rows": [row.to_dict() for row in merged.rows],
@@ -1500,8 +1620,27 @@ class QueryOperationsMixin:
                 "static_index": traversal.get("_static_resume"),
                 "native_sort": traversal.get("native_sort"),
                 "created_revision": state.revision,
-            })
-            data["continuation"] = {"cursor": cursor, "reason": traversal.get("end_evidence")}
+                "population_complete": bool(traversal.get("complete")),
+                "population_meta": jsonable(population_meta),
+                "collection_schema": jsonable({
+                    "id": merged.id,
+                    "kind": merged.kind,
+                    "label": merged.label,
+                    "columns": merged.columns,
+                    "coverage": merged.coverage,
+                    "pager": merged.pager,
+                    "sort": merged.sort,
+                    "filter": merged.filter,
+                }),
+            }
+            if isinstance(linked_scan, dict):
+                cursor_state["linked_scan"] = jsonable(linked_scan)
+            cursor = self.cursors.put(cursor_state)
+            reason = str(traversal.get("end_evidence") or "population coverage is incomplete")
+            if linked_unchecked:
+                linked_reason = f"{linked_unchecked} linked rows remain unchecked"
+                reason = f"{reason}; {linked_reason}" if population_continues else linked_reason
+            data["continuation"] = {"cursor": cursor, "reason": reason}
             data["coverage_guidance"] = self._continuation_guidance(request, cursor, data)
             return cursor
         if request.cursor:
@@ -1539,7 +1678,7 @@ class QueryOperationsMixin:
             state, population_request, cursor_state, initial_page, initial_collection
         )
         self._check_global_coverage(request, traversal)
-        data = self._sql_data(merged, traversal, request) if request.sql is not None else self._query_data(state, page, merged, traversal, request, overall_started)
+        data = self._sql_data(merged, traversal, request) if request.sql is not None else self._query_data(state, page, merged, traversal, request, overall_started, cursor_state)
         binding = self._binding_for_collection(merged, merged.rows, data.get("coverage") or traversal, request.subgoal)
         if binding is not None:
             data["binding"] = binding

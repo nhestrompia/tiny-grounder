@@ -339,6 +339,11 @@ def test_small_max_pages_uses_static_index_and_resumes_static_cursor():
     assert first["data"]["coverage"]["pages"] == 2
     assert first["data"]["coverage"]["seen"] == 2
     assert first["next"]
+    guidance = first["data"]["coverage_guidance"]
+    assert guidance["next_call"]["tool"] == "read_rows"
+    assert guidance["next_call"]["arguments"]["cursor"] == first["next"]
+    assert guidance["next_call"]["arguments"]["columns"] == ["title"]
+    assert "cursor" not in guidance
     assert adapter.fetch_calls == [["https://shop.test/cat?p=2"]]
 
     second = core.read_rows("Products", columns=["title"], scope="traverse", max_pages=2, cursor=first["next"])

@@ -10,6 +10,7 @@ from urllib.parse import parse_qsl, urljoin, urlparse
 
 from grounder.records import Page
 from grounder_tool.server.actions import REF_ACTION_KEYS
+from grounder_tool.server.collection_identity import unique_collection_source
 from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.destination_match import choose_path_match, discover_paths
 from grounder_tool.server.errors import ServerError
@@ -536,6 +537,15 @@ class SnapshotOperationsMixin:
             "next_call": self._open_next_call(status, state, destination, collection, view_request),
             **({"form": form_controls} if form_controls else {}),
         }
+        self._detail_navigation.observe(page)
+        detail_source = self._detail_navigation.repeated_detail_source(page)
+        if detail_source is not None:
+            collection_name = detail_source["collection"]
+            if unique_collection_source(state, collection_name, current_url=page.url) is not None:
+                data["next_call"] = {
+                    "tool": "read_rows",
+                    "arguments": {"collection": collection_name, "scope": "traverse", "linked": "<text>"},
+                }
         if http_error:
             data["http_status"] = response_status
             data["error"] = f"HTTP {response_status}"

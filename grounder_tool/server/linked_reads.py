@@ -70,11 +70,13 @@ def _primary_link_cell(row: Any, columns: list[dict[str, Any]]) -> Any:
     if not linked:
         return None
     labels = {column.get("id"): canonical_label(str(column.get("label") or column.get("id") or "")) for column in columns}
-    action = next((cell for cell in linked if "action" in labels.get(cell.column, "") or "operations" in labels.get(cell.column, "")), None)
-    if action is not None:
-        return action
-    title = next((cell for cell in linked if cell.column == "title"), None)
-    return title or linked[0]
+    non_action = [
+        cell for cell in linked
+        if "action" not in labels.get(cell.column, "") and "operations" not in labels.get(cell.column, "")
+    ]
+    candidates = non_action or linked
+    title = next((cell for cell in candidates if cell.column == "title"), None)
+    return title or candidates[0]
 
 
 def _names_action(text: str) -> bool:
@@ -85,11 +87,19 @@ def _names_action(text: str) -> bool:
     return bool(_ACTION_VERBS.intersection(words) or _ACTION_PHRASE_RE.search(" ".join(words)))
 
 
+def _composite_navigation_label(text: str) -> bool:
+    """Whether concatenated row-cell text mixes a view link with a separate action link."""
+    spaced = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text)
+    words = canonical_label(re.sub(r"[-_.+%]", " ", spaced)).split()
+    return bool({"view", "detail", "details"}.intersection(words) and _ACTION_VERBS.intersection(words))
+
+
 def action_like_link(href: str, label: str, safety_policy: SafetyPolicy | None = None) -> bool:
     """Whether a row link looks like it performs an action, so a background GET could change something."""
     parsed = urlparse(href)
     pieces = [*parsed.path.split("/"), *re.split(r"[&=;]", parsed.query)]
-    if _names_action(label) or any(_names_action(piece) for piece in pieces):
+    label_is_action = _names_action(label) and not _composite_navigation_label(label)
+    if label_is_action or any(_names_action(piece) for piece in pieces):
         return True
     extra = safety_policy.additional_rules if safety_policy is not None else ()
     return any("web" in rule.surfaces and rule.matches(f"{label} {href}") for rule in extra)
@@ -101,6 +111,59 @@ def _error_text(item: dict[str, Any]) -> str:
     if status and not error.startswith(f"HTTP {status}"):
         return f"HTTP {status}: {error}"
     return error[:160]
+
+
+def _single_key(item: Any) -> str:
+    if isinstance(item, list) or item is None:
+        return ""
+    return str(item)
+
+
+def _position_ranges(positions: list[int], *, max_chars: int = 140) -> str:
+    if not positions:
+        return ""
+    ranges: list[str] = []
+    start = end = positions[0]
+    for position in positions[1:]:
+        if position == end + 1:
+            end = position
+            continue
+        ranges.append(str(start) if start == end else f"{start}-{end}")
+        start = end = position
+    ranges.append(str(start) if start == end else f"{start}-{end}")
+    text = ", ".join(ranges)
+    return text if len(text) <= max_chars else text[:max_chars - 1].rstrip(", ") + "…"
+
+
+def _linked_coverage(aligned: list[dict[str, Any] | None], row_count: int) -> dict[str, Any]:
+    verified = matched = skipped = errors = 0
+    for item in aligned[:row_count]:
+        if item is None or "unchecked" in item:
+            continue
+        if "matches" in item:
+            verified += 1
+            matched += bool(item.get("matches"))
+        elif "skipped" in item:
+            skipped += 1
+        elif "error" in item:
+            errors += 1
+    unchecked = max(0, row_count - verified - skipped - errors)
+    return {
+        "returned": row_count,
+        "verified": verified,
+        "matched": matched,
+        "skipped": skipped,
+        "errors": errors,
+        "unchecked": unchecked,
+        "scan_complete": unchecked == 0 and verified == row_count,
+    }
+
+
+def _remembered_outcome(outcome: dict[str, Any], rows: list[Any], index: int) -> dict[str, Any]:
+    out = dict(outcome)
+    if out.get("matches") and index < len(rows):
+        out["values"] = rows[index]
+    return out
 
 
 def attach_linked_results(
@@ -116,44 +179,62 @@ def attach_linked_results(
     safety_policy: SafetyPolicy | None = None,
     max_rows: int = LINKED_MAX_ROWS,
     time_budget_seconds: float = LINKED_TIME_BUDGET_SECONDS,
-) -> tuple[list[dict[str, Any]], str]:
+    prior_outcomes: dict[str, dict[str, Any]] | None = None,
+    return_state: bool = False,
+) -> tuple[list[dict[str, Any]], str] | tuple[list[dict[str, Any]], str, dict[str, Any], dict[str, dict[str, Any]]]:
     """Return one explicit result per projected row, plus a note when rows were unchecked."""
     started = time.monotonic()
     row_count = len(rows)
     aligned: list[dict[str, Any] | None] = [None] * row_count
     rows_by_key = {str(row.key): row for row in merged.rows}
-    candidates: list[dict[str, Any]] = []
-    unchecked_beyond_limit = max(0, row_count - max_rows)
-    unchecked_time = 0
+    remembered = dict(prior_outcomes or {})
+    outcomes: dict[str, dict[str, Any]] = dict(remembered)
+    pending: list[int] = []
 
     for index in range(row_count):
-        key_item = row_keys[index] if index < len(row_keys) else None
-        if index >= max_rows:
-            break
+        key = _single_key(row_keys[index] if index < len(row_keys) else None)
+        if key and key in remembered:
+            aligned[index] = _remembered_outcome(remembered[key], rows, index)
+        else:
+            pending.append(index)
+
+    selected = set(pending[:max_rows])
+    unchecked_beyond_limit = max(0, len(pending) - len(selected))
+    unchecked_time = 0
+    candidates: list[dict[str, Any]] = []
+
+    for index in sorted(selected):
         if time.monotonic() - started >= time_budget_seconds:
             unchecked_time += 1
             aligned[index] = {"unchecked": "linked-page time budget was exhausted"}
             continue
-        if isinstance(key_item, list) or key_item is None:
-            aligned[index] = {"skipped": "row has no single linked page"}
+        key = _single_key(row_keys[index] if index < len(row_keys) else None)
+        if not key:
+            outcome = {"skipped": "row has no single linked page"}
+            aligned[index] = outcome
             continue
-        key = str(key_item)
-        href = links.get(key)
         row = rows_by_key.get(key)
+        cell = _primary_link_cell(row, merged.columns or []) if row is not None else None
+        href = links.get(key) or str(getattr(cell, "href", "") or "")
         if not href or row is None:
-            aligned[index] = {"skipped": "row has no linked page"}
+            outcome = {"skipped": "row has no linked page"}
+            aligned[index] = outcome
+            outcomes[key] = {k: v for k, v in outcome.items() if k != "values"}
             continue
         absolute = urljoin(page.url, href)
         if _origin(absolute) != _origin(page.url):
-            aligned[index] = {"skipped": "cross-origin link not fetched"}
+            outcome = {"skipped": "cross-origin link not fetched"}
+            aligned[index] = outcome
+            outcomes[key] = {k: v for k, v in outcome.items() if k != "values"}
             continue
-        cell = _primary_link_cell(row, merged.columns or [])
         label = str(getattr(cell, "text", "") or "")
         if action_like_link(absolute, label, safety_policy):
-            aligned[index] = {"skipped": "action-like link not fetched"}
+            outcome = {"skipped": "action-like link not fetched"}
+            aligned[index] = outcome
+            outcomes[key] = {k: v for k, v in outcome.items() if k != "values"}
             continue
         fetch_url = urldefrag(absolute)[0]
-        candidates.append({"row": index, "url": fetch_url})
+        candidates.append({"row": index, "url": fetch_url, "key": key})
 
     outcomes_by_row: dict[int, dict[str, Any]] = {}
     unique_urls: list[str] = []
@@ -206,14 +287,30 @@ def attach_linked_results(
             outcomes_by_row[row_index] = outcome
 
     for candidate in candidates:
-        aligned[candidate["row"]] = outcomes_by_row.get(candidate["row"], {"unchecked": "linked-page time budget was exhausted"})
-        if aligned[candidate["row"]].get("unchecked"):
+        row_index = candidate["row"]
+        base = outcomes_by_row.get(row_index, {"unchecked": "linked-page time budget was exhausted"})
+        outcome = _remembered_outcome(base, rows, row_index)
+        aligned[row_index] = outcome
+        if outcome.get("unchecked"):
             unchecked_time += 1
+        else:
+            outcomes[candidate["key"]] = {k: v for k, v in outcome.items() if k != "values"}
 
-    out = [item or {"unchecked": "linked page was not checked"} for item in aligned[:max_rows]]
+    coverage = _linked_coverage(aligned, row_count)
+    touched = [index for index, item in enumerate(aligned) if item is not None]
+    last_touched = max(touched, default=-1)
+    out = [item or {"unchecked": "linked page was not checked"} for item in aligned[:last_touched + 1]]
     notes = []
     if unchecked_beyond_limit:
-        notes.append(f"{unchecked_beyond_limit} returned rows were not checked because only the first {max_rows} are; narrow with where/sort/limit")
+        notes.append(f"{unchecked_beyond_limit} returned rows were not checked because only {max_rows} unchecked rows are scanned per read; continue the cursor")
     if unchecked_time:
         notes.append(f"{unchecked_time} returned rows were not checked because the linked-page time budget was exhausted")
-    return out, "; ".join(notes)
+    unverified = [index + 1 for index, item in enumerate(aligned[:row_count]) if item is None or "matches" not in item]
+    if len(unverified) == 1:
+        notes.append(f"row {unverified[0]} was not verified")
+    elif unverified:
+        notes.append(f"rows {_position_ranges(unverified)} were not verified")
+    note = "; ".join(notes)
+    if return_state:
+        return out, note, coverage, outcomes
+    return out, note

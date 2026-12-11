@@ -41,6 +41,27 @@ ITEM_A_HTML = """<!doctype html><title>Alpha</title><main><h1>Alpha</h1>
 ITEM_B_HTML = """<!doctype html><title>Beta</title><main><h1>Beta</h1>
 <p>The kit was prepaired at the factory before packing.</p></main>"""
 
+ORDER_ROWS_HTML = "\n".join(
+    "<tr>"
+    + (
+        f"<td><a href=\"/sales/order/view/order_id/{index}\">00000000{index}</a></td>"
+        if index <= 4 else
+        f"<td>00000000{index}</td>"
+    )
+    + f"<td>2024-01-0{index}</td>"
+    + (
+        f"<td><a href=\"/sales/order/reorder/order_id/{index}\">Reorder</a></td>"
+        if index <= 4 else
+        f"<td><a href=\"/sales/order/view/order_id/{index}\">View Order</a> "
+        f"<a href=\"/sales/order/reorder/order_id/{index}\">Reorder</a></td>"
+    )
+    + "</tr>"
+    for index in range(1, 9)
+)
+ORDERS_HTML = f"""<!doctype html><title>Orders</title><main><h1>Orders</h1>
+<table aria-label="Orders"><thead><tr><th>Order</th><th>Date</th><th>Actions</th></tr></thead>
+<tbody>{ORDER_ROWS_HTML}</tbody></table></main>"""
+
 
 PRODUCT_HTML = """<!doctype html><title>Boot Tray</title><main><h1>Boot Tray</h1>
 <form><label><input type="radio" name="c">Gray</label><label><input type="radio" name="c">Blue</label>
@@ -58,8 +79,19 @@ class FixtureHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         type(self).requests.append((self.command, self.path))
+        if self.path.startswith("/sales/order/view/order_id/"):
+            order_id = self.path.rsplit("/", 1)[-1]
+            detail = "needle part" if order_id == "3" else "ordinary replacement part"
+            body = f"<!doctype html><title>Order {order_id}</title><main><h1>Order {order_id}</h1><p>{detail}</p></main>".encode()
+            self.send_response(200)
+            self.send_header("content-type", "text/html; charset=utf-8")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         body_by_path = {
             "/": LIST_HTML,
+            "/orders": ORDERS_HTML,
             "/detail": DETAIL_HTML,
             "/item-a": ITEM_A_HTML,
             "/item-b": ITEM_B_HTML,
@@ -204,29 +236,115 @@ def test_linked_row_cap_keeps_alignment_and_reports_unchecked_rows():
     out = GrounderCore(adapter).read_rows("Products", linked="modular")
     data = out["data"]
     assert len(data["linked"]) == 20  # positional prefix of the rows; the note covers the rest
-    assert data["linked"][0] == {"matches": ["hit modular"]}
-    assert data["linked"][19] == {"matches": ["hit modular"]}
+    assert data["linked"][0]["matches"] == ["hit modular"]
+    assert data["linked"][0]["values"]
+    assert data["linked"][19]["matches"] == ["hit modular"]
+    assert data["linked_coverage"] == {
+        "returned": 21, "verified": 20, "matched": 20, "skipped": 0, "errors": 0, "unchecked": 1, "scan_complete": False,
+    }
     assert "1 returned rows were not checked" in data["linked_note"]
+    assert "row 21" in data["linked_note"]
     assert [url for call in adapter.fetched for url in call[0]] == [f"http://fixture.test/item-{index}" for index in range(20)]
 
 
-def test_linked_cursor_continuation_keeps_copyable_arguments():
-    from tests.test_round6_static_population import StaticScriptedAdapter, static_page_fixture
-
-    adapter = StaticScriptedAdapter(static_page_fixture(total=4))
+def test_linked_continuation_exists_when_the_parent_population_is_already_complete():
+    adapter = LinkedScriptedAdapter([linked_fixture_page(21)])
     core = GrounderCore(adapter)
     try:
-        first = core.read_rows("Products", columns=["title"], scope="traverse", max_pages=1, linked="modular", detail="full")
+        first = core.read_rows("Products", scope="traverse", linked="modular")
+        assert "error" not in first, first
+        assert first["data"]["coverage"]["complete"] is True
+        assert first["next"]
+        assert "remaining linked rows" in first["data"]["coverage_guidance"]["action"]
+        calls_before = len(adapter.fetched)
+        assert [url for call in adapter.fetched for url in call[0]] == [f"http://fixture.test/item-{index}" for index in range(20)]
+
+        second = core.read_rows("Products", scope="traverse", linked="modular", cursor=first["next"])
+        assert "error" not in second, second
+        assert adapter.fetched[calls_before][0] == ["http://fixture.test/item-20"]
+        assert second["data"]["linked_coverage"]["scan_complete"] is True
+        assert second["data"]["linked_coverage"]["verified"] == 21
+    finally:
+        core.close()
+
+
+def test_completed_population_cursor_rejects_changed_rows():
+    page = linked_fixture_page(21)
+    adapter = LinkedScriptedAdapter([page])
+    core = GrounderCore(adapter)
+    try:
+        first = core.read_rows("Products", scope="traverse", linked="modular")
+        assert first["next"]
+        page.collections[0].rows[0].cells[0].text = "Changed item"
+        resumed = core.read_rows("Products", scope="traverse", linked="modular", cursor=first["next"])
+        assert resumed["error"]["code"] == "invalid_cursor"
+    finally:
+        core.close()
+
+
+def test_linked_continuations_cover_rows_beyond_the_receipt_link_cap():
+    adapter = LinkedScriptedAdapter([linked_fixture_page(55)])
+    core = GrounderCore(adapter)
+    try:
+        cursor = None
+        outcome = None
+        for _step in range(3):
+            kwargs = {"scope": "traverse", "linked": "modular"}
+            if cursor:
+                kwargs["cursor"] = cursor
+            outcome = core.read_rows("Products", **kwargs)
+            assert "error" not in outcome, outcome
+            cursor = outcome.get("next")
+        assert outcome is not None
+        assert outcome["data"]["linked_coverage"]["verified"] == 55
+        assert outcome["data"]["linked_coverage"]["scan_complete"] is True
+        fetched = [url for call in adapter.fetched for url in call[0]]
+        assert fetched[-1] == "http://fixture.test/item-54"
+        assert len(set(fetched)) == 55
+    finally:
+        core.close()
+
+
+def test_linked_cursor_resumes_detail_scans_without_refetching_checked_rows():
+    from tests.test_round6_static_population import StaticScriptedAdapter, static_page_fixture
+
+    class LinkedStaticAdapter(StaticScriptedAdapter):
+        def __init__(self, page):
+            super().__init__(page)
+            self.linked_fetched = []
+
+        def fetch_static_collections(self, surface, urls, **kwargs):
+            out = super().fetch_static_collections(surface, urls, **kwargs)
+            for item in out:
+                for collection in item.get("collections") or []:
+                    for raw_row in collection.get("rows") or []:
+                        if raw_row.get("cells"):
+                            raw_row["cells"][0]["href"] = f"/detail-{raw_row['key']}"
+            return out
+
+        def fetch_linked_text(self, surface, urls, terms, **kwargs):
+            self.linked_fetched.append(list(urls))
+            return [{"ok": True, "url": url, "matches": ["hit modular"]} for url in urls]
+
+    page = static_page_fixture(total=4)
+    page.collections[0].rows[0].cells[0].href = "/detail-p1-0"
+    adapter = LinkedStaticAdapter(page)
+    core = GrounderCore(adapter)
+    try:
+        first = core.read_rows("Products", columns=["title"], scope="traverse", max_pages=1, linked="modular")
         assert "error" not in first, first
         assert first["next"]
         guidance = first["data"]["coverage_guidance"]["next_call"]["arguments"]
         assert guidance["linked"] == "modular"
+        assert adapter.linked_fetched == [["https://shop.test/detail-p1-0"]]
+
         second = core.read_rows(
-            "Products", columns=["title"], scope="traverse", max_pages=1, cursor=first["next"], linked="modular", detail="full",
+            "Products", columns=["title"], scope="traverse", max_pages=1, cursor=first["next"], linked="modular",
         )
         assert "error" not in second, second
         assert second["data"]["coverage"]["seen"] >= 2
         assert len(second["data"]["linked"]) == len(second["data"]["rows"])
+        assert adapter.linked_fetched[-1] == ["https://shop.test/detail-p2-0"]
     finally:
         core.close()
 
@@ -336,7 +454,8 @@ def test_linked_time_budget_marks_unstarted_rows_unchecked():
         SlowAdapter(), "s-1", page, merged, [[row.cells[0].text] for row in merged.rows], row_keys, links, "modular",
         time_budget_seconds=0.3,
     )
-    assert linked[:5] == [{"matches": ["hit"]}] * 5
+    assert [item["matches"] for item in linked[:5]] == [["hit"]] * 5
+    assert all(item["values"] for item in linked[:5])
     assert all("unchecked" in item for item in linked[5:])
     assert "15 returned rows were not checked" in note
 
@@ -388,6 +507,8 @@ def test_slow_linked_pages_get_time_to_answer():
     ("http://x.test/sales/order/reorder/id/3", "Order 3", True),
     ("http://x.test/row/3", "Remove", True),
     ("http://x.test/sales/order/view/order_id/3", "000000123", False),
+    ("http://x.test/sales/order/view/order_id/3", "View Order Reorder", False),
+    ("http://x.test/sales/order/reorder/order_id/3", "View Order Reorder", True),
     ("http://x.test/heat-transfer-paper-for-dark-cotton-shirts.html", "Heat Transfer Paper for Dark Cotton Shirts", False),
     ("http://x.test/stain-remover-that-helps-remove-ink.html", "Stain Remover That Helps Remove Ink", False),
 ])
@@ -397,7 +518,55 @@ def test_action_like_links_are_recognized_without_blocking_items(href, label, ex
     assert action_like_link(href, label) is expected
 
 
-def test_linkable_rows_mention_the_one_call_page_search_until_it_is_used():
+def test_plain_row_reads_do_not_advertise_a_linked_search_hint():
     core = GrounderCore(LinkedScriptedAdapter([linked_fixture_page(3)]))
-    assert "linked='text'" in core.read_rows("Products")["data"]["link_hint"]
+    assert "link_hint" not in core.read_rows("Products")["data"]
     assert "link_hint" not in core.read_rows("Products", linked="modular")["data"]
+
+
+def test_linked_read_prefers_the_detail_link_over_an_action_link(web_core, fixture_server):
+    base, requests = fixture_server
+    opened = web_core.open(f"{base}/orders")
+    assert "error" not in opened, opened
+
+    out = web_core.read_rows("Orders", linked="needle")
+    assert "error" not in out, out
+    assert len(out["data"]["linked"]) == 8
+    assert not any("skipped" in item for item in out["data"]["linked"])
+    assert out["data"]["linked"][2]["matches"]
+    assert any("2024-01-03" in str(value) for value in out["data"]["linked"][2]["values"])
+    assert "/sales/order/view/order_id/3" in {path for _method, path in requests}
+    assert "/sales/order/view/order_id/7" in {path for _method, path in requests}
+    assert not any(path.startswith("/sales/order/reorder/") for _method, path in requests)
+
+
+def test_repeated_detail_navigation_surfaces_the_linked_read_once_useful(web_core, fixture_server):
+    base, _requests = fixture_server
+    assert "error" not in web_core.open(f"{base}/orders")
+    first = web_core.open(f"{base}/sales/order/view/order_id/1", detail="compact")
+    assert "error" not in first, first
+    first_next = first.get("next") or {}
+    assert first_next.get("arguments", {}).get("linked") is None
+
+    second = web_core.open(f"{base}/sales/order/view/order_id/2", detail="compact")
+    assert "error" not in second, second
+    assert second["next"] == {
+        "tool": "read_rows",
+        "arguments": {"collection": "Orders", "scope": "traverse", "linked": "<text>"},
+    }
+
+    arguments = dict(second["next"]["arguments"])
+    arguments["linked"] = "needle"
+    collection = arguments.pop("collection")
+    found = web_core.read_rows(collection, **arguments)
+    assert "error" not in found, found
+    assert found["data"]["linked"][2]["matches"]
+
+
+def test_plain_listing_read_makes_no_linked_detail_requests(web_core, fixture_server):
+    base, requests = fixture_server
+    assert "error" not in web_core.open(f"{base}/orders")
+    requests.clear()
+    out = web_core.read_rows("Orders")
+    assert "error" not in out, out
+    assert not any(path.startswith("/sales/order/") for _method, path in requests)

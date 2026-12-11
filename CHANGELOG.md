@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Make linked detail-page checks resumable and honest: row links prefer detail targets over action columns, matched rows carry their source values, partial linked coverage names unchecked rows, and compact partial catalog reads include copyable continuation guidance.
+
 ## 0.1.0b2 - 2026-12-11
 
 - Chromium downloads itself on first use, so adding the MCP server is the only install step. A slow download returns a retryable `browser_downloading` error; `TINY_GROUNDER_SKIP_BROWSER_DOWNLOAD=1` turns it off.

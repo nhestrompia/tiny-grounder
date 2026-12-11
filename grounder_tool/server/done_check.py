@@ -15,7 +15,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import urldefrag, urlparse
 
-from grounder.records import Page
+from grounder.records import Collection, Page
 from grounder_tool.server.refs import SurfaceState
 from grounder_tool.server.semantic import active_view_state, canonical_navigation_hint, infer_breadcrumb, navigation_collection, navigation_edges, view_control_state
 
@@ -402,9 +402,9 @@ def _dedupe_entries(entries: list[EvidenceEntry]) -> list[EvidenceEntry]:
 LISTING_MIN_ROWS = 8
 
 
-def _has_primary_row_collection(page: Page) -> bool:
-    """Whether a page reads as a listing. Detail pages also carry small spec tables and related-item strips,
-    so a listing needs a pager, a larger known population, or a full set of rows."""
+def _primary_row_collection(page: Page) -> Collection | None:
+    """The main listing collection, or None when a page reads as a detail/specification page."""
+    candidates = []
     for collection in page.collections:
         if collection.kind not in {"table", "grid", "cards", "list"} or navigation_collection(collection):
             continue
@@ -412,8 +412,14 @@ def _has_primary_row_collection(page: Page) -> bool:
         known = max(len(collection.rows), total if isinstance(total, int) and not isinstance(total, bool) else 0)
         pager = collection.pager or {}
         if pager.get("next_ref") is not None or pager.get("prev_ref") is not None or known >= LISTING_MIN_ROWS:
-            return True
-    return False
+            candidates.append(collection)
+    return max(candidates, key=lambda collection: len(collection.rows), default=None)
+
+
+def _has_primary_row_collection(page: Page) -> bool:
+    """Whether a page reads as a listing. Detail pages also carry small spec tables and related-item strips,
+    so a listing needs a pager, a larger known population, or a full set of rows."""
+    return _primary_row_collection(page) is not None
 
 
 class DetailNavigationTracker:
@@ -449,8 +455,14 @@ class DetailNavigationTracker:
         origin = self._origin(page.url)
         if not origin:
             return
-        if _has_primary_row_collection(page):
-            self.trails[origin] = {"details": OrderedDict(), "returned": False, "current": ""}
+        collection = _primary_row_collection(page)
+        if collection is not None:
+            self.trails[origin] = {
+                "details": OrderedDict(),
+                "returned": False,
+                "current": "",
+                "collection": {"name": collection.label or collection.id, "id": collection.id},
+            }
             self.trails.move_to_end(origin)
             self._bound()
             return
@@ -469,6 +481,17 @@ class DetailNavigationTracker:
         trail["current"] = key
         self.trails.move_to_end(origin)
         self._bound()
+
+    def repeated_detail_source(self, page: Page | None) -> dict[str, str] | None:
+        if page is None or not page.url:
+            return None
+        origin = self._origin(page.url)
+        trail = self.trails.get(origin) if origin else None
+        if not trail or len(trail.get("details") or {}) < 2:
+            return None
+        collection = trail.get("collection") if isinstance(trail.get("collection"), dict) else {}
+        name = str(collection.get("name") or "")
+        return {"collection": name} if name else None
 
     def final_detail_mismatch(self, page: Page | None) -> dict[str, Any] | None:
         if page is None or not page.url:
