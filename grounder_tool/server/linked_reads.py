@@ -65,18 +65,107 @@ def _origin(url: str) -> tuple[str, str, int | None]:
     return parsed.scheme, parsed.hostname or "", parsed.port
 
 
-def _primary_link_cell(row: Any, columns: list[dict[str, Any]]) -> Any:
-    linked = [cell for cell in row.cells if cell.href]
-    if not linked:
-        return None
-    labels = {column.get("id"): canonical_label(str(column.get("label") or column.get("id") or "")) for column in columns}
-    non_action = [
-        cell for cell in linked
-        if "action" not in labels.get(cell.column, "") and "operations" not in labels.get(cell.column, "")
-    ]
-    candidates = non_action or linked
-    title = next((cell for cell in candidates if cell.column == "title"), None)
-    return title or candidates[0]
+def row_link_candidates(
+    row: Any,
+    columns: list[dict[str, Any]],
+    *,
+    page: Page | None = None,
+    page_url: str = "",
+    safety_policy: SafetyPolicy | None = None,
+) -> list[dict[str, Any]]:
+    """All link targets in one row, in document order, with per-link action classification.
+
+    Row cells expose only their first href. Live rows additionally retain every row element ref, and
+    static rows retain a small per-cell ``state.links`` list. Considering all candidates lets a safe
+    detail link win even when an unsafe action link occurs first in the same cell.
+    """
+    if row is None:
+        return []
+    base_url = page_url or (getattr(page, "url", "") if page is not None else "")
+    cells = list(getattr(row, "cells", []) or [])
+    cell_by_ref = {getattr(cell, "ref", None): cell for cell in cells if getattr(cell, "ref", None) is not None}
+    candidates: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def add(raw_href: Any, label: Any = "", *, cell: Any = None, element: Any = None) -> None:
+        href_text = str(raw_href or "").strip()
+        if not href_text:
+            return
+        absolute = urljoin(base_url, href_text) if base_url else href_text
+        if (absolute, href_text) in seen:
+            return
+        seen.add((absolute, href_text))
+        text = str(label or "").strip()
+        if not text and cell is not None:
+            text = str(getattr(cell, "text", "") or "").strip()
+        column = str(getattr(cell, "column", "") or "") if cell is not None else ""
+        candidates.append({
+            "href": absolute,
+            "label": text,
+            "cell": cell,
+            "column": column,
+            "element": element,
+            "action": action_like_link(absolute, text, safety_policy),
+            "position": len(candidates),
+        })
+
+    if page is not None:
+        elements = {element.id: element for element in getattr(page, "elements", []) or []}
+        for ref in getattr(row, "actions", []) or []:
+            element = elements.get(ref)
+            if element is not None and getattr(element, "href", ""):
+                add(element.href, element.text, cell=cell_by_ref.get(ref), element=element)
+
+    for cell in cells:
+        state = getattr(cell, "state", None)
+        if isinstance(state, dict) and isinstance(state.get("links"), list):
+            cell_href = str(getattr(cell, "href", "") or "")
+            state_links = [item for item in state["links"] if isinstance(item, dict)]
+            state_links.sort(key=lambda item: 0 if cell_href and str(item.get("href") or "") == cell_href else 1)
+            for item in state_links:
+                add(item.get("href"), item.get("text") or item.get("label"), cell=cell)
+        if getattr(cell, "href", ""):
+            add(cell.href, getattr(cell, "text", ""), cell=cell)
+    return candidates
+
+
+def select_row_link(
+    row: Any,
+    columns: list[dict[str, Any]],
+    *,
+    page: Page | None = None,
+    page_url: str = "",
+    safety_policy: SafetyPolicy | None = None,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """Choose the safest, most detail-like row link; return it plus every candidate for diagnostics."""
+    candidates = row_link_candidates(row, columns, page=page, page_url=page_url, safety_policy=safety_policy)
+    safe = [candidate for candidate in candidates if not candidate["action"]]
+    if not safe:
+        return None, candidates
+
+    labels = {
+        str(column.get("id") or ""): canonical_label(str(column.get("label") or column.get("id") or ""))
+        for column in columns
+    }
+
+    def is_action_column(candidate: dict[str, Any]) -> bool:
+        label = labels.get(candidate.get("column") or "", "")
+        return "action" in label or "operations" in label
+
+    def is_detail_label(candidate: dict[str, Any]) -> bool:
+        words = canonical_label(candidate.get("label") or "").split()
+        return bool({"view", "detail", "details"}.intersection(words))
+
+    for candidate in safe:
+        if is_detail_label(candidate):
+            return candidate, candidates
+    for candidate in safe:
+        if candidate.get("column") == "title":
+            return candidate, candidates
+    for candidate in safe:
+        if candidate.get("column") and not is_action_column(candidate):
+            return candidate, candidates
+    return safe[0], candidates
 
 
 def _names_action(text: str) -> bool:
@@ -87,23 +176,15 @@ def _names_action(text: str) -> bool:
     return bool(_ACTION_VERBS.intersection(words) or _ACTION_PHRASE_RE.search(" ".join(words)))
 
 
-def _composite_navigation_label(text: str) -> bool:
-    """Whether concatenated row-cell text mixes a view link with a separate action link."""
-    spaced = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", text)
-    words = canonical_label(re.sub(r"[-_.+%]", " ", spaced)).split()
-    return bool({"view", "detail", "details"}.intersection(words) and _ACTION_VERBS.intersection(words))
-
-
 def action_like_link(href: str, label: str, safety_policy: SafetyPolicy | None = None) -> bool:
     """Whether a row link looks like it performs an action, so a background GET could change something."""
     parsed = urlparse(href)
     pieces = [*parsed.path.split("/"), *re.split(r"[&=;]", parsed.query)]
-    label_is_action = _names_action(label) and not _composite_navigation_label(label)
+    label_is_action = _names_action(label)
     if label_is_action or any(_names_action(piece) for piece in pieces):
         return True
     extra = safety_policy.additional_rules if safety_policy is not None else ()
     return any("web" in rule.surfaces and rule.matches(f"{label} {href}") for rule in extra)
-
 
 def _error_text(item: dict[str, Any]) -> str:
     status = item.get("status")
@@ -214,21 +295,46 @@ def attach_linked_results(
             aligned[index] = outcome
             continue
         row = rows_by_key.get(key)
-        cell = _primary_link_cell(row, merged.columns or []) if row is not None else None
-        href = links.get(key) or str(getattr(cell, "href", "") or "")
-        if not href or row is None:
+        choice, row_candidates = select_row_link(
+            row,
+            merged.columns or [],
+            page=page,
+            page_url=page.url,
+            safety_policy=safety_policy,
+        ) if row is not None else (None, [])
+        fallback = links.get(key)
+        if fallback:
+            fallback_absolute = urljoin(page.url, fallback)
+            if not any(candidate["href"] == fallback_absolute for candidate in row_candidates):
+                fallback_candidate = {
+                    "href": fallback_absolute,
+                    "label": "",
+                    "cell": None,
+                    "column": "",
+                    "element": None,
+                    "action": action_like_link(fallback_absolute, "", safety_policy),
+                    "position": len(row_candidates),
+                }
+                row_candidates.append(fallback_candidate)
+                if choice is None and not fallback_candidate["action"]:
+                    choice = fallback_candidate
+        if row is None or not row_candidates:
             outcome = {"skipped": "row has no linked page"}
             aligned[index] = outcome
             outcomes[key] = {k: v for k, v in outcome.items() if k != "values"}
             continue
-        absolute = urljoin(page.url, href)
+        if choice is None:
+            outcome = {"skipped": "action-like link not fetched"}
+            aligned[index] = outcome
+            outcomes[key] = {k: v for k, v in outcome.items() if k != "values"}
+            continue
+        absolute = choice["href"]
         if _origin(absolute) != _origin(page.url):
             outcome = {"skipped": "cross-origin link not fetched"}
             aligned[index] = outcome
             outcomes[key] = {k: v for k, v in outcome.items() if k != "values"}
             continue
-        label = str(getattr(cell, "text", "") or "")
-        if action_like_link(absolute, label, safety_policy):
+        if choice.get("action") or action_like_link(absolute, str(choice.get("label") or ""), safety_policy):
             outcome = {"skipped": "action-like link not fetched"}
             aligned[index] = outcome
             outcomes[key] = {k: v for k, v in outcome.items() if k != "values"}

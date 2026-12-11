@@ -7,7 +7,7 @@ import json
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from grounder.records import Collection, Page, Row
@@ -117,11 +117,11 @@ def find_collection(page: Page, collection_name: str) -> Collection:
     return collection
 
 
-def canonical_query(collection: str, columns, where, group_by, measures, sort, limit, scope, sql: str | None = None) -> str:
+def canonical_query(collection: str, columns, where, group_by, measures, sort, limit, scope, sql: str | None = None, linked: str | None = None) -> str:
     payload = {
         "collection": collection, "columns": columns or [], "where": where or [],
         "group_by": group_by or [], "measures": measures or [], "sort": sort or [],
-        "limit": limit, "scope": scope, "sql": sql or "",
+        "limit": limit, "scope": scope, "sql": sql or "", "linked": linked or "",
     }
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
 
@@ -339,6 +339,7 @@ class TraversalProgress:
     last_page_fingerprint: str = ""
     last_page_content_fingerprint: str = ""
     last_resume_boundary: bool = False
+    page_row_counts: list[int] = field(default_factory=list)
 
     @classmethod
     def initial(cls, collection_name: str, cursor_state: dict[str, Any] | None) -> "TraversalProgress":
@@ -351,7 +352,10 @@ class TraversalProgress:
                 rows_by_key[(row.key_quality, row.key)] = row
             fingerprints.update(str(item) for item in cursor_state.get("content_fingerprints", []))
             offset = int(cursor_state.get("next_page_ordinal", 0))
-        return cls(rows_by_key, fingerprints, offset, [], collection_name)
+        progress = cls(rows_by_key, fingerprints, offset, [], collection_name)
+        if cursor_state:
+            progress.page_row_counts = [int(item) for item in cursor_state.get("page_row_counts", []) if isinstance(item, int) and item >= 0]
+        return progress
 
 
 def _collection_locator(reference: Collection, collection_name: str, semantic_name: str) -> Callable[[Page], Collection]:
@@ -506,9 +510,11 @@ def _merge_collection_page(
 
 def _merge_rows_on_page(collection: Collection, progress: TraversalProgress, content_fp: str) -> None:
     ordinal = progress.page_ordinal_offset + progress.pages_seen + 1
+    before = len(progress.rows_by_key)
     for source_row in collection.rows:
         row = merge_row(source_row, ordinal)
         progress.rows_by_key.setdefault((row.key_quality, row.key), row)
+    progress.page_row_counts.append(len(progress.rows_by_key) - before)
     progress.pages_seen += 1
     progress.content_fingerprints_seen.add(content_fp)
 
@@ -613,6 +619,7 @@ def _traversal_result(
         "_last_page_content_fingerprint": progress.last_page_content_fingerprint,
         "_content_fingerprints": sorted(progress.content_fingerprints_seen),
         "_next_page_ordinal": progress.page_ordinal_offset + progress.pages_seen,
+        "_page_row_counts": list(progress.page_row_counts),
     }
     merged = Collection(
         id=collection_name,

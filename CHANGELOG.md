@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Make linked detail-page checks resumable and honest: row links prefer detail targets over action columns, matched rows carry their source values, partial linked coverage names unchecked rows, and compact partial catalog reads include copyable continuation guidance.
+- Make linked detail-page checks resumable and honest: row links prefer detail targets over action columns, matched rows carry their source values, partial coverage names unchecked rows, and partial catalog reads report match density with copyable continuation guidance.
 
 ## 0.1.0b2 - 2026-12-11
 

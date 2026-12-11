@@ -487,6 +487,19 @@ class SnapshotOperationsMixin:
         label = receipt_label(heading, 80)
         return {"heading": label} if label else {}
 
+    def _linked_detail_next_call(self, state: SurfaceState, page: Page) -> dict[str, Any] | None:
+        detail_source = self._detail_navigation.repeated_detail_source(page)
+        if detail_source is None:
+            return None
+        collection_name = detail_source["collection"]
+        if unique_collection_source(state, collection_name, current_url=page.url) is None:
+            return None
+        self._detail_navigation.consume_scan_hint(page)
+        return {
+            "tool": "read_rows",
+            "arguments": {"collection": collection_name, "scope": "traverse", "linked": "<text>"},
+        }
+
     def _open_receipt(self, state: SurfaceState, result: NavigationResult, destination: Destination, view_request: Any) -> dict[str, Any]:
         page = result.page
         edges = navigation_edges(page, state)
@@ -538,14 +551,9 @@ class SnapshotOperationsMixin:
             **({"form": form_controls} if form_controls else {}),
         }
         self._detail_navigation.observe(page)
-        detail_source = self._detail_navigation.repeated_detail_source(page)
-        if detail_source is not None:
-            collection_name = detail_source["collection"]
-            if unique_collection_source(state, collection_name, current_url=page.url) is not None:
-                data["next_call"] = {
-                    "tool": "read_rows",
-                    "arguments": {"collection": collection_name, "scope": "traverse", "linked": "<text>"},
-                }
+        linked_next = self._linked_detail_next_call(state, page)
+        if linked_next is not None:
+            data["next_call"] = linked_next
         if http_error:
             data["http_status"] = response_status
             data["error"] = f"HTTP {response_status}"
@@ -760,6 +768,11 @@ class SnapshotOperationsMixin:
             out["data"]["interpreted_as"] = [*notes, *out["data"].get("interpreted_as", [])]
         if detail_value == "compact":
             out["data"] = compact_act_receipt(out["data"])
+        state = self.states.get(str(out.get("surface") or ""))
+        if state is not None and state.page is not None and out.get("next") is None:
+            linked_next = self._linked_detail_next_call(state, state.page)
+            if linked_next is not None:
+                out["next"] = linked_next
         return out
 
     def _sibling_tool_action(self, action: dict[str, Any]) -> dict[str, Any] | None:

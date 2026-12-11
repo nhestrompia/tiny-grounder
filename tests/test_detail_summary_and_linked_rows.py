@@ -44,16 +44,21 @@ ITEM_B_HTML = """<!doctype html><title>Beta</title><main><h1>Beta</h1>
 ORDER_ROWS_HTML = "\n".join(
     "<tr>"
     + (
-        f"<td><a href=\"/sales/order/view/order_id/{index}\">00000000{index}</a></td>"
+        f"<td><a href=\"/orders/view/{index}\">00000000{index}</a></td>"
         if index <= 4 else
         f"<td>00000000{index}</td>"
     )
     + f"<td>2024-01-0{index}</td>"
     + (
-        f"<td><a href=\"/sales/order/reorder/order_id/{index}\">Reorder</a></td>"
+        f"<td><a href=\"/orders/reorder/{index}\">Reorder</a></td>"
         if index <= 4 else
-        f"<td><a href=\"/sales/order/view/order_id/{index}\">View Order</a> "
-        f"<a href=\"/sales/order/reorder/order_id/{index}\">Reorder</a></td>"
+        (
+            f"<td><a href=\"/orders/reorder/{index}\">Reorder</a> "
+            f"<a href=\"/orders/view/{index}\">View Order</a></td>"
+            if index <= 6 else
+            f"<td><a href=\"/orders/view/{index}\">View Order</a> "
+            f"<a href=\"/orders/reorder/{index}\">Reorder</a></td>"
+        )
     )
     + "</tr>"
     for index in range(1, 9)
@@ -61,6 +66,13 @@ ORDER_ROWS_HTML = "\n".join(
 ORDERS_HTML = f"""<!doctype html><title>Orders</title><main><h1>Orders</h1>
 <table aria-label="Orders"><thead><tr><th>Order</th><th>Date</th><th>Actions</th></tr></thead>
 <tbody>{ORDER_ROWS_HTML}</tbody></table></main>"""
+
+MIXED_ORDERS_HTML = """<!doctype html><title>Orders</title><main><h1>Orders</h1>
+<table aria-label="Orders"><thead><tr><th>Order</th><th>Date</th><th>Actions</th></tr></thead><tbody>
+<tr><td>000000011</td><td>2024-02-01</td><td><a href="/orders/reorder/11">Reorder</a> <a href="/orders/view/11">View Order</a></td></tr>
+<tr><td>000000012</td><td>2024-02-02</td><td><a href="/orders/reorder/12">Reorder</a></td></tr>
+<tr><td>000000013</td><td>2024-02-03</td><td></td></tr>
+</tbody></table></main>"""
 
 
 PRODUCT_HTML = """<!doctype html><title>Boot Tray</title><main><h1>Boot Tray</h1>
@@ -79,7 +91,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         type(self).requests.append((self.command, self.path))
-        if self.path.startswith("/sales/order/view/order_id/"):
+        if self.path.startswith("/orders/view/"):
             order_id = self.path.rsplit("/", 1)[-1]
             detail = "needle part" if order_id == "3" else "ordinary replacement part"
             body = f"<!doctype html><title>Order {order_id}</title><main><h1>Order {order_id}</h1><p>{detail}</p></main>".encode()
@@ -92,12 +104,15 @@ class FixtureHandler(BaseHTTPRequestHandler):
         body_by_path = {
             "/": LIST_HTML,
             "/orders": ORDERS_HTML,
+            "/mixed-orders": MIXED_ORDERS_HTML,
             "/detail": DETAIL_HTML,
             "/item-a": ITEM_A_HTML,
             "/item-b": ITEM_B_HTML,
             "/remove-c": "<!doctype html><title>action</title>",
             "/missing": "missing",
             "/product": PRODUCT_HTML,
+            "/outside/1": "<!doctype html><title>Outside 1</title><main><h1>Outside 1</h1></main>",
+            "/outside/2": "<!doctype html><title>Outside 2</title><main><h1>Outside 2</h1></main>",
         }
         body = body_by_path.get(self.path, "missing").encode()
         self.send_response(404 if self.path == "/missing" else 200)
@@ -276,6 +291,20 @@ def test_completed_population_cursor_rejects_changed_rows():
         first = core.read_rows("Products", scope="traverse", linked="modular")
         assert first["next"]
         page.collections[0].rows[0].cells[0].text = "Changed item"
+        resumed = core.read_rows("Products", scope="traverse", linked="modular", cursor=first["next"])
+        assert resumed["error"]["code"] == "invalid_cursor"
+    finally:
+        core.close()
+
+
+def test_completed_population_cursor_rejects_a_changed_total():
+    page = linked_fixture_page(21)
+    adapter = LinkedScriptedAdapter([page])
+    core = GrounderCore(adapter)
+    try:
+        first = core.read_rows("Products", scope="traverse", linked="modular")
+        assert first["next"]
+        page.collections[0].coverage["total"] = 22
         resumed = core.read_rows("Products", scope="traverse", linked="modular", cursor=first["next"])
         assert resumed["error"]["code"] == "invalid_cursor"
     finally:
@@ -504,11 +533,11 @@ def test_slow_linked_pages_get_time_to_answer():
     ("http://x.test/cart/add/id/3", "Lamp", True),
     ("http://x.test/post/deleteItem/3", "Post", True),
     ("http://x.test/list?action=archive&id=2", "Row", True),
-    ("http://x.test/sales/order/reorder/id/3", "Order 3", True),
+    ("http://x.test/orders/reorder/3", "Order 3", True),
     ("http://x.test/row/3", "Remove", True),
-    ("http://x.test/sales/order/view/order_id/3", "000000123", False),
-    ("http://x.test/sales/order/view/order_id/3", "View Order Reorder", False),
-    ("http://x.test/sales/order/reorder/order_id/3", "View Order Reorder", True),
+    ("http://x.test/orders/view/3", "000000123", False),
+    ("http://x.test/orders/view/3", "View Order Reorder", True),
+    ("http://x.test/orders/reorder/3", "View Order Reorder", True),
     ("http://x.test/heat-transfer-paper-for-dark-cotton-shirts.html", "Heat Transfer Paper for Dark Cotton Shirts", False),
     ("http://x.test/stain-remover-that-helps-remove-ink.html", "Stain Remover That Helps Remove Ink", False),
 ])
@@ -535,25 +564,44 @@ def test_linked_read_prefers_the_detail_link_over_an_action_link(web_core, fixtu
     assert not any("skipped" in item for item in out["data"]["linked"])
     assert out["data"]["linked"][2]["matches"]
     assert any("2024-01-03" in str(value) for value in out["data"]["linked"][2]["values"])
-    assert "/sales/order/view/order_id/3" in {path for _method, path in requests}
-    assert "/sales/order/view/order_id/7" in {path for _method, path in requests}
-    assert not any(path.startswith("/sales/order/reorder/") for _method, path in requests)
+    assert "/orders/view/3" in {path for _method, path in requests}
+    assert "/orders/view/7" in {path for _method, path in requests}
+    assert not any(path.startswith("/orders/reorder/") for _method, path in requests)
+
+
+def test_linked_read_skips_rows_with_only_action_links(web_core, fixture_server):
+    base, requests = fixture_server
+    opened = web_core.open(f"{base}/mixed-orders")
+    assert "error" not in opened, opened
+
+    out = web_core.read_rows("Orders", linked="ordinary")
+    assert "error" not in out, out
+    first, second, third = out["data"]["linked"]
+    assert first["matches"]
+    assert second == {"skipped": "action-like link not fetched"}
+    assert third == {"skipped": "row has no linked page"}
+    assert "/orders/view/11" in {path for _method, path in requests}
+    assert not any(path.startswith("/orders/reorder/") for _method, path in requests)
+
 
 
 def test_repeated_detail_navigation_surfaces_the_linked_read_once_useful(web_core, fixture_server):
     base, _requests = fixture_server
     assert "error" not in web_core.open(f"{base}/orders")
-    first = web_core.open(f"{base}/sales/order/view/order_id/1", detail="compact")
+    first = web_core.open(f"{base}/orders/view/1", detail="compact")
     assert "error" not in first, first
     first_next = first.get("next") or {}
     assert first_next.get("arguments", {}).get("linked") is None
 
-    second = web_core.open(f"{base}/sales/order/view/order_id/2", detail="compact")
+    second = web_core.open(f"{base}/orders/view/2", detail="compact")
     assert "error" not in second, second
     assert second["next"] == {
         "tool": "read_rows",
         "arguments": {"collection": "Orders", "scope": "traverse", "linked": "<text>"},
     }
+    third = web_core.open(f"{base}/orders/view/3", detail="compact")
+    assert "error" not in third, third
+    assert not (third.get("next") or {}).get("arguments", {}).get("linked")
 
     arguments = dict(second["next"]["arguments"])
     arguments["linked"] = "needle"
@@ -563,10 +611,66 @@ def test_repeated_detail_navigation_surfaces_the_linked_read_once_useful(web_cor
     assert found["data"]["linked"][2]["matches"]
 
 
+def test_linked_hint_survives_returning_to_the_listing_between_detail_clicks(web_core, fixture_server):
+    base, _requests = fixture_server
+    assert "error" not in web_core.open(f"{base}/orders")
+
+    def ref_for(href: str) -> str:
+        snap = web_core.snapshot(budget=2500)
+        assert "error" not in snap, snap
+        for control in snap["data"].get("other_controls", []):
+            if control.get("href") == href:
+                return control["ref"]
+        raise AssertionError(f"missing ref for {href}")
+
+    first = web_core.act({"op": "click", "ref": ref_for("/orders/view/1")}, detail="compact")
+    assert "error" not in first, first
+    assert not (first.get("next") or {}).get("arguments", {}).get("linked")
+
+    assert "error" not in web_core.open(f"{base}/orders")
+    second = web_core.act({"op": "click", "ref": ref_for("/orders/view/2")}, detail="compact")
+    assert "error" not in second, second
+    assert second["next"] == {
+        "tool": "read_rows",
+        "arguments": {"collection": "Orders", "scope": "traverse", "linked": "<text>"},
+    }
+
+
+def test_detail_hint_requires_detail_link_evidence_in_the_listing():
+    from dataclasses import replace
+
+    from grounder_tool.server.done_check import DetailNavigationTracker
+
+    listing = linked_fixture_page(8)
+    for row in listing.collections[0].rows:
+        row.cells[0].href = ""
+    tracker = DetailNavigationTracker()
+    tracker.observe(listing)
+    detail = None
+    for index in (1, 2):
+        detail = replace(
+            listing,
+            url=f"http://fixture.test/item-{index}",
+            title=f"Item {index}",
+            collections=[],
+        )
+        tracker.observe(detail)
+    assert tracker.repeated_detail_source(detail) is None
+
+
+def test_detail_pages_absent_from_the_listing_do_not_surface_the_linked_hint(web_core, fixture_server):
+    base, _requests = fixture_server
+    assert "error" not in web_core.open(f"{base}/orders")
+    assert "error" not in web_core.open(f"{base}/outside/1", detail="compact")
+    second = web_core.open(f"{base}/outside/2", detail="compact")
+    assert "error" not in second, second
+    assert not (second.get("next") or {}).get("arguments", {}).get("linked")
+
+
 def test_plain_listing_read_makes_no_linked_detail_requests(web_core, fixture_server):
     base, requests = fixture_server
     assert "error" not in web_core.open(f"{base}/orders")
     requests.clear()
     out = web_core.read_rows("Orders")
     assert "error" not in out, out
-    assert not any(path.startswith("/sales/order/") for _method, path in requests)
+    assert not any(path.startswith("/orders/") for _method, path in requests)

@@ -13,7 +13,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
-from urllib.parse import urldefrag, urlparse
+from urllib.parse import urldefrag, urljoin, urlparse
 
 from grounder.records import Collection, Page
 from grounder_tool.server.refs import SurfaceState
@@ -449,6 +449,30 @@ class DetailNavigationTracker:
         if page is not None and _has_primary_row_collection(page):
             self.observe(page)
 
+    @staticmethod
+    def _listing_links(page: Page, collection: Collection, *, limit: int = 1000) -> set[str]:
+        links: set[str] = set()
+        elements = {element.id: element for element in page.elements or []}
+
+        def add(raw_href: Any) -> None:
+            href = str(raw_href or "").strip()
+            if href and len(links) < limit:
+                links.add(urldefrag(urljoin(page.url, href))[0])
+
+        for row in collection.rows or []:
+            for cell in row.cells or []:
+                add(getattr(cell, "href", ""))
+                state = getattr(cell, "state", None)
+                if isinstance(state, dict) and isinstance(state.get("links"), list):
+                    for item in state["links"]:
+                        if isinstance(item, dict):
+                            add(item.get("href"))
+            for ref in row.actions or []:
+                element = elements.get(ref)
+                if element is not None:
+                    add(getattr(element, "href", ""))
+        return links
+
     def observe(self, page: Page | None) -> None:
         if page is None or not page.url:
             return
@@ -457,12 +481,40 @@ class DetailNavigationTracker:
             return
         collection = _primary_row_collection(page)
         if collection is not None:
-            self.trails[origin] = {
-                "details": OrderedDict(),
-                "returned": False,
-                "current": "",
-                "collection": {"name": collection.label or collection.id, "id": collection.id},
+            source = {
+                "name": collection.label or collection.id,
+                "id": collection.id,
+                "columns": tuple(str(column.get("id") or "") for column in collection.columns or []),
+                "links": self._listing_links(page, collection),
             }
+            trail = self.trails.get(origin)
+            same_source = bool(
+                trail
+                and isinstance(trail.get("collection"), dict)
+                and trail["collection"].get("name") == source["name"]
+                and tuple(trail["collection"].get("columns") or ()) == source["columns"]
+            )
+            if same_source:
+                prior_links = set((trail.get("collection") or {}).get("links") or set())
+                source["links"] = set(source["links"]) | prior_links
+                if len(source["links"]) > 1000:
+                    source["links"] = set(sorted(source["links"])[:1000])
+                trail["collection"] = source
+                # ``details`` remains the linear final-page heuristic and restarts whenever the agent
+                # returns to the listing. ``scan_details`` is separate session evidence for the linked-read hint.
+                trail["details"] = OrderedDict()
+                trail["returned"] = False
+                trail["current"] = ""
+                trail.setdefault("scan_details", OrderedDict())
+            else:
+                trail = {
+                    "details": OrderedDict(),
+                    "scan_details": OrderedDict(),
+                    "returned": False,
+                    "current": "",
+                    "collection": source,
+                }
+                self.trails[origin] = trail
             self.trails.move_to_end(origin)
             self._bound()
             return
@@ -478,6 +530,13 @@ class DetailNavigationTracker:
             while len(details) >= self.max_details:
                 details.popitem(last=False)
         details[key] = {"title": page.title or "", "path": urlparse(page.url).path or "/"}
+        scan_details: OrderedDict[str, dict[str, str]] = trail.setdefault("scan_details", OrderedDict())
+        collection_links = set((trail.get("collection") or {}).get("links") or set())
+        if key in collection_links:
+            if key not in scan_details:
+                while len(scan_details) >= self.max_details:
+                    scan_details.popitem(last=False)
+            scan_details[key] = details[key]
         trail["current"] = key
         self.trails.move_to_end(origin)
         self._bound()
@@ -487,11 +546,26 @@ class DetailNavigationTracker:
             return None
         origin = self._origin(page.url)
         trail = self.trails.get(origin) if origin else None
-        if not trail or len(trail.get("details") or {}) < 2:
+        if not trail:
+            return None
+        scan_details = trail.get("scan_details") if "scan_details" in trail else trail.get("details") or {}
+        hinted = trail.get("scan_hinted") or set()
+        if len([key for key in scan_details if key not in hinted]) < 2:
             return None
         collection = trail.get("collection") if isinstance(trail.get("collection"), dict) else {}
         name = str(collection.get("name") or "")
         return {"collection": name} if name else None
+
+    def consume_scan_hint(self, page: Page | None) -> None:
+        if page is None or not page.url:
+            return
+        origin = self._origin(page.url)
+        trail = self.trails.get(origin) if origin else None
+        if trail is not None:
+            scan_keys = set((trail.get("scan_details") or {}).keys())
+            hinted = trail.setdefault("scan_hinted", set())
+            hinted.intersection_update(scan_keys)
+            hinted.update(scan_keys)
 
     def final_detail_mismatch(self, page: Page | None) -> dict[str, Any] | None:
         if page is None or not page.url:
