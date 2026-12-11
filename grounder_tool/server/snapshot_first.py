@@ -19,6 +19,7 @@ from grounder_tool.server.linked_reads import validate_linked_input
 from grounder_tool.server.navigation import DestinationNavigator, NavigationResult
 from grounder_tool.server.navigation_model import Arrival, Destination, classify_menu_path, parse_destination, parse_view
 from grounder_tool.server.recovery import enrich_error_payload
+from grounder_tool.server.form_receipt import receipt_form_controls
 from grounder_tool.server.receipts import bounded_receipt_labels, compact_act_receipt, compact_open_receipt, receipt_headers, receipt_label
 from grounder_tool.server.refs import SurfaceState, fingerprint_page, parse_ref
 from grounder_tool.server.row_actions import action_needs_row_resolution, resolve_row_scoped_action
@@ -311,6 +312,9 @@ class SnapshotOperationsMixin:
             if len(active) == 1:
                 state = self._state(str(active[0]["id"]))
                 if self._reusable_explicit_open(state, value):
+                    note_reuse = getattr(adapter, "note_parallel_open_reuse", None)
+                    if note_reuse is not None:
+                        note_reuse(value)
                     self._extract(state)
                     return state, True
         if hasattr(adapter, "open_target"):
@@ -515,6 +519,7 @@ class SnapshotOperationsMixin:
             for item in result.view_observations
             if item.get("type") == "filter"
         ]
+        form_controls = receipt_form_controls(state, page)
         data = {
             "status": status,
             "identity": self._surface_identity(state, page),
@@ -532,6 +537,7 @@ class SnapshotOperationsMixin:
             **({"summary": page.detail_summary} if getattr(page, "detail_summary", "") else {}),
             "first_relevant_row": first_row,
             "next_call": self._open_next_call(status, state, destination, collection, view_request),
+            **({"form": form_controls} if form_controls else {}),
         }
         if http_error:
             data["http_status"] = response_status
@@ -545,11 +551,21 @@ class SnapshotOperationsMixin:
         return data
 
     @staticmethod
-    def _detail_value(detail: str) -> str:
-        value = str(detail or "full").casefold()
-        if value not in {"compact", "full"}:
-            raise ServerError("invalid_argument", "detail must be compact or full", {"valid_options": ["compact", "full"]})
-        return value
+    def _detail_value(detail: str, default: str = "full") -> tuple[str, dict[str, Any] | None]:
+        value = str(detail or default).casefold()
+        if value in {"compact", "full"}:
+            return value, None
+        return "compact", {
+            "field": "detail",
+            "given": detail,
+            "interpreted_as": "compact",
+            "reason": "unrecognized detail value",
+        }
+
+    @staticmethod
+    def _add_interpretation(data: dict[str, Any], note: dict[str, Any] | None) -> None:
+        if note is not None:
+            data["interpreted_as"] = [note, *data.get("interpreted_as", [])]
 
     def _open_envelope(self, state: Any, data: dict[str, Any], receipt_detail: str) -> dict[str, Any]:
         next_call = data.get("next_call")
@@ -559,7 +575,7 @@ class SnapshotOperationsMixin:
 
     def open(self, destination: Any, view: dict[str, Any] | None = None, disposition: str = "current", stability: str = "standard", detail: str = "full") -> dict[str, Any]:
         def impl():
-            receipt_detail = self._detail_value(detail)
+            receipt_detail, detail_note = self._detail_value(detail)
             view_request = parse_view(view)
             open_target = self._resolve_root_relative_destination(destination)
             menu_path = None
@@ -606,6 +622,7 @@ class SnapshotOperationsMixin:
                     reload_target["reload"] = True
                     data["reload_with"] = reload_target
                 data["requested_target"] = destination
+                self._add_interpretation(data, detail_note)
                 return self._open_envelope(state, data, receipt_detail)
 
             parsed = parse_destination(open_target)
@@ -621,6 +638,7 @@ class SnapshotOperationsMixin:
             )
             result = navigator.navigate(state, parsed, view_request)
             data = self._open_receipt(state, result, parsed, view_request)
+            self._add_interpretation(data, detail_note)
             return self._open_envelope(state, data, receipt_detail)
 
         return self._call("", impl, tool="open", arguments={"destination": destination, "view": view, "disposition": disposition, "detail": detail})
@@ -729,16 +747,54 @@ class SnapshotOperationsMixin:
         if target.get("re_resolved") and target.get("ref"):
             normalized["ref"] = target["ref"]
         out["data"]["normalized_action"] = self.safety.redact(normalized)
+        detail_value, detail_note = self._detail_value(detail)
+        notes = [detail_note, *notes] if detail_note is not None else notes
         if notes:
             out["data"]["interpreted_as"] = [*notes, *out["data"].get("interpreted_as", [])]
-        if self._detail_value(detail) == "compact":
+        if detail_value == "compact":
             out["data"] = compact_act_receipt(out["data"])
+        return out
+
+    def _sibling_tool_action(self, action: dict[str, Any]) -> dict[str, Any] | None:
+        op = str(action.get("op") or "").casefold()
+        if op not in {"snapshot", "find", "open", "read_rows", "run", "done", "screenshot", "ocr", "surfaces", "context", "wait_for"}:
+            return None
+        if op == "snapshot":
+            kwargs = {key: action[key] for key in ("surface", "text", "root", "budget") if key in action}
+            out = self.snapshot(**kwargs)
+        elif op == "find":
+            text = action.get("text") or action.get("query") or action.get("subgoal")
+            if not str(text or "").strip():
+                raise ServerError("invalid_argument", "op 'find' names the find tool; call find(text=...) directly")
+            kwargs = {key: action[key] for key in ("surface", "k", "subgoal") if key in action}
+            out = self.find_text(str(text), **kwargs)
+        else:
+            return {
+                "surface": "",
+                "revision": 0,
+                "error": {
+                    "code": "invalid_argument",
+                    "detail": f"op {op!r} names the {op} tool; call {op} directly",
+                },
+            }
+        note = {
+            "field": "op",
+            "given": action.get("op"),
+            "interpreted_as": op,
+            "reason": f"op names the sibling {op} tool",
+        }
+        if isinstance(out.get("data"), dict):
+            self._add_interpretation(out["data"], note)
         return out
 
     def act(self, action: dict[str, Any] | list[dict[str, Any]], detail: str = "full") -> dict[str, Any]:
         def impl():
             if isinstance(action, list):
-                return self._act_batch(action)
+                return self._act_batch(action, detail=detail)
+            if isinstance(action, dict):
+                sibling = self._sibling_tool_action(action)
+                if sibling is not None:
+                    return sibling
             effective_action, action_notes = self._effective_action(action)
             clean, surface_id, revision = self._action_target(effective_action)
             out = self._act_target(surface_id, revision, clean)
@@ -881,6 +937,8 @@ class SnapshotOperationsMixin:
                      "subgoal": subgoal, "population_time_budget_seconds": population_time_budget_seconds, "detail": detail, "linked": linked}
 
         def impl():
+            detail_value, detail_note = self._detail_value(detail, default="compact")
+            arguments["detail"] = detail_value
             arguments["linked"] = validate_linked_input(linked, sql=sql, group_by=group_by, measures=measures)
             state = self._resolve_surface(surface)
             page = self._extract(state)
@@ -901,6 +959,8 @@ class SnapshotOperationsMixin:
                 if fallback is None:
                     raise
                 out, normalized = fallback
+            if detail_note is not None:
+                normalized["interpreted_as"] = [detail_note, *normalized.get("interpreted_as", [])]
             if "error" in out:
                 out["error"] = enrich_error_payload(out["error"], tool="read_rows", arguments=arguments)
                 out["normalized_plan"] = normalized

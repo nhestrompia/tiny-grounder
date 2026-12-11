@@ -2754,12 +2754,68 @@
     return wordBoundaryCut(text, 500);
   }
 
+
+  function formControlEvidence(idByNode, elements, collections) {
+    const rowRefs = new Set();
+    for (const collection of collections || []) {
+      for (const row of collection.rows || []) {
+        for (const cell of row.cells || []) if (typeof cell.ref === "number") rowRefs.add(cell.ref);
+        for (const ref of row.actions || []) if (typeof ref === "number") rowRefs.add(ref);
+      }
+    }
+    const excludedAncestor = 'header,footer,nav,[role="banner"],[role="contentinfo"],[role="navigation"]';
+    const fieldNodes = [...document.querySelectorAll('input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image]),select,textarea')].filter((el) => {
+      if (!isVisible(el) || el.matches(':disabled') || el.closest('[aria-disabled="true"],' + excludedAncestor)) return false;
+      const ref = idByNode.get(el);
+      if (ref === undefined || rowRefs.has(ref)) return false;
+      const described = elements[ref];
+      if (!described || !described.text) return false;
+      const form = el.form || el.closest('form');
+      const formText = form ? `${form.id} ${form.className} ${form.getAttribute('aria-label') || ''}` : '';
+      const labelText = `${described.text} ${el.id || ''} ${el.getAttribute('name') || ''} ${formText}`.toLowerCase();
+      if (/newsletter|subscribe|sign[ -]?in|log[ -]?in|password/.test(labelText)) return false;
+      return true;
+    });
+    if (!fieldNodes.length) return [];
+    const forms = new Set(fieldNodes.map((el) => el.form || el.closest('form')).filter(Boolean));
+    const byRef = new Map();
+    for (const el of fieldNodes) {
+      const ref = idByNode.get(el);
+      const item = { element: ref, kind: 'field' };
+      if (el.tagName === 'SELECT') {
+        const options = [...el.options].map((option) => flat(option.innerText || option.textContent)).filter(Boolean).slice(0, 6);
+        if (options.length) item.options = options;
+      }
+      byRef.set(ref, item);
+    }
+    for (const el of document.querySelectorAll('button,input[type=submit],input[type=image]')) {
+      if (!isVisible(el) || el.matches(':disabled') || el.closest('[aria-disabled="true"],' + excludedAncestor)) continue;
+      const ref = idByNode.get(el);
+      if (ref === undefined || rowRefs.has(ref) || byRef.has(ref)) continue;
+      const type = (el.getAttribute('type') || (el.tagName === 'BUTTON' ? 'submit' : '')).toLowerCase();
+      if (el.tagName === 'BUTTON' && type !== 'submit') continue;
+      const form = el.form || el.closest('form');
+      if (!form || !forms.has(form)) continue;
+      const described = elements[ref];
+      if (!described || !described.text) continue;
+      byRef.set(ref, { element: ref, kind: 'submit' });
+    }
+    const ordered = [];
+    for (const element of elements) {
+      const item = byRef.get(element.id);
+      if (item) ordered.push(item);
+      if (ordered.length >= 12) break;
+    }
+    return ordered;
+  }
+
   const root = document.documentElement || document.body;
   return {
     viewport: [vw, vh],
     doc_size: [Math.max((root && root.scrollWidth) || 0, vw), Math.max((root && root.scrollHeight) || 0, vh)],
     title: flat(document.title),
     detail_summary: detailSummary(collections),
+    form_controls: formControlEvidence(idByNode, elements, collections),
     lang: flat((document.documentElement && document.documentElement.lang) || ""),
     elements: elements.map(sparseElement),
     collections: collections.map(sparseCollection),

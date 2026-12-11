@@ -466,15 +466,20 @@ def test_full_population_traversal_repeats_from_first_middle_and_last_after_ids_
         core.close()
 
 
-def test_global_sort_on_incomplete_coverage_is_refused():
+def test_global_sort_on_incomplete_coverage_returns_honest_partial_rows():
     adapter = ScriptedAdapter(positional_pages("cards"))
     core = FullDetailCore(adapter)
     result = core.query(
         "s-1", "grid-1", columns=["customer", "total"], sort=[("total", "desc")], scope="traverse", max_pages=1,
     )
-    assert result["error"]["code"] == "incomplete_coverage", result
-    assert "incomplete population coverage" in result["error"]["detail"]
-    assert result["error"]["recovery"]["coverage"]["seen"] == 2
+    assert "error" not in result, result
+    assert [item[0] for item in result["data"]["rows"]] == ["Bob", "Alice"]
+    coverage = result["data"]["coverage"]
+    assert coverage["complete"] is False
+    assert coverage["stop_reason"] == "page_bound"
+    assert coverage["seen"] == 2
+    assert result["data"]["answerability"]["definitive"] is False
+    assert any("not a definitive population winner" in item for item in result["data"]["warnings"])
     core.close()
 
 

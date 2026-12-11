@@ -11,8 +11,10 @@ structured content and prose copies of the same payload.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import copy
 import dataclasses
+import functools
 import inspect
 import json
 import logging
@@ -22,6 +24,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated, Any
+from urllib.parse import urlparse
 
 from pydantic import Field
 
@@ -50,7 +53,7 @@ INSTRUCTIONS = (
     "Use read_rows for rows or one read-only SELECT. If all rows are needed and coverage is incomplete, rerun with scope='traverse'. "
     "Ranked retrieval: sort='-price' plus limit; ranked/limited reads use native site sort, else traverse. Plain reads stay visible. "
     "Operations omit default actions. read_rows detail=\"full\" adds diagnostics. "
-    "To show/open/view a page, report or filtered list, the displayed page is the outcome: finish on screen without transcribing its data; for values, return them. "
+    "Asked to show/open/view a page, report or list? Displaying it IS the result: finish as a navigation outcome with no data. Asked for values? Return them. "
     "Finish with the done tool (the host may prefix its name) using result={\"answered\": value}; tags completed, blocked, not_found; navigation outcomes pass check=true."
 )
 
@@ -143,6 +146,165 @@ def act_shape_error(detail: str) -> ServerError:
     )
 
 
+
+@dataclasses.dataclass
+class _QueuedToolCall:
+    name: str
+    fn: Any
+    args: tuple[Any, ...]
+    kwargs: dict[str, Any]
+    future: asyncio.Future
+    batch: dict[str, Any] | None = None
+
+
+class ToolCallSequencer:
+    """Order simultaneous MCP tool calls without blocking the stdio event loop.
+
+    FastMCP invokes synchronous tools directly on its event loop. Running each original tool body in a
+    helper thread keeps the loop responsive, while this sequencer still admits one tool body at a time.
+    That preserves the old single-owner-thread browser invariant and gives an open batch a chance to form
+    before the first navigation is submitted to the browser worker.
+    """
+
+    BATCH_WINDOW_SECONDS = 0.002
+
+    def __init__(self, core: GrounderCore, pool: ThreadPoolExecutor) -> None:
+        self.core = core
+        self.pool = pool
+        self.queue: list[_QueuedToolCall] = []
+        self.pump_task: asyncio.Task | None = None
+
+    def wrap(self, name: str, fn):
+        @functools.wraps(fn)
+        async def queued(*args, **kwargs):
+            return await self.submit(name, fn, args, kwargs)
+
+        return queued
+
+    async def submit(self, name: str, fn, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
+        loop = asyncio.get_running_loop()
+        call = _QueuedToolCall(name, fn, args, dict(kwargs), loop.create_future())
+        self.queue.append(call)
+        if self.pump_task is None or self.pump_task.done():
+            self.pump_task = loop.create_task(self._pump())
+        return await call.future
+
+    def _web_adapter(self) -> WebAdapter | None:
+        return next((adapter for adapter in self.core.adapters.values() if isinstance(adapter, WebAdapter)), None)
+
+    @staticmethod
+    def _bound_arguments(call: _QueuedToolCall) -> dict[str, Any]:
+        try:
+            return inspect.signature(call.fn).bind(*call.args, **call.kwargs).arguments
+        except (TypeError, ValueError):
+            return dict(call.kwargs)
+
+    def _eligible_open_url(self, call: _QueuedToolCall, adapter: WebAdapter) -> str:
+        if call.name != "open":
+            return ""
+        bound = self._bound_arguments(call)
+        view = bound.get("view")
+        if view not in (None, {}, []):
+            return ""
+        if str(bound.get("disposition") or "current") != "current":
+            return ""
+        target = bound.get("destination", bound.get("target"))
+        if isinstance(target, dict):
+            if target.get("reload") is not None and target.get("reload") is not False:
+                return ""
+            meaningful = [key for key, value in target.items() if key != "reload" and value not in (None, "")]
+            if meaningful != ["url"]:
+                return ""
+            target = target.get("url")
+        if not isinstance(target, str):
+            return ""
+        parsed = urlparse(target)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            return ""
+        if parsed.scheme not in adapter.allowed_schemes:
+            return ""
+        origin = f"{parsed.scheme}://{parsed.netloc}".rstrip("/")
+        if adapter.allowed_origins and origin not in adapter.allowed_origins:
+            return ""
+        return target
+
+    def _open_batch(self, adapter: WebAdapter) -> tuple[list[_QueuedToolCall], dict[str, Any] | None]:
+        if not self.queue or self.queue[0].batch is not None:
+            return [], None
+        first_url = self._eligible_open_url(self.queue[0], adapter)
+        if not first_url:
+            return [], None
+        first_origin = f"{urlparse(first_url).scheme}://{urlparse(first_url).netloc}".rstrip("/")
+        calls = [self.queue[0]]
+        urls = [first_url]
+        for call in self.queue[1:]:
+            url = self._eligible_open_url(call, adapter)
+            if not url:
+                break
+            origin = f"{urlparse(url).scheme}://{urlparse(url).netloc}".rstrip("/")
+            if origin != first_origin:
+                break
+            calls.append(call)
+            urls.append(url)
+            if len(calls) == 4:  # the visible navigation plus at most three background pages
+                break
+        if len(calls) < 2:
+            return [], None
+        batch = {"urls": urls, "next_index": 1, "preloads": {}, "remaining": len(calls)}
+        for call in calls:
+            call.batch = batch
+        return calls, batch
+
+    async def _settle_open_batch_window(self, adapter: WebAdapter) -> None:
+        if not self.queue or not self._eligible_open_url(self.queue[0], adapter):
+            return
+        # Parallel MCP requests normally arrive within one event-loop turn. The pause is intentionally
+        # tiny: it batches real concurrent opens without meaningfully taxing a solitary open.
+        last_length = len(self.queue)
+        for _round in range(2):
+            await asyncio.sleep(self.BATCH_WINDOW_SECONDS / 2)
+            if len(self.queue) == last_length and len(self.queue) > 1:
+                break
+            if len(self.queue) == last_length and _round:
+                break
+            last_length = len(self.queue)
+
+    async def _execute(self, call: _QueuedToolCall) -> None:
+        try:
+            result = await asyncio.to_thread(call.fn, *call.args, **call.kwargs)
+        except BaseException as exc:
+            if not call.future.done():
+                call.future.set_exception(exc)
+        else:
+            if not call.future.done():
+                call.future.set_result(result)
+
+    async def _finish_batch(self, adapter: WebAdapter, batch: dict[str, Any]) -> None:
+        try:
+            await asyncio.wrap_future(self.pool.submit(adapter.finish_parallel_open_batch, batch))
+        except Exception:
+            pass
+
+    async def _pump(self) -> None:
+        while self.queue:
+            adapter = self._web_adapter()
+            if adapter is not None:
+                await self._settle_open_batch_window(adapter)
+                _calls, batch = self._open_batch(adapter)
+                if batch is not None:
+                    adapter.set_parallel_open_batch(batch)
+            call = self.queue.pop(0)
+            await self._execute(call)
+            if call.batch is not None:
+                call.batch["remaining"] = int(call.batch.get("remaining") or 0) - 1
+                if call.batch["remaining"] <= 0 and adapter is not None:
+                    await self._finish_batch(adapter, call.batch)
+
+
+def _parallel_open_queue(core: GrounderCore, pool: ThreadPoolExecutor) -> ToolCallSequencer:
+    return ToolCallSequencer(core, pool)
+
+
 CHECK_KEYS = ("url_contains", "url_regex", "text_contains", "text_not_contains", "text_regex")
 
 
@@ -210,6 +372,7 @@ def build_mcp(
     mcp = FastMCP("tiny-grounder", instructions=INSTRUCTIONS)
     if pool is None:
         pool = ThreadPoolExecutor(max_workers=1)
+    sequencer = _parallel_open_queue(core, pool)
 
     surface_tool_names = {"surfaces", "open", "snapshot", "find", "act", "read_rows", "run", "observe", "query", "wait_for", "ocr"}
 
@@ -481,12 +644,13 @@ def build_mcp(
     elif profile != "full":
         raise ValueError("profile must be full or small")
     unstructured = {"structured_output": False} if "structured_output" in inspect.signature(FastMCP.add_tool).parameters else {}
-    for fn, name, description in tools:
-        mcp.add_tool(fn, name=name, description=description, **unstructured)
+    for original_fn, name, description in tools:
+        exposed_fn = sequencer.wrap(name, original_fn)
+        mcp.add_tool(exposed_fn, name=name, description=description, **unstructured)
         tool = mcp._tool_manager.get_tool(name)
         if tool is not None:
             tool.parameters = compact_input_schema(tool.parameters, root=True)
-            if fn is act_inferred_ref:
+            if original_fn is act_inferred_ref:
                 operations = [
                     op for op in ACTION_OPERATIONS
                     if any(
@@ -507,15 +671,15 @@ def build_mcp(
                     "maxItems": 16,
                     "items": copy.deepcopy(single),
                 }
-            elif fn in {done, done_compat}:
+            elif original_fn in {done, done_compat}:
                 tool.parameters.setdefault("properties", {})["result"] = done_result_schema()
-                if fn is done:
+                if original_fn is done:
                     tool.parameters["required"] = ["result"]
-            elif fn is read_rows:
+            elif original_fn is read_rows:
                 properties = tool.parameters.setdefault("properties", {})
                 if isinstance(properties.get("linked"), dict):
                     properties["linked"]["description"] = "linked='text' also checks each row's linked page for that text"
-            elif fn is screenshot:
+            elif original_fn is screenshot:
                 properties = tool.parameters.setdefault("properties", {})
                 if isinstance(properties.get("max_side"), dict):
                     properties["max_side"]["description"] = "longest delivered image side in pixels"

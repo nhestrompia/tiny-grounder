@@ -231,6 +231,82 @@ def test_linked_cursor_continuation_keeps_copyable_arguments():
         core.close()
 
 
+
+def test_linked_read_reuses_cached_partial_population_when_limit_and_columns_change():
+    from tests.test_server_query_traversal import grid_page, row
+
+    class LinkedPagingAdapter(LinkedScriptedAdapter):
+        pass
+
+    pages = []
+    for page_index, names in enumerate((("Alice", "Bob"), ("Cara", "Dan"), ("Eve", "Finn"))):
+        rows = []
+        for row_index, name in enumerate(names):
+            key = page_index * 2 + row_index
+            item = row(f"r{key}", name, (key + 1) * 10)
+            item.cells[0].href = f"/item-{key}"
+            rows.append(item)
+        pages.append(grid_page("", rows, total=6))
+
+    adapter = LinkedPagingAdapter(pages)
+    core = GrounderCore(adapter)
+    try:
+        first = core.read_rows("Orders", columns=["customer"], limit=3, scope="traverse", max_pages=2, detail="full")
+        assert "error" not in first, first
+        assert first["data"]["coverage"]["complete"] is False
+        dispatches = adapter.dispatch_count
+
+        second = core.read_rows("Orders", columns=["total"], limit=2, scope="traverse", max_pages=2, linked="modular", detail="full")
+        assert "error" not in second, second
+        assert adapter.dispatch_count == dispatches
+        assert second["data"]["coverage"]["cache_reused"] is True
+        assert "already satisfies this row selection" in second["data"]["coverage"]["end_evidence"]
+        assert len(second["data"]["rows"]) == 2
+        assert len(second["data"]["linked"]) == 2
+    finally:
+        core.close()
+
+
+def test_linked_stage_uses_only_the_remaining_total_read_budget(monkeypatch):
+    import time
+
+    import grounder_tool.server.query_api as query_api
+    from tests.test_server_query_traversal import grid_page, row
+
+    monkeypatch.setattr(query_api, "READ_ROWS_TOTAL_TIME_BUDGET_SECONDS", 0.4)
+    original_traverse = query_api.traverse_collection
+
+    def slow_traverse(*args, **kwargs):
+        time.sleep(0.5)
+        return original_traverse(*args, **kwargs)
+
+    monkeypatch.setattr(query_api, "traverse_collection", slow_traverse)
+    item = row("r1", "Alice", 10)
+    item.cells[0].href = "/item-0"
+    page = grid_page("", [item], total=1)
+    page.collections[0].pager = None
+    page.elements = []
+    adapter = LinkedScriptedAdapter([page])
+    seen_timeouts = []
+    original_fetch = adapter.fetch_linked_text
+
+    def fetch(surface, urls, terms, **kwargs):
+        seen_timeouts.append(kwargs.get("timeout_seconds"))
+        return original_fetch(surface, urls, terms, **kwargs)
+
+    adapter.fetch_linked_text = fetch
+    core = GrounderCore(adapter)
+    try:
+        out = core.read_rows("Orders", scope="traverse", linked="modular", detail="full")
+        assert "error" not in out, out
+        assert seen_timeouts == []
+        assert out["data"]["linked"] == [{"unchecked": "linked-page time budget was exhausted"}]
+        assert "not checked" in out["data"]["linked_note"]
+        assert "total read_rows budget" in out["data"]["linked_note"]
+    finally:
+        core.close()
+
+
 def test_linked_cross_origin_rows_are_skipped_without_fetch():
     page = linked_fixture_page(1)
     row = page.collections[0].rows[0]

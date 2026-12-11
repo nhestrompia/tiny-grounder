@@ -114,6 +114,15 @@ def test_native_order_verification_requires_enough_rows_for_the_population():
 
     assert QueryOperationsMixin._rows_match_native_order(catalog_page("https://shop.test/cat", sorted_rows()).collections[0], "price", "desc") is True
 
+    mixed_format_rows = [
+        row("a", "Alpha", 30),
+        Row("b", "source_id", [Cell("title", "Beta"), Cell("price", "$20.00")]),
+        Row("c", "source_id", [Cell("title", "Cara"), Cell("price", "$10.00")]),
+    ]
+    mixed = catalog_page("https://shop.test/cat", mixed_format_rows).collections[0]
+    assert QueryOperationsMixin._rows_match_native_order(mixed, "price", "desc") is True
+    assert QueryOperationsMixin._rows_match_native_order(mixed, "price", "asc") is False
+
 
 def test_single_row_extremum_is_not_verified_unless_it_is_the_whole_population():
     active = "https://shop.test/cat?product_list_order=price&product_list_dir=desc"
@@ -319,6 +328,44 @@ def test_filtered_native_sort_stops_after_enough_matching_rows(monkeypatch):
     core.close()
 
 
+
+def test_native_sorted_linked_reread_reuses_cached_population_without_refetch():
+    core, adapter, _sorted_url = paged_native_sort_core()
+    first = core.read_rows(
+        "Products", columns=["title", "price"], sort="-price", limit=1, scope="traverse", detail="full",
+    )
+    assert "error" not in first, first
+    calls_after_first = [list(call) for call in adapter.fetch_calls]
+
+    second = core.read_rows(
+        "Products", columns=["title"], sort="-price", limit=1, scope="traverse", linked="match", detail="full",
+    )
+    assert "error" not in second, second
+    assert adapter.fetch_calls == calls_after_first
+    coverage = second["data"]["coverage"]
+    assert coverage["cache_reused"] is True
+    assert "already satisfies this row selection" in coverage["end_evidence"]
+    core.close()
+
+
+def test_native_sorted_cache_does_not_reuse_rows_for_a_different_where():
+    core, adapter, _sorted_url = paged_native_sort_core()
+    first = core.read_rows(
+        "Products", columns=["title", "price"], sort="-price", limit=1, scope="traverse", detail="full",
+    )
+    assert "error" not in first, first
+    calls_after_first = len(adapter.fetch_calls)
+
+    second = core.read_rows(
+        "Products", columns=["title", "price"], where=["title", "contains", "match"], sort="-price", limit=1,
+        scope="traverse", max_pages=2, detail="full",
+    )
+    assert "error" not in second, second
+    assert len(adapter.fetch_calls) > calls_after_first
+    assert second["data"]["coverage"]["cache_reused"] is False
+    core.close()
+
+
 def test_filtered_native_sort_time_budget_marks_best_first_prefix(monkeypatch):
     import grounder_tool.server.static_population as static_population
 
@@ -363,6 +410,39 @@ def test_filtered_native_sort_page_bound_keeps_best_first_partial_result():
     assert coverage["best_first_definitive"] is True
     assert coverage["definitive_for"] == "first 1 matched rows in price desc order"
     assert out["data"]["answerability"]["definitive"] is False
+    core.close()
+
+
+
+def test_sorted_filtered_fallback_page_bound_returns_rows_instead_of_discarding_work():
+    page = catalog_page("https://shop.test/cat", [row("p1", "Product 1", 1)], sort_controls=False)
+    adapter = FallbackStaticAdapter(page)
+    core = GrounderCore(adapter)
+    out = core.read_rows(
+        "Products", columns=["title", "price"], where=["title", "contains", "product"],
+        sort="-price", scope="traverse", max_pages=2, detail="full",
+    )
+    assert "error" not in out, out
+    assert out["data"]["rows"]
+    coverage = out["data"]["coverage"]
+    assert coverage["complete"] is False
+    assert coverage["stop_reason"] == "page_bound"
+    assert coverage.get("query_sufficient") is not True
+    assert out["data"]["answerability"]["definitive"] is False
+    assert any("not a definitive population winner" in item for item in out["data"]["warnings"])
+    core.close()
+
+
+def test_min_max_measure_still_refuses_incomplete_page_bound_coverage():
+    page = catalog_page("https://shop.test/cat", [row("p1", "Product 1", 1)], sort_controls=False)
+    adapter = FallbackStaticAdapter(page)
+    core = GrounderCore(adapter)
+    out = core.read_rows(
+        "Products", measures=[{"op": "max", "column": "price", "as": "best"}],
+        scope="traverse", max_pages=2, detail="full",
+    )
+    assert out["error"]["code"] == "incomplete_coverage"
+    assert "refusing a global sort/extremum" in out["error"]["detail"]
     core.close()
 
 

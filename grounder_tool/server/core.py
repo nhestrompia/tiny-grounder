@@ -28,10 +28,11 @@ from grounder_tool.server.query_api import QueryOperationsMixin
 from grounder_tool.server.receipts import receipt_headers
 from grounder_tool.server.semantic import navigation_edges, semantic_collection_names
 from grounder_tool.server.diff import diff_pages
-from grounder_tool.server.done_check import EvidenceIndex, done_check_payload
+from grounder_tool.server.done_check import EvidenceIndex, PAGE_TRANSCRIPTION_MESSAGE, done_check_payload
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.find import FindService
 from grounder_tool.server.form_fill import resolve_fill_fields
+from grounder_tool.server.form_receipt import receipt_form_controls
 from grounder_tool.server.refs import (
     SurfaceState,
     parse_ref,
@@ -94,7 +95,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self.code_timeout_seconds = None if code_timeout_seconds is None else float(code_timeout_seconds)
         self.states: dict[str, SurfaceState] = {}
         self.cursors = CursorStore(max_size=max_cursors)
-        self.population_captures: dict[str, tuple[Collection, dict[str, Any]]] = {}
+        self.population_captures: dict[str, tuple[Collection, dict[str, Any], dict[str, Any]]] = {}
         self.static_population_cache = StaticPopulationCache()
         self.max_population_captures = 16
         self.done_result: dict[str, Any] | None = None
@@ -969,6 +970,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if collections:
             data["collections"] = collections
             data["collection"] = collections[0]
+        form_controls = receipt_form_controls(state, page)
+        if form_controls:
+            data["form"] = form_controls
         data["post_state"] = compact_post_state(state, page, before_page)
         return data
 
@@ -1116,7 +1120,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             )
         return surface_id, revision, clean
 
-    def _act_batch(self, actions: list[dict[str, Any]]) -> dict[str, Any]:
+    def _act_batch(self, actions: list[dict[str, Any]], detail: str = "full") -> dict[str, Any]:
         """Run an ordered batch of 1-16 actions on one pinned surface, stopping at the first failure or
         target change. Steps validate refs strictly: a batch never rebinds to a lookalike element."""
         if not 1 <= len(actions) <= 16 or any(not isinstance(item, dict) for item in actions):
@@ -1229,6 +1233,15 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             data["diff_complete"] = False
         if final_extraction_error is not None:
             data["final_extraction_error"] = final_extraction_error
+        if state is not None and last_committed is not None:
+            form_controls = receipt_form_controls(state, last_committed)
+            if form_controls:
+                data["form"] = form_controls
+        if str(detail or "full").casefold() not in {"compact", "full"}:
+            data["interpreted_as"] = [{
+                "field": "detail", "given": detail, "interpreted_as": "compact",
+                "reason": "unrecognized detail value",
+            }]
         return self._envelope(
             pinned_surface or "",
             state.revision if state is not None else 0,
@@ -1328,6 +1341,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     "check": check_payload,
                     "next": "Not submitted yet. Fix the issues or keep your answer, then call done again; the next done is always accepted.",
                 }
+                if any(item.get("kind") == "page_transcription" for item in check_payload.get("issues", [])):
+                    data["message"] = PAGE_TRANSCRIPTION_MESSAGE
                 return self._envelope(surface, revision, "done", data)
             self.done_result = validated
             data = {"acknowledged": True, "result": validated}

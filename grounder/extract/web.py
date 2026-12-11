@@ -72,6 +72,8 @@ def page_from_raw(raw: dict[str, Any], url: str, page_id: str, site: str) -> Pag
     )
     if raw.get("hidden_navigation"):
         page.hidden_navigation = list(raw["hidden_navigation"])
+    if raw.get("form_controls"):
+        page.form_controls = list(raw["form_controls"])
     return page
 
 

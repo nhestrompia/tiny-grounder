@@ -215,5 +215,5 @@ def attach_linked_results(
     if unchecked_beyond_limit:
         notes.append(f"{unchecked_beyond_limit} returned rows were not checked because only the first {max_rows} are; narrow with where/sort/limit")
     if unchecked_time:
-        notes.append(f"{unchecked_time} returned rows were not checked because the {int(time_budget_seconds)} second linked-page time budget was exhausted")
+        notes.append(f"{unchecked_time} returned rows were not checked because the linked-page time budget was exhausted")
     return out, "; ".join(notes)

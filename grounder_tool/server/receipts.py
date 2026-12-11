@@ -182,7 +182,7 @@ def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
     first = data.get("first_relevant_row")
     if first:
         out["first_relevant_row"] = _slim_first_row(first)
-    for key in ("interpreted_as", "candidates", "suggested_action", "matched_destination"):
+    for key in ("interpreted_as", "candidates", "suggested_action", "matched_destination", "form"):
         if data.get(key) not in (None, "", [], {}):
             out[key] = data[key]
     if data.get("filter_results"):
@@ -225,7 +225,7 @@ def compact_act_receipt(data: dict[str, Any]) -> dict[str, Any]:
         "collections": [item for item in (slim_collection(collection) for collection in data.get("collections", [])[:3]) if item],
         "detail": "compact",
     }
-    for key in ("interpreted_as", "resolution"):
+    for key in ("interpreted_as", "resolution", "form"):
         if data.get(key) not in (None, "", [], {}):
             out[key] = data[key]
     if verification:

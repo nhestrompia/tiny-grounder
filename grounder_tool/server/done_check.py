@@ -451,10 +451,11 @@ def _destination_matches(page: Page, state: SurfaceState | None, claim: str) -> 
 
 
 def _issue(kind: str, severity: str, detail: str, evidence: str, next_call: dict[str, Any], **extra: Any) -> dict[str, Any]:
+    detail_limit = int(extra.pop("detail_limit", 140))
     out = {
         "kind": kind,
         "severity": severity,
-        "detail": detail[:140],
+        "detail": detail[:detail_limit],
         "evidence": evidence[:140],
         "next_call": next_call,
     }
@@ -704,6 +705,126 @@ def grounding_issues(value: Any, evidence: EvidenceIndex) -> tuple[list[dict[str
     return blocks[:MAX_ISSUES], warnings[:2]
 
 
+PAGE_TRANSCRIPTION_MESSAGE = "All these values are on the page now displayed. If the request was to show/open that page, finish as a navigation outcome without data; if it asked for these values, call done again unchanged."
+
+
+def _response_data_list(value: Any) -> list[Any] | None:
+    """The data list inside a direct or one-level nested response object."""
+    if not isinstance(value, dict):
+        return None
+    direct = value.get("data")
+    if isinstance(direct, list):
+        return direct
+    for key in ("response", "result", "output", "answer"):
+        nested = value.get(key)
+        if isinstance(nested, dict) and isinstance(nested.get("data"), list):
+            return nested["data"]
+    return None
+
+
+def _row_scalar_atoms(value: Any, depth: int = 0) -> list[Any]:
+    if depth > 5:
+        return []
+    if isinstance(value, dict):
+        return [atom for item in value.values() for atom in _row_scalar_atoms(item, depth + 1)]
+    if isinstance(value, (list, tuple)):
+        return [atom for item in value for atom in _row_scalar_atoms(item, depth + 1)]
+    if isinstance(value, str) and value.strip():
+        return [value]
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return [value]
+    return []
+
+
+def _unique_atom_keys(values: list[Any]) -> set[str]:
+    return {key for key in (_atom_identity(value) for value in values) if key}
+
+
+def _visible_row_keysets(page: Page) -> list[set[str]] | None:
+    row_collections = [
+        collection for collection in page.collections
+        if collection.kind in {"table", "grid", "cards", "list"} and collection.rows
+    ]
+    if len(row_collections) != 1:
+        return None
+    collection = row_collections[0]
+    rows = collection.rows
+    coverage = collection.coverage or {}
+    known_count = max(
+        len(rows),
+        int(coverage.get("seen") or 0),
+        int(coverage.get("total") or 0),
+    )
+    if not rows or known_count > 25:
+        return None
+    keysets = []
+    for row in rows:
+        values = []
+        for cell in row.cells:
+            if cell.text:
+                values.append(cell.text)
+            if cell.value is not None:
+                values.append(cell.value)
+        keys = _unique_atom_keys(values)
+        if keys:
+            keysets.append(keys)
+    return keysets or None
+
+
+def _page_transcription_matches(data: list[Any], row_keysets: list[set[str]]) -> bool:
+    if not data or len(data) > 32:
+        return False
+    candidates: list[list[int]] = []
+    for item in data:
+        keys = _unique_atom_keys(_row_scalar_atoms(item))
+        if not keys:
+            return False
+        matches = []
+        for row_index, row_keys in enumerate(row_keysets):
+            overlap = len(keys & row_keys) / len(keys)
+            if overlap >= 0.8:
+                matches.append(row_index)
+        candidates.append(matches)
+
+    # Small bipartite matching: one answer item must not reuse the row another item already matched.
+    assignment: dict[int, int] = {}
+
+    def augment(item_index: int, seen: set[int]) -> bool:
+        for row_index in candidates[item_index]:
+            if row_index in seen:
+                continue
+            seen.add(row_index)
+            if row_index not in assignment or augment(assignment[row_index], seen):
+                assignment[row_index] = item_index
+                return True
+        return False
+
+    matched_items = 0
+    for item_index in range(len(candidates)):
+        if augment(item_index, set()):
+            matched_items += 1
+    matched_rows = len(assignment)
+    return matched_items > 0 and matched_items / len(candidates) >= 0.8 and matched_rows / len(row_keysets) >= 0.8
+
+
+def page_transcription_issue(validated: dict[str, Any], page: Page | None) -> dict[str, Any] | None:
+    if validated.get("type") != "answered" or page is None:
+        return None
+    data = _response_data_list(validated.get("value"))
+    if data is None:
+        return None
+    row_keysets = _visible_row_keysets(page)
+    if row_keysets is None or not _page_transcription_matches(data, row_keysets):
+        return None
+    return _issue(
+        "page_transcription",
+        "block",
+        PAGE_TRANSCRIPTION_MESSAGE,
+        "the data list matches nearly all visible rows in the current page's single main collection",
+        {"tool": "done", "arguments": {"result": {"completed": True}, "check": True}},
+        detail_limit=len(PAGE_TRANSCRIPTION_MESSAGE),
+    )
+
 def result_texts(validated: dict[str, Any]) -> list[str]:
     value = validated.get("value") if validated.get("type") == "answered" else validated.get("reason")
     texts: list[str] = []
@@ -727,6 +848,9 @@ def result_texts(validated: dict[str, Any]) -> list[str]:
 
 def done_check_payload(validated: dict[str, Any], page: Page | None, state: SurfaceState | None, evidence: EvidenceIndex) -> dict[str, Any]:
     blocks = navigation_issues(result_texts(validated), page, state)
+    transcription = page_transcription_issue(validated, page)
+    if transcription is not None:
+        blocks.append(transcription)
     grounding_blocks: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
     if validated.get("type") == "answered":
@@ -744,5 +868,5 @@ def done_check_payload(validated: dict[str, Any], page: Page | None, state: Surf
 
 
 __all__ = [
-    "EvidenceIndex", "answer_atoms", "done_check_payload", "grounding_issues", "navigation_issues",
+    "EvidenceIndex", "PAGE_TRANSCRIPTION_MESSAGE", "answer_atoms", "done_check_payload", "grounding_issues", "navigation_issues",
 ]
