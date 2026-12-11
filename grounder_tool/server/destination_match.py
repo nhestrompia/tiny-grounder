@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from functools import lru_cache
 from itertools import combinations
 from typing import Iterable
 from urllib.parse import unquote, urlparse
@@ -30,6 +31,7 @@ class PathMatch:
     matched_by: str
 
 
+@lru_cache(maxsize=4096)
 def _href_segments(href: str) -> tuple[str, ...]:
     path = unquote(urlparse(href or "").path).strip("/")
     if not path:
@@ -55,30 +57,41 @@ def _useful_parent_path(edge: NavigationEdge) -> tuple[str, ...]:
     return tuple(parts)
 
 
-def _url_parent(edge: NavigationEdge, edges: list[NavigationEdge]) -> NavigationEdge | None:
-    segments = _href_segments(edge.href)
-    if not segments:
-        return None
-    best = None
-    best_length = 0
-    for other in edges:
-        if other is edge:
-            continue
-        other_segments = _href_segments(other.href)
-        if len(other_segments) >= len(segments) or not other_segments:
-            continue
-        if segments[: len(other_segments)] == other_segments and len(other_segments) > best_length:
-            best = other
-            best_length = len(other_segments)
-    return best
+def _url_lineage_index(edges: list[NavigationEdge]) -> dict[int, tuple[str, ...]]:
+    """Map edge object ids to URL-derived lineages in linear time.
 
+    Parents are proper URL-path prefixes. Because a parent is always shorter than its child,
+    the parent relation cannot cycle, so plain memoization is sufficient.
+    """
+    segments_by_id = {id(edge): _href_segments(edge.href) for edge in edges}
+    first_by_segments: dict[tuple[str, ...], NavigationEdge] = {}
+    for edge in edges:
+        segments = segments_by_id[id(edge)]
+        if segments:
+            first_by_segments.setdefault(segments, edge)
 
-def _lineage(edge: NavigationEdge, edges: list[NavigationEdge], seen: frozenset[int] = frozenset()) -> tuple[str, ...]:
-    parent = _url_parent(edge, edges)
-    if parent is not None and id(parent) not in seen:
-        return (*_lineage(parent, edges, seen | {id(edge)}), edge.label)
-    parents = _useful_parent_path(edge)
-    return tuple([*parents, edge.label])
+    parent_by_id: dict[int, NavigationEdge] = {}
+    for edge in edges:
+        segments = segments_by_id[id(edge)]
+        for length in range(len(segments) - 1, 0, -1):
+            parent = first_by_segments.get(segments[:length])
+            if parent is not None:
+                parent_by_id[id(edge)] = parent
+                break
+
+    lineage_by_id: dict[int, tuple[str, ...]] = {}
+
+    def lineage(edge: NavigationEdge) -> tuple[str, ...]:
+        key = id(edge)
+        if key not in lineage_by_id:
+            parent = parent_by_id.get(key)
+            if parent is not None:
+                lineage_by_id[key] = (*lineage(parent), edge.label)
+            else:
+                lineage_by_id[key] = (*_useful_parent_path(edge), edge.label)
+        return lineage_by_id[key]
+
+    return {id(edge): lineage(edge) for edge in edges}
 
 
 def discover_paths(edges: Iterable[NavigationEdge]) -> list[DiscoveredPath]:
@@ -92,8 +105,9 @@ def discover_paths(edges: Iterable[NavigationEdge]) -> list[DiscoveredPath]:
             seen_edges.add(key)
     out: list[DiscoveredPath] = []
     seen_paths = set()
+    lineages = _url_lineage_index(unique_edges)
     for edge in unique_edges:
-        path = _lineage(edge, unique_edges)
+        path = lineages[id(edge)]
         key = (tuple(canonical_label(part) for part in path), edge.href)
         if path and key not in seen_paths:
             out.append(DiscoveredPath(path, edge))

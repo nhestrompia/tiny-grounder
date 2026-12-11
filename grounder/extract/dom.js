@@ -7,6 +7,7 @@
   const MAX_ROW_TEXT = 300;
   const MAX_FRAME_DEPTH = 3;
   const SHOW_ELEMENT = 1;
+  let unobservedRoots = 0;
 
   // Live node identity used by the MCP server. Numeric element ids remain per-snapshot projection
   // indices; this WeakMap identity is stable across repeated extractions of the same document and
@@ -21,6 +22,22 @@
     });
   }
   const nodeIdentity = globalThis[identityKey];
+
+  function formStateHash() {
+    let hash = 0;
+    let count = 0;
+    for (const el of document.querySelectorAll("input,select,textarea")) {
+      if (count >= 1000) break;
+      const text = [
+        el.tagName, el.getAttribute("type") || "", el.value || "",
+        "checked" in el ? String(!!el.checked) : "",
+        "selectedIndex" in el ? String(el.selectedIndex) : "",
+      ].join("\u0001");
+      for (let index = 0; index < text.length; index++) hash = (hash * 31 + text.charCodeAt(index)) | 0;
+      count += 1;
+    }
+    return `${count}:${hash >>> 0}`;
+  }
 
   function liveNodeId(el) {
     if (!nodeIdentity.nodes.has(el)) {
@@ -214,7 +231,10 @@
         const kind = candidateKind(el);
         const entry = kind && measure(el, kind, ctx);
         if (entry) entries.push(entry);
-        if (el.shadowRoot) collect(el.shadowRoot, ctx, entries);
+        if (el.shadowRoot) {
+          unobservedRoots += 1;
+          collect(el.shadowRoot, ctx, entries);
+        }
         if (el.tagName === "IFRAME" || el.tagName === "FRAME") enterFrame(el, ctx, entries);
       } catch (e) {
         // A single odd element must never abort the extraction.
@@ -231,6 +251,7 @@
       return;
     }
     if (!doc || !doc.documentElement) return;
+    unobservedRoots += 1;
     const r = frame.getBoundingClientRect();
     const child = {
       ox: ctx.ox + r.left + frame.clientLeft,
@@ -1072,8 +1093,20 @@
       return {
         ref: refs.length ? refs[0] : null,
         label: "Items per page",
+        name: flat(select.getAttribute("name") || ""),
         value: clip(value, 30),
         page_size: parseInt(value, 10) || null,
+        options: [...select.options].slice(0, 30).map((item) => {
+          const dataUrl = flat(item.getAttribute("data-url") || item.getAttribute("data-href") || "");
+          const rawValue = flat(item.value);
+          return {
+            value: clip(rawValue, 200),
+            label: clip(flat(item.textContent), 40),
+            disabled: !!item.disabled,
+            selected: !!item.selected,
+            ...(dataUrl || /^(?:https?:)?\/|\?/.test(rawValue) ? { href: clip(dataUrl || rawValue, 300) } : {}),
+          };
+        }),
       };
     }
     return null;
@@ -2731,5 +2764,8 @@
     elements: elements.map(sparseElement),
     collections: collections.map(sparseCollection),
     hidden_navigation: collectHiddenNavigation(),
+    tracker_present: !!globalThis.__grounderMutationState,
+    unobserved_roots: unobservedRoots,
+    form_state: formStateHash(),
   };
 }

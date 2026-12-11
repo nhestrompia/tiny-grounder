@@ -71,6 +71,7 @@ class EvidenceEntry:
     collection: str = ""
     next_call: dict[str, Any] | None = None
     derived: bool = False
+    ranked_partial: bool = False
 
 
 def _fold_text(value: Any) -> str:
@@ -148,7 +149,7 @@ def _compact_coverage(coverage: dict[str, Any] | None) -> dict[str, Any]:
         return {}
     return {
         key: coverage[key]
-        for key in ("seen", "total", "matched", "complete", "query_sufficient", "population_scope")
+        for key in ("seen", "total", "matched", "complete", "query_sufficient", "best_first_definitive", "definitive_for", "population_scope")
         if coverage.get(key) is not None
     }
 
@@ -177,6 +178,7 @@ class EvidenceIndex:
         collection: str = "",
         next_call: dict[str, Any] | None = None,
         derived: bool = False,
+        ranked_partial: bool = False,
     ) -> None:
         if isinstance(value, str) and len(value) > MAX_SCALAR_CHARS:
             return
@@ -186,7 +188,7 @@ class EvidenceIndex:
         entry = EvidenceEntry(
             display=_display(value), source=source, incomplete=incomplete,
             coverage=_compact_coverage(coverage), collection=collection,
-            next_call=_copy_call(next_call), derived=derived,
+            next_call=_copy_call(next_call), derived=derived, ranked_partial=ranked_partial,
         )
         for key in keys:
             bucket = self.values.get(key)
@@ -248,7 +250,8 @@ class EvidenceIndex:
             return
         coverage = data.get("coverage") if isinstance(data.get("coverage"), dict) else {}
         is_read = kind in {"query", "read_rows"} or bool(coverage and isinstance(data.get("rows"), list))
-        incomplete = bool(is_read and not coverage.get("complete", True) and not coverage.get("query_sufficient"))
+        ranked_partial = bool(is_read and not coverage.get("complete", True) and not coverage.get("query_sufficient") and coverage.get("best_first_definitive"))
+        incomplete = bool(is_read and not coverage.get("complete", True) and not coverage.get("query_sufficient") and not ranked_partial)
         collection = str(
             data.get("collection")
             or (data.get("source_collection") or {}).get("id")
@@ -260,7 +263,7 @@ class EvidenceIndex:
         next_call = guidance.get("next_call") or continuation.get("next_call")
         context = {
             "source": kind or "tool", "incomplete": incomplete, "coverage": coverage,
-            "collection": collection, "next_call": next_call,
+            "collection": collection, "next_call": next_call, "ranked_partial": ranked_partial,
         }
         self._walk(data, context)
         self._derived_row_values(data, context)
@@ -609,7 +612,7 @@ def _short_values(values: list[Any], limit: int = 4) -> list[str]:
 
 def _coverage_evidence(entry: EvidenceEntry) -> str:
     coverage = entry.coverage or {}
-    bits = [f"{key}={coverage[key]}" for key in ("seen", "total", "complete", "query_sufficient") if key in coverage]
+    bits = [f"{key}={coverage[key]}" for key in ("seen", "total", "complete", "query_sufficient", "best_first_definitive", "definitive_for") if key in coverage]
     source = entry.collection or entry.source
     return f"{source} coverage " + (", ".join(bits) if bits else "is incomplete")
 
@@ -636,6 +639,8 @@ def grounding_issues(value: Any, evidence: EvidenceIndex) -> tuple[list[dict[str
     ungrounded: list[Any] = []
     incomplete_entries: dict[tuple[str, str], EvidenceEntry] = {}
     incomplete_atoms: dict[tuple[str, str], list[Any]] = {}
+    ranked_entries: dict[tuple[str, str], EvidenceEntry] = {}
+    ranked_atoms: dict[tuple[str, str], list[Any]] = {}
     for atom in unique:
         matches = evidence.match(atom)
         if not matches:
@@ -643,12 +648,18 @@ def grounding_issues(value: Any, evidence: EvidenceIndex) -> tuple[list[dict[str
             continue
         read_matches = [entry for entry in matches if entry.source.startswith(("read_rows", "query"))]
         deficient = [entry for entry in read_matches if entry.incomplete]
-        definitive = [entry for entry in read_matches if not entry.incomplete]
+        ranked = [entry for entry in read_matches if entry.ranked_partial]
+        definitive = [entry for entry in read_matches if not entry.incomplete and not entry.ranked_partial]
         if deficient and not definitive:
             for entry in deficient:
                 key = (entry.source, entry.collection)
                 incomplete_entries.setdefault(key, entry)
                 incomplete_atoms.setdefault(key, []).append(atom)
+        elif ranked and not definitive:
+            for entry in ranked:
+                key = (entry.source, entry.collection)
+                ranked_entries.setdefault(key, entry)
+                ranked_atoms.setdefault(key, []).append(atom)
     blocks: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
     if ungrounded:
@@ -676,6 +687,16 @@ def grounding_issues(value: Any, evidence: EvidenceIndex) -> tuple[list[dict[str
             "incomplete_coverage",
             "block",
             "answer relies on rows with incomplete, non-definitive coverage",
+            _coverage_evidence(entry),
+            _coverage_call(entry),
+            values=_short_values(atoms_for_entry),
+        ))
+    for key, entry in ranked_entries.items():
+        atoms_for_entry = ranked_atoms.get(key) or []
+        warnings.append(_issue(
+            "incomplete_coverage",
+            "warn",
+            "answer relies on a ranked best-first prefix, not complete population coverage",
             _coverage_evidence(entry),
             _coverage_call(entry),
             values=_short_values(atoms_for_entry),

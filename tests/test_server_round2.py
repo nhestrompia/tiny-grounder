@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import pytest
 
 from grounder.records import Cell, Collection, Element, Page, Row
@@ -151,6 +152,23 @@ def test_schema_validation_rejects_nonfinite_numbers(value):
 def test_done_normalisation_rejects_multiple_terminal_tags():
     with pytest.raises(ServerError):
         normalise_done({"answered": 1, "blocked": "ambiguous"})
+
+
+def test_done_normalisation_accepts_json_encoded_and_double_encoded_results():
+    value = {"name": '16" "quoted" sheet', "count": 2}
+    encoded = json.dumps({"answered": value}, ensure_ascii=False)
+    assert normalise_done(encoded)["value"] == value
+    assert normalise_done(json.dumps(encoded))["value"] == value
+    assert normalise_done({"answered": json.dumps(value, ensure_ascii=False)})["value"] == value
+    encoded_scalar = json.dumps('16" sheet')
+    assert normalise_done({"answered": encoded_scalar})["value"] == encoded_scalar
+    encoded_list = json.dumps(["Alpha", "Beta"])
+    assert normalise_done({"answered": encoded_list})["value"] == encoded_list
+
+
+def test_done_normalisation_leaves_quoted_plain_strings_unchanged():
+    value = '16" sheet with "quoted" words'
+    assert normalise_done({"answered": value})["value"] == value
 
 
 def test_safety_policy_reports_rule_id_and_can_relax_one_desktop_rule():

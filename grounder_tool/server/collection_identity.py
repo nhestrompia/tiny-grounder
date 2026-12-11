@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from typing import Any
+from urllib.parse import urlparse
 
 from grounder.records import Collection, Page
 from grounder_tool.server.errors import ServerError
@@ -59,6 +60,7 @@ def remember_collection_aliases(state: SurfaceState, page: Page) -> None:
                 keys.add(f"handle:{handle}")
         for key in keys:
             _put_alias(state, key, collection)
+    remember_collection_sources(state, page)
 
 
 def alias_keys(requested: str, *, name: str = "", label: str = "", handle: str = "") -> list[str]:
@@ -108,12 +110,84 @@ def rediscover_aliased_collection(page: Page, requested: str, state: SurfaceStat
     return next(iter(winners.values()))
 
 
+def _put_source_alias(state: SurfaceState, key: str, entry: dict[str, Any]) -> None:
+    if not key or len(key) > 240:
+        return
+    bucket = state.collection_sources.setdefault(key, [])
+    identity = (entry.get("url"), entry.get("id"), tuple(entry.get("columns") or ()))
+    bucket[:] = [
+        item for item in bucket
+        if (item.get("url"), item.get("id"), tuple(item.get("columns") or ())) != identity
+    ]
+    bucket.append(dict(entry))
+    del bucket[:-4]
+    while len(state.collection_sources) > MAX_COLLECTION_ALIASES:
+        state.collection_sources.pop(next(iter(state.collection_sources)), None)
+
+
+def remember_collection_sources(state: SurfaceState, page: Page) -> None:
+    """Remember where each currently visible collection schema was observed, without row payloads."""
+    names = semantic_collection_names(page)
+    handles = {collection_id: handle for handle, collection_id in state.handles.items()}
+    for collection in page.collections:
+        name = names.get(collection.id, "")
+        entry = {
+            "url": page.url,
+            "id": collection.id,
+            "title": name,
+            "label": collection.label,
+            "handle": handles.get(collection.id, ""),
+            "columns": [str(column.get("id") or "") for column in collection.columns or []],
+            "rows_total": collection.coverage.get("total"),
+        }
+        keys = {f"id:{collection.id}"}
+        for prefix, value in (("name:", name), ("label:", collection.label)):
+            canonical = canonical_label(value)
+            if canonical:
+                keys.add(prefix + canonical)
+        if entry["handle"]:
+            keys.add(f"handle:{entry['handle']}")
+        for key in keys:
+            _put_source_alias(state, key, entry)
+
+
+def unique_collection_source(state: SurfaceState | None, requested: str, *, current_url: str = "") -> dict[str, Any] | None:
+    """Exactly one earlier same-schema source for a requested name, or None when absent/ambiguous."""
+    if state is None or not state.collection_sources:
+        return None
+    entries: list[dict[str, Any]] = []
+    for key in alias_keys(requested):
+        entries.extend(state.collection_sources.get(key) or [])
+    if not entries:
+        return None
+    unique: dict[tuple[str, str, tuple[str, ...]], dict[str, Any]] = {}
+    for entry in entries:
+        title = str(entry.get("title") or "")
+        label = str(entry.get("label") or "")
+        if collection_title_contradiction(requested, title, label):
+            continue
+        url = str(entry.get("url") or "").split("#", 1)[0]
+        if not url or urlparse(url).scheme not in {"http", "https"}:
+            continue
+        identity = (url, str(entry.get("label") or ""), tuple(str(item) for item in entry.get("columns") or ()))
+        unique.setdefault(identity, {**entry, "url": url})
+    if len(unique) != 1:
+        return None
+    entry = next(iter(unique.values()))
+    if current_url and entry["url"] == current_url.split("#", 1)[0]:
+        # A same-URL SPA may have replaced the collection client-side; static HTML would describe the
+        # initial document, not necessarily the state the agent saw.
+        return None
+    return entry
+
+
 def remember_handle_aliases(state: SurfaceState, page: Page) -> None:
     """Bind the currently allocated public handles to their immutable structural collection identities."""
     for handle, collection_id in state.handles.items():
         collection = next((item for item in page.collections if item.id == collection_id), None)
         if collection is not None:
             _put_alias(state, f"handle:{handle}", collection)
+    remember_collection_sources(state, page)
 
 
 def collection_choice(page: Page, collection: Collection, name: str, handle: str = "") -> dict[str, Any]:

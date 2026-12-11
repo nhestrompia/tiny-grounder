@@ -18,7 +18,12 @@ EXTRACTOR_INIT_JS = "window.__grounderExtractV1 = (" + DOM_JS + ");"
 EXTRACTOR_JSON_JS = (
     "() => {"
     "const extracted = typeof window.__grounderExtractV1 === 'function' ? window.__grounderExtractV1() : null;"
-    "if (extracted) extracted.networkCount = (window.__grounderMutationState || {}).inputNetworkCount || 0;"
+    "if (extracted) {"
+    "const state = window.__grounderMutationState || {};"
+    "extracted.networkCount = state.inputNetworkCount || 0;"
+    "extracted.mutationCount = state.count || 0;"
+    "extracted.viewPosition = [scrollX, scrollY, innerWidth, innerHeight];"
+    "}"
     "return extracted ? JSON.stringify(extracted) : null;"
     "}"
 )
@@ -26,7 +31,10 @@ EXTRACTOR_BOOTSTRAP_JSON_JS = (
     "() => {\n"
     "  if (typeof window.__grounderExtractV1 !== 'function') window.__grounderExtractV1 = (" + DOM_JS + ");\n"
     "  const extracted = window.__grounderExtractV1();\n"
-    "  extracted.networkCount = (window.__grounderMutationState || {}).inputNetworkCount || 0;\n"
+    "  const state = window.__grounderMutationState || {};\n"
+    "  extracted.networkCount = state.inputNetworkCount || 0;\n"
+    "  extracted.mutationCount = state.count || 0;\n"
+    "  extracted.viewPosition = [scrollX, scrollY, innerWidth, innerHeight];\n"
     "  return JSON.stringify(extracted);\n"
     "}"
 )
@@ -84,6 +92,11 @@ def extract_page_sync(page, page_id: str | None = None, site: str | None = None,
     raw = json.loads(extract_json_sync(page))
     if metadata is not None:
         metadata["network_generation"] = int(raw.get("networkCount") or 0)
+        metadata["mutation_count"] = int(raw.get("mutationCount") or 0)
+        metadata["view_position"] = list(raw.get("viewPosition") or [])
+        metadata["tracker_present"] = bool(raw.get("tracker_present"))
+        metadata["unobserved_roots"] = int(raw.get("unobserved_roots") or 0)
+        metadata["form_state"] = str(raw.get("form_state") or "")
     pid, site_name = _identity(page.url, page_id, site)
     return page_from_raw(raw, page.url, pid, site_name)
 

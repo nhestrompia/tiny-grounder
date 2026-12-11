@@ -6,6 +6,7 @@ import json
 import re
 import time
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Callable
 from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 
@@ -510,6 +511,12 @@ def _probably_native_menu_path(destination: Destination, page: Page) -> bool:
     return first in standard or bool(title and first == title)
 
 
+@lru_cache(maxsize=4096)
+def _href_path_segments(href: str) -> tuple[str, ...]:
+    path = urlparse(href or "").path.strip("/")
+    return tuple(re.sub(r"\.html?$", "", part, flags=re.I) for part in path.split("/") if part)
+
+
 class DestinationNavigator:
     """A small, fail-closed local search executor shared by web, AX and UIA."""
 
@@ -735,17 +742,9 @@ class DestinationNavigator:
         return [edge for _position, edge in sorted(out, key=order)]
 
     @staticmethod
-    def _href_has_parent(edge: NavigationEdge, parent: str, edges: list[NavigationEdge]) -> bool:
-        def segments(href: str) -> tuple[str, ...]:
-            path = urlparse(href or "").path.strip("/")
-            return tuple(re.sub(r"\.html?$", "", part, flags=re.I) for part in path.split("/") if part)
-
-        child = segments(edge.href)
-        for candidate in edges:
-            prefix = segments(candidate.href) if candidate.canonical == parent else ()
-            if prefix and len(prefix) < len(child) and child[: len(prefix)] == prefix:
-                return True
-        return False
+    def _href_has_parent(edge: NavigationEdge, parent_prefixes: frozenset[tuple[str, ...]]) -> bool:
+        child = _href_path_segments(edge.href)
+        return any(prefix and len(prefix) < len(child) and child[: len(prefix)] == prefix for prefix in parent_prefixes)
 
     def _target_segment(self, destination: Destination, edges: list[NavigationEdge]) -> str:
         # Prefer the deepest currently visible matching path component. For a scoped leaf, an identical
@@ -756,11 +755,16 @@ class DestinationNavigator:
             if index == len(destination.path) - 1 and len(destination.path) > 1:
                 parent = canonical_label(destination.path[-2])
                 parent_visible = any(edge.canonical == parent for edge in edges)
+                parent_prefixes = frozenset(
+                    _href_path_segments(edge.href)
+                    for edge in edges
+                    if edge.canonical == parent and edge.href
+                )
                 if any(
                     edge.canonical == canonical and (
                         parent in {canonical_label(part) for part in edge.parent_path}
                         or (not edge.parent_path and parent_visible)
-                        or self._href_has_parent(edge, parent, edges)
+                        or self._href_has_parent(edge, parent_prefixes)
                     )
                     for edge in edges
                 ):

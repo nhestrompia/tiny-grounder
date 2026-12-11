@@ -39,6 +39,9 @@ class SurfaceState:
     # Structural collection identity observed under visible names, labels, handles and extractor ids.
     # Values intentionally exclude row payloads; they are reference schemas used only for fail-closed rediscovery.
     collection_history: dict[str, object] = field(default_factory=dict)
+    # Schema-level source observations for collections seen earlier on this surface. Values are small
+    # dicts (never rows), grouped per alias key so duplicate names remain visibly ambiguous.
+    collection_sources: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     image_revision: int | None = None
     image_frame: dict[str, Any] | None = None
     relevance_oracle: RelevanceOracle | None = None
@@ -46,6 +49,8 @@ class SurfaceState:
     navigation_generation: int | None = None
     network_generation: int | None = None
     input_generation: int | None = None
+    explicit_open: dict[str, Any] | None = None
+    interacted_since_open: bool = False
 
 
 def make_ref(surface: str, revision: int, node_id: str) -> str:

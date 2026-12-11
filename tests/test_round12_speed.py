@@ -102,3 +102,151 @@ def test_done_check_does_not_read_a_url_as_a_page_name():
     page = _page([])
     out = done_check_payload({"type": "blocked", "reason": "Opened at http://shop.test/chairs, reached http://shop.test/chairs."}, page, None, EvidenceIndex())
     assert out["ok"] is True
+
+
+def test_extraction_cache_reuses_clean_dom_and_invalidates_for_late_content(opened, monkeypatch):
+    late = """<!doctype html><title>Late</title><main><p>Early</p><script>
+    setTimeout(() => document.body.insertAdjacentHTML('beforeend', '<button>Late rendering content</button>'), 400)
+    </script></main>"""
+    core, _elapsed = opened(late)
+    adapter = core.adapters["web"]
+    state = next(iter(core.states.values()))
+
+    import grounder_tool.server.web as web_module
+    original = web_module.extract_page_sync
+    calls = 0
+
+    def counted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(web_module, "extract_page_sync", counted)
+    first = core.snapshot()
+    assert "error" not in first, first
+    first_calls = calls
+    second = core.snapshot()
+    assert "error" not in second, second
+    assert calls == first_calls  # a clean repeated perception call uses the cached extraction
+
+    time.sleep(0.45)
+    late_snapshot = core.snapshot(text="Late rendering content")
+    assert calls > first_calls  # the mutation probe invalidates the cache instead of freezing the page
+    assert "error" not in late_snapshot, late_snapshot
+    assert late_snapshot["data"]["find"]["matches"]
+    after_late_calls = calls
+    assert "error" not in core.snapshot(), "snapshot after late extraction"
+    assert calls == after_late_calls
+
+
+def test_open_does_not_wait_for_slow_images_or_async_scripts(tmp_path):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    delay_seconds = 0.9
+
+    class SlowAssetHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.startswith("/slow-image") or self.path.startswith("/slow-script.js"):
+                time.sleep(delay_seconds)
+                payload = b"x"
+                content_type = "image/png" if "image" in self.path else "text/javascript"
+            else:
+                payload = b'''<!doctype html><title>Assets</title><main><h1>Assets</h1><button>Ready content</button>
+                <img src="/slow-image"><script src="/slow-script.js" async></script></main>'''
+                content_type = "text/html"
+            try:
+                self.send_response(200)
+                self.send_header("content-type", content_type)
+                self.send_header("content-length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+            except BrokenPipeError:
+                pass
+
+        def log_message(self, *args):
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), SlowAssetHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    core = GrounderCore(WebAdapter(headless=True, settle_ms=150))
+    try:
+        assert "error" not in core.open(f"{base}/?warm")
+        started = time.monotonic()
+        out = core.open(f"{base}/?measured")
+        elapsed = time.monotonic() - started
+        assert "error" not in out, out
+        assert elapsed < delay_seconds * 0.8
+    finally:
+        core.close()
+        server.shutdown()
+        server.server_close()
+
+
+def _counted_extractions(monkeypatch):
+    import grounder_tool.server.web as web_module
+
+    original = web_module.extract_page_sync
+    calls = 0
+
+    def counted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(web_module, "extract_page_sync", counted)
+    return lambda: calls
+
+
+def test_extraction_cache_is_disabled_when_mutation_tracker_is_missing(opened, monkeypatch):
+    core, _elapsed = opened("<!doctype html><title>Plain</title><main><button>Plain</button></main>")
+    adapter = core.adapters["web"]
+    state = next(iter(core.states.values()))
+    calls = _counted_extractions(monkeypatch)
+    adapter._extraction_cache.clear()
+    assert "error" not in core.snapshot()
+    assert "error" not in core.snapshot()
+    assert calls() == 1
+
+    adapter._page(state.id).evaluate("() => { delete window.__grounderMutationState; }")
+    assert "error" not in core.snapshot()
+    assert "error" not in core.snapshot()
+    assert calls() == 3
+
+
+def test_extraction_cache_tracks_live_form_property_state(opened, monkeypatch):
+    core, _elapsed = opened("<!doctype html><title>Form</title><main><input aria-label='Name' value='before'><button>Save</button></main>")
+    adapter = core.adapters["web"]
+    state = next(iter(core.states.values()))
+    calls = _counted_extractions(monkeypatch)
+    adapter._extraction_cache.clear()
+    assert "error" not in core.snapshot()
+    assert "error" not in core.snapshot()
+    assert calls() == 1
+
+    adapter._page(state.id).evaluate("() => { document.querySelector('input').value = 'changed'; }")
+    assert "error" not in core.snapshot()
+    assert calls() == 2
+    assert "error" not in core.snapshot()
+    assert calls() == 2
+
+
+def test_extraction_cache_is_disabled_for_extracted_iframe_content(opened, monkeypatch):
+    html = """<!doctype html><title>Frame</title><main><iframe srcdoc='<button>Inside frame</button>'></iframe></main>"""
+    core, _elapsed = opened(html)
+    calls = _counted_extractions(monkeypatch)
+    assert "error" not in core.snapshot()
+    assert "error" not in core.snapshot()
+    assert calls() == 2
+
+
+def test_extraction_cache_is_disabled_for_extracted_open_shadow_roots(opened, monkeypatch):
+    html = """<!doctype html><title>Shadow</title><main><div id='host'></div><script>
+    document.getElementById('host').attachShadow({mode:'open'}).innerHTML = '<button>Inside shadow</button>';
+    </script></main>"""
+    core, _elapsed = opened(html)
+    calls = _counted_extractions(monkeypatch)
+    assert "error" not in core.snapshot()
+    assert "error" not in core.snapshot()
+    assert calls() == 2

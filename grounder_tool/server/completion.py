@@ -162,15 +162,30 @@ def _schema_note(field: str, given: Any, interpreted: Any, reason: str) -> dict[
 
 
 def _parse_json_text(value: Any) -> Any:
-    if not isinstance(value, str):
-        return value
-    text = value.strip()
-    if not text.startswith(("{", "[")):
-        return value
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        return value
+    """Decode stringified JSON at most twice, but only when the final value is structural."""
+    original = value
+    for _round in range(2):
+        if not isinstance(value, str):
+            return value if isinstance(value, (dict, list)) else original
+        text = value.strip()
+        if not text.startswith(("{", "[", '"')):
+            return original
+        try:
+            decoded = json.loads(text)
+        except json.JSONDecodeError:
+            return original
+        if isinstance(decoded, (dict, list)):
+            return decoded
+        if decoded == value:
+            return original
+        value = decoded
+    return original
+
+
+def _parse_done_answer_text(value: Any) -> Any:
+    """Unwrap only a stringified response object; scalar/list text remains the agent's answer."""
+    parsed = _parse_json_text(value)
+    return parsed if isinstance(parsed, dict) else value
 
 
 def _coerce_retrieved_data(data: Any, expected: str | None, task_type: str, notes: list[dict[str, Any]]) -> Any:
@@ -344,6 +359,7 @@ def corrected_answer_example(value: Any, schema: dict[str, Any], errors: list[di
 
 
 def normalise_done(result: dict[str, Any]) -> dict[str, Any]:
+    result = _parse_json_text(result)
     if not isinstance(result, dict):
         raise ServerError("invalid_result", "done result must be a tagged object")
     interpreted, _note = interpret_common_done_shape(result)
@@ -360,7 +376,7 @@ def normalise_done(result: dict[str, Any]) -> dict[str, Any]:
         kind = present[0]
         payload = {k: v for k, v in result.items() if k != kind}
         if kind == "answered":
-            payload["value"] = result[kind]
+            payload["value"] = _parse_done_answer_text(result[kind])
         elif kind in {"blocked", "not_found"}:
             payload["reason"] = result[kind]
     if kind not in DONE_KINDS:
@@ -368,6 +384,7 @@ def normalise_done(result: dict[str, Any]) -> dict[str, Any]:
     if kind == "answered":
         if "value" not in payload:
             raise ServerError("invalid_result", "answered requires a JSON value")
+        payload["value"] = _parse_done_answer_text(payload["value"])
         try:
             json.dumps(payload["value"])
         except (TypeError, ValueError) as exc:

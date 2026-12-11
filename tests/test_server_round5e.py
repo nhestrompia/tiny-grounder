@@ -253,9 +253,9 @@ def test_sql_collection_ambiguity_returns_candidates_instead_of_guessing():
     assert "error" in out
     assert out["error"]["code"] in {"ambiguous_collection", "unknown_collection"}
     payload = out["error"].get("recovery", {})
-    candidates = payload.get("candidates") or payload.get("available_collections")
+    candidates = payload.get("candidates") or payload.get("available_collections") or (out["error"].get("valid_options") or {}).get("collections")
     assert candidates
-    assert candidates[0]["read_rows_call"]["tool"] == "read_rows"
+    assert out["error"]["corrected_call"]["tool"] == "read_rows"
 
 
 def test_sql_unknown_column_without_clear_match_lists_schema_and_nearest_columns():

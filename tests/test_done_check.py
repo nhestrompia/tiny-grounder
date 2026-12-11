@@ -50,10 +50,13 @@ def compact(payload: dict) -> str:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
-def read_evidence(*, complete: bool = True, query_sufficient: bool | None = None) -> EvidenceIndex:
+def read_evidence(*, complete: bool = True, query_sufficient: bool | None = None, best_first: bool = False) -> EvidenceIndex:
     coverage = {"seen": 2, "total": 2 if complete else 4, "complete": complete}
     if query_sufficient is not None:
         coverage["query_sufficient"] = query_sufficient
+    if best_first:
+        coverage["best_first_definitive"] = True
+        coverage["definitive_for"] = "first 2 matched rows in price desc order"
     evidence = EvidenceIndex()
     evidence.add_envelope("read_rows", {
         "coverage": coverage,
@@ -114,6 +117,27 @@ def test_incomplete_coverage_blocks_unless_query_sufficient():
         read_evidence(complete=False, query_sufficient=True),
     )
     assert sufficient == {"ok": True}
+
+
+def test_best_first_partial_coverage_is_warning_not_block():
+    out = done_check_payload(
+        {"type": "answered", "value": "Alpha"}, None, None,
+        read_evidence(complete=False, query_sufficient=False, best_first=True),
+    )
+    assert out["ok"] is True
+    assert "issues" not in out
+    warning = out["warnings"][0]
+    assert warning["kind"] == "incomplete_coverage"
+    assert warning["severity"] == "warn"
+    assert "best-first prefix" in warning["detail"]
+
+
+def test_query_sufficient_best_first_limit_has_no_coverage_warning():
+    out = done_check_payload(
+        {"type": "answered", "value": "Alpha"}, None, None,
+        read_evidence(complete=False, query_sufficient=True, best_first=True),
+    )
+    assert out == {"ok": True}
 
 
 def test_navigation_state_claims_flag_only_clear_contradictions():

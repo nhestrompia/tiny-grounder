@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from grounder.records import Cell, Collection, Element, Page, Row
-from grounder_tool.server.static_population import pagination_plan, static_catalog_population
+from grounder_tool.server.population_cache import StaticPopulationCache
+from grounder_tool.server.static_population import larger_page_size_target, pagination_plan, static_catalog_population
 
 
 def coll(cid: str, rows: list[Row]) -> Collection:
@@ -47,7 +48,11 @@ def test_ajax_endpoint_path_is_not_accepted_as_canonical_pagination():
 class FakeAdapter:
     name = "web"
 
+    def __init__(self) -> None:
+        self.fetch_kwargs: list[dict] = []
+
     def fetch_static_collections(self, surface, urls, **kwargs):
+        self.fetch_kwargs.append(dict(kwargs))
         out = []
         for url in urls:
             page_no = int(url.rsplit("=", 1)[1])
@@ -66,8 +71,9 @@ def test_static_index_reads_all_pages_without_clicking_the_pager():
         [Element(1, "link", "Next", "pager", href="/cat?p=2", node_id="n1")],
         collections=[collection],
     )
+    adapter = FakeAdapter()
     result = static_catalog_population(
-        adapter=FakeAdapter(), surface="s", initial_page=page, initial_collection=collection, row_limit=100,
+        adapter=adapter, surface="s", initial_page=page, initial_collection=collection, row_limit=100,
     )
     assert result is not None
     _page, merged, coverage = result
@@ -76,6 +82,26 @@ def test_static_index_reads_all_pages_without_clicking_the_pager():
     assert coverage["pages"] == 2
     assert coverage["static_index"]["page_parameter"] == "p"
     assert [row.key for row in merged.rows] == ["p1-0", "p1-1", "p2-0", "p2-1"]
+    assert adapter.fetch_kwargs[0]["concurrency"] == 1
+
+
+def test_static_population_fetches_with_bounded_concurrency_twelve():
+    adapter = FakeAdapter()
+    initial_rows = [row("p1-0", "Product 1-0"), row("p1-1", "Product 1-1")]
+    collection = coll("cards-1", initial_rows)
+    collection.coverage["total"] = 24
+    page = Page(
+        "p", "https://shop.test/cat", "shop", "Products", [800, 600], [800, 600],
+        [Element(1, "link", "Next", "pager", href="/cat?p=2", node_id="n1")],
+        collections=[collection],
+    )
+    result = static_catalog_population(
+        adapter=adapter, surface="s", initial_page=page, initial_collection=collection, row_limit=24,
+    )
+    assert result is not None
+    assert adapter.fetch_kwargs
+    assert max(int(kwargs.get("concurrency") or 0) for kwargs in adapter.fetch_kwargs) <= 12
+    assert adapter.fetch_kwargs[0]["concurrency"] == 8
 
 
 class StaticScriptedAdapter:
@@ -567,3 +593,174 @@ def test_static_compact_error_count_is_uncapped_when_seven_pages_fail():
     assert compact["data"]["coverage"]["error_count"] == 7
     core.close()
     compact_core.close()
+
+
+class PagedSizeAdapter:
+    name = "web"
+
+    def __init__(self, total: int, *, honor_limit: bool = True) -> None:
+        self.total = total
+        self.honor_limit = honor_limit
+        self.requests: list[str] = []
+
+    def fetch_static_collections(self, surface, urls, **kwargs):
+        from urllib.parse import parse_qs, urlparse
+
+        out = []
+        for url in urls:
+            self.requests.append(url)
+            query = parse_qs(urlparse(url).query)
+            size = int(query.get("limit", ["10"])[0]) if self.honor_limit else 10
+            page_no = int(query.get("p", ["1"])[0])
+            start = (page_no - 1) * size
+            count = max(0, min(size, self.total - start))
+            rows = [row(f"r{index}", f"Product {index}") for index in range(start, start + count)]
+            item = coll("cards-1", rows).to_dict()
+            item["coverage"]["total"] = self.total
+            item.pop("pager", None)
+            next_url = ""
+            if start + count < self.total:
+                next_url = f"https://shop.test/cat?p={page_no + 1}&limit={size}"
+            out.append({
+                "url": url,
+                "finalUrl": url,
+                "ok": True,
+                "collections": [item],
+                "pagination": {"next_url": next_url, "total": self.total},
+            })
+        return out
+
+
+def sized_page_fixture(total: int = 37, rows: int = 10) -> Page:
+    collection = Collection(
+        "cards-1", "cards", "Products",
+        [{"id": "title", "label": "Title"}, {"id": "price", "label": "Price"}],
+        [row(f"r{index}", f"Product {index}") for index in range(rows)],
+        {"seen": rows, "total": total, "complete": False},
+        {
+            "next_ref": 1,
+            "limiter": {
+                "value": str(rows),
+                "page_size": rows,
+                "name": "limit",
+                "options": [
+                    {"value": "10", "label": "10"},
+                    {"value": "20", "label": "20"},
+                    {"value": "50", "label": "50"},
+                ],
+            },
+        },
+    )
+    return Page(
+        "p", "https://shop.test/cat", "shop", "Products", [800, 600], [800, 600],
+        [Element(1, "link", "Next", "pager", href="/cat?p=2", node_id="n1")],
+        collections=[collection],
+    )
+
+
+def test_static_population_uses_verified_larger_page_size_for_single_fetch():
+    page = sized_page_fixture(total=37, rows=10)
+    adapter = PagedSizeAdapter(37)
+    result = static_catalog_population(
+        adapter=adapter, surface="s", initial_page=page, initial_collection=page.collections[0], row_limit=100,
+    )
+    assert result is not None
+    _page, merged, coverage = result
+    assert adapter.requests == ["https://shop.test/cat?limit=50"]
+    assert len(merged.rows) == 37
+    assert coverage["complete"] is True
+    assert coverage["page_size"] == 50
+    assert coverage["pages_expected"] == 1
+    assert coverage["static_index"]["page_size"] == 50
+
+
+def test_static_population_falls_back_to_original_page_size_when_large_size_is_not_honored():
+    page = sized_page_fixture(total=37, rows=10)
+    adapter = PagedSizeAdapter(37, honor_limit=False)
+    result = static_catalog_population(
+        adapter=adapter, surface="s", initial_page=page, initial_collection=page.collections[0], row_limit=100,
+    )
+    assert result is not None
+    _page, merged, coverage = result
+    assert adapter.requests[0] == "https://shop.test/cat?limit=50"
+    assert len(merged.rows) == 37
+    assert len({item.key for item in merged.rows}) == 37
+    assert [item.key for item in merged.rows][:12] == [*(f"r{index}" for index in range(12))]
+    assert coverage["complete"] is True
+    assert coverage["page_size"] == 10
+    assert coverage["pages_expected"] == 4
+    assert coverage["pages_seen"] == 4
+
+
+def test_static_population_cursor_resume_reuses_verified_page_size_without_reprobing_first_page():
+    page = sized_page_fixture(total=60, rows=10)
+    adapter = PagedSizeAdapter(60)
+    first = static_catalog_population(
+        adapter=adapter, surface="s", initial_page=page, initial_collection=page.collections[0],
+        row_limit=100, max_pages=1,
+    )
+    assert first is not None
+    assert first[2]["page_size"] == 50
+    assert first[2]["stop_reason"] == "page_bound"
+    assert adapter.requests == ["https://shop.test/cat?limit=50"]
+
+    cursor_state = {
+        "rows": [item.to_dict() for item in first[1].rows],
+        "static_index": first[2]["_static_resume"],
+    }
+    adapter.requests.clear()
+    resumed = static_catalog_population(
+        adapter=adapter, surface="s", initial_page=page, initial_collection=page.collections[0],
+        row_limit=100, cursor_state=cursor_state,
+    )
+    assert resumed is not None
+    assert resumed[2]["complete"] is True
+    assert resumed[2]["page_size"] == 50
+    assert resumed[2]["pages_expected"] == 2
+    assert "https://shop.test/cat?limit=50" not in adapter.requests
+    assert adapter.requests == ["https://shop.test/cat?limit=50&p=2"]
+
+def test_larger_page_size_prefers_the_size_parameter_already_in_urls():
+    page = sized_page_fixture(total=37, rows=10)
+    page = Page(
+        page.page_id, "https://shop.test/cat?product_list_limit=10", page.site, page.title,
+        page.viewport, page.doc_size, page.elements, collections=page.collections,
+    )
+    page.elements[0].href = "/cat?p=2&product_list_limit=10"
+    target = larger_page_size_target(page, page.collections[0], "https://shop.test/cat?p=2&product_list_limit=10")
+    assert target is not None
+    first_url, size, parameter = target
+    assert size == 50
+    assert parameter == "product_list_limit"
+    assert "product_list_limit=50" in first_url
+    assert "limit=50" not in first_url.replace("product_list_limit=50", "")
+
+    page.elements[0].href = "/cat?p=2&discount=10"
+    page = Page(
+        page.page_id, "https://shop.test/cat?discount=10", page.site, page.title,
+        page.viewport, page.doc_size, page.elements, collections=page.collections,
+    )
+    target = larger_page_size_target(page, page.collections[0], "https://shop.test/cat?p=2&discount=10")
+    assert target is not None
+    assert target[2] == "limit"
+
+
+def test_static_population_cache_reuses_verified_page_size_without_reprobing_first_page():
+    page = sized_page_fixture(total=60, rows=10)
+    adapter = PagedSizeAdapter(60)
+    cache = StaticPopulationCache()
+    first = static_catalog_population(
+        adapter=adapter, surface="s", initial_page=page, initial_collection=page.collections[0],
+        row_limit=100, cache=cache, max_pages=1,
+    )
+    assert first is not None
+    assert adapter.requests == ["https://shop.test/cat?limit=50"]
+
+    second = static_catalog_population(
+        adapter=adapter, surface="s", initial_page=page, initial_collection=page.collections[0],
+        row_limit=100, cache=cache, max_pages=1,
+    )
+    assert second is not None
+    assert second[2]["cache_reused"] is True
+    assert second[2]["page_size"] == 50
+    assert adapter.requests == ["https://shop.test/cat?limit=50"]
