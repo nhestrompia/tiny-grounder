@@ -43,18 +43,19 @@ from grounder_tool.server.web import WebAdapter
 from grounder_tool.server.visual import ImageToolResult
 
 INSTRUCTIONS = (
-    "Start with snapshot. Prefer visible links or destination paths over guessed URLs; missing pages return status=http_error. "
-    "view={'sort':{'field':'Price','direction':'desc'},'filters':[...]} navigates and applies a view. "
-    "Open/act receipts are current state: use first_rows, refs, fields, view state and next; re-snapshot only for stale refs or missing data. "
-    "find(text) greps controls, navigation and rows; prefer its exact next_call. "
-    "act takes one action object or up to 16 batched actions. "
-    "Use read_rows for rows or one read-only SELECT. If coverage is incomplete and all rows are needed, rerun with scope='traverse'. Ranked retrieval: sort='-price' or [{'field':'price','direction':'desc'}] plus limit; ranked/limited reads use native site sort, else traverse. Plain reads stay visible. "
-    "Control refs are clickable by default; operations contain only non-default actions. read_rows is compact by default; pass detail=\"full\" for diagnostics. Refs are fail-closed: after stale_ref, call snapshot. "
-    "Finish with the done tool (the host may prefix its name) using result={\"answered\": value}; other tags are completed, blocked and not_found."
+    "Start with snapshot. Prefer visible links over guessed URLs. "
+    "Use view={'sort':{'field':'Price','direction':'desc'},'filters':[...]} for view state; if no control fits, edit a filter URL on the page, never invent one. "
+    "Receipts are current: use first_rows, refs, fields, view state and next; re-snapshot only for stale refs/missing data. "
+    "find(text) greps controls, navigation and rows; prefer next_call. act accepts one or up to 16 batched actions. "
+    "Use read_rows for rows or one read-only SELECT. If all rows are needed and coverage is incomplete, rerun with scope='traverse'. "
+    "Ranked retrieval: sort='-price' plus limit; ranked/limited reads use native site sort, else traverse. Plain reads stay visible. "
+    "Operations omit default actions. read_rows detail=\"full\" adds diagnostics. "
+    "Asked to show/open/view a page, report or list? Displaying it IS the result: finish as a navigation outcome with no data. Asked for values? Return them. Add no unrequested sort or filter. "
+    "Finish with the done tool (the host may prefix its name) using result={\"answered\": value}; tags completed, blocked, not_found; navigation outcomes pass check=true."
 )
 
 _OMITTED = object()
-DONE_DESCRIPTION = "Finish with result tagged exactly once: {'answered': value}, {'completed': true}, {'blocked': reason}, or {'not_found': reason}."
+DONE_DESCRIPTION = "Finish with result tagged exactly once: {'answered': value}, {'completed': true}, {'blocked': reason}, or {'not_found': reason}. Set check=true to self-check once."
 DONE_COMPAT_DESCRIPTION = "Finish with tagged result. Legacy answer/schema are accepted only for compatibility; non-null answer and result must not conflict."
 ACTION_DESCRIPTION = (
     "Run action as one op object or actions as a batch of 1-16; batches stop at the first failure or target change. "
@@ -141,6 +142,8 @@ def act_shape_error(detail: str) -> ServerError:
         },
     )
 
+
+MAX_READ_SECONDS = 20.0
 
 CHECK_KEYS = ("url_contains", "url_regex", "text_contains", "text_not_contains", "text_regex")
 
@@ -314,7 +317,7 @@ def build_mcp(
         collection: str,
         surface: str | None = None,
         columns: list[str] | str | None = None,
-        where: list[Any] | dict[str, Any] | None = None,
+        where: list[Any] | dict[str, Any] | str | None = None,
         group_by: list[str] | str | None = None,
         measures: list[Any] | dict[str, Any] | str | None = None,
         sort: list[Any] | dict[str, Any] | str | None = None,
@@ -326,16 +329,19 @@ def build_mcp(
         subgoal: str | None = None,
         population_time_budget_seconds: float = DEFAULT_POPULATION_TIME_BUDGET_SECONDS,
         detail: str = "compact",
+        linked: str | None = None,
     ) -> str:
+        # One read must not hold the conversation for minutes; a longer scan continues from the returned cursor.
+        population_time_budget_seconds = min(population_time_budget_seconds, MAX_READ_SECONDS)
         args = {
             "collection": collection, "surface": surface, "columns": columns, "where": where,
             "group_by": group_by, "measures": measures, "sort": sort, "limit": limit,
             "scope": scope, "cursor": cursor, "max_pages": max_pages, "sql": sql, "subgoal": subgoal,
-            "population_time_budget_seconds": population_time_budget_seconds, "detail": detail,
+            "population_time_budget_seconds": population_time_budget_seconds, "detail": detail, "linked": linked,
         }
         return invoke(
             "read_rows", core.read_rows, args, collection, surface, columns, where, group_by,
-            measures, sort, limit, scope, cursor, max_pages, sql, subgoal, population_time_budget_seconds, detail,
+            measures, sort, limit, scope, cursor, max_pages, sql, subgoal, population_time_budget_seconds, detail, linked,
         )
 
     def observe(
@@ -396,12 +402,15 @@ def build_mcp(
         args = {"script": script}
         return invoke("run", core.run, args, script)
 
-    def finish_done(result: Any, answer: Any = _OMITTED, schema: dict[str, Any] | None = None) -> str:
+    def finish_done(result: Any, answer: Any = _OMITTED, schema: dict[str, Any] | None = None, check: bool = False) -> str:
         effective_schema = schema if schema is not None else default_done_schema
         answer_supplied = answer is not _OMITTED
         answer_value = legacy_answer_value(answer, effective_schema) if answer_supplied else None
         answer_terminal = {"answered": answer_value}
-        args = {"result": None if result is _OMITTED else result, "schema": schema, "answer": None if answer is _OMITTED else answer}
+        args = {
+            "result": None if result is _OMITTED else result, "schema": schema,
+            "answer": None if answer is _OMITTED else answer, "check": check,
+        }
         result_supplied = result is not _OMITTED and result is not None
         if result_supplied and answer_supplied and answer is not None:
             try:
@@ -424,19 +433,21 @@ def build_mcp(
             terminal = answer_terminal
         else:
             terminal = {}
-        return invoke("done", core.done, args, terminal, effective_schema)
+        return invoke("done", core.done, args, terminal, effective_schema, check)
 
     def done(
         result: Annotated[dict[str, Any] | None, Field(default_factory=lambda: _OMITTED, description="Tagged outcome: answered, completed, blocked, or not_found.")],
+        check: bool = False,
     ) -> str:
-        return finish_done(result)
+        return finish_done(result, check=check)
 
     def done_compat(
         result: Annotated[dict[str, Any] | None, Field(default_factory=lambda: _OMITTED, description="Tagged outcome: answered, completed, blocked, or not_found.")],
         answer: Annotated[Any, Field(default_factory=lambda: _OMITTED, description="Legacy raw answer. Omit result.")],
         schema: dict[str, Any] | None = None,
+        check: bool = False,
     ) -> str:
-        return finish_done(result, answer, schema)
+        return finish_done(result, answer, schema, check)
 
     if compat_v1:
         tools = [
@@ -455,8 +466,8 @@ def build_mcp(
             (open_destination, "open", "Open a URL/app/window/path; prefer visible paths over guessed URLs. Optional view applies sort/filter."),
             (find_text, "find", "Grep controls/navigation/rows; returns refs/handles and next call. Example: find(text='orders')"),
             (act_inferred_ref, "act", ACTION_DESCRIPTION),
-            (read_rows, "read_rows", "Read/filter/sort/aggregate rows or one read-only SELECT. scope='traverse' reads all pages."),
-            (run_code, "run", "Run sandboxed async JS with open/snapshot/rows/fetchRows/checkpoint/timeLeft, fill-only act and read-only evaluate."),
+            (read_rows, "read_rows", "Read/filter/sort/aggregate rows or one read-only SELECT. scope='traverse' reads all pages; row_links expose detail hrefs/next_call."),
+            (run_code, "run", "Run sandboxed async JS with open/snapshot/rows/fetchRows/lookupRows/checkpoint/timeLeft, fill-only act and read-only evaluate. lookupRows(parent,parentOptions,detail,{where},{budget}) scans linked detail pages within budget and reports partial coverage."),
             (done, "done", DONE_DESCRIPTION),
         ]
     from grounder_tool.server.adapter import DesktopAdapter
@@ -504,6 +515,10 @@ def build_mcp(
                 tool.parameters.setdefault("properties", {})["result"] = done_result_schema()
                 if fn is done:
                     tool.parameters["required"] = ["result"]
+            elif fn is read_rows:
+                properties = tool.parameters.setdefault("properties", {})
+                if isinstance(properties.get("linked"), dict):
+                    properties["linked"]["description"] = "linked='text' also checks each row's linked page for that text"
             elif fn is screenshot:
                 properties = tool.parameters.setdefault("properties", {})
                 if isinstance(properties.get("max_side"), dict):
@@ -606,6 +621,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
+def wait_for_startup_open(startup_open: dict[str, Any], timeout: float = 60.0) -> bool:
+    """Bench mode only: make the ready clock mean the start page has finished its open attempt."""
+    future = startup_open.get("future") if isinstance(startup_open, dict) else None
+    if future is None:
+        return True
+    try:
+        future.result(timeout=timeout)
+    except Exception:
+        # The ordinary startup_error path owns the structured error; readiness must still be bounded.
+        pass
+    return bool(future.done())
+
+
 def install_browser() -> int:
     """Install the Chromium runtime used by Playwright (never Google Chrome)."""
     return subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"], check=False).returncode
@@ -695,6 +723,7 @@ def main(argv: list[str] | None = None) -> int:
     mcp, pool = build_mcp(core, recorder=recorder, default_done_schema=args.answer_schema, compat_v1=args.compat_v1,
                           profile=args.profile, context_enabled=args.goal_context == "on", startup_open=startup_open, pool=pool)
     if recorder is not None:
+        wait_for_startup_open(startup_open)
         recorder.ready()
 
     closed = False

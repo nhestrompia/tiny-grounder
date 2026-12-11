@@ -20,6 +20,20 @@ def schema_type(schema: dict[str, Any]) -> str | None:
     return str(raw) if raw else None
 
 
+def _omission_means_null(key: str, schema: Any) -> bool:
+    """Whether leaving out a required field plainly means null, so the answer need not be rejected over it."""
+    if not isinstance(schema, dict):
+        return False
+    kind = schema.get("type")
+    if kind == "null" or (isinstance(kind, list) and "null" in kind):
+        return True
+    branches = [item for name in ("anyOf", "oneOf") for item in schema.get(name) or [] if isinstance(item, dict)]
+    if any(item.get("type") == "null" for item in branches):
+        return True
+    unconstrained = not (set(schema) - {"title", "description", "default"})
+    return unconstrained and bool(re.search(r"error|warning|note|comment|reason|message", key, re.I))
+
+
 def validate_schema_value(value: Any, schema: dict[str, Any], path: str = "$") -> tuple[Any, list[dict[str, Any]], bool]:
     """Validate one JSON value against a conservative JSON-Schema subset.
 
@@ -41,6 +55,9 @@ def validate_schema_value(value: Any, schema: dict[str, Any], path: str = "$") -
         error(f"must equal {schema['const']!r}", schema["const"])
     if "enum" in schema and corrected not in schema["enum"]:
         error(f"must be one of {schema['enum']!r}", schema["enum"])
+
+    if corrected is None and isinstance(schema.get("type"), list) and "null" in schema["type"]:
+        return corrected, errors, changed
 
     kind = schema_type(schema)
     if kind in {"integer", "number"} and isinstance(corrected, str):
@@ -115,8 +132,11 @@ def validate_schema_value(value: Any, schema: dict[str, Any], path: str = "$") -
     if isinstance(corrected, dict):
         properties = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
         required = schema.get("required", []) if isinstance(schema.get("required"), list) else []
-        for key in required:
-            if key not in corrected:
+        missing = [key for key in required if key not in corrected]
+        for key in missing:
+            if len(missing) < len(required) and _omission_means_null(key, properties.get(key)):
+                corrected, changed = {**corrected, key: None}, True
+            else:
                 errors.append({
                     "path": f"{path}.{key}",
                     "message": "required field is missing",
@@ -142,60 +162,33 @@ def _schema_note(field: str, given: Any, interpreted: Any, reason: str) -> dict[
 
 
 def _parse_json_text(value: Any) -> Any:
-    if not isinstance(value, str):
-        return value
-    text = value.strip()
-    if not text.startswith(("{", "[")):
-        return value
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        return value
+    """Decode stringified JSON at most twice, but only when the final value is structural."""
+    original = value
+    for _round in range(2):
+        if not isinstance(value, str):
+            return value if isinstance(value, (dict, list)) else original
+        text = value.strip()
+        if not text.startswith(("{", "[", '"')):
+            return original
+        try:
+            decoded = json.loads(text)
+        except json.JSONDecodeError:
+            return original
+        if isinstance(decoded, (dict, list)):
+            return decoded
+        if decoded == value:
+            return original
+        value = decoded
+    return original
 
 
-def _enum_values(schema: dict[str, Any]) -> list[Any]:
-    values = schema.get("enum")
-    return list(values) if isinstance(values, list) else ([] if "const" not in schema else [schema["const"]])
-
-
-def _status_consistent(value: Any, schema: dict[str, Any]) -> bool:
-    if not isinstance(value, str):
-        return value in (None, "")
-    allowed = _enum_values(schema)
-    return not allowed or value.upper() in {str(item).upper() for item in allowed}
-
-
-def _data_shape_consistent(value: Any, schema: dict[str, Any]) -> bool:
-    kind = schema_type(schema) if isinstance(schema, dict) else None
-    if kind == "null":
-        return True  # non-null data can be dropped; it never changes the meaning required by the schema
-    if kind == "array":
-        return isinstance(value, (list, str)) or value is None
-    if kind == "object":
-        return isinstance(value, (dict, str)) or value is None
-    return True
-
-
-def _coerce_task_type(out: dict[str, Any], properties: dict[str, Any], data: Any, notes: list[dict[str, Any]]) -> None:
-    task_schema = properties.get("task_type") if isinstance(properties.get("task_type"), dict) else {}
-    expected = _enum_values(task_schema)
-    given = out.get("task_type")
-    if len(expected) != 1 or not isinstance(given, str) or given == expected[0]:
-        return
-    status_schema = properties.get("status") if isinstance(properties.get("status"), dict) else {}
-    data_schema = properties.get("retrieved_data") if isinstance(properties.get("retrieved_data"), dict) else {}
-    if not _status_consistent(out.get("status"), status_schema) or not _data_shape_consistent(data, data_schema):
-        return
-    out["task_type"] = expected[0]
-    notes.append(_schema_note("task_type", given, expected[0], "single host task_type enum is authoritative; status and retrieved_data were otherwise consistent"))
+def _parse_done_answer_text(value: Any) -> Any:
+    """Unwrap only a stringified response object; scalar/list text remains the agent's answer."""
+    parsed = _parse_json_text(value)
+    return parsed if isinstance(parsed, dict) else value
 
 
 def _coerce_retrieved_data(data: Any, expected: str | None, task_type: str, notes: list[dict[str, Any]]) -> Any:
-    if expected == "null":
-        if data is not None:
-            notes.append(_schema_note("retrieved_data", data, None, "this task schema requires no retrieved data; non-null data was dropped"))
-            return None
-        return data
     if task_type == "NAVIGATE" and data == []:
         notes.append(_schema_note("retrieved_data", data, None, "navigation tasks carry no retrieved data"))
         return None
@@ -237,7 +230,6 @@ def lenient_answer_value(value: Any, schema: dict[str, Any]) -> tuple[Any, list[
     if parsed_data != data:
         notes.append(_schema_note("retrieved_data", data, parsed_data, "stringified JSON retrieved_data"))
         data = parsed_data
-    _coerce_task_type(out, properties, data, notes)
     task_type = str(out.get("task_type") or "").upper()
     data = _coerce_retrieved_data(data, expected, task_type, notes)
     out["retrieved_data"] = data
@@ -367,6 +359,7 @@ def corrected_answer_example(value: Any, schema: dict[str, Any], errors: list[di
 
 
 def normalise_done(result: dict[str, Any]) -> dict[str, Any]:
+    result = _parse_json_text(result)
     if not isinstance(result, dict):
         raise ServerError("invalid_result", "done result must be a tagged object")
     interpreted, _note = interpret_common_done_shape(result)
@@ -383,7 +376,7 @@ def normalise_done(result: dict[str, Any]) -> dict[str, Any]:
         kind = present[0]
         payload = {k: v for k, v in result.items() if k != kind}
         if kind == "answered":
-            payload["value"] = result[kind]
+            payload["value"] = _parse_done_answer_text(result[kind])
         elif kind in {"blocked", "not_found"}:
             payload["reason"] = result[kind]
     if kind not in DONE_KINDS:
@@ -391,6 +384,7 @@ def normalise_done(result: dict[str, Any]) -> dict[str, Any]:
     if kind == "answered":
         if "value" not in payload:
             raise ServerError("invalid_result", "answered requires a JSON value")
+        payload["value"] = _parse_done_answer_text(payload["value"])
         try:
             json.dumps(payload["value"])
         except (TypeError, ValueError) as exc:

@@ -8,6 +8,86 @@ fails, runs a scripted oracle, and checks that the result passes. It does not st
 uv run python -m tools.canary --list
 ```
 
+## WebArena tune and held-out groups
+
+The WebArena tasks have three named groups. `tune` is the existing five-task development set (`wa-25`, `wa-43`,
+`wa-204`, `wa-238`, `wa-269`). `heldout` contains the first 20 sibling development tasks for regression checks, and
+`heldout2` contains a second fresh set of 20 development task instantiations. Neither held-out group may be tuned
+directly. Repeat `--task-group` to combine groups; omit it to keep the cross-surface registry behavior.
+
+```sh
+uv run python -m tools.canary --list --task-group heldout2
+uv run python -m tools.canary --dry-run --surface web --task-group heldout2 --webarena-root "$WEBARENA_ROOT"
+uv run python -m tools.canary --surface web --task-group tune --task-group heldout --task-group heldout2 \
+  --repeats 3 --arm tiny-grounder --agent "$CANARY_AGENT" --webarena-root "$WEBARENA_ROOT"
+```
+
+The split source is the frozen `split/split.json` produced by `runs/webarena/split/make_split.py` in the provisioned
+WebArena checkout. The split is family-disjoint by `intent_template_id`: all families touched by the 40 pilot tasks
+are development families, further whole families are stratified into development, and the remaining families are locked
+for test. The canary loader accepts only IDs in `dev` minus `pilot_exposed` and decodes only those selected records
+from the combined development distribution. It never uses the locked test task records. Membership tests decode only
+`dev` and `pilot_exposed` integer ID arrays; they do not use the locked test split, task text, URLs, evaluators, or answers.
+
+The first held-out set uses one task from each non-mutating non-pilot intent family outside the tuning families. The
+second uses unused sibling instantiations from those families where they exist, plus one extra customer-account lookup
+for string-answer balance. Both groups have 8 shopping-admin retrieval, 7 storefront retrieval, 4 storefront navigation,
+and 1 shopping-admin navigation task, close to the eligible development distribution. `wa-793` is excluded despite
+development membership because its cart objective changes shared site state. Every selected task is either retrieval-only
+or has a read-only GET navigation target; setup also rejects mutation evaluators, non-GET navigation targets, POST bodies,
+and modification events. Semantic categories overlap in the source benchmark, so each row records its primary category.
+Selection reasons do not contain gold answers.
+
+First held-out set:
+
+| ID | Primary type | Site | Selection reason (no gold answer) |
+|---|---|---|---|
+| `wa-4` | admin-grid | shopping-admin | admin top-N sales aggregation; independent intent family; retrieval-only evaluator |
+| `wa-109` | aggregation-sort | shopping-admin | admin monthly order-count aggregation over a date range; independent intent family; retrieval-only evaluator |
+| `wa-120` | filter-heavy | shopping-admin | admin review-grid rating filter; independent intent family; retrieval-only evaluator |
+| `wa-148` | string-answer | shopping | storefront purchase-attribute lookup with a string answer; independent intent family; retrieval-only evaluator |
+| `wa-209` | admin-grid | shopping-admin | admin customer-grid exact filter; independent intent family; retrieval-only evaluator |
+| `wa-213` | filter-heavy | shopping-admin | admin low-rating review-grid filter; independent intent family; retrieval-only evaluator |
+| `wa-231` | string-answer | shopping | storefront order-status lookup with a string answer; independent intent family; retrieval-only evaluator |
+| `wa-245` | admin-grid | shopping-admin | admin review aggregation for the most dissatisfied customer; independent intent family; retrieval-only evaluator |
+| `wa-274` | navigation-url | shopping | storefront search-results URL navigation; independent intent family; read-only GET target |
+| `wa-279` | aggregation-sort | shopping | storefront product-name and price-range aggregation; independent intent family; retrieval-only evaluator |
+| `wa-284` | filter-heavy | shopping | storefront price/capacity-filtered product navigation; independent intent family; read-only GET target |
+| `wa-288` | aggregation-sort | shopping-admin | admin cancellation-history customer lookup; independent intent family; retrieval-only evaluator; avoids the smoke-exposed sibling |
+| `wa-300` | navigation-url | shopping | storefront status-filtered order-detail navigation; independent intent family; read-only GET target |
+| `wa-320` | aggregation-sort | shopping | storefront monthly refund aggregation; independent intent family; retrieval-only evaluator |
+| `wa-325` | navigation-url | shopping | storefront descending-price sorted listing URL; independent intent family; read-only GET target |
+| `wa-331` | aggregation-sort | shopping | storefront monthly spend aggregation excluding shipping; independent intent family; retrieval-only evaluator |
+| `wa-334` | string-answer | shopping | storefront last-order date lookup with a string answer; independent intent family; retrieval-only evaluator |
+| `wa-345` | admin-grid | shopping-admin | admin review-count aggregation over a date filter; independent intent family; retrieval-only evaluator |
+| `wa-387` | filter-heavy | shopping | storefront reviewer retrieval with brand and rating filters; independent intent family; retrieval-only evaluator |
+| `wa-704` | navigation-url | shopping-admin | admin sales-report navigation over a relative date range; independent intent family; read-only GET target |
+
+Second held-out set:
+
+| ID | Primary type | Site | Selection reason (no gold answer) |
+|---|---|---|---|
+| `wa-3` | admin-grid | shopping-admin | admin top-N sales aggregation; fresh sibling instantiation; retrieval-only evaluator |
+| `wa-107` | aggregation-sort | shopping-admin | admin monthly order-count aggregation over a date range; fresh sibling instantiation; retrieval-only evaluator |
+| `wa-123` | filter-heavy | shopping-admin | admin review-grid rating filter; fresh sibling instantiation; retrieval-only evaluator; avoids the smoke-exposed sibling |
+| `wa-146` | string-answer | shopping | storefront purchase-attribute lookup for the customer's own order; fresh sibling instantiation; retrieval-only evaluator |
+| `wa-210` | admin-grid | shopping-admin | admin customer-grid exact filter; fresh sibling instantiation; retrieval-only evaluator |
+| `wa-215` | filter-heavy | shopping-admin | admin low-rating review-grid filter; fresh sibling instantiation; retrieval-only evaluator |
+| `wa-233` | string-answer | shopping | storefront order-status lookup for the customer's own order; fresh sibling instantiation; retrieval-only evaluator |
+| `wa-246` | admin-grid | shopping-admin | admin review aggregation for the most dissatisfied customer; fresh sibling instantiation; retrieval-only evaluator |
+| `wa-275` | navigation-url | shopping | storefront search-results URL navigation; fresh sibling instantiation; read-only GET target |
+| `wa-281` | aggregation-sort | shopping | storefront product-name and price-range aggregation; fresh sibling instantiation; retrieval-only evaluator |
+| `wa-285` | filter-heavy | shopping | storefront capacity-filtered product navigation; fresh sibling instantiation; read-only GET target |
+| `wa-290` | aggregation-sort | shopping-admin | admin cancellation-history retrieval; fresh sibling instantiation; retrieval-only evaluator; avoids the smoke-exposed sibling |
+| `wa-301` | navigation-url | shopping | storefront status-filtered order-detail navigation; fresh sibling instantiation; read-only GET target |
+| `wa-319` | aggregation-sort | shopping | storefront monthly refund aggregation; fresh sibling instantiation; retrieval-only evaluator |
+| `wa-326` | navigation-url | shopping | storefront relevance-sorted listing URL navigation; fresh sibling instantiation; read-only GET target |
+| `wa-332` | aggregation-sort | shopping | storefront monthly spend aggregation excluding shipping; fresh sibling instantiation; retrieval-only evaluator |
+| `wa-335` | string-answer | shopping | storefront last-order date lookup for the customer's own order; fresh sibling instantiation; retrieval-only evaluator |
+| `wa-336` | string-answer | shopping | storefront last-order date lookup for the customer's own order; second fresh sibling instantiation; retrieval-only evaluator |
+| `wa-344` | admin-grid | shopping-admin | admin review-count retrieval; fresh sibling instantiation; retrieval-only evaluator |
+| `wa-705` | navigation-url | shopping-admin | admin sales-report navigation over a relative date range; fresh sibling instantiation; read-only GET target |
+
 ## Tasks and verifiers
 
 | ID | Surface | App | Gap type | What the verifier checks | Verification status |
@@ -17,6 +97,46 @@ uv run python -m tools.canary --list
 | `wa-204` | Web | Shopping Admin | — | Ordered product names and prices for the latest completed order | Passed, source answer |
 | `wa-269` | Web | Shopping | — | Final category URL includes the requested price filter | Passed, live target |
 | `wa-238` | Web | Shopping | — | Final URL is the requested product in a nested category | Passed, live target |
+| `wa-4` | Web | Shopping Admin | — | Extract top-N bestselling product names for a fixed month | Offline verifier controls pass; live dry-run pending |
+| `wa-109` | Web | Shopping Admin | — | Extract monthly completed-order counts over a date range | Offline verifier controls pass; live dry-run pending |
+| `wa-120` | Web | Shopping Admin | — | Extract review title and rating rows above a rating threshold | Offline verifier controls pass; live dry-run pending |
+| `wa-148` | Web | Shopping | — | Look up a purchased item attribute as a string | Offline verifier controls pass; live dry-run pending |
+| `wa-209` | Web | Shopping Admin | — | Look up customer identity fields through an exact phone filter | Offline verifier controls pass; live dry-run pending |
+| `wa-213` | Web | Shopping Admin | — | Extract low-rated review title and rating rows | Offline verifier controls pass; live dry-run pending |
+| `wa-231` | Web | Shopping | — | Look up the latest order number matching an order status | Offline verifier controls pass; live dry-run pending |
+| `wa-245` | Web | Shopping Admin | — | Identify the most dissatisfied customer for a product line | Offline verifier controls pass; live dry-run pending |
+| `wa-274` | Web | Shopping | — | Open a storefront search-results URL | Offline verifier controls pass; live dry-run pending |
+| `wa-279` | Web | Shopping | — | Extract product names and a price range for a brand/category query | Offline verifier controls pass; live dry-run pending |
+| `wa-284` | Web | Shopping | — | Open the least expensive product matching capacity and price constraints | Offline verifier controls pass; live dry-run pending |
+| `wa-288` | Web | Shopping Admin | — | Look up the customer email associated with the most cancellations | Offline verifier controls pass; live dry-run pending |
+| `wa-300` | Web | Shopping | — | Open the latest order-details page matching an order status | Offline verifier controls pass; live dry-run pending |
+| `wa-320` | Web | Shopping | — | Calculate a monthly refund total including shipping | Offline verifier controls pass; live dry-run pending |
+| `wa-325` | Web | Shopping | — | Open a search-results URL sorted by descending price | Offline verifier controls pass; live dry-run pending |
+| `wa-331` | Web | Shopping | — | Calculate a monthly spend total excluding shipping | Offline verifier controls pass; live dry-run pending |
+| `wa-334` | Web | Shopping | — | Look up the most recent purchase date for a product as a string | Offline verifier controls pass; live dry-run pending |
+| `wa-345` | Web | Shopping Admin | — | Count reviews inside a calendar-month filter | Offline verifier controls pass; live dry-run pending |
+| `wa-387` | Web | Shopping | — | Extract reviewers matching brand and rating filters | Offline verifier controls pass; live dry-run pending |
+| `wa-704` | Web | Shopping Admin | — | Open an admin sales-report URL for a relative date range | Offline verifier controls pass; live dry-run pending |
+| `wa-3` | Web | Shopping Admin | — | Extract top-two bestselling product names for a calendar year | Registry verifier wired; live dry-run pending |
+| `wa-107` | Web | Shopping Admin | — | Extract monthly completed-order counts over a date range | Registry verifier wired; live dry-run pending |
+| `wa-123` | Web | Shopping Admin | — | Extract review title and rating rows above a rating threshold | Registry verifier wired; live dry-run pending |
+| `wa-146` | Web | Shopping | — | Look up the dimensions of a purchased item | Registry verifier wired; live dry-run pending |
+| `wa-210` | Web | Shopping Admin | — | Look up customer identity fields through an exact phone filter | Registry verifier wired; live dry-run pending |
+| `wa-215` | Web | Shopping Admin | — | Extract low-rated review title and rating rows | Registry verifier wired; live dry-run pending |
+| `wa-233` | Web | Shopping | — | Look up the latest order number matching an order status | Registry verifier wired; live dry-run pending |
+| `wa-246` | Web | Shopping Admin | — | Identify the most dissatisfied customer for a product line | Registry verifier wired; live dry-run pending |
+| `wa-275` | Web | Shopping | — | Open a storefront search-results URL | Registry verifier wired; live dry-run pending |
+| `wa-281` | Web | Shopping | — | Extract product names and a price range for a product query | Registry verifier wired; live dry-run pending |
+| `wa-285` | Web | Shopping | — | Open the least expensive product matching storage-capacity constraints | Registry verifier wired; live dry-run pending |
+| `wa-290` | Web | Shopping Admin | — | Extract SKUs from cancellations by the customer with the most cancellations | Registry verifier wired; live dry-run pending |
+| `wa-301` | Web | Shopping | — | Open the latest order-details page matching an order status | Registry verifier wired; live dry-run pending |
+| `wa-319` | Web | Shopping | — | Calculate a monthly refund total including shipping | Registry verifier wired; live dry-run pending |
+| `wa-326` | Web | Shopping | — | Open a search-results URL sorted by relevance | Registry verifier wired; live dry-run pending |
+| `wa-332` | Web | Shopping | — | Calculate monthly spend totals excluding shipping | Registry verifier wired; live dry-run pending |
+| `wa-335` | Web | Shopping | — | Look up the most recent purchase date for a product | Registry verifier wired; live dry-run pending |
+| `wa-336` | Web | Shopping | — | Look up the most recent purchase date for another product | Registry verifier wired; live dry-run pending |
+| `wa-344` | Web | Shopping Admin | — | Count all reviews received by the shop | Registry verifier wired; live dry-run pending |
+| `wa-705` | Web | Shopping Admin | — | Open an admin sales-report URL for a relative date range | Registry verifier wired; live dry-run pending |
 | `web-gitlab-issues` | Web | GitLab | — | Project path/title and exactly the first three newest issue titles | Not live-verified: container absent |
 | `web-gitlab-project` | Web | GitLab | — | Project path/title and default branch in the first Explore project row | Not live-verified: container absent |
 | `web-reddit-posts` | Web | Reddit (Postmill) | — | First forum directory row, New sort, and exactly three post titles/authors | Not live-verified: container absent |
@@ -43,7 +163,8 @@ uv run python -m tools.canary --list
 | `win-explorer-select` | Windows | File Explorer | — | UI Automation marks the named scratch file selected | Not live-verified |
 | `win-settings` | Windows | Settings | — | UI Automation exposes both About section headings | Not live-verified |
 
-There are 30 tasks: 10 web, 15 macOS, and 5 Windows. Eight macOS tasks form the controlled AX-gap slice.
+There are 70 tasks: 50 web, 15 macOS, and 5 Windows. Forty-five web tasks are WebArena development tasks
+(5 `tune`, 20 `heldout`, and 20 `heldout2`); five are custom read-only tasks. Eight macOS tasks form the controlled AX-gap slice.
 The real-user Safari bookmarks task, the unverified Finder gallery task, and the VS Code activity-bar task were
 removed: they either risked user data or were not verifiable icon gaps. Finder icon view and Preview markup
 remain ordinary scratch tasks and are deliberately outside `ax_gap_slice` until raw axdump evidence proves a gap.
@@ -91,8 +212,8 @@ If a linked worktree has no WebArena data, pass `--webarena-root "$WEBARENA_ROOT
 checkout's `runs/webarena` directory. It must contain `split/split.json` and the existing WebArena-Verified dataset
 under `webarena-verified/assets/dataset/`. The loader checks the selected IDs against `dev` and excludes
 `pilot_exposed` before opening the dataset. It scans record boundaries and IDs in the combined file but decodes
-only the selected development records. It never opens the locked test file or decodes the `test` split member.
-The binder's `eval-url-fence` protects training inputs. Do not use canary tasks, answers, or traces as training
+only the selected development records. It never reads locked test task records. The separate membership test extracts
+only integer test-split IDs for disjointness checking. The binder's `eval-url-fence` protects training inputs. Do not use canary tasks, answers, or traces as training
 inputs. See [the leakage audit](leakage.md).
 
 The WebArena setup uses the existing local login helper configuration for both the storefront and admin. Each
@@ -150,8 +271,9 @@ window. The guest commands, oracles, and agent launcher still need live validati
 
 ## Arms and visual boundaries
 
-Use `--surface` to select a platform. Use repeatable `--task` options for a smaller set. Outside `--dry-run`,
-the runner requires `--agent claude:<model>`, `--agent codex:<model>`, or `--agent devin:<model>`.
+Use `--surface` to select a platform. Use repeatable `--task` options for individual tasks or repeatable
+`--task-group` options for named groups such as `tune`, `heldout`, and `heldout2`. Outside `--dry-run`, the runner requires
+`--agent claude:<model>`, `--agent codex:<model>`, or `--agent devin:<model>`.
 
 `tiny-grounder` is the default structured arm; `grounder` is an alias. In the plain arm the canary disables the
 native adapter's screenshot, OCR, and coordinate-click capabilities before building the MCP server. The agent has
@@ -217,20 +339,21 @@ uv run python -m tools.canary --surface web --repeats 3 \
 
 A multi-arm invocation that includes the oracle remains limited to the nine annotated tasks so rows are paired.
 
-Power guidance: the current 30-task registry is directional only, and even the original 25-task design was not a
-powered model comparison. Use `R=3` for release decisions. Expansion targets are approximately 50–65 total tasks
-for a powered 10-point success comparison and 15–20 AX-gap tasks repeated three times for the model gate. Do not
-expand with locked WebArena TEST data or real-user application state.
+Power guidance: the current 50-task registry is directional only for small model differences, even though the
+20-task WebArena held-out group gives a useful regression signal. Use `R=3` for release decisions. The registry is
+now inside the approximate 50–65 total-task range for a powered 10-point success comparison, but 15–20 AX-gap
+tasks repeated three times are still needed for the model gate. Do not expand with locked WebArena TEST data or
+real-user application state.
 
 Arm-applicability-aware attempt counts per repeat and model are:
 
-- core cross-surface matrix: `30 + 9 relevance-oracle + 20 native visual + 29 screenshot-only + 8 label-oracle = 96 attempts`
-- full matrix including six web comparators: `96 + 6×10 = 156 attempts`
-- `R=3`: 288 core attempts or 468 full attempts per model
+- core cross-surface matrix: `50 + 9 relevance-oracle + 20 native visual + 49 screenshot-only + 8 label-oracle = 136 attempts`
+- full matrix including six web comparators: `136 + 6×30 = 316 attempts`
+- `R=3`: 408 core attempts or 948 full attempts per model
 
 Prior measured paid-model matrices cost about `$0.09–$0.12` per attempt, but visual and screenshot-only arms are
 expected to cost more because they send image tokens. Until those arms have measured cost history, budget roughly
-`$18–$30` per model per repeat for the full matrix (`$54–$90` for `R=3`), with the upper end reserved for
+`$35–$60` per model per repeat for the full matrix (`$105–$180` for `R=3`), with the upper end reserved for
 image-heavy runs. Current free or rate-limited model pricing is not comparable with the earlier paid-model
 measurements.
 
@@ -245,10 +368,21 @@ screenshot call count, image bytes, and estimated screenshot tokens. `BenchRecor
 from the actual PNG bytes (using the recorded image size as a fallback), not the viewport. The image-token
 estimate uses width × height / 750, the same rule as the existing benchmark log. Every attempt with
 `attempt.valid == false` has row status `invalid` for every agent kind, including a missing MCP server summary.
-Summaries count only valid attempts in attempts, valid failures, success rate, token denominators, wall-time
-denominators, and screenshot accounting. They report `invalid_attempts` separately and report failure classes per
-`(surface, ax_gap_slice)` stratum with keys such as `macos:ax-gap` and `web:general`. Each summary also exposes `gate_inputs`: success rate, input tokens per verified
-success, wall seconds per verified success, the valid-only comparison unit, and stratified failure attribution.
+Task verifiers must be read-only because they can run after harness-invalid attempts. Invalid rows still run the
+verifier as a diagnostic when the arm produced an attempt, so `verified_success` can be true while the row remains
+excluded from every success denominator; `input_tokens_per_success` stays valid-only,
+and `verification_error` records the exception type if that diagnostic cannot run. Host-rejected nonexistent tool
+calls are recorded as `rejected_tool_names` rather than foreign tools, while executed non-canary tools remain
+`foreign_tools` and make the row invalid. Summaries count only valid attempts in attempts, valid failures,
+success rate, token denominators, wall-time denominators, and screenshot accounting. They report
+`invalid_attempts` separately and report failure classes per `(surface, ax_gap_slice)` stratum with keys such as
+`macos:ax-gap` and `web:general`. Attempt rows carry
+`task_group` and `category`. Each summary carries overall `wilson95` plus `by_task_group`; every group reports
+valid attempts, verified successes, valid failures, success rate, and a Wilson 95% score interval. For example,
+3 successes in 5 valid attempts is `0.6` with an interval of roughly `[0.231, 0.882]`, so small repeat counts
+should be read as ranges rather than point rankings. Each summary also exposes `gate_inputs`: success rate,
+input tokens per verified success, wall seconds per verified success, the valid-only comparison unit, and
+stratified failure attribution.
 
 The bare class `missing structure` is retired. Use this decision tree:
 

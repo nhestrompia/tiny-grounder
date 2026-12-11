@@ -53,6 +53,7 @@ class Element:
     checked: bool | Literal["mixed"] | None = None
     selected: bool | None = None
     value: str | None = None
+    selected_option: str = ""
     expanded: bool | None = None
     group: str = ""
     # Stable per-node identity assigned by a live extractor (empty in old captures). The numeric
@@ -318,6 +319,7 @@ class Page:
     elements: list[Element]
     lang: str = ""
     collections: list[Collection] = field(default_factory=list)
+    detail_summary: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -328,5 +330,6 @@ class Page:
             page_id=d["page_id"], url=d["url"], site=d["site"], title=drop_surrogates(d.get("title", "")),
             viewport=list(d["viewport"]), doc_size=list(d["doc_size"]),
             elements=[validate_element(e) for e in d["elements"]], lang=clean_text(d.get("lang"), MAX_LANG_CHARS),
+            detail_summary=clean_text(d.get("detail_summary"), 500),
             collections=[Collection.from_dict(c) for c in d.get("collections", [])],
         )

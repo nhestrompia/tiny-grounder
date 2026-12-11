@@ -4,16 +4,16 @@ from pathlib import Path
 PW_VERSION = "0.0.86"
 AB_VERSION = "0.45.0"
 WDIO_VERSION = "4.3.0"
-CDT_VERSION = "1.15.0"
+CDT_VERSION = "1.16.0"
 # Exact ChromeDriver bridge matching the Playwright browser revision used by demo.browser (not a browser download).
 CHROMEDRIVER_VERSION = "159.0.8154.6"
-# npm publish dates checked 2026-12-06. The brief explicitly requested the four pins above; the last three are
+# npm publish dates checked 2026-12-10. The brief explicitly requested the four pins above; the last three are
 # newer than the normal two-week supply-chain gate and are documented as exceptions in the compare README.
 PUBLISHED_AT = {
     "@playwright/mcp": {PW_VERSION: "2026-11-18T18:54:16Z"},
     "agent-browser": {AB_VERSION: "2026-11-25T20:46:43Z"},
     "@wdio/mcp": {WDIO_VERSION: "2026-12-02T07:28:57Z"},
-    "chrome-devtools-mcp": {CDT_VERSION: "2026-12-02T12:57:34Z"},
+    "chrome-devtools-mcp": {CDT_VERSION: "2026-12-09T14:55:26Z"},
 }
 BIN_DIR = Path(__file__).resolve().parents[1] / ".cache/competitors/node_modules/.bin"
 COMPETITOR_CONFIGS = ("pw-mcp", "pw-mcp-compact", "agent-browser", "pw-mcp+observe", "wdio-mcp", "cdt-mcp")

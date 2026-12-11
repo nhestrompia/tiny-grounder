@@ -125,7 +125,7 @@ def test_atif_rejects_exposed_user_config_even_if_not_used(atif, message):
     assert parse_devin(json.dumps(atif), "ui", "test-model")["agent_error"]
 
 
-def test_canary_does_not_accept_a_valid_receipt_after_a_foreign_call(tmp_path, monkeypatch, atif):
+def test_canary_keeps_foreign_call_invalid_but_preserves_verification(tmp_path, monkeypatch, atif):
     from demo import cli_bench
 
     def fake_devin(agent, prompt, argv, cwd, timeout, log):
@@ -151,8 +151,9 @@ def test_canary_does_not_accept_a_valid_receipt_after_a_foreign_call(tmp_path, m
                               out=tmp_path, timeout=1, max_calls=5)
 
     row = canary.run_task(task, setup, run, "tiny-grounder")
-    assert not verified
-    assert (row["status"], row["verified_success"], row["failure_class"]) == ("invalid", False, "harness or isolation")
+    assert len(verified) == 1
+    assert (row["status"], row["verified_success"], row["failure_class"]) == ("invalid", True, "harness or isolation")
+    assert row["input_tokens_per_success"] is None
     assert "exec" in row["foreign_tools"]
 
 

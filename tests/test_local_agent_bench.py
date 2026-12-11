@@ -23,6 +23,7 @@ from tools.local_agent_bench import (
     answer_matches,
     content_text,
     error_code,
+    execute_call,
     fixture_tasks,
     grounder_params,
     load_webarena_dev_tasks,
@@ -100,6 +101,36 @@ def agent_result(responses, task=None, session=None, specs=None, max_turns=5, tm
         FakeOllama(responses), ctx, AgentOptions(max_turns=max_turns, max_wall_seconds=30),
         Transcript(tmp_path / "transcript.jsonl"),
     ))
+
+
+
+
+def test_server_done_blocked_check_is_not_terminal():
+    spec = ToolSpec("done", "Finish", {
+        "type": "object",
+        "properties": {"result": {"type": "object"}, "check": {"type": "boolean"}},
+    })
+
+    class DoneSession:
+        def __init__(self, payload):
+            self.payload = payload
+
+        async def call_tool(self, name, arguments):
+            return SimpleNamespace(
+                content=[SimpleNamespace(type="text", text=json.dumps(self.payload))],
+                isError=False, structuredContent=None,
+            )
+
+    raw = call("done", {"result": {"answered": "x"}, "check": True})
+    blocked = {"data": {"acknowledged": False, "check": {"ok": False, "issues": []}}}
+    blocked_outcome = run(execute_call(raw, DoneSession(blocked), {"done": spec}))
+    assert blocked_outcome["terminal"] is False
+    assert "answer" not in blocked_outcome
+
+    finished = {"data": {"acknowledged": True, "result": {"type": "answered", "value": "x"}}}
+    finished_outcome = run(execute_call(raw, DoneSession(finished), {"done": spec}))
+    assert finished_outcome["terminal"] is True
+    assert finished_outcome["answer"] == "x"
 
 
 def test_successful_loop_records_metrics_answer_and_transcript(tmp_path):

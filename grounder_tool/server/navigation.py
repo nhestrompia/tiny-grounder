@@ -2,16 +2,33 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any, Callable
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 
 from grounder.records import Page
 from grounder_tool.server.adapter import AdapterError, SurfaceAdapter
 from grounder_tool.server.destination_match import choose_path_match, discover_paths, nearest_path_matches
 from grounder_tool.server.errors import ServerError
+from grounder_tool.server.filtering import (
+    active_filter_match,
+    active_filter_result_effect,
+    available_control_values,
+    collection_filter_evidence,
+    collection_result_effect,
+    control_action,
+    control_is_active,
+    control_match_score,
+    discover_filter_controls,
+    display_facet_value,
+    filterish_collection,
+    find_apply_control,
+    matching_filter_controls,
+)
 from grounder_tool.server.navigation_model import (
     MAX_AMBIGUITY_CANDIDATES,
     MAX_OPEN_HOPS,
@@ -36,6 +53,7 @@ from grounder_tool.server.semantic import (
     edge_public,
     navigation_collection,
     navigation_edges,
+    observable_navigation_edges,
     semantic_collection_names,
 )
 from grounder_tool.server.waits import wait_until
@@ -281,7 +299,6 @@ def _range_url(page_url: str, key: str, operator: str, bounds: tuple[float | Non
     return urlunparse(parsed._replace(query=urlencode(query)))
 
 
-
 def _value_within_requested_range(operator: str, bounds: tuple[float | None, float | None], value: float) -> bool:
     lo, hi = bounds
     epsilon = 1e-9
@@ -302,6 +319,8 @@ def _range_row_evidence(page: Page, field: str, operator: str, bounds: tuple[flo
     """Independent visible-row check for a numeric range filter on the best matching collection column."""
     best: dict[str, Any] | None = None
     for collection in page.collections:
+        if filterish_collection(collection):
+            continue
         labels = {str(spec.get("id", "")): str(spec.get("label", spec.get("id", ""))) for spec in collection.columns}
         wanted = {
             column for column, label in labels.items()
@@ -346,6 +365,7 @@ def _range_row_evidence(page: Page, field: str, operator: str, bounds: tuple[flo
         best["reason"] = "visible rows fall outside the requested range"
     return best
 
+
 def _range_collection_edges(page: Page, state: SurfaceState, field: str) -> list[NavigationEdge]:
     """Visible range links extracted as rows of a same-named facet collection (layered/filter navigation)."""
     edges: list[NavigationEdge] = []
@@ -380,11 +400,27 @@ def _range_collection_edges(page: Page, state: SurfaceState, field: str) -> list
 
 def _range_key(edges: list[NavigationEdge], field: str) -> str:
     slug = field.replace(" ", "_")
+    demonstrated: list[str] = []
     for edge in edges:
         for key, value in parse_qsl(urlparse(edge.href).query, keep_blank_values=True):
+            if _range_bounds(value) is not None and key not in demonstrated:
+                demonstrated.append(key)
             if _range_bounds(value) is not None and (key.casefold() in {slug, field.replace(" ", "-"), field} or field in key.casefold()):
                 return key
-    return slug
+    # A field-scoped facet href itself is the evidence that its range-valued query key encodes
+    # that field, even when the key is opaque. Without such an href, never invent a key.
+    return demonstrated[0] if len(demonstrated) == 1 else ""
+
+
+def _href_query_state_present(current_url: str, href: str) -> bool:
+    """Whether the current route already contains every query pair demonstrated by a facet href."""
+    current = urlparse(current_url)
+    wanted = urlparse(href)
+    if not current_url or not href or (current.path.rstrip("/") or "/") != (wanted.path.rstrip("/") or "/"):
+        return False
+    current_pairs = parse_qsl(current.query, keep_blank_values=True)
+    wanted_pairs = parse_qsl(wanted.query, keep_blank_values=True)
+    return bool(wanted_pairs) and all(pair in current_pairs for pair in wanted_pairs)
 
 
 @dataclass
@@ -433,10 +469,14 @@ class NavigationWalk:
     match_candidates: list[Any] = field(default_factory=list)
 
 
-def state_signature(page: Page, edges: list[NavigationEdge]) -> str:
-    edge_bits = "|".join(
+def edges_signature(edges: list[NavigationEdge]) -> str:
+    return "|".join(
         f"{edge.canonical}:{edge.kind}:{edge.expanded}:{edge.selected}:{edge.href}" for edge in edges[:80]
     )
+
+
+def state_signature(page: Page, edges: list[NavigationEdge]) -> str:
+    edge_bits = edges_signature(edges)
     collections = "|".join(
         f"{c.id}:{c.coverage.get('state', 'loaded')}:{len(c.rows)}:{c.sort}:{c.filter}" for c in page.collections
     )
@@ -448,6 +488,19 @@ def _path_query(url: str) -> str:
     return (parsed.path.rstrip("/") or "/") + ("?" + parsed.query if parsed.query else "")
 
 
+def _href_navigates_away(href: str, current_url: str) -> bool:
+    if not href:
+        return False
+    resolved = urljoin(current_url, href)
+    if urlparse(resolved).scheme == "javascript":
+        return False
+    current = urlparse(current_url)
+    target = urlparse(resolved)
+    current_route = (current.scheme, current.netloc, current.path.rstrip("/") or "/", current.query)
+    target_route = (target.scheme, target.netloc, target.path.rstrip("/") or "/", target.query)
+    return target_route != current_route
+
+
 def _probably_native_menu_path(destination: Destination, page: Page) -> bool:
     """Whether an invisible desktop path is plausibly a menu-bar path rather than an outline path."""
     if destination.kind == "menu":
@@ -456,6 +509,12 @@ def _probably_native_menu_path(destination: Destination, page: Page) -> bool:
     title = canonical_label((page.title or "").split("::")[-1])
     standard = {"file", "edit", "view", "go", "window", "help", "navigate", "navigation", "history", "fixture"}
     return first in standard or bool(title and first == title)
+
+
+@lru_cache(maxsize=4096)
+def _href_path_segments(href: str) -> tuple[str, ...]:
+    path = urlparse(href or "").path.strip("/")
+    return tuple(re.sub(r"\.html?$", "", part, flags=re.I) for part in path.split("/") if part)
 
 
 class DestinationNavigator:
@@ -512,9 +571,9 @@ class DestinationNavigator:
             return {"op": "select", "ref": edge.ref}
         return {"op": "click", "ref": edge.ref}
 
-    def _dispatch_edge(self, state: SurfaceState, edge: NavigationEdge, *, final: bool) -> str:
+    def _dispatch_edge(self, state: SurfaceState, edge: NavigationEdge, *, final: bool, action_override: dict[str, Any] | None = None) -> str:
         adapter = self.adapter_for(state)
-        action = self._action_for_edge(edge, final=final, adapter=adapter)
+        action = action_override or self._action_for_edge(edge, final=final, adapter=adapter)
         op = str(action["op"])
         if not adapter.capabilities.get(op):
             raise ServerError("unsupported", f"adapter {adapter.name} does not implement {op} for navigation")
@@ -632,6 +691,32 @@ class DestinationNavigator:
             walk.matched_path = match.path
         return Destination(match.path, destination.kind, destination.raw)
 
+    def _hidden_guide_edge(
+        self,
+        destination: Destination,
+        page: Page,
+        edges: list[NavigationEdge],
+        state: SurfaceState,
+    ) -> NavigationEdge | None:
+        """Choose the deepest visible ancestor of a matching hidden-menu path.
+
+        Hidden entries are evidence only. They never become dispatch targets; they tell the walk which
+        visible menu trigger can reveal the next hierarchy level, avoiding breadth-first exploration of
+        unrelated menus.
+        """
+        entries = discover_paths(observable_navigation_edges(page, state))
+        match, _candidates = choose_path_match(destination.path, entries)
+        if match is None:
+            return None
+        visible_by_canonical: dict[str, list[NavigationEdge]] = {}
+        for edge in edges:
+            visible_by_canonical.setdefault(edge.canonical, []).append(edge)
+        for part in reversed(match.path[:-1]):
+            visible = visible_by_canonical.get(canonical_label(part)) or []
+            if visible:
+                return visible[0]
+        return None
+
     def _exploration_edges(self, edges: list[NavigationEdge], attempted: set[str], page: Page, destination: Destination) -> list[NavigationEdge]:
         """Visible structural parents eligible for reversible discovery, shallow and relevant first."""
         out = []
@@ -657,17 +742,9 @@ class DestinationNavigator:
         return [edge for _position, edge in sorted(out, key=order)]
 
     @staticmethod
-    def _href_has_parent(edge: NavigationEdge, parent: str, edges: list[NavigationEdge]) -> bool:
-        def segments(href: str) -> tuple[str, ...]:
-            path = urlparse(href or "").path.strip("/")
-            return tuple(re.sub(r"\.html?$", "", part, flags=re.I) for part in path.split("/") if part)
-
-        child = segments(edge.href)
-        for candidate in edges:
-            prefix = segments(candidate.href) if candidate.canonical == parent else ()
-            if prefix and len(prefix) < len(child) and child[: len(prefix)] == prefix:
-                return True
-        return False
+    def _href_has_parent(edge: NavigationEdge, parent_prefixes: frozenset[tuple[str, ...]]) -> bool:
+        child = _href_path_segments(edge.href)
+        return any(prefix and len(prefix) < len(child) and child[: len(prefix)] == prefix for prefix in parent_prefixes)
 
     def _target_segment(self, destination: Destination, edges: list[NavigationEdge]) -> str:
         # Prefer the deepest currently visible matching path component. For a scoped leaf, an identical
@@ -678,11 +755,16 @@ class DestinationNavigator:
             if index == len(destination.path) - 1 and len(destination.path) > 1:
                 parent = canonical_label(destination.path[-2])
                 parent_visible = any(edge.canonical == parent for edge in edges)
+                parent_prefixes = frozenset(
+                    _href_path_segments(edge.href)
+                    for edge in edges
+                    if edge.canonical == parent and edge.href
+                )
                 if any(
                     edge.canonical == canonical and (
                         parent in {canonical_label(part) for part in edge.parent_path}
                         or (not edge.parent_path and parent_visible)
-                        or self._href_has_parent(edge, parent, edges)
+                        or self._href_has_parent(edge, parent_prefixes)
                     )
                     for edge in edges
                 ):
@@ -848,19 +930,45 @@ class DestinationNavigator:
     ) -> None:
         before_url = walk.page.url
         before_title = walk.page.title
+        before_edges = [item for item in navigation_edges(walk.page, state) if self._eligible_edge(state, item)]
+        before_edge_signature = edges_signature(before_edges)
         try:
             op = self._dispatch_edge(state, edge, final=final)
         except (AdapterError, ServerError) as exc:
             detail = exc.detail if hasattr(exc, "detail") else str(exc)
             walk.failures.append(f"{edge.label}: {detail}")
             return
-        walk.page = self._settled_page(state, signature, require_content=bool(edge.href and edge.href != before_url))
-        after_edges = navigation_edges(walk.page, state)
+        walk.page = self._settled_page(state, signature, require_content=bool(op in {"click", "select"} and _href_navigates_away(edge.href, before_url)))
+        after_edges = [edge for edge in navigation_edges(walk.page, state) if self._eligible_edge(state, edge)]
         self._record_discovered_edges(walk, after_edges)
         changed = state_signature(walk.page, after_edges) != signature
         outcome = "changed" if changed else "no visible change"
         walk.steps.append(NavigationStep(edge_public(edge), op, outcome, round((time.perf_counter() - hop_started) * 1000, 3), exploratory=chosen is None))
         self._record_hop_effects(destination, walk, edge, chosen, before_url, before_title, changed, after_edges)
+
+        # Some click-driven menus use a link as their parent trigger. Trying hover first preserves
+        # hover-menu hierarchy, but a no-op hover must not strand paths that previously clicked the
+        # visible parent. Fall back to the same visible edge rather than guessing a URL.
+        if op == "hover" and edges_signature(after_edges) == before_edge_signature and self.adapter_for(state).capabilities.get("click"):
+            click_started = time.perf_counter()
+            before_click_url = walk.page.url
+            before_click_title = walk.page.title
+            click_signature = state_signature(walk.page, after_edges)
+            try:
+                click_op = self._dispatch_edge(state, edge, final=final, action_override={"op": "click", "ref": edge.ref})
+            except (AdapterError, ServerError) as exc:
+                detail = exc.detail if hasattr(exc, "detail") else str(exc)
+                walk.failures.append(f"{edge.label}: {detail}")
+                return
+            walk.page = self._settled_page(state, click_signature, require_content=bool(_href_navigates_away(edge.href, before_click_url)))
+            click_edges = [edge for edge in navigation_edges(walk.page, state) if self._eligible_edge(state, edge)]
+            self._record_discovered_edges(walk, click_edges)
+            click_changed = state_signature(walk.page, click_edges) != click_signature
+            walk.steps.append(NavigationStep(
+                edge_public(edge), click_op, "changed" if click_changed else "no visible change",
+                round((time.perf_counter() - click_started) * 1000, 3), exploratory=chosen is None,
+            ))
+            self._record_hop_effects(destination, walk, edge, chosen, before_click_url, before_click_title, click_changed, click_edges)
 
     @staticmethod
     def _loop_count(walk: NavigationWalk, signature: str) -> int:
@@ -913,7 +1021,10 @@ class DestinationNavigator:
             if ambiguous:
                 return self._ambiguous_result(walk, arrival, ambiguous)
             if chosen is None:
-                exploration = self._exploration_edges(edges, walk.attempted, walk.page, effective_destination)
+                guided = self._hidden_guide_edge(effective_destination, walk.page, edges, state)
+                exploration = [guided] if guided is not None and self._edge_key(guided) not in walk.attempted else []
+                if not exploration:
+                    exploration = self._exploration_edges(edges, walk.attempted, walk.page, effective_destination)
                 if oracle:
                     query = " ".join(effective_destination.path)
                     exploration.sort(key=lambda edge: not oracle.edge(edge, query=query))
@@ -1115,6 +1226,26 @@ class DestinationNavigator:
             if field and (field in canonical_label(" ".join(edge.parent_path)) or edge.canonical.startswith(field))
         ]
         field_edges.extend(_range_collection_edges(page, state, field))
+        seen_nodes = {edge.node_id for edge in field_edges}
+        for control in discover_filter_controls(page, state):
+            if control.mechanism != "facet_control" or control.node_id in seen_nodes:
+                continue
+            if not (_range_bounds(control.label) is not None and (field in canonical_label(control.field_label) or canonical_label(control.label).startswith(field))):
+                continue
+            field_edges.append(NavigationEdge(
+                element_id=control.element.id,
+                node_id=control.node_id,
+                label=control.label,
+                canonical=canonical_label(control.label),
+                role=control.element.role,
+                tag=control.element.tag.casefold(),
+                parent_path=(control.field_label,) if control.field_label else (),
+                href=control.href,
+                selected=control.selected,
+                kind="link" if control.element.role == "link" else control.element.role,
+                ref=control.ref,
+            ))
+            seen_nodes.add(control.node_id)
         ranged = [(edge, _range_bounds(f"{edge.label} {urlparse(edge.href).query}")) for edge in field_edges]
         ranged = [(edge, actual) for edge, actual in ranged if actual is not None]
         return field_edges, ranged, _range_key(field_edges, field)
@@ -1127,17 +1258,21 @@ class DestinationNavigator:
         key: str,
         operator: str,
         bounds: tuple[float | None, float | None],
+        filter_request: FilterRequest,
         observation: dict[str, Any],
     ) -> tuple[Page, dict[str, Any]]:
+        before = page
         edge_query = dict(parse_qsl(urlparse(edge.href).query, keep_blank_values=True))
         edge_wire_bounds = _range_bounds(edge_query.get(key, ""))
-        if edge.selected is not True:
+        already_active = edge.selected is True or bool(active_filter_match(page, filter_request))
+        if not already_active:
             self._dispatch_edge(state, edge, final=True)
             observation["actions"].append(f"selected range facet {edge.label}")
-            page = self._settled_page(state, state_signature(page, navigation_edges(page, state)))
+            page = self._settled_page(state, state_signature(before, navigation_edges(before, state)))
+            page = self._await_range_filter_evidence(state, page, edge, key, operator, bounds, filter_request)
         edges = navigation_edges(page, state)
         query = dict(parse_qsl(urlparse(page.url).query, keep_blank_values=True))
-        actual_wire_bounds = _range_bounds(query.get(key, ""))
+        actual_wire_bounds = _range_bounds(query.get(key, "")) if key else None
         selected = any(item.canonical == edge.canonical and item.selected is True for item in edges)
         route_ok = bool(
             edge_wire_bounds is not None and actual_wire_bounds is not None
@@ -1145,11 +1280,75 @@ class DestinationNavigator:
         )
         filter_text = " ".join(collection.filter for collection in page.collections)
         text_range = _range_bounds(filter_text)
-        observation["observed"] = {"range": edge.label, "url": page.url}
-        observation["satisfied"] = bool(selected or route_ok or (text_range is not None and _range_matches(operator, bounds, text_range)))
+        active_entry = active_filter_match(page, filter_request)
+        row_evidence = _range_row_evidence(page, canonical_label(filter_request.field), operator, bounds)
+        collection_evidence = collection_filter_evidence(before, page, filter_request)
+        mechanism_ok = bool(selected or route_ok or active_entry or (text_range is not None and _range_matches(operator, bounds, text_range)))
+        row_contradicted = bool(row_evidence.get("rows_checked") and row_evidence.get("rows_outside"))
+        rows_ok = bool(
+            row_evidence.get("ok") or collection_evidence.get("consistent")
+            or (collection_evidence.get("changed") and not row_contradicted)
+        )
+        combined_evidence = {
+            **collection_evidence,
+            "contradicted": bool(collection_evidence.get("contradicted") or row_contradicted),
+            "rows": row_evidence,
+        }
+        observation["observed"] = {"range": edge.label, "url": page.url, "rows": row_evidence}
+        observation["satisfied"] = bool(
+            (already_active and active_filter_result_effect(active_entry, combined_evidence)) or (mechanism_ok and rows_ok)
+        )
+        observation["outcome"] = "applied" if observation["satisfied"] else (
+            "ambiguous" if observation["actions"] or already_active or mechanism_ok else "not_applied"
+        )
+        observation["evidence"] = {
+            "mechanism": "facet_control",
+            "already_active": already_active,
+            "active_filter": active_entry,
+            "collection": combined_evidence,
+            "url": page.url,
+            "control": {"ref": edge.ref, "label": edge.label, "selected": selected},
+        }
         if not observation["satisfied"]:
-            observation["error"] = "range filter state did not verify"
+            if not mechanism_ok:
+                observation["error"] = "range filter state did not verify"
+            else:
+                observation["error"] = f"range control was activated but visible rows did not verify the bound: {row_evidence.get('reason', 'no row evidence')}"
         return page, observation
+
+    def _await_range_filter_evidence(
+        self,
+        state: SurfaceState,
+        page: Page,
+        edge: NavigationEdge,
+        key: str,
+        operator: str,
+        bounds: tuple[float | None, float | None],
+        filter_request: FilterRequest,
+        timeout: float = 1.4,
+    ) -> Page:
+        """Give asynchronous range facets a bounded chance to finish row re-rendering."""
+        deadline = time.monotonic() + timeout
+        latest = page
+        while time.monotonic() < deadline:
+            rows = _range_row_evidence(latest, canonical_label(filter_request.field), operator, bounds)
+            if rows.get("ok"):
+                edges = navigation_edges(latest, state)
+                query = dict(parse_qsl(urlparse(latest.url).query, keep_blank_values=True))
+                actual = _range_bounds(query.get(key, "")) if key else None
+                selected = any(item.canonical == edge.canonical and item.selected is True for item in edges)
+                filter_text = " ".join(collection.filter for collection in latest.collections)
+                text_range = _range_bounds(filter_text)
+                mechanism = bool(
+                    selected or active_filter_match(latest, filter_request)
+                    or (actual is not None and _range_matches(operator, bounds, actual))
+                    or (text_range is not None and _range_matches(operator, bounds, text_range))
+                )
+                if mechanism:
+                    return latest
+            time.sleep(0.1)
+            latest = self.extract(state)
+        return latest
 
     def _open_range_parameter(
         self,
@@ -1161,6 +1360,7 @@ class DestinationNavigator:
         ranged: list[tuple[NavigationEdge, tuple[float | None, float | None]]],
         field_edges: list[NavigationEdge],
         field: str,
+        filter_request: FilterRequest,
         observation: dict[str, Any],
     ) -> tuple[Page, dict[str, Any]]:
         url_bounds = bounds
@@ -1174,13 +1374,18 @@ class DestinationNavigator:
         if operator in {"lt", "le"} and current_bounds and current_bounds[0] is not None:
             exact_bounds = (current_bounds[0], exact_bounds[1])
         target_url = _range_url(page.url, key, operator, exact_bounds)
+        before = page
         self.adapter_for(state).open(target_url, "current")
         observation["actions"].append(f"opened range parameter {key}")
         page = self._settled_page(state, state_signature(page, navigation_edges(page, state)), require_content=True)
-        return page, self._verify_range_parameter(page, key, operator, bounds, exact_bounds, field, observation)
+        observation = self._verify_range_parameter(before, page, key, operator, bounds, exact_bounds, field, observation, filter_request)
+        if not observation.get("satisfied"):
+            observation["available_values"] = [edge.label for edge in field_edges][:8]
+        return page, observation
 
     @staticmethod
     def _verify_range_parameter(
+        before: Page,
         page: Page,
         key: str,
         operator: str,
@@ -1188,6 +1393,7 @@ class DestinationNavigator:
         exact_bounds: tuple[float | None, float | None],
         field: str,
         observation: dict[str, Any],
+        filter_request: FilterRequest,
     ) -> dict[str, Any]:
         query = dict(parse_qsl(urlparse(page.url).query, keep_blank_values=True))
         actual = _range_bounds(query.get(key, ""))
@@ -1197,7 +1403,28 @@ class DestinationNavigator:
             observation["observed"]["requested_bounds"] = list(bounds)
             observation["observed"]["url_bounds"] = list(exact_bounds)
         route_ok = bool(actual is not None and _range_matches(operator, exact_bounds, actual))
-        observation["satisfied"] = bool(route_ok and row_evidence.get("ok"))
+        collection_evidence = collection_filter_evidence(before, page, filter_request)
+        row_contradicted = bool(row_evidence.get("rows_checked") and row_evidence.get("rows_outside"))
+        rows_ok = bool(
+            row_evidence.get("ok") or collection_evidence.get("consistent")
+            or (collection_evidence.get("changed") and not row_contradicted)
+        )
+        active_entry = active_filter_match(page, filter_request)
+        combined_evidence = {
+            **collection_evidence,
+            "contradicted": bool(collection_evidence.get("contradicted") or row_contradicted),
+            "rows_ok": rows_ok,
+            "rows": row_evidence,
+        }
+        observation["satisfied"] = bool(route_ok and rows_ok)
+        observation["outcome"] = "applied" if observation["satisfied"] else ("ambiguous" if route_ok else "not_applied")
+        observation["evidence"] = {
+            "mechanism": "url_parameter",
+            "already_active": False,
+            "active_filter": active_entry,
+            "collection": combined_evidence,
+            "url": page.url,
+        }
         if not observation["satisfied"]:
             if not route_ok:
                 observation["error"] = "range URL parameter did not verify"
@@ -1220,16 +1447,350 @@ class DestinationNavigator:
             observation["error"] = f"numeric range filter {filter_request.field!r} needs a numeric value"
             return page, observation
         field_edges, ranged, key = self._range_edges(state, page, edges, field)
+        active_entry = active_filter_match(page, filter_request)
+        if active_entry:
+            # An active range label is state, not an invitation to click its control again. Row
+            # contradiction vetoes confirmation; absent row columns do not invalidate the site's label.
+            row_evidence = _range_row_evidence(page, field, operator, bounds)
+            collection_evidence = collection_filter_evidence(page, page, filter_request)
+            row_contradicted = bool(row_evidence.get("rows_checked") and row_evidence.get("rows_outside"))
+            combined_evidence = {
+                **collection_evidence,
+                "contradicted": bool(collection_evidence.get("contradicted") or row_contradicted),
+                "rows": row_evidence,
+            }
+            verified = active_filter_result_effect(active_entry, combined_evidence)
+            observation["observed"] = {"active_filter": active_entry, "url": page.url, "rows": row_evidence}
+            observation["satisfied"] = verified
+            observation["outcome"] = "applied" if verified else "ambiguous"
+            observation["evidence"] = {
+                "mechanism": "active_filter",
+                "already_active": True,
+                "active_filter": active_entry,
+                "collection": combined_evidence,
+                "url": page.url,
+            }
+            if not verified:
+                observation["error"] = f"active range filter was present but visible rows contradicted the bound: {row_evidence.get('reason', 'row evidence inconsistent')}"
+            return page, observation
+        if key:
+            current_query = dict(parse_qsl(urlparse(page.url).query, keep_blank_values=True))
+            current_bounds = _range_bounds(current_query.get(key, ""))
+            current_rows = _range_row_evidence(page, field, operator, bounds)
+            if current_bounds is not None and _range_matches(operator, bounds, current_bounds) and current_rows.get("ok"):
+                observation["observed"] = {"parameter": key, "value": current_query.get(key, ""), "url": page.url, "rows": current_rows}
+                observation["satisfied"] = True
+                observation["outcome"] = "applied"
+                observation["evidence"] = {
+                    "mechanism": "url_parameter",
+                    "already_active": True,
+                    "active_filter": active_filter_match(page, filter_request),
+                    "collection": {"consistent": True, "rows": current_rows},
+                    "url": page.url,
+                }
+                return page, observation
         available_ranges = [actual for _edge, actual in ranged]
         matches = [(edge, actual) for edge, actual in ranged if _facet_matches_exactly(operator, bounds, actual, available_ranges)]
         if matches:
             edge, _actual = matches[0]
-            return self._select_range_facet(state, page, edge, key, operator, bounds, observation)
-        if ranged and state.adapter == "web":
-            return self._open_range_parameter(state, page, key, operator, bounds, ranged, field_edges, field, observation)
+            return self._select_range_facet(state, page, edge, key, operator, bounds, filter_request, observation)
+        if ranged and key and state.adapter == "web":
+            return self._open_range_parameter(state, page, key, operator, bounds, ranged, field_edges, field, filter_request, observation)
         observation["error"] = f"no visible range facet or range URL parameter for {filter_request.field!r}"
         observation["available_values"] = [edge.label for edge in field_edges][:8] or [edge.label for edge in edges if _range_bounds(edge.label) is not None][:8]
         return page, observation
+
+    def _control_resolution(self, state: SurfaceState, control: Any) -> dict[str, Any]:
+        if not control.node_id:
+            return {}
+        try:
+            return self.adapter_for(state).resolve(state.id, control.node_id) or {}
+        except (AdapterError, ServerError):
+            return {}
+
+    @staticmethod
+    def _control_readback(control: Any, resolution: dict[str, Any]) -> dict[str, Any]:
+        readback = {
+            "ref": control.ref,
+            "label": control.label,
+            "mechanism": control.mechanism,
+        }
+        for key in ("checked", "selected", "value", "selected_option", "href"):
+            value = resolution.get(key, getattr(control, key, None))
+            if value is not None and value != "":
+                readback[key] = value
+        return readback
+
+    def _filter_control_allowed(self, state: SurfaceState, label: str) -> bool:
+        surface_kind = "web" if state.adapter == "web" else "desktop"
+        return self.safety_policy.match(label, surface_kind=surface_kind) is None
+
+    def _dispatch_filter_control(self, state: SurfaceState, control: Any, action: dict[str, Any], observation: dict[str, Any]) -> None:
+        adapter = self.adapter_for(state)
+        op = str(action["op"])
+        if not adapter.capabilities.get(op):
+            raise ServerError("unsupported", f"adapter {adapter.name} does not implement {op} for filtering")
+        if not self._filter_control_allowed(state, f"{control.field_label} {control.label}"):
+            raise ServerError("unsupported", f"filter control {control.label!r} is blocked by the safety policy")
+        resolution = adapter.resolve(state.id, control.node_id)
+        if resolution is None or resolution.get("enabled") is False:
+            raise ServerError("stale_ref", f"filter control {control.label!r} is no longer enabled")
+        self.dispatch_action(state, action, control.node_id)
+        observation["actions"].append(f"{op} {control.label}")
+
+    def _control_filter_confirmed(self, state: SurfaceState, page: Page, control: Any | None, filter_request: FilterRequest) -> bool:
+        if control is None:
+            return False
+        resolution = self._control_resolution(state, control)
+        if control_is_active(control, resolution):
+            return True
+        if control.mechanism == "select":
+            selected = canonical_label(str(resolution.get("selected_option") or resolution.get("value") or ""))
+            return bool(selected and selected == canonical_label(str(filter_request.value)))
+        if control.mechanism == "text_input":
+            return str(filter_request.value).casefold() in str(resolution.get("value", "")).casefold()
+        return False
+
+    def _await_filter_evidence(
+        self,
+        state: SurfaceState,
+        page: Page,
+        filter_request: FilterRequest,
+        timeout: float = 1.4,
+        *,
+        initial: Page | None = None,
+    ) -> Page:
+        """Poll bounded evidence because SPA filter fetches often begin after input quiescence.
+
+        Dispatch settling intentionally has a small mutation budget. Filter verification needs one
+        extra domain-specific chance: stop as soon as active-filter state or a confirmed control plus
+        consistent rows appears, otherwise return the freshest extraction after the bounded window.
+        """
+        deadline = time.monotonic() + timeout
+        latest = initial or page
+        while time.monotonic() < deadline:
+            controls = discover_filter_controls(latest, state)
+            matches = matching_filter_controls(controls, filter_request)
+            if not matches:
+                matches = [
+                    control for control in controls
+                    if control.mechanism in {"select", "text_input"} and control_match_score(control, filter_request.field)
+                ]
+            control = matches[0] if matches else None
+            mechanism_seen = bool(
+                active_filter_match(latest, filter_request)
+                or (control is not None and self._control_filter_confirmed(state, latest, control, filter_request))
+            )
+            if mechanism_seen:
+                evidence = collection_filter_evidence(page, latest, filter_request)
+                if collection_result_effect(evidence):
+                    return latest
+            time.sleep(0.1)
+            latest = self.extract(state)
+        return latest
+
+    def _verify_equality_filter(
+        self,
+        before: Page,
+        after: Page,
+        filter_request: FilterRequest,
+        control: Any | None,
+        resolution: dict[str, Any],
+        mechanism: str,
+        observation: dict[str, Any],
+        *,
+        dispatched: bool,
+        already_active: bool,
+    ) -> dict[str, Any]:
+        active_entry = active_filter_match(after, filter_request)
+        collection = collection_filter_evidence(before, after, filter_request)
+        control_state = self._control_readback(control, resolution) if control is not None else {}
+        control_confirmed = bool(
+            control is not None and (
+                control_is_active(control, resolution)
+                or (control.mechanism == "select" and control_match_score(control, filter_request.field, filter_request.value) and (
+                    resolution.get("selected_option") or resolution.get("value")
+                ))
+                or (control.mechanism == "text_input" and str(filter_request.value).casefold() in str(resolution.get("value", "")).casefold())
+            )
+        )
+        if control.mechanism == "select":
+            selected = canonical_label(str(resolution.get("selected_option") or resolution.get("value") or ""))
+            control_confirmed = bool(selected and selected == canonical_label(str(filter_request.value)))
+        route_ok = bool(
+            control is not None and control.href
+            and (route_matches(after.url, control.href) or _href_query_state_present(after.url, control.href))
+        )
+        evidence = {
+            "mechanism": mechanism,
+            "already_active": already_active,
+            "active_filter": active_entry,
+            "control": control_state,
+            "collection": collection,
+            "url": after.url,
+            "url_filter_parameter": route_ok,
+        }
+        observation["evidence"] = evidence
+        observation["observed"] = {
+            "active_filter": active_entry,
+            "control": control_state,
+            "collection": collection,
+            "url": after.url,
+            "url_filter_parameter": route_ok,
+        }
+        collection_effect = collection_result_effect(collection)
+        # A pre-existing active-filter label is strong evidence unless visible rows contradict it;
+        # there is no transition to observe for an already-active filter. Newly changed control/URL
+        # state is weaker and needs non-contradictory collection consistency or change.
+        mechanism_evidence = bool(active_entry or control_confirmed or route_ok)
+        applied = bool(
+            (already_active and active_filter_result_effect(active_entry, collection))
+            or (mechanism_evidence and collection_effect)
+        )
+        observation["satisfied"] = applied
+        observation["outcome"] = "applied" if applied else (
+            "ambiguous" if dispatched or already_active or mechanism_evidence else "not_applied"
+        )
+        if not applied:
+            reasons = []
+            if not mechanism_evidence:
+                reasons.append("no active-filter state, control readback, or demonstrated URL confirmed the requested value")
+            if not collection_effect:
+                reasons.append(collection.get("reason") or "collection rows/total did not change or verify consistently")
+            observation["error"] = "; ".join(reasons)
+        return observation
+
+    @staticmethod
+    def _same_filter_target(left: Any, right: Any) -> bool:
+        return (
+            canonical_label(display_facet_value(left.value_label)) == canonical_label(display_facet_value(right.value_label))
+            and (not left.href or not right.href or left.href == right.href)
+        )
+
+    def _choose_filter_control(self, matches: list[Any], observation: dict[str, Any]) -> Any | None:
+        if not matches:
+            return None
+        best_score = control_match_score(matches[0], observation["field"], observation["value"])
+        best = [control for control in matches if control_match_score(control, observation["field"], observation["value"]) == best_score]
+        first = best[0]
+        distinct = [control for control in best if not self._same_filter_target(first, control)]
+        if distinct:
+            observation["error"] = "multiple equally plausible filter controls matched the requested value"
+            observation["candidates"] = [
+                {"ref": control.ref, "label": control.label, "field": control.field_label, "mechanism": control.mechanism}
+                for control in best[:5]
+            ]
+            observation["outcome"] = "ambiguous"
+            return None
+        return first
+
+    def _resolve_select_value(
+        self,
+        state: SurfaceState,
+        control: Any,
+        filter_request: FilterRequest,
+        observation: dict[str, Any],
+    ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+        resolution = self._control_resolution(state, control)
+        options = resolution.get("options") or []
+        wanted = canonical_label(str(filter_request.value))
+        exact = [
+            item for item in options
+            if canonical_label(display_facet_value(str(item.get("label") or item.get("value") or ""))) == wanted
+        ]
+        choices = exact
+        if len(choices) > 1:
+            observation["error"] = "multiple select options matched the requested value"
+            observation["available_values"] = [str(item.get("label") or item.get("value") or "") for item in choices[:8]]
+            observation["outcome"] = "ambiguous"
+            return None, resolution
+        if not choices:
+            observation["error"] = f"filter value {filter_request.value!r} is not an available option for {filter_request.field!r}"
+            observation["available_values"] = [str(item.get("label") or item.get("value") or "") for item in options[:8] if item.get("label") or item.get("value")]
+            observation["outcome"] = "not_applied"
+            return None, resolution
+        return choices[0], resolution
+
+    def _apply_select_filter(
+        self,
+        state: SurfaceState,
+        page: Page,
+        filter_request: FilterRequest,
+        control: Any,
+        observation: dict[str, Any],
+    ) -> tuple[Page, dict[str, Any]]:
+        before = page
+        adapter = self.adapter_for(state)
+        option, resolution = self._resolve_select_value(state, control, filter_request, observation)
+        if option is None:
+            return page, observation
+        selected_label = str(option.get("label") or option.get("value") or "")
+        selected_now = canonical_label(str(resolution.get("selected_option") or resolution.get("value") or ""))
+        already_active = bool(
+            selected_now == canonical_label(selected_label)
+            or active_filter_match(page, filter_request)
+        )
+        dispatched = False
+        if not already_active:
+            if not adapter.capabilities.get("select_option"):
+                observation["error"] = f"adapter {adapter.name} cannot select a dropdown filter option"
+                observation["outcome"] = "not_applied"
+                return page, observation
+            action = {"op": "select_option", "values": [str(option.get("value") or option.get("label"))]}
+            self._dispatch_filter_control(state, control, action, observation)
+            dispatched = True
+            page = self._settled_page(state, state_signature(before, navigation_edges(before, state)))
+            page = self._await_filter_evidence(state, before, filter_request, initial=page)
+        controls = discover_filter_controls(page, state)
+        fresh = next((item for item in controls if item.mechanism == "select" and control_match_score(item, filter_request.field)), control)
+        fresh_resolution = self._control_resolution(state, fresh)
+        return page, self._verify_equality_filter(
+            before, page, filter_request, fresh, fresh_resolution, "select", observation,
+            dispatched=dispatched, already_active=already_active,
+        )
+
+    def _apply_text_filter(
+        self,
+        state: SurfaceState,
+        page: Page,
+        filter_request: FilterRequest,
+        control: Any,
+        observation: dict[str, Any],
+    ) -> tuple[Page, dict[str, Any]]:
+        before = page
+        adapter = self.adapter_for(state)
+        if not adapter.capabilities.get("type"):
+            observation["error"] = f"adapter {adapter.name} cannot type into a text filter"
+            observation["outcome"] = "not_applied"
+            return page, observation
+        resolution = self._control_resolution(state, control)
+        existing = str(resolution.get("value") or control.element.value or "")
+        already_active = bool(
+            str(filter_request.value).casefold() == existing.casefold()
+            and active_filter_match(page, filter_request)
+        )
+        dispatched = False
+        if not already_active:
+            action = {"op": "type", "ref": control.ref, "text": str(filter_request.value), "replace": True, "submit": False}
+            self._dispatch_filter_control(state, control, action, observation)
+            dispatched = True
+            page = self._settled_page(state, state_signature(before, navigation_edges(before, state)))
+            active_now = active_filter_match(page, filter_request)
+            collection_now = collection_filter_evidence(before, page, filter_request)
+            if not active_now and not (collection_now.get("changed") and collection_now.get("consistent")):
+                apply_control = find_apply_control(page, state, filter_request.field)
+                if apply_control is not None and adapter.capabilities.get("click"):
+                    self._dispatch_filter_control(state, apply_control, {"op": "click", "ref": apply_control.ref}, observation)
+                    intermediate = page
+                    page = self._settled_page(state, state_signature(intermediate, navigation_edges(intermediate, state)))
+                    page = self._await_filter_evidence(state, before, filter_request, initial=page)
+        controls = discover_filter_controls(page, state)
+        fresh = next((item for item in controls if item.mechanism == "text_input" and control_match_score(item, filter_request.field)), control)
+        fresh_resolution = self._control_resolution(state, fresh)
+        return page, self._verify_equality_filter(
+            before, page, filter_request, fresh, fresh_resolution, "text_input", observation,
+            dispatched=dispatched, already_active=already_active,
+        )
 
     def _apply_equality_filter(
         self,
@@ -1239,41 +1800,99 @@ class DestinationNavigator:
         edges: list[NavigationEdge],
         observation: dict[str, Any],
     ) -> tuple[Page, dict[str, Any]]:
-        field = canonical_label(filter_request.field)
-        value = canonical_label(str(filter_request.value))
-        candidates = [
-            edge for edge in edges
-            if value and value in edge.canonical and (not field or field in canonical_label(" ".join(edge.parent_path)) or field in edge.canonical)
-        ]
-        if not candidates:
-            observation["error"] = f"no visible equality facet for {filter_request.field!r}={filter_request.value!r}"
-            observation["available_values"] = [edge.label for edge in edges if field and field in canonical_label(" ".join(edge.parent_path))][:8]
+        before = page
+        active_entry = active_filter_match(page, filter_request)
+        if active_entry:
+            # Active filters often disappear from the available-facet list after application. The
+            # active row itself is loop-prevention evidence even when no control can be re-resolved.
+            collection = collection_filter_evidence(page, page, filter_request)
+            verified = active_filter_result_effect(active_entry, collection)
+            observation["observed"] = {"active_filter": active_entry, "collection": collection, "url": page.url}
+            observation["satisfied"] = verified
+            observation["outcome"] = "applied" if verified else "ambiguous"
+            observation["evidence"] = {
+                "mechanism": "active_filter",
+                "already_active": True,
+                "active_filter": active_entry,
+                "collection": collection,
+                "url": page.url,
+            }
+            if not verified:
+                observation["error"] = collection.get("reason") or "active filter was present but visible rows did not verify consistently"
             return page, observation
-        edge = candidates[0]
-        if edge.selected is not True:
-            self._dispatch_edge(state, edge, final=True)
-            observation["actions"].append(f"selected facet {edge.label}")
-            page = self._settled_page(state, state_signature(page, navigation_edges(page, state)))
-            edges = navigation_edges(page, state)
-        selected = any(item.canonical == edge.canonical and item.selected is True for item in edges)
-        filter_text = " ".join(collection.filter for collection in page.collections)
-        route_ok = route_matches(page.url, edge.href)
-        observation["observed"] = edge.label if selected else (filter_text.strip() or page.url)
-        observation["satisfied"] = bool(selected or value in canonical_label(filter_text) or route_ok)
-        if not observation["satisfied"]:
-            observation["error"] = "filter state did not verify"
+        controls = discover_filter_controls(page, state)
+        select_matches = [control for control in controls if control.mechanism == "select" and control_match_score(control, filter_request.field)]
+        text_matches = [control for control in controls if control.mechanism == "text_input" and control_match_score(control, filter_request.field)]
+        exact_matches = matching_filter_controls(controls, filter_request)
+        control = self._choose_filter_control(exact_matches, observation)
+        if control is None and exact_matches and observation.get("outcome") == "ambiguous":
+            observation["satisfied"] = False
+            return page, observation
+        # Desktop adapters often cannot mutate a combo box directly, but their expanded/visible
+        # option elements are ordinary selectable controls. Prefer those exact controls when present;
+        # use native select_option only when no separate option control exists.
+        if control is None and select_matches:
+            return self._apply_select_filter(state, page, filter_request, select_matches[0], observation)
+        if control is None and text_matches:
+            return self._apply_text_filter(state, page, filter_request, text_matches[0], observation)
+        if control is None:
+            observation["error"] = f"no visible filter control for {filter_request.field!r}={filter_request.value!r}"
+            observation["available_values"] = available_control_values(controls, filter_request.field)
+            observation["outcome"] = "not_applied"
+            return page, observation
+
+        adapter = self.adapter_for(state)
+        resolution = self._control_resolution(state, control)
+        route_already_active = bool(control.href and _href_query_state_present(page.url, control.href))
+        already_active = bool(active_filter_match(page, filter_request) or control_is_active(control, resolution) or route_already_active)
+        dispatched = False
+        if not already_active:
+            action = control_action(control, adapter.capabilities)
+            if action is None:
+                observation["error"] = f"adapter {adapter.name} cannot operate the visible {control.mechanism} filter control"
+                observation["outcome"] = "not_applied"
+                return page, observation
+            self._dispatch_filter_control(state, control, action, observation)
+            dispatched = True
+            page = self._settled_page(state, state_signature(before, navigation_edges(before, state)))
+            page = self._await_filter_evidence(state, before, filter_request, initial=page)
+
+        refreshed_controls = discover_filter_controls(page, state)
+        refreshed = next(
+            (
+                item for item in matching_filter_controls(refreshed_controls, filter_request)
+                if item.mechanism == control.mechanism or item.mechanism in {"checkbox", "facet_control"}
+            ),
+            control,
+        )
+        fresh_resolution = self._control_resolution(state, refreshed)
+        mechanism = "checkbox" if refreshed.mechanism == "checkbox" else "facet_control"
+        observation = self._verify_equality_filter(
+            before, page, filter_request, refreshed, fresh_resolution, mechanism, observation,
+            dispatched=dispatched, already_active=already_active,
+        )
+        if not observation.get("satisfied") and "available_values" not in observation:
+            observation["available_values"] = available_control_values(refreshed_controls, filter_request.field)
         return page, observation
 
     def _apply_filter(self, state: SurfaceState, page: Page, filter_request: FilterRequest) -> tuple[Page, dict[str, Any]]:
         observation = self._filter_observation(filter_request)
         operator = str(filter_request.operator)
-        edges = navigation_edges(page, state)
-        if operator in {"lt", "le", "gt", "ge", "between"}:
-            return self._apply_range_filter(state, page, filter_request, operator, edges, observation)
-        if operator not in {"eq", "=", "=="}:
-            observation["error"] = "only equality facets and numeric ranges can be applied through visible safe controls"
+        try:
+            edges = navigation_edges(page, state)
+            if operator in {"lt", "le", "gt", "ge", "between"}:
+                return self._apply_range_filter(state, page, filter_request, operator, edges, observation)
+            if operator not in {"eq", "=", "=="}:
+                observation["error"] = "only equality facets and numeric ranges can be applied through visible safe controls"
+                observation["outcome"] = "not_applied"
+                return page, observation
+            return self._apply_equality_filter(state, page, filter_request, edges, observation)
+        except (AdapterError, ServerError) as exc:
+            detail = exc.detail if hasattr(exc, "detail") else str(exc)
+            observation["error"] = detail
+            observation["outcome"] = "ambiguous" if observation.get("actions") else "not_applied"
+            observation["evidence"] = {"mechanism": "control", "error": detail}
             return page, observation
-        return self._apply_equality_filter(state, page, filter_request, edges, observation)
 
     def _apply_view_requests(
         self,
@@ -1293,11 +1912,29 @@ class DestinationNavigator:
                 observations.append({"type": "sort", **observation})
                 if not observation.get("satisfied"):
                     failures.append(f"sort: {observation.get('error', 'unsupported')}")
+            seen_filters: dict[tuple[str, str, str], dict[str, Any]] = {}
             for filter_request in view.filters:
                 if time.monotonic() >= deadline:
                     failures.append("open deadline expired before all view settings were applied")
                     break
-                page, observation = self._apply_filter(state, page, filter_request)
+                value_key = json.dumps(filter_request.value, sort_keys=True, default=str)
+                filter_key = (canonical_label(filter_request.field), str(filter_request.operator), value_key)
+                prior = seen_filters.get(filter_key)
+                if prior is not None:
+                    # Duplicate requests must never toggle or stack the same control twice. Keep the
+                    # receipt explicit and preserve the first attempt's verified outcome.
+                    observation = self._filter_observation(filter_request)
+                    observation.update({
+                        "satisfied": bool(prior.get("satisfied")),
+                        "outcome": prior.get("outcome") or ("applied" if prior.get("satisfied") else "not_applied"),
+                        "evidence": {"already_active": True, "duplicate_of_first_request": True},
+                        "error": "duplicate filter request skipped" if not prior.get("satisfied") else "",
+                    })
+                    if not observation["error"]:
+                        observation.pop("error")
+                else:
+                    page, observation = self._apply_filter(state, page, filter_request)
+                    seen_filters[filter_key] = observation
                 observations.append({"type": "filter", **observation})
                 if not observation.get("satisfied"):
                     failures.append(f"filter {filter_request.field}: {observation.get('error', 'unsupported')}")

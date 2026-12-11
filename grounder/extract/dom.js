@@ -7,6 +7,7 @@
   const MAX_ROW_TEXT = 300;
   const MAX_FRAME_DEPTH = 3;
   const SHOW_ELEMENT = 1;
+  let unobservedRoots = 0;
 
   // Live node identity used by the MCP server. Numeric element ids remain per-snapshot projection
   // indices; this WeakMap identity is stable across repeated extractions of the same document and
@@ -21,6 +22,22 @@
     });
   }
   const nodeIdentity = globalThis[identityKey];
+
+  function formStateHash() {
+    let hash = 0;
+    let count = 0;
+    for (const el of document.querySelectorAll("input,select,textarea")) {
+      if (count >= 1000) break;
+      const text = [
+        el.tagName, el.getAttribute("type") || "", el.value || "",
+        "checked" in el ? String(!!el.checked) : "",
+        "selectedIndex" in el ? String(el.selectedIndex) : "",
+      ].join("\u0001");
+      for (let index = 0; index < text.length; index++) hash = (hash * 31 + text.charCodeAt(index)) | 0;
+      count += 1;
+    }
+    return `${count}:${hash >>> 0}`;
+  }
 
   function liveNodeId(el) {
     if (!nodeIdentity.nodes.has(el)) {
@@ -214,7 +231,10 @@
         const kind = candidateKind(el);
         const entry = kind && measure(el, kind, ctx);
         if (entry) entries.push(entry);
-        if (el.shadowRoot) collect(el.shadowRoot, ctx, entries);
+        if (el.shadowRoot) {
+          unobservedRoots += 1;
+          collect(el.shadowRoot, ctx, entries);
+        }
         if (el.tagName === "IFRAME" || el.tagName === "FRAME") enterFrame(el, ctx, entries);
       } catch (e) {
         // A single odd element must never abort the extraction.
@@ -231,6 +251,7 @@
       return;
     }
     if (!doc || !doc.documentElement) return;
+    unobservedRoots += 1;
     const r = frame.getBoundingClientRect();
     const child = {
       ox: ctx.ox + r.left + frame.clientLeft,
@@ -538,6 +559,7 @@
       checked,
       selected,
       value,
+      selected_option: el.tagName === "SELECT" ? selectedOptionText(el) : "",
       expanded,
       group: el.tagName === "INPUT" && type === "radio" ? flat(el.getAttribute("name")) : "",
     };
@@ -1041,13 +1063,60 @@
   }
 
   function totalFromText(text) {
-    let m = text.match(/Items\s+\d[\d,]*\s*[-–]\s*\d[\d,]*\s+of\s+(\d[\d,]*)/i);
-    if (m) return { total: parseInt(m[1].replace(/,/g, ""), 10), label: m[0] };
-    m = text.match(/(\d[\d,]*)\s+records\s+found/i);
-    if (m) return { total: parseInt(m[1].replace(/,/g, ""), 10), label: m[0] };
-    m = text.match(/\bof\s+(\d[\d,]*)\s+items\b/i);
-    if (m) return { total: parseInt(m[1].replace(/,/g, ""), 10), label: m[0] };
-    return { total: null, label: "" };
+    const number = "\\d[\\d,]*";
+    let m = text.match(new RegExp(`\\b(${number})\\s*(?:[-–]|\\bto\\b)\\s*(${number})\\s+of\\s+(${number})(?:\\s+total)?`, "i"));
+    if (m) {
+      const first = parseInt(m[1].replace(/,/g, ""), 10);
+      const last = parseInt(m[2].replace(/,/g, ""), 10);
+      return {
+        total: parseInt(m[3].replace(/,/g, ""), 10),
+        label: m[0],
+        page_size: Math.max(0, last - first + 1) || null,
+      };
+    }
+    m = text.match(/(\d[\d,]*)\s+(?:records\s+found|total\s+(?:items|records|results|entries))/i);
+    if (m) return { total: parseInt(m[1].replace(/,/g, ""), 10), label: m[0], page_size: null };
+    m = text.match(/\bof\s+(\d[\d,]*)\s+(?:items|results|entries)\b/i);
+    if (m) return { total: parseInt(m[1].replace(/,/g, ""), 10), label: m[0], page_size: null };
+    return { total: null, label: "", page_size: null };
+  }
+
+  function limiterControl(scope, idByNode) {
+    for (const select of scope.querySelectorAll ? scope.querySelectorAll("select") : []) {
+      if (!isVisible(select)) continue;
+      const labels = select.labels ? [...select.labels].map((label) => nodeText(label)).join(" ") : "";
+      const context = `${flat(select.getAttribute("aria-label"))} ${flat(select.getAttribute("title"))} ${labels} ${nodeText(select.parentElement)}`;
+      if (!/\bper\s+page\b|\bitems?\s+per\s+page\b/i.test(context)) continue;
+      const option = select.selectedOptions && select.selectedOptions[0];
+      const value = flat(option ? option.textContent : select.value);
+      const refs = refsIn(select, idByNode);
+      return {
+        ref: refs.length ? refs[0] : null,
+        label: "Items per page",
+        name: flat(select.getAttribute("name") || ""),
+        value: clip(value, 30),
+        page_size: parseInt(value, 10) || null,
+        options: [...select.options].slice(0, 30).map((item) => {
+          const dataUrl = flat(item.getAttribute("data-url") || item.getAttribute("data-href") || "");
+          const rawValue = flat(item.value);
+          return {
+            value: clip(rawValue, 200),
+            label: clip(flat(item.textContent), 40),
+            disabled: !!item.disabled,
+            selected: !!item.selected,
+            ...(dataUrl || /^(?:https?:)?\/|\?/.test(rawValue) ? { href: clip(dataUrl || rawValue, 300) } : {}),
+          };
+        }),
+      };
+    }
+    return null;
+  }
+
+  function publicPager(pager) {
+    const out = { next_ref: pager.next_ref, prev_ref: pager.prev_ref, page_label: pager.page_label };
+    if (pager.page_size) out.page_size = pager.page_size;
+    if (pager.limiter) out.limiter = pager.limiter;
+    return out;
   }
 
   function pagerControl(scope, direction, idByNode) {
@@ -1080,14 +1149,17 @@
     const total = totalFromText(nodeText(scope));
     const next = pagerControl(scope, "next", idByNode);
     const prev = pagerControl(scope, "prev", idByNode);
-    let evidence = { next_ref: null, prev_ref: null, page_label: "", total: null };
+    let evidence = { next_ref: null, prev_ref: null, page_label: "", total: null, page_size: null, limiter: null };
     if (total.total !== null || next !== null || prev !== null) {
       const current = scope.querySelector(".current,[aria-current=page],.pages-item-current");
+      const limiter = limiterControl(scope, idByNode);
       evidence = {
         next_ref: next,
         prev_ref: prev,
         page_label: clip(nodeText(current) || total.label, 80),
         total: total.total,
+        page_size: total.page_size || (limiter && limiter.page_size) || null,
+        limiter,
       };
     }
     pagerEvidenceCache.set(scope, evidence);
@@ -1424,7 +1496,7 @@
         complete: loading ? false : empty ? true : !truncated && (pager.total !== null ? outRows.length >= pager.total : pager.next_ref === null),
         state: loading ? "loading" : empty ? "empty" : "loaded",
       },
-      pager: { next_ref: pager.next_ref, prev_ref: pager.prev_ref, page_label: pager.page_label },
+      pager: publicPager(pager),
       sort: fs.sort,
       filter: fs.filter,
     };
@@ -1961,7 +2033,7 @@
             complete: loading ? false : !truncated && (pager.total !== null ? rows.length >= pager.total : pager.next_ref === null),
             state: loading ? "loading" : "loaded",
           },
-          pager: { next_ref: pager.next_ref, prev_ref: pager.prev_ref, page_label: pager.page_label },
+          pager: publicPager(pager),
           sort: fs.sort,
           filter: fs.filter,
         });
@@ -2048,6 +2120,139 @@
     }];
   }
 
+  function syntheticTextNode(doc, text) {
+    const node = doc.createElement("span");
+    node.textContent = text;
+    return node;
+  }
+
+  function removeNodes(root, selector) {
+    for (const node of [...root.querySelectorAll(selector)]) node.remove();
+  }
+
+  function textEntries(root) {
+    const clone = root.cloneNode(true);
+    removeNodes(clone, 'script,style,nav,header,footer,form,input,select,button,table,[role="table"],[role="grid"]');
+    for (const br of [...clone.querySelectorAll("br")]) br.replaceWith(root.ownerDocument.createTextNode("\n"));
+    const raw = clone.innerText !== undefined ? clone.innerText : clone.textContent;
+    const lines = String(raw || "").split(/\n+/).map((line) => flat(line)).filter(Boolean);
+    const entries = [];
+    const doc = root.ownerDocument;
+    for (const line of lines) {
+      const match = line.match(/^([^:]{2,64}):\s*(.{1,260})$/);
+      if (!match) continue;
+      entries.push([
+        syntheticTextNode(doc, match[1].trim()),
+        syntheticTextNode(doc, match[2].trim()),
+      ]);
+      if (entries.length >= 12) break;
+    }
+    return entries;
+  }
+
+  function labeledBodyEntries(root) {
+    if (!root.querySelector) return [];
+    const labelNode = root.querySelector([
+      ':scope > h1', ':scope > h2', ':scope > h3', ':scope > h4',
+      ':scope > .title', ':scope > .block-title', ':scope > .box-title',
+      ':scope > [class*="title"]', ':scope > strong', ':scope > b',
+    ].join(","));
+    const label = labelNode ? clip(nodeText(labelNode), 80) : "";
+    if (!label) return [];
+    const clone = root.cloneNode(true);
+    const definitionTerm = clone.querySelector("dl dt");
+    removeNodes(clone, 'script,style,nav,header,footer,form,input,select,button,table,[role="table"],[role="grid"]');
+    for (const br of [...clone.querySelectorAll("br")]) br.replaceWith(root.ownerDocument.createTextNode("\n"));
+    const cloneLabel = clone.querySelector('h1,h2,h3,h4,.title,.block-title,.box-title,[class*="title"],strong,b');
+    if (cloneLabel) cloneLabel.remove();
+    let text = clip(clone.innerText !== undefined ? clone.innerText : clone.textContent, 320);
+    if (definitionTerm && /payment|method/i.test(label)) {
+      const termText = clip(nodeText(definitionTerm), 120);
+      if (termText) text = termText;
+    }
+    if (!text || text === label || text.length < 8) return [];
+    return [[syntheticTextNode(root.ownerDocument, label), syntheticTextNode(root.ownerDocument, text)]];
+  }
+
+  function detailKeyValueCollections(idByNode, truncated) {
+    const out = [];
+    const seen = new Set();
+    const addCollection = (root, entries, preferredLabel = "", suffix = "") => {
+      if (!entries.length || out.length >= 8) return;
+      const signature = entries.map(([name, value]) => `${flat(name.textContent)}=${flat(value.textContent)}`).join("|");
+      if (!signature || seen.has(signature)) return;
+      seen.add(signature);
+      const label = preferredLabel || labelForCollection(root) || "Details";
+      out.push(keyValueCollection(root, out.length + 1, entries, truncated, label, suffix || `-detail-${out.length + 1}`));
+    };
+
+    const componentSelector = '[class*="box"],[class*="method"]';
+    const groupedEntries = new Map();
+    for (const root of document.querySelectorAll(componentSelector)) {
+      if (!isVisible(root) || root.closest('table,[role="table"],[role="grid"],dl')) continue;
+      if (root.querySelector('table,[role="table"],[role="grid"]')) continue;
+      const entries = labeledBodyEntries(root);
+      const parent = root.parentElement;
+      const context = [
+        root.className, root.getAttribute("aria-label"), entries.length ? flat(entries[0][0].textContent) : "",
+        parent && parent.className, parent && parent.getAttribute("aria-label"), parent && labelForCollection(parent),
+      ].join(" ");
+      if (!/\border\b|\baccount\b|address|shipping|billing|payment|customer|detail|summary|information/i.test(context)) continue;
+      const container = root.parentElement;
+      if (container && entries.length && container.querySelectorAll(componentSelector).length >= 2) {
+        if (!groupedEntries.has(container)) groupedEntries.set(container, []);
+        groupedEntries.get(container).push(...entries);
+      } else {
+        addCollection(root, entries);
+      }
+    }
+    for (const [container, entries] of groupedEntries) addCollection(container, entries.slice(0, 12));
+
+    const selector = [
+      'section[aria-label]', 'article[aria-label]', 'aside[aria-label]',
+      '[aria-label*="detail" i]', '[aria-label*="summary" i]', '[aria-label*="information" i]', '[aria-label*="address" i]',
+      '[class*="detail"]', '[class*="summary"]', '[class*="information"]', '[class*="address"]',
+      'address',
+    ].join(",");
+    for (const root of document.querySelectorAll(selector)) {
+      if (!isVisible(root) || root.closest('table,[role="table"],[role="grid"],dl')) continue;
+      if (root.querySelector('table,[role="table"],[role="grid"]')) continue;
+      if (root.querySelectorAll(componentSelector).length >= 2) continue;
+      const rect = root.getBoundingClientRect();
+      if (!rect.width || !rect.height || rect.height > Math.max(500, vh * 0.9)) continue;
+      const text = clip(root.innerText !== undefined ? root.innerText : root.textContent, 600);
+      if (text.length < 12 || text.length > 600) continue;
+      let entries = textEntries(root);
+      if (!entries.length) entries = labeledBodyEntries(root);
+      addCollection(root, entries);
+    }
+
+    if (out.length) {
+      const facts = [];
+      const doc = document;
+      const main = doc.querySelector("main") || doc.body;
+      const statusNode = [...main.querySelectorAll('[class*="status"],[class*="state"]')].find((node) => !node.closest('table,[role="table"],[role="grid"]'));
+      const status = statusNode ? clip(nodeText(statusNode), 60) : "";
+      if (status && status.length <= 40) {
+        facts.push([syntheticTextNode(doc, "Status"), syntheticTextNode(doc, status)]);
+      }
+      const factRoot = main.cloneNode(true);
+      removeNodes(factRoot, 'table,[role="table"],[role="grid"],nav,script,style');
+      const timeNode = [...factRoot.querySelectorAll("time[datetime]")][0];
+      let dateText = timeNode ? clip(nodeText(timeNode) || timeNode.getAttribute("datetime"), 80) : "";
+      if (!dateText) {
+        const dateMatch = flat(factRoot.innerText || factRoot.textContent).match(/\b(?:\d{1,2}\/\d{1,2}\/\d{2,4}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},\s+\d{4})\b/i);
+        if (dateMatch) dateText = dateMatch[0];
+      }
+      if (dateText) facts.push([syntheticTextNode(doc, "Date"), syntheticTextNode(doc, dateText)]);
+      const heading = main.querySelector("h1") || doc.querySelector("h1");
+      const headingText = heading ? clip(nodeText(heading), 100) : "";
+      if (headingText) facts.push([syntheticTextNode(doc, "Heading"), syntheticTextNode(doc, headingText)]);
+      if (facts.length >= 2) addCollection(main, facts, "Summary", "-page-details");
+    }
+    return out;
+  }
+
   function dedupeCollections(collections) {
     const seen = new Set();
     return collections.filter((collection) => {
@@ -2063,7 +2268,7 @@
 
   function sparseElement(element) {
     const out = { ...element };
-    for (const key of ["context", "tag", "href", "group", "node_id"]) if (out[key] === "") delete out[key];
+    for (const key of ["context", "tag", "href", "group", "node_id", "selected_option"]) if (out[key] === "") delete out[key];
     for (const key of ["checked", "selected", "value", "expanded"]) if (out[key] === null) delete out[key];
     for (const key of ["focused", "active_region", "current"]) if (out[key] === false) delete out[key];
     if (out.in_viewport === true) delete out.in_viewport;
@@ -2101,6 +2306,261 @@
     return out;
   }
 
+
+  function navLabel(el) {
+    const own = flat(el.innerText !== undefined ? el.innerText : "");
+    const content = flat(el.textContent);
+    const visibleOwn = own && content && own.toLowerCase() === content.toLowerCase() ? content : own;
+    return clip(
+      flat(el.getAttribute("aria-label")) || labelledByText(el) || visibleOwn || content ||
+      flat(el.getAttribute("title")) || iconText(el),
+      MAX_TEXT,
+    );
+  }
+
+  function navInteractive(el) {
+    return el.matches('a[href],button,summary,[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"],[role="treeitem"]');
+  }
+
+  function menuHidden(el) {
+    if (!isVisible(el)) return true;
+    const r = el.getBoundingClientRect();
+    const win = el.ownerDocument.defaultView;
+    return r.width < 1 || r.height < 1 || r.right < 0 || r.bottom < 0 || r.left > win.innerWidth;
+  }
+
+  function firstControlIn(node, excluded) {
+    if (!node || node.nodeType !== 1) return null;
+    if (node !== excluded && navInteractive(node) && navLabel(node)) return node;
+    for (const child of node.children || []) {
+      if (child === excluded || child.contains(excluded)) continue;
+      if (navInteractive(child) && navLabel(child)) return child;
+      if (!child.matches('ul,div[hidden],[role="menu"],.submenu,.mega-panel')) {
+        const found = firstControlIn(child, excluded);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+
+  function controlledTrigger(container) {
+    const id = flat(container.id);
+    if (id) {
+      const root = container.getRootNode();
+      const controls = [...root.querySelectorAll('[aria-controls],[aria-owns]')];
+      for (const control of controls) {
+        const ids = `${control.getAttribute('aria-controls') || ''} ${control.getAttribute('aria-owns') || ''}`;
+        if (ids.split(/\s+/).includes(id) && navLabel(control)) return control;
+      }
+      const labelled = flat(container.getAttribute('aria-labelledby')).split(/\s+/).filter(Boolean)[0];
+      if (labelled) {
+        const trigger = root.getElementById && root.getElementById(labelled);
+        if (trigger && navLabel(trigger)) return trigger;
+      }
+    }
+    return null;
+  }
+
+  function listMenuContainer(node) {
+    if (!node.matches('ul,ol,[role="menu"]')) return false;
+    const parent = parentOf(node);
+    if ((node.tagName === 'UL' || node.tagName === 'OL') && parent && /(?:^|\s)column(?:\s|$)/i.test(`${parent.className || ''}`)) return false;
+    return true;
+  }
+
+  function panelMenuContainer(node) {
+    if (!node.matches('div,section,[role="menu"]')) return false;
+    const classText = `${node.className || ''} ${node.getAttribute('data-role') || ''}`;
+    if (/(?:submenu|dropdown|mega|flyout|menu-panel|nav-panel)/i.test(classText)) return true;
+    return Boolean(node.id && controlledTrigger(node));
+  }
+
+  function menuContainer(node) {
+    return listMenuContainer(node) || panelMenuContainer(node);
+  }
+
+  function controlWithinItem(item, boundary) {
+    const walk = (node) => {
+      if (!node || node === boundary || node.contains(boundary)) return null;
+      if (navInteractive(node) && navLabel(node)) return node;
+      if (menuContainer(node)) return null;
+      for (const child of node.children || []) {
+        const found = walk(child);
+        if (found) return found;
+      }
+      return null;
+    };
+    for (const child of item.children || []) {
+      const found = walk(child);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function titleElement(node) {
+    if (!node.matches('strong,span,h2,h3,h4,h5,h6')) {
+      const classText = `${node.className || ''}`;
+      if (!/title/i.test(classText)) return false;
+    }
+    return Boolean(navLabel(node));
+  }
+
+  function titleWithinItem(item, boundary) {
+    const walk = (node) => {
+      if (!node || node === boundary || node.contains(boundary)) return null;
+      if (titleElement(node)) return node;
+      if (menuContainer(node)) return null;
+      for (const child of node.children || []) {
+        const found = walk(child);
+        if (found) return found;
+      }
+      return null;
+    };
+    for (const child of item.children || []) {
+      const found = walk(child);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function directItemTrigger(container) {
+    let item = parentOf(container);
+    while (item && panelMenuContainer(item) && !listMenuContainer(item)) {
+      item = parentOf(item);
+    }
+    for (; item; item = parentOf(item)) {
+      if (item !== container && menuContainer(item)) return null;
+      if (item.matches('li,[role="treeitem"]')) {
+        return controlWithinItem(item, container) || titleWithinItem(item, container);
+      }
+      if (item.matches('ul,ol,[role="menu"],nav,[role="navigation"],header,aside,body,html')) return null;
+    }
+    return null;
+  }
+
+  function precedingColumnTrigger(container) {
+    const parent = parentOf(container);
+    if (!parent || !parent.matches('div,section')) return null;
+    let inHiddenPanel = false;
+    for (let node = parent; node; node = parentOf(node)) {
+      if (panelMenuContainer(node) && menuHidden(node)) {
+        inHiddenPanel = true;
+        break;
+      }
+      if (node.matches('nav,[role="navigation"],header,aside,li,body,html')) break;
+    }
+    if (!inHiddenPanel) return null;
+    for (let sibling = container.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
+      if (sibling.matches('li')) continue;
+      if (navInteractive(sibling) && navLabel(sibling)) return sibling;
+      if (!menuContainer(sibling)) {
+        const direct = firstControlIn(sibling, container);
+        if (direct) return direct;
+      }
+    }
+    return null;
+  }
+
+  function nearestListScope(node) {
+    for (let current = node; current; current = parentOf(current)) {
+      if (listMenuContainer(current)) return current;
+    }
+    return null;
+  }
+
+  function triggerForContainer(container) {
+    const explicit = controlledTrigger(container);
+    if (explicit) return explicit;
+    const itemTrigger = directItemTrigger(container);
+    if (itemTrigger) return itemTrigger;
+
+    if (listMenuContainer(container)) return precedingColumnTrigger(container);
+
+    let host = container;
+    for (let depth = 0; depth < 4 && host; depth += 1) {
+      const hostList = nearestListScope(host);
+      for (let sibling = host.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
+        if (sibling.matches('li')) continue;
+        if (hostList && nearestListScope(sibling) === hostList) continue;
+        if (navInteractive(sibling) && navLabel(sibling)) return sibling;
+        if (!menuContainer(sibling)) {
+          const direct = firstControlIn(sibling, host);
+          if (direct) return direct;
+        }
+      }
+      const parent = parentOf(host);
+      if (!parent || parent.matches('nav,[role="navigation"],header,aside,body,html')) break;
+      host = parent;
+    }
+    return null;
+  }
+
+  function nearestHiddenMenuContainer(el, root) {
+    for (let node = parentOf(el); node && node !== root && node.tagName !== 'BODY'; node = parentOf(node)) {
+      if (menuContainer(node) && menuHidden(node)) return node;
+    }
+    return null;
+  }
+
+  function collectHiddenNavigation() {
+    const rootSelector = 'nav,[role="navigation"],[role="menu"],[role="menubar"],header,aside';
+    const allRoots = [...document.querySelectorAll(rootSelector)];
+    const roots = allRoots.filter((root) => !allRoots.some((other) => other !== root && other.contains(root)));
+    const scannedItems = [];
+    const seenNodes = new Set();
+    const MAX_SCANNED_CONTROLS = 1600;
+    const MAX_ITEMS = 400;
+    let scanned = 0;
+    let order = 0;
+    for (const root of roots) {
+      if (scanned >= MAX_SCANNED_CONTROLS) break;
+      for (const el of root.querySelectorAll('a[href],button,summary,[role="menuitem"],[role="menuitemcheckbox"],[role="menuitemradio"],[role="treeitem"]')) {
+        if (scanned >= MAX_SCANNED_CONTROLS) break;
+        scanned += 1;
+        if (seenNodes.has(el)) continue;
+        seenNodes.add(el);
+        const label = navLabel(el);
+        if (!label) continue;
+        const container = nearestHiddenMenuContainer(el, root);
+        if (!container && !menuHidden(el)) continue;
+        const chain = [];
+        const seenTriggers = new Set();
+        let current = el;
+        let currentContainer = container;
+        for (let depth = 0; currentContainer && depth < 6; depth += 1) {
+          const trigger = triggerForContainer(currentContainer);
+          if (!trigger || seenTriggers.has(trigger)) break;
+          seenTriggers.add(trigger);
+          const triggerLabel = navLabel(trigger);
+          if (!triggerLabel || triggerLabel === label) break;
+          chain.unshift(triggerLabel);
+          current = trigger;
+          currentContainer = nearestHiddenMenuContainer(current, root);
+        }
+        scannedItems.push({
+          label,
+          role: roleOf(el),
+          tag: el.tagName.toLowerCase(),
+          href: hrefOf(el),
+          path: [...chain, label],
+          order: order += 1,
+        });
+      }
+    }
+    scannedItems.sort((left, right) => (left.path.length - right.path.length) || (left.order - right.order));
+    const out = [];
+    const seen = new Set();
+    for (const item of scannedItems) {
+      if (out.length >= MAX_ITEMS) break;
+      const key = `${item.label}|${item.href}|${item.path.join('>')}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        delete item.order;
+        out.push(item);
+      }
+    }
+    return out;
+  }
 
   const focusRegions = new WeakMap();
 
@@ -2197,24 +2657,170 @@
   } catch (e) {
     semanticLists = { collections: [], claimed: new Set() };
   }
+  let detailKeyValues = [];
+  try {
+    detailKeyValues = detailKeyValueCollections(idByNode, truncated);
+  } catch (e) {
+    detailKeyValues = [];
+  }
   let collections = tableCollections;
   try {
     collections = dedupeCollections([
       ...tableCollections,
       ...detectCardCollections(idByNode, truncated, semanticLists.claimed),
       ...detectStarRadioCollections(idByNode, truncated),
+      ...detailKeyValues,
     ]);
   } catch (e) {
     collections = tableCollections;
   }
   collections = [...collections, ...semanticLists.collections];
+
+  function visibleCached(el, cache) {
+    if (!cache.has(el)) {
+      try {
+        cache.set(el, isVisible(el));
+      } catch (e) {
+        cache.set(el, false);
+      }
+    }
+    return cache.get(el);
+  }
+
+  function wordBoundaryCut(text, limit) {
+    if (text.length <= limit) return text;
+    const prefix = text.slice(0, limit + 1);
+    const space = prefix.lastIndexOf(" ", limit);
+    const end = space > 0 ? space : limit;
+    return text.slice(0, end).replace(/[\s,.;:–—-]+$/u, "");
+  }
+
+  function detailSummary(collections) {
+    const main = document.querySelector('main,[role="main"]') || document.body;
+    if (!main) return "";
+    const headings = [...document.querySelectorAll("h1")].filter((h) => flat(h.innerText) && isVisible(h));
+    if (headings.length !== 1) return "";
+    const heading = flat(headings[0].innerText);
+    const fields = [...main.querySelectorAll('input:not([type=hidden]):not([type=radio]):not([type=checkbox]):not([type=number]),select,textarea')].filter((el) => isVisible(el));
+    if (fields.length >= 4) return "";
+    const noiseAncestor = [
+      "nav", "header", "footer", "form",
+      '[class*="breadcrumb" i]', '[id*="breadcrumb" i]', '[aria-label*="breadcrumb" i]',
+      '[class*="related" i]', '[id*="related" i]', '[data-testid*="related" i]', '[aria-label*="related" i]',
+      '[class*="recommend" i]', '[id*="recommend" i]', '[data-testid*="recommend" i]', '[aria-label*="recommend" i]',
+      '[class*="review" i]', '[id*="review" i]', '[data-testid*="review" i]', '[aria-label*="review" i]',
+      '[class*="upsell" i]', '[id*="upsell" i]',
+    ].join(",");
+    const nodeByRef = new Map();
+    for (const [node, ref] of idByNode.entries()) nodeByRef.set(ref, node);
+    // A listing is several rows that lead elsewhere; specs, bullet lists and related items do not make a page a listing.
+    for (const collection of collections) {
+      if (!collection || collection.kind === "key_value") continue;
+      const listed = (collection.rows || []).filter((row) => {
+        const refs = [...(row.cells || []).map((cell) => cell.ref), ...(row.actions || [])];
+        const nodes = refs.map((ref) => nodeByRef.get(ref)).filter(Boolean);
+        return nodes.some((node) => !node.closest(noiseAncestor));
+      });
+      const dataTable = ["table", "grid"].includes(collection.kind) && (collection.rows || []).length >= 5;
+      if (listed.length >= 3 || dataTable) return "";
+    }
+    // Prefer the page's own description block; otherwise read the main content in order.
+    const described = [...main.querySelectorAll('[itemprop="description"],[id="description" i],[class~="description" i],[class~="overview" i]')]
+      .filter((el) => !el.closest(noiseAncestor) && flat(el.innerText).length >= 40 && isVisible(el))
+      .sort((a, b) => b.innerText.length - a.innerText.length)[0];
+    const skip = [
+      "script", "style", "noscript", "template", "svg", "canvas", "select", "button",
+      "h1", "h2", "h3", "h4", "h5", "h6", '[role="heading"]', "a", "label", "table", "dl", "[hidden]", '[aria-hidden="true"]', noiseAncestor,
+    ].join(",");
+    const visibleCache = new WeakMap();
+    const walker = document.createTreeWalker(described || main, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        const parent = node.parentElement;
+        if (!parent || parent.closest(skip) || !visibleCached(parent, visibleCache)) return NodeFilter.FILTER_REJECT;
+        return flat(node.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+      },
+    });
+    const parts = [];
+    let chars = 0;
+    for (let node = walker.nextNode(); node && chars < 1600; node = walker.nextNode()) {
+      const text = flat(node.nodeValue);
+      if (!text) continue;
+      parts.push(text);
+      chars += text.length + 1;
+    }
+    let text = flat(parts.join(" "));
+    if (heading) text = flat(text.split(heading).join(" "));
+    if (text.length < 40) return "";
+    return wordBoundaryCut(text, 500);
+  }
+
+  function formControlEvidence(idByNode, elements, collections) {
+    const rowRefs = new Set();
+    for (const collection of collections || []) {
+      for (const row of collection.rows || []) {
+        for (const cell of row.cells || []) if (typeof cell.ref === "number") rowRefs.add(cell.ref);
+        for (const ref of row.actions || []) if (typeof ref === "number") rowRefs.add(ref);
+      }
+    }
+    const excludedAncestor = 'header,footer,nav,[role="banner"],[role="contentinfo"],[role="navigation"]';
+    const fieldNodes = [...document.querySelectorAll('input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image]),select,textarea')].filter((el) => {
+      if (!isVisible(el) || el.matches(':disabled') || el.closest('[aria-disabled="true"],' + excludedAncestor)) return false;
+      const ref = idByNode.get(el);
+      if (ref === undefined || rowRefs.has(ref)) return false;
+      const described = elements[ref];
+      if (!described || !described.text) return false;
+      const form = el.form || el.closest('form');
+      const formText = form ? `${form.id} ${form.className} ${form.getAttribute('aria-label') || ''}` : '';
+      const labelText = `${described.text} ${el.id || ''} ${el.getAttribute('name') || ''} ${formText}`.toLowerCase();
+      if (/newsletter|subscribe|sign[ -]?in|log[ -]?in|password/.test(labelText)) return false;
+      return true;
+    });
+    if (!fieldNodes.length) return [];
+    const forms = new Set(fieldNodes.map((el) => el.form || el.closest('form')).filter(Boolean));
+    const byRef = new Map();
+    for (const el of fieldNodes) {
+      const ref = idByNode.get(el);
+      const item = { element: ref, kind: 'field' };
+      if (el.tagName === 'SELECT') {
+        const options = [...el.options].map((option) => flat(option.innerText || option.textContent)).filter(Boolean).slice(0, 6);
+        if (options.length) item.options = options;
+      }
+      byRef.set(ref, item);
+    }
+    for (const el of document.querySelectorAll('button,input[type=submit],input[type=image]')) {
+      if (!isVisible(el) || el.matches(':disabled') || el.closest('[aria-disabled="true"],' + excludedAncestor)) continue;
+      const ref = idByNode.get(el);
+      if (ref === undefined || rowRefs.has(ref) || byRef.has(ref)) continue;
+      const type = (el.getAttribute('type') || (el.tagName === 'BUTTON' ? 'submit' : '')).toLowerCase();
+      if (el.tagName === 'BUTTON' && type !== 'submit') continue;
+      const form = el.form || el.closest('form');
+      if (!form || !forms.has(form)) continue;
+      const described = elements[ref];
+      if (!described || !described.text) continue;
+      byRef.set(ref, { element: ref, kind: 'submit' });
+    }
+    const ordered = [];
+    for (const element of elements) {
+      const item = byRef.get(element.id);
+      if (item) ordered.push(item);
+      if (ordered.length >= 12) break;
+    }
+    return ordered;
+  }
+
   const root = document.documentElement || document.body;
   return {
     viewport: [vw, vh],
     doc_size: [Math.max((root && root.scrollWidth) || 0, vw), Math.max((root && root.scrollHeight) || 0, vh)],
     title: flat(document.title),
+    detail_summary: detailSummary(collections),
+    form_controls: formControlEvidence(idByNode, elements, collections),
     lang: flat((document.documentElement && document.documentElement.lang) || ""),
     elements: elements.map(sparseElement),
     collections: collections.map(sparseCollection),
+    hidden_navigation: collectHiddenNavigation(),
+    tracker_present: !!globalThis.__grounderMutationState,
+    unobserved_roots: unobservedRoots,
+    form_state: formStateHash(),
   };
 }

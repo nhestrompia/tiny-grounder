@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Iterable
 
 from grounder.records import Collection
+from grounder_tool.server.semantic import canonical_label
 
 
 def _present(value: Any) -> bool:
@@ -39,7 +40,7 @@ def receipt_headers(collection: Collection | None) -> list[str]:
     return bounded_receipt_labels(labels, 12, 160)
 
 
-def slim_collection(collection: dict[str, Any] | None) -> dict[str, Any] | None:
+def slim_collection(collection: dict[str, Any] | None, *, drop_first_rows: bool = False) -> dict[str, Any] | None:
     if collection is None:
         return None
     sample_refs = list(collection.get("sample_refs") or [])
@@ -48,7 +49,7 @@ def slim_collection(collection: dict[str, Any] | None) -> dict[str, Any] | None:
         sample_refs = [ref for ref in (sample.get("refs") or {}).values() if ref][:2]
     coverage = collection.get("coverage") or {}
     fields = [(field if isinstance(field, str) else field.get("label") or field.get("id")) for field in (collection.get("fields") or [])[:5]]
-    first_rows = [slim_row_preview(row) for row in (collection.get("first_rows") or [])[:6]]
+    first_rows = [] if drop_first_rows else [slim_row_preview(row) for row in (collection.get("first_rows") or [])[:6]]
     preview_keys = list((first_rows[0].get("cells") or {}).keys()) if first_rows else []
     if fields == preview_keys:
         fields = []
@@ -63,6 +64,7 @@ def slim_collection(collection: dict[str, Any] | None) -> dict[str, Any] | None:
         "complete": collection.get("complete", coverage.get("complete")),
         "fields": fields,
         **({"headers": collection["headers"]} if collection.get("headers") else {}),
+        "key_values": collection.get("key_values"),
         "sample_refs": sample_refs[:2],
         "first_rows": first_rows,
     })
@@ -95,6 +97,41 @@ def _slim_first_row(first: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in {"key": first.get("key"), "cells": cells}.items() if value not in (None, "", {}, [])}
 
 
+def _slim_filter_result(item: dict[str, Any]) -> dict[str, Any]:
+    evidence = item.get("evidence") or {}
+    collection = evidence.get("collection") or {}
+    control = evidence.get("control") or {}
+    slim_evidence = _drop_empty({
+        "mechanism": evidence.get("mechanism"),
+        "already_active": evidence.get("already_active"),
+        "active_filter": evidence.get("active_filter"),
+        "control": _drop_empty({
+            "ref": control.get("ref"),
+            "checked": control.get("checked"),
+            "selected": control.get("selected"),
+            "selected_option": control.get("selected_option"),
+        }),
+        "collection": _drop_empty({
+            "changed": collection.get("changed"),
+            "consistent": collection.get("consistent"),
+            "contradicted": collection.get("contradicted"),
+            "rows_checked": collection.get("rows_checked"),
+            "rows_consistent": collection.get("rows_consistent"),
+            "rows_outside": (collection.get("rows") or {}).get("rows_outside"),
+        }),
+        "url_filter_parameter": evidence.get("url_filter_parameter"),
+    })
+    return _drop_empty({
+        "field": item.get("field"),
+        "operator": item.get("operator"),
+        "value": item.get("value"),
+        "outcome": item.get("outcome"),
+        "available_values": item.get("available_values"),
+        "error": item.get("error"),
+        "evidence": slim_evidence,
+    })
+
+
 def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
     """Keep destination evidence and executable handles, drop page dumps and verbose predicates."""
     identity = data.get("identity") or {}
@@ -106,6 +143,17 @@ def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
         **({"active_filters": data.get("active_filters")} if data.get("active_filters") else {}),
         **({"active_sort": data.get("active_sort")} if data.get("active_sort") else {}),
     }
+    collection = data.get("collection") or {}
+    inlined_key_values = {canonical_label(key) for key in (collection.get("key_values") or {})}
+
+    def handle_collection(item: dict[str, Any]) -> dict[str, Any] | None:
+        name = item.get("title") or item.get("name") or item.get("label")
+        inlined = item.get("kind") == "key_value" and canonical_label(str(name or "")) in inlined_key_values
+        slimmed = slim_collection(item, drop_first_rows=inlined)
+        if inlined and slimmed:
+            return {key: slimmed[key] for key in ("handle", "name", "kind", "total") if key in slimmed}
+        return slimmed
+
     out = {
         "status": data.get("status"),
         "url": identity.get("url") or post.get("url"),
@@ -114,14 +162,16 @@ def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
         "error": data.get("error"),
         "breadcrumb": data.get("breadcrumb"),
         "heading": data.get("heading"),
+        **({"summary": data["summary"]} if data.get("summary") else {}),
         "changed": changed,
-        "collection": slim_collection(data.get("collection")),
+        "collection": slim_collection(collection),
         "view_state": (data.get("post_state") or {}).get("view_state"),
+        "canonical": post.get("canonical"),
         "handles": _drop_empty({
             "collections": [
                 slimmed for item in post.get("collections", [])
                 if item.get("handle") != (data.get("collection") or {}).get("handle")
-                for slimmed in [slim_collection(item)]
+                for slimmed in [handle_collection(item)]
                 if slimmed
             ][:2],
             "navigation": post.get("navigation", [])[:4],
@@ -132,9 +182,11 @@ def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
     first = data.get("first_relevant_row")
     if first:
         out["first_relevant_row"] = _slim_first_row(first)
-    for key in ("interpreted_as", "candidates", "suggested_action", "matched_destination"):
+    for key in ("interpreted_as", "candidates", "suggested_action", "matched_destination", "form"):
         if data.get(key) not in (None, "", [], {}):
             out[key] = data[key]
+    if data.get("filter_results"):
+        out["filter_results"] = [_slim_filter_result(item) for item in data["filter_results"]]
     if data.get("requested_predicates"):
         failed = [item for item in data["requested_predicates"] if item.get("satisfied") is False]
         if failed:
@@ -173,7 +225,7 @@ def compact_act_receipt(data: dict[str, Any]) -> dict[str, Any]:
         "collections": [item for item in (slim_collection(collection) for collection in data.get("collections", [])[:3]) if item],
         "detail": "compact",
     }
-    for key in ("interpreted_as", "resolution"):
+    for key in ("interpreted_as", "resolution", "form"):
         if data.get(key) not in (None, "", [], {}):
             out[key] = data[key]
     if verification:
@@ -203,4 +255,6 @@ def compact_act_receipt(data: dict[str, Any]) -> dict[str, Any]:
             view.update({"active_filters": post.get("active_filters", [])[:3], "active_sort": post.get("active_sort", [])[:3]})
         if view:
             out["view_state"] = view
+        if post.get("canonical"):
+            out["canonical"] = post["canonical"]
     return _drop_empty(out)

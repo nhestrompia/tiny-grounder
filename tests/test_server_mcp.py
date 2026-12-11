@@ -338,6 +338,38 @@ def test_wait_for_and_done_validation(mcp_client, fixture_server):
     assert invalid["error"]["code"] == "invalid_result"
 
 
+def test_done_check_uses_fixture_evidence_and_blocks_once(fixture_server):
+    client = SyncMCP(extra_args=("--no-desktop",)).start()
+    try:
+        opened = call(client, "open", {"destination": f"{fixture_server}/cat.html"})
+        assert "error" not in opened, opened
+
+        grounded = call(client, "done", {"result": {"answered": "Alpha Headphones"}, "check": True})
+        assert grounded["data"]["acknowledged"] is True
+        assert grounded["data"]["check"] == {"ok": True}
+
+        rows = call(client, "read_rows", {"collection": "cards-1", "columns": ["Title"]})
+        assert "error" not in rows, rows
+        assert rows["data"]["coverage"]["complete"] is False
+        blocked = call(client, "done", {
+            "result": {"answered": ["Alpha Headphones", "Beta Earbuds"]},
+            "check": True,
+        })
+        assert blocked["data"]["acknowledged"] is False
+        assert blocked["data"]["check"]["ok"] is False
+        assert blocked["data"]["check"]["issues"][0]["kind"] == "incomplete_coverage"
+
+        second = call(client, "done", {
+            "result": {"answered": ["Alpha Headphones", "Beta Earbuds"]},
+            "check": True,
+        })
+        assert second["data"]["acknowledged"] is True
+        assert second["data"]["check"]["ok"] is False
+        assert second["data"]["check"]["enforced"] is False
+    finally:
+        client.close()
+
+
 def test_password_values_are_never_emitted(mcp_client, fixture_server):
     opened = open_page(mcp_client, f"{fixture_server}/collection_adversarial.html")
     surface = opened["surface"]
@@ -364,6 +396,44 @@ def test_start_url_preload_does_not_block_mcp_initialize(fixture_server):
         assert "startup_error" not in snap
     finally:
         client.close()
+
+
+def test_bench_ready_waits_for_start_url_load(tmp_path, fixture_server):
+    log = tmp_path / "bench.jsonl"
+    started_wall = time.time()
+    started = time.monotonic()
+    client = SyncMCP(extra_args=(
+        "--no-desktop", "--start-url", f"{fixture_server}/slow.html",
+        "--log", str(log), "--task-id", "fixture", "--goal", "fixture", "--check", "{}",
+    )).start()
+    elapsed = time.monotonic() - started
+    try:
+        assert elapsed >= 0.8
+    finally:
+        client.close()
+    events = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+    ready = next(item for item in events if item.get("type") == "ready")
+    assert ready["wall_time"] - started_wall >= 0.8
+
+
+def test_wait_for_startup_open_is_bounded_and_does_not_raise_errors():
+    from concurrent.futures import ThreadPoolExecutor
+
+    from grounder_tool.server.mcp_app import wait_for_startup_open
+
+    pool = ThreadPoolExecutor(max_workers=2)
+    try:
+        release = threading.Event()
+        future = pool.submit(release.wait)
+        started = time.monotonic()
+        assert wait_for_startup_open({"future": future}, timeout=0.05) is False
+        assert time.monotonic() - started < 0.5
+        release.set()
+
+        failing = pool.submit(lambda: (_ for _ in ()).throw(ValueError("boom")))
+        assert wait_for_startup_open({"future": failing}, timeout=1) is True
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def test_start_url_failure_is_structured_on_first_surface_call():

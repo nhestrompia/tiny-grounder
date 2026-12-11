@@ -212,6 +212,96 @@ def _correct_open(error: dict[str, Any], arguments: dict[str, Any]) -> tuple[dic
     return corrected, valid
 
 
+def _compact_collection_choice(item: Any) -> dict[str, Any] | None:
+    if not isinstance(item, dict):
+        return None
+    handle = str(item.get("handle") or item.get("id") or "")
+    title = str(item.get("title") or item.get("name") or item.get("label") or "")
+    if not handle and not title:
+        return None
+    rows = item.get("rows", item.get("row_count"))
+    out = {"handle": handle[:40], "title": title[:80]}
+    if isinstance(rows, int) and not isinstance(rows, bool):
+        out["rows"] = rows
+    return out
+
+
+def _dedupe_compact_collections(items: Any, limit: int = 8) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    seen = set()
+    for raw in items or []:
+        item = _compact_collection_choice(raw)
+        if item is None:
+            continue
+        key = (item.get("handle"), item.get("title"), item.get("rows"))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _compact_collection_error(out: dict[str, Any]) -> None:
+    """Unknown/ambiguous collection recovery needs one copyable inventory, not repeated schema blocks."""
+    if out.get("code") not in {"unknown_collection", "ambiguous_collection"}:
+        return
+    recovery = dict(out.get("recovery") or {})
+    valid_options = dict(out.get("valid_options") or {})
+    source = (
+        recovery.get("available_collections") or recovery.get("candidates") or valid_options.get("collections")
+        or out.get("available_collections") or out.get("candidates") or []
+    )
+    compact = _dedupe_compact_collections(source)
+    recovery.pop("available_collections", None)
+    recovery.pop("candidates", None)
+    recovery.pop("valid_options", None)
+    for key in ("candidates", "available_collections"):
+        out.pop(key, None)
+    if compact:
+        valid_options["collections"] = compact
+    else:
+        valid_options.pop("collections", None)
+    # Keep one executable next step. A high-confidence correction is that step; otherwise refreshing
+    # the visible snapshot is the only target-neutral call the server can honestly suggest.
+    corrected = out.get("corrected_call")
+    recovery.pop("corrected_call", None)
+    if corrected is not None:
+        out["corrected_call"] = corrected
+    elif "next_call" not in out:
+        out["next_call"] = {"tool": "snapshot", "arguments": {}}
+    if valid_options:
+        out["valid_options"] = valid_options
+    else:
+        out.pop("valid_options", None)
+    if recovery:
+        out["recovery"] = recovery
+    else:
+        out.pop("recovery", None)
+
+    def chars() -> int:
+        import json
+        return len(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
+
+    while compact and chars() > 1200:
+        compact = compact[:-1]
+        valid_options["collections"] = compact
+        out["valid_options"] = valid_options
+    if chars() > 1200:
+        valid_options.pop("collections", None)
+        if not valid_options:
+            out.pop("valid_options", None)
+    if chars() > 1200 and "corrected_call" in out:
+        out.pop("corrected_call", None)
+        out.setdefault("next_call", {"tool": "snapshot", "arguments": {}})
+    if chars() > 1200:
+        for key in ("detail", "reason"):
+            text = str(out.get(key) or "")
+            if len(text) > 240:
+                out[key] = text[:237] + "..."
+
+
 def enrich_error_payload(error: dict[str, Any], *, tool: str = "", arguments: dict[str, Any] | None = None) -> dict[str, Any]:
     """Return a copy of one error object with reason/corrected-call/valid-options fields."""
     out = deepcopy(error)
@@ -247,4 +337,5 @@ def enrich_error_payload(error: dict[str, Any], *, tool: str = "", arguments: di
             out[key] = recovery[key]
     if recovery:
         out["recovery"] = recovery
+    _compact_collection_error(out)
     return out

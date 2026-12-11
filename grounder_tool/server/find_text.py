@@ -5,7 +5,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
+from grounder.features import stem
 from grounder.records import Collection, Element, Page, Row
 from grounder_tool.relevance import (
     RelevanceCandidate,
@@ -18,8 +20,9 @@ from grounder_tool.relevance import (
 from grounder_tool.server.destination_match import DiscoveredPath, discover_paths
 from grounder_tool.server.records_view import row_search_text
 from grounder_tool.server.refs import SurfaceState, make_ref, ref_for_element
-from grounder_tool.server.semantic import canonical_label, navigation_edges, semantic_collection_names
+from grounder_tool.server.semantic import canonical_label, observable_navigation_edges, semantic_collection_names
 
+RANGE_VALUE_RE = re.compile(r"\d+(?:\.\d+)?-(?:\d+(?:\.\d+)?)?")
 STATIC_ROLES = {"text", "static", "image", "row", "cell"}
 ITEM_COUNT_RE = re.compile(r"\b\d[\d,]*\s+(?:items?|results?|records?|reviews?)\b", re.I)
 
@@ -38,7 +41,8 @@ class _SearchCandidate:
 def _direct_control_entry(entry: DiscoveredPath) -> bool:
     canonical = canonical_label(f"{entry.edge.canonical} {entry.edge.label}")
     direction_toggle = "direction" in canonical and ("ascending" in canonical or "descending" in canonical)
-    return direction_toggle or bool(ITEM_COUNT_RE.search(entry.edge.label or ""))
+    selectable = entry.edge.selected is not None and entry.edge.role in {"option", "tab", "menuitemradio", "menuitemcheckbox", "treeitem"}
+    return direction_toggle or selectable or bool(ITEM_COUNT_RE.search(entry.edge.label or ""))
 
 
 def _action_value(candidate: _SearchCandidate) -> int:
@@ -57,6 +61,15 @@ def _action_value(candidate: _SearchCandidate) -> int:
 
 
 def _control_call(element: Element, ref: str) -> dict[str, Any]:
+    """Copyable control execution that is idempotent for binary filter state.
+
+    Clicking an already-checked facet toggles it off. `set_checked`/`select` express the desired
+    end state instead, so repeating a found control cannot undo a filter that is already active.
+    """
+    if element.checked is not None:
+        return {"tool": "act", "arguments": {"action": {"op": "set_checked", "ref": ref, "checked": True}}}
+    if element.selected is not None and element.role in {"tab", "option", "menuitemradio", "radio"}:
+        return {"tool": "act", "arguments": {"action": {"op": "select", "ref": ref}}}
     return {"tool": "act", "arguments": {"action": {"op": "click", "ref": ref}}}
 
 
@@ -69,13 +82,15 @@ def _control_match(state: SurfaceState, element: Element, score: float) -> dict[
         "text": element.text,
         "role": element.role,
         **({"parent": element.context} if element.context else {}),
+        **({"checked": element.checked} if element.checked is not None else {}),
+        **({"selected": element.selected} if element.selected is not None else {}),
         "ref": ref,
         "score": round(score, 2),
         "call": _control_call(element, ref),
     }
 
 
-def _navigation_match(state: SurfaceState, entry: DiscoveredPath, score: float) -> dict[str, Any]:
+def _navigation_match(state: SurfaceState, entry: DiscoveredPath, score: float, element: Element | None = None) -> dict[str, Any]:
     ref = make_ref(state.id, state.revision, entry.edge.node_id) if entry.edge.node_id else ""
     path = " > ".join(entry.path)
     parent = " > ".join(entry.path[:-1])
@@ -85,21 +100,25 @@ def _navigation_match(state: SurfaceState, entry: DiscoveredPath, score: float) 
         "text": entry.path[-1],
         **({"parent": parent} if parent else {}),
         **({"path": list(entry.path)} if len(entry.path) > 1 else {}),
+        **({"hidden": True} if entry.edge.hidden else {}),
         **({"ref": ref} if ref else {}),
+        **({"selected": element.selected} if element is not None and element.selected is not None else {}),
+        **({"checked": element.checked} if element is not None and element.checked is not None else {}),
         "score": round(score, 2),
-        "call": {"tool": "act", "arguments": {"action": {"op": "click", "ref": ref}}} if direct_control and ref else {"tool": "open", "arguments": {"destination": path}},
+        "call": (_control_call(element, ref) if element is not None else {"tool": "act", "arguments": {"action": {"op": "click", "ref": ref}}}) if direct_control and ref else {"tool": "open", "arguments": {"destination": path}},
     }
 
 
 def _row_match(state: SurfaceState, names: dict[str, str], handles: dict[str, str], by_id: dict[int, Element], item: tuple[float, Any, Any], text: str) -> dict[str, Any]:
     score, collection, row = item
-    first_ref = next((ref_for_element(state, by_id.get(element_id)) for element_id in row.actions if ref_for_element(state, by_id.get(element_id))), "")
+    first_element = next((by_id.get(element_id) for element_id in row.actions if by_id.get(element_id) is not None and ref_for_element(state, by_id.get(element_id))), None)
+    first_ref = ref_for_element(state, first_element) if first_element is not None else ""
     cells = [{"column": cell.column, "text": cell.text[:100]} for cell in row.cells[:4] if canonical_label(text) in canonical_label(cell.text) or len(row.cells) <= 4]
     if not cells:
         cells = [{"column": cell.column, "text": cell.text[:100]} for cell in row.cells[:3]]
     name = names.get(collection.id, collection.label or collection.id)
     handle = handles.get(collection.id, collection.id)
-    call = {"tool": "act", "arguments": {"action": {"op": "click", "ref": first_ref}}} if first_ref else {
+    call = _control_call(first_element, first_ref) if first_element is not None and first_ref else {
         "tool": "read_rows", "arguments": {"collection": handle, "scope": "visible", "limit": 5}
     }
     return {
@@ -113,6 +132,79 @@ def _row_match(state: SurfaceState, names: dict[str, str], handles: dict[str, st
         "score": round(float(score), 2),
         "call": call,
     }
+
+
+def observed_range_filter(page: Page, query_text: str) -> dict[str, Any] | None:
+    """Numeric range links (`?price=0-1000`) the page offers, when the search is about that facet or a number."""
+    groups: dict[tuple[str, str], list[str]] = {}
+    for element in page.elements:
+        parsed = urlparse(element.href or "")
+        for key, value in parse_qsl(parsed.query):
+            if RANGE_VALUE_RE.fullmatch(value):
+                groups.setdefault((parsed.path, key), []).append(element.href)
+    has_number = bool(re.search(r"\d", query_text))
+    words = set(canonical_label(query_text).split())
+    for (_path, key), hrefs in groups.items():
+        if len(set(hrefs)) >= 2 and (has_number or canonical_label(key) in words):
+            first = urlparse(hrefs[0])
+            pairs = [(name, "MIN-MAX" if name == key else value) for name, value in parse_qsl(first.query)]
+            return {
+                "field": key,
+                "url": urlunparse(first._replace(query=urlencode(pairs))),
+                "note": "listed ranges are presets; for another range open this url with your own numbers and check the rows",
+            }
+    return None
+
+
+def text_matches(page_text: str, query_text: str, limit: int = 3) -> list[dict[str, str]]:
+    """Visible passages containing the text; exact matches first, then simple stem/inflection matches."""
+    words = [part.casefold() for part in query_text.split() if part.strip()]
+    if not words:
+        return []
+    exact = re.compile(r"(?<!\w)" + r"\s+".join(re.escape(word) for word in words), re.I)
+    passages: list[dict[str, str]] = []
+    occupied: set[tuple[str, int, int]] = set()
+
+    def add(line: str, start: int, end: int) -> bool:
+        left, right = max(0, start - 80), min(len(line), end + 100)
+        passage = ("…" if left else "") + line[left:right].strip() + ("…" if right < len(line) else "")
+        if any(item["text"] == passage for item in passages):
+            return False
+        passages.append({"type": "text", "text": passage})
+        occupied.add((line, start, end))
+        return True
+
+    lines = []
+    for raw in str(page_text or "").splitlines():
+        line = " ".join(raw.split())
+        if line:
+            lines.append(line)
+    for line in lines:
+        match = exact.search(line)
+        if match is not None:
+            add(line, match.start(), match.end())
+        if len(passages) >= limit:
+            return passages
+
+    # Tokenization splits hyphenated compounds ("12-pair" -> "12", "pair"), and stem equality
+    # covers simple inflections such as pair/pairs and slide/slides. Exact matches were collected first.
+    wanted = [stem(word) for word in words]
+    if not any(wanted):
+        return passages
+    token_pattern = re.compile(r"[^\W_]+", re.UNICODE)
+    for line in lines:
+        tokens = list(token_pattern.finditer(line.casefold()))
+        for offset in range(0, len(tokens) - len(words) + 1):
+            window = tokens[offset:offset + len(words)]
+            if [stem(token.group(0)) for token in window] != wanted:
+                continue
+            start, end = window[0].start(), window[-1].end()
+            if not any(line == used_line and start < used_end and end > used_start for used_line, used_start, used_end in occupied):
+                add(line, start, end)
+            break
+        if len(passages) >= limit:
+            break
+    return passages
 
 
 def _display_score(tier: int, strong: bool, bm25: float) -> float:
@@ -129,7 +221,7 @@ def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[s
     query_text = str(text or "").strip()
     query = RelevanceQuery(query_text)
     oracle = state.relevance_oracle.for_page(page) if state.relevance_oracle else None
-    nav_edges = navigation_edges(page, state)
+    nav_edges = observable_navigation_edges(page, state)
     entries = discover_paths(nav_edges)
     edge_by_node = {entry.edge.node_id: entry for entry in entries if entry.edge.node_id}
     entry_path_by_edge_key = {
@@ -160,7 +252,8 @@ def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[s
         else:
             candidates.append(_SearchCandidate(element.text, element.context, element=element))
 
-    for entry in edge_by_node.values():
+    navigation_entries = [*edge_by_node.values(), *(entry for entry in entries if not entry.edge.node_id)]
+    for entry in navigation_entries:
         aliases = tuple(filter(None, (
             entry.path[-1],
             " ".join(entry.path) if ">" in query_text else "",
@@ -280,7 +373,7 @@ def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[s
         if candidate.row is not None and candidate.collection is not None:
             match = _row_match(state, names, handles, by_id, (score, candidate.collection, candidate.row), query_text)
         elif candidate.entry is not None:
-            match = _navigation_match(state, candidate.entry, score)
+            match = _navigation_match(state, candidate.entry, score, candidate.element)
         elif candidate.element is not None:
             match = _control_match(state, candidate.element, score)
         else:
@@ -294,6 +387,9 @@ def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[s
     matches = [match for match, _strong in selected]
     status = "ok" if strong_matches else "near_matches" if matches else "absent"
     data = {"status": status, "query": query_text, "matches": matches}
+    range_filter = observed_range_filter(page, query_text)
+    if range_filter:
+        data["range_filter"] = range_filter
     if strong_matches:
         data["next_call"] = strong_matches[0]["call"]
     return data

@@ -17,18 +17,172 @@ from tools.canary import Attempt, InvalidAuth, Prepared, Task, Unavailable
 from tools.webarena import SITES, login_page, parse_answer, resolve
 
 
-TASKS = (
-    Task("wa-25", "web", "shopping", "Extract reviewer names by text and rating across review pages"),
-    Task("wa-43", "web", "shopping-admin", "Read the top three entries from the search terms grid"),
-    Task("wa-204", "web", "shopping-admin", "Find the latest completed order and extract sorted line items"),
-    Task("wa-269", "web", "shopping", "Open a category and apply a price filter"),
-    Task("wa-238", "web", "shopping", "Find the priciest item in a nested category"),
-    Task("web-gitlab-issues", "web", "GitLab", "Filter issues and extract multiple rows", "not-live-verified"),
-    Task("web-gitlab-project", "web", "GitLab", "Look up metadata across project tabs", "not-live-verified"),
-    Task("web-reddit-posts", "web", "Reddit", "Find posts by community and sort order", "not-live-verified"),
-    Task("web-reddit-thread", "web", "Reddit", "Extract replies from a nested comment thread", "not-live-verified"),
-    Task("web-map-route", "web", "Map", "Find a route and read its distance and duration", "not-live-verified"),
+TUNE_TASKS = (
+    Task("wa-25", "web", "shopping", "Extract reviewer names by text and rating across review pages",
+         task_group="tune", category="filter-heavy"),
+    Task("wa-43", "web", "shopping-admin", "Read the top three entries from the search terms grid",
+         task_group="tune", category="admin-grid"),
+    Task("wa-204", "web", "shopping-admin", "Find the latest completed order and extract sorted line items",
+         task_group="tune", category="aggregation-sort"),
+    Task("wa-269", "web", "shopping", "Open a category and apply a price filter",
+         task_group="tune", category="navigation-url"),
+    Task("wa-238", "web", "shopping", "Find the priciest item in a nested category",
+         task_group="tune", category="navigation-url"),
 )
+
+# One task per eligible non-pilot intent family outside the tuning families. Reasons are selection rationale,
+# not answers: every row is in the frozen dev split, excludes wa-793's state-changing cart objective, and uses
+# either a retrieval-only evaluator or a read-only GET navigation target.
+HELDOUT_TASKS = (
+    Task("wa-4", "web", "shopping-admin", "Extract top-N bestselling product names for a fixed month",
+         task_group="heldout", category="admin-grid"),
+    Task("wa-109", "web", "shopping-admin", "Extract monthly completed-order counts over a date range",
+         task_group="heldout", category="aggregation-sort"),
+    Task("wa-120", "web", "shopping-admin", "Extract review title and rating rows above a rating threshold",
+         task_group="heldout", category="filter-heavy"),
+    Task("wa-148", "web", "shopping", "Look up a purchased item attribute as a string",
+         task_group="heldout", category="string-answer"),
+    Task("wa-209", "web", "shopping-admin", "Look up customer identity fields through an exact phone filter",
+         task_group="heldout", category="admin-grid"),
+    Task("wa-213", "web", "shopping-admin", "Extract low-rated review title and rating rows",
+         task_group="heldout", category="filter-heavy"),
+    Task("wa-231", "web", "shopping", "Look up the latest order number matching an order status",
+         task_group="heldout", category="string-answer"),
+    Task("wa-245", "web", "shopping-admin", "Identify the most dissatisfied customer for a product line",
+         task_group="heldout", category="admin-grid"),
+    Task("wa-274", "web", "shopping", "Open a storefront search-results URL",
+         task_group="heldout", category="navigation-url"),
+    Task("wa-279", "web", "shopping", "Extract product names and a price range for a brand/category query",
+         task_group="heldout", category="aggregation-sort"),
+    Task("wa-284", "web", "shopping", "Open the least expensive product matching capacity and price constraints",
+         task_group="heldout", category="filter-heavy"),
+    Task("wa-288", "web", "shopping-admin", "Look up the customer email associated with the most cancellations",
+         task_group="heldout", category="aggregation-sort"),
+    Task("wa-300", "web", "shopping", "Open the latest order-details page matching an order status",
+         task_group="heldout", category="navigation-url"),
+    Task("wa-320", "web", "shopping", "Calculate a monthly refund total including shipping",
+         task_group="heldout", category="aggregation-sort"),
+    Task("wa-325", "web", "shopping", "Open a search-results URL sorted by descending price",
+         task_group="heldout", category="navigation-url"),
+    Task("wa-331", "web", "shopping", "Calculate a monthly spend total excluding shipping",
+         task_group="heldout", category="aggregation-sort"),
+    Task("wa-334", "web", "shopping", "Look up the most recent purchase date for a product as a string",
+         task_group="heldout", category="string-answer"),
+    Task("wa-345", "web", "shopping-admin", "Count reviews inside a calendar-month filter",
+         task_group="heldout", category="admin-grid"),
+    Task("wa-387", "web", "shopping", "Extract reviewers matching brand and rating filters",
+         task_group="heldout", category="filter-heavy"),
+    Task("wa-704", "web", "shopping-admin", "Open an admin sales-report URL for a relative date range",
+         task_group="heldout", category="navigation-url"),
+)
+
+HELDOUT_SELECTION_REASONS = {
+    "wa-4": "admin top-N sales aggregation; independent intent family; retrieval-only evaluator",
+    "wa-109": "admin monthly order-count aggregation over a date range; independent intent family; retrieval-only evaluator",
+    "wa-120": "admin review-grid rating filter; independent intent family; retrieval-only evaluator",
+    "wa-148": "storefront purchase-attribute lookup with a string answer; independent intent family; retrieval-only evaluator",
+    "wa-209": "admin customer-grid exact filter; independent intent family; retrieval-only evaluator",
+    "wa-213": "admin low-rating review-grid filter; independent intent family; retrieval-only evaluator",
+    "wa-231": "storefront order-status lookup with a string answer; independent intent family; retrieval-only evaluator",
+    "wa-245": "admin review aggregation for the most dissatisfied customer; independent intent family; retrieval-only evaluator",
+    "wa-274": "storefront search-results URL navigation; independent intent family; read-only GET target",
+    "wa-279": "storefront product-name and price-range aggregation; independent intent family; retrieval-only evaluator",
+    "wa-284": "storefront price/capacity-filtered product navigation; independent intent family; read-only GET target",
+    "wa-288": "admin cancellation-history customer lookup; independent intent family; retrieval-only evaluator; avoids the smoke-exposed sibling",
+    "wa-300": "storefront status-filtered order-detail navigation; independent intent family; read-only GET target",
+    "wa-320": "storefront monthly refund aggregation; independent intent family; retrieval-only evaluator",
+    "wa-325": "storefront descending-price sorted listing URL; independent intent family; read-only GET target",
+    "wa-331": "storefront monthly spend aggregation excluding shipping; independent intent family; retrieval-only evaluator",
+    "wa-334": "storefront last-order date lookup with a string answer; independent intent family; retrieval-only evaluator",
+    "wa-345": "admin review-count aggregation over a date filter; independent intent family; retrieval-only evaluator",
+    "wa-387": "storefront reviewer retrieval with brand and rating filters; independent intent family; retrieval-only evaluator",
+    "wa-704": "admin sales-report navigation over a relative date range; independent intent family; read-only GET target",
+}
+
+# Fresh sibling instantiations for a second held-out regression group. The rows cover the same non-mutating
+# non-tuning intent families as the first held-out set where eligible instantiations exist, but no task ID is
+# reused. Reasons are selection rationale, not answers.
+HELDOUT2_TASKS = (
+    Task("wa-3", "web", "shopping-admin", "Extract top-two bestselling product names for a calendar year",
+         task_group="heldout2", category="admin-grid"),
+    Task("wa-107", "web", "shopping-admin", "Extract monthly completed-order counts over a date range",
+         task_group="heldout2", category="aggregation-sort"),
+    Task("wa-123", "web", "shopping-admin", "Extract review title and rating rows above a rating threshold",
+         task_group="heldout2", category="filter-heavy"),
+    Task("wa-146", "web", "shopping", "Look up the dimensions of a purchased item",
+         task_group="heldout2", category="string-answer"),
+    Task("wa-210", "web", "shopping-admin", "Look up customer identity fields through an exact phone filter",
+         task_group="heldout2", category="admin-grid"),
+    Task("wa-215", "web", "shopping-admin", "Extract low-rated review title and rating rows",
+         task_group="heldout2", category="filter-heavy"),
+    Task("wa-233", "web", "shopping", "Look up the latest order number matching an order status",
+         task_group="heldout2", category="string-answer"),
+    Task("wa-246", "web", "shopping-admin", "Identify the most dissatisfied customer for a product line",
+         task_group="heldout2", category="admin-grid"),
+    Task("wa-275", "web", "shopping", "Open a storefront search-results URL",
+         task_group="heldout2", category="navigation-url"),
+    Task("wa-281", "web", "shopping", "Extract product names and a price range for a product query",
+         task_group="heldout2", category="aggregation-sort"),
+    Task("wa-285", "web", "shopping", "Open the least expensive product matching storage-capacity constraints",
+         task_group="heldout2", category="filter-heavy"),
+    Task("wa-290", "web", "shopping-admin", "Extract SKUs from cancellations by the customer with the most cancellations",
+         task_group="heldout2", category="aggregation-sort"),
+    Task("wa-301", "web", "shopping", "Open the latest order-details page matching an order status",
+         task_group="heldout2", category="navigation-url"),
+    Task("wa-319", "web", "shopping", "Calculate a monthly refund total including shipping",
+         task_group="heldout2", category="aggregation-sort"),
+    Task("wa-326", "web", "shopping", "Open a search-results URL sorted by relevance",
+         task_group="heldout2", category="navigation-url"),
+    Task("wa-332", "web", "shopping", "Calculate monthly spend totals excluding shipping",
+         task_group="heldout2", category="aggregation-sort"),
+    Task("wa-335", "web", "shopping", "Look up the most recent purchase date for a product",
+         task_group="heldout2", category="string-answer"),
+    Task("wa-336", "web", "shopping", "Look up the most recent purchase date for another product",
+         task_group="heldout2", category="string-answer"),
+    Task("wa-344", "web", "shopping-admin", "Count all reviews received by the shop",
+         task_group="heldout2", category="admin-grid"),
+    Task("wa-705", "web", "shopping-admin", "Open an admin sales-report URL for a relative date range",
+         task_group="heldout2", category="navigation-url"),
+)
+
+HELDOUT2_SELECTION_REASONS = {
+    "wa-3": "admin top-N sales aggregation; fresh sibling instantiation; retrieval-only evaluator",
+    "wa-107": "admin monthly order-count aggregation over a date range; fresh sibling instantiation; retrieval-only evaluator",
+    "wa-123": "admin review-grid rating filter; fresh sibling instantiation; retrieval-only evaluator; avoids the smoke-exposed sibling",
+    "wa-146": "storefront purchase-attribute lookup for the customer's own order; fresh sibling instantiation; retrieval-only evaluator",
+    "wa-210": "admin customer-grid exact filter; fresh sibling instantiation; retrieval-only evaluator",
+    "wa-215": "admin low-rating review-grid filter; fresh sibling instantiation; retrieval-only evaluator",
+    "wa-233": "storefront order-status lookup for the customer's own order; fresh sibling instantiation; retrieval-only evaluator",
+    "wa-246": "admin review aggregation for the most dissatisfied customer; fresh sibling instantiation; retrieval-only evaluator",
+    "wa-275": "storefront search-results URL navigation; fresh sibling instantiation; read-only GET target",
+    "wa-281": "storefront product-name and price-range aggregation; fresh sibling instantiation; retrieval-only evaluator",
+    "wa-285": "storefront capacity-filtered product navigation; fresh sibling instantiation; read-only GET target",
+    "wa-290": "admin cancellation-history retrieval; fresh sibling instantiation; retrieval-only evaluator; avoids the smoke-exposed sibling",
+    "wa-301": "storefront status-filtered order-detail navigation; fresh sibling instantiation; read-only GET target",
+    "wa-319": "storefront monthly refund aggregation; fresh sibling instantiation; retrieval-only evaluator",
+    "wa-326": "storefront relevance-sorted listing URL navigation; fresh sibling instantiation; read-only GET target",
+    "wa-332": "storefront monthly spend aggregation excluding shipping; fresh sibling instantiation; retrieval-only evaluator",
+    "wa-335": "storefront last-order date lookup for the customer's own order; fresh sibling instantiation; retrieval-only evaluator",
+    "wa-336": "storefront last-order date lookup for the customer's own order; second fresh sibling instantiation; retrieval-only evaluator",
+    "wa-344": "admin review-count retrieval; fresh sibling instantiation; retrieval-only evaluator",
+    "wa-705": "admin sales-report navigation over a relative date range; fresh sibling instantiation; read-only GET target",
+}
+
+CUSTOM_TASKS = (
+    Task("web-gitlab-issues", "web", "GitLab", "Filter issues and extract multiple rows", "not-live-verified",
+         task_group="custom", category="filter-heavy"),
+    Task("web-gitlab-project", "web", "GitLab", "Look up metadata across project tabs", "not-live-verified",
+         task_group="custom", category="string-answer"),
+    Task("web-reddit-posts", "web", "Reddit", "Find posts by community and sort order", "not-live-verified",
+         task_group="custom", category="aggregation-sort"),
+    Task("web-reddit-thread", "web", "Reddit", "Extract replies from a nested comment thread", "not-live-verified",
+         task_group="custom", category="filter-heavy"),
+    Task("web-map-route", "web", "Map", "Find a route and read its distance and duration", "not-live-verified",
+         task_group="custom", category="string-answer"),
+)
+
+TASKS = TUNE_TASKS + HELDOUT_TASKS + HELDOUT2_TASKS + CUSTOM_TASKS
+
 ACTIVE_IDS = {int(task.id.removeprefix("wa-")) for task in TASKS if task.status == "ready"}
 
 
@@ -745,6 +899,13 @@ def prepare_web(task: Task, root: Path, *, oracle_setup: Callable[[Path, dict[st
         check["evaluator"] != "NetworkEventEvaluator" for check in navigation
     ) or len(navigation) > 1:
         raise ValueError("unsupported WebArena evaluator")
+    if evaluator["expected"]["task_type"] == "mutate" or any(
+        str(check["expected"].get("http_method", "GET")).upper() != "GET"
+        or check["expected"].get("post_data") is not None
+        or check["expected"].get("event_type") == "modification"
+        for check in navigation
+    ):
+        raise ValueError("state-mutating WebArena tasks are excluded from the canary")
     expected_url = route(navigation[0]) if navigation else ""
     if expected_url and urlsplit(expected_url).netloc != urlsplit(start_url).netloc:
         raise ValueError("unexpected navigation target origin")

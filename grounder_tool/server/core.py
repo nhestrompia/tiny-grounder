@@ -28,9 +28,17 @@ from grounder_tool.server.query_api import QueryOperationsMixin
 from grounder_tool.server.receipts import receipt_headers
 from grounder_tool.server.semantic import navigation_edges, semantic_collection_names
 from grounder_tool.server.diff import diff_pages
+from grounder_tool.server.done_check import (
+    DetailNavigationTracker,
+    EvidenceIndex,
+    PAGE_TRANSCRIPTION_MESSAGE,
+    done_check_payload,
+    duplicate_answer_issue,
+)
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.find import FindService
 from grounder_tool.server.form_fill import resolve_fill_fields
+from grounder_tool.server.form_receipt import receipt_form_controls
 from grounder_tool.server.refs import (
     SurfaceState,
     parse_ref,
@@ -93,10 +101,14 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self.code_timeout_seconds = None if code_timeout_seconds is None else float(code_timeout_seconds)
         self.states: dict[str, SurfaceState] = {}
         self.cursors = CursorStore(max_size=max_cursors)
-        self.population_captures: dict[str, tuple[Collection, dict[str, Any]]] = {}
+        self.population_captures: dict[str, tuple[Collection, dict[str, Any], dict[str, Any]]] = {}
         self.static_population_cache = StaticPopulationCache()
         self.max_population_captures = 16
         self.done_result: dict[str, Any] | None = None
+        self._done_check_blocked = False
+        self._evidence_index = EvidenceIndex()
+        self._detail_navigation = DetailNavigationTracker()
+        self._untyped_done_rejected = False
         self._action_failures: dict[tuple[str, int, str], dict[str, Any]] = {}
         self.views = ViewService(self._extract, instrument_timing=instrument_timing)
         self.finder = FindService(self._extract, self.views, self.ranker)
@@ -191,9 +203,19 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             adapter.close()
 
     def _envelope(self, surface: str, revision: int, kind: str, data: Any, next_: Any = None) -> dict[str, Any]:
-        out = {"surface": surface, "revision": revision, "kind": kind, "data": self.safety.redact(jsonable(data))}
+        redacted = self.safety.redact(jsonable(data))
+        out = {"surface": surface, "revision": revision, "kind": kind, "data": redacted}
         if next_ is not None:
             out["next"] = next_
+        if kind in {"open", "act"}:
+            state = self.states.get(surface)
+            if state is not None:
+                self._detail_navigation.observe(state.page)
+        if kind != "done":
+            try:
+                self._evidence_index.add_envelope(kind, redacted)
+            except Exception:
+                pass
         return out
 
     def _error_envelope(self, surface: str, error: ServerError, *, tool: str = "", arguments: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -257,8 +279,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     def _extract(self, state: SurfaceState, *, commit: bool = True) -> Page:
         adapter = self._adapter(state)
         page = adapter.extract(state.id)
+        if commit and getattr(page, "_grounder_cache_reused", False) and state.page is page:
+            return page
         if commit:
             commit_page(state, page)
+            self._detail_navigation.observe_collection(page)
             remember_collection_aliases(state, page)
             navigation_generation = getattr(adapter, "navigation_generation", None)
             network_generation = getattr(adapter, "network_generation", None)
@@ -303,10 +328,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             return kind, target
         if not isinstance(target, dict):
             raise ServerError("invalid_argument", "target must be a URL/surface string or a one-key object")
-        present = [(key, value) for key, value in target.items() if value not in (None, "")]
-        if len(present) != 1 or present[0][0] not in {"url", "surface", "app", "document", "window", "menu"}:
+        meaningful = [(key, value) for key, value in target.items() if key != "reload" and value not in (None, "")]
+        if len(meaningful) != 1 or meaningful[0][0] not in {"url", "surface", "app", "document", "window", "menu"}:
             raise ServerError("invalid_argument", "target must contain exactly one of url, surface, app, document, window or menu")
-        return str(present[0][0]), str(present[0][1])
+        return str(meaningful[0][0]), str(meaningful[0][1])
 
     def _open_target(self, target: Any, disposition: str = "current") -> dict[str, Any]:
         def impl():
@@ -808,6 +833,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         state.image_revision = None
         state.image_frame = None
         state.content_dirty = True
+        state.interacted_since_open = True
         try:
             outcome = adapter.dispatch(state.id, spec, node)
         except AdapterError as exc:
@@ -957,6 +983,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if collections:
             data["collections"] = collections
             data["collection"] = collections[0]
+        form_controls = receipt_form_controls(state, page)
+        if form_controls:
+            data["form"] = form_controls
         data["post_state"] = compact_post_state(state, page, before_page)
         return data
 
@@ -986,6 +1015,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if step is not None:
             step["before"] = before_page
             step["dispatch_started"] = True
+        self._detail_navigation.observe(before_page)
         try:
             outcome = self._dispatch_with_failure_accounting(state, adapter, spec, node, resolution)
         except ServerError as exc:
@@ -1104,7 +1134,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             )
         return surface_id, revision, clean
 
-    def _act_batch(self, actions: list[dict[str, Any]]) -> dict[str, Any]:
+    def _act_batch(self, actions: list[dict[str, Any]], detail: str = "full") -> dict[str, Any]:
         """Run an ordered batch of 1-16 actions on one pinned surface, stopping at the first failure or
         target change. Steps validate refs strictly: a batch never rebinds to a lookalike element."""
         if not 1 <= len(actions) <= 16 or any(not isinstance(item, dict) for item in actions):
@@ -1217,6 +1247,15 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             data["diff_complete"] = False
         if final_extraction_error is not None:
             data["final_extraction_error"] = final_extraction_error
+        if state is not None and last_committed is not None:
+            form_controls = receipt_form_controls(state, last_committed)
+            if form_controls:
+                data["form"] = form_controls
+        if str(detail or "full").casefold() not in {"compact", "full"}:
+            data["interpreted_as"] = [{
+                "field": "detail", "given": detail, "interpreted_as": "compact",
+                "reason": "unrecognized detail value",
+            }]
         return self._envelope(
             pinned_surface or "",
             state.revision if state is not None else 0,
@@ -1260,8 +1299,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
     # ---- typed completion --------------------------------------------------------------------
 
-    def done(self, result: dict[str, Any], schema: dict[str, Any] | None = None) -> dict[str, Any]:
+    def done(self, result: dict[str, Any], schema: dict[str, Any] | None = None, check: bool = False) -> dict[str, Any]:
         def impl():
+            if not isinstance(check, bool):
+                raise ServerError("invalid_argument", "check must be a boolean")
             embedded_schema = result.get("schema") if isinstance(result, dict) else None
             answer_schema = schema if schema is not None else embedded_schema
             _interpreted_shape, interpretation_note = interpret_common_done_shape(result)
@@ -1269,6 +1310,17 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             corrected = False
             field_errors: list[dict[str, Any]] = []
             schema_notes: list[dict[str, Any]] = []
+            if answer_schema is not None and validated["type"] == "completed" and not self._untyped_done_rejected:
+                # The caller's contract needs a typed object; a bare `completed` would be recorded as no answer at all.
+                self._untyped_done_rejected = True
+                properties = answer_schema.get("properties") if isinstance(answer_schema, dict) else None
+                fields = list(properties) if isinstance(properties, dict) else []
+                raise ServerError(
+                    "invalid_result",
+                    "not submitted yet: this task requires a typed answer object, also for a navigation outcome; "
+                    "call done with result={\"answered\": {...}}" + (f" and fields {', '.join(fields[:12])}" if fields else ""),
+                    {"required_fields": fields[:12]},
+                )
             if answer_schema is not None and validated["type"] == "answered":
                 lenient_value, schema_notes = lenient_answer_value(validated["value"], answer_schema)
                 value, field_errors, corrected = validate_answer_schema(lenient_value, answer_schema)
@@ -1291,12 +1343,47 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                             "valid_options": {"done_kinds": ["answered", "completed", "blocked", "not_found"]},
                         },
                     )
-            self.done_result = validated
             surfaces = self._sync_surfaces()
             active = next((item for item in surfaces if item.get("active")), surfaces[0] if surfaces else None)
             surface = active["id"] if active else ""
-            revision = self.states.get(surface, SurfaceState(surface, "", "")).revision if active else 0
+            state = self.states.get(surface) if active else None
+            check_payload = None
+            if check:
+                page = state.page if state is not None else None
+                if page is None and state is not None:
+                    try:
+                        page = self._extract(state)
+                    except Exception:
+                        page = None
+                check_payload = done_check_payload(validated, page, state, self._evidence_index, self._detail_navigation)
+            else:
+                duplicate = duplicate_answer_issue(validated, self._evidence_index)
+                if duplicate is not None:
+                    check_payload = {"ok": False, "issues": [duplicate]}
+            revision = state.revision if state is not None else 0
+            blocked = bool(check_payload and check_payload.get("ok") is False)
+            already_blocked = self._done_check_blocked
+            if blocked and not already_blocked:
+                self._done_check_blocked = True
+                data = {
+                    "acknowledged": False,
+                    "check": check_payload,
+                    "next": "Not submitted yet. Fix the issues or keep your answer, then call done again; the next done is always accepted.",
+                }
+                for issue in check_payload.get("issues", []):
+                    if issue.get("kind") == "page_transcription":
+                        data["message"] = PAGE_TRANSCRIPTION_MESSAGE
+                        break
+                    if issue.get("kind") in {"duplicate_answer_items", "wrong_final_page"}:
+                        data["message"] = issue.get("detail")
+                        break
+                return self._envelope(surface, revision, "done", data)
+            self.done_result = validated
             data = {"acknowledged": True, "result": validated}
+            if check_payload is not None:
+                if blocked and already_blocked:
+                    check_payload = {**check_payload, "enforced": False}
+                data["check"] = check_payload
             notes = [interpretation_note] if interpretation_note is not None else []
             notes.extend(schema_notes)
             if notes:

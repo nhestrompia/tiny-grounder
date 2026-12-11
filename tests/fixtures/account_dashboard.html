@@ -1,0 +1,26 @@
+<!doctype html><meta charset="utf-8"><title>Account dashboard fixture</title>
+<style>body{font:16px sans-serif;margin:16px}table{border-collapse:collapse;width:100%;margin:12px 0}td,th{border:1px solid #ddd;padding:6px;text-align:left}.block{margin:12px 0}.box{display:inline-block;vertical-align:top;width:42%;margin:8px 16px 8px 0;padding:8px;border:1px solid #ddd}.box-title{display:block;font-weight:bold}.nav a{margin-right:12px}</style>
+<body><nav class="nav" aria-label="Account"><a href="/account">Account Dashboard</a><a href="/orders">My Orders</a><a href="/addresses">Address Book</a></nav>
+<main>
+<h1>My Account</h1>
+<section class="block block-dashboard-orders">
+  <div class="block-title order"><strong>Recent Orders</strong><a class="action view" href="/orders"><span>View All</span></a></div>
+  <div class="block-content"><div class="table-wrapper orders-recent">
+    <table class="data table table-order-items recent" id="my-orders-table">
+      <caption class="table-caption">Recent Orders</caption>
+      <thead><tr><th class="col id">Order #</th><th class="col date">Date</th><th class="col shipping">Ship To</th><th class="col total">Order Total</th><th class="col status">Status</th><th class="col actions">Action</th></tr></thead>
+      <tbody>
+        <tr><td data-th="Order #" class="col id">100000009</td><td data-th="Date" class="col date">11/20/24</td><td data-th="Ship To" class="col shipping">Avery Stone</td><td data-th="Order Total" class="col total">$85.00</td><td data-th="Status" class="col status">Complete</td><td data-th="Action" class="col actions"><a class="action view" href="/orders/100000009"><span>View Order</span></a></td></tr>
+        <tr><td data-th="Order #" class="col id">100000008</td><td data-th="Date" class="col date">Mar 2, 2024</td><td data-th="Ship To" class="col shipping">Avery Stone</td><td data-th="Order Total" class="col total">$19.99</td><td data-th="Status" class="col status">Processing</td><td data-th="Action" class="col actions"><a class="action view" href="/orders/100000008"><span>View Order</span></a></td></tr>
+      </tbody>
+    </table>
+  </div></div>
+</section>
+<section class="block block-dashboard-info">
+  <div class="block-title"><strong>Account Information</strong></div>
+  <div class="block-content">
+    <div class="box box-information"><strong class="box-title"><span>Contact Information</span></strong><div class="box-content">Avery Stone<br>avery@example.test</div></div>
+    <div class="box box-newsletter"><strong class="box-title"><span>Newsletters</span></strong><div class="box-content">Subscribed</div></div>
+  </div>
+</section>
+</main></body>

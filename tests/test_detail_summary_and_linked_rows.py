@@ -1,0 +1,403 @@
+from __future__ import annotations
+
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from grounder.records import Cell, Collection, Page, Row
+from grounder_tool.server.core import GrounderCore
+from grounder_tool.server.web import WebAdapter
+from tests.test_server_query_traversal import ScriptedAdapter
+
+
+LONG_DESCRIPTION = (
+    "This compact sensor fits confined panels and keeps accurate readings during long runtime sessions. "
+    "Sealed housing protects the optical assembly while simple two wire installation reduces setup time. "
+)
+
+DETAIL_HTML = f"""<!doctype html><title>Alpha Sensor</title><body>
+<header>Navigation noise that must not appear</header>
+<main>
+<nav class="breadcrumbs">Home / Sensors / Alpha</nav>
+<h1>Alpha Sensor</h1>
+<section class="overview"><p>{LONG_DESCRIPTION}</p>
+<ul><li>Calibrated output remains stable in humid enclosures.</li><li>Mounting clips rotate for dense cabinets.</li></ul><p>{LONG_DESCRIPTION * 4}</p></section>
+<section class="recommendations">Related noise that must not appear</section>
+<section class="reviews">Review noise that must not appear</section>
+</main><footer>Footer noise that must not appear</footer>
+</body>"""
+
+LIST_HTML = """<!doctype html><title>Products</title><main><h1>Products</h1>
+<table aria-label="Products"><thead><tr><th>Name</th><th>Price</th></tr></thead><tbody>
+<tr><td><a href="/item-a">Alpha</a></td><td>10</td></tr>
+<tr><td><a href="/item-b">Beta</a></td><td>12</td></tr>
+<tr><td><a href="/remove-c">Gamma</a></td><td>13</td></tr>
+<tr><td><a href="/missing">Delta</a></td><td>14</td></tr>
+</tbody></table></main>"""
+
+ITEM_A_HTML = """<!doctype html><title>Alpha</title><main><h1>Alpha</h1>
+<p>This frame uses modular panels and paired rails for rapid assembly.</p></main>"""
+ITEM_B_HTML = """<!doctype html><title>Beta</title><main><h1>Beta</h1>
+<p>The kit was prepaired at the factory before packing.</p></main>"""
+
+
+PRODUCT_HTML = """<!doctype html><title>Boot Tray</title><main><h1>Boot Tray</h1>
+<form><label><input type="radio" name="c">Gray</label><label><input type="radio" name="c">Blue</label>
+<label><input type="radio" name="s">Small</label><label><input type="radio" name="s">Large</label>
+<input type="number" name="qty" value="1"></form>
+<div class="actions"><a href="/save">Save for later</a> <span>SKU 1122</span></div>
+<div id="description"><table><tr><td>Color family of the tray</td></tr></table>
+<p>Holds up to 9 muddy boots and drains into a removable channel.</p>
+<ul><li>Raised ridges keep soles dry overnight.</li><li>Wipes clean with a damp cloth.</li><li>Stacks flat for storage.</li></ul></div>
+</main>"""
+
+
+class FixtureHandler(BaseHTTPRequestHandler):
+    requests: list[tuple[str, str]] = []
+
+    def do_GET(self):
+        type(self).requests.append((self.command, self.path))
+        body_by_path = {
+            "/": LIST_HTML,
+            "/detail": DETAIL_HTML,
+            "/item-a": ITEM_A_HTML,
+            "/item-b": ITEM_B_HTML,
+            "/remove-c": "<!doctype html><title>action</title>",
+            "/missing": "missing",
+            "/product": PRODUCT_HTML,
+        }
+        body = body_by_path.get(self.path, "missing").encode()
+        self.send_response(404 if self.path == "/missing" else 200)
+        self.send_header("content-type", "text/html; charset=utf-8")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        type(self).requests.append((self.command, self.path))
+        self.send_response(500)
+        self.end_headers()
+
+    def log_message(self, *args):
+        return
+
+
+@pytest.fixture()
+def fixture_server():
+    FixtureHandler.requests = []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_port}", FixtureHandler.requests
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture()
+def web_core():
+    adapter = WebAdapter(headless=True, settle_ms=10)
+    core = GrounderCore(adapter)
+    yield core
+    core.close()
+
+
+def test_compact_open_detail_page_includes_clean_visible_summary(web_core, fixture_server):
+    base, _requests = fixture_server
+    out = web_core.open(f"{base}/detail", detail="compact")
+    assert "error" not in out, out
+    summary = out["data"].get("summary")
+    assert summary
+    assert len(summary) <= 500
+    assert "compact sensor fits confined panels" in summary
+    assert "Calibrated output remains stable" in summary
+    assert "Navigation noise" not in summary
+    assert "Footer noise" not in summary
+    assert "Related noise" not in summary
+    assert "Review noise" not in summary
+    assert "Alpha Sensor" not in summary
+    assert not summary.endswith(("alphab", "assembl", "cabine"))
+
+
+def test_compact_open_listing_omits_detail_summary(web_core, fixture_server):
+    base, _requests = fixture_server
+    out = web_core.open(f"{base}/", detail="compact")
+    assert "error" not in out, out
+    assert "summary" not in out["data"]
+
+
+def test_read_rows_linked_matches_literals_skips_actions_and_preserves_state(web_core, fixture_server):
+    base, requests = fixture_server
+    opened = web_core.open(f"{base}/")
+    assert "error" not in opened, opened
+
+    plain = web_core.read_rows("Products", detail="full")
+    linked = web_core.read_rows("Products", detail="full", linked="pair|modular")
+    assert "error" not in linked, linked
+    assert linked["revision"] == plain["revision"]
+    assert [item.get("ref") for item in linked["data"].get("row_link_details", [])] == [
+        item.get("ref") for item in plain["data"].get("row_link_details", [])
+    ]
+
+    compact = web_core.read_rows("Products", linked="pair|modular")
+    data = compact["data"]
+    assert len(data["linked"]) == data["row_count"] == len(data["rows"]) == len(data["links"])
+    first, second, action, missing = data["linked"]
+    assert any("modular" in snippet for snippet in first["matches"])
+    assert any("paired" in snippet for snippet in first["matches"])
+    assert second == {"matches": []}
+    assert action == {"skipped": "action-like link not fetched"}
+    assert "error" in missing and "matches" not in missing
+
+    assert all(method == "GET" for method, _path in requests)
+    assert "/remove-c" not in {path for _method, path in requests}
+    assert {"/", "/item-a", "/item-b", "/missing"} <= {path for _method, path in requests}
+
+
+def linked_fixture_page(count: int = 2) -> Page:
+    rows = [
+        Row(
+            f"r{index}",
+            key_quality="source_id",
+            cells=[Cell("title", f"Item {index}", href=f"/item-{index}"), Cell("price", "10", 10)],
+        )
+        for index in range(count)
+    ]
+    collection = Collection(
+        "c1",
+        "cards",
+        "Products",
+        [{"id": "title", "label": "Title"}, {"id": "price", "label": "Price"}],
+        rows,
+        coverage={"seen": len(rows), "total": len(rows), "complete": True},
+    )
+    return Page("p", "http://fixture.test/", "fixture.test", "Products", [800, 600], [800, 600], [], collections=[collection])
+
+
+class LinkedScriptedAdapter(ScriptedAdapter):
+    def __init__(self, pages):
+        super().__init__(pages)
+        self.fetched = []
+
+    def fetch_linked_text(self, surface, urls, terms, **kwargs):
+        self.fetched.append((list(urls), list(terms)))
+        return [{"ok": True, "url": url, "matches": [f"hit {terms[0]}"]} for url in urls]
+
+
+def test_linked_input_validation_errors_are_recoverable():
+    core = GrounderCore(LinkedScriptedAdapter([linked_fixture_page()]))
+    cases = [
+        ({"linked": ""}, "must not be empty"),
+        ({"linked": "x" * 101}, "at most 100"),
+        ({"linked": "x", "sql": "SELECT title FROM c1"}, "cannot be combined with sql"),
+        ({"linked": "x", "group_by": ["title"]}, "cannot be combined with group_by"),
+        ({"linked": "x", "measures": [{"op": "count", "as": "n"}]}, "cannot be combined with aggregate"),
+    ]
+    for kwargs, detail in cases:
+        out = core.read_rows("Products", **kwargs)
+        assert out["error"]["code"] == "invalid_argument"
+        assert detail in out["error"]["detail"]
+
+
+def test_linked_row_cap_keeps_alignment_and_reports_unchecked_rows():
+    adapter = LinkedScriptedAdapter([linked_fixture_page(21)])
+    out = GrounderCore(adapter).read_rows("Products", linked="modular")
+    data = out["data"]
+    assert len(data["linked"]) == 20  # positional prefix of the rows; the note covers the rest
+    assert data["linked"][0] == {"matches": ["hit modular"]}
+    assert data["linked"][19] == {"matches": ["hit modular"]}
+    assert "1 returned rows were not checked" in data["linked_note"]
+    assert [url for call in adapter.fetched for url in call[0]] == [f"http://fixture.test/item-{index}" for index in range(20)]
+
+
+def test_linked_cursor_continuation_keeps_copyable_arguments():
+    from tests.test_round6_static_population import StaticScriptedAdapter, static_page_fixture
+
+    adapter = StaticScriptedAdapter(static_page_fixture(total=4))
+    core = GrounderCore(adapter)
+    try:
+        first = core.read_rows("Products", columns=["title"], scope="traverse", max_pages=1, linked="modular", detail="full")
+        assert "error" not in first, first
+        assert first["next"]
+        guidance = first["data"]["coverage_guidance"]["next_call"]["arguments"]
+        assert guidance["linked"] == "modular"
+        second = core.read_rows(
+            "Products", columns=["title"], scope="traverse", max_pages=1, cursor=first["next"], linked="modular", detail="full",
+        )
+        assert "error" not in second, second
+        assert second["data"]["coverage"]["seen"] >= 2
+        assert len(second["data"]["linked"]) == len(second["data"]["rows"])
+    finally:
+        core.close()
+
+
+
+def test_linked_read_reuses_cached_partial_population_when_limit_and_columns_change():
+    from tests.test_server_query_traversal import grid_page, row
+
+    class LinkedPagingAdapter(LinkedScriptedAdapter):
+        pass
+
+    pages = []
+    for page_index, names in enumerate((("Alice", "Bob"), ("Cara", "Dan"), ("Eve", "Finn"))):
+        rows = []
+        for row_index, name in enumerate(names):
+            key = page_index * 2 + row_index
+            item = row(f"r{key}", name, (key + 1) * 10)
+            item.cells[0].href = f"/item-{key}"
+            rows.append(item)
+        pages.append(grid_page("", rows, total=6))
+
+    adapter = LinkedPagingAdapter(pages)
+    core = GrounderCore(adapter)
+    try:
+        first = core.read_rows("Orders", columns=["customer"], limit=3, scope="traverse", max_pages=2, detail="full")
+        assert "error" not in first, first
+        assert first["data"]["coverage"]["complete"] is False
+        dispatches = adapter.dispatch_count
+
+        second = core.read_rows("Orders", columns=["total"], limit=2, scope="traverse", max_pages=2, linked="modular", detail="full")
+        assert "error" not in second, second
+        assert adapter.dispatch_count == dispatches
+        assert second["data"]["coverage"]["cache_reused"] is True
+        assert "already satisfies this row selection" in second["data"]["coverage"]["end_evidence"]
+        assert len(second["data"]["rows"]) == 2
+        assert len(second["data"]["linked"]) == 2
+    finally:
+        core.close()
+
+
+def test_linked_stage_uses_only_the_remaining_total_read_budget(monkeypatch):
+    import time
+
+    import grounder_tool.server.query_api as query_api
+    from tests.test_server_query_traversal import grid_page, row
+
+    monkeypatch.setattr(query_api, "READ_ROWS_TOTAL_TIME_BUDGET_SECONDS", 0.4)
+    original_traverse = query_api.traverse_collection
+
+    def slow_traverse(*args, **kwargs):
+        time.sleep(0.5)
+        return original_traverse(*args, **kwargs)
+
+    monkeypatch.setattr(query_api, "traverse_collection", slow_traverse)
+    item = row("r1", "Alice", 10)
+    item.cells[0].href = "/item-0"
+    page = grid_page("", [item], total=1)
+    page.collections[0].pager = None
+    page.elements = []
+    adapter = LinkedScriptedAdapter([page])
+    seen_timeouts = []
+    original_fetch = adapter.fetch_linked_text
+
+    def fetch(surface, urls, terms, **kwargs):
+        seen_timeouts.append(kwargs.get("timeout_seconds"))
+        return original_fetch(surface, urls, terms, **kwargs)
+
+    adapter.fetch_linked_text = fetch
+    core = GrounderCore(adapter)
+    try:
+        out = core.read_rows("Orders", scope="traverse", linked="modular", detail="full")
+        assert "error" not in out, out
+        assert seen_timeouts == []
+        assert out["data"]["linked"] == [{"unchecked": "linked-page time budget was exhausted"}]
+        assert "not checked" in out["data"]["linked_note"]
+        assert "total read_rows budget" in out["data"]["linked_note"]
+    finally:
+        core.close()
+
+
+def test_linked_cross_origin_rows_are_skipped_without_fetch():
+    page = linked_fixture_page(1)
+    row = page.collections[0].rows[0]
+    row.cells[0].href = "http://other-origin.test/item-0"
+    adapter = LinkedScriptedAdapter([page])
+    out = GrounderCore(adapter).read_rows("Products", linked="modular")
+    assert out["data"]["linked"] == [{"skipped": "cross-origin link not fetched"}]
+    assert adapter.fetched == []
+
+
+def test_linked_time_budget_marks_unstarted_rows_unchecked():
+    import time
+
+    from grounder_tool.server.linked_reads import attach_linked_results
+
+    page = linked_fixture_page(20)
+    merged = page.collections[0]
+    row_keys = [row.key for row in merged.rows]
+    links = {row.key: f"http://fixture.test/item-{index}" for index, row in enumerate(merged.rows)}
+
+    class SlowAdapter:
+        def fetch_linked_text(self, surface, urls, terms, **kwargs):
+            time.sleep(0.5)
+            return [{"ok": True, "url": url, "matches": ["hit"]} for url in urls]
+
+    linked, note = attach_linked_results(
+        SlowAdapter(), "s-1", page, merged, [[row.cells[0].text] for row in merged.rows], row_keys, links, "modular",
+        time_budget_seconds=0.3,
+    )
+    assert linked[:5] == [{"matches": ["hit"]}] * 5
+    assert all("unchecked" in item for item in linked[5:])
+    assert "15 returned rows were not checked" in note
+
+
+def test_product_page_with_option_radios_and_bullets_shows_its_description(web_core, fixture_server):
+    base, _requests = fixture_server
+    summary = web_core.open(f"{base}/product", detail="compact")["data"]["summary"]
+    assert summary.startswith("Holds up to 9 muddy boots")
+    assert "Stacks flat" in summary
+    assert "SKU" not in summary and "Save for later" not in summary
+
+
+def test_find_reports_readable_page_text_instead_of_absent(web_core, fixture_server):
+    base, _requests = fixture_server
+    web_core.open(f"{base}/product")
+    found = web_core.find_text("muddy boot")["data"]
+    assert found["status"] == "ok"
+    assert found["matches"][0]["type"] == "text"
+    assert "9 muddy boots" in found["matches"][0]["text"]
+    assert web_core.find_text("uddy boots")["data"]["status"] != "ok"  # word starts only
+    assert web_core.find_text("zeppelin")["data"]["status"] == "absent"
+
+
+def test_slow_linked_pages_get_time_to_answer():
+    from grounder_tool.server import linked_reads
+
+    seen = []
+    page = linked_fixture_page(6)
+    merged = page.collections[0]
+
+    class Adapter:
+        def fetch_linked_text(self, surface, urls, terms, *, concurrency, timeout_seconds):
+            seen.append((len(urls), concurrency, timeout_seconds))
+            return [{"ok": True, "url": url, "matches": []} for url in urls]
+
+    links = {row.key: f"http://fixture.test/item-{index}" for index, row in enumerate(merged.rows)}
+    linked_reads.attach_linked_results(
+        Adapter(), "s-1", page, merged, [[1]] * 6, [row.key for row in merged.rows], links, "x",
+    )
+    assert [item[:2] for item in seen] == [(5, 5), (1, 1)]
+    assert min(item[2] for item in seen) >= 5
+
+
+@pytest.mark.parametrize("href,label,expected", [
+    ("http://x.test/customer/logout", "Sign out", True),
+    ("http://x.test/cart/add/id/3", "Lamp", True),
+    ("http://x.test/post/deleteItem/3", "Post", True),
+    ("http://x.test/list?action=archive&id=2", "Row", True),
+    ("http://x.test/sales/order/reorder/id/3", "Order 3", True),
+    ("http://x.test/row/3", "Remove", True),
+    ("http://x.test/sales/order/view/order_id/3", "000000123", False),
+    ("http://x.test/heat-transfer-paper-for-dark-cotton-shirts.html", "Heat Transfer Paper for Dark Cotton Shirts", False),
+    ("http://x.test/stain-remover-that-helps-remove-ink.html", "Stain Remover That Helps Remove Ink", False),
+])
+def test_action_like_links_are_recognized_without_blocking_items(href, label, expected):
+    from grounder_tool.server.linked_reads import action_like_link
+
+    assert action_like_link(href, label) is expected
+
+
+def test_linkable_rows_mention_the_one_call_page_search_until_it_is_used():
+    core = GrounderCore(LinkedScriptedAdapter([linked_fixture_page(3)]))
+    assert "linked='text'" in core.read_rows("Products")["data"]["link_hint"]
+    assert "link_hint" not in core.read_rows("Products", linked="modular")["data"]

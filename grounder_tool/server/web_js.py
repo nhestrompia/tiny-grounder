@@ -610,3 +610,88 @@ STATIC_COLLECTIONS_JS = (
   return await runPool();
 }"""
 )
+
+STATIC_LINKED_TEXT_JS = (
+    r"""({items, terms}) => {
+"""
+    + STATIC_COLLECTIONS_CORE_JS
+    + r"""
+  function linkedMainText(doc) {
+    const root = doc.querySelector('main,[role="main"],article,[role="article"]') || doc.body;
+    if (!root) return "";
+    const noise = [
+      "script", "style", "noscript", "template", "svg", "canvas", "select", "button", "form",
+      "nav", "header", "footer",
+      '[class*="breadcrumb" i]', '[id*="breadcrumb" i]',
+      '[class*="related" i]', '[id*="related" i]', '[data-testid*="related" i]',
+      '[class*="recommend" i]', '[id*="recommend" i]', '[data-testid*="recommend" i]',
+      '[class*="upsell" i]', '[id*="upsell" i]', "[hidden]", '[aria-hidden="true"]',
+    ].join(",");
+    const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        const parent = node.parentElement;
+        if (!parent || parent.closest(noise) || staticHidden(parent)) return NodeFilter.FILTER_REJECT;
+        return flat(node.nodeValue) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+      },
+    });
+    const parts = [];
+    let chars = 0;
+    for (let node = walker.nextNode(); node && chars < 40000; node = walker.nextNode()) {
+      const text = flat(node.nodeValue);
+      if (!text) continue;
+      parts.push(text);
+      chars += text.length + 1;
+    }
+    return flat(parts.join(" "));
+  }
+
+  function escapeLiteral(text) {
+    return String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  function linkedSnippets(text, terms) {
+    const wanted = [...new Set((terms || []).map((term) => flat(term)).filter(Boolean))];
+    const hits = [];
+    for (const term of wanted) {
+      const re = new RegExp(`(^|[^\\p{L}\\p{N}_])${escapeLiteral(term)}`, "giu");
+      for (let match = re.exec(text); match && hits.length < 24; match = re.exec(text)) {
+        const start = match.index + match[1].length;
+        const end = start + term.length;
+        hits.push({ start, end });
+        if (match.index === re.lastIndex) re.lastIndex += 1;
+      }
+    }
+    hits.sort((a, b) => a.start - b.start || a.end - b.end);
+    const chosen = [];
+    for (const hit of hits) {
+      if (chosen.some((existing) => hit.start < existing.end && hit.end > existing.start)) continue;
+      chosen.push(hit);
+    }
+    const snippets = [];
+    for (const hit of chosen) {
+      const room = Math.max(40, 120 - (hit.end - hit.start));
+      const before = Math.floor(room / 2);
+      const start = Math.max(0, hit.start - before);
+      const end = Math.min(text.length, hit.end + (room - (hit.start - start)));
+      const prefix = start > 0 ? "…" : "";
+      const suffix = end < text.length ? "…" : "";
+      const snippet = `${prefix}${flat(text.slice(start, end))}${suffix}`;
+      if (!snippets.includes(snippet)) snippets.push(snippet);
+      if (snippets.length >= 2) break;
+    }
+    return snippets;
+  }
+
+  return items.map((item) => {
+    if (!item || item.ok !== true || typeof item.html !== "string") return item;
+    const { html, ...meta } = item;
+    try {
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      const text = linkedMainText(doc);
+      return { ...meta, matches: linkedSnippets(text, terms) };
+    } catch (error) {
+      return { ...meta, ok: false, error: `static extraction failed: ${(error && error.message) || error}` };
+    }
+  });
+}"""
+)

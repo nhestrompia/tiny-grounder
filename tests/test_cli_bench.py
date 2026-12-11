@@ -314,6 +314,39 @@ def test_parse_claude_stream() -> None:
     assert cli_bench.parse_claude("garbage")["agent_error"]
 
 
+def test_parse_claude_separates_host_rejected_tool_names() -> None:
+    events = [
+        {"type": "system", "subtype": "init", "tools": ["mcp__ui__open"]},
+        {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "bad", "name": "open", "input": {}},
+        ]}},
+        {"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "bad", "is_error": True,
+             "content": "<tool_use_error>Error: No such tool available: open</tool_use_error>"},
+        ]}},
+        {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "foreign", "name": "Bash", "input": {"command": "pwd"}},
+        ]}},
+        {"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "foreign", "is_error": True,
+             "content": "command failed after execution: <tool_use_error>Error: No such tool available: open</tool_use_error>"},
+        ]}},
+        {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "good", "name": "mcp__ui__open", "input": {}},
+        ]}},
+        {"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "good", "content": "ok"},
+        ]}},
+        {"type": "result", "is_error": False, "num_turns": 2,
+         "usage": {"input_tokens": 10, "output_tokens": 2}},
+    ]
+    got = cli_bench.parse_claude("\n".join(json.dumps(event) for event in events))
+    assert got["rejected_tool_names"] == ["open"]
+    assert got["agent_tools"] == ["Bash", "mcp__ui__open", "open"]
+    assert cli_bench.foreign(got["agent_tools"]) == ["Bash", "open"]
+    assert cli_bench.foreign(got["agent_tools"], got["rejected_tool_names"]) == ["Bash"]
+
+
 def test_parse_codex_events() -> None:
     events = [
         {"type": "item.completed", "item": {"type": "agent_message", "text": "hi"}},

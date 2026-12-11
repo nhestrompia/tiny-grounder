@@ -225,24 +225,15 @@ def navigation_schema() -> dict[str, Any]:
     return schema
 
 
-def test_done_leniency_coerces_single_task_type_null_rows_and_drops_forbidden_data():
-    value, notes = lenient_answer_value(
-        {"task_type": "MUTATE", "status": "SUCCESS", "retrieved_data": [None], "error_details": None},
-        retrieval_schema(),
-    )
-    assert value["task_type"] == "RETRIEVE"
-    assert value["retrieved_data"] == []
-    assert any(note["field"] == "task_type" for note in notes)
-    assert any(note["field"] == "retrieved_data" for note in notes)
+def test_done_leniency_never_rewrites_the_task_type_or_drops_the_answer():
+    for schema in (retrieval_schema(), navigation_schema()):
+        given = {"task_type": "MUTATE", "status": "SUCCESS", "retrieved_data": ["kept"], "error_details": None}
+        value, notes = lenient_answer_value(given, schema)
+        assert value == given and notes == []
+        assert any(item["path"] == "$.task_type" for item in validate_answer_schema(value, schema)[1])
 
-    value, notes = lenient_answer_value(
-        {"task_type": "MUTATE", "status": "SUCCESS", "retrieved_data": {"answer": "done"}, "error_details": None},
-        navigation_schema(),
-    )
-    assert value["task_type"] == "NAVIGATE"
-    assert value["retrieved_data"] is None
-    assert any("dropped" in note["reason"] for note in notes)
 
+def test_done_leniency_converts_values_to_the_schema_type():
     value, _notes = lenient_answer_value(
         {"task_type": "RETRIEVE", "status": "SUCCESS", "retrieved_data": [42], "error_details": ""},
         retrieval_schema(),
@@ -262,9 +253,9 @@ def test_sql_collection_ambiguity_returns_candidates_instead_of_guessing():
     assert "error" in out
     assert out["error"]["code"] in {"ambiguous_collection", "unknown_collection"}
     payload = out["error"].get("recovery", {})
-    candidates = payload.get("candidates") or payload.get("available_collections")
+    candidates = payload.get("candidates") or payload.get("available_collections") or (out["error"].get("valid_options") or {}).get("collections")
     assert candidates
-    assert candidates[0]["read_rows_call"]["tool"] == "read_rows"
+    assert out["error"]["corrected_call"]["tool"] == "read_rows"
 
 
 def test_sql_unknown_column_without_clear_match_lists_schema_and_nearest_columns():

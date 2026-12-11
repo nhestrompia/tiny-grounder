@@ -61,10 +61,29 @@ const range=(location.search.match(/price=([0-9]+(?:[.][0-9]+)?)-([0-9]+(?:[.][0
 if(range.length)document.querySelectorAll('#rows tr').forEach(r=>{const v=+r.children[1].textContent;if(v<range[0]||(range[1]!==undefined&&v>range[1]))r.remove()});
 </script>"""
 
+def paged_source_html(page_no: int) -> str:
+    start = (page_no - 1) * 2
+    rows = []
+    for index in range(start, min(6, start + 2)):
+        rows.append(f"<tr><td>Product {index + 1}</td><td>{(index + 1) * 10}</td></tr>")
+    next_link = f'<a rel="next" href="/paged-source?p={page_no + 1}">Next</a>' if page_no < 3 else ''
+    first, last = start + 1, min(6, start + 2)
+    return f"""<!doctype html><title>Paged Products</title><main>
+<div>Items {first}-{last} of 6</div>{next_link}
+<table aria-label="Products"><thead><tr><th>Name</th><th>Price</th></tr></thead><tbody>{''.join(rows)}</tbody></table>
+</main>"""
+
+
 PRODUCT_HTML = """<!doctype html><title>Alpha Product</title><main><h1>Alpha Product</h1>
 <div role="tablist"><button role="tab" aria-selected="true">Details</button><button id="reviews" role="tab" aria-selected="false">Reviews</button></div>
 <section id="panel" hidden><table aria-label="Product reviews"><thead><tr><th>Review</th><th>Rating</th></tr></thead><tbody><tr><td>Great</td><td>5</td></tr></tbody></table></section>
 <script>reviews.onclick=()=>{panel.hidden=false;reviews.setAttribute('aria-selected','true');document.querySelector('[role=tab]').setAttribute('aria-selected','false')}</script></main>"""
+
+TWO_PRODUCTS_HTML = """<!doctype html><title>Two Products</title><main>
+<table aria-label="Products"><thead><tr><th>Name</th></tr></thead><tbody><tr><td>One</td></tr></tbody></table>
+<table aria-label="Other items"><thead><tr><th>Name</th></tr></thead><tbody><tr><td>Two</td></tr></tbody></table>
+</main>"""
+
 
 DANGER_HTML = """<!doctype html><title>Danger</title><main>
 <button id="danger" style="position:fixed;left:100px;top:100px;width:220px;height:56px">Delete Account</button>
@@ -142,6 +161,7 @@ for (const el of document.querySelectorAll('[role=option]')) el.onclick=()=>{
 
 MUTABLE_COUNTS: dict[str, int] = {}
 MUTABLE_DOCUMENT_HITS: dict[str, int] = {}
+MISSING_DOCUMENT_HITS: dict[str, int] = {}
 
 
 def mutable_html(case: str, count: int) -> str:
@@ -168,6 +188,12 @@ class NavigationHandler(BaseHTTPRequestHandler):
             self.send_header("content-length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)
+            return
+        if parsed.path == "/redirect-mutable" and case:
+            self.send_response(302)
+            self.send_header("location", f"/mutable?case={case}")
+            self.send_header("content-length", "0")
+            self.end_headers()
             return
         if parsed.path == "/mutable" and case:
             MUTABLE_DOCUMENT_HITS[case] = MUTABLE_DOCUMENT_HITS.get(case, 0) + 1
@@ -204,6 +230,8 @@ class NavigationHandler(BaseHTTPRequestHandler):
                 time.sleep(0.2)
             return
         if self.path.startswith("/missing"):
+            if case:
+                MISSING_DOCUMENT_HITS[case] = MISSING_DOCUMENT_HITS.get(case, 0) + 1
             payload = b'<!doctype html><title>Missing</title><main><a href="/success">Success</a></main>'
             self.send_response(404)
             self.send_header("content-type", "text/html; charset=utf-8")
@@ -215,6 +243,11 @@ class NavigationHandler(BaseHTTPRequestHandler):
             body = '<!doctype html><title>Link Hub</title><main><a href="/missing">Missing</a><a href="/success">Success</a></main>'
         elif self.path.startswith("/success"):
             body = '<!doctype html><title>Success</title><main><h1>Success</h1></main>'
+        elif parsed.path == "/paged-source":
+            page_no = int((query.get("p") or ["1"])[0])
+            if page_no > 1:
+                time.sleep(1.1)
+            body = paged_source_html(page_no)
         elif self.path.startswith("/skin"):
             body = SKIN_HTML
         elif self.path.startswith("/home-kitchen/furniture/accent-furniture"):
@@ -223,6 +256,8 @@ class NavigationHandler(BaseHTTPRequestHandler):
             body = PRODUCT_HTML
         elif self.path.startswith("/ambiguous"):
             body = AMBIGUOUS_HTML
+        elif self.path.startswith("/two-products"):
+            body = TWO_PRODUCTS_HTML
         elif self.path.startswith("/options"):
             body = OPTIONS_HTML
         elif self.path.startswith("/danger"):
@@ -539,6 +574,8 @@ def test_reopen_current_url_reuses_clean_page_and_navigates_after_input(web_core
 
     clean = web_core.open(target)
     assert "error" not in clean, clean
+    assert clean["data"]["reused"] is True
+    assert clean["data"]["reload_with"] == {"url": target, "reload": True}
     assert MUTABLE_DOCUMENT_HITS[case] == 1
 
     snap = web_core.snapshot(text="Bump server", budget=300)
@@ -558,6 +595,51 @@ def test_reopen_current_url_reuses_clean_page_and_navigates_after_input(web_core
     assert adapter.navigation_generation(surface) == nav_before + 1
     refreshed = web_core.snapshot(text="Server count 1", budget=300)
     assert refreshed["data"]["find"]["matches"]
+
+
+def test_reopen_redirect_origin_reuses_final_url_and_reload_forces_navigation(web_core, nav_server):
+    case = uuid.uuid4().hex
+    target = f"{nav_server}/redirect-mutable?case={case}"
+    first = web_core.open(target)
+    assert "error" not in first, first
+    assert first["data"]["identity"]["url"].endswith(f"/mutable?case={case}")
+    assert MUTABLE_DOCUMENT_HITS[case] == 1
+
+    reused = web_core.open(target)
+    assert "error" not in reused, reused
+    assert reused["data"]["reused"] is True
+    assert MUTABLE_DOCUMENT_HITS[case] == 1
+
+    reloaded = web_core.open({"url": target, "reload": True})
+    assert "error" not in reloaded, reloaded
+    assert "reused" not in reloaded["data"]
+    assert MUTABLE_DOCUMENT_HITS[case] == 2
+
+    with_view = web_core.open(target, view={"sort": {"field": "Price", "direction": "desc"}})
+    assert "error" not in with_view, with_view
+    assert "reused" not in with_view["data"]
+    assert MUTABLE_DOCUMENT_HITS[case] == 3
+
+    state = web_core.states[reloaded["surface"]]
+    state.explicit_open["at"] -= 31.0
+    aged = web_core.open(target)
+    assert "error" not in aged, aged
+    assert "reused" not in aged["data"]
+    assert MUTABLE_DOCUMENT_HITS[case] == 4
+
+
+def test_reopen_http_error_url_navigates_instead_of_reusing(web_core, nav_server):
+    case = uuid.uuid4().hex
+    target = f"{nav_server}/missing?case={case}"
+    first = web_core.open(target)
+    assert "error" not in first, first
+    assert first["data"]["status"] == "http_error"
+    assert MISSING_DOCUMENT_HITS[case] == 1
+
+    second = web_core.open(target)
+    assert "error" not in second, second
+    assert "reused" not in second["data"]
+    assert MISSING_DOCUMENT_HITS[case] == 2
 
 
 def test_web_settle_caps_input_started_long_poll(web_core, nav_server):
@@ -911,3 +993,59 @@ def test_compat_style_web_image_observe_clears_prior_coordinate_authority(web_co
     result = web_core.observe(state.id, view="image")
     assert "error" not in result, result
     assert state.image_revision is None and state.image_frame is None
+
+
+def test_read_rows_reads_unique_collection_from_remembered_static_url(web_core, nav_server):
+    opened = web_core.open(f"{nav_server}/skin")
+    assert "error" not in opened, opened
+    surface = opened["surface"]
+    skin_revision = opened["revision"]
+    moved = web_core.open(f"{nav_server}/")
+    assert "error" not in moved, moved
+
+    rows = web_core.read_rows("Products", columns=["Name"], surface=surface)
+    assert "error" not in rows, rows
+    assert rows["revision"] == moved["revision"]
+    assert rows["data"]["source_url"].startswith(f"{nav_server}/skin")
+    assert rows["data"]["rows"] == [["Alpha"], ["Beta"], ["Gamma"]]
+    state = web_core.states[surface]
+    assert state.page is not None and state.page.url == f"{nav_server}/"
+    assert skin_revision < rows["revision"]
+
+
+def test_read_rows_remembered_source_sort_limit_partial_is_not_definitive(web_core, nav_server, monkeypatch):
+    import grounder_tool.server.static_population as static_population
+
+    monkeypatch.setattr(static_population, "STATIC_POPULATION_BATCH_SIZE", 1)
+    monkeypatch.setattr(static_population, "STATIC_POPULATION_PROBE_BATCH_SIZE", 1)
+    opened = web_core.open(f"{nav_server}/paged-source")
+    assert "error" not in opened, opened
+    surface = opened["surface"]
+    moved = web_core.open(f"{nav_server}/")
+    assert "error" not in moved, moved
+
+    rows = web_core.read_rows(
+        "Products", columns=["Name", "Price"], sort="-price", limit=2,
+        scope="traverse", population_time_budget_seconds=1, surface=surface, detail="full",
+    )
+    assert "error" not in rows, rows
+    coverage = rows["data"]["coverage"]
+    assert coverage["complete"] is False
+    assert coverage["stop_reason"] == "time_budget"
+    assert coverage.get("query_sufficient") is not True
+    assert rows["data"]["answerability"]["definitive"] is False
+    assert rows["data"]["answerability"]["winner_definitive"] is False
+    assert rows["data"]["rows"] == [["Product 4", 40], ["Product 3", 30]]
+
+
+def test_read_rows_remembered_source_never_shadows_visible_collection_match(web_core, nav_server):
+    opened = web_core.open(f"{nav_server}/skin")
+    assert "error" not in opened, opened
+    surface = opened["surface"]
+    moved = web_core.open(f"{nav_server}/two-products")
+    assert "error" not in moved, moved
+
+    rows = web_core.read_rows("Products", surface=surface)
+    assert "error" not in rows, rows
+    assert "source_url" not in rows["data"]
+    assert rows["data"]["rows"] == [["One"]]

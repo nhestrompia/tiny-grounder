@@ -110,3 +110,46 @@ def test_letter_substitution_does_not_silently_open_a_different_category():
     match, candidates = choose_path_match(("Shorts",), entries)
     assert match is None
     assert ("Men", "Shirts") in [item.path for item in candidates]
+
+
+def test_url_lineage_normalises_each_navigation_href_once(monkeypatch):
+    import grounder_tool.server.destination_match as destination_match
+
+    count = 700
+    edges = [
+        edge(index + 1, f"Item {index}", f"/category-{index % 17}/section-{index % 5}/item-{index}.html")
+        for index in range(count)
+    ]
+    calls = []
+    original = destination_match._href_segments
+
+    def counting(href: str):
+        calls.append(href)
+        return original(href)
+
+    monkeypatch.setattr(destination_match, "_href_segments", counting)
+    entries = discover_paths(edges)
+    assert len(entries) == count
+    assert len(calls) <= count
+
+
+def test_navigation_target_segment_normalises_each_href_once(monkeypatch):
+    from grounder_tool.server.navigation import DestinationNavigator, _href_path_segments
+    from grounder_tool.server.navigation_model import Destination
+
+    count = 700
+    edges = [edge(1, "Category", "/category")]
+    edges.extend(
+        edge(index + 2, f"Item {index}", f"/category/item-{index}.html")
+        for index in range(count)
+    )
+    calls = []
+
+    def counting(href: str):
+        calls.append(href)
+        return _href_path_segments(href)
+
+    monkeypatch.setattr("grounder_tool.server.navigation._href_path_segments", counting)
+    out = DestinationNavigator._target_segment(None, Destination(("Category", "Item 3")), edges)
+    assert out == "Item 3"
+    assert len(calls) <= count + 1

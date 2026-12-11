@@ -32,6 +32,8 @@ from typing import Any, Iterable
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from demo.browser import blind_answer_schema
+
 REPO = Path(__file__).resolve().parent.parent
 FIXTURES = REPO / "tests" / "fixtures"
 PW_BIN = REPO / ".cache/competitors/node_modules/.bin/playwright-mcp"
@@ -404,6 +406,15 @@ def error_code(text: str) -> str:
     return re.sub(r"\W+", "_", first[:48]).strip("_").casefold() or "mcp_error"
 
 
+def server_done_acknowledged(text: str) -> bool:
+    try:
+        payload = json.loads(text)
+    except (json.JSONDecodeError, TypeError):
+        return True
+    data = payload.get("data") if isinstance(payload, dict) and isinstance(payload.get("data"), dict) else {}
+    return not (data.get("acknowledged") is False and isinstance(data.get("check"), dict))
+
+
 def server_done_answer(text: str, args: dict[str, Any]) -> str:
     try:
         payload = json.loads(text)
@@ -447,7 +458,7 @@ async def execute_call(
         code = error_code(text) if is_error else ""
     except Exception as exc:
         text, is_error, code = f"{type(exc).__name__}: {exc}", True, "mcp_exception"
-    terminal = name == "done" and not is_error
+    terminal = name == "done" and not is_error and server_done_acknowledged(text)
     outcome = {"name": name, "text": text, "is_error": is_error, "code": code,
                "invalid_json": False, "hallucinated": False, "schema_invalid": False,
                "terminal": terminal, "args": args}
@@ -846,7 +857,7 @@ def load_webarena_dev_tasks(path: Path = WA_TASKS) -> list[BenchTask]:
             item["id"], item["start_url"], item["goal"], AnswerCheck("external"),
             int(item.get("max_steps") or 25), bool(item.get("allow_actions")),
             str(item.get("storage_state") or ""), bool(item.get("record_har")),
-            item.get("answer_schema"), str(item.get("site") or ""), str(item.get("family") or ""),
+            blind_answer_schema(item.get("answer_schema")), str(item.get("site") or ""), str(item.get("family") or ""),
             tuple(item.get("tags") or ()),
         ))
     return tasks

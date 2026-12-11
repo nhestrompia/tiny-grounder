@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from grounder.records import Cell, Collection, Page, Row
-from grounder_tool.server.collection_identity import remember_collection_aliases
+from grounder_tool.server.collection_identity import remember_collection_aliases, unique_collection_source
 from grounder_tool.server.recovery import enrich_error_payload
 from grounder_tool.server.refs import SurfaceState, commit_page
 from grounder_tool.server.view import ViewService
@@ -47,6 +47,27 @@ def test_handles_follow_the_same_logical_collection_when_positional_ids_swap():
     assert state.handles["C2"] == "table-1"
 
 
+def test_remembered_collection_source_is_none_when_the_name_is_ambiguous_across_urls():
+    state = SurfaceState("s", "web", "browser")
+    first = page([coll("table-1", "Products", "name")], "https://example.test/first")
+    second = page([coll("table-1", "Products", "name")], "https://example.test/second")
+    for current in (first, second):
+        commit_page(state, current)
+        remember_collection_aliases(state, current)
+
+    assert unique_collection_source(state, "Products") is None
+
+
+def test_remembered_collection_source_deduplicates_repeat_observations_of_one_url():
+    state = SurfaceState("s", "web", "browser")
+    for _ in range(2):
+        current = page([coll("table-1", "Products", "name")], "https://example.test/products")
+        commit_page(state, current)
+        remember_collection_aliases(state, current)
+
+    assert unique_collection_source(state, "Products")["url"] == "https://example.test/products"
+
+
 def test_unknown_collection_correction_never_repeats_the_same_failing_reference():
     error = {
         "code": "unknown_collection",
@@ -60,3 +81,43 @@ def test_unknown_collection_correction_never_repeats_the_same_failing_reference(
     corrected = out.get("corrected_call")
     if corrected is not None:
         assert corrected["arguments"]["collection"] != "Products"
+
+
+def test_unknown_collection_error_is_capped_and_has_one_compact_inventory():
+    import json
+
+    available = [
+        {"handle": f"C{index}", "id": f"table-{index}", "title": f"Extremely descriptive collection title number {index} " + "x" * 80, "rows": index}
+        for index in range(1, 20)
+    ]
+    error = {
+        "code": "unknown_collection",
+        "detail": "unknown collection 'Missing'",
+        "recovery": {"available_collections": available, "candidates": available},
+    }
+    out = enrich_error_payload(error, tool="read_rows", arguments={"collection": "Missing"})
+    chars = len(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
+    assert chars <= 1200
+    inventory = out.get("valid_options", {}).get("collections") or []
+    assert inventory
+    assert all(set(item) <= {"handle", "title", "rows"} for item in inventory)
+    assert "candidates" not in out and "candidates" not in out.get("recovery", {})
+    assert "available_collections" not in out.get("recovery", {})
+    assert "next_call" in out or "corrected_call" in out
+
+
+def test_unknown_collection_error_stays_capped_with_oversized_caller_input():
+    import json
+
+    long_sql = "SELECT * FROM Products WHERE " + " OR ".join(f"Title LIKE '%{index}%'" for index in range(200))
+    error = {
+        "code": "ambiguous_collection",
+        "detail": "ambiguous collection 'Products'",
+        "recovery": {
+            "available_collections": [{"handle": "C1", "title": "Products", "rows": 3}],
+            "corrected_call": {"tool": "read_rows", "arguments": {"collection": "C1", "sql": long_sql}},
+        },
+    }
+    out = enrich_error_payload(error, tool="read_rows", arguments={"collection": "Products", "sql": long_sql})
+    assert len(json.dumps(out, ensure_ascii=False, separators=(",", ":"))) <= 1200
+    assert "next_call" in out or "corrected_call" in out

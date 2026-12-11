@@ -56,6 +56,102 @@ const snapshot = (options) => __grounderCall('snapshot', [options || {}]);
 const act = (action) => __grounderCall('act', [action]);
 const rows = (collection, options) => __grounderCall('rows', options ? [collection, options] : [collection]);
 const fetchRows = (target, collection, options) => __grounderCall('fetchRows', options ? [target, collection, options] : [target, collection]);
+function __grounderRowObject(headers, row) {
+  const out = {};
+  (headers || []).forEach((header, index) => { out[String(header)] = Array.isArray(row) ? row[index] : undefined; });
+  return out;
+}
+function __grounderPositiveInt(value, fallback, maximum) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 1) return fallback;
+  return Math.min(maximum, Math.floor(number));
+}
+async function lookupRows(parentCollection, parentOptions, detailCollection, detailOptions, lookupOptions) {
+  const detailPlan = Object.assign({}, detailOptions || {});
+  if (!detailPlan.where) throw new Error("lookupRows requires detailOptions.where so a detail page matches only when it contains the sought item");
+  if (detailPlan.limit === undefined) detailPlan.limit = 3;
+  const lookup = Object.assign({}, lookupOptions || {});
+  const budget = __grounderPositiveInt(lookup.budget, 8, 20);
+  const matchLimit = __grounderPositiveInt(lookup.match_limit, 5, 10);
+  const batchSize = __grounderPositiveInt(lookup.batch_size, Math.min(4, budget), 8);
+  const parentPlan = Object.assign({scope: 'traverse'}, parentOptions || {});
+  const parentLimit = budget + 1;
+  parentPlan.limit = Math.min(__grounderPositiveInt(parentPlan.limit, parentLimit, parentLimit), parentLimit);
+  const parent = await rows(parentCollection, parentPlan);
+  const rawLinks = Array.isArray(parent.row_links) ? parent.row_links
+    : Array.isArray(parent.row_link_details) ? parent.row_link_details
+    : Array.isArray(parent.links) ? parent.links.map((href, row) => ({href, row}))
+    : [];
+  const seen = new Set();
+  const candidates = [];
+  for (const link of rawLinks) {
+    if (!link || typeof link.href !== 'string' || !link.href || typeof link.row !== 'number') continue;
+    const key = link.row + '|' + link.href;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    candidates.push(link);
+  }
+  if (!candidates.length) {
+    return {
+      matches: [], partial: true, stop_reason: 'no_row_links',
+      candidates: {returned: parent.row_count || 0, linked: 0, scanned: 0, budget},
+      parent: {collection: parent.collection, coverage: parent.coverage},
+    };
+  }
+  const matches = [];
+  const errors = [];
+  let detailHeaders = [];
+  let scanned = 0;
+  let stoppedBy = 'exhausted';
+  for (let start = 0; start < candidates.length && scanned < budget && matches.length < matchLimit; start += batchSize) {
+    const batch = candidates.slice(start, start + Math.min(batchSize, budget - scanned));
+    if (!batch.length) break;
+    let fetched;
+    try {
+      fetched = await fetchRows(batch.map((item) => item.href), detailCollection, detailPlan);
+    } catch (error) {
+      errors.push({rows: batch.map((item) => item.row), detail: String((error && error.message) || error).slice(0, 160)});
+      scanned += batch.length;
+      continue;
+    }
+    const results = Array.isArray(fetched) ? fetched : [fetched];
+    results.forEach((result, index) => {
+      const link = batch[index];
+      if (!link) return;
+      scanned += 1;
+      if (!result || result.error) {
+        errors.push({row: link.row, href: link.href, detail: String((result && result.error && result.error.detail) || 'fetch failed').slice(0, 160)});
+        return;
+      }
+      const detailRows = Array.isArray(result.rows) ? result.rows : [];
+      if (!detailRows.length) return;
+      if (!detailHeaders.length) detailHeaders = result.headers || result.columns || [];
+      const parentRow = Array.isArray(parent.rows) ? parent.rows[link.row] : undefined;
+      matches.push({
+        row: link.row,
+        key: link.key,
+        href: link.href,
+        parent: __grounderRowObject(parent.headers || parent.columns, parentRow),
+        detail_rows: detailRows.slice(0, detailPlan.limit || 3),
+      });
+    });
+  }
+  if (scanned >= candidates.length) stoppedBy = 'exhausted';
+  else if (matches.length >= matchLimit) stoppedBy = 'match_limit';
+  else if (scanned >= budget) stoppedBy = 'budget';
+  else stoppedBy = 'candidate_limit';
+  const partial = scanned < candidates.length || errors.length > 0 || Boolean(parent.partial);
+  return {
+    matches: matches.slice(0, matchLimit),
+    partial,
+    stop_reason: stoppedBy,
+    candidates: {returned: parent.row_count || 0, linked: candidates.length, scanned, budget},
+    errors: errors.slice(0, 5),
+    parent: {collection: parent.collection, coverage: parent.coverage, truncated: parent.truncated === true},
+    detail_collection: detailCollection,
+    detail_headers: detailHeaders,
+  };
+}
 const checkpoint = (value, continuation) => __grounderCall('checkpoint', continuation === undefined ? [value] : [value, continuation]);
 const __grounderStartedAt = Date.now();
 const timeLeft = () => Math.max(0, Number(globalThis.__grounderRuntimeMs || 0) - (Date.now() - __grounderStartedAt));
@@ -96,6 +192,7 @@ API_SIGNATURES = {
     "snapshot": "snapshot(options?)",
     "rows": "rows(collection, options?)",
     "fetchRows": "fetchRows(urlOrUrls, collection, options?)",
+    "lookupRows": "lookupRows(parentCollection, parentOptions, detailCollection, detailOptions, lookupOptions?)",
     "act": "act({op: 'fill', fields: [...]})",
     "page.evaluate": "page.evaluate(functionOrString, arg?)",
     "checkpoint": "checkpoint(value, continuation?)",
@@ -104,6 +201,7 @@ API_SIGNATURES = {
 API_CORRECTIONS = {
     "read_rows": ("rows", "return await rows('Products', {limit: 5})"),
     "fetch_rows": ("fetchRows", "return await fetchRows(url, 'Products', {limit: 5})"),
+    "lookup_rows": ("lookupRows", "return await lookupRows('Orders', {sort: [['Date', 'desc']]}, 'Items Ordered', {where: [['Product Name', 'contains', 'item']]}, {budget: 8})"),
     "browser_evaluate": ("page.evaluate", "return await page.evaluate(() => document.title)"),
 }
 
@@ -341,6 +439,7 @@ class _HostBridge:
             max_pages=options.get("max_pages"),
             population_time_budget_seconds=float(options.get("population_time_budget_seconds", DEFAULT_POPULATION_TIME_BUDGET_SECONDS)),
             detail=str(options.get("detail") or "compact"),
+            linked=options.get("linked"),
         )
 
     def _operation_surface(self, op: str, args: list[Any]) -> str | None:
