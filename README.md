@@ -1,17 +1,33 @@
 # tiny-grounder
 
-`tiny-grounder` is a structured, low-token browser tool for any MCP-capable agent. It reads web pages as typed navigation, controls and table collections instead of long accessibility dumps; reads rows with filters, aggregation or SQL; populates large static tables across pages; greps page content with `find`; and gives the agent stable, fail-closed refs for actions. It also supplies deterministic answer-format hints so final answers keep the units, exact strings and shapes found in the evidence.
+A fast, low-cost browser for AI agents. It works with Claude Code, Codex, Cursor and any other MCP client, and runs
+locally with no account, API key or telemetry.
+
+Instead of sending your agent the whole page, `tiny-grounder` gives it a short list of what it can click, fill and read.
+It can also filter tables and collect rows across many pages in a single call.
 
 ## Quick start
 
-Add one command to your agent. The only requirement is [uv](https://docs.astral.sh/uv/getting-started/installation/);
-`uvx` is part of it and fetches the right Python and the package for you. Chromium (Playwright's build, not Google
-Chrome) downloads itself on first use.
+**1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/)** if you don't have it.
+
+macOS or Linux:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Windows:
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+**2. Add `tiny-grounder` to your agent.**
 
 ### Claude Code
 
 ```bash
-claude mcp add grounder -- uvx tiny-grounder@latest
+claude mcp add --scope user grounder -- uvx tiny-grounder@latest
 ```
 
 ### Codex
@@ -33,7 +49,10 @@ codex mcp add grounder -- uvx tiny-grounder@latest
 }
 ```
 
-Then ask the agent to open a page.
+**3. Restart your agent and try it:** "Use grounder to open news.ycombinator.com and list the top five stories."
+
+The first page can take up to a minute while Chromium (Playwright's build, not Google Chrome) downloads. This happens
+once.
 
 <details>
 <summary>Other ways to install, and troubleshooting</summary>
@@ -105,7 +124,7 @@ Run one typed action with `action` or pass 1 to 16 actions with `actions` on one
 
 A batch returns per-step receipts in `steps` plus one final `record_diff`; it stops at the first failure or target change, does not roll back completed steps, and requires a fresh ref from a new snapshot before continuing. Every entry still goes through the individual action safety checks.
 
-Other operations include `type`, batch `fill`, `select_option`, `set_checked`, `select`, `expand`, `key`, `back`, `scroll`, `hover` and, on desktop surfaces, scoped `menu` dispatch. Potentially destructive or account-changing actions are refused by default; see [SECURITY.md](SECURITY.md).
+Other operations include `type`, batch `fill`, `select_option`, `set_checked`, `select`, `expand`, `key`, `back`, `scroll`, `hover` and, on desktop surfaces, scoped `menu` dispatch. Potentially destructive or account-changing actions are refused by default; see [SECURITY.md](https://github.com/nhestrompia/tiny-grounder/blob/main/SECURITY.md).
 
 ### `screenshot` / `ocr`
 
@@ -185,11 +204,10 @@ Benchmark-only flags such as `--start-url`, `--goal`, `--check`, `--task-id`, `-
 
 ## Security model
 
-The browser is the execution boundary for web pages. `run` is a QuickJS sandbox with memory, stack, operation, output and wall-clock limits. Static row fetching is same-origin only, manually checks redirects, caps response size/time/concurrency, and sends only browser-cookie values that match the target domain, path and Secure rule. Conservative click/form rules are on unless `--allow-actions` is explicitly passed. There is no telemetry. See [SECURITY.md](SECURITY.md) for the full model and reporting instructions.
+The browser is the execution boundary for web pages. `run` is a QuickJS sandbox with memory, stack, operation, output and wall-clock limits. Static row fetching is same-origin only, manually checks redirects, caps response size/time/concurrency, and sends only browser-cookie values that match the target domain, path and Secure rule. Conservative click/form rules are on unless `--allow-actions` is explicitly passed. There is no telemetry. See [SECURITY.md](https://github.com/nhestrompia/tiny-grounder/blob/main/SECURITY.md) for the full model and reporting instructions.
 
 ## Limitations
 
-- Chromium must be installed once with `tiny-grounder install-browser` or `python -m playwright install chromium`.
 - Extraction is accessibility/DOM based; heavily canvas-rendered interfaces may expose little structure.
 - Same-origin iframes are extracted; cross-origin iframe detail is limited.
 - Desktop accessibility support is platform-dependent and currently less mature than web support.
@@ -215,6 +233,8 @@ Versus Playwright MCP: 61% fewer input tokens and 58% less time per task, with h
 task per tool on a development task set; harness and task list are in `runs/webarena/compare/`.
 
 ## Development
+
+See [CONTRIBUTING.md](https://github.com/nhestrompia/tiny-grounder/blob/main/CONTRIBUTING.md).
 
 ```bash
 uv sync

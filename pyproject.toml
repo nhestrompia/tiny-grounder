@@ -68,6 +68,11 @@ windows = [
     "pywinauto>=0.6.8; sys_platform == 'win32'",
 ]
 
+[project.urls]
+Homepage = "https://github.com/nhestrompia/tiny-grounder"
+Changelog = "https://github.com/nhestrompia/tiny-grounder/blob/main/CHANGELOG.md"
+Issues = "https://github.com/nhestrompia/tiny-grounder/issues"
+
 [project.scripts]
 grounder-tool = "grounder_tool.mcp:main"
 tiny-grounder = "grounder_tool.server.mcp_app:main"
