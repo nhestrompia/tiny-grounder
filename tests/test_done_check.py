@@ -119,6 +119,21 @@ def test_incomplete_coverage_blocks_unless_query_sufficient():
     assert sufficient == {"ok": True}
 
 
+def test_a_small_count_matching_a_partial_read_does_not_block_a_specific_answer():
+    evidence = read_evidence(complete=False)
+    evidence.add_envelope("find", {"matches": [{"text": "Zero support"}]})
+    alone = done_check_payload({"type": "answered", "value": 2}, None, None, evidence)
+    assert alone["ok"] is False
+    specific = done_check_payload(
+        {"type": "answered", "value": [{"title": "Zero support", "rating": 2}]}, None, None, evidence,
+    )
+    assert specific["ok"] is True
+    still_partial = done_check_payload(
+        {"type": "answered", "value": [{"title": "Alpha", "rating": 2}]}, None, None, evidence,
+    )
+    assert still_partial["ok"] is False
+
+
 def test_best_first_partial_coverage_is_warning_not_block():
     out = done_check_payload(
         {"type": "answered", "value": "Alpha"}, None, None,

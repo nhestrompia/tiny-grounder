@@ -752,6 +752,11 @@ def _coverage_call(entry: EvidenceEntry) -> dict[str, Any]:
     return _snapshot_call()
 
 
+def _is_small_count(atom: Any) -> bool:
+    number = _decimal(atom)
+    return number is not None and number == int(number) and abs(number) < 100
+
+
 def grounding_issues(value: Any, evidence: EvidenceIndex) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     atoms = answer_atoms(value)
     if not atoms:
@@ -768,10 +773,15 @@ def grounding_issues(value: Any, evidence: EvidenceIndex) -> tuple[list[dict[str
     incomplete_atoms: dict[tuple[str, str], list[Any]] = {}
     ranked_entries: dict[tuple[str, str], EvidenceEntry] = {}
     ranked_atoms: dict[tuple[str, str], list[Any]] = {}
-    for atom in unique:
-        matches = evidence.match(atom)
+    matched = [(atom, evidence.match(atom)) for atom in unique]
+    # A bare small count ("2") appears in almost any read, so once the answer also carries a specific grounded value
+    # it says nothing about which read the answer came from.
+    has_specific = any(matches and not _is_small_count(atom) for atom, matches in matched)
+    for atom, matches in matched:
         if not matches:
             ungrounded.append(atom)
+            continue
+        if has_specific and _is_small_count(atom):
             continue
         read_matches = [entry for entry in matches if entry.source.startswith(("read_rows", "query"))]
         deficient = [entry for entry in read_matches if entry.incomplete]
