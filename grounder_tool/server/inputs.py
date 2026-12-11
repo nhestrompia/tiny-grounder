@@ -7,6 +7,7 @@ layer never chooses between two different meanings supplied in one call.
 
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 from typing import Any
 
@@ -110,6 +111,106 @@ def _reject_meaningful_unknown_keys(item: dict[str, Any], allowed: set[str], *, 
         notes.append({"field": f"{context}.{key}", "given": item[key], "interpreted_as": "ignored", "reason": "annotation keys do not change execution"})
 
 
+_PLAIN_OPERATOR_RE = re.compile(r"(>=|<=|!=|=|>|<|\bcontains\b)", re.IGNORECASE)
+_PLAIN_NUMBER_RE = re.compile(r"[+-]?(?:\d[\d,]*(?:\.\d*)?|\.\d+)")
+_STRUCTURED_WHERE_EXAMPLE = [{"column": "<column>", "op": "contains", "value": "x"}]
+
+
+def _plain_where_error() -> None:
+    raise ServerError(
+        "invalid_argument",
+        f"unsupported plain-text where; use structured filters such as {_STRUCTURED_WHERE_EXAMPLE!r}",
+        {"valid_options": _STRUCTURED_WHERE_EXAMPLE},
+    )
+
+
+def _quote_mask(text: str) -> str:
+    """Replace quoted content with spaces while preserving positions."""
+    chars = list(text)
+    quote = ""
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if quote:
+            chars[index] = " "
+            if char == quote:
+                if index + 1 < len(text) and text[index + 1] == quote:
+                    chars[index + 1] = " "
+                    index += 2
+                    continue
+                quote = ""
+        elif char in {"'", '"'}:
+            quote = char
+            chars[index] = " "
+        index += 1
+    return "".join(chars)
+
+
+def _split_plain_where(text: str) -> list[str]:
+    mask = _quote_mask(text)
+    if re.search(r"\bor\b", mask, re.IGNORECASE) or re.search(r"\bnot\b", mask, re.IGNORECASE) or "(" in mask or ")" in mask:
+        _plain_where_error()
+    parts: list[str] = []
+    start = 0
+    for match in re.finditer(r"\band\b", mask, re.IGNORECASE):
+        parts.append(text[start:match.start()].strip())
+        start = match.end()
+    parts.append(text[start:].strip())
+    if any(not part for part in parts):
+        _plain_where_error()
+    return parts
+
+
+def _plain_quoted_value(text: str) -> tuple[bool, Any]:
+    if len(text) < 2 or text[0] not in {"'", '"'}:
+        return False, None
+    quote = text[0]
+    out: list[str] = []
+    index = 1
+    while index < len(text):
+        char = text[index]
+        if char == quote:
+            if index + 1 < len(text) and text[index + 1] == quote:
+                out.append(quote)
+                index += 2
+                continue
+            if text[index + 1:].strip():
+                return False, None
+            return True, "".join(out)
+        out.append(char)
+        index += 1
+    return False, None
+
+
+def _plain_filter_value(text: str) -> Any:
+    text = text.strip()
+    quoted, value = _plain_quoted_value(text)
+    if quoted:
+        return value
+    if not _PLAIN_NUMBER_RE.fullmatch(text):
+        _plain_where_error()
+    number = float(text.replace(",", ""))
+    return int(number) if number.is_integer() else number
+
+
+def parse_plain_where(where: str) -> list[dict[str, Any]]:
+    if not where.strip() or len(where) > 1000:
+        _plain_where_error()
+    filters = []
+    for part in _split_plain_where(where):
+        mask = _quote_mask(part)
+        match = _PLAIN_OPERATOR_RE.search(mask)
+        if match is None:
+            _plain_where_error()
+        column = part[:match.start()].strip()
+        value_text = part[match.end():].strip()
+        if not column or not value_text or any(char in column for char in "'\""):
+            _plain_where_error()
+        operator = "contains" if match.group(1).casefold() == "contains" else normalize_operator(match.group(1))
+        filters.append({"column": column, "op": operator, "value": _plain_filter_value(value_text)})
+    return filters
+
+
 def _expand_natural_where(where: Any) -> tuple[list[tuple[Any, int]], list[dict[str, Any]], bool]:
     if not isinstance(where, (list, dict)):
         raise ServerError("invalid_argument", "where must be a filter object, a list of filter objects, or [column, operator, value] triples")
@@ -184,7 +285,18 @@ def _normalize_where_object(item: dict[str, Any], index: int, notes: list[dict[s
         item.pop(key, None)
 
 
-def normalize_where_with_notes(where: list[Any] | dict[str, Any] | None) -> tuple[list[Any], list[dict[str, Any]]]:
+def normalize_where_with_notes(where: list[Any] | dict[str, Any] | str | None) -> tuple[list[Any], list[dict[str, Any]]]:
+    string_notes: list[dict[str, Any]] = []
+    if isinstance(where, str):
+        parsed = parse_plain_where(where)
+        string_notes.append({
+            "field": "where",
+            "given": where,
+            "interpreted_as": deepcopy(parsed),
+            "reason": "plain string filters joined by AND",
+        })
+        normalized, notes = normalize_where_with_notes(parsed)
+        return normalized, [*string_notes, *notes]
     expanded, notes, _was_dict = _expand_natural_where(where or [])
     out = []
     for index, (item, _source_index) in enumerate(expanded):
@@ -209,7 +321,7 @@ def normalize_where_with_notes(where: list[Any] | dict[str, Any] | None) -> tupl
     return out, notes
 
 
-def normalize_where(where: list[Any] | dict[str, Any] | None) -> list[Any]:
+def normalize_where(where: list[Any] | dict[str, Any] | str | None) -> list[Any]:
     return normalize_where_with_notes(where)[0]
 
 
@@ -785,7 +897,7 @@ def normalize_read_rows_plan(
     *,
     collection: str,
     columns: list[str] | str | None = None,
-    where: list[Any] | dict[str, Any] | None = None,
+    where: list[Any] | dict[str, Any] | str | None = None,
     group_by: list[str] | str | None = None,
     measures: list[Any] | dict[str, Any] | str | None = None,
     sort: list[Any] | dict[str, Any] | str | None = None,

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from grounder.records import Cell, Collection, Page, Row
+from grounder.records import Cell, Collection, Element, Page, Row
 from grounder_tool.server.bench import BenchRecorder
 from grounder_tool.server.core import GrounderCore
 from grounder_tool.server.done_check import EvidenceIndex, done_check_payload
@@ -270,3 +270,244 @@ def test_omitted_nullable_field_does_not_reject_the_answer():
     assert [item["path"] for item in errors] == ["$.data"]
     _value, errors, _changed = validate_schema_value({"status": "ok"}, {**schema, "required": ["status", "total"], "properties": {"status": {}, "total": {}}})
     assert [item["path"] for item in errors] == ["$.total"]
+
+
+def duplicate_row_evidence() -> EvidenceIndex:
+    evidence = EvidenceIndex()
+    evidence.add_envelope("read_rows", {
+        "coverage": {"seen": 3, "total": 3, "complete": True},
+        "collection": "Products",
+        "rows": [["Alpha", 1], ["Alpha", 1], ["Bob", 2]],
+        "duplicate_rows": [[0, 1]],
+    })
+    return evidence
+
+
+def test_duplicate_answer_items_block_only_with_duplicate_row_evidence():
+    out = done_check_payload(
+        {"type": "answered", "value": {"items": ["alpha", "Alpha", "Bob"]}},
+        None, None, duplicate_row_evidence(),
+    )
+    assert out["ok"] is False
+    issue = out["issues"][0]
+    assert issue["kind"] == "duplicate_answer_items"
+    assert "Your list repeats 'alpha'" in issue["detail"]
+    assert "next_call" not in issue
+
+    no_duplicate_metadata = read_evidence()
+    clean = done_check_payload(
+        {"type": "answered", "value": ["Alpha", "Alpha"]},
+        None, None, no_duplicate_metadata,
+    )
+    assert clean == {"ok": True}
+
+    other_value = done_check_payload(
+        {"type": "answered", "value": ["Bob", "Bob"]},
+        None, None, duplicate_row_evidence(),
+    )
+    assert other_value == {"ok": True}
+
+
+def test_duplicate_answer_items_block_once_even_without_check_and_never_alter_answer():
+    core = core_for(products_page())
+    answer = ["Alpha", "Alpha"]
+    try:
+        core._evidence_index.add_envelope("read_rows", {
+            "coverage": {"seen": 2, "total": 2, "complete": True},
+            "rows": [["Alpha", 1], ["Alpha", 1]],
+            "duplicate_rows": [[0, 1]],
+        })
+        first = core.done({"answered": answer}, check=False)
+        assert first["data"]["acknowledged"] is False
+        assert first["data"]["check"]["issues"][0]["kind"] == "duplicate_answer_items"
+        assert "call done again unchanged" in first["data"]["message"]
+        assert core.done_result is None
+
+        second = core.done({"answered": answer}, check=False)
+        assert second["data"]["acknowledged"] is True
+        assert second["data"]["result"] == {"type": "answered", "value": answer}
+    finally:
+        core.close()
+
+
+class OpeningAdapter:
+    name = "web"
+    capabilities = {"extract": True, "open_url": True, "click": True}
+    capability_notes = {}
+    settled_after_open = True
+
+    def __init__(self, pages: dict[str, Page], current: str) -> None:
+        self.pages = pages
+        self.current = current
+
+    def list_surfaces(self):
+        return [{"id": "s", "kind": "web", "title": self.pages[self.current].title, "url": self.current, "active": True}]
+
+    def open(self, url: str, disposition: str = "current"):
+        self.current = url.split("#", 1)[0]
+        return "s"
+
+    def extract(self, surface):
+        return self.pages[self.current]
+
+    def dispatch(self, surface, spec, node):
+        self.current = self.pages[self.current].elements[0].href
+        return {"before": {}, "after": {}}
+
+    def resolve(self, surface, node):
+        return {"enabled": True}
+
+    def close(self):
+        pass
+
+
+def collection_page(url: str, first_href: str = "") -> Page:
+    row = Row("r1", cells=[Cell("name", "Alpha")])
+    collection = Collection(
+        "items", "table", "Items", [{"id": "name", "label": "Name"}], [row],
+        {"seen": 1, "total": 1, "complete": True},
+    )
+    elements = [Element(1, "link", "detail", href=first_href, node_id="n1")] if first_href else []
+    return Page("items", url, "x", "Items", [800, 600], [800, 600], elements, collections=[collection])
+
+
+def detail_page(url: str, title: str, href: str = "") -> Page:
+    elements = [Element(1, "link", "next", href=href, node_id="n1")] if href else []
+    return Page(title.lower(), url, "x", title, [800, 600], [800, 600], elements)
+
+
+def navigation_core() -> GrounderCore:
+    base = "http://example.test"
+    pages = {f"{base}/items": collection_page(f"{base}/items", f"{base}/a")}
+    next_href = {"a": f"{base}/b", "b": f"{base}/c", "c": ""}
+    for slug, title in (("a", "Detail A"), ("b", "Detail B"), ("c", "Detail C")):
+        pages[f"{base}/{slug}"] = detail_page(f"{base}/{slug}", title, next_href[slug])
+    return GrounderCore(OpeningAdapter(pages, f"{base}/items"))
+
+
+def open_detail_sequence(core: GrounderCore, *paths: str) -> None:
+    base = "http://example.test"
+    assert "error" not in core.open(f"{base}/items")
+    for path in paths:
+        assert "error" not in core.open(f"{base}/{path}")
+
+
+def test_wrong_final_page_blocks_once_after_three_detail_pages():
+    core = navigation_core()
+    try:
+        open_detail_sequence(core, "a", "b", "c")
+        first = core.done({"completed": True}, check=True)
+        assert first["data"]["acknowledged"] is False
+        issue = first["data"]["check"]["issues"][0]
+        assert issue["kind"] == "wrong_final_page"
+        assert "Detail C" in issue["detail"] and "(/c)" in issue["detail"]
+        assert "open the right one first" in first["data"]["message"]
+        assert core.done_result is None
+
+        second = core.done({"completed": True}, check=True)
+        assert second["data"]["acknowledged"] is True
+    finally:
+        core.close()
+
+
+def test_wrong_final_page_negative_cases():
+    core = navigation_core()
+    try:
+        open_detail_sequence(core, "a", "b")
+        out = core.done({"completed": True}, check=True)
+        assert out["data"]["acknowledged"] is True
+    finally:
+        core.close()
+
+    core = navigation_core()
+    try:
+        open_detail_sequence(core, "a", "b", "c")
+        out = core.done({"answered": "Alpha"}, check=True)
+        assert out["data"]["acknowledged"] is True
+        assert all(issue.get("kind") != "wrong_final_page" for issue in out["data"].get("check", {}).get("issues", []))
+    finally:
+        core.close()
+
+    core = navigation_core()
+    try:
+        open_detail_sequence(core, "a", "b", "c", "a", "c")
+        out = core.done({"completed": True}, check=True)
+        assert out["data"]["acknowledged"] is True
+    finally:
+        core.close()
+
+
+def test_wrong_final_page_tracks_detail_pages_opened_through_act():
+    core = navigation_core()
+    try:
+        assert "error" not in core.open("http://example.test/items")
+        for _ in range(3):
+            state = core.states["s"]
+            ref = next(iter(state.refs))
+            acted = core.act({"op": "click", "ref": ref})
+            assert "error" not in acted, acted
+        out = core.done({"completed": True}, check=True)
+        assert out["data"]["acknowledged"] is False
+        assert out["data"]["check"]["issues"][0]["kind"] == "wrong_final_page"
+    finally:
+        core.close()
+
+
+def test_detail_navigation_ignores_hash_when_counting_distinct_pages():
+    core = navigation_core()
+    try:
+        open_detail_sequence(core, "a#one", "a#two", "b")
+        out = core.done({"completed": True}, check=True)
+        assert out["data"]["acknowledged"] is True
+    finally:
+        core.close()
+
+
+def test_duplicate_answer_uses_actual_read_rows_duplicate_receipt():
+    rows = [
+        Row("r1", cells=[Cell("name", "Alpha"), Cell("price", "10", 10)]),
+        Row("r2", cells=[Cell("name", "Alpha"), Cell("price", "10", 10)]),
+    ]
+    collection = Collection(
+        "products", "table", "Products", [{"id": "name", "label": "Name"}, {"id": "price", "label": "Price"}],
+        rows, {"seen": 2, "total": 2, "complete": True},
+    )
+    page = Page("p", "http://x/items", "x", "Items", [800, 600], [800, 600], [], collections=[collection])
+    core = core_for(page)
+    try:
+        read = core.read_rows("Products", columns=["name", "price"], scope="visible")
+        assert "error" not in read, read
+        assert read["data"]["duplicate_rows"] == [[0, 1]]
+        out = core.done({"answered": ["Alpha", "Alpha"]}, check=False)
+        assert out["data"]["acknowledged"] is False
+        assert out["data"]["check"]["issues"][0]["kind"] == "duplicate_answer_items"
+    finally:
+        core.close()
+
+
+def test_wrong_final_page_requires_same_origin_and_resets_at_a_collection_page():
+    base = "http://example.test"
+    other = "http://other.test"
+    pages = {f"{base}/items": collection_page(f"{base}/items")}
+    for origin in (base, other):
+        for slug in ("a", "b"):
+            pages[f"{origin}/{slug}"] = detail_page(f"{origin}/{slug}", f"{origin} {slug}")
+    core = GrounderCore(OpeningAdapter(pages, f"{base}/items"))
+    try:
+        assert "error" not in core.open(f"{base}/items")
+        for url in (f"{base}/a", f"{other}/a", f"{other}/b", f"{base}/b"):
+            assert "error" not in core.open(url)
+        out = core.done({"completed": True}, check=True)
+        assert out["data"]["acknowledged"] is True
+    finally:
+        core.close()
+
+    core = navigation_core()
+    try:
+        open_detail_sequence(core, "a", "b", "c")
+        assert "error" not in core.open(f"{base}/items")
+        assert "error" not in core.open(f"{base}/c")
+        out = core.done({"completed": True}, check=True)
+        assert out["data"]["acknowledged"] is True
+    finally:
+        core.close()

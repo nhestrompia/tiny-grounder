@@ -28,7 +28,13 @@ from grounder_tool.server.query_api import QueryOperationsMixin
 from grounder_tool.server.receipts import receipt_headers
 from grounder_tool.server.semantic import navigation_edges, semantic_collection_names
 from grounder_tool.server.diff import diff_pages
-from grounder_tool.server.done_check import EvidenceIndex, PAGE_TRANSCRIPTION_MESSAGE, done_check_payload
+from grounder_tool.server.done_check import (
+    DetailNavigationTracker,
+    EvidenceIndex,
+    PAGE_TRANSCRIPTION_MESSAGE,
+    done_check_payload,
+    duplicate_answer_issue,
+)
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.find import FindService
 from grounder_tool.server.form_fill import resolve_fill_fields
@@ -101,6 +107,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self.done_result: dict[str, Any] | None = None
         self._done_check_blocked = False
         self._evidence_index = EvidenceIndex()
+        self._detail_navigation = DetailNavigationTracker()
         self._action_failures: dict[tuple[str, int, str], dict[str, Any]] = {}
         self.views = ViewService(self._extract, instrument_timing=instrument_timing)
         self.finder = FindService(self._extract, self.views, self.ranker)
@@ -199,6 +206,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         out = {"surface": surface, "revision": revision, "kind": kind, "data": redacted}
         if next_ is not None:
             out["next"] = next_
+        if kind in {"open", "act"}:
+            state = self.states.get(surface)
+            if state is not None:
+                self._detail_navigation.observe(state.page)
         if kind != "done":
             try:
                 self._evidence_index.add_envelope(kind, redacted)
@@ -271,6 +282,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             return page
         if commit:
             commit_page(state, page)
+            self._detail_navigation.observe_collection(page)
             remember_collection_aliases(state, page)
             navigation_generation = getattr(adapter, "navigation_generation", None)
             network_generation = getattr(adapter, "network_generation", None)
@@ -1002,6 +1014,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if step is not None:
             step["before"] = before_page
             step["dispatch_started"] = True
+        self._detail_navigation.observe(before_page)
         try:
             outcome = self._dispatch_with_failure_accounting(state, adapter, spec, node, resolution)
         except ServerError as exc:
@@ -1330,7 +1343,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                         page = self._extract(state)
                     except Exception:
                         page = None
-                check_payload = done_check_payload(validated, page, state, self._evidence_index)
+                check_payload = done_check_payload(validated, page, state, self._evidence_index, self._detail_navigation)
+            else:
+                duplicate = duplicate_answer_issue(validated, self._evidence_index)
+                if duplicate is not None:
+                    check_payload = {"ok": False, "issues": [duplicate]}
             revision = state.revision if state is not None else 0
             blocked = bool(check_payload and check_payload.get("ok") is False)
             already_blocked = self._done_check_blocked
@@ -1341,8 +1358,13 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     "check": check_payload,
                     "next": "Not submitted yet. Fix the issues or keep your answer, then call done again; the next done is always accepted.",
                 }
-                if any(item.get("kind") == "page_transcription" for item in check_payload.get("issues", [])):
-                    data["message"] = PAGE_TRANSCRIPTION_MESSAGE
+                for issue in check_payload.get("issues", []):
+                    if issue.get("kind") == "page_transcription":
+                        data["message"] = PAGE_TRANSCRIPTION_MESSAGE
+                        break
+                    if issue.get("kind") in {"duplicate_answer_items", "wrong_final_page"}:
+                        data["message"] = issue.get("detail")
+                        break
                 return self._envelope(surface, revision, "done", data)
             self.done_result = validated
             data = {"acknowledged": True, "result": validated}

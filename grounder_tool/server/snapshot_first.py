@@ -915,7 +915,7 @@ class SnapshotOperationsMixin:
         collection: str,
         surface: str | None = None,
         columns: list[str] | str | None = None,
-        where: list[Any] | dict[str, Any] | None = None,
+        where: list[Any] | dict[str, Any] | str | None = None,
         group_by: list[str] | str | None = None,
         measures: list[Any] | dict[str, Any] | str | None = None,
         sort: list[Any] | dict[str, Any] | str | None = None,

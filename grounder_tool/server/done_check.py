@@ -13,11 +13,11 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urldefrag, urlparse
 
 from grounder.records import Page
 from grounder_tool.server.refs import SurfaceState
-from grounder_tool.server.semantic import active_view_state, canonical_navigation_hint, infer_breadcrumb, navigation_edges, view_control_state
+from grounder_tool.server.semantic import active_view_state, canonical_navigation_hint, infer_breadcrumb, navigation_collection, navigation_edges, view_control_state
 
 MAX_EVIDENCE_KEYS = 4096
 MAX_ENTRIES_PER_KEY = 3
@@ -25,6 +25,10 @@ MAX_ATOMS = 32
 MAX_ISSUES = 4
 MAX_KEY_CHARS = 160
 MAX_SCALAR_CHARS = 320
+MAX_DUPLICATE_RECEIPTS = 4
+MAX_DUPLICATE_VALUES_PER_RECEIPT = 128
+MAX_DETAIL_ORIGINS = 8
+MAX_DETAIL_PAGES = 8
 
 _NUMBER_TEXT_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
 _WORD_RE = re.compile(r"[a-z0-9]+")
@@ -167,6 +171,7 @@ class EvidenceIndex:
     def __init__(self, max_keys: int = MAX_EVIDENCE_KEYS) -> None:
         self.max_keys = max_keys
         self.values: OrderedDict[str, list[EvidenceEntry]] = OrderedDict()
+        self.duplicate_receipts: list[dict[str, str]] = []
 
     def add(
         self,
@@ -267,6 +272,38 @@ class EvidenceIndex:
         }
         self._walk(data, context)
         self._derived_row_values(data, context)
+        if kind in {"query", "read_rows"} and isinstance(data.get("rows"), list):
+            self._remember_duplicate_receipt(data)
+
+    def _remember_duplicate_receipt(self, data: dict[str, Any]) -> None:
+        """Remember duplicated row values from a small window of recent row reads."""
+        rows = data.get("rows")
+        groups = data.get("duplicate_rows")
+        receipt: dict[str, str] = {}
+        if isinstance(rows, list) and isinstance(groups, list):
+            for group in groups[:8]:
+                if not isinstance(group, list) or len(group) < 2:
+                    continue
+                index = next((item for item in group if isinstance(item, int) and not isinstance(item, bool) and 0 <= item < len(rows)), None)
+                if index is None:
+                    continue
+                for atom in _row_scalar_atoms(rows[index]):
+                    if len(receipt) >= MAX_DUPLICATE_VALUES_PER_RECEIPT:
+                        break
+                    key = _atom_identity(atom)
+                    if key and key not in receipt:
+                        receipt[key] = _display(atom)
+        self.duplicate_receipts.append(receipt)
+        del self.duplicate_receipts[:-MAX_DUPLICATE_RECEIPTS]
+
+    def duplicate_display(self, atom: Any) -> str | None:
+        key = _atom_identity(atom)
+        if not key:
+            return None
+        for receipt in reversed(self.duplicate_receipts):
+            if key in receipt:
+                return receipt[key]
+        return None
 
     def _walk(self, value: Any, context: dict[str, Any], depth: int = 0) -> None:
         if depth > 8:
@@ -360,6 +397,90 @@ def _dedupe_entries(entries: list[EvidenceEntry]) -> list[EvidenceEntry]:
             seen.add(key)
             out.append(entry)
     return out
+
+
+def _has_primary_row_collection(page: Page) -> bool:
+    if not page.collections:
+        return False
+    row_kinds = {"table", "grid", "cards", "list"}
+    primary = page.collections[0]
+    if primary.kind == "key_value":
+        return any(
+            collection.kind in row_kinds and not navigation_collection(collection)
+            for collection in page.collections[1:]
+        )
+    return primary.kind in row_kinds and not navigation_collection(primary)
+
+
+class DetailNavigationTracker:
+    """Bounded session memory of detail pages reached through open/act."""
+
+    def __init__(self, max_origins: int = MAX_DETAIL_ORIGINS, max_details: int = MAX_DETAIL_PAGES) -> None:
+        self.max_origins = max_origins
+        self.max_details = max_details
+        self.trails: OrderedDict[str, dict[str, Any]] = OrderedDict()
+
+    @staticmethod
+    def _origin(url: str) -> str:
+        parsed = urlparse(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            return ""
+        return f"{parsed.scheme}://{parsed.netloc}"
+
+    @staticmethod
+    def _key(url: str) -> str:
+        return urldefrag(url)[0]
+
+    def _bound(self) -> None:
+        while len(self.trails) > self.max_origins:
+            self.trails.popitem(last=False)
+
+    def observe_collection(self, page: Page | None) -> None:
+        if page is not None and _has_primary_row_collection(page):
+            self.observe(page)
+
+    def observe(self, page: Page | None) -> None:
+        if page is None or not page.url:
+            return
+        origin = self._origin(page.url)
+        if not origin:
+            return
+        if _has_primary_row_collection(page):
+            self.trails[origin] = {"details": OrderedDict(), "returned": False, "current": ""}
+            self.trails.move_to_end(origin)
+            self._bound()
+            return
+        trail = self.trails.get(origin)
+        if trail is None:
+            return
+        key = self._key(page.url)
+        details: OrderedDict[str, dict[str, str]] = trail["details"]
+        if key in details:
+            if trail.get("current") and trail.get("current") != key:
+                trail["returned"] = True
+        else:
+            while len(details) >= self.max_details:
+                details.popitem(last=False)
+        details[key] = {"title": page.title or "", "path": urlparse(page.url).path or "/"}
+        trail["current"] = key
+        self.trails.move_to_end(origin)
+        self._bound()
+
+    def final_detail_mismatch(self, page: Page | None) -> dict[str, Any] | None:
+        if page is None or not page.url:
+            return None
+        origin = self._origin(page.url)
+        trail = self.trails.get(origin) if origin else None
+        if not trail or trail.get("returned"):
+            return None
+        details: OrderedDict[str, dict[str, str]] = trail["details"]
+        if len(details) < 3:
+            return None
+        key = self._key(page.url)
+        newest = next(reversed(details))
+        if key != newest:
+            return None
+        return {**details[newest], "count": len(details)}
 
 
 def _tokens(text: Any) -> set[str]:
@@ -706,6 +827,89 @@ def grounding_issues(value: Any, evidence: EvidenceIndex) -> tuple[list[dict[str
     return blocks[:MAX_ISSUES], warnings[:2]
 
 
+def _scalar_value(item: Any) -> bool:
+    return isinstance(item, (str, int, float)) and not isinstance(item, bool)
+
+
+def repeated_list_scalars(value: Any, *, _depth: int = 0) -> list[Any]:
+    """First scalar repeated within one answer list, using the normal atom identity."""
+    if _depth > 8:
+        return []
+    repeated: list[Any] = []
+
+    def walk(node: Any, depth: int) -> None:
+        if depth > 8 or len(repeated) >= 8:
+            return
+        if isinstance(node, dict):
+            for item in node.values():
+                walk(item, depth + 1)
+            return
+        if not isinstance(node, (list, tuple)):
+            return
+        counts: dict[str, int] = {}
+        representatives: dict[str, Any] = {}
+        for item in node:
+            if _scalar_value(item):
+                key = _atom_identity(item)
+                if key:
+                    counts[key] = counts.get(key, 0) + 1
+                    representatives.setdefault(key, item)
+            else:
+                walk(item, depth + 1)
+        for key, count in counts.items():
+            if count > 1 and len(repeated) < 8:
+                repeated.append(representatives[key])
+
+    walk(value, _depth)
+    return repeated
+
+
+def duplicate_answer_issue(validated: dict[str, Any], evidence: EvidenceIndex) -> dict[str, Any] | None:
+    if validated.get("type") != "answered":
+        return None
+    for atom in repeated_list_scalars(validated.get("value")):
+        duplicate_display = evidence.duplicate_display(atom)
+        if duplicate_display is None:
+            continue
+        value = _display(atom)[:60]
+        message = (
+            f"Your list repeats '{value}'. The source showed duplicate rows for it. "
+            "If the request asks for distinct values, list it once; if it asks for every row, call done again unchanged."
+        )
+        return _issue(
+            "duplicate_answer_items",
+            "block",
+            message,
+            f"repeated answer value matches duplicate rows returned by read_rows: {duplicate_display}",
+            None,
+            detail_limit=240,
+            values=[value],
+        )
+    return None
+
+
+def wrong_final_page_issue(validated: dict[str, Any], page: Page | None, tracker: DetailNavigationTracker | None) -> dict[str, Any] | None:
+    if validated.get("type") != "completed" or page is None or tracker is None:
+        return None
+    mismatch = tracker.final_detail_mismatch(page)
+    if mismatch is None:
+        return None
+    title = _display(mismatch.get("title") or page.title or "untitled")[:48]
+    path = str(mismatch.get("path") or urlparse(page.url).path or "/")[:70]
+    message = (
+        f"You opened several pages; the one on screen now is '{title}' ({path}). "
+        "If this is the page requested, call done again; if not, open the right one first."
+    )
+    return _issue(
+        "wrong_final_page",
+        "block",
+        message,
+        f"{mismatch['count']} distinct same-origin detail pages since the last collection page",
+        None,
+        detail_limit=220,
+    )
+
+
 PAGE_TRANSCRIPTION_MESSAGE = "All these values are on the page now displayed. If the request was to show/open that page, finish as a navigation outcome without data; if it asked for these values, call done again unchanged."
 
 
@@ -850,8 +1054,14 @@ def result_texts(validated: dict[str, Any]) -> list[str]:
     return texts
 
 
-def done_check_payload(validated: dict[str, Any], page: Page | None, state: SurfaceState | None, evidence: EvidenceIndex) -> dict[str, Any]:
+def done_check_payload(validated: dict[str, Any], page: Page | None, state: SurfaceState | None, evidence: EvidenceIndex, detail_navigation: DetailNavigationTracker | None = None) -> dict[str, Any]:
     blocks = navigation_issues(result_texts(validated), page, state)
+    duplicate = duplicate_answer_issue(validated, evidence)
+    if duplicate is not None:
+        blocks.append(duplicate)
+    wrong_final = wrong_final_page_issue(validated, page, detail_navigation)
+    if wrong_final is not None:
+        blocks.append(wrong_final)
     transcription = page_transcription_issue(validated, page)
     if transcription is not None:
         blocks.append(transcription)
@@ -872,5 +1082,6 @@ def done_check_payload(validated: dict[str, Any], page: Page | None, state: Surf
 
 
 __all__ = [
-    "EvidenceIndex", "PAGE_TRANSCRIPTION_MESSAGE", "answer_atoms", "done_check_payload", "grounding_issues", "navigation_issues",
+    "DetailNavigationTracker", "EvidenceIndex", "PAGE_TRANSCRIPTION_MESSAGE", "answer_atoms", "done_check_payload",
+    "duplicate_answer_issue", "grounding_issues", "navigation_issues", "repeated_list_scalars", "wrong_final_page_issue",
 ]
