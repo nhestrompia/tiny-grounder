@@ -217,21 +217,22 @@ The browser is the execution boundary for web pages. `run` is a QuickJS sandbox 
 
 ## Benchmarks
 
-12 WebArena-Verified tasks (shopping and shopping-admin, retrieve and navigate), agent Claude Haiku, official
-WebArena-Verified scorer, site state reset before every attempt, each tool in its stock configuration attached to the
-same browser. Tokens, time and calls are per task, averaged over the 11 tasks other than one that no tool solved.
+WebArena-Verified tasks with Claude Haiku 5.5.
 
-| tool | success | input tokens | time | tool calls |
-|---|---:|---:|---:|---:|
-| **tiny-grounder** | **83%** (10/12) | **138k** | **37 s** | **10.0** |
-| Chrome DevTools MCP 1.15.0 | 67% (8/12) | 319k | 76 s | 14.0 |
-| Playwright MCP 0.0.86 | 58% (7/12) | 351k | 88 s | 12.5 |
-| Playwright MCP 0.0.86 (`--snapshot-mode none`) | 58% (7/12) | 209k | 45 s | 14.5 |
-| agent-browser 0.45.0 (MCP) | 58% (7/12) | 337k | 45 s | 12.9 |
-| WebdriverIO MCP 4.3.0 | 50% (6/12) | 262k | 43 s | 14.9 |
+| tool | success | median time | cost per task | input tokens | tool calls |
+|---|---:|---:|---:|---:|---:|
+| **tiny-grounder** | **82%** (27/33) | **22.7 s** | **$0.0060** | **135k** | **8.7** |
+| Playwright MCP 0.0.86 (`--snapshot-mode none`) | 67% (22/33) | 32.1 s | $0.0076 | 234k | 14.8 |
+| agent-browser 0.45.0 (MCP) | 67% (22/33) | 26.8 s | $0.0108 | 358k | 13.0 |
+| Playwright MCP 0.0.86 | 64% (21/33) | 31.1 s | $0.0109 | 325k | 13.0 |
+| WebdriverIO MCP 4.3.0 | 64% (21/33) | 40.5 s | $0.0087 | 272k | 14.6 |
+| Chrome DevTools MCP 1.16.0 | 61% (20/33) | 23.6 s | $0.0096 | 297k | 11.7 |
 
-Versus Playwright MCP: 61% fewer input tokens and 58% less time per task, with higher task success. One attempt per
-task per tool on a development task set; harness and task list are in `runs/webarena/compare/`.
+Compared with Playwright MCP: 29% higher task success, 27% less time, 45% lower cost, 58% fewer input tokens and 33%
+fewer tool calls.
+
+11 shopping and shopping-admin tasks from a development set, three runs each, official scorer. Time is the median; cost,
+tokens and calls are averages. The task list is in `runs/webarena/compare/`.
 
 ## Development
 
