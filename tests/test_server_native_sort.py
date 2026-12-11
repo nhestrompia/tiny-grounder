@@ -328,7 +328,6 @@ def test_filtered_native_sort_stops_after_enough_matching_rows(monkeypatch):
     core.close()
 
 
-
 def test_native_sorted_linked_reread_reuses_cached_population_without_refetch():
     core, adapter, _sorted_url = paged_native_sort_core()
     first = core.read_rows(
@@ -413,7 +412,6 @@ def test_filtered_native_sort_page_bound_keeps_best_first_partial_result():
     core.close()
 
 
-
 def test_sorted_filtered_fallback_page_bound_returns_rows_instead_of_discarding_work():
     page = catalog_page("https://shop.test/cat", [row("p1", "Product 1", 1)], sort_controls=False)
     adapter = FallbackStaticAdapter(page)
@@ -440,6 +438,22 @@ def test_min_max_measure_still_refuses_incomplete_page_bound_coverage():
     out = core.read_rows(
         "Products", measures=[{"op": "max", "column": "price", "as": "best"}],
         scope="traverse", max_pages=2, detail="full",
+    )
+    assert out["error"]["code"] == "incomplete_coverage"
+    assert "refusing a global sort/extremum" in out["error"]["detail"]
+    core.close()
+
+
+def test_min_max_measure_still_refuses_incomplete_time_budget_coverage(monkeypatch):
+    import grounder_tool.server.static_population as static_population
+
+    monkeypatch.setattr(static_population, "STATIC_POPULATION_BATCH_SIZE", 2)
+    page = catalog_page("https://shop.test/cat", [row("p1", "Product 1", 1)], sort_controls=False)
+    adapter = FallbackStaticAdapter(page)
+    core = GrounderCore(adapter)
+    out = core.read_rows(
+        "Products", measures=[{"op": "max", "column": "price", "as": "best"}],
+        scope="traverse", population_time_budget_seconds=1, detail="full",
     )
     assert out["error"]["code"] == "incomplete_coverage"
     assert "refusing a global sort/extremum" in out["error"]["detail"]

@@ -1212,7 +1212,7 @@ class QueryOperationsMixin:
         # Row-valued sorted reads can honestly report a partial ranked sample; only extremum
         # measures are refused because one scalar can look authoritative even when it is wrong.
         global_measure = any(op in {"min", "max"} for op in measure_ops)
-        if global_measure and request.scope != "visible" and not bool(traversal.get("complete", True)) and not bool(traversal.get("query_sufficient")) and not bool(traversal.get("best_first_definitive")) and traversal.get("stop_reason") != "time_budget":
+        if global_measure and request.scope != "visible" and not bool(traversal.get("complete", True)) and not bool(traversal.get("query_sufficient")) and not bool(traversal.get("best_first_definitive")):
             raise ServerError(
                 "incomplete_coverage",
                 "refusing a global sort/extremum over incomplete population coverage",
