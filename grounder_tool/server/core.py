@@ -108,6 +108,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self._done_check_blocked = False
         self._evidence_index = EvidenceIndex()
         self._detail_navigation = DetailNavigationTracker()
+        self._untyped_done_rejected = False
         self._action_failures: dict[tuple[str, int, str], dict[str, Any]] = {}
         self.views = ViewService(self._extract, instrument_timing=instrument_timing)
         self.finder = FindService(self._extract, self.views, self.ranker)
@@ -1309,6 +1310,17 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             corrected = False
             field_errors: list[dict[str, Any]] = []
             schema_notes: list[dict[str, Any]] = []
+            if answer_schema is not None and validated["type"] == "completed" and not self._untyped_done_rejected:
+                # The caller's contract needs a typed object; a bare `completed` would be recorded as no answer at all.
+                self._untyped_done_rejected = True
+                properties = answer_schema.get("properties") if isinstance(answer_schema, dict) else None
+                fields = list(properties) if isinstance(properties, dict) else []
+                raise ServerError(
+                    "invalid_result",
+                    "not submitted yet: this task requires a typed answer object, also for a navigation outcome; "
+                    "call done with result={\"answered\": {...}}" + (f" and fields {', '.join(fields[:12])}" if fields else ""),
+                    {"required_fields": fields[:12]},
+                )
             if answer_schema is not None and validated["type"] == "answered":
                 lenient_value, schema_notes = lenient_answer_value(validated["value"], answer_schema)
                 value, field_errors, corrected = validate_answer_schema(lenient_value, answer_schema)

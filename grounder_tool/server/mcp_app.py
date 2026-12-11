@@ -143,6 +143,8 @@ def act_shape_error(detail: str) -> ServerError:
     )
 
 
+MAX_READ_SECONDS = 20.0
+
 CHECK_KEYS = ("url_contains", "url_regex", "text_contains", "text_not_contains", "text_regex")
 
 
@@ -329,6 +331,8 @@ def build_mcp(
         detail: str = "compact",
         linked: str | None = None,
     ) -> str:
+        # One read must not hold the conversation for minutes; a longer scan continues from the returned cursor.
+        population_time_budget_seconds = min(population_time_budget_seconds, MAX_READ_SECONDS)
         args = {
             "collection": collection, "surface": surface, "columns": columns, "where": where,
             "group_by": group_by, "measures": measures, "sort": sort, "limit": limit,
