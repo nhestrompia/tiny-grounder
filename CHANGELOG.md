@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Publish a universal macOS wheel with signed `axdump`, `ocrlines` and `mouseclick` helpers, while Linux and Windows keep the helper-free pure Python wheel.
+
 ## 0.1.0b2 - 2026-12-11
 
 - Chromium downloads itself on first use, so adding the MCP server is the only install step. A slow download returns a retryable `browser_downloading` error; `TINY_GROUNDER_SKIP_BROWSER_DOWNLOAD=1` turns it off.

@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "axdump",
-    platforms: [.macOS(.v13)],
+    platforms: [.macOS(.v12)],
     targets: [
         .target(name: "AXCore"),
         .executableTarget(name: "axdump", dependencies: ["AXCore"]),

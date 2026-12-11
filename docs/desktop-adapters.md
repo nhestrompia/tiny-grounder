@@ -28,11 +28,23 @@ Unsupported operations are capability flags, not platform branches in the core. 
 
 ## macOS AX
 
-`grounder_tool/server/ax.py` implements live observation and input with the project's Swift `axdump` binary. Application opening uses `/usr/bin/open -a`; no third-party Python macOS package is required. Build the release helper once with:
+`grounder_tool/server/ax.py` implements live observation and input with the project's Swift `axdump` binary. Application opening uses `/usr/bin/open -a`; no third-party Python macOS package is required. The released `macosx_12_0_universal2` wheel contains prebuilt `axdump`, `ocrlines` and `mouseclick` helpers for Apple silicon and Intel Macs, so `uvx tiny-grounder` or `pip install tiny-grounder` needs no Swift build step. Linux and Windows installs use the pure Python wheel and do not install these macOS helpers.
+
+At runtime each helper is resolved first from the wheel's packaged `grounder/extract/macos/bin` directory and then from the development build in `grounder/extract/macos/.build/release`. In a source checkout, build the development helpers once with:
 
 ```sh
 cd grounder/extract/macos && swift build -c release
 ```
+
+A wheel built locally on macOS includes universal helpers by default. Set `TINY_GROUNDER_PURE_WHEEL=1` only when intentionally building the helper-free pure Python wheel.
+
+### macOS privacy permissions and upgrades
+
+Grant **Accessibility** permission to the application that launches the MCP server: the terminal when you run `uvx tiny-grounder` yourself, or the agent/host application when it launches the server. macOS normally attributes the helper processes to that responsible host application. Accessibility is required for reading application UI trees and sending input.
+
+Grant **Screen Recording** permission to the same host application for `screenshot` and `ocr`. Without it, AX observation and ref-based actions can still work, but window capture and OCR fail closed.
+
+The three helpers are ad-hoc signed (`codesign -s -`) with stable identifiers under `com.github.nhestrompia.tiny-grounder`. They have no Developer ID identity. Because permission is normally granted to the responsible host application, upgrading `tiny-grounder` normally does not reset Accessibility or Screen Recording permission. The stable helper identifiers also keep direct helper identity unchanged as far as ad-hoc signing allows. macOS can still re-prompt after the host application itself changes its signing identity or after an OS policy change; in that case re-enable the host application in System Settings.
 
 AX concepts map directly onto the shared model: `AXTable`/outline rows become collections, `AXCheckBox`/`AXRadioButton` expose checked state, text fields expose non-secret values, editable filename cells populate table cells, static text exposes native readouts such as Calculator's display, and disclosure/tree rows expose expansion state. Secure text values are never read. Volatile OS status-bar chrome identified by AX (`statusBarText`, such as Finder's continuously changing free-space readout) is excluded so it cannot make an otherwise stable surface permanently stale.
 

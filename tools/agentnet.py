@@ -41,6 +41,7 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from grounder.data.pages import page_id_for, slugify, write_page  # noqa: E402
+from grounder.extract.ax import macos_helper  # noqa: E402
 from grounder.records import Element, Example, Page, action_repr  # noqa: E402
 
 BASE = "https://huggingface.co/datasets/xlangai/AgentNet/resolve/main"
@@ -49,7 +50,7 @@ TRAJ_URL = f"{BASE}/agentnet_win_mac_18k.jsonl"
 ZIP_DIR = f"{BASE}/win_mac_images"
 LAST_DISK = 23
 PART_SIZE = 5368709120
-OCRLINES = Path(__file__).resolve().parents[1] / "grounder/extract/macos/.build/release/ocrlines"
+OCRLINES = macos_helper("ocrlines", require=False)
 TEST_APP_TERMS = ("logic pro", "vlc", "keka", "chess", "podcast", "audio midi")
 # the frozen desktop test apps; matched on application names only ("clock" and "dictionary" are common words)
 FROZEN_TEST_APPS = ("font book", "dictionary", "script editor", "grapher", "automator", "clock", "disk utility")

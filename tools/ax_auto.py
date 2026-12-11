@@ -516,8 +516,8 @@ def screenshot_mismatch(png_path: Path, viewport: list[int], tolerance: float = 
     return ""
 
 
-OCRLINES = ax.AXDUMP.parent / "ocrlines"
-MOUSECLICK = ax.AXDUMP.parent / "mouseclick"
+OCRLINES = ax.macos_helper("ocrlines", require=False)
+MOUSECLICK = ax.macos_helper("mouseclick", require=False)
 REDACT_PAD = 6
 
 

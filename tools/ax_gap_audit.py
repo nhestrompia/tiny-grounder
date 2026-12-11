@@ -30,9 +30,9 @@ except ImportError:  # visual estimation is macOS-only; saved-dump analysis stil
     np = None
     Image = None
 
-from grounder.extract.ax import AXDUMP
+from grounder.extract.ax import AXDUMP, macos_helper
 
-OCRLINES = AXDUMP.parent / "ocrlines"
+OCRLINES = macos_helper("ocrlines", require=False)
 
 # Compact canary API semantics. The live audit below deliberately uses the broader actionable set in
 # INTERACTIVE_TAGS; audit_payload defaults to this compact set so saved canary fixtures keep stable semantics.

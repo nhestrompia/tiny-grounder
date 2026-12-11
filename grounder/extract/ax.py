@@ -22,7 +22,10 @@ from typing import Any
 from grounder.extract.web import format_table
 from grounder.records import Collection, Page, validate_element
 
-AXDUMP = Path(__file__).parent / "macos" / ".build" / "release" / "axdump"
+MACOS_PACKAGE_DIR = Path(__file__).parent / "macos"
+PACKAGED_HELPER_DIR = MACOS_PACKAGE_DIR / "bin"
+DEV_HELPER_DIR = MACOS_PACKAGE_DIR / ".build" / "release"
+MACOS_HELPER_BUILD_COMMAND = "cd grounder/extract/macos && swift build -c release"
 
 
 class AxdumpError(RuntimeError):
@@ -34,6 +37,28 @@ class AxdumpError(RuntimeError):
         # True only when axdump tagged the failure as raised before any mutation (resolution-phase
         # validation); mid-action failures never carry it.
         self.pre_dispatch = pre_dispatch
+
+
+def missing_macos_helper_message(name: str) -> str:
+    """Explain both ways to obtain a missing macOS helper."""
+    return (
+        f"{name} not found: install the tiny-grounder macOS wheel, or from the repository root run "
+        f"`{MACOS_HELPER_BUILD_COMMAND}`"
+    )
+
+
+def macos_helper(name: str = "axdump", *, require: bool = True) -> Path:
+    """Resolve one macOS helper, preferring a wheel-bundled binary over a local development build."""
+    for directory in (PACKAGED_HELPER_DIR, DEV_HELPER_DIR):
+        candidate = directory / name
+        if candidate.is_file():
+            return candidate
+    if require:
+        raise AxdumpError(missing_macos_helper_message(name))
+    return DEV_HELPER_DIR / name
+
+
+AXDUMP = macos_helper(require=False)
 
 
 def page_from_dump(raw: dict[str, Any], page_id: str, site: str) -> Page:
@@ -56,7 +81,10 @@ def run_axdump(target: list[str], binary: Path = AXDUMP, timeout: float = 30.0) 
     Besides the Page fields the JSON has `app` (the app's name) and `origin` (the window's top-left corner in screen points).
     """
     if not binary.exists():
-        raise AxdumpError(f"{binary} not found: run `swift build -c release` in {binary.parents[2]}")
+        if binary == AXDUMP:
+            binary = macos_helper("axdump")
+        else:
+            raise AxdumpError(missing_macos_helper_message(binary.name))
     try:
         proc = subprocess.run([str(binary), *target], capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired as exc:

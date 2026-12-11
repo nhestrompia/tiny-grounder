@@ -22,8 +22,8 @@ async def afrom_playwright(page) -> Page:
 def from_macos_ax(app: str | None = None, pid: int | None = None, timeout: float = 30.0) -> Page:
     """Accessibility tree of an app's front window (the frontmost app when neither `app` nor `pid` is given).
 
-    macOS only; needs the Swift `axdump` binary (`swift build -c release` in grounder/extract/macos) and the
-    Accessibility permission. Raises grounder.extract.ax.AxdumpError with the reason otherwise.
+    macOS only; needs the packaged or development Swift `axdump` binary and the Accessibility permission.
+    Raises grounder.extract.ax.AxdumpError with the reason otherwise.
     """
     from grounder.extract import ax
 

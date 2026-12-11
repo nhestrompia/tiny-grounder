@@ -19,7 +19,7 @@ from pathlib import Path
 from functools import partial
 from typing import Any, ClassVar
 
-from grounder.extract.ax import AXDUMP, AxdumpError, dump_page, run_ax_action
+from grounder.extract.ax import AXDUMP, AxdumpError, dump_page, macos_helper, run_ax_action
 from grounder.extract.ax_process import AXHelper
 from grounder.records import Element, Page
 from grounder_tool.server.adapter import AdapterError, DesktopAdapter
@@ -487,9 +487,10 @@ class AXAdapter(DesktopAdapter):
     def ocr(self, surface: str, node_id: str | None = None) -> dict[str, Any]:
         if sys.platform != "darwin":
             raise AdapterError("unsupported", "the AX adapter requires macOS")
-        binary = AXDUMP.parent / "ocrlines"
-        if not binary.exists():
-            raise AdapterError("unsupported", f"{binary} not found: run `swift build -c release` in {binary.parents[2]}")
+        try:
+            binary = macos_helper("ocrlines")
+        except AxdumpError as exc:
+            raise AdapterError("unsupported", str(exc)) from exc
         png, frame = self.screenshot(surface, node_id)
         fd, ocr_path = tempfile.mkstemp(suffix=".png", prefix="grounder-ocr-")
         try:

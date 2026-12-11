@@ -40,7 +40,8 @@ with sync_playwright() as p:
 
 `find` / `snapshot` accept a `records.Page` or a list of `records.Element`. Each `Hit` has `id, role, text, context,
 score, box`. `from_macos_ax(app=None)` dumps an app's front window (frontmost app by default); it needs the Swift
-`axdump` binary (`swift build -c release` in `grounder/extract/macos`) and the Accessibility permission.
+`axdump` binary (packaged in the macOS wheel, or built with `swift build -c release` in
+`grounder/extract/macos`) and the Accessibility permission.
 
 ## MCP server
 
