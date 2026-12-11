@@ -373,6 +373,53 @@ def test_destination_leaf_token_inside_parent_slug_is_not_arrival():
     assert verify_destination(page, destination, [], None).arrived is True
 
 
+def test_navigation_trigger_button_is_structural_edge():
+    from grounder_tool.server.semantic import navigation_edges
+
+    page = Page(
+        "p1", "uia://Settings", "Settings", "Settings", [800, 600], [800, 600],
+        [Element(id=1, role="button", text="Open Navigation", node_id="nav-trigger", in_viewport=True, enabled=True)],
+    )
+    edges = navigation_edges(page)
+    assert len(edges) == 1
+    assert edges[0].label == "Open Navigation"
+    assert edges[0].kind == "menu"
+
+
+def test_native_destination_location_label_verifies_after_edge_activation():
+    from grounder_tool.server.navigation_model import parse_destination, verify_destination
+    from grounder_tool.server.semantic import NavigationEdge, canonical_label
+
+    destination = parse_destination("Bluetooth & devices")
+    target = canonical_label(destination.final)
+    edge = NavigationEdge(
+        element_id=1,
+        node_id="nav-item",
+        label="Bluetooth & devices",
+        canonical=target,
+        role="option",
+        tag="listitem",
+        parent_path=(),
+        kind="option",
+    )
+    base = [
+        Element(id=1, role="option", text="Bluetooth & devices", node_id="nav-item"),
+        Element(id=2, role="text", text="Bluetooth & devices", node_id="page-heading"),
+    ]
+    page = Page("p1", "uia://Settings", "Settings", "Settings", [800, 600], [800, 600], list(base))
+    arrival = verify_destination(page, destination, [edge], edge)
+    assert arrival.arrived is True
+    assert arrival.partial is True
+    assert "destination location label" in arrival.evidence
+
+    page.elements = [base[0]]
+    assert verify_destination(page, destination, [edge], edge).arrived is False
+
+    page.elements = list(base)
+    page.url = "https://settings.example/"
+    assert verify_destination(page, destination, [edge], edge).arrived is False
+
+
 def test_small_complete_collection_open_receipt_carries_rows_and_needs_no_read(fixture_server, web_core):  # noqa: F811
     envelope = web_core.open(f"{fixture_server}/collection_reviews.html", detail="compact")
     out = envelope["data"]
@@ -444,3 +491,57 @@ def test_open_waits_when_loading_indicator_precedes_the_grid_markup(fixture_serv
     assert collection["state"] == "loaded"
     assert collection["visible"] == 1
     assert collection["first_rows"][0]["cells"]["Order"] == "000000230"
+
+
+def test_native_open_expands_navigation_trigger_before_selecting_destination():
+    from grounder_tool.server.navigation import DestinationNavigator
+    from grounder_tool.server.navigation_model import ViewRequest, parse_destination
+    from grounder_tool.server.refs import SurfaceState
+    from grounder_tool.server.safety import SafetyPolicy
+
+    state = SurfaceState("uia-1", "uia", "desktop.window")
+    stage = {"name": "collapsed"}
+    calls = []
+
+    def element(identifier, role, text, node_id, selected=None):
+        return Element(id=identifier, role=role, text=text, node_id=node_id, selected=selected, in_viewport=True, enabled=True)
+
+    def page_for(stage_name):
+        if stage_name == "collapsed":
+            elements = [element(1, "button", "Open Navigation", "trigger")]
+        elif stage_name == "expanded":
+            elements = [
+                element(1, "button", "Close Navigation", "trigger"),
+                element(2, "option", "Bluetooth & devices", "target", selected=False),
+            ]
+        else:
+            elements = [
+                element(1, "button", "Open Navigation", "trigger"),
+                element(3, "text", "Bluetooth & devices", "heading"),
+            ]
+        return Page("p1", "uia://Settings", "Settings", "Settings", [800, 600], [800, 600], elements)
+
+    class Adapter:
+        capabilities = {"click": True, "select": True}
+
+        def resolve(self, surface, node_id):
+            return {"enabled": True}
+
+    def dispatch(_state, action, node_id):
+        calls.append((action["op"], node_id))
+        if node_id == "trigger":
+            stage["name"] = "expanded" if stage["name"] == "collapsed" else "collapsed"
+        elif node_id == "target":
+            stage["name"] = "arrived"
+        return {}
+
+    navigator = DestinationNavigator(
+        extract=lambda _state: page_for(stage["name"]),
+        adapter_for=lambda _state: Adapter(),
+        safety_policy=SafetyPolicy.default(),
+        allowed_schemes=set(),
+        dispatch_action=dispatch,
+    )
+    result = navigator.navigate(state, parse_destination("Bluetooth & devices"), ViewRequest())
+    assert result.status == "arrived"
+    assert calls == [("click", "trigger"), ("select", "target")]

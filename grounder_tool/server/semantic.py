@@ -186,11 +186,25 @@ class NavigationEdge:
         return self.expanded is not None or self.tag in {"axdisclosuretriangle", "treeitem"}
 
 
+NAVIGATION_TRIGGER_LABELS = {
+    "menu", "navigation", "nav", "sidebar",
+    "open menu", "close menu", "show menu", "hide menu", "toggle menu",
+    "open navigation", "close navigation", "show navigation", "hide navigation", "toggle navigation",
+    "open nav", "close nav", "show nav", "hide nav", "toggle nav",
+    "open sidebar", "close sidebar", "show sidebar", "hide sidebar", "toggle sidebar",
+}
+
+
+def is_navigation_trigger_label(label: str) -> bool:
+    """Whether a button label explicitly describes opening or closing navigation chrome."""
+    return canonical_label(label) in NAVIGATION_TRIGGER_LABELS
+
+
 def _navigation_kind(element: Element) -> str:
     tag = element.tag.casefold()
     if element.role == "tab" or tag == "tabitem":
         return "tab"
-    if element.role == "menuitem" or "menu" in tag:
+    if element.role == "menuitem" or "menu" in tag or is_navigation_trigger_label(element.text):
         return "menu"
     if tag in {"treeitem", "axrow", "axdisclosuretriangle"} or element.expanded is not None:
         return "tree"
@@ -215,8 +229,9 @@ def is_navigation_element(element: Element, collection_member_ids: set[int]) -> 
     tag = element.tag.casefold()
     if element.role in NAVIGATION_ROLES or tag in NAVIGATION_TAGS:
         return True
-    # Expand/collapse buttons are navigation structure even when the adapter classes them as ordinary buttons.
-    return element.role == "button" and element.expanded is not None
+    # Expand/collapse buttons and explicit navigation-trigger buttons are navigation structure even when
+    # the adapter classes them as ordinary buttons.
+    return element.role == "button" and (element.expanded is not None or is_navigation_trigger_label(element.text))
 
 
 def navigation_edges(page: Page, state: SurfaceState | None = None) -> list[NavigationEdge]:

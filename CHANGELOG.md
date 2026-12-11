@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Windows UIA: bulk-cached extraction, stable window/control resolution, native state exposure and modal-safe actions make Notepad, Explorer, Settings and WinForms automation pass live checks with sub-second typical latency.
+
 ## 0.1.0b2 - 2026-12-11
 
 - Chromium downloads itself on first use, so adding the MCP server is the only install step. A slow download returns a retryable `browser_downloading` error; `TINY_GROUNDER_SKIP_BROWSER_DOWNLOAD=1` turns it off.
