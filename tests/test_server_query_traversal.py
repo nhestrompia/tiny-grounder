@@ -558,6 +558,27 @@ def test_dynamic_filtered_partial_coverage_reports_match_density_per_page():
     core.close()
 
 
+def test_dense_filtered_partial_coverage_guidance_says_the_list_is_incomplete():
+    first = grid_page("", [row("r1", "Alice", 10)], total=3)
+    second = grid_page("", [row("r2", "Alice", 20)], total=3)
+    adapter = ScriptedAdapter([first, second])
+    core = FullDetailCore(adapter)
+    result = core.query(
+        "s-1", "grid-1", columns=["customer"], where=[("customer", "eq", "Alice")], scope="traverse", max_pages=2,
+    )
+    assert "error" not in result, result
+    assert result["data"]["coverage"]["match_pages"] == [[1, 1], [1, 1]]
+    action = result["data"]["coverage_guidance"]["action"]
+    assert "filtered list is incomplete" in action
+    assert "matches are still dense" in action
+    assert "narrow the query or filter" in action
+    call = result["data"]["coverage_guidance"]["next_call"]
+    assert call["tool"] == "read_rows"
+    assert call["arguments"]["cursor"] == result["next"]
+    assert call["arguments"]["where"] == [["customer", "eq", "Alice"]]
+    core.close()
+
+
 def test_unfiltered_partial_coverage_omits_match_density():
     first = grid_page("", [row("r1", "Alice", 10)], total=3)
     second = grid_page("", [row("r2", "Bob", 20)], total=3)

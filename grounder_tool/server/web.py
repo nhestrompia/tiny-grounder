@@ -220,6 +220,7 @@ class WebAdapter:
     capability_notes: ClassVar[dict[str, str]] = dict(CAPABILITY_NOTES)
     settled_after_open = True
     settled_after_dispatch = True
+    linked_fetch_reports_timing = True
 
     def __init__(
         self,

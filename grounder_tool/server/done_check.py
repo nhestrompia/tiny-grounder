@@ -16,6 +16,7 @@ from typing import Any
 from urllib.parse import urldefrag, urljoin, urlparse
 
 from grounder.records import Collection, Page
+from grounder_tool.server.match_density import dense_match_tail
 from grounder_tool.server.refs import SurfaceState
 from grounder_tool.server.semantic import active_view_state, canonical_navigation_hint, infer_breadcrumb, navigation_collection, navigation_edges, view_control_state
 
@@ -172,6 +173,7 @@ class EvidenceIndex:
         self.max_keys = max_keys
         self.values: OrderedDict[str, list[EvidenceEntry]] = OrderedDict()
         self.duplicate_receipts: list[dict[str, str]] = []
+        self.last_dense_filtered_read: dict[str, Any] | None = None
 
     def add(
         self,
@@ -274,6 +276,15 @@ class EvidenceIndex:
         self._derived_row_values(data, context)
         if kind in {"query", "read_rows"} and isinstance(data.get("rows"), list):
             self._remember_duplicate_receipt(data)
+        next_arguments = next_call.get("arguments") if isinstance(next_call, dict) and isinstance(next_call.get("arguments"), dict) else {}
+        filtered = bool(next_arguments.get("where"))
+        if is_read:
+            if incomplete and filtered and dense_match_tail(coverage.get("match_pages")):
+                self.last_dense_filtered_read = {
+                    "coverage": dict(coverage), "collection": collection, "next_call": _copy_call(next_call),
+                }
+            else:
+                self.last_dense_filtered_read = None
 
     def _remember_duplicate_receipt(self, data: dict[str, Any]) -> None:
         """Remember duplicated row values from a small window of recent row reads."""
@@ -1178,6 +1189,25 @@ def result_texts(validated: dict[str, Any]) -> list[str]:
     return texts
 
 
+def _dense_filtered_list_warning(evidence: EvidenceIndex) -> dict[str, Any] | None:
+    context = evidence.last_dense_filtered_read
+    if not context:
+        return None
+    coverage = context.get("coverage") if isinstance(context.get("coverage"), dict) else {}
+    seen = coverage.get("seen")
+    total = coverage.get("total")
+    evidence_text = "matches were still dense on the last scanned pages"
+    if isinstance(seen, int) and isinstance(total, int) and total:
+        evidence_text = f"seen={seen}, total={total}; {evidence_text}"
+    return _issue(
+        "incomplete_coverage",
+        "warn",
+        "answer may come from an incomplete filtered list",
+        evidence_text,
+        _copy_call(context.get("next_call")) or _snapshot_call(),
+    )
+
+
 def done_check_payload(validated: dict[str, Any], page: Page | None, state: SurfaceState | None, evidence: EvidenceIndex, detail_navigation: DetailNavigationTracker | None = None) -> dict[str, Any]:
     blocks = navigation_issues(result_texts(validated), page, state)
     duplicate = duplicate_answer_issue(validated, evidence)
@@ -1193,6 +1223,10 @@ def done_check_payload(validated: dict[str, Any], page: Page | None, state: Surf
     warnings: list[dict[str, Any]] = []
     if validated.get("type") == "answered":
         grounding_blocks, warnings = grounding_issues(validated.get("value"), evidence)
+        dense_filtered = _dense_filtered_list_warning(evidence)
+        if dense_filtered is not None:
+            warnings.insert(0, dense_filtered)
+            warnings = warnings[:2]
     blocks.extend(grounding_blocks)
     blocks = blocks[:MAX_ISSUES]
     if blocks:

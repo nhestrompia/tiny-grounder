@@ -18,7 +18,8 @@ from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.collection_identity import unique_collection_source
 from grounder_tool.server.inputs import normalize_read_rows_plan
-from grounder_tool.server.linked_reads import LINKED_TIME_BUDGET_SECONDS, attach_linked_results, select_row_link
+from grounder_tool.server.linked_reads import LINKED_TIME_BUDGET_SECONDS, _retriable_error_outcome, attach_linked_results, select_row_link
+from grounder_tool.server.match_density import dense_match_tail
 from grounder_tool.server.refs import SurfaceState, fingerprint_page, ref_for_element
 from grounder_tool.server.semantic import canonical_label
 from grounder_tool.server.serialization import jsonable
@@ -1018,7 +1019,8 @@ class QueryOperationsMixin:
         if "sort" in source and str(source.get("sort") or "") != str(collection.sort or ""):
             return None
         scope = str(normalized.get("scope") or "visible")
-        population_budget = float(request.get("population_time_budget_seconds", DEFAULT_POPULATION_TIME_BUDGET_SECONDS))
+        requested_population_budget = float(request.get("population_time_budget_seconds", DEFAULT_POPULATION_TIME_BUDGET_SECONDS))
+        population_budget = requested_population_budget
         if request.get("linked"):
             population_budget = min(population_budget, READ_ROWS_TOTAL_TIME_BUDGET_SECONDS)
         query_request = QueryRequest(
@@ -1119,6 +1121,14 @@ class QueryOperationsMixin:
             }
         self._check_global_coverage(query_request, traversal)
         data = self._sql_data(merged, traversal, query_request) if query_request.sql is not None else self._query_data(state, page, merged, traversal, query_request, overall_started, cursor_state)
+        if request.get("linked") and requested_population_budget > READ_ROWS_TOTAL_TIME_BUDGET_SECONDS:
+            note = {
+                "field": "population_time_budget_seconds",
+                "given": requested_population_budget,
+                "interpreted_as": READ_ROWS_TOTAL_TIME_BUDGET_SECONDS,
+                "reason": f"one read is capped at {READ_ROWS_TOTAL_TIME_BUDGET_SECONDS:g} seconds; continue the returned cursor",
+            }
+            data["interpreted_as"] = [note, *data.get("interpreted_as", [])]
         binding = self._binding_for_collection(merged, merged.rows, data.get("coverage") or traversal, query_request.subgoal)
         if binding is not None:
             data["binding"] = binding
@@ -1590,6 +1600,10 @@ class QueryOperationsMixin:
                 ))
             prior_scan = (cursor_state or {}).get("linked_scan") if isinstance((cursor_state or {}).get("linked_scan"), dict) else {}
             prior_outcomes = prior_scan.get("outcomes") if prior_scan.get("text") == request.linked else {}
+            prior_outcome_count = (
+                sum(1 for outcome in prior_outcomes.values() if not (isinstance(outcome, dict) and _retriable_error_outcome(outcome)))
+                if isinstance(prior_outcomes, dict) else 0
+            )
             linked_rows, linked_note, linked_coverage, linked_outcomes = attach_linked_results(
                 self._adapter(state), state.id, page, merged, result.rows, result.row_keys, links, request.linked,
                 safety_policy=getattr(self, "safety_policy", None),
@@ -1603,6 +1617,7 @@ class QueryOperationsMixin:
                 "text": request.linked,
                 "outcomes": linked_outcomes,
                 "unchecked": int(linked_coverage.get("unchecked") or 0),
+                "resolved_this_read": max(0, len(linked_outcomes) - prior_outcome_count),
             }
             notes = [linked_note] if linked_note else []
             budget_unchecked = any(isinstance(item, dict) and item.get("unchecked") for item in linked_rows)
@@ -1614,7 +1629,7 @@ class QueryOperationsMixin:
         return data
 
     @staticmethod
-    def _continuation_guidance(request: QueryRequest, cursor: str, data: dict[str, Any]) -> dict[str, Any]:
+    def _continuation_guidance(request: QueryRequest, cursor: str, data: dict[str, Any], linked_scan: dict[str, Any] | None = None) -> dict[str, Any]:
         coverage = data.get("coverage") or {}
         total = coverage.get("total")
         seen = coverage.get("seen", 0)
@@ -1644,8 +1659,23 @@ class QueryOperationsMixin:
             zero_tail += 1
         if zero_tail:
             match_note += "no matches on the last scanned page; " if zero_tail == 1 else f"no matches in the last {zero_tail} scanned pages; "
-        if int(linked_coverage.get("unchecked") or 0):
-            action = "continue this cursor to check the remaining linked rows; skipped or errored rows are not verified"
+        linked_unchecked = int(linked_coverage.get("unchecked") or 0)
+        dense_tail = bool(request.where) and dense_match_tail(match_pages)
+        if linked_unchecked:
+            resolved = int((linked_scan or {}).get("resolved_this_read") or 0)
+            if resolved:
+                estimate = f"; at the observed rate about {math.ceil(linked_unchecked / resolved)} more read_rows calls are needed"
+            else:
+                estimate = "; the checking rate is not measurable yet"
+            action = (
+                f"{linked_unchecked} remaining linked rows{estimate}; "
+                "continue this cursor to check them; skipped or errored rows are not verified"
+            )
+        elif dense_tail:
+            action = (
+                "the filtered list is incomplete and matches are still dense on the last scanned pages; "
+                "continue this cursor for more rows, or narrow the query or filter before answering"
+            )
         elif broad:
             action = (
                 f"the population is broad; {match_note}prefer a narrower visible category, filter or search first, "
@@ -1707,7 +1737,7 @@ class QueryOperationsMixin:
                 linked_reason = f"{linked_unchecked} linked rows remain unchecked"
                 reason = f"{reason}; {linked_reason}" if population_continues else linked_reason
             data["continuation"] = {"cursor": cursor, "reason": reason}
-            data["coverage_guidance"] = self._continuation_guidance(request, cursor, data)
+            data["coverage_guidance"] = self._continuation_guidance(request, cursor, data, linked_scan=linked_scan)
             return cursor
         if request.cursor:
             self.cursors.discard(request.cursor)
@@ -1737,14 +1767,24 @@ class QueryOperationsMixin:
     def _query_impl(self, request: QueryRequest) -> dict[str, Any]:
         overall_started = time.monotonic()
         state, canonical, cursor_state, initial_page, initial_collection = self._prepare_query(request)
+        requested_population_budget = float(request.population_time_budget_seconds)
+        linked_budget_capped = request.linked and requested_population_budget > READ_ROWS_TOTAL_TIME_BUDGET_SECONDS
+        if linked_budget_capped:
+            request = replace(request, population_time_budget_seconds=READ_ROWS_TOTAL_TIME_BUDGET_SECONDS)
         population_request = request
-        if request.linked and float(request.population_time_budget_seconds) > READ_ROWS_TOTAL_TIME_BUDGET_SECONDS:
-            population_request = replace(request, population_time_budget_seconds=READ_ROWS_TOTAL_TIME_BUDGET_SECONDS)
         page, merged, traversal = self._population_for_scope(
             state, population_request, cursor_state, initial_page, initial_collection
         )
         self._check_global_coverage(request, traversal)
         data = self._sql_data(merged, traversal, request) if request.sql is not None else self._query_data(state, page, merged, traversal, request, overall_started, cursor_state)
+        if linked_budget_capped:
+            note = {
+                "field": "population_time_budget_seconds",
+                "given": requested_population_budget,
+                "interpreted_as": READ_ROWS_TOTAL_TIME_BUDGET_SECONDS,
+                "reason": f"one read is capped at {READ_ROWS_TOTAL_TIME_BUDGET_SECONDS:g} seconds; continue the returned cursor",
+            }
+            data["interpreted_as"] = [note, *data.get("interpreted_as", [])]
         binding = self._binding_for_collection(merged, merged.rows, data.get("coverage") or traversal, request.subgoal)
         if binding is not None:
             data["binding"] = binding

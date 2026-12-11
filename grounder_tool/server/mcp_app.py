@@ -152,6 +152,29 @@ def dumps(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
+def report_read_budget_cap(result: str, requested: float, effective: float) -> str:
+    """Expose a boundary cap in the same interpreted_as channel used for other argument normalization."""
+    if not isinstance(requested, (int, float)) or isinstance(requested, bool) or requested <= effective:
+        return result
+    try:
+        payload = json.loads(result)
+    except (TypeError, json.JSONDecodeError):
+        return result
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        return result
+    note = {
+        "field": "population_time_budget_seconds",
+        "given": requested,
+        "interpreted_as": effective,
+        "reason": f"one read is capped at {effective:g} seconds; continue the returned cursor",
+    }
+    notes = data.get("interpreted_as") if isinstance(data.get("interpreted_as"), list) else []
+    if note not in notes:
+        data["interpreted_as"] = [note, *notes]
+    return dumps(payload)
+
+
 def compact_input_schema(schema: dict[str, Any], *, root: bool = False) -> dict[str, Any]:
     """Remove schema metadata that does not change valid model calls."""
     if isinstance(schema, list):
@@ -332,6 +355,7 @@ def build_mcp(
         linked: str | None = None,
     ) -> str:
         # One read must not hold the conversation for minutes; a longer scan continues from the returned cursor.
+        requested_population_budget = population_time_budget_seconds
         population_time_budget_seconds = min(population_time_budget_seconds, MAX_READ_SECONDS)
         args = {
             "collection": collection, "surface": surface, "columns": columns, "where": where,
@@ -339,9 +363,13 @@ def build_mcp(
             "scope": scope, "cursor": cursor, "max_pages": max_pages, "sql": sql, "subgoal": subgoal,
             "population_time_budget_seconds": population_time_budget_seconds, "detail": detail, "linked": linked,
         }
-        return invoke(
-            "read_rows", core.read_rows, args, collection, surface, columns, where, group_by,
-            measures, sort, limit, scope, cursor, max_pages, sql, subgoal, population_time_budget_seconds, detail, linked,
+        return report_read_budget_cap(
+            invoke(
+                "read_rows", core.read_rows, args, collection, surface, columns, where, group_by,
+                measures, sort, limit, scope, cursor, max_pages, sql, subgoal, population_time_budget_seconds, detail, linked,
+            ),
+            requested_population_budget,
+            population_time_budget_seconds,
         )
 
     def observe(

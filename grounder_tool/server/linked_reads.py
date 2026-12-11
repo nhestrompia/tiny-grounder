@@ -194,6 +194,50 @@ def _error_text(item: dict[str, Any]) -> str:
     return error[:160]
 
 
+def _retriable_error_outcome(outcome: dict[str, Any]) -> bool:
+    error = str(outcome.get("error") or "").casefold()
+    return "timed out" in error or "timeout" in error
+
+
+def _transient_fetch_item(item: dict[str, Any]) -> bool:
+    if item.get("timeout") or item.get("transient"):
+        return True
+    return _retriable_error_outcome(item)
+
+
+def _timing_slope(times: list[float]) -> float:
+    mean_x = (len(times) - 1) / 2
+    mean_y = sum(times) / len(times)
+    variance = sum((index - mean_x) ** 2 for index in range(len(times)))
+    if not variance or not mean_y:
+        return 0.0
+    return sum((index - mean_x) * (value - mean_y) for index, value in enumerate(times)) / variance
+
+
+def _sorted_elapsed_times(items: list[dict[str, Any]]) -> list[float]:
+    times: list[float] = []
+    for item in items:
+        value = item.get("elapsed_seconds")
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or value <= 0:
+            return []
+        times.append(float(value))
+    return sorted(times)
+
+
+def _serialized_session_timing(items: list[dict[str, Any]]) -> bool:
+    """Whether per-request completion times grow like a server-side session lock."""
+    times = _sorted_elapsed_times(items)
+    if len(times) < 2 or times[-1] < max(times[0] * 1.5, times[0] + 0.1):
+        return False
+    mean_y = sum(times) / len(times)
+    return bool(mean_y and _timing_slope(times) / mean_y >= 0.4)
+
+
+def _serialized_session_interval(items: list[dict[str, Any]]) -> float:
+    times = _sorted_elapsed_times(items)
+    return _timing_slope(times) if len(times) >= 2 else 0.0
+
+
 def _single_key(item: Any) -> str:
     if isinstance(item, list) or item is None:
         return ""
@@ -275,13 +319,18 @@ def attach_linked_results(
     for index in range(row_count):
         key = _single_key(row_keys[index] if index < len(row_keys) else None)
         if key and key in remembered:
-            aligned[index] = _remembered_outcome(remembered[key], rows, index)
+            if _retriable_error_outcome(remembered[key]):
+                outcomes.pop(key, None)
+                pending.append(index)
+            else:
+                aligned[index] = _remembered_outcome(remembered[key], rows, index)
         else:
             pending.append(index)
 
     selected = set(pending[:max_rows])
     unchecked_beyond_limit = max(0, len(pending) - len(selected))
     unchecked_time = 0
+    unchecked_fetch = 0
     candidates: list[dict[str, Any]] = []
 
     for index in sorted(selected):
@@ -358,11 +407,18 @@ def attach_linked_results(
         attempted_urls.update(unique_urls)
     elif unique_urls:
         position = 0
+        adaptive = bool(getattr(adapter, "linked_fetch_reports_timing", False))
+        probing = adaptive
+        serialized = False
+        serialized_interval = 0.0
+        batch_size = min(2 if adaptive else LINKED_CONCURRENCY, LINKED_CONCURRENCY)
         while position < len(unique_urls):
             remaining = time_budget_seconds - (time.monotonic() - started)
             if remaining <= 0.2:
                 break
-            batch = unique_urls[position:position + LINKED_CONCURRENCY]
+            if serialized and serialized_interval and remaining < serialized_interval * 1.2 + 0.05:
+                break
+            batch = unique_urls[position:position + batch_size]
             attempted_urls.update(batch)
             try:
                 fetched = adapter.fetch_linked_text(
@@ -374,8 +430,16 @@ def attach_linked_results(
                 )
                 for url, item in zip(batch, fetched):
                     fetched_by_url[url] = item
-            except Exception as exc:  # transport failure is per-row evidence, never a silent no-match
+                if probing:
+                    probing = False
+                    fetched_items = list(fetched)
+                    serialized = _serialized_session_timing(fetched_items)
+                    serialized_interval = _serialized_session_interval(fetched_items) if serialized else 0.0
+                    batch_size = 1 if serialized else LINKED_CONCURRENCY
+            except Exception as exc:  # an adapter/transport failure is retryable cursor state, not row evidence
                 fetch_error = str(exc)[:160]
+                probing = False
+                batch_size = LINKED_CONCURRENCY
             position += len(batch)
 
     for url in unique_urls:
@@ -383,10 +447,14 @@ def attach_linked_results(
         if item is None:
             if url not in attempted_urls:
                 outcome = {"unchecked": "linked-page time budget was exhausted"}
+            elif fetch_error == "linked page fetching is unavailable on this surface":
+                outcome = {"error": fetch_error}
             else:
-                outcome = {"error": fetch_error or "linked page fetch did not complete"}
+                outcome = {"unchecked": (fetch_error or "linked page fetch did not complete")[:160]}
         elif item.get("ok"):
             outcome = {"matches": [str(part)[:160] for part in (item.get("matches") or [])[:LINKED_MAX_SNIPPETS]]}
+        elif _transient_fetch_item(item):
+            outcome = {"unchecked": _error_text(item)}
         else:
             outcome = {"error": _error_text(item)}
         for row_index in rows_by_url.get(url, []):
@@ -398,7 +466,10 @@ def attach_linked_results(
         outcome = _remembered_outcome(base, rows, row_index)
         aligned[row_index] = outcome
         if outcome.get("unchecked"):
-            unchecked_time += 1
+            if outcome.get("unchecked") == "linked-page time budget was exhausted":
+                unchecked_time += 1
+            else:
+                unchecked_fetch += 1
         else:
             outcomes[candidate["key"]] = {k: v for k, v in outcome.items() if k != "values"}
 
@@ -411,6 +482,8 @@ def attach_linked_results(
         notes.append(f"{unchecked_beyond_limit} returned rows were not checked because only {max_rows} unchecked rows are scanned per read; continue the cursor")
     if unchecked_time:
         notes.append(f"{unchecked_time} returned rows were not checked because the linked-page time budget was exhausted")
+    if unchecked_fetch:
+        notes.append(f"{unchecked_fetch} returned rows were not checked because linked-page fetches timed out or did not complete")
     unverified = [index + 1 for index, item in enumerate(aligned[:row_count]) if item is None or "matches" not in item]
     if len(unverified) == 1:
         notes.append(f"row {unverified[0]} was not verified")
