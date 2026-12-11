@@ -266,6 +266,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     def _extract(self, state: SurfaceState, *, commit: bool = True) -> Page:
         adapter = self._adapter(state)
         page = adapter.extract(state.id)
+        if commit and getattr(page, "_grounder_cache_reused", False) and state.page is page:
+            return page
         if commit:
             commit_page(state, page)
             remember_collection_aliases(state, page)
@@ -313,9 +315,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if not isinstance(target, dict):
             raise ServerError("invalid_argument", "target must be a URL/surface string or a one-key object")
         present = [(key, value) for key, value in target.items() if value not in (None, "")]
-        if len(present) != 1 or present[0][0] not in {"url", "surface", "app", "document", "window", "menu"}:
+        meaningful = [(key, value) for key, value in target.items() if key != "reload" and value not in (None, "")]
+        if len(meaningful) != 1 or meaningful[0][0] not in {"url", "surface", "app", "document", "window", "menu"}:
             raise ServerError("invalid_argument", "target must contain exactly one of url, surface, app, document, window or menu")
-        return str(present[0][0]), str(present[0][1])
+        return str(meaningful[0][0]), str(meaningful[0][1])
 
     def _open_target(self, target: Any, disposition: str = "current") -> dict[str, Any]:
         def impl():
@@ -817,6 +820,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         state.image_revision = None
         state.image_frame = None
         state.content_dirty = True
+        state.interacted_since_open = True
         try:
             outcome = adapter.dispatch(state.id, spec, node)
         except AdapterError as exc:

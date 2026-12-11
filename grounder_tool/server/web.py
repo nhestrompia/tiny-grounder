@@ -244,6 +244,7 @@ class WebAdapter:
         self._navigation_generations: dict[str, int] = {}
         self._network_generations: dict[str, int] = {}
         self._input_generations: dict[str, int] = {}
+        self._extraction_cache: dict[str, tuple[dict[str, Any], Page]] = {}
         self._next_surface = 1
         self.active_surface = ""
         self._static_user_agent = ""
@@ -290,6 +291,7 @@ class WebAdapter:
         self._navigation_generations.clear()
         self._network_generations.clear()
         self._input_generations.clear()
+        self._extraction_cache.clear()
         self.active_surface = ""
 
     def _guard(self, action):
@@ -339,7 +341,7 @@ class WebAdapter:
             def document_loaded(*, surface=sid) -> None:
                 self._navigation_generations[surface] = self._navigation_generations.get(surface, 0) + 1
 
-            page.on("load", lambda _page: document_loaded())
+            page.on("domcontentloaded", lambda _page: document_loaded())
         sid = self._ids_by_page[key]
         self._track_document_responses(page, sid)
         return sid
@@ -479,7 +481,7 @@ class WebAdapter:
         `settle_ms` is the bounded mutation-quiescence budget. Potentially navigating actions receive a
         short propagation probe because Playwright's load-state wait only knows about a navigation after
         the renderer has committed it. Once a navigation request or commit is observed, settling waits
-        for the commit and then the load event; otherwise it falls through to DOM/network quiescence.
+        for the commit and then DOMContentLoaded; otherwise it falls through to DOM/network quiescence.
         """
         started = time.perf_counter()
         if after_input and self.settle_ms:
@@ -495,7 +497,7 @@ class WebAdapter:
             while not navigation.get("committed") and time.monotonic() < deadline:
                 page.wait_for_timeout(10)
         try:
-            page.wait_for_load_state("load", timeout=3_000)
+            page.wait_for_load_state("domcontentloaded", timeout=3_000)
         except PlaywrightError:
             pass
         if self.settle_ms:
@@ -511,18 +513,74 @@ class WebAdapter:
                 pass
         self.settle_ms_total += (time.perf_counter() - started) * 1000
 
+    def _freshness_probe(self, page, surface: str) -> dict[str, Any] | None:
+        """Cheap in-page identity for the currently extracted DOM, or None while navigation is unstable."""
+        script = """() => {
+          const state = window.__grounderMutationState || {};
+          return {
+            url: location.href,
+            mutationCount: state.count || 0,
+            networkCount: state.inputNetworkCount || 0,
+            viewPosition: [scrollX, scrollY, innerWidth, innerHeight],
+          };
+        }"""
+        try:
+            probe = self._guard(lambda: page.evaluate(script))
+        except Exception:
+            return None
+        if not isinstance(probe, dict):
+            return None
+        probe["navigationGeneration"] = self._navigation_generations.get(surface, 0)
+        probe["inputGeneration"] = self._input_generations.get(surface, 0)
+        return probe
+
+    @staticmethod
+    def _extracted_probe(surface: str, url: str, metadata: dict[str, Any], input_generation: int, navigation_generation: int) -> dict[str, Any] | None:
+        view_position = metadata.get("view_position")
+        if not isinstance(view_position, list) or len(view_position) != 4:
+            return None
+        return {
+            "url": url,
+            "mutationCount": int(metadata.get("mutation_count") or 0),
+            "networkCount": int(metadata.get("network_generation") or 0),
+            "viewPosition": view_position,
+            "navigationGeneration": navigation_generation,
+            "inputGeneration": input_generation,
+        }
+
     def extract(self, surface: str) -> Page:
         page = self._page(surface)
         self.active_surface = surface
+        probe = self._freshness_probe(page, surface)
+        cached = self._extraction_cache.get(surface)
+        if probe is not None and cached is not None and probe == cached[0]:
+            extracted = cached[1]
+            setattr(extracted, "_grounder_cache_reused", True)
+            return extracted
         last_error: AdapterError | None = None
         for _attempt in range(4):
             try:
                 metadata: dict[str, Any] = {}
+                before = probe
                 extracted = self._guard(lambda: extract_page_sync(page, page_id=surface, site="web", metadata=metadata))
                 self._network_generations[surface] = int(metadata.get("network_generation") or 0)
+                if hasattr(extracted, "_grounder_cache_reused"):
+                    delattr(extracted, "_grounder_cache_reused")
+                after = self._extracted_probe(
+                    surface,
+                    page.url,
+                    metadata,
+                    self._input_generations.get(surface, 0),
+                    self._navigation_generations.get(surface, 0),
+                )
+                if before is not None and after is not None and before == after:
+                    self._extraction_cache[surface] = (after, extracted)
+                else:
+                    self._extraction_cache.pop(surface, None)
                 return extracted
             except AdapterError as exc:
                 last_error = exc
+                self._extraction_cache.pop(surface, None)
                 if exc.code != "browser_error" or "Execution context was destroyed" not in exc.detail:
                     raise
                 self._settle(page)
@@ -878,7 +936,7 @@ class WebAdapter:
                 page.keyboard.press(self._normalise_chord(str(action["chord"])))
                 return
             if op == "back":
-                if page.go_back(wait_until="load") is None:
+                if page.go_back(wait_until="domcontentloaded") is None:
                     raise AdapterError("unavailable", "there is no previous page")
                 return
             if op == "scroll" and not action.get("ref"):

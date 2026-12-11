@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
+from grounder.features import stem
 from grounder.records import Collection, Element, Page, Row
 from grounder_tool.relevance import (
     RelevanceCandidate,
@@ -156,21 +157,51 @@ def observed_range_filter(page: Page, query_text: str) -> dict[str, Any] | None:
 
 
 def text_matches(page_text: str, query_text: str, limit: int = 3) -> list[dict[str, str]]:
-    """Visible passages containing the searched text, matched literally at word starts."""
-    words = query_text.split()
+    """Visible passages containing the text; exact matches first, then simple stem/inflection matches."""
+    words = [part.casefold() for part in query_text.split() if part.strip()]
     if not words:
         return []
-    pattern = re.compile(r"(?<!\w)" + r"\s+".join(re.escape(word) for word in words), re.I)
+    exact = re.compile(r"(?<!\w)" + r"\s+".join(re.escape(word) for word in words), re.I)
     passages: list[dict[str, str]] = []
-    for line in str(page_text or "").splitlines():
-        line = " ".join(line.split())
-        match = pattern.search(line)
-        if match is None:
-            continue
-        start, end = max(0, match.start() - 80), min(len(line), match.end() + 100)
-        passage = ("…" if start else "") + line[start:end].strip() + ("…" if end < len(line) else "")
-        if not any(item["text"] == passage for item in passages):
-            passages.append({"type": "text", "text": passage})
+    occupied: set[tuple[str, int, int]] = set()
+
+    def add(line: str, start: int, end: int) -> bool:
+        left, right = max(0, start - 80), min(len(line), end + 100)
+        passage = ("…" if left else "") + line[left:right].strip() + ("…" if right < len(line) else "")
+        if any(item["text"] == passage for item in passages):
+            return False
+        passages.append({"type": "text", "text": passage})
+        occupied.add((line, start, end))
+        return True
+
+    lines = []
+    for raw in str(page_text or "").splitlines():
+        line = " ".join(raw.split())
+        if line:
+            lines.append(line)
+    for line in lines:
+        match = exact.search(line)
+        if match is not None:
+            add(line, match.start(), match.end())
+        if len(passages) >= limit:
+            return passages
+
+    # Tokenization splits hyphenated compounds ("12-pair" -> "12", "pair"), and stem equality
+    # covers simple inflections such as pair/pairs and slide/slides. Exact matches were collected first.
+    wanted = [stem(word) for word in words]
+    if not any(wanted):
+        return passages
+    token_pattern = re.compile(r"[^\W_]+", re.UNICODE)
+    for line in lines:
+        tokens = list(token_pattern.finditer(line.casefold()))
+        for offset in range(0, len(tokens) - len(words) + 1):
+            window = tokens[offset:offset + len(words)]
+            if [stem(token.group(0)) for token in window] != wanted:
+                continue
+            start, end = window[0].start(), window[-1].end()
+            if not any(line == used_line and start < used_end and end > used_start for used_line, used_start, used_end in occupied):
+                add(line, start, end)
+            break
         if len(passages) >= limit:
             break
     return passages

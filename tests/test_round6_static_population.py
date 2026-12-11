@@ -47,7 +47,11 @@ def test_ajax_endpoint_path_is_not_accepted_as_canonical_pagination():
 class FakeAdapter:
     name = "web"
 
+    def __init__(self) -> None:
+        self.fetch_kwargs: list[dict] = []
+
     def fetch_static_collections(self, surface, urls, **kwargs):
+        self.fetch_kwargs.append(dict(kwargs))
         out = []
         for url in urls:
             page_no = int(url.rsplit("=", 1)[1])
@@ -66,8 +70,9 @@ def test_static_index_reads_all_pages_without_clicking_the_pager():
         [Element(1, "link", "Next", "pager", href="/cat?p=2", node_id="n1")],
         collections=[collection],
     )
+    adapter = FakeAdapter()
     result = static_catalog_population(
-        adapter=FakeAdapter(), surface="s", initial_page=page, initial_collection=collection, row_limit=100,
+        adapter=adapter, surface="s", initial_page=page, initial_collection=collection, row_limit=100,
     )
     assert result is not None
     _page, merged, coverage = result
@@ -76,6 +81,26 @@ def test_static_index_reads_all_pages_without_clicking_the_pager():
     assert coverage["pages"] == 2
     assert coverage["static_index"]["page_parameter"] == "p"
     assert [row.key for row in merged.rows] == ["p1-0", "p1-1", "p2-0", "p2-1"]
+    assert adapter.fetch_kwargs[0]["concurrency"] == 1
+
+
+def test_static_population_fetches_with_bounded_concurrency_five():
+    adapter = FakeAdapter()
+    initial_rows = [row("p1-0", "Product 1-0"), row("p1-1", "Product 1-1")]
+    collection = coll("cards-1", initial_rows)
+    collection.coverage["total"] = 24
+    page = Page(
+        "p", "https://shop.test/cat", "shop", "Products", [800, 600], [800, 600],
+        [Element(1, "link", "Next", "pager", href="/cat?p=2", node_id="n1")],
+        collections=[collection],
+    )
+    result = static_catalog_population(
+        adapter=adapter, surface="s", initial_page=page, initial_collection=collection, row_limit=24,
+    )
+    assert result is not None
+    assert adapter.fetch_kwargs
+    assert max(int(kwargs.get("concurrency") or 0) for kwargs in adapter.fetch_kwargs) <= 5
+    assert adapter.fetch_kwargs[0]["concurrency"] == 5
 
 
 class StaticScriptedAdapter:

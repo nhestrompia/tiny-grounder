@@ -13,12 +13,13 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 from grounder.records import Collection, Page, Row
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.population_cache import StaticPopulationCache, StaticPopulationEntry
-from grounder_tool.server.static_fetch import MAX_FETCH_CONCURRENCY, MAX_FETCH_ROWS
+from grounder_tool.server.static_fetch import MAX_FETCH_ROWS
 from grounder_tool.server.traverse import collection_content_fingerprint, collection_match_score, merge_row
 
 STATIC_CATALOG_MAX_PAGES = 250
 STATIC_POPULATION_BATCH_SIZE = 36
 STATIC_POPULATION_PROBE_BATCH_SIZE = 8
+STATIC_POPULATION_FETCH_CONCURRENCY = 5
 DEFAULT_POPULATION_TIME_BUDGET_SECONDS = 8.0
 STATIC_EXTRACTOR_VERSION = "static-population-v2"
 
@@ -245,6 +246,7 @@ def _fetch_population_rows(
     row_limit: int,
     deadline: float,
     page_bound_end: int | None = None,
+    matched_stop: Any | None = None,
 ) -> str:
     rows_per_page = len(reference.rows)
     entry.pages_fetched_last_read = 0
@@ -264,25 +266,27 @@ def _fetch_population_rows(
         batch = urls[entry.next_index:entry.next_index + size]
         batch_started = time.monotonic()
         fetched = adapter.fetch_static_collections(
-            surface, batch, concurrency=min(MAX_FETCH_CONCURRENCY, len(batch)), max_rows=min(MAX_FETCH_ROWS, rows_per_page + 5),
+            surface, batch, concurrency=min(STATIC_POPULATION_FETCH_CONCURRENCY, len(batch)), max_rows=min(MAX_FETCH_ROWS, rows_per_page + 5),
         )
         elapsed = max(0.001, time.monotonic() - batch_started)
         pages_per_second = len(batch) / elapsed
         if _record_fetch_batch(entry, reference, batch, fetched, row_limit):
             return "row_bound"
+        if matched_stop is not None and matched_stop(list(entry.rows_by_key.values())):
+            return "matched_row_bound"
     if entry.next_index < len(urls):
         return "page_bound"
     return "exhausted"
 
 
 def _stop_reason(entry: StaticPopulationEntry, fetch_stop: str, rows: list[Row], total: int, expected_pages: int, row_limit: int) -> tuple[bool, str]:
-    row_bound = fetch_stop == "row_bound" or (len(rows) >= row_limit and len(rows) < total)
+    row_bound = fetch_stop in {"row_bound", "matched_row_bound"} or (len(rows) >= row_limit and len(rows) < total)
     fetched_all_pages = entry.pages_seen >= expected_pages and fetch_stop == "exhausted"
     complete = fetched_all_pages and not entry.errors and not row_bound and len(rows) >= total
     if complete:
         return True, "no_next"
     if row_bound:
-        return False, "row_bound"
+        return False, "matched_row_bound" if fetch_stop == "matched_row_bound" else "row_bound"
     if fetch_stop == "time_budget":
         return False, "time_budget"
     if fetch_stop == "page_bound":
@@ -404,6 +408,7 @@ def static_catalog_population(
     cursor_state: dict[str, Any] | None = None,
     time_budget_seconds: float = DEFAULT_POPULATION_TIME_BUDGET_SECONDS,
     max_pages: int | None = None,
+    matched_stop: Any | None = None,
 ) -> tuple[Page, Collection, dict[str, Any]] | None:
     """Index inferrable pagination URLs without moving the user's browser surface.
 
@@ -430,10 +435,14 @@ def static_catalog_population(
         attempted_pages = entry.next_index + 1
         pages_needed = max(0, target_pages - attempted_pages)
         page_bound_end = entry.next_index + pages_needed
-    fetch_stop = _fetch_population_rows(
-        adapter=adapter, surface=surface, urls=urls, reference=initial_collection,
-        entry=entry, row_limit=row_limit, deadline=deadline, page_bound_end=page_bound_end,
-    )
+    if matched_stop is not None and matched_stop(list(entry.rows_by_key.values())):
+        fetch_stop = "matched_row_bound"
+    else:
+        fetch_stop = _fetch_population_rows(
+            adapter=adapter, surface=surface, urls=urls, reference=initial_collection,
+            entry=entry, row_limit=row_limit, deadline=deadline, page_bound_end=page_bound_end,
+            matched_stop=matched_stop,
+        )
     if (
         target_pages is not None
         and fetch_stop == "exhausted"

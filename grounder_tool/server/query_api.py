@@ -15,6 +15,8 @@ from grounder_tool.pager import pager_next, pager_prev
 from grounder_tool.query import QueryError, run_query, validate_query_plan
 from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.errors import ServerError
+from grounder_tool.server.collection_identity import unique_collection_source
+from grounder_tool.server.inputs import normalize_read_rows_plan
 from grounder_tool.server.linked_reads import attach_linked_results
 from grounder_tool.server.refs import SurfaceState, fingerprint_page, ref_for_element
 from grounder_tool.server.semantic import canonical_label
@@ -84,8 +86,25 @@ def _sql_visible_columns(data: dict[str, Any], sql_text: str) -> set[str] | None
     return visible or None
 
 
+
+
+def _duplicate_row_groups(rows: list[Any], *, max_groups: int = 5) -> list[list[int]]:
+    """Zero-based groups of rows identical across every projected output column."""
+    positions: dict[str, list[int]] = {}
+    rows_by_key: dict[str, Any] = {}
+    for index, row in enumerate(rows or []):
+        try:
+            key = json.dumps(row, ensure_ascii=False, sort_keys=True, default=str)
+        except (TypeError, ValueError):
+            continue
+        positions.setdefault(key, []).append(index)
+        rows_by_key[key] = row
+    groups = [indices for key, indices in positions.items() if len(indices) > 1 and isinstance(rows_by_key.get(key), list)]
+    groups.sort(key=lambda indices: (indices[0], len(indices)))
+    return groups[:max_groups]
+
 MAX_RESULT_LINKS = 50
-COMPACT_COVERAGE_KEYS = ("seen", "total", "complete", "pages", "pages_expected", "state", "stop_reason", "population_scope", "query_sufficient", "native_sort")
+COMPACT_COVERAGE_KEYS = ("seen", "total", "complete", "pages", "pages_expected", "state", "stop_reason", "scan_stop_reason", "population_scope", "query_sufficient", "best_first_definitive", "definitive_for", "native_sort")
 
 
 def _present(value: Any) -> bool:
@@ -168,7 +187,7 @@ def compact_query_data(data: dict[str, Any], page_url: str = "") -> dict[str, An
     full_coverage = dict(data.get("coverage") or {})
     coverage = _compact_coverage(full_coverage)
     compact: dict[str, Any] = {"coverage": coverage, "partial": bool(data.get("partial"))}
-    for key in ("warnings", "binding", "answer_format", "interpreted_as", "linked", "linked_note"):
+    for key in ("warnings", "binding", "answer_format", "interpreted_as", "linked", "linked_note", "duplicate_rows", "source_url"):
         if _present(data.get(key)):
             compact[key] = data[key]
     source = data.get("source_collection") if isinstance(data.get("source_collection"), dict) else {}
@@ -383,9 +402,14 @@ class QueryOperationsMixin:
         return page, merged, traversal
 
     @staticmethod
-    def _native_sort_spec(request: QueryRequest) -> tuple[str, str, int, int, str] | None:
-        """Return (column, direction, desired rows, required rows, reason) for a server-orderable read."""
-        if request.scope != "traverse" or request.cursor or request.where or request.group_by:
+    def _native_sort_spec(request: QueryRequest) -> tuple[str, str, int, int, str, bool, int | None] | None:
+        """Return ordering plus scan requirements for a server-orderable read.
+
+        Filters do not disqualify native ordering: even when the matching rows are sparse, a
+        best-first scan of the site's own ordering is cheaper and more meaningful than scanning an
+        arbitrary page order. ``required_rows`` is the explicit limit when one was supplied.
+        """
+        if request.scope != "traverse" or request.cursor or request.group_by:
             return None
         if len(request.sort or []) == 1 and not request.measures:
             item = (request.sort or [])[0]
@@ -394,10 +418,13 @@ class QueryOperationsMixin:
             column = str(item.get("column") or item.get("key") or "")
             direction = str(item.get("direction") or "").casefold()
             limit = request.limit
-            if not column or direction not in {"asc", "desc"} or isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            if not column or direction not in {"asc", "desc"} or isinstance(limit, bool) or (limit is not None and (not isinstance(limit, int) or limit < 1)):
                 return None
-            return column, direction, limit + 1, limit, "sort"
-        if not request.sort and not request.columns and len(request.measures or []) == 1:
+            filtered = bool(request.where)
+            desired = (limit + 1) if isinstance(limit, int) and not filtered else DEFAULT_TRAVERSE_ROW_LIMIT
+            required = limit if isinstance(limit, int) else 0
+            return column, direction, desired, required, "sort", filtered, limit
+        if not request.sort and not request.columns and not request.where and len(request.measures or []) == 1:
             measure = (request.measures or [])[0]
             op = ""
             column = ""
@@ -409,8 +436,30 @@ class QueryOperationsMixin:
                 if match:
                     op, column = match.group(1).casefold(), match.group(2)
             if op in {"min", "max"} and column:
-                return column, "asc" if op == "min" else "desc", 2, 1, f"{op}_measure"
+                return column, "asc" if op == "min" else "desc", 2, 1, f"{op}_measure", False, 1
         return None
+
+    @staticmethod
+    def _matched_count(page: Page, collection: Collection, rows: list[Any], request: QueryRequest) -> int:
+        """Count rows matching the validated filters inside one already gathered native-ordered prefix."""
+        if not request.where:
+            return len(rows)
+        if not collection.columns:
+            return 0
+        first_column = str(collection.columns[0].get("id") or "")
+        if not first_column:
+            return 0
+        probe_collection = replace(
+            collection,
+            rows=list(rows),
+            coverage={"seen": len(rows), "total": len(rows), "complete": True, "state": "loaded"},
+        )
+        probe_page = replace(page, collections=[probe_collection])
+        try:
+            result = run_query(probe_page, probe_collection.id, [first_column], list(request.where or []), [], [], [], None)
+        except QueryError:
+            return 0
+        return int(result.pre_limit_count or len(result.rows or []))
 
     def _probe_native_sort_controls(self, state: SurfaceState) -> list[dict[str, Any]]:
         adapter = self._adapter(state)
@@ -558,21 +607,28 @@ class QueryOperationsMixin:
         spec = self._native_sort_spec(request)
         if spec is None:
             return None
-        column, direction, desired_rows, required_rows, reason = spec
+        column, direction, desired_rows, required_rows, reason, filtered, explicit_limit = spec
         total = initial_collection.coverage.get("total")
         if isinstance(total, int) and total >= 0:
             desired_rows = min(desired_rows, total)
             required_rows = min(required_rows, total)
-        if required_rows < 1:
-            return None
         rows_per_page = max(1, len(initial_collection.rows))
-        pages_needed = math.ceil(desired_rows / rows_per_page)
-        if pages_needed > request.max_pages:
+        expected_pages = math.ceil(total / rows_per_page) if isinstance(total, int) and total > 0 else request.max_pages
+        if filtered:
+            # Matching rows may be sparse, so the required prefix length is unknowable. Scan in
+            # native order up to the caller's page/time bounds and stop early once the explicit
+            # match limit is satisfied.
+            scan_pages = min(expected_pages, request.max_pages)
+        else:
+            scan_pages = math.ceil(desired_rows / rows_per_page)
+            if scan_pages > request.max_pages or required_rows < 1:
+                return None
+        if scan_pages < 1:
             return None
         plan = self._native_sort_plan(initial_page, initial_collection, column, direction, state)
         if plan is None:
             return None
-        navigated = self._page_after_native_sort(state, plan, initial_collection, request, desired_rows, initial_page)
+        navigated = self._page_after_native_sort(state, plan, initial_collection, request, min(desired_rows, MAX_PAGE_SIZE), initial_page)
         if navigated is None:
             return None
         state, page, collection, plan = navigated
@@ -584,6 +640,12 @@ class QueryOperationsMixin:
             "pages": 1,
             "state": collection.coverage.get("state", "loaded"),
         }
+
+        matched_stop = None
+        if filtered and isinstance(explicit_limit, int):
+            def matched_stop(rows):  # type: ignore[no-redef]
+                return self._matched_count(page, collection, list(rows), request) >= required_rows
+
         if len(collection.rows) < desired_rows and hasattr(self._adapter(state), "fetch_static_collections"):
             indexed = static_catalog_population(
                 adapter=self._adapter(state),
@@ -593,7 +655,8 @@ class QueryOperationsMixin:
                 row_limit=desired_rows,
                 cache=self.static_population_cache,
                 time_budget_seconds=float(request.population_time_budget_seconds),
-                max_pages=pages_needed,
+                max_pages=scan_pages,
+                matched_stop=matched_stop,
             )
             if indexed is not None:
                 page, merged, coverage = indexed
@@ -602,8 +665,22 @@ class QueryOperationsMixin:
         rows_read = len(merged.rows)
         total = merged.coverage.get("total", coverage.get("total"))
         complete = bool(coverage.get("complete")) or (isinstance(total, int) and rows_read >= total)
-        query_sufficient = rows_read >= required_rows
-        expected_pages = coverage.get("pages_expected")
+        scan_stop = str(coverage.get("stop_reason") or "")
+        matched_rows = self._matched_count(page, merged, list(merged.rows), request) if filtered else rows_read
+        if filtered:
+            if isinstance(explicit_limit, int):
+                query_sufficient = complete or matched_rows >= required_rows
+            else:
+                # With no explicit N, the meaningful ranked answer under a budget is the returned
+                # best-first prefix. It is not population-complete, but every returned match is
+                # definitively ahead of every unscanned match in the requested ordering.
+                query_sufficient = complete or bool(matched_rows and scan_stop in {"time_budget", "page_bound", "matched_row_bound"})
+        else:
+            query_sufficient = required_rows > 0 and rows_read >= required_rows
+        best_first_definitive = bool(
+            filtered and matched_rows and not complete
+            and (query_sufficient or scan_stop in {"time_budget", "page_bound", "matched_row_bound"})
+        )
         if expected_pages is None and isinstance(total, int) and rows_per_page:
             expected_pages = math.ceil(total / rows_per_page)
         native = {
@@ -617,6 +694,18 @@ class QueryOperationsMixin:
             "rows_read": rows_read,
             "reason": reason,
         }
+        if filtered:
+            native["filtered"] = True
+            native["matched_rows_read"] = matched_rows
+        evidence = (
+            f"the site orders pages by {column} {direction}; read the first {rows_read} row(s) "
+            f"instead of scanning {total if isinstance(total, int) else 'the whole population'}"
+        )
+        if filtered:
+            evidence = (
+                f"the site orders pages by {column} {direction}; scanned {rows_read} row(s) best-first "
+                f"and found {matched_rows} matching row(s); returned matches precede all unscanned matches in that order"
+            )
         coverage.update({
             "seen": rows_read,
             "total": total,
@@ -624,22 +713,183 @@ class QueryOperationsMixin:
             "pages": coverage.get("pages", 1),
             "pages_expected": expected_pages,
             "state": coverage.get("state", "loaded"),
-            "stop_reason": "native_sort",
+            "stop_reason": "native_sort" if complete or (query_sufficient and not filtered) else scan_stop or "native_sort",
+            "scan_stop_reason": scan_stop,
             "population_scope": request.scope,
-            "end_evidence": (
-                f"the site orders pages by {column} {direction}; read the first {rows_read} row(s) "
-                f"instead of scanning {total if isinstance(total, int) else 'the whole population'}"
-            ),
+            "end_evidence": evidence,
             "query_sufficient": query_sufficient,
             "native_sort": native,
             "cache_reused": bool(coverage.get("cache_reused", False)),
         })
+        if best_first_definitive:
+            coverage["best_first_definitive"] = True
+            coverage["definitive_for"] = f"first {matched_rows} matched rows in {column} {direction} order"
         coverage = {key: value for key, value in coverage.items() if key != "_static_resume"}
         merged_coverage = dict(merged.coverage)
         merged_coverage.update({key: value for key, value in coverage.items() if key in {"seen", "total", "complete", "state"}})
         merged = replace(merged, coverage=merged_coverage, sort=f"{column} {direction}")
         page = replace(page, collections=[merged, *[item for item in page.collections if item.id != merged.id]])
         return page, merged, coverage
+
+    @staticmethod
+    def _static_source_page(item: dict[str, Any], fallback: Page) -> Page:
+        collections = [Collection.from_dict(raw) for raw in item.get("collections") or []]
+        url = str(item.get("finalUrl") or item.get("url") or "")
+        elements: list[Element] = []
+        pagination = item.get("pagination") if isinstance(item.get("pagination"), dict) else {}
+        next_url = str(pagination.get("next_url") or "")
+        if next_url:
+            elements.append(Element(1, "link", "Next", "pager", href=next_url))
+        return Page(
+            fallback.page_id,
+            url,
+            fallback.site,
+            str(item.get("title") or fallback.title),
+            fallback.viewport,
+            fallback.doc_size,
+            elements,
+            collections=collections,
+        )
+
+    def _read_rows_session_source(
+        self,
+        state: SurfaceState,
+        current_page: Page,
+        request: dict[str, Any],
+        cursor: str | None,
+        max_pages: int,
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """Read one uniquely remembered collection through its earlier static GET URL, without moving the tab."""
+        source = unique_collection_source(state, str(request.get("collection") or ""), current_url=current_page.url)
+        if source is None:
+            return None
+        adapter = self._adapter(state)
+        fetch = getattr(adapter, "fetch_static_collections", None)
+        if fetch is None:
+            return None
+        try:
+            fetched = fetch(state.id, [source["url"]], concurrency=1, max_rows=500)
+        except Exception:
+            return None
+        item = (fetched or [{}])[0]
+        if not item.get("ok"):
+            return None
+        static_page = self._static_source_page(item, current_page)
+        try:
+            collection_id, normalized = normalize_read_rows_plan(
+                static_page,
+                collection=request["collection"],
+                columns=request.get("columns"),
+                where=request.get("where"),
+                group_by=request.get("group_by"),
+                measures=request.get("measures"),
+                sort=request.get("sort"),
+                limit=request.get("limit"),
+                scope=request.get("scope"),
+                state=state,
+            )
+        except ServerError:
+            return None
+        collection = next((candidate for candidate in static_page.collections if candidate.id == collection_id), None)
+        if collection is None:
+            return None
+        source_columns = [str(part) for part in source.get("columns") or []]
+        fetched_columns = [str(column.get("id") or "") for column in collection.columns or []]
+        if source_columns and fetched_columns != source_columns:
+            return None
+        scope = str(normalized.get("scope") or "visible")
+        query_request = QueryRequest(
+            state.id,
+            collection_id,
+            normalized.get("columns"),
+            normalized.get("where"),
+            normalized.get("group_by"),
+            normalized.get("measures"),
+            normalized.get("sort"),
+            normalized.get("limit"),
+            scope,
+            cursor,
+            max_pages,
+            normalized.get("collection_match"),
+            sql=request.get("sql"),
+            subgoal=str(request.get("subgoal") or ""),
+            population_time_budget_seconds=float(request.get("population_time_budget_seconds", DEFAULT_POPULATION_TIME_BUDGET_SECONDS)),
+            detail=str(request.get("detail") or "compact"),
+            use_static_index=True,
+            static_max_pages=max_pages,
+            max_pages_explicit=True,
+            linked=request.get("linked"),
+        )
+        try:
+            self._validate_query_request(query_request)
+            validate_query_plan(
+                collection,
+                list(query_request.columns or []),
+                list(query_request.where or []),
+                list(query_request.group_by or []),
+                list(query_request.measures or []),
+                list(query_request.sort or []),
+                query_request.limit,
+            )
+        except Exception:
+            return None
+        canonical = canonical_query(
+            collection_id, query_request.columns, query_request.where, query_request.group_by,
+            query_request.measures, query_request.sort, query_request.limit, scope, query_request.sql,
+        )
+        try:
+            cursor_state = self.cursors.get(cursor, canonical=canonical, surface=state.id) if cursor else None
+        except ServerError:
+            return None
+        page = static_page
+        merged = collection
+        if scope == "traverse":
+            try:
+                indexed = static_catalog_population(
+                    adapter=adapter,
+                    surface=state.id,
+                    initial_page=static_page,
+                    initial_collection=collection,
+                    row_limit=DEFAULT_TRAVERSE_ROW_LIMIT,
+                    cache=self.static_population_cache,
+                    cursor_state=cursor_state,
+                    time_budget_seconds=float(query_request.population_time_budget_seconds),
+                    max_pages=max_pages,
+                )
+            except (AdapterError, ServerError):
+                indexed = None
+            if indexed is None:
+                return None
+            page, merged, traversal = indexed
+        else:
+            if cursor_state is not None:
+                return None
+            traversal = {
+                "seen": len(collection.rows),
+                "total": collection.coverage.get("total"),
+                "complete": bool(collection.coverage.get("complete", True)),
+                "pages": 1,
+                "state": collection.coverage.get("state", "loaded"),
+                "stop_reason": "scope_visible",
+                "population_scope": scope,
+                "end_evidence": "read from the remembered static document without navigating the visible page",
+                "cache_reused": False,
+            }
+        self._check_global_coverage(query_request, traversal)
+        data = self._sql_data(merged, traversal, query_request) if query_request.sql is not None else self._query_data(state, page, merged, traversal, query_request)
+        binding = self._binding_for_collection(merged, merged.rows, data.get("coverage") or traversal, query_request.subgoal)
+        if binding is not None:
+            data["binding"] = binding
+        visible_columns = {str(column) for column in query_request.columns} if query_request.columns else None
+        answer_format = self._answer_format_for_collection(merged, data, visible_columns)
+        if answer_format is not None:
+            data["answer_format"] = answer_format
+        data["source_url"] = str(item.get("finalUrl") or item.get("url") or source["url"])
+        data = _evidence_surfaces_before_rows(data)
+        next_cursor = self._continuation_cursor(state, query_request, canonical, merged, traversal, data)
+        if query_request.detail == "compact":
+            data = compact_query_data(data, page.url)
+        return self._envelope(state.id, state.revision, "query", data, next_cursor), normalized
 
     def _select_page_size(self, state: SurfaceState, page: Page, collection: Collection, value: str) -> bool:
         limiter = (collection.pager or {}).get("limiter") or {}
@@ -922,6 +1172,9 @@ class QueryOperationsMixin:
         data["scope"]["max_pages"] = request.max_pages
         data["scope"]["traverse_row_limit"] = DEFAULT_TRAVERSE_ROW_LIMIT
         data["population"] = population_info(merged, result, traversal)
+        duplicate_rows = _duplicate_row_groups(result.rows)
+        if duplicate_rows:
+            data["duplicate_rows"] = duplicate_rows
         links = self._result_links(page, merged, result.row_keys)
         if links:
             data["links"] = links

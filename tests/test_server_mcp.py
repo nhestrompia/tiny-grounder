@@ -398,6 +398,44 @@ def test_start_url_preload_does_not_block_mcp_initialize(fixture_server):
         client.close()
 
 
+def test_bench_ready_waits_for_start_url_load(tmp_path, fixture_server):
+    log = tmp_path / "bench.jsonl"
+    started_wall = time.time()
+    started = time.monotonic()
+    client = SyncMCP(extra_args=(
+        "--no-desktop", "--start-url", f"{fixture_server}/slow.html",
+        "--log", str(log), "--task-id", "fixture", "--goal", "fixture", "--check", "{}",
+    )).start()
+    elapsed = time.monotonic() - started
+    try:
+        assert elapsed >= 0.8
+    finally:
+        client.close()
+    events = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+    ready = next(item for item in events if item.get("type") == "ready")
+    assert ready["wall_time"] - started_wall >= 0.8
+
+
+def test_wait_for_startup_open_is_bounded_and_does_not_raise_errors():
+    from concurrent.futures import ThreadPoolExecutor
+
+    from grounder_tool.server.mcp_app import wait_for_startup_open
+
+    pool = ThreadPoolExecutor(max_workers=2)
+    try:
+        release = threading.Event()
+        future = pool.submit(release.wait)
+        started = time.monotonic()
+        assert wait_for_startup_open({"future": future}, timeout=0.05) is False
+        assert time.monotonic() - started < 0.5
+        release.set()
+
+        failing = pool.submit(lambda: (_ for _ in ()).throw(ValueError("boom")))
+        assert wait_for_startup_open({"future": failing}, timeout=1) is True
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
 def test_start_url_failure_is_structured_on_first_surface_call():
     client = SyncMCP(extra_args=("--no-desktop", "--start-url", "ftp://example.invalid/")).start()
     try:

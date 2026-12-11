@@ -43,15 +43,18 @@ from grounder_tool.server.web import WebAdapter
 from grounder_tool.server.visual import ImageToolResult
 
 INSTRUCTIONS = (
-    "Start with snapshot. Prefer visible links/paths over guessed URLs; missing pages return status=http_error. "
-    "view={'sort':{'field':'Price','direction':'desc'},'filters':[...]} applies view state; if no control fits, edit a filter URL seen on the site, never invent one. "
-    "Open/act receipts are current: use first_rows, refs, fields, view state and next; re-snapshot only for stale refs/missing data. "
-    "find(text) greps controls, navigation and rows; prefer its exact next_call. "
-    "act takes one action or up to 16 batched actions. "
-    "Use read_rows for rows or one read-only SELECT. If coverage is incomplete and all rows are needed, rerun with scope='traverse'. Ranked retrieval: sort='-price' or [{'field':'price','direction':'desc'}] plus limit; ranked/limited reads use native site sort, else traverse. Plain reads stay visible. "
-    "Control refs clickable by default; operations contain only non-default actions. read_rows detail=\"full\" adds diagnostics. "
-    "Finish with the done tool (the host may prefix its name) using result={\"answered\": value}; other tags are completed, blocked and not_found; for navigate/reach-a-page tasks pass check=true."
+    "Start with snapshot. Prefer visible links over guessed URLs. "
+    "Use view={'sort':...,'filters':[...]} for view state; if no control fits, edit a filter URL on the page, never invent one. "
+    "Receipts are current: use first_rows, refs, fields, view state and next; re-snapshot only for stale refs/missing data. "
+    "find(text) greps controls, navigation and rows; prefer next_call. act accepts one or up to 16 batched actions. "
+    "Use read_rows for rows or one read-only SELECT. If all rows are needed and coverage is incomplete, rerun with scope='traverse'. "
+    "Ranked retrieval: sort='-price' plus limit; ranked/limited reads use native site sort, else traverse. Plain reads stay visible. "
+    "Operations omit default actions. read_rows detail=\"full\" adds diagnostics. "
+    "To show/open/view a page, report or filtered list, the displayed page is the outcome: finish on screen without transcribing its data; for values, return them. "
+    "Reload same URL with {'url':URL,'reload':true}. "
+    "Finish with the done tool (the host may prefix its name) using result={\"answered\": value}; tags completed, blocked, not_found; navigation outcomes pass check=true."
 )
+
 
 _OMITTED = object()
 DONE_DESCRIPTION = "Finish with result tagged exactly once: {'answered': value}, {'completed': true}, {'blocked': reason}, or {'not_found': reason}. Set check=true to self-check once."
@@ -616,6 +619,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
+def wait_for_startup_open(startup_open: dict[str, Any], timeout: float = 60.0) -> bool:
+    """Bench mode only: make the ready clock mean the start page has finished its open attempt."""
+    future = startup_open.get("future") if isinstance(startup_open, dict) else None
+    if future is None:
+        return True
+    try:
+        future.result(timeout=timeout)
+    except Exception:
+        # The ordinary startup_error path owns the structured error; readiness must still be bounded.
+        pass
+    return bool(future.done())
+
+
 def install_browser() -> int:
     """Install the Chromium runtime used by Playwright (never Google Chrome)."""
     return subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"], check=False).returncode
@@ -705,6 +721,7 @@ def main(argv: list[str] | None = None) -> int:
     mcp, pool = build_mcp(core, recorder=recorder, default_done_schema=args.answer_schema, compat_v1=args.compat_v1,
                           profile=args.profile, context_enabled=args.goal_context == "on", startup_open=startup_open, pool=pool)
     if recorder is not None:
+        wait_for_startup_open(startup_open)
         recorder.ready()
 
     closed = False

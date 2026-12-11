@@ -251,3 +251,114 @@ def test_sorted_fallback_time_budget_returns_honest_partial_coverage(monkeypatch
     assert coverage.get("query_sufficient") is not True
     assert any("not a definitive population winner" in item for item in out["data"]["warnings"])
     core.close()
+
+
+class PagedNativeSortAdapter(NativeSortAdapter):
+    def __init__(self, page: Page, sorted_page: Page) -> None:
+        super().__init__(page, sorted_page)
+        self.fetch_calls: list[list[str]] = []
+
+    def fetch_static_collections(self, surface, urls, **kwargs):
+        self.fetch_calls.append(list(urls))
+        rows_by_page = {
+            1: [row("p1a", "Ordinary high", 60), row("p1b", "Other high", 50)],
+            2: [row("p2a", "Match high", 40), row("p2b", "Ordinary middle", 30)],
+            3: [row("p3a", "Match low", 20), row("p3b", "Ordinary low", 10)],
+        }
+        out = []
+        for url in urls:
+            page_no = int(url.rsplit("p=", 1)[1].split("&", 1)[0]) if "p=" in url else 1
+            collection = Collection(
+                "cards-1", "cards", "Products",
+                [{"id": "title", "label": "Title"}, {"id": "price", "label": "Price"}],
+                rows_by_page[page_no],
+                {"seen": 2, "total": 6, "complete": False},
+            ).to_dict()
+            collection.pop("pager", None)
+            pagination = {"next_url": "https://shop.test/cat?p=2&product_list_order=price&product_list_dir=desc", "total": 6} if page_no == 1 else {}
+            out.append({"url": url, "finalUrl": url, "ok": True, "collections": [collection], "pagination": pagination})
+        return out
+
+
+def paged_native_sort_core() -> tuple[GrounderCore, PagedNativeSortAdapter, str]:
+    sorted_url = "https://shop.test/cat?product_list_order=price&product_list_dir=desc"
+    initial = catalog_page("https://shop.test/cat", [row("u1", "Ordinary low", 10), row("u2", "Ordinary high", 60)], total=6)
+    sorted_page = catalog_page(
+        sorted_url,
+        [row("p1a", "Ordinary high", 60), row("p1b", "Other high", 50)],
+        sort_value="price", descending_control=False, total=6,
+    )
+    sorted_page.elements[0].href = "/cat?p=2&product_list_order=price&product_list_dir=desc"
+    adapter = PagedNativeSortAdapter(initial, sorted_page)
+    return GrounderCore(adapter), adapter, sorted_url
+
+
+def test_filtered_native_sort_stops_after_enough_matching_rows(monkeypatch):
+    import grounder_tool.server.static_population as static_population
+
+    monkeypatch.setattr(static_population, "STATIC_POPULATION_BATCH_SIZE", 1)
+    monkeypatch.setattr(static_population, "STATIC_POPULATION_PROBE_BATCH_SIZE", 1)
+    core, adapter, sorted_url = paged_native_sort_core()
+    out = core.read_rows(
+        "Products", columns=["title", "price"], where=["title", "contains", "match"],
+        sort="-price", limit=1, scope="traverse", detail="full",
+    )
+    assert "error" not in out, out
+    assert adapter.open_targets == []
+    assert adapter.fetch_calls == [
+        [sorted_url],
+        ["https://shop.test/cat?product_list_order=price&product_list_dir=desc&p=2"],
+    ]
+    assert [item[0] for item in out["data"]["rows"]] == ["Match high"]
+    coverage = out["data"]["coverage"]
+    assert coverage["query_sufficient"] is True
+    assert coverage["native_sort"]["filtered"] is True
+    assert coverage["native_sort"]["matched_rows_read"] == 1
+    assert coverage["best_first_definitive"] is True
+    assert out["data"]["answerability"]["definitive"] is True
+    core.close()
+
+
+def test_filtered_native_sort_time_budget_marks_best_first_prefix(monkeypatch):
+    import grounder_tool.server.static_population as static_population
+
+    monkeypatch.setattr(static_population, "STATIC_POPULATION_BATCH_SIZE", 1)
+    monkeypatch.setattr(static_population, "STATIC_POPULATION_PROBE_BATCH_SIZE", 1)
+
+    core, adapter, _sorted_url = paged_native_sort_core()
+    original_fetch = adapter.fetch_static_collections
+
+    def slow_fetch(surface, urls, **kwargs):
+        time.sleep(0.5)
+        return original_fetch(surface, urls, **kwargs)
+
+    adapter.fetch_static_collections = slow_fetch
+    out = core.read_rows(
+        "Products", columns=["title", "price"], where=["title", "contains", "match"],
+        sort="-price", scope="traverse", population_time_budget_seconds=1, detail="full",
+    )
+    assert "error" not in out, out
+    assert [item[0] for item in out["data"]["rows"]] == ["Match high"]
+    coverage = out["data"]["coverage"]
+    assert coverage["complete"] is False
+    assert coverage["scan_stop_reason"] == "time_budget"
+    assert coverage["query_sufficient"] is True
+    assert coverage["best_first_definitive"] is True
+    assert coverage["definitive_for"] == "first 1 matched rows in price desc order"
+    assert out["data"]["answerability"]["definitive"] is True
+    core.close()
+
+
+def test_identical_projected_rows_are_annotated_without_dropping_rows():
+    page = catalog_page(
+        "https://shop.test/cat",
+        [row("a", "Same", 10), row("b", "Same", 10), row("c", "Other", 12)],
+        total=3, complete=True, pager=False,
+    )
+    core = GrounderCore(NativeSortAdapter(page))
+    out = core.read_rows("Products", columns=["title", "price"])
+    assert "error" not in out, out
+    assert out["data"]["row_count"] == 3
+    assert len(out["data"]["rows"]) == 3
+    assert out["data"]["duplicate_rows"] == [[0, 1]]
+    core.close()

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from grounder.records import Element, Page
-from grounder_tool.server.find_text import find_text_data
+from grounder_tool.server.find_text import find_text_data, text_matches
 from grounder_tool.server.refs import SurfaceState
 
 
@@ -29,3 +29,13 @@ def test_find_suppresses_zero_similarity_menu_fallback_noise():
     out = find_text_data(SurfaceState("web-1", "web", "web"), nav_page(), "refund policy", 5)
     assert all(match["score"] >= 12 for match in out["matches"])
     assert not [match for match in out["matches"] if match["type"] == "navigation" and match["score"] <= 8]
+
+
+def test_text_matches_split_compounds_and_simple_inflections_after_exact_matches():
+    passages = text_matches("A 12-pair set is available\nThese pairs are exact", "pairs", limit=3)
+    assert len(passages) == 2
+    assert "These pairs" in passages[0]["text"]
+    assert "12-pair" in passages[1]["text"]
+
+    slides = text_matches("The two slides ship separately", "slide", limit=2)
+    assert slides and "slides" in slides[0]["text"]
