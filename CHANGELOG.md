@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0b2 - 2026-12-11
+
 - Chromium downloads itself on first use, so adding the MCP server is the only install step. A slow download returns a retryable `browser_downloading` error; `TINY_GROUNDER_SKIP_BROWSER_DOWNLOAD=1` turns it off.
 - `act` takes `action` (one op object) or `actions` (an ordered batch of 1 to 16); passing both or neither returns a no-dispatch error with copyable retry calls. Tool schemas are flattened so OpenAPI-style clients (Gemini) accept them.
 - `done` requires a tagged `result` (`answered`, `completed`, `blocked` or `not_found`); the legacy `answer` argument remains only in the v1 compatibility profile.

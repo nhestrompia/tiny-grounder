@@ -1,6 +1,6 @@
 [project]
 name = "tiny-grounder"
-version = "0.1.0b1"
+version = "0.1.0b2"
 license = "MIT"
 readme = "README.md"
 description = "Structured, low-token browser and table tools for MCP agents."
