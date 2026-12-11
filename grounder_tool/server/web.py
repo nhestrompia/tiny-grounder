@@ -16,6 +16,13 @@ from urllib.parse import urlparse
 from grounder.extract.web import EXTRACTOR_INIT_JS, extract_page_sync
 from grounder.records import Page
 from grounder_tool.server.adapter import AdapterError
+from grounder_tool.server.browser_install import (
+    MANUAL_COMMAND,
+    BrowserInstaller,
+    download_disabled,
+    is_missing_browser,
+    is_missing_system_libraries,
+)
 from grounder_tool.server.safety import SafetyPolicy
 from grounder_tool.server.netlog import NetLog
 from grounder_tool.server.web_js import META_JS, NODE_PROBE_JS, NODE_STATE_JS, STATIC_LINKED_TEXT_JS, STATIC_PARSE_COLLECTIONS_JS
@@ -248,6 +255,7 @@ class WebAdapter:
         self._next_surface = 1
         self.active_surface = ""
         self._static_user_agent = ""
+        self.browser_installer = BrowserInstaller(headless)
 
     # ---- lifecycle and surfaces -----------------------------------------------------
 
@@ -257,7 +265,7 @@ class WebAdapter:
         _playwright_api()
         self._playwright = sync_playwright().start()
         try:
-            self._browser = self._playwright.chromium.launch(headless=self.headless)
+            self._browser = self._launch_browser()
             kwargs: dict[str, Any] = {"viewport": VIEWPORT}
             if self.storage_state:
                 kwargs["storage_state"] = self.storage_state
@@ -269,6 +277,37 @@ class WebAdapter:
         except BaseException:
             self.close()
             raise
+
+    def _launch_browser(self):
+        try:
+            return self._playwright.chromium.launch(headless=self.headless)
+        except PlaywrightError as exc:
+            message = str(exc)
+            if is_missing_system_libraries(message):
+                raise AdapterError(
+                    "browser_unavailable",
+                    "Chromium cannot start because system libraries are missing. "
+                    "Ask the user to run: sudo uvx playwright install-deps chromium",
+                ) from exc
+            if not is_missing_browser(message):
+                raise
+        if download_disabled():
+            raise AdapterError(
+                "browser_unavailable",
+                f"Chromium is not installed and automatic download is turned off. Ask the user to run: {MANUAL_COMMAND}",
+            )
+        if not self.browser_installer.wait():
+            raise AdapterError(
+                "browser_downloading",
+                "Chromium is being downloaded (first run only). Call the same tool again in about 20 seconds.",
+            )
+        if self.browser_installer.error:
+            raise AdapterError(
+                "browser_unavailable",
+                f"Chromium could not be downloaded: {self.browser_installer.error}. "
+                f"Ask the user to check their connection and run: {MANUAL_COMMAND}",
+            )
+        return self._playwright.chromium.launch(headless=self.headless)
 
     def close(self) -> None:
         if self._browser is not None:

@@ -1560,7 +1560,7 @@ wheels = [
 
 [[package]]
 name = "tiny-grounder"
-version = "0.1.0b1"
+version = "0.1.0b2"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },
@@ -1660,10 +1660,10 @@ requires-dist = [
     { name = "onnxruntime", marker = "extra == 'train'", specifier = ">=1.18" },
     { name = "pillow", specifier = ">=11" },
     { name = "pillow", marker = "extra == 'demo'", specifier = ">=11" },
-    { name = "playwright", specifier = ">=1.45" },
-    { name = "playwright", marker = "extra == 'demo'", specifier = ">=1.45" },
-    { name = "playwright", marker = "extra == 'tool'", specifier = ">=1.45" },
-    { name = "playwright", marker = "extra == 'train'", specifier = ">=1.45" },
+    { name = "playwright", specifier = ">=1.50" },
+    { name = "playwright", marker = "extra == 'demo'", specifier = ">=1.50" },
+    { name = "playwright", marker = "extra == 'tool'", specifier = ">=1.50" },
+    { name = "playwright", marker = "extra == 'train'", specifier = ">=1.50" },
     { name = "pyarrow", marker = "extra == 'datasets-convert'", specifier = ">=15" },
     { name = "pywinauto", marker = "sys_platform == 'win32' and extra == 'windows'", specifier = ">=0.6.8" },
     { name = "pyyaml", marker = "extra == 'demo'", specifier = ">=6" },
