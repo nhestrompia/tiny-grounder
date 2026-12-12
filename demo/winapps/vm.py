@@ -175,27 +175,23 @@ def write_job_files(vm: VMConfig, job: str, spec: dict[str, Any]) -> str:
         job_json = tmp / "job.json"
         job_json.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
         put(vm, job_json, jobdir.replace("\\", "/") + "/job.json", 20)
-        python = spec.get("python", PYTHON_CANDIDATES[0])
-        bat = (
-            "@echo off\r\nsetlocal\r\n"
-            f"\"{python}\" \"{REMOTE_BENCH}\\job_entry.py\" \"{jobdir}\\job.json\" "
-            f"> \"{jobdir}\\stdout.txt\" 2> \"{jobdir}\\stderr.txt\"\r\n"
-            f"echo %ERRORLEVEL% > \"{jobdir}\\exit.txt\"\r\n"
-            f"echo done > \"{jobdir}\\done.txt\"\r\n"
-        )
-        job_bat = tmp / "job.cmd"
-        job_bat.write_text(bat, encoding="ascii")
-        put(vm, job_bat, jobdir.replace("\\", "/") + "/job.cmd", 20)
     return jobdir
 
 
 def schedule_job(vm: VMConfig, job: str, jobdir: str) -> None:
     digest = hashlib.sha1(job.encode("utf-8")).hexdigest()[:8]
     task = "tg-winbench-" + safe_job_name(job)[:31].rstrip("-.") + "-" + digest
-    command = jobdir + r"\job.cmd"
+    pythonw = PYTHON_CANDIDATES[0].replace("python.exe", "pythonw.exe")
+    arguments = "\"" + rf"{REMOTE_BENCH}\job_entry.py" + "\" \"" + jobdir + r"\job.json" + "\""
+    quoted_task = ps_quote(task)
+    quoted_pythonw = ps_quote(pythonw)
+    quoted_arguments = ps_quote(arguments)
+    quoted_user = ps_quote(vm.user)
     script = (
-        f"& schtasks.exe /create /tn {ps_quote(task)} /tr {ps_quote(command)} /sc once /st 23:59 /it /f | Out-Null; "
-        f"& schtasks.exe /run /tn {ps_quote(task)} | Out-Null"
+        f"$action = New-ScheduledTaskAction -Execute {quoted_pythonw} -Argument {quoted_arguments}; "
+        f"$principal = New-ScheduledTaskPrincipal -UserId {quoted_user} -LogonType Interactive; "
+        f"Register-ScheduledTask -TaskName {quoted_task} -Action $action -Principal $principal -Force -ErrorAction Stop | Out-Null; "
+        f"Start-ScheduledTask -TaskName {quoted_task} -ErrorAction Stop"
     )
     proc = remote_ps(vm, script, 20)
     if proc.returncode:
