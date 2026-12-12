@@ -108,6 +108,18 @@ def focus_window_title(title_re: str) -> bool:
     window = wait_window(title_re, 3)
     if window is None:
         return False
+    try:
+        import win32gui
+
+        handle = int(window.element_info.handle)
+        if win32gui.IsIconic(handle):
+            win32gui.ShowWindow(handle, 9)  # SW_RESTORE
+        else:
+            win32gui.ShowWindow(handle, 5)  # SW_SHOW
+        win32gui.BringWindowToTop(handle)
+        win32gui.SetForegroundWindow(handle)
+    except Exception:
+        pass
     for method in ("set_focus", "restore"):
         try:
             getattr(window, method)()
@@ -217,8 +229,12 @@ def reset_json_key(path: Path, key: str) -> None:
 
 def reset_application_state(task: dict[str, Any]) -> None:
     checker = str(task.get("checker", ""))
-    if checker in {"file_exact", "file_unchanged"} and str(task.get("launch_app", "")) != "notepadpp":
-        reset_notepad_session()
+    if checker in {"file_exact", "file_unchanged"}:
+        if str(task.get("launch_app", "")) == "notepadpp":
+            remove_tree_or_file(Path(NPP_EXE).with_name("session.xml"))
+            remove_tree_or_file(Path(NPP_EXE).with_name("session.xml.inCaseOfCorruption.bak"))
+        else:
+            reset_notepad_session()
     elif checker == "vscode_setting":
         remove_tree_or_file(SCRATCH / "vscode-profile")
     elif checker == "terminal_setting":

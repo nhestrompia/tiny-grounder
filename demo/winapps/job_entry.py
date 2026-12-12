@@ -29,7 +29,7 @@ def main() -> int:
             command = [str(part) for part in spec["command"]]
             env = os.environ.copy()
             env.update({str(key): str(value) for key, value in spec.get("env", {}).items()})
-            proc = subprocess.run(command, cwd=spec.get("cwd") or None, env=env, check=False, stdout=stdout, stderr=stderr)
+            proc = subprocess.run(command, cwd=spec.get("cwd") or None, env=env, check=False, stdout=stdout, stderr=stderr, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             code = int(proc.returncode)
         except Exception:
             stderr.write((traceback.format_exc() + "\n").encode("utf-8", errors="replace"))
