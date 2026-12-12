@@ -587,7 +587,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         backing = by_id.get(edge.element_id)
         order = order_by_id.get(edge.element_id, after_elements + edge_index)
         score = element_scores.get(edge.element_id, Relevance()) if backing is not None and backing.text == edge.label else edge_score_by_index.get(edge_index, Relevance())
-        attention = _attention(backing)
+        attention = _attention(backing) + (2 if edge.kind == "tab" else 0)
         current = _current_signal(backing, edge.kind)
         candidate = _Candidate(
             _priority(score.tier, score.bm25, attention, 1, current, order, 1),

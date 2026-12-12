@@ -420,3 +420,31 @@ def test_incremental_rebuild_restores_accepted_collection_fields_and_sample_rows
     packed = incremental["collections"][0]
     assert packed["fields"]
     assert packed["sample_row"] is not None
+
+
+def test_desktop_tabs_survive_compact_budget_with_active_form_controls():
+    elements = [
+        Element(id=index, role="textbox" if index < 5 else "button", text=f"Control {index}", tag="edit" if index < 5 else "button", node_id=f"control-{index}", active_region=True)
+        for index in range(30)
+    ]
+    elements.extend([
+        Element(id=100, role="menuitem", text="Fixture", tag="menuitem", node_id="menu-fixture"),
+        Element(id=101, role="tab", text="General", tag="tabitem", node_id="tab-general", selected=True),
+        Element(id=102, role="tab", text="Advanced", tag="tabitem", node_id="tab-advanced", selected=False),
+    ])
+    collections = [
+        Collection(
+            id=f"collection-{index}", kind="list", label=f"Rows {index}",
+            columns=[{"id": "name", "label": "Name"}],
+            rows=[Row(key=str(row), cells=[Cell(column="name", text=f"row {row}")]) for row in range(50)],
+            coverage={"seen": 50, "total": 50, "complete": True},
+        )
+        for index in range(2)
+    ]
+    page = Page(
+        page_id="tabs", url="uia://Fixture", site="Fixture", title="Fixture",
+        viewport=[700, 700], doc_size=[700, 700], elements=elements, collections=collections,
+    )
+    data = snapshot_data(SurfaceState("uia-tabs", "uia", "desktop.window", revision=1), page, budget=500)
+    labels = {item.get("label") for item in data.get("navigation", [])}
+    assert {"General", "Advanced"} <= labels
