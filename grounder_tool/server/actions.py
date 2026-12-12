@@ -10,9 +10,9 @@ from grounder_tool.server.errors import ServerError
 # rewritten to `type` before validation. `hover` is public only where the adapter declares it.
 ACTION_KEYS = {
     "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
-    "key", "back", "scroll", "click_at", "hover",
+    "key", "back", "scroll", "click_at", "hover", "drag",
 }
-REF_ACTION_KEYS = {"click", "type", "select_option", "set_checked", "select", "expand", "hover"}
+REF_ACTION_KEYS = {"click", "type", "select_option", "set_checked", "select", "expand", "hover", "drag"}
 ALIAS_OPERATION_KEYS = {"input", "press"}
 
 # The public discriminated union. Host-only safety modifiers are explicit rather than invisible pass-throughs.
@@ -31,6 +31,7 @@ ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "scroll": {},
     "click_at": {"x": (int, float), "y": (int, float)},
     "hover": {"ref": (str,)},
+    "drag": {"ref": (str,), "to_ref": (str,)},
 }
 
 ACTION_OPTIONAL_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
@@ -39,6 +40,7 @@ ACTION_OPTIONAL_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "key": {"ref": (str,)},
     "scroll": {"ref": (str,), "direction": (str,), "pages": (int, float)},
     "click_at": {},
+    "drag": {},
 }
 HOST_SAFETY_KEYS: dict[str, tuple[type, ...]] = {
     "target_app": (str,),
@@ -62,6 +64,7 @@ ACTION_EXAMPLES = {
     "scroll": '{"type":"scroll","direction":"down","pages":1} or {"type":"scroll","ref":"<ref>","direction":"down","pages":1}',
     "click_at": '{"type":"click_at","x":100,"y":200}',
     "hover": '{"type":"hover","ref":"<ref>"}',
+    "drag": '{"type":"drag","ref":"<source ref>","to_ref":"<target ref>"}',
 }
 
 

@@ -665,6 +665,16 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 spec = dict(spec)
                 spec["ref"] = ref_for_element(state, target_element)
                 spec["re_resolved"] = True
+            if spec.get("op") == "drag":
+                _drop_element, _drop_resolution, drop_node = validate_ref(
+                    state,
+                    adapter,
+                    str(spec["to_ref"]),
+                    lambda stale: self._stale_recovery(state, stale),
+                    strict=strict_refs,
+                )
+                spec = dict(spec)
+                spec["_to_node_id"] = drop_node
         elif spec["op"] in REF_ACTION_KEYS and not (spec["op"] == "type" and isinstance(adapter, DesktopAdapter)):
             raise ServerError("invalid_argument", f"{spec['op']} requires a ref")
         return spec, node, resolution

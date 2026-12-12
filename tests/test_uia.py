@@ -261,6 +261,32 @@ def test_uia_click_falls_back_to_element_input_when_invoke_is_absent():
     assert log == ["element click"]
 
 
+def test_uia_drag_uses_element_frames():
+    from grounder_tool.server.uia import perform_uia_action
+
+    log = []
+
+    class Rect:
+        def __init__(self, left, top):
+            self.left, self.top = left, top
+            self.right, self.bottom = left + 20, top + 20
+
+    class DragControl:
+        def __init__(self, left, top):
+            self.rect = Rect(left, top)
+
+        def rectangle(self):
+            return self.rect
+
+        def drag_mouse_input(self, dst, absolute=True):
+            log.append((dst, absolute))
+
+    source, target = DragControl(10, 20), DragControl(110, 120)
+    result = perform_uia_action(FakeWindow(log), source, {"op": "drag"}, target_control=target)
+    assert result["method"] == "SendInput element drag"
+    assert log == [((120, 130), True)]
+
+
 def test_validate_live_node_rechecks_identity_and_bounds():
     import pytest
 

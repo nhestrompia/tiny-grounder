@@ -63,7 +63,7 @@ ACTION_DESCRIPTION = (
 )
 ACTION_OPERATIONS = [
     "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
-    "key", "back", "scroll", "click_at", "hover",
+    "key", "back", "scroll", "click_at", "hover", "drag",
 ]
 ACTION_PROPERTIES = {
     "op": {"type": "string", "enum": ACTION_OPERATIONS},
@@ -92,12 +92,13 @@ ACTION_PROPERTIES = {
     "pages": {"type": "number"},
     "x": {"type": "number"},
     "y": {"type": "number"},
+    "to_ref": {"type": "string"},
 }
 ACTION_OPERATION_PROPERTIES = {
     "click": {"ref"}, "type": {"ref", "text", "replace", "submit"}, "fill": {"fields"},
     "select_option": {"ref", "values"}, "set_checked": {"ref", "checked"}, "select": {"ref"},
     "expand": {"ref", "expanded"}, "menu": {"path"}, "focus": {"ref"}, "key": {"ref", "chord"},
-    "back": set(), "scroll": {"ref", "direction", "pages"}, "click_at": {"x", "y"}, "hover": {"ref"},
+    "back": set(), "scroll": {"ref", "direction", "pages"}, "click_at": {"x", "y"}, "hover": {"ref"}, "drag": {"ref", "to_ref"},
 }
 
 
@@ -495,7 +496,7 @@ def build_mcp(
                     op for op in ACTION_OPERATIONS
                     if any(
                         getattr(adapter, "capabilities", {}).get(op)
-                        and (op != "click_at" or isinstance(adapter, DesktopAdapter))
+                        and (op not in {"click_at", "drag"} or isinstance(adapter, DesktopAdapter))
                         for adapter in core.adapters.values()
                     )
                 ]

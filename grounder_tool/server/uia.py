@@ -63,6 +63,7 @@ UIA_CAPABILITIES: dict[str, bool] = {
     "back": False,
     "scroll": True,
     "click_at": False,
+    "drag": True,
     "wait": True,
     "modal_ownership": False,
     "window_switch": True,
@@ -509,7 +510,46 @@ def _perform_uia_scroll(window: Any, control: Any | None, action: dict[str, Any]
     raise AdapterError("not_actionable", "the target does not expose the UIA Scroll pattern")
 
 
-def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any], element: Element | None = None) -> dict[str, Any]:
+def _control_center(control: Any) -> tuple[int, int] | None:
+    try:
+        rect = control.rectangle()
+        if int(rect.right) <= int(rect.left) or int(rect.bottom) <= int(rect.top):
+            return None
+        return int((rect.left + rect.right) / 2), int((rect.top + rect.bottom) / 2)
+    except Exception:
+        return None
+
+
+def _perform_uia_drag(control: Any, target_control: Any) -> dict[str, Any]:
+    """Drag one validated element onto another using real mouse movement."""
+    source = _control_center(control)
+    target = _control_center(target_control)
+    if source is None or target is None:
+        raise AdapterError("invalid_bounds", "the drag source or target did not produce a visible frame")
+    try:
+        control.drag_mouse_input(dst=target, absolute=True)
+        return {"method": "SendInput element drag"}
+    except AttributeError:
+        pass
+    except Exception as exc:
+        raise AdapterError("action_failed", str(exc)) from exc
+    try:
+        from pywinauto import mouse
+
+        mouse.press(coords=source)
+        steps = 8
+        for index in range(1, steps + 1):
+            x = round(source[0] + (target[0] - source[0]) * index / steps)
+            y = round(source[1] + (target[1] - source[1]) * index / steps)
+            mouse.move(coords=(x, y))
+            time.sleep(0.025)
+        mouse.release(coords=target)
+        return {"method": "SendInput element drag"}
+    except Exception as exc:
+        raise AdapterError("action_failed", str(exc)) from exc
+
+
+def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any], element: Element | None = None, target_control: Any | None = None) -> dict[str, Any]:
     """Dispatch one validated action through UIA control patterns on duck-typed pywinauto wrappers."""
     op = str(action.get("op", ""))
 
@@ -530,6 +570,11 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             if fallback is not None:
                 return fallback
             raise
+
+    if op == "drag":
+        if control is None or target_control is None:
+            raise AdapterError("invalid_argument", "drag requires source and target node references")
+        return _perform_uia_drag(control, target_control)
 
     if op == "type":
         if control is None:
@@ -1605,11 +1650,17 @@ class UIAutomationAdapter(DesktopAdapter):
                 if element is not None:
                     validate_live_node(located.node, element)
                 control = located.control
+        target_control = None
+        if op == "drag":
+            target_node_id = str(action.get("_to_node_id") or "")
+            if not target_node_id:
+                raise AdapterError("invalid_argument", "drag requires a target node reference")
+            target_control = locate_uia_control(window, target_node_id, cached_elements=getattr(self, "_last_uia_elements", {}).get(canonical)).control
         before_page = self._last_pages.get(canonical)
         before = {"title": before_page.title if before_page else window.window_text(), "url": before_page.url if before_page else ""}
         try:
             action_window = self._activation_window_for(window) if op == "focus" else window
-            result = self._click_at(window, canonical, action) if op == "click_at" else perform_uia_action(action_window, control, action, element)
+            result = self._click_at(window, canonical, action) if op == "click_at" else perform_uia_action(action_window, control, action, element, target_control)
             if action.get("discard_created_document") is True:
                 self.created_documents.discard(str(info.get("app", "")), str(info.get("title") or info.get("window_title") or ""))
         except AdapterError:
