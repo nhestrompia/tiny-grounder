@@ -681,3 +681,255 @@ def test_uia_surface_enumeration_does_not_construct_uia_wrappers(monkeypatch):
     second = adapter._window_for("uia-101")
     assert first is second
     assert constructions == [101]
+
+
+def test_hosted_frame_core_pair_prefers_content_projection_and_marks_it_active(monkeypatch):
+    import sys
+    import types
+
+    import grounder_tool.server.uia as server_uia
+
+    frame, core = 101, 202
+    frame_pid, core_pid = 10, 20
+
+    def enum_windows(callback, extra):
+        for hwnd in (frame, core):
+            callback(hwnd, extra)
+
+    fake_gui = types.SimpleNamespace(
+        EnumWindows=enum_windows,
+        IsWindowVisible=lambda hwnd: True,
+        GetWindowText=lambda hwnd: "Settings",
+        GetClassName=lambda hwnd: {frame: "ApplicationFrameWindow", core: "Windows.UI.Core.CoreWindow"}[hwnd],
+        GetWindowRect=lambda hwnd: (0, 0, 400, 300) if hwnd == frame else (8, 8, 392, 292),
+        GetForegroundWindow=lambda: frame,
+    )
+    fake_process = types.SimpleNamespace(
+        GetWindowThreadProcessId=lambda hwnd: (0, {frame: frame_pid, core: core_pid}[hwnd]),
+        GetModuleFileNameEx=lambda process, module: {
+            frame_pid: r"C:\Windows\System32\ApplicationFrameHost.exe",
+            core_pid: r"C:\Windows\ImmersiveControlPanel\SystemSettings.exe",
+        }[process],
+    )
+    fake_api = types.SimpleNamespace(OpenProcess=lambda access, inherit, pid: pid, CloseHandle=lambda process: None)
+    monkeypatch.setitem(sys.modules, "win32gui", fake_gui)
+    monkeypatch.setitem(sys.modules, "win32process", fake_process)
+    monkeypatch.setitem(sys.modules, "win32api", fake_api)
+
+    class ElementInfo:
+        def __init__(self, hwnd):
+            self.handle = hwnd
+
+    class Wrapper:
+        def __init__(self, element_info):
+            self.element_info = element_info
+            self.handle = element_info.handle
+
+    uiawrapper = types.ModuleType("pywinauto.controls.uiawrapper")
+    uiawrapper.UIAWrapper = Wrapper
+    element_info_module = types.ModuleType("pywinauto.uia_element_info")
+    element_info_module.UIAElementInfo = ElementInfo
+    monkeypatch.setitem(sys.modules, "pywinauto.controls.uiawrapper", uiawrapper)
+    monkeypatch.setitem(sys.modules, "pywinauto.uia_element_info", element_info_module)
+
+    adapter = object.__new__(server_uia.UIAutomationAdapter)
+    adapter._surfaces = {}
+    adapter._last_pages = {}
+    adapter._last_uia_elements = {}
+    adapter._window_wrappers = {}
+    adapter._surface_metadata = {}
+    adapter._surface_replacements = {}
+    adapter._process_metadata_cache = {}
+    adapter.declared_apps = set()
+
+    surfaces = {item["id"]: item for item in adapter.surfaces()}
+    assert surfaces["uia-101"]["active"] is False
+    assert surfaces["uia-202"]["active"] is True
+    assert adapter.replacement_for("uia-101") == "uia-202"
+    assert adapter._preferred_surface_id({"uia-101", "uia-202"}) == "uia-202"
+    assert adapter._window_for("uia-101").handle == core
+
+
+def test_uia_closed_surface_rebinds_to_unique_recent_same_app_window():
+    import grounder_tool.server.uia as server_uia
+
+    adapter = object.__new__(server_uia.UIAutomationAdapter)
+    now = server_uia.time.monotonic()
+    adapter._surface_metadata = {
+        11: {
+            "handle": 11,
+            "pid": 30,
+            "title": "Settings",
+            "class_name": "Windows.UI.Core.CoreWindow",
+            "exe_base": "systemsettings.exe",
+            "aumid": "package!app",
+            "app_key": "aumid:package!app",
+            "app_group": "aumid:package!app",
+            "last_seen": now - 0.05,
+            "missing_since": now,
+        }
+    }
+    adapter._surface_replacements = {}
+    adapter._surfaces = {"uia-11": {"id": "uia-11"}}
+    adapter._window_wrappers = {}
+    adapter._window_handles = lambda: [22]
+    adapter._scan_surface_infos = lambda: [{
+        "handle": 22,
+        "pid": 30,
+        "title": "Settings",
+        "class_name": "Windows.UI.Core.CoreWindow",
+        "exe_base": "systemsettings.exe",
+        "aumid": "package!app",
+        "app_key": "aumid:package!app",
+        "app_group": "aumid:package!app",
+        "first_seen": now - 0.02,
+    }]
+
+    class Wrapper:
+        def __init__(self, handle):
+            self.handle = handle
+
+    adapter._wrap_window_handle = lambda handle: Wrapper(handle)
+    assert adapter.resolve_replacement_surface("uia-11") == "uia-22"
+    assert adapter._window_for("uia-11").handle == 22
+    assert adapter.replacement_for("uia-11") == "uia-22"
+
+
+def test_uia_content_wait_returns_after_populated_tree_is_stable():
+    from grounder.records import Element, Page
+    from grounder_tool.server.uia import UIAutomationAdapter
+
+    adapter = object.__new__(UIAutomationAdapter)
+    adapter._surface_replacements = {}
+
+    def page_with(count: int) -> Page:
+        return Page(
+            "uia-1", "uia://uia-1", "windows", "Settings", [800, 600], [800, 600],
+            [Element(index, "button", f"Button {index}", node_id=f"n{index}") for index in range(count)],
+        )
+
+    sparse = page_with(1)
+    rich = page_with(6)
+    pages = [sparse, rich, rich]
+    calls = []
+
+    def snapshot(surface: str) -> Page:
+        calls.append(surface)
+        return pages.pop(0) if pages else rich
+
+    adapter.snapshot = snapshot
+    surface, page = adapter.wait_for_content_ready("uia-1", timeout=2.0)
+    assert surface == "uia-1"
+    assert page is rich
+    assert calls == ["uia-1", "uia-1", "uia-1"]
+    assert adapter.navigation_content_ready(sparse, 0.2) is False
+    assert adapter.navigation_content_ready(sparse, 1.0) is True
+    assert adapter.navigation_content_ready(rich, 0.0) is True
+
+
+def test_uia_content_wait_follows_replacement_surface():
+    from grounder.records import Element, Page
+    from grounder_tool.server.adapter import AdapterError
+    from grounder_tool.server.uia import UIAutomationAdapter
+
+    adapter = object.__new__(UIAutomationAdapter)
+    adapter._surface_replacements = {}
+    rich = Page(
+        "uia-2", "uia://uia-2", "windows", "Settings", [800, 600], [800, 600],
+        [Element(index, "button", f"Button {index}", node_id=f"n{index}") for index in range(6)],
+    )
+    calls = []
+
+    def snapshot(surface: str) -> Page:
+        calls.append(surface)
+        if surface == "uia-1":
+            adapter._surface_replacements["uia-1"] = "uia-2"
+            raise AdapterError("unavailable", "window closed")
+        return rich
+
+    adapter.snapshot = snapshot
+    surface, page = adapter.wait_for_content_ready("uia-1", timeout=2.0)
+    assert surface == "uia-2"
+    assert page is rich
+    assert calls[:3] == ["uia-1", "uia-2", "uia-2"]
+
+
+def test_core_migrates_revision_state_to_adapter_certified_replacement_surface():
+    from grounder.records import Element, Page
+    from grounder_tool.server import compat_v1
+    from grounder_tool.server.adapter import DesktopAdapter
+    from grounder_tool.server.core import GrounderCore
+
+    def page(surface: str, label: str = "Open") -> Page:
+        return Page(
+            surface, f"uia://{surface}", "windows", "Settings", [800, 600], [800, 600],
+            [Element(0, "button", label, node_id="n1", abs_box=[1, 2, 30, 20])],
+        )
+
+    class RebindingAdapter(DesktopAdapter):
+        name = "uia"
+        capabilities = {"extract": True, "click": True}
+        capability_notes = {}
+
+        def __init__(self):
+            self.current = "uia-1"
+            self.replacements = {}
+            self.dispatched = False
+            self.replacement_discovered = False
+
+        def surfaces(self):
+            return [{"id": self.current, "kind": "desktop.window", "title": "Settings", "active": True}]
+
+        def replacement_for(self, surface: str):
+            target = surface
+            seen = {target}
+            while target in self.replacements:
+                target = self.replacements[target]
+                if target in seen:
+                    return None
+                seen.add(target)
+            return target if target != surface else None
+
+        def canonical_surface(self, surface: str):
+            return self.replacement_for(surface) or surface
+
+        def resolve_replacement_surface(self, surface: str):
+            return self.replacement_for(surface)
+
+        def snapshot(self, surface: str):
+            if self.dispatched and not self.replacement_discovered:
+                self.replacements["uia-1"] = "uia-2"
+                self.current = "uia-2"
+                self.replacement_discovered = True
+            return page(self.canonical_surface(surface))
+
+        def act(self, surface: str, action, node_id=None):
+            self.dispatched = True
+            return {"before": {"title": "Settings", "url": "uia://uia-1"}, "after": {"title": "Settings", "url": "uia://uia-1"}}
+
+        def open_target(self, kind: str, target: str, disposition: str = "current"):
+            return self.current
+
+        def crop_bounds(self, surface: str, node_id: str):
+            return None
+
+    core = GrounderCore(RebindingAdapter())
+    observed = core.snapshot("uia-1", budget=200)
+    assert "error" not in observed, observed
+    revision = observed["revision"]
+    acted = compat_v1.act_action(core, "uia-1", revision, {"click": {"ref": f"uia-1:r{revision}:n1"}})
+    assert "error" not in acted, acted
+    assert acted["surface"] == "uia-2"
+    assert acted["data"]["surface_rebound"] == {"from": "uia-1", "to": "uia-2"}
+    assert "uia-1" not in core.states
+    assert core._state("uia-1") is core.states["uia-2"]
+    assert core.states["uia-2"].page is not None
+    assert next(iter(core.states["uia-2"].refs)).startswith("uia-2:r")
+    core.close()
+
+    late = RebindingAdapter()
+    late.current = "uia-2"
+    late.replacements["uia-1"] = "uia-2"
+    late_core = GrounderCore(late)
+    assert late_core._state("uia-1").id == "uia-2"
+    late_core.close()

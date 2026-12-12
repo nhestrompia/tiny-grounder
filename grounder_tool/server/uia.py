@@ -71,6 +71,13 @@ UIA_CAPABILITIES: dict[str, bool] = {
 
 UIA_SURFACE_POLL_INTERVAL_SECONDS = 0.05
 
+UWP_FRAME_EXE_NAMES = {"applicationframehost.exe"}
+UWP_FRAME_CLASS_NAMES = {"applicationframewindow"}
+UWP_CORE_CLASS_NAMES = {"windows.ui.core.corewindow"}
+UIA_SURFACE_REPLACEMENT_OVERLAP_SECONDS = 2.5
+UIA_SURFACE_REPLACEMENT_WAIT_SECONDS = 0.75
+UIA_SURFACE_METADATA_RETENTION_SECONDS = 15.0
+
 UIA_CAPABILITY_NOTES: dict[str, str] = {
     "select_option": "use select for SelectionItem controls; combo-box option enumeration is not implemented",
     "click_at": "coordinate input is gated behind the allow_desktop_click_at safety policy",
@@ -778,6 +785,59 @@ def locate_uia_control(
     return found
 
 
+def _normalized_window_title(value: Any) -> str:
+    return " ".join(str(value or "").casefold().split())
+
+
+def _rect_area(rect: Any) -> float:
+    try:
+        x1, y1, x2, y2 = [float(v) for v in rect[:4]]
+    except Exception:
+        return 0.0
+    return max(0.0, x2 - x1) * max(0.0, y2 - y1)
+
+
+def _rect_overlap_ratio(left: Any, right: Any) -> float:
+    """Intersection over the smaller rectangle's area; tolerant of frame/client insets."""
+    try:
+        lx1, ly1, lx2, ly2 = [float(v) for v in left[:4]]
+        rx1, ry1, rx2, ry2 = [float(v) for v in right[:4]]
+    except Exception:
+        return 0.0
+    width = max(0.0, min(lx2, rx2) - max(lx1, rx1))
+    height = max(0.0, min(ly2, ry2) - max(ly1, ry1))
+    denominator = min(_rect_area(left), _rect_area(right))
+    return (width * height) / denominator if denominator > 0 else 0.0
+
+
+def _is_uwp_frame_info(info: dict[str, Any]) -> bool:
+    return (
+        str(info.get("exe_base") or "").casefold() in UWP_FRAME_EXE_NAMES
+        or str(info.get("class_name") or "").casefold() in UWP_FRAME_CLASS_NAMES
+    )
+
+
+def _is_uwp_core_info(info: dict[str, Any]) -> bool:
+    return str(info.get("class_name") or "").casefold() in UWP_CORE_CLASS_NAMES
+
+
+def _surface_identity_strength(closed: dict[str, Any], candidate: dict[str, Any]) -> int:
+    """Fail-closed same-app evidence for a replacement window, strongest first."""
+    closed_pid = str(closed.get("pid") or "")
+    candidate_pid = str(candidate.get("pid") or "")
+    if closed_pid and closed_pid == candidate_pid:
+        return 100
+    closed_group = str(closed.get("app_group") or closed.get("app_key") or "")
+    candidate_group = str(candidate.get("app_group") or candidate.get("app_key") or "")
+    if closed_group and closed_group == candidate_group:
+        return 80
+    closed_exe = str(closed.get("exe_base") or "").casefold()
+    candidate_exe = str(candidate.get("exe_base") or "").casefold()
+    if closed_exe and closed_exe == candidate_exe and closed_exe not in UWP_FRAME_EXE_NAMES:
+        return 70
+    return 0
+
+
 def _window_handle(window: Any) -> int | None:
     try:
         return int(window.handle)
@@ -828,6 +888,9 @@ class UIAutomationAdapter(DesktopAdapter):
         self._last_pages: dict[str, Page] = {}
         self._last_uia_elements: dict[str, dict[str, tuple[Any, dict[str, Any]]]] = {}
         self._window_wrappers: dict[int, Any] = {}
+        self._surface_metadata: dict[int, dict[str, Any]] = {}
+        self._surface_replacements: dict[str, str] = {}
+        self._process_metadata_cache: dict[int, dict[str, str]] = {}
         self.declared_apps = {str(app) for app in declared_apps if str(app).strip()}
         self.safety_policy = safety_policy or SafetyPolicy.default()
         self.created_documents = CreatedDocumentRegistry()
@@ -871,6 +934,277 @@ class UIAutomationAdapter(DesktopAdapter):
         except Exception as exc:
             raise AdapterError("extract_failed", str(exc)) from exc
 
+    def _metadata_store(self) -> dict[int, dict[str, Any]]:
+        store = getattr(self, "_surface_metadata", None)
+        if store is None:
+            store = self._surface_metadata = {}
+        return store
+
+    def _replacement_store(self) -> dict[str, str]:
+        store = getattr(self, "_surface_replacements", None)
+        if store is None:
+            store = self._surface_replacements = {}
+        return store
+
+    def _process_metadata(self, pid: int) -> dict[str, str]:
+        """Best-effort executable/package facts for one process, cached by PID."""
+        cache = getattr(self, "_process_metadata_cache", None)
+        if cache is None:
+            cache = self._process_metadata_cache = {}
+        pid = int(pid)
+        if pid in cache:
+            return dict(cache[pid])
+        metadata = {"exe": "", "exe_base": "", "aumid": ""}
+        try:
+            import ctypes
+
+            import win32api
+            import win32process
+
+            process_handle = win32api.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            try:
+                try:
+                    executable = str(win32process.GetModuleFileNameEx(process_handle, 0) or "")
+                    metadata["exe"] = executable
+                    metadata["exe_base"] = ntpath.basename(executable).casefold()
+                except Exception:
+                    pass
+                try:
+                    length = ctypes.c_uint32(512)
+                    buffer = ctypes.create_unicode_buffer(512)
+                    result = ctypes.windll.kernel32.GetApplicationUserModelId(int(process_handle), ctypes.byref(length), buffer)
+                    if result == 0:
+                        metadata["aumid"] = str(buffer.value or "").casefold()
+                except Exception:
+                    pass
+            finally:
+                try:
+                    win32api.CloseHandle(process_handle)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        cache[pid] = dict(metadata)
+        return metadata
+
+    def _surface_info_for_handle(self, handle: int) -> dict[str, Any] | None:
+        try:
+            import win32gui
+            import win32process
+        except Exception:
+            return None
+        try:
+            title = str(win32gui.GetWindowText(handle) or "")
+            pid = int(win32process.GetWindowThreadProcessId(handle)[1])
+        except Exception:
+            return None
+        try:
+            class_name = str(win32gui.GetClassName(handle) or "")
+        except Exception:
+            class_name = ""
+        try:
+            rect = list(win32gui.GetWindowRect(handle))
+        except Exception:
+            rect = []
+        process = self._process_metadata(pid)
+        exe_base = process.get("exe_base", "")
+        aumid = process.get("aumid", "")
+        app_key = ""
+        if aumid:
+            app_key = f"aumid:{aumid}"
+        elif exe_base and exe_base not in UWP_FRAME_EXE_NAMES:
+            app_key = f"exe:{exe_base}"
+        return {
+            "handle": int(handle),
+            "pid": pid,
+            "title": title,
+            "class_name": class_name,
+            "rect": rect,
+            "exe": process.get("exe", ""),
+            "exe_base": exe_base,
+            "aumid": aumid,
+            "app_key": app_key,
+            "app_group": app_key,
+        }
+
+    @staticmethod
+    def _apply_hosted_window_groups(infos: list[dict[str, Any]]) -> None:
+        """Link the two top-level windows of one hosted UWP app without naming any application.
+
+        Windows exposes an application-frame window and a core window as separate top-level HWNDs. When
+        they have the same title and occupy the same screen region, they are two projections of one app;
+        the core window's package/process identity then becomes the frame window's replacement identity.
+        """
+        frames = [info for info in infos if _is_uwp_frame_info(info)]
+        cores = [info for info in infos if _is_uwp_core_info(info)]
+        pairings: list[tuple[float, int, int, dict[str, Any], dict[str, Any]]] = []
+        for frame_index, frame in enumerate(frames):
+            for core_index, core in enumerate(cores):
+                if _normalized_window_title(frame.get("title")) != _normalized_window_title(core.get("title")):
+                    continue
+                ratio = _rect_overlap_ratio(frame.get("rect"), core.get("rect"))
+                if ratio >= 0.35:
+                    pairings.append((ratio, frame_index, core_index, frame, core))
+        used_frames: set[int] = set()
+        used_cores: set[int] = set()
+        for ratio, frame_index, core_index, frame, core in sorted(pairings, reverse=True, key=lambda item: (item[0], -item[1], -item[2])):
+            if frame_index in used_frames or core_index in used_cores:
+                continue
+            used_frames.add(frame_index)
+            used_cores.add(core_index)
+            group = core.get("app_key") or frame.get("app_key") or f"hosted:{_normalized_window_title(frame.get('title'))}"
+            frame["app_group"] = group
+            core["app_group"] = group
+            frame["paired_core_handle"] = int(core["handle"])
+            core["paired_frame_handle"] = int(frame["handle"])
+
+    def _scan_surface_infos(self) -> list[dict[str, Any]]:
+        """Enumerate current top-level windows and remember first/last observation times."""
+        infos: list[dict[str, Any]] = []
+        handles = self._window_handles()
+        if handles is not None:
+            for handle in handles:
+                info = self._surface_info_for_handle(handle)
+                if info is not None and info.get("title"):
+                    infos.append(info)
+        else:
+            for window in self._windows():
+                handle = _window_handle(window)
+                if handle is None:
+                    continue
+                info = self._surface_info_for_handle(handle)
+                if info is not None and info.get("title"):
+                    infos.append(info)
+        self._apply_hosted_window_groups(infos)
+        replacements = self._replacement_store()
+        for info in infos:
+            paired_core = int(info.get("paired_core_handle") or 0)
+            if paired_core:
+                replacements[self._surface_id_for_handle(int(info["handle"]))] = self._surface_id_for_handle(paired_core)
+
+        now = time.monotonic()
+        store = self._metadata_store()
+        current = {int(info["handle"]) for info in infos}
+        for info in infos:
+            handle = int(info["handle"])
+            prior = store.get(handle) or {}
+            if not info.get("app_group") and prior.get("app_group"):
+                info["app_group"] = prior["app_group"]
+            info["first_seen"] = float(prior.get("first_seen", now))
+            info["last_seen"] = now
+            info.pop("missing_since", None)
+            store[handle] = info
+        for handle, metadata in list(store.items()):
+            if handle in current:
+                continue
+            missing_since = float(metadata.get("missing_since", now))
+            metadata["missing_since"] = missing_since
+            if now - missing_since > UIA_SURFACE_METADATA_RETENTION_SECONDS:
+                store.pop(handle, None)
+        return infos
+
+    @staticmethod
+    def _surface_id_for_handle(handle: int) -> str:
+        return f"uia-{int(handle)}"
+
+    def _preferred_surface_id(self, candidates: set[str] | list[str]) -> str:
+        """Prefer the content-bearing core projection over a hosted app's frame projection."""
+        def sort_key(surface: str) -> tuple[int, int, str]:
+            try:
+                handle = int(surface.removeprefix("uia-"))
+            except Exception:
+                handle = -1
+            metadata = self._metadata_store().get(handle, {})
+            return (1 if _is_uwp_frame_info(metadata) else 0, 0 if _is_uwp_core_info(metadata) else 1, surface)
+
+        return min((str(item) for item in candidates), key=sort_key)
+
+    def _mapped_replacement(self, surface: str) -> str | None:
+        mapping = self._replacement_store()
+        target = str(surface)
+        seen = {target}
+        while target in mapping:
+            target = mapping[target]
+            if target in seen:
+                return None
+            seen.add(target)
+        return target if target != surface else None
+
+    def replacement_for(self, surface: str) -> str | None:
+        """Canonical replacement surface id for a window already observed to have been replaced."""
+        return self._mapped_replacement(surface)
+
+    def resolve_replacement_surface(self, surface: str) -> str | None:
+        """Certify a replacement for one explicitly requested missing surface, waiting briefly.
+
+        Unlike passive canonicalization during surface synchronization, this probe only runs when a
+        caller actually uses the old id, so windows that close permanently do not tax unrelated calls.
+        """
+        target = self._mapped_replacement(surface)
+        if target:
+            return target
+        try:
+            handle = int(str(surface).removeprefix("uia-"))
+        except Exception:
+            return None
+        metadata = self._metadata_store().get(handle)
+        if metadata is None or "missing_since" not in metadata:
+            return None
+        replacement = self._wait_for_replacement_surface(handle)
+        return self._surface_id_for_handle(replacement) if replacement is not None else None
+
+    def canonical_surface(self, surface: str) -> str:
+        return self.replacement_for(surface) or surface
+
+    def _rebind_closed_surface(self, handle: int) -> int | None:
+        """Bind a just-closed HWND to the unique recent replacement window of the same app, if any."""
+        handle = int(handle)
+        old_sid = self._surface_id_for_handle(handle)
+        existing = self._mapped_replacement(old_sid)
+        if existing:
+            try:
+                return int(existing.removeprefix("uia-"))
+            except Exception:
+                pass
+        infos = self._scan_surface_infos()
+        closed = self._metadata_store().get(handle)
+        if closed is None:
+            return None
+        now = time.monotonic()
+        missing_since = float(closed.get("missing_since", now))
+        if now - missing_since > UIA_SURFACE_METADATA_RETENTION_SECONDS:
+            return None
+        close_reference = float(closed.get("last_seen", missing_since))
+        matches: list[tuple[int, dict[str, Any]]] = []
+        for candidate in infos:
+            if int(candidate.get("handle", 0)) == handle:
+                continue
+            strength = _surface_identity_strength(closed, candidate)
+            if not strength:
+                continue
+            first_seen = float(candidate.get("first_seen", now))
+            # A long-lived sibling is not a replacement. Replacement windows may overlap the closing
+            # window briefly, so allow a small pre-close appearance window without weakening identity.
+            if first_seen < close_reference - UIA_SURFACE_REPLACEMENT_OVERLAP_SECONDS:
+                continue
+            matches.append((strength, candidate))
+        if not matches:
+            return None
+        strongest = max(strength for strength, _candidate in matches)
+        best = [candidate for strength, candidate in matches if strength == strongest]
+        if len(best) != 1:
+            return None
+        replacement_handle = int(best[0]["handle"])
+        self._replacement_store()[old_sid] = self._surface_id_for_handle(replacement_handle)
+        return replacement_handle
+
+    def _wait_for_replacement_surface(self, handle: int) -> int | None:
+        return wait_until(
+            lambda: self._rebind_closed_surface(handle) or None,
+            UIA_SURFACE_REPLACEMENT_WAIT_SECONDS,
+            interval=UIA_SURFACE_POLL_INTERVAL_SECONDS,
+        )
+
     def _windows(self) -> list[Any]:
         """Enumerate visible top-level HWNDs directly, then wrap each as UIA.
 
@@ -913,26 +1247,28 @@ class UIAutomationAdapter(DesktopAdapter):
     def surfaces(self) -> list[dict[str, Any]]:
         out = []
         seen = set()
+        infos = self._scan_surface_infos()
         try:
             import win32gui
-            import win32process
-        except Exception as exc:
-            raise AdapterError("extract_failed", str(exc)) from exc
-        handles = self._window_handles()
-        if handles is None:
-            handles = [handle for handle in (_window_handle(window) for window in self._windows()) if handle is not None]
-        for handle in handles:
+        except Exception:
+            win32gui = None
+        for surface_info in infos:
+            handle = int(surface_info["handle"])
             try:
-                title = str(win32gui.GetWindowText(handle) or "")
-                active = bool(win32gui.GetForegroundWindow() == handle)
-                process = str(win32process.GetWindowThreadProcessId(handle)[1])
+                foreground = int(win32gui.GetForegroundWindow()) if win32gui is not None else 0
+                active = bool(foreground == handle)
+                if active and int(surface_info.get("paired_core_handle") or 0):
+                    active = False
+                elif int(surface_info.get("paired_frame_handle") or 0) == foreground:
+                    active = True
             except Exception:
-                continue
-            sid = f"uia-{handle}"
+                active = False
+            process = str(surface_info.get("pid") or "")
+            sid = self._surface_id_for_handle(handle)
             seen.add(sid)
             info = self._surfaces.setdefault(sid, {"id": sid, "kind": "desktop.window", "parent": None, "adapter": self.name})
             self.declared_apps.add(process)
-            info.update({"title": title, "active": active, "handle": handle, "app": process})
+            info.update({"title": str(surface_info.get("title") or ""), "active": active, "handle": handle, "app": process})
             out.append(dict(info, supported_operations=self.supported_operations()))
         for sid in list(self._surfaces):
             if sid not in seen:
@@ -968,6 +1304,7 @@ class UIAutomationAdapter(DesktopAdapter):
     def _window_for(self, surface: str):
         if surface in {"uia-active", "uia-focused"}:
             return self._active_window()
+        surface = self.canonical_surface(surface)
         try:
             handle = int(surface.removeprefix("uia-"))
         except ValueError as exc:
@@ -980,15 +1317,21 @@ class UIAutomationAdapter(DesktopAdapter):
             for window in self._windows():
                 if _window_handle(window) == handle:
                     return window
-        if surface in self._surfaces:
+        if handle in self._metadata_store():
+            replacement = self._wait_for_replacement_surface(handle)
+            if replacement is not None:
+                return self._wrap_window_handle(replacement)
+        if surface in self._surfaces or handle in self._metadata_store():
             raise AdapterError("unavailable", f"UIA surface {surface!r} closed during or after the action")
         raise AdapterError("unknown_surface", f"unknown UIA surface {surface!r}")
 
     def snapshot(self, surface: str) -> Page:
+        canonical = surface
         if surface in {"uia-active", "uia-focused"}:
             page = dump_focused_window()
         else:
             window = self._window_for(surface)
+            canonical = self.canonical_surface(surface)
             try:
                 rawnode, elements_by_path = serialize_uia_element_cached(
                     window.element_info.element,
@@ -1000,36 +1343,73 @@ class UIAutomationAdapter(DesktopAdapter):
             populate_win32_visible_text_tree(rawnode)
             augment_explorer_shell_item_names(rawnode, explorer_shell_items(window))
             raw = {"window": rawnode, "title": window.window_text()}
-            page = page_from_tree(raw, page_id=surface, site=window.window_text() or "windows")
-            self._last_uia_elements[surface] = (
+            page = page_from_tree(raw, page_id=canonical, site=window.window_text() or "windows")
+            self._last_uia_elements[canonical] = (
                 live_uia_elements_by_node_id(rawnode, elements_by_path) if elements_by_path else {}
             )
         for element in page.elements:
             if not element.node_id:
                 element.node_id = f"uia{element.id}"
-        self._last_pages[surface] = page
+        self._last_pages[canonical if surface not in {"uia-active", "uia-focused"} else surface] = page
         return page
 
+    def _activation_window_for(self, window: Any) -> Any:
+        """Return the user-visible frame projection used to focus a hosted core window."""
+        handle = _window_handle(window)
+        if handle is None:
+            return window
+        paired_frame = int((self._metadata_store().get(handle) or {}).get("paired_frame_handle") or 0)
+        if paired_frame:
+            try:
+                return self._wrap_window_handle(paired_frame)
+            except Exception:
+                pass
+        return window
+
     def wait_for_new_surface(self, before: set[str], timeout: float = 8.0) -> str:
-        """Wait until window enumeration observes a surface absent from `before` (or an active fallback)."""
+        """Wait until window enumeration observes a stable surface absent from `before`.
+
+        Hosted Windows apps often expose a frame HWND and a content-bearing core HWND together. The
+        preference is purely structural, so a launch binds to the projection that can expose app content
+        while still falling back to ordinary single-window applications unchanged.
+        """
         candidate = ""
+        candidate_since = 0.0
         observations = 0
 
         def appeared() -> str | None:
-            nonlocal candidate, observations
+            nonlocal candidate, candidate_since, observations
             current = {info["id"] for info in self.surfaces()}
-            new = sorted(current - before)
-            if candidate not in new:
-                candidate = ""
-                observations = 0
+            new = set(current - before)
+            if candidate:
+                replacement = self.replacement_for(candidate)
+                if replacement in new:
+                    candidate = str(replacement)
+            preferred = self._preferred_surface_id(new) if new else ""
+            if preferred != candidate:
+                candidate = preferred
+                candidate_since = time.monotonic() if preferred else 0.0
+                observations = 1 if preferred else 0
+                return None
             if not candidate:
-                if not new:
-                    return None
-                candidate = new[0]
-                observations = 1
                 return None
             observations += 1
-            return candidate if observations >= 3 else None
+            if observations < 3:
+                return None
+            try:
+                handle = int(candidate.removeprefix("uia-"))
+            except Exception:
+                handle = 0
+            metadata = self._metadata_store().get(handle, {})
+            # A bare application frame is only the host projection. Hold it briefly for its paired
+            # content projection instead of settling on the sparse chrome window during startup.
+            if (
+                _is_uwp_frame_info(metadata)
+                and not metadata.get("paired_core_handle")
+                and time.monotonic() - candidate_since < 1.0
+            ):
+                return None
+            return candidate
 
         found = wait_until(appeared, timeout, interval=UIA_SURFACE_POLL_INTERVAL_SECONDS)
         if found:
@@ -1041,6 +1421,68 @@ class UIAutomationAdapter(DesktopAdapter):
 
     def _wait_for_surface(self, before: set[str], timeout: float = 8.0) -> str:
         return self.wait_for_new_surface(before, timeout)
+
+    @staticmethod
+    def _content_is_populated(page: Page) -> bool:
+        return bool(
+            len(page.elements) >= 5
+            or any(collection.rows or collection.coverage.get("state") not in {"", "empty"} for collection in page.collections)
+        )
+
+    @staticmethod
+    def _content_signature(page: Page) -> tuple[Any, ...]:
+        return (
+            len(page.elements),
+            tuple(
+                (element.role, element.text, element.checked, element.selected, element.expanded, element.value, element.enabled)
+                for element in page.elements[:100]
+            ),
+            tuple((collection.id, len(collection.rows), str((collection.coverage or {}).get("state") or "")) for collection in page.collections[:20]),
+        )
+
+    def navigation_content_ready(self, page: Page, elapsed: float) -> bool:
+        """Bounded desktop content readiness shared by explicit opens and destination navigation.
+
+        Rich trees return as soon as they are stable. Genuinely sparse utility windows are accepted after
+        a short unchanged grace period instead of charging the full late-loading budget to every open.
+        """
+        return self._content_is_populated(page) or elapsed >= 1.0
+
+    def wait_for_content_ready(self, surface: str, timeout: float = 6.0) -> tuple[str, Page | None]:
+        """Follow surface replacement and wait briefly for a populated, stable content tree."""
+        current = self.canonical_surface(surface)
+        latest: Page | None = None
+        last_signature: tuple[Any, ...] | None = None
+        sparse_stable_since: float | None = None
+
+        def ready() -> Page | None:
+            nonlocal current, latest, last_signature, sparse_stable_since
+            try:
+                page = self.snapshot(current)
+            except AdapterError as exc:
+                replacement = self.replacement_for(current)
+                if replacement:
+                    current = replacement
+                    return None
+                if exc.code == "unavailable":
+                    return None
+                raise
+            latest = page
+            signature = self._content_signature(page)
+            stable = signature == last_signature
+            last_signature = signature
+            now = time.monotonic()
+            if self._content_is_populated(page):
+                sparse_stable_since = None
+                return page if stable else None
+            if not stable:
+                sparse_stable_since = None
+                return None
+            sparse_stable_since = sparse_stable_since or now
+            return page if now - sparse_stable_since >= 1.0 else None
+
+        page = wait_until(ready, timeout, interval=0.1)
+        return self.canonical_surface(current), page or latest
 
     def cached_action_available(self, surface: str, node: dict[str, Any] | None) -> bool:
         """A live UIA ref remains valid because extraction keeps its full-reference automation element."""
@@ -1082,7 +1524,12 @@ class UIAutomationAdapter(DesktopAdapter):
             raise AdapterError("open_failed", str(exc)) from exc
         surface = self._wait_for_surface(before)
         try:
-            activate_uia_window(self._window_for(surface))
+            activate_uia_window(self._activation_window_for(self._window_for(surface)))
+        except Exception:
+            pass
+        surface, _opened_page = self.wait_for_content_ready(surface)
+        try:
+            activate_uia_window(self._activation_window_for(self._window_for(surface)))
         except Exception:
             pass
         return surface
@@ -1101,8 +1548,9 @@ class UIAutomationAdapter(DesktopAdapter):
         if not self.capabilities.get(op):
             raise AdapterError("unsupported", self.capability_notes.get(op, "unsupported UIA action"))
         window = self._window_for(surface)
-        info = self._surfaces.get(surface, {})
-        element = self._element_for_action(surface, node_id)
+        canonical = self.canonical_surface(surface)
+        info = self._surfaces.get(canonical, self._surfaces.get(surface, {}))
+        element = self._element_for_action(canonical, node_id)
         enforce_desktop_safety(
             element,
             action,
@@ -1116,21 +1564,25 @@ class UIAutomationAdapter(DesktopAdapter):
             # coordinate_target already rejects app overrides, so coordinates skip cross-app resolution.
             resolve_declared_app(str(info.get("app", "")), action, self.declared_apps)
             if node_id is not None:
-                located = locate_uia_control(window, node_id, cached_elements=getattr(self, "_last_uia_elements", {}).get(surface))
+                located = locate_uia_control(window, node_id, cached_elements=getattr(self, "_last_uia_elements", {}).get(canonical))
                 if element is not None:
                     validate_live_node(located.node, element)
                 control = located.control
-        before_page = self._last_pages.get(surface)
+        before_page = self._last_pages.get(canonical)
         before = {"title": before_page.title if before_page else window.window_text(), "url": before_page.url if before_page else ""}
         try:
-            result = self._click_at(window, surface, action) if op == "click_at" else perform_uia_action(window, control, action, element)
+            action_window = self._activation_window_for(window) if op == "focus" else window
+            result = self._click_at(window, canonical, action) if op == "click_at" else perform_uia_action(action_window, control, action, element)
             if action.get("discard_created_document") is True:
                 self.created_documents.discard(str(info.get("app", "")), str(info.get("title") or info.get("window_title") or ""))
         except AdapterError:
             raise
         except Exception as exc:
             raise AdapterError("action_failed", str(exc)) from exc
-        return {"before": before, "after": dict(before), "dispatched_at": time.time(), **result}
+        receipt = {"before": before, "after": dict(before), "dispatched_at": time.time(), **result}
+        if canonical != surface:
+            receipt["surface_rebound"] = {"from": surface, "to": canonical}
+        return receipt
 
     def crop_bounds(self, surface: str, node_id: str) -> list[float] | None:
         page = self._last_pages.get(surface) or self.snapshot(surface)
