@@ -2,6 +2,19 @@ import XCTest
 @testable import AXCore
 
 final class LogicTests: XCTestCase {
+    func testKeyCodesCoverLettersDigitsAndPunctuation() {
+        XCTAssertEqual(keyCode(for: "a"), 0)
+        XCTAssertEqual(keyCode(for: "1"), 18)
+        XCTAssertEqual(keyCode(for: "."), 47)
+        XCTAssertEqual(keyCode(for: "period"), 47)
+        XCTAssertEqual(keyCode(for: "DOT"), 47)
+        XCTAssertEqual(keyCode(for: "fullstop"), 47)
+        XCTAssertEqual(keyCode(for: ","), 43)
+        XCTAssertEqual(keyCode(for: "-"), 27)
+        XCTAssertEqual(keyCode(for: "return"), 36)
+        XCTAssertNil(keyCode(for: "ctrl+alt"))
+    }
+
     func testRoleMap() {
         XCTAssertEqual(mapRole("AXButton", parentRole: nil, actions: []), "button")
         XCTAssertEqual(mapRole("AXMenuButton", parentRole: nil, actions: []), "button")
