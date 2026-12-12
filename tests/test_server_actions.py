@@ -389,3 +389,5 @@ def test_drag_target_shape_requires_exactly_one_endpoint():
         normalise_action({"op": "drag", "ref": "a"})
     with pytest.raises(ServerError):
         normalise_action({"op": "drag", "ref": "a", "to_ref": "b", "x": 10, "y": 20})
+    with pytest.raises(ServerError, match="must differ"):
+        normalise_action({"op": "drag", "ref": "a", "to_ref": "a"})

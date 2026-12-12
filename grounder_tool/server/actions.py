@@ -302,6 +302,8 @@ def _validate_semantics(out: dict[str, Any], allow_focused_type: bool = False) -
         has_coordinate_target = "x" in out or "y" in out
         if has_ref_target == has_coordinate_target:
             raise _invalid("drag requires exactly one target: action.to_ref or action.x/action.y", op)
+        if has_ref_target and str(out.get("to_ref")).strip() == str(out.get("ref")).strip():
+            raise _invalid("drag target must differ from the source reference", op)
         if has_coordinate_target:
             for key in ("x", "y"):
                 if isinstance(out.get(key), bool) or not isinstance(out.get(key), (int, float)):
