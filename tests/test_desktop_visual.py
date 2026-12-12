@@ -576,14 +576,14 @@ def test_uia_key_op_validates_chord_before_focus():
     assert window.typed == []
 
 
-def test_uia_key_op_focuses_verifies_and_types(monkeypatch):
+def test_uia_key_op_verifies_foreground_and_types(monkeypatch):
     import grounder_tool.server.uia as uia_module
 
     window = FakeUIAWindow()
     monkeypatch.setattr(uia_module, "foreground_window_handle", lambda: 55)
     result = perform_uia_action(window, None, {"op": "key", "chord": "ctrl+a"}, None)
     assert result["method"] == "SendInput"
-    assert window.focused is True
+    assert window.focused is False
     assert window.typed == [("^a", False, False, False)]
 
 
