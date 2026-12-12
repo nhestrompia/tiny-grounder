@@ -23,13 +23,17 @@ internal sealed class MainForm : Form
     private readonly ComboBox popup;
     private readonly TreeView outline;
     private readonly ListView rows;
+    private readonly TrackBar slider;
+    private readonly DateTimePicker datePicker;
+    private readonly ListBox dragSource;
+    private readonly ListBox dragTarget;
     private readonly Label statusLabel;
 
     public MainForm()
     {
         Text = "GrounderFixture";
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(700, 680);
+        ClientSize = new Size(700, 760);
         FormBorderStyle = FormBorderStyle.Sizable;
         MaximizeBox = true;
         MinimizeBox = true;
@@ -51,7 +55,7 @@ internal sealed class MainForm : Form
             Dock = DockStyle.Fill,
             Padding = new Padding(16, 30, 16, 16),
             ColumnCount = 1,
-            RowCount = 11,
+            RowCount = 12,
             AutoSize = false,
         };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
@@ -146,6 +150,107 @@ internal sealed class MainForm : Form
         }
         layout.Controls.Add(rows, 0, 9);
 
+        var tabs = new TabControl
+        {
+            AccessibleName = "Fixture tabs",
+            Dock = DockStyle.Fill,
+            Height = 150,
+        };
+        var generalTab = new TabPage("General");
+        var advancedTab = new TabPage("Advanced");
+        tabs.TabPages.Add(generalTab);
+        tabs.TabPages.Add(advancedTab);
+
+        var generalPanel = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            Padding = new Padding(8),
+        };
+        slider = new TrackBar
+        {
+            AccessibleName = "Fixture slider",
+            Minimum = 0,
+            Maximum = 100,
+            Value = 20,
+            TickFrequency = 10,
+            Width = 240,
+        };
+        datePicker = new DateTimePicker
+        {
+            AccessibleName = "Fixture date",
+            Format = DateTimePickerFormat.Short,
+            Value = new DateTime(2026, 1, 15),
+            Width = 150,
+        };
+        generalPanel.Controls.Add(new Label { Text = "Slider", AutoSize = true });
+        generalPanel.Controls.Add(slider);
+        generalPanel.Controls.Add(new Label { Text = "Date", AutoSize = true });
+        generalPanel.Controls.Add(datePicker);
+        generalTab.Controls.Add(generalPanel);
+
+        var advancedPanel = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Padding = new Padding(8),
+        };
+        dragSource = new ListBox
+        {
+            AccessibleName = "Fixture drag source",
+            Width = 150,
+            Height = 82,
+        };
+        dragSource.Items.AddRange(new object[] { "Orbit token", "Comet token" });
+        dragTarget = new ListBox
+        {
+            AccessibleName = "Fixture drag target",
+            Width = 150,
+            Height = 82,
+            AllowDrop = true,
+        };
+        dragSource.MouseDown += (_, args) =>
+        {
+            var index = dragSource.IndexFromPoint(args.Location);
+            if (index >= 0)
+            {
+                dragSource.SelectedIndex = index;
+                dragSource.DoDragDrop(dragSource.Items[index], DragDropEffects.Move);
+            }
+        };
+        dragTarget.DragEnter += (_, args) =>
+        {
+            args.Effect = args.Data?.GetDataPresent(DataFormats.StringFormat) == true ? DragDropEffects.Move : DragDropEffects.None;
+        };
+        dragTarget.DragDrop += (_, args) =>
+        {
+            if (args.Data?.GetData(DataFormats.StringFormat) is string text)
+            {
+                dragTarget.Items.Add(text);
+                dragSource.Items.Remove(text);
+                statusLabel.Text = "Status: dropped";
+            }
+        };
+        var contextMenu = new ContextMenuStrip();
+        var markContext = new ToolStripMenuItem("Mark Context");
+        markContext.Click += (_, _) => MarkContext();
+        contextMenu.Items.Add(markContext);
+        var contextLabel = new Label
+        {
+            Text = "Context target",
+            AccessibleName = "Context target",
+            AutoSize = true,
+            Padding = new Padding(18, 28, 0, 0),
+            ContextMenuStrip = contextMenu,
+        };
+        advancedPanel.Controls.Add(dragSource);
+        advancedPanel.Controls.Add(dragTarget);
+        advancedPanel.Controls.Add(contextLabel);
+        advancedTab.Controls.Add(advancedPanel);
+        layout.Controls.Add(tabs, 0, 10);
+
         var bottomPanel = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill,
@@ -169,7 +274,7 @@ internal sealed class MainForm : Form
             Padding = new Padding(16, 7, 0, 0),
         };
         bottomPanel.Controls.Add(statusLabel);
-        layout.Controls.Add(bottomPanel, 0, 10);
+        layout.Controls.Add(bottomPanel, 0, 11);
 
         for (var row = 0; row < layout.RowCount; row++)
         {
@@ -184,6 +289,11 @@ internal sealed class MainForm : Form
     private void MarkReady()
     {
         statusLabel.Text = "Status: ready";
+    }
+
+    private void MarkContext()
+    {
+        statusLabel.Text = "Status: context";
     }
 
     private void OpenFixtureSheet()

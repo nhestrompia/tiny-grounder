@@ -1,0 +1,719 @@
+"""VM-side deterministic preparation, verification and cleanup for the Windows app benchmark."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+import zipfile
+from typing import Any, Iterable
+
+TASKS_FILE = Path(__file__).with_name("tasks.json")
+SCRATCH = Path(r"C:\tg-scratch\winapps-state")
+FIXTURE = Path(r"C:\tg\grounder\extract\windows\Fixtures\GrounderFixture\bin\Release\net8.0-windows\GrounderFixture.exe")
+NOTEPAD_EXE = r"C:\Windows\System32\notepad.exe"
+EDGE_EXE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+REGEDIT_EXE = r"C:\Windows\regedit.exe"
+TASKMGR_EXE = r"C:\Windows\System32\Taskmgr.exe"
+TERMINAL_EXE = r"C:\Users\claudee\AppData\Local\Microsoft\WindowsApps\wt.exe"
+NPP_EXE = r"C:\bench-tools\npp\notepad++.exe"
+SEVENZIP_EXE = r"C:\bench-tools\7zip\7zFM.exe"
+VSCODE_EXE = r"C:\bench-tools\vscode\Code.exe"
+VLC_EXE = r"C:\bench-tools\vlc\vlc.exe"
+LIBREOFFICE_EXE = r"C:\Program Files\LibreOffice\program\soffice.exe"
+
+
+def load_tasks() -> dict[str, dict[str, Any]]:
+    data = json.loads(TASKS_FILE.read_text(encoding="utf-8"))
+    return {str(task["id"]): task for task in data["tasks"]}
+
+
+def emit(ok: bool, message: str, **details: Any) -> dict[str, Any]:
+    return {"ok": ok, "message": message, "passed": ok, "details": details}
+
+
+def task_folder(task: dict[str, Any]) -> Path:
+    return SCRATCH / str(task.get("folder", task["id"]))
+
+
+def reset_folder(task: dict[str, Any]) -> Path:
+    folder = task_folder(task)
+    if folder.exists():
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def run_hidden(command: list[str], timeout: float = 5.0) -> None:
+    try:
+        subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout, check=False)
+    except Exception:
+        pass
+
+
+def stop_processes(names: Iterable[str]) -> None:
+    for name in names:
+        run_hidden(["taskkill.exe", "/im", name, "/f"], 3)
+
+
+def close_windows(title_re: str) -> None:
+    try:
+        from pywinauto import Desktop
+        pattern = re.compile(title_re, re.I)
+        for window in Desktop(backend="uia").windows():
+            try:
+                if pattern.search(window.window_text() or ""):
+                    window.close()
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+def wait_window(title_re: str, timeout: float = 15.0):
+    from pywinauto import Desktop
+    pattern = re.compile(title_re, re.I)
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for window in Desktop(backend="uia").windows():
+            try:
+                title = window.window_text() or ""
+                if pattern.search(title) and window.is_visible():
+                    return window
+            except Exception:
+                pass
+        time.sleep(0.25)
+    return None
+
+
+def windows_matching(title_re: str) -> list[Any]:
+    from pywinauto import Desktop
+    pattern = re.compile(title_re, re.I)
+    out = []
+    for window in Desktop(backend="uia").windows():
+        try:
+            if pattern.search(window.window_text() or "") and window.is_visible():
+                out.append(window)
+        except Exception:
+            pass
+    return out
+
+
+def launch_executable(path: str, args: list[str] | None = None, cwd: str | None = None) -> int:
+    proc = subprocess.Popen([path, *(args or [])], cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return int(proc.pid)
+
+
+def launch_appshell(appid: str) -> None:
+    subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{appid}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def launch_uri(uri: str) -> None:
+    subprocess.Popen(["explorer.exe", uri], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8", newline="")
+
+
+def cleanup_task(task: dict[str, Any]) -> dict[str, Any]:
+    close_windows(r"^GrounderFixture$|Fixture Modal Sheet")
+    close_windows(r"orbit-note\.txt|npp-orbit\.txt|discard-orbit\.txt")
+    close_windows(r"^Calculator$|^Settings$|^Control Panel$|^Task Manager$|^Registry Editor$")
+    stop_processes(["GrounderFixture.exe", "notepad.exe", "notepad++.exe", "7zFM.exe", "Code.exe", "vlc.exe", "soffice.exe"])
+    # Explorer remains the Windows shell process; close only benchmark folder windows.
+    for folder_name in (str(task.get("folder", "")), "bench scratch"):
+        if folder_name:
+            close_windows(re.escape(folder_name))
+    return emit(True, "cleanup requested")
+
+
+def prepare_file_task(task: dict[str, Any]) -> dict[str, Any]:
+    folder = reset_folder(task)
+    checker = task["checker"]
+    if checker == "file_rename":
+        write_text(folder / str(task["original"]), str(task.get("seed_text", "")))
+    elif checker in {"file_exact", "file_unchanged"}:
+        write_text(folder / str(task["filename"]), str(task.get("seed", "")))
+    elif checker == "dir_exists":
+        write_text(folder / "seed-readme.txt", "Bench scratch folder for orbital inventory.\n")
+    elif checker == "answer_exact":
+        for index in range(1, int(task.get("seed_count", 0)) + 1):
+            write_text(folder / f"inventory-{index}.txt", f"Inventory card {index}\n")
+        write_text(folder / "ignore.md", "not a text file\n")
+    elif checker in {"zip_contains", "zip_extracted"}:
+        if checker == "zip_contains":
+            for name in task.get("files", []):
+                write_text(folder / str(name), f"Sealed manifest for {name}\n")
+        else:
+            archive = folder / str(task["archive"])
+            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+                for name in task.get("files", []):
+                    zf.writestr(str(name), f"Payload for {name}\n")
+    return emit(True, "files prepared", folder=str(folder))
+
+
+def prepare_task(task: dict[str, Any]) -> dict[str, Any]:
+    cleanup_task(task)
+    checker = str(task["checker"])
+    folder = None
+    if checker in {"file_rename", "file_exact", "file_unchanged", "dir_exists", "answer_exact", "zip_contains", "zip_extracted"}:
+        prepared = prepare_file_task(task)
+        folder = Path(prepared["details"]["folder"])
+    elif checker in {"image_file", "odt_contains"}:
+        folder = reset_folder(task)
+    elif checker in {"edge_favorite"}:
+        folder = reset_folder(task)
+        write_text(folder / "beacon.html", "<!doctype html><title>Bench Beacon</title><h1>Bench Beacon</h1><p>Local fixture page.</p>\n")
+
+    app = str(task.get("launch_app", ""))
+    try:
+        if checker == "file_rename" or checker == "dir_exists" or checker == "answer_exact":
+            subprocess.Popen(["explorer.exe", str(folder)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            wait_window(re.escape(str(folder.name)), 8)
+        elif checker == "file_exact" or checker == "file_unchanged":
+            target = folder / str(task["filename"])
+            if app == "notepadpp":
+                if not Path(NPP_EXE).exists():
+                    return emit(False, "Notepad++ is not installed")
+                launch_executable(NPP_EXE, [str(target)])
+                wait_window(r"Notepad\+\+", 12)
+            else:
+                launch_executable(NOTEPAD_EXE, [str(target)])
+                wait_window(r"Notepad", 12)
+        elif checker == "calculator_result":
+            launch_appshell("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")
+            if wait_window(r"Calculator", 15) is None:
+                return emit(False, "Calculator window did not appear")
+        elif checker == "fixture_state":
+            stop_processes(["GrounderFixture.exe"])
+            if not FIXTURE.exists():
+                return emit(False, f"fixture missing: {FIXTURE}")
+            launch_executable(str(FIXTURE))
+            if wait_window(r"^GrounderFixture$", 20) is None:
+                return emit(False, "GrounderFixture window did not appear")
+        elif checker == "zip_contains" or checker == "zip_extracted":
+            if not Path(SEVENZIP_EXE).exists():
+                return emit(False, "7-Zip is not installed")
+            launch_executable(SEVENZIP_EXE, [str(folder)])
+            wait_window(r"7-Zip", 12)
+        elif checker == "edge_favorite":
+            if not Path(EDGE_EXE).exists():
+                return emit(False, "Edge is not installed")
+            uri = (folder / "beacon.html").as_uri()
+            launch_executable(EDGE_EXE, ["--no-first-run", "--disable-session-crashed-bubble", uri])
+            if wait_window(r"Bench Beacon|Microsoft Edge", 20) is None:
+                return emit(False, "Edge window did not appear")
+        elif checker == "image_file":
+            launch_appshell("Microsoft.Paint_8wekyb3d8bbwe!App")
+            if wait_window(r"Paint", 20) is None:
+                return emit(False, "Paint window did not appear")
+        elif checker == "terminal_setting":
+            launch_executable(TERMINAL_EXE)
+            if wait_window(r"Terminal|PowerShell|cmd", 20) is None:
+                return emit(False, "Windows Terminal did not appear")
+        elif checker == "vscode_setting":
+            if not Path(VSCODE_EXE).exists():
+                return emit(False, "VS Code is not installed")
+            launch_executable(VSCODE_EXE, ["--force-renderer-accessibility", "--disable-extensions", "--user-data-dir", str(SCRATCH / "vscode-profile")])
+            if wait_window(r"Visual Studio Code", 25) is None:
+                return emit(False, "VS Code window did not appear")
+        elif checker == "vlc_config":
+            if not Path(VLC_EXE).exists():
+                return emit(False, "VLC is not installed")
+            launch_executable(VLC_EXE)
+            wait_window(r"VLC", 15)
+        elif checker == "odt_contains":
+            if not Path(LIBREOFFICE_EXE).exists():
+                return emit(False, "LibreOffice is not installed")
+            launch_executable(LIBREOFFICE_EXE, ["--writer"])
+            wait_window(r"LibreOffice Writer", 25)
+        elif checker == "clock_alarm":
+            launch_appshell("Microsoft.WindowsAlarms_8wekyb3d8bbwe!App")
+            if wait_window(r"Clock|Alarms", 20) is None:
+                return emit(False, "Clock window did not appear")
+        elif app == "settings-bluetooth":
+            launch_uri("ms-settings:bluetooth")
+            if wait_window(r"Settings", 15) is None:
+                return emit(False, "Settings window did not appear")
+        elif app == "control-programs":
+            launch_executable(r"C:\Windows\System32\control.exe")
+            if wait_window(r"Control Panel", 15) is None:
+                return emit(False, "Control Panel window did not appear")
+        elif app == "taskmgr":
+            launch_executable(TASKMGR_EXE)
+            if wait_window(r"Task Manager", 15) is None:
+                return emit(False, "Task Manager window did not appear")
+        elif checker == "registry_answer":
+            launch_executable(REGEDIT_EXE)
+            if wait_window(r"Registry Editor", 15) is None:
+                return emit(False, "Registry Editor window did not appear")
+    except Exception as exc:
+        return emit(False, f"prepare failed: {type(exc).__name__}: {exc}")
+    return emit(True, "prepared")
+
+
+def control_name(control: Any) -> str:
+    try:
+        return str(control.element_info.name or control.window_text() or "")
+    except Exception:
+        return ""
+
+
+def control_type(control: Any) -> str:
+    try:
+        return str(control.element_info.control_type or "")
+    except Exception:
+        return ""
+
+
+def descendants(window: Any) -> list[Any]:
+    try:
+        return list(window.descendants())
+    except Exception:
+        return []
+
+
+def find_controls(window: Any, name: str | None = None, ctype: str | None = None) -> list[Any]:
+    out = []
+    for control in descendants(window):
+        try:
+            if name is not None and control_name(control) != name:
+                continue
+            if ctype is not None and control_type(control) != ctype:
+                continue
+            out.append(control)
+        except Exception:
+            pass
+    return out
+
+
+def value_of(control: Any) -> Any:
+    for getter in (
+        lambda c: c.iface_value.CurrentValue,
+        lambda c: c.window_text(),
+        lambda c: c.element_info.name,
+    ):
+        try:
+            value = getter(control)
+            if value is not None:
+                return value
+        except Exception:
+            pass
+    return ""
+
+
+def toggle_of(control: Any) -> int | None:
+    try:
+        return int(control.iface_toggle.CurrentToggleState)
+    except Exception:
+        pass
+    try:
+        return int(bool(control.is_checked()))
+    except Exception:
+        return None
+
+
+def selected_of(control: Any) -> int | None:
+    try:
+        return int(bool(control.iface_selection_item.IsSelected))
+    except Exception:
+        pass
+    try:
+        return int(bool(control.is_selected()))
+    except Exception:
+        return None
+
+
+def ancestor_names(control: Any, limit: int = 8) -> list[str]:
+    names = []
+    try:
+        current = control.element_info.parent
+    except Exception:
+        current = None
+    for _ in range(limit):
+        if current is None:
+            break
+        try:
+            names.append(str(current.name or ""))
+            current = current.parent
+        except Exception:
+            break
+    return names
+
+
+def all_text(window: Any) -> str:
+    parts = []
+    try:
+        parts.append(window.window_text() or "")
+    except Exception:
+        pass
+    for control in descendants(window):
+        try:
+            for value in (control_name(control), control.window_text(), value_of(control)):
+                if value and isinstance(value, str):
+                    parts.append(value)
+        except Exception:
+            pass
+    return "\n".join(parts)
+
+
+def check_fixture(task: dict[str, Any]) -> dict[str, Any]:
+    window = wait_window(r"^GrounderFixture$", 4)
+    if window is None:
+        return emit(False, "GrounderFixture main window not found")
+    expect = dict(task.get("expect", {}))
+    failures: dict[str, Any] = {}
+    observed: dict[str, Any] = {}
+    if expect.get("modal_absent"):
+        if windows_matching(r"^Fixture Modal Sheet$"):
+            failures["modal_absent"] = "modal sheet is still open"
+        observed["modal_absent"] = not bool(windows_matching(r"^Fixture Modal Sheet$"))
+    for key, wanted in expect.items():
+        if key == "modal_absent":
+            continue
+        kind, sep, name = key.partition(":")
+        if not sep:
+            continue
+        if kind == "status":
+            matches = [control for control in descendants(window) if control_name(control).startswith("Status:")]
+            value = control_name(matches[0]) if matches else ""
+            observed[key] = value
+            if value != str(wanted):
+                failures[key] = {"wanted": wanted, "got": value}
+            continue
+        if kind == "dragtarget":
+            matches = [control for control in descendants(window) if control_name(control) == name and control_type(control) in {"ListItem", "DataItem", "Text"}]
+            value = 0
+            for control in matches:
+                if "Fixture drag target" in ancestor_names(control):
+                    value = 1
+                    break
+            observed[key] = value
+            if value != int(wanted):
+                failures[key] = {"wanted": wanted, "got": value, "matches": len(matches)}
+            continue
+        candidates = find_controls(window, name=name)
+        if not candidates and kind == "value":
+            candidates = [control for control in descendants(window) if control_type(control) == "Edit"]
+        if not candidates:
+            failures[key] = "control not found"
+            continue
+        control = candidates[0]
+        if kind in {"value", "combo", "date", "slider"}:
+            value = value_of(control)
+            try:
+                numeric = float(value)
+                value = int(numeric) if numeric.is_integer() else numeric
+            except Exception:
+                pass
+            observed[key] = value
+            if value != wanted and str(value) != str(wanted):
+                failures[key] = {"wanted": wanted, "got": value}
+        elif kind in {"toggle"}:
+            value = toggle_of(control)
+            observed[key] = value
+            if value != int(wanted):
+                failures[key] = {"wanted": wanted, "got": value}
+        elif kind in {"radio", "listitem", "treeitem"}:
+            value = selected_of(control)
+            observed[key] = value
+            if value != int(wanted):
+                failures[key] = {"wanted": wanted, "got": value}
+        else:
+            failures[key] = f"unknown expectation kind {kind}"
+    if failures:
+        return emit(False, "fixture state mismatch", failures=failures, observed=observed)
+    return emit(True, "fixture state matched", observed=observed)
+
+
+def check_file_task(task: dict[str, Any], answer: str) -> dict[str, Any]:
+    folder = task_folder(task)
+    checker = task["checker"]
+    if checker == "file_rename":
+        original = folder / str(task["original"])
+        renamed = folder / str(task["renamed"])
+        if original.exists() or not renamed.is_file():
+            return emit(False, "rename not completed", original_exists=original.exists(), renamed_exists=renamed.exists())
+        if str(task.get("seed_text", "")) not in renamed.read_text(encoding="utf-8", errors="replace"):
+            return emit(False, "renamed file content changed unexpectedly")
+        return emit(True, "file renamed")
+    if checker == "dir_exists":
+        path = folder / str(task["dirname"])
+        return emit(path.is_dir(), "folder exists" if path.is_dir() else "folder missing")
+    if checker in {"file_exact", "file_unchanged"}:
+        path = folder / str(task["filename"])
+        if not path.is_file():
+            return emit(False, "target file missing")
+        actual = path.read_text(encoding="utf-8", errors="replace")
+        wanted = str(task.get("final" if checker == "file_exact" else "seed", ""))
+        if actual == wanted or actual.replace("\r\n", "\n") == wanted.replace("\r\n", "\n"):
+            return emit(True, "file content matched")
+        return emit(False, "file content mismatch", actual=actual[-300:], wanted=wanted[-300:])
+    if checker == "answer_exact":
+        count = len(list(folder.glob("*.txt")))
+        got = answer.strip()
+        return emit(got == str(count), "answer matched" if got == str(count) else "answer mismatch", wanted=str(count), got=got)
+    return emit(False, f"unsupported file checker {checker}")
+
+
+def check_calculator(task: dict[str, Any]) -> dict[str, Any]:
+    window = wait_window(r"Calculator", 3)
+    if window is None:
+        return emit(False, "Calculator window not found")
+    text = all_text(window)
+    wanted = str(task["result"])
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    matched = any(line == wanted or line.endswith(" " + wanted) or wanted in line for line in lines)
+    return emit(bool(matched), "calculator display matched" if matched else "calculator display mismatch", wanted=wanted, tail=lines[-20:])
+
+
+def strip_jsonc(text: str) -> str:
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    lines = []
+    for line in text.splitlines():
+        in_string = False
+        escaped = False
+        cut = len(line)
+        for index, char in enumerate(line):
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = not in_string
+            elif char == "/" and not in_string and index + 1 < len(line) and line[index + 1] == "/":
+                cut = index
+                break
+        lines.append(line[:cut])
+    return "\n".join(lines)
+
+
+def read_jsonc(path: Path) -> dict[str, Any]:
+    return json.loads(strip_jsonc(path.read_text(encoding="utf-8", errors="replace")) or "{}")
+
+
+def recursive_values(obj: Any, key: str) -> list[Any]:
+    found = []
+    if isinstance(obj, dict):
+        for name, value in obj.items():
+            if name == key:
+                found.append(value)
+            found.extend(recursive_values(value, key))
+    elif isinstance(obj, list):
+        for value in obj:
+            found.extend(recursive_values(value, key))
+    return found
+
+
+def check_json_settings(task: dict[str, Any]) -> dict[str, Any]:
+    checker = task["checker"]
+    if checker == "vscode_setting":
+        path = SCRATCH / "vscode-profile" / "User" / "settings.json"
+    elif checker == "terminal_setting":
+        path = Path(os.environ.get("LOCALAPPDATA", "")) / "Packages" / "Microsoft.WindowsTerminal_8wekyb3d8bbwe" / "LocalState" / "settings.json"
+    else:
+        return emit(False, f"unsupported json checker {checker}")
+    if not path.is_file():
+        return emit(False, f"settings file missing: {path}")
+    try:
+        data = read_jsonc(path)
+    except Exception as exc:
+        return emit(False, f"settings file unreadable: {exc}")
+    key = str(task["setting"])
+    values = recursive_values(data, key)
+    wanted = task["expected"]
+    ok = any(value == wanted or str(value) == str(wanted) for value in values)
+    return emit(ok, "setting matched" if ok else "setting mismatch", path=str(path), values=values, wanted=wanted)
+
+
+def check_window_text(task: dict[str, Any]) -> dict[str, Any]:
+    title = {
+        "settings-bluetooth": r"Settings",
+        "control-programs": r"Control Panel",
+        "taskmgr": r"Task Manager",
+    }.get(str(task.get("launch_app", "")), r"Settings")
+    window = wait_window(title, 4)
+    if window is None:
+        return emit(False, "target window not found")
+    text = all_text(window).lower()
+    missing = [needle for needle in task.get("needles", []) if str(needle).lower() not in text]
+    return emit(not missing, "window state matched" if not missing else "window text missing", missing=missing)
+
+
+def check_registry_answer(task: dict[str, Any], answer: str) -> dict[str, Any]:
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", 0, winreg.KEY_READ) as key:
+        wanted, _kind = winreg.QueryValueEx(key, str(task["value_name"]))
+    got = answer.strip()
+    return emit(got == str(wanted), "registry answer matched" if got == str(wanted) else "registry answer mismatch", wanted=str(wanted), got=got)
+
+
+def check_zip(task: dict[str, Any]) -> dict[str, Any]:
+    folder = task_folder(task)
+    checker = task["checker"]
+    if checker == "zip_contains":
+        archive = folder / str(task["archive"])
+        if not archive.is_file():
+            return emit(False, "archive missing")
+        try:
+            with zipfile.ZipFile(archive) as zf:
+                names = set(zf.namelist())
+        except Exception as exc:
+            return emit(False, f"archive unreadable: {exc}")
+        wanted = {str(name) for name in task.get("files", [])}
+        missing = sorted(wanted - names)
+        return emit(not missing, "archive contents matched" if not missing else "archive entries missing", entries=sorted(names), missing=missing)
+    if checker == "zip_extracted":
+        target = folder / str(task["dirname"])
+        missing = [name for name in task.get("files", []) if not (target / str(name)).is_file()]
+        return emit(not missing, "extracted files matched" if not missing else "extracted files missing", missing=missing)
+    return emit(False, f"unsupported zip checker {checker}")
+
+
+def png_size(path: Path) -> tuple[int, int] | None:
+    data = path.read_bytes()[:32]
+    if len(data) >= 24 and data.startswith(b"\x89PNG\r\n\x1a\n") and data[12:16] == b"IHDR":
+        return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+    return None
+
+
+def check_image(task: dict[str, Any]) -> dict[str, Any]:
+    path = task_folder(task) / str(task["filename"])
+    if not path.is_file() or path.stat().st_size < 100:
+        return emit(False, "image missing or empty")
+    size = png_size(path)
+    if size is None:
+        return emit(False, "file is not a PNG")
+    dark_pixels = None
+    try:
+        from PIL import Image
+        with Image.open(path) as image:
+            rgb = image.convert("RGB").resize((min(160, image.width), min(160, image.height)))
+            dark_pixels = sum(1 for r, g, b in rgb.getdata() if r + g + b < 180)
+    except Exception:
+        pass
+    ok = size[0] >= 100 and size[1] >= 100 and (dark_pixels is None or dark_pixels > 8)
+    return emit(ok, "image matched" if ok else "image did not contain enough dark canvas content", size=size, dark_pixels=dark_pixels)
+
+
+def check_edge_favorite(task: dict[str, Any]) -> dict[str, Any]:
+    path = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "Edge" / "User Data" / "Default" / "Favorites"
+    if not path.is_file():
+        return emit(False, "Edge Favorites file missing")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except Exception as exc:
+        return emit(False, f"Edge Favorites unreadable: {exc}")
+    wanted = str(task["favorite"])
+
+    def walk(node: Any) -> bool:
+        if isinstance(node, dict):
+            if node.get("type") == "url" and node.get("name") == wanted:
+                return True
+            return any(walk(child) for child in node.get("children", []) if isinstance(child, dict))
+        return False
+
+    roots = data.get("roots", {}) if isinstance(data, dict) else {}
+    found = any(walk(node) for node in roots.values())
+    return emit(found, "favorite found" if found else "favorite missing", path=str(path))
+
+
+def check_vlc(task: dict[str, Any]) -> dict[str, Any]:
+    path = Path(os.environ.get("APPDATA", "")) / "vlc" / "vlcrc"
+    if not path.is_file():
+        return emit(False, "VLC config missing")
+    wanted_key = str(task["setting"])
+    wanted = str(task["expected"])
+    active = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("#"):
+            continue
+        if line.startswith(wanted_key + "="):
+            active.append(line.split("=", 1)[1].strip())
+    ok = wanted in active
+    return emit(ok, "VLC setting matched" if ok else "VLC setting mismatch", values=active, wanted=wanted)
+
+
+def check_odt(task: dict[str, Any]) -> dict[str, Any]:
+    path = task_folder(task) / str(task["filename"])
+    if not path.is_file():
+        return emit(False, "ODT file missing")
+    try:
+        with zipfile.ZipFile(path) as zf:
+            content = zf.read("content.xml").decode("utf-8", errors="replace")
+    except Exception as exc:
+        return emit(False, f"ODT unreadable: {exc}")
+    wanted = str(task["text"])
+    return emit(wanted in content, "ODT text matched" if wanted in content else "ODT text missing")
+
+
+def check_clock(task: dict[str, Any]) -> dict[str, Any]:
+    windows = windows_matching(r"Clock|Alarms")
+    if not windows:
+        return emit(False, "Clock window not found")
+    text = "\n".join(all_text(window) for window in windows)
+    wanted = str(task["alarm"])
+    return emit(wanted.lower() in text.lower(), "alarm visible" if wanted.lower() in text.lower() else "alarm not visible")
+
+
+def check_task(task: dict[str, Any], answer: str) -> dict[str, Any]:
+    checker = str(task["checker"])
+    try:
+        if checker == "fixture_state":
+            return check_fixture(task)
+        if checker in {"file_rename", "file_exact", "file_unchanged", "dir_exists", "answer_exact"}:
+            return check_file_task(task, answer)
+        if checker == "calculator_result":
+            return check_calculator(task)
+        if checker in {"vscode_setting", "terminal_setting"}:
+            return check_json_settings(task)
+        if checker == "uia_window_text":
+            return check_window_text(task)
+        if checker == "registry_answer":
+            return check_registry_answer(task, answer)
+        if checker in {"zip_contains", "zip_extracted"}:
+            return check_zip(task)
+        if checker == "image_file":
+            return check_image(task)
+        if checker == "edge_favorite":
+            return check_edge_favorite(task)
+        if checker == "vlc_config":
+            return check_vlc(task)
+        if checker == "odt_contains":
+            return check_odt(task)
+        if checker == "clock_alarm":
+            return check_clock(task)
+        return emit(False, f"unsupported checker {checker}")
+    except Exception as exc:
+        return emit(False, f"checker exception: {type(exc).__name__}: {exc}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("operation", choices=("prepare", "check", "cleanup"))
+    parser.add_argument("task_id")
+    parser.add_argument("--answer", default="")
+    args = parser.parse_args(argv)
+    tasks = load_tasks()
+    task = tasks.get(args.task_id)
+    if task is None:
+        result = emit(False, f"unknown task {args.task_id}")
+    elif args.operation == "prepare":
+        result = prepare_task(task)
+    elif args.operation == "check":
+        result = check_task(task, args.answer)
+    else:
+        result = cleanup_task(task)
+    print(json.dumps(result, ensure_ascii=False), flush=True)
+    return 0 if result.get("ok") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
