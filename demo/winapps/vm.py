@@ -166,7 +166,9 @@ def safe_job_name(text: str) -> str:
 
 def write_job_files(vm: VMConfig, job: str, spec: dict[str, Any]) -> str:
     jobdir = rf"{REMOTE_JOBS}\{job}"
-    remote_ps(vm, f"New-Item -ItemType Directory -Force -Path {ps_quote(jobdir)} | Out-Null", 15)
+    quoted = ps_quote(jobdir)
+    cleanup = "@('stdout.txt','stderr.txt','exit.txt','done.txt','ready.json','child.stderr.txt','job.json','job.cmd') | ForEach-Object { Remove-Item -Force (Join-Path " + quoted + " $_) -ErrorAction SilentlyContinue }"
+    remote_ps(vm, f"New-Item -ItemType Directory -Force -Path {quoted} | Out-Null; {cleanup}", 15)
     with tempfile.TemporaryDirectory(prefix="winjob-") as tmpdir:
         tmp = Path(tmpdir)
         job_json = tmp / "job.json"
@@ -259,7 +261,9 @@ def start_mcp_server(vm: VMConfig, job: str, command: list[str], env: dict[str, 
     job = safe_job_name(job)
     jobdir = rf"{REMOTE_JOBS}\{job}"
     ensure_remote_dirs(vm)
-    remote_ps(vm, f"New-Item -ItemType Directory -Force -Path {ps_quote(jobdir)} | Out-Null", 15)
+    quoted = ps_quote(jobdir)
+    cleanup = "@('stdout.txt','stderr.txt','exit.txt','done.txt','ready.json','child.stderr.txt','job.json','job.cmd') | ForEach-Object { Remove-Item -Force (Join-Path " + quoted + " $_) -ErrorAction SilentlyContinue }"
+    remote_ps(vm, f"New-Item -ItemType Directory -Force -Path {quoted} | Out-Null; {cleanup}", 15)
     bridge = {
         "command": [str(part) for part in command],
         "env": env or {},
