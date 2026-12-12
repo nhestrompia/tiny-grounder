@@ -275,3 +275,14 @@ def test_visible_mark_note_and_italic_helpers(tmp_path) -> None:
     table_only = sample.replace("\\f1\\fs24 text", "\\f0\\fs24 text")
     assert remote.rtf_uses_nondefault_font(sample)[0]
     assert not remote.rtf_uses_nondefault_font(table_only)[0]
+
+
+def test_session_lock_logout_power_input_is_detected_without_false_positives() -> None:
+    from demo.macapps.proxy import session_control_escape_args
+    assert session_control_escape_args({"keys": ["win", "l"]})
+    assert session_control_escape_args({"key": "ctrl+alt+delete"})
+    assert session_control_escape_args({"path": "Start>Power>Shut down"}, menu_context=True)
+    assert session_control_escape_args({"menu": "Apple", "item": "Log Out"}, menu_context=True)
+    assert session_control_escape_args({"actions": [{"op": "press", "keys": ["win", "l"]}]})
+    assert not session_control_escape_args({"text": "type Win+L into the document"}, menu_context=True)
+    assert not session_control_escape_args({"path": "Format>Font>Italic"}, menu_context=True)
