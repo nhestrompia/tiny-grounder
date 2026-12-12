@@ -533,7 +533,7 @@ def _send_key_sequence(target: Any, sequence: str, *, pause: float = 0.005, vk_p
 
         from pywinauto import keyboard, win32functions, win32structures
     except Exception:
-        target.type_keys(sequence, set_foreground=False, vk_packet=vk_packet, turn_off_numlock=False)
+        target.type_keys(sequence, pause, True, True, False)
         return
     actions = keyboard.parse_keys(sequence, True, True, False, vk_packet=vk_packet)
     for key_action in actions:
@@ -746,7 +746,8 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
         # Validate the chord before touching focus: an invalid chord must never move input focus.
         keys = uia_key_sequence(str(action.get("chord", "")))
         target = control if control is not None else window
-        target.set_focus()
+        if control is not None:
+            control.set_focus()
         handle = _window_handle(window)
         if handle is None or foreground_window_handle() != handle:
             try:
