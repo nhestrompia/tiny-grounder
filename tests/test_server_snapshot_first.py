@@ -807,6 +807,27 @@ def test_desktop_only_open_accepts_bare_app_names():
     core.close()
 
 
+def test_desktop_open_bare_second_app_switches_after_failed_in_surface_navigation():
+    opened_apps = []
+
+    def fake_dump(**kwargs):
+        return ax_fixture_page()
+
+    adapter = AXAdapter(opener=lambda app: opened_apps.append(app), dumper=fake_dump, open_timeout=0.1)
+    core = GrounderCore(adapter)
+    opened = core.open("FixtureApp")
+    assert "error" not in opened, opened
+
+    second = core.open("Notes")
+
+    assert "error" not in second, second
+    assert second["data"]["status"] == "arrived"
+    assert opened_apps == ["FixtureApp", "Notes"]
+    assert second["surface"].startswith("ax-notes")
+    assert second["data"]["interpreted_as"][0]["interpreted_as"] == {"app": "Notes"}
+    core.close()
+
+
 def test_desktop_type_without_ref_targets_current_surface_revision():
     def fake_dump(**kwargs):
         return ax_fixture_page()

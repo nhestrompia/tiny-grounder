@@ -570,18 +570,40 @@ class SnapshotOperationsMixin:
             data = compact_open_receipt(data)
         return self._envelope(state.id, state.revision, "open", data, next_call)
 
+    @staticmethod
+    def _desktop_application_name(destination: Any) -> str:
+        """The application named by a bare native target, an ax:// app URL, or a .app path."""
+        if not isinstance(destination, str):
+            return ""
+        text = destination.strip()
+        if not text or "::" in text:
+            return ""
+        parsed_url = urlparse(text)
+        if parsed_url.scheme:
+            if parsed_url.scheme != "ax":
+                return ""
+            text = parsed_url.netloc or parsed_url.path.strip("/")
+        elif text.endswith(".app"):
+            text = text.rsplit("/", 1)[-1][:-4]
+        if not text or text.startswith(("/", "~")) or "/" in text or "\\" in text:
+            return ""
+        return text
+
     def _desktop_app_fallback_target(self, destination: Any) -> Any:
         """A bare app name is explicit when no surface exists and only native desktop targets can be opened."""
-        if not isinstance(destination, str) or not destination.strip() or urlparse(destination).scheme:
+        if not isinstance(destination, str) or not destination.strip() or self._sync_surfaces():
             return destination
         text = destination.strip()
-        if text.startswith(("/", "~")) or self._sync_surfaces():
-            return destination
         if not any(adapter.capabilities.get("open_app") for adapter in self.adapters.values()):
             return destination
         if any(adapter.capabilities.get("open_url") for adapter in self.adapters.values()):
             return destination
-        return {"window" if "::" in text else "app": text}
+        app_name = self._desktop_application_name(text)
+        if app_name:
+            return {"app": app_name}
+        if "::" in text and not text.startswith(("/", "~")) and not urlparse(text).scheme:
+            return {"window": text}
+        return destination
 
     def open(self, destination: Any, view: dict[str, Any] | None = None, disposition: str = "current", stability: str = "standard", detail: str = "full") -> dict[str, Any]:
         def impl():
@@ -647,7 +669,37 @@ class SnapshotOperationsMixin:
                 ranker=self.edge_ranker,
             )
             result = navigator.navigate(state, parsed, view_request)
+            fallback_note = None
+            fallback_app = self._desktop_application_name(destination)
+            if result.status == "unsupported" and fallback_app and len(parsed.path) == 1:
+                try:
+                    app_state, _reused_app = self._open_explicit_state(
+                        {"app": fallback_app},
+                        disposition,
+                        stability,
+                        allow_reuse=not (view_request.sort or view_request.filters),
+                    )
+                except (AdapterError, ServerError, RuntimeError, OSError) as exc:
+                    result.failures.append(f"desktop application fallback failed: {exc}")
+                else:
+                    state = app_state
+                    page = state.page or self._extract(state)
+                    result = NavigationResult(
+                        "arrived",
+                        page,
+                        arrival=Arrival(
+                            True, True, "desktop application opened",
+                            {"title": page.title, "url": page.url},
+                        ),
+                    )
+                    fallback_note = {
+                        "field": "destination",
+                        "given": destination,
+                        "interpreted_as": {"app": fallback_app},
+                        "reason": "the label was not a destination in the current surface",
+                    }
             data = self._open_receipt(state, result, parsed, view_request)
+            self._add_interpretation(data, fallback_note)
             self._add_interpretation(data, detail_note)
             return self._open_envelope(state, data, receipt_detail)
 
