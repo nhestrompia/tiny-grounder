@@ -11,6 +11,7 @@ import json
 import re
 import time
 from typing import Any
+from urllib.parse import parse_qsl, urlparse
 
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.static_fetch import fetch_rows
@@ -56,101 +57,65 @@ const snapshot = (options) => __grounderCall('snapshot', [options || {}]);
 const act = (action) => __grounderCall('act', [action]);
 const rows = (collection, options) => __grounderCall('rows', options ? [collection, options] : [collection]);
 const fetchRows = (target, collection, options) => __grounderCall('fetchRows', options ? [target, collection, options] : [target, collection]);
-function __grounderRowObject(headers, row) {
-  const out = {};
-  (headers || []).forEach((header, index) => { out[String(header)] = Array.isArray(row) ? row[index] : undefined; });
-  return out;
-}
-function __grounderPositiveInt(value, fallback, maximum) {
-  const number = Number(value);
-  if (!Number.isFinite(number) || number < 1) return fallback;
-  return Math.min(maximum, Math.floor(number));
-}
-async function lookupRows(parentCollection, parentOptions, detailCollection, detailOptions, lookupOptions) {
-  const detailPlan = Object.assign({}, detailOptions || {});
-  if (!detailPlan.where) throw new Error("lookupRows requires detailOptions.where so a detail page matches only when it contains the sought item");
-  if (detailPlan.limit === undefined) detailPlan.limit = 3;
-  const lookup = Object.assign({}, lookupOptions || {});
-  const budget = __grounderPositiveInt(lookup.budget, 8, 20);
-  const matchLimit = __grounderPositiveInt(lookup.match_limit, 5, 10);
-  const batchSize = __grounderPositiveInt(lookup.batch_size, Math.min(4, budget), 8);
-  const parentPlan = Object.assign({scope: 'traverse'}, parentOptions || {});
-  const parentLimit = budget + 1;
-  parentPlan.limit = Math.min(__grounderPositiveInt(parentPlan.limit, parentLimit, parentLimit), parentLimit);
-  const parent = await rows(parentCollection, parentPlan);
-  const rawLinks = Array.isArray(parent.row_links) ? parent.row_links
-    : Array.isArray(parent.row_link_details) ? parent.row_link_details
-    : Array.isArray(parent.links) ? parent.links.map((href, row) => ({href, row}))
-    : [];
-  const seen = new Set();
-  const candidates = [];
-  for (const link of rawLinks) {
-    if (!link || typeof link.href !== 'string' || !link.href || typeof link.row !== 'number') continue;
-    const key = link.row + '|' + link.href;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    candidates.push(link);
-  }
-  if (!candidates.length) {
-    return {
-      matches: [], partial: true, stop_reason: 'no_row_links',
-      candidates: {returned: parent.row_count || 0, linked: 0, scanned: 0, budget},
-      parent: {collection: parent.collection, coverage: parent.coverage},
-    };
-  }
-  const matches = [];
-  const errors = [];
-  let detailHeaders = [];
-  let scanned = 0;
-  let stoppedBy = 'exhausted';
-  for (let start = 0; start < candidates.length && scanned < budget && matches.length < matchLimit; start += batchSize) {
-    const batch = candidates.slice(start, start + Math.min(batchSize, budget - scanned));
-    if (!batch.length) break;
-    let fetched;
-    try {
-      fetched = await fetchRows(batch.map((item) => item.href), detailCollection, detailPlan);
-    } catch (error) {
-      errors.push({rows: batch.map((item) => item.row), detail: String((error && error.message) || error).slice(0, 160)});
-      scanned += batch.length;
-      continue;
-    }
-    const results = Array.isArray(fetched) ? fetched : [fetched];
-    results.forEach((result, index) => {
-      const link = batch[index];
-      if (!link) return;
-      scanned += 1;
-      if (!result || result.error) {
-        errors.push({row: link.row, href: link.href, detail: String((result && result.error && result.error.detail) || 'fetch failed').slice(0, 160)});
+function __grounderLinkedLiterals(value) {
+  const out = [];
+  const add = (item) => {
+    if (typeof item === 'string' && item.trim()) out.push(item.trim());
+    else if (typeof item === 'number' && Number.isFinite(item)) out.push(String(item));
+  };
+  const walk = (node) => {
+    if (node === null || node === undefined) return;
+    if (typeof node === 'string' || typeof node === 'number') { add(node); return; }
+    if (Array.isArray(node)) {
+      if (node.length >= 3 && typeof node[0] === 'string' && typeof node[1] === 'string') {
+        walk(node.slice(2));
         return;
       }
-      const detailRows = Array.isArray(result.rows) ? result.rows : [];
-      if (!detailRows.length) return;
-      if (!detailHeaders.length) detailHeaders = result.headers || result.columns || [];
-      const parentRow = Array.isArray(parent.rows) ? parent.rows[link.row] : undefined;
-      matches.push({
-        row: link.row,
-        key: link.key,
-        href: link.href,
-        parent: __grounderRowObject(parent.headers || parent.columns, parentRow),
-        detail_rows: detailRows.slice(0, detailPlan.limit || 3),
-      });
-    });
-  }
-  if (scanned >= candidates.length) stoppedBy = 'exhausted';
-  else if (matches.length >= matchLimit) stoppedBy = 'match_limit';
-  else if (scanned >= budget) stoppedBy = 'budget';
-  else stoppedBy = 'candidate_limit';
-  const partial = scanned < candidates.length || errors.length > 0 || Boolean(parent.partial);
-  return {
-    matches: matches.slice(0, matchLimit),
-    partial,
-    stop_reason: stoppedBy,
-    candidates: {returned: parent.row_count || 0, linked: candidates.length, scanned, budget},
-    errors: errors.slice(0, 5),
-    parent: {collection: parent.collection, coverage: parent.coverage, truncated: parent.truncated === true},
-    detail_collection: detailCollection,
-    detail_headers: detailHeaders,
+      node.forEach(walk);
+      return;
+    }
+    if (typeof node !== 'object') return;
+    if (typeof node.linked === 'string') add(node.linked);
+    if (node.where !== undefined) walk(node.where);
+    for (const key of Object.keys(node)) {
+      if (['linked', 'where', 'op', 'operator', 'column', 'columns', 'field', 'limit'].includes(key)) continue;
+      const item = node[key];
+      if (['value', 'values', 'text', 'contains', 'eq', 'equals', 'is'].includes(key) || typeof item === 'object') walk(item);
+      else add(item);
+    }
   };
+  walk(value);
+  const seen = new Set();
+  const terms = [];
+  let chars = 0;
+  for (const term of out) {
+    if (seen.has(term)) continue;
+    seen.add(term);
+    const added = chars ? chars + term.length + 1 : term.length;
+    if (added > 100) break;
+    chars = added;
+    terms.push(term);
+  }
+  return terms.join('|');
+}
+async function lookupRows(parentCollection, parentOptions, detailCollection, detailOptions, lookupOptions) {
+  if (parentCollection && typeof parentCollection === 'object') {
+    parentCollection = parentCollection.collection || parentCollection.name || parentCollection.handle || parentCollection.id;
+  }
+  const parentPlan = Object.assign({scope: 'traverse'}, parentOptions || {});
+  const detailPlan = Object.assign({}, detailOptions || {});
+  const lookup = Object.assign({}, lookupOptions || {});
+  const explicit = [parentPlan.linked, detailPlan.linked, lookup.linked].find((item) => typeof item === 'string' && item.trim());
+  const linked = explicit || __grounderLinkedLiterals(detailPlan.where);
+  if (!linked) {
+    throw new Error("lookupRows requires linked text: lookupRows('Orders', {scope: 'traverse', linked: 'item'})");
+  }
+  parentPlan.linked = linked;
+  if (parentPlan.population_time_budget_seconds === undefined && lookup.budget !== undefined) {
+    const budget = Number(lookup.budget);
+    if (Number.isFinite(budget) && budget > 0) parentPlan.population_time_budget_seconds = Math.min(20, budget);
+  }
+  return await rows(parentCollection, parentPlan);
 }
 const checkpoint = (value, continuation) => __grounderCall('checkpoint', continuation === undefined ? [value] : [value, continuation]);
 const __grounderStartedAt = Date.now();
@@ -192,7 +157,7 @@ API_SIGNATURES = {
     "snapshot": "snapshot(options?)",
     "rows": "rows(collection, options?)",
     "fetchRows": "fetchRows(urlOrUrls, collection, options?)",
-    "lookupRows": "lookupRows(parentCollection, parentOptions, detailCollection, detailOptions, lookupOptions?)",
+    "lookupRows": "lookupRows(collection, optionsWithLinked)",
     "act": "act({op: 'fill', fields: [...]})",
     "page.evaluate": "page.evaluate(functionOrString, arg?)",
     "checkpoint": "checkpoint(value, continuation?)",
@@ -201,7 +166,7 @@ API_SIGNATURES = {
 API_CORRECTIONS = {
     "read_rows": ("rows", "return await rows('Products', {limit: 5})"),
     "fetch_rows": ("fetchRows", "return await fetchRows(url, 'Products', {limit: 5})"),
-    "lookup_rows": ("lookupRows", "return await lookupRows('Orders', {sort: [['Date', 'desc']]}, 'Items Ordered', {where: [['Product Name', 'contains', 'item']]}, {budget: 8})"),
+    "lookup_rows": ("lookupRows", "return await lookupRows('Orders', {scope: 'traverse', linked: 'item'})"),
     "browser_evaluate": ("page.evaluate", "return await page.evaluate(() => document.title)"),
 }
 
@@ -272,6 +237,22 @@ def _operation_error_context(error: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _url_identity(url: str) -> tuple[str, tuple[tuple[str, str], ...]]:
+    parsed = urlparse(str(url or ""))
+    path = parsed.path.rstrip("/") or "/"
+    return path, tuple(sorted(parse_qsl(parsed.query, keep_blank_values=True)))
+
+
+def _url_template(url: str) -> tuple[str, tuple[str, ...]]:
+    parsed = urlparse(str(url or ""))
+    segments = [part for part in parsed.path.split("/") if part]
+    if segments:
+        segments[-1] = "*"
+    segments = ["*" if any(char.isdigit() for char in part) else part for part in segments]
+    query_keys = tuple(sorted(name for name, _value in parse_qsl(parsed.query, keep_blank_values=True)))
+    return "/".join(segments), query_keys
+
+
 def _operation_summary(envelope: dict[str, Any]) -> dict[str, Any]:
     error = envelope.get("error") or {}
     raw_data = envelope.get("data")
@@ -297,6 +278,8 @@ class _HostBridge:
         self.checkpoint: dict[str, Any] | None = None
         self.errors: list[dict[str, Any]] = []
         self.known_native_surfaces: set[str] = set()
+        self.listing_link_read: dict[str, Any] | None = None
+        self.opened_urls: list[str] = []
         self._seed_native_surfaces()
 
     def _seed_native_surfaces(self) -> None:
@@ -363,6 +346,9 @@ class _HostBridge:
             data = raw_data if isinstance(raw_data, dict) else {}
             if op == "open":
                 self.effects["navigations"] += 1
+                opened_url = data.get("url") or (data.get("identity") or {}).get("url")
+                if opened_url:
+                    self.opened_urls.append(str(opened_url))
                 self._refresh_native_surfaces()
             elif op == "act":
                 self.effects["fills"] += 1
@@ -425,7 +411,7 @@ class _HostBridge:
     def _rows_operation(self, args: list[Any]) -> dict[str, Any]:
         collection = args[0] if args else None
         options = args[1] if len(args) > 1 and isinstance(args[1], dict) else {}
-        return self.core.read_rows(
+        envelope = self.core.read_rows(
             collection,
             surface=options.get("surface"),
             columns=options.get("columns"),
@@ -441,6 +427,16 @@ class _HostBridge:
             detail=str(options.get("detail") or "compact"),
             linked=options.get("linked"),
         )
+        data = envelope.get("data") if isinstance(envelope, dict) else {}
+        raw_links = data.get("links") if isinstance(data, dict) else []
+        if isinstance(raw_links, dict):
+            link_values = list(raw_links.values())
+        else:
+            link_values = list(raw_links or [])
+        links = [item for item in link_values if isinstance(item, str) and item]
+        if not envelope.get("error") and self.listing_link_read is None and links:
+            self.listing_link_read = {"collection": str(collection), "links": links}
+        return envelope
 
     def _operation_surface(self, op: str, args: list[Any]) -> str | None:
         if op == "fetchRows" and len(args) > 2 and isinstance(args[2], dict):
@@ -521,9 +517,29 @@ class _HostBridge:
             envelope = self.core._error_envelope("", ServerError("internal_error", f"{type(exc).__name__}: {exc}"), tool="run")
         return json.dumps(_jsonable(envelope), ensure_ascii=False, separators=(",", ":"))
 
+    def _detail_loop_hint(self) -> dict[str, Any] | None:
+        listing = self.listing_link_read
+        if listing is None:
+            return None
+        wanted = {_url_identity(item) for item in listing.get("links") or []}
+        matched = [url for url in self.opened_urls if _url_identity(url) in wanted]
+        if len(set(matched)) < 3:
+            return None
+        groups: dict[tuple[str, tuple[str, ...]], set[str]] = {}
+        for url in matched:
+            groups.setdefault(_url_template(url), set()).add(url)
+        if not any(len(urls) >= 3 for urls in groups.values()):
+            return None
+        return {
+            "tool": "read_rows",
+            "arguments": {"collection": listing["collection"], "scope": "traverse", "linked": "<text>"},
+        }
+
     def receipt(self, runtime_seconds: float = MAX_RUNTIME_SECONDS) -> dict[str, Any]:
+        hint = self._detail_loop_hint()
         return {
             "operations": self.operations,
+            **({"link_hint": hint} if hint is not None else {}),
             "operation_count": len(self.operations),
             "coverage": {"surfaces": sorted(self.surfaces_seen), "collections": sorted(self.collections)},
             "effects": self.effects,

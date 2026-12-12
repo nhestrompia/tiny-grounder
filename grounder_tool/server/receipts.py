@@ -182,7 +182,7 @@ def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
     first = data.get("first_relevant_row")
     if first:
         out["first_relevant_row"] = _slim_first_row(first)
-    for key in ("interpreted_as", "candidates", "suggested_action", "matched_destination", "form"):
+    for key in ("interpreted_as", "candidates", "suggested_action", "matched_destination", "form", "link_hint"):
         if data.get(key) not in (None, "", [], {}):
             out[key] = data[key]
     if data.get("filter_results"):

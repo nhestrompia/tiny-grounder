@@ -13,9 +13,11 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
-from urllib.parse import urldefrag, urlparse
+from urllib.parse import urldefrag, urljoin, urlparse
 
-from grounder.records import Page
+from grounder.records import Collection, Page
+from grounder_tool.server.linked_reads import primary_listing_collection
+from grounder_tool.server.match_density import dense_match_tail
 from grounder_tool.server.refs import SurfaceState
 from grounder_tool.server.semantic import active_view_state, canonical_navigation_hint, infer_breadcrumb, navigation_collection, navigation_edges, view_control_state
 
@@ -59,7 +61,7 @@ _LIST_SPLIT_RE = re.compile(r"\s*[;\n]\s*|(?<!\d),(?!\d{3}\b)\s*")
 _SKIP_KEYS = {
     "act_call", "arguments", "budget", "call", "continuation", "continuation_action",
     "coverage_guidance", "corrected_call", "image", "image_base64", "interpreted_as",
-    "next", "next_call", "recovery", "retry", "view",
+    "next", "next_call", "link_hint", "recovery", "retry", "view",
 }
 _STOP_TOKENS = {"a", "an", "and", "by", "for", "from", "in", "of", "on", "the", "to", "with"}
 _GENERIC_DESTINATION_TOKENS = {"page", "site", "website"}
@@ -172,6 +174,7 @@ class EvidenceIndex:
         self.max_keys = max_keys
         self.values: OrderedDict[str, list[EvidenceEntry]] = OrderedDict()
         self.duplicate_receipts: list[dict[str, str]] = []
+        self.last_dense_filtered_read: dict[str, Any] | None = None
 
     def add(
         self,
@@ -274,6 +277,15 @@ class EvidenceIndex:
         self._derived_row_values(data, context)
         if kind in {"query", "read_rows"} and isinstance(data.get("rows"), list):
             self._remember_duplicate_receipt(data)
+        next_arguments = next_call.get("arguments") if isinstance(next_call, dict) and isinstance(next_call.get("arguments"), dict) else {}
+        filtered = bool(next_arguments.get("where"))
+        if is_read:
+            if incomplete and filtered and dense_match_tail(coverage.get("match_pages")):
+                self.last_dense_filtered_read = {
+                    "coverage": dict(coverage), "collection": collection, "next_call": _copy_call(next_call),
+                }
+            else:
+                self.last_dense_filtered_read = None
 
     def _remember_duplicate_receipt(self, data: dict[str, Any]) -> None:
         """Remember duplicated row values from a small window of recent row reads."""
@@ -399,21 +411,14 @@ def _dedupe_entries(entries: list[EvidenceEntry]) -> list[EvidenceEntry]:
     return out
 
 
-LISTING_MIN_ROWS = 8
+def _primary_row_collection(page: Page) -> Collection | None:
+    return primary_listing_collection(page)
 
 
 def _has_primary_row_collection(page: Page) -> bool:
     """Whether a page reads as a listing. Detail pages also carry small spec tables and related-item strips,
     so a listing needs a pager, a larger known population, or a full set of rows."""
-    for collection in page.collections:
-        if collection.kind not in {"table", "grid", "cards", "list"} or navigation_collection(collection):
-            continue
-        total = (collection.coverage or {}).get("total")
-        known = max(len(collection.rows), total if isinstance(total, int) and not isinstance(total, bool) else 0)
-        pager = collection.pager or {}
-        if pager.get("next_ref") is not None or pager.get("prev_ref") is not None or known >= LISTING_MIN_ROWS:
-            return True
-    return False
+    return _primary_row_collection(page) is not None
 
 
 class DetailNavigationTracker:
@@ -443,14 +448,72 @@ class DetailNavigationTracker:
         if page is not None and _has_primary_row_collection(page):
             self.observe(page)
 
+    @staticmethod
+    def _listing_links(page: Page, collection: Collection, *, limit: int = 1000) -> set[str]:
+        links: set[str] = set()
+        elements = {element.id: element for element in page.elements or []}
+
+        def add(raw_href: Any) -> None:
+            href = str(raw_href or "").strip()
+            if href and len(links) < limit:
+                links.add(urldefrag(urljoin(page.url, href))[0])
+
+        for row in collection.rows or []:
+            for cell in row.cells or []:
+                add(getattr(cell, "href", ""))
+                state = getattr(cell, "state", None)
+                if isinstance(state, dict) and isinstance(state.get("links"), list):
+                    for item in state["links"]:
+                        if isinstance(item, dict):
+                            add(item.get("href"))
+            for ref in row.actions or []:
+                element = elements.get(ref)
+                if element is not None:
+                    add(getattr(element, "href", ""))
+        return links
+
     def observe(self, page: Page | None) -> None:
         if page is None or not page.url:
             return
         origin = self._origin(page.url)
         if not origin:
             return
-        if _has_primary_row_collection(page):
-            self.trails[origin] = {"details": OrderedDict(), "returned": False, "current": ""}
+        collection = _primary_row_collection(page)
+        if collection is not None:
+            source = {
+                "name": collection.label or collection.id,
+                "id": collection.id,
+                "columns": tuple(str(column.get("id") or "") for column in collection.columns or []),
+                "links": self._listing_links(page, collection),
+            }
+            trail = self.trails.get(origin)
+            same_source = bool(
+                trail
+                and isinstance(trail.get("collection"), dict)
+                and trail["collection"].get("name") == source["name"]
+                and tuple(trail["collection"].get("columns") or ()) == source["columns"]
+            )
+            if same_source:
+                prior_links = set((trail.get("collection") or {}).get("links") or set())
+                source["links"] = set(source["links"]) | prior_links
+                if len(source["links"]) > 1000:
+                    source["links"] = set(sorted(source["links"])[:1000])
+                trail["collection"] = source
+                # ``details`` remains the linear final-page heuristic and restarts whenever the agent
+                # returns to the listing. ``scan_details`` is separate session evidence for the linked-read hint.
+                trail["details"] = OrderedDict()
+                trail["returned"] = False
+                trail["current"] = ""
+                trail.setdefault("scan_details", OrderedDict())
+            else:
+                trail = {
+                    "details": OrderedDict(),
+                    "scan_details": OrderedDict(),
+                    "returned": False,
+                    "current": "",
+                    "collection": source,
+                }
+                self.trails[origin] = trail
             self.trails.move_to_end(origin)
             self._bound()
             return
@@ -466,9 +529,42 @@ class DetailNavigationTracker:
             while len(details) >= self.max_details:
                 details.popitem(last=False)
         details[key] = {"title": page.title or "", "path": urlparse(page.url).path or "/"}
+        scan_details: OrderedDict[str, dict[str, str]] = trail.setdefault("scan_details", OrderedDict())
+        collection_links = set((trail.get("collection") or {}).get("links") or set())
+        if key in collection_links:
+            if key not in scan_details:
+                while len(scan_details) >= self.max_details:
+                    scan_details.popitem(last=False)
+            scan_details[key] = details[key]
         trail["current"] = key
         self.trails.move_to_end(origin)
         self._bound()
+
+    def repeated_detail_source(self, page: Page | None) -> dict[str, str] | None:
+        if page is None or not page.url:
+            return None
+        origin = self._origin(page.url)
+        trail = self.trails.get(origin) if origin else None
+        if not trail:
+            return None
+        scan_details = trail.get("scan_details") if "scan_details" in trail else trail.get("details") or {}
+        hinted = trail.get("scan_hinted") or set()
+        if len([key for key in scan_details if key not in hinted]) < 2:
+            return None
+        collection = trail.get("collection") if isinstance(trail.get("collection"), dict) else {}
+        name = str(collection.get("name") or "")
+        return {"collection": name} if name else None
+
+    def consume_scan_hint(self, page: Page | None) -> None:
+        if page is None or not page.url:
+            return
+        origin = self._origin(page.url)
+        trail = self.trails.get(origin) if origin else None
+        if trail is not None:
+            scan_keys = set((trail.get("scan_details") or {}).keys())
+            hinted = trail.setdefault("scan_hinted", set())
+            hinted.intersection_update(scan_keys)
+            hinted.update(scan_keys)
 
     def final_detail_mismatch(self, page: Page | None) -> dict[str, Any] | None:
         if page is None or not page.url:
@@ -1081,6 +1177,25 @@ def result_texts(validated: dict[str, Any]) -> list[str]:
     return texts
 
 
+def _dense_filtered_list_warning(evidence: EvidenceIndex) -> dict[str, Any] | None:
+    context = evidence.last_dense_filtered_read
+    if not context:
+        return None
+    coverage = context.get("coverage") if isinstance(context.get("coverage"), dict) else {}
+    seen = coverage.get("seen")
+    total = coverage.get("total")
+    evidence_text = "matches were still dense on the last scanned pages"
+    if isinstance(seen, int) and isinstance(total, int) and total:
+        evidence_text = f"seen={seen}, total={total}; {evidence_text}"
+    return _issue(
+        "incomplete_coverage",
+        "warn",
+        "answer may come from an incomplete filtered list",
+        evidence_text,
+        _copy_call(context.get("next_call")) or _snapshot_call(),
+    )
+
+
 def done_check_payload(validated: dict[str, Any], page: Page | None, state: SurfaceState | None, evidence: EvidenceIndex, detail_navigation: DetailNavigationTracker | None = None) -> dict[str, Any]:
     blocks = navigation_issues(result_texts(validated), page, state)
     duplicate = duplicate_answer_issue(validated, evidence)
@@ -1096,6 +1211,10 @@ def done_check_payload(validated: dict[str, Any], page: Page | None, state: Surf
     warnings: list[dict[str, Any]] = []
     if validated.get("type") == "answered":
         grounding_blocks, warnings = grounding_issues(validated.get("value"), evidence)
+        dense_filtered = _dense_filtered_list_warning(evidence)
+        if dense_filtered is not None:
+            warnings.insert(0, dense_filtered)
+            warnings = warnings[:2]
     blocks.extend(grounding_blocks)
     blocks = blocks[:MAX_ISSUES]
     if blocks:

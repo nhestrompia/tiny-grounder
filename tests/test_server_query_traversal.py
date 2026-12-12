@@ -466,6 +466,19 @@ def test_full_population_traversal_repeats_from_first_middle_and_last_after_ids_
         core.close()
 
 
+def test_incomplete_filtered_coverage_warning_does_not_claim_a_winner():
+    adapter = ScriptedAdapter(positional_pages("cards"))
+    core = FullDetailCore(adapter)
+    result = core.query(
+        "s-1", "grid-1", columns=["customer"], where=[("customer", "contains", "Alice")], scope="traverse", max_pages=1,
+    )
+    assert "error" not in result, result
+    assert result["data"]["coverage"]["complete"] is False
+    assert any("matched rows are evidence only" in item for item in result["data"]["warnings"])
+    assert not any("population winner" in item for item in result["data"]["warnings"])
+    core.close()
+
+
 def test_global_sort_on_incomplete_coverage_returns_honest_partial_rows():
     adapter = ScriptedAdapter(positional_pages("cards"))
     core = FullDetailCore(adapter)
@@ -529,13 +542,61 @@ def test_incomplete_sql_traversal_returns_copyable_coverage_guidance():
     core.close()
 
 
+def test_dynamic_filtered_partial_coverage_reports_match_density_per_page():
+    first = grid_page("", [row("r1", "Alice", 10)], total=3)
+    second = grid_page("", [row("r2", "Bob", 20)], total=3)
+    adapter = ScriptedAdapter([first, second])
+    core = FullDetailCore(adapter)
+    result = core.query(
+        "s-1", "grid-1", columns=["customer"], where=[("customer", "eq", "Alice")], scope="traverse", max_pages=2,
+    )
+    assert "error" not in result, result
+    coverage = result["data"]["coverage"]
+    assert coverage["complete"] is False
+    assert coverage["match_pages"] == [[1, 1], [0, 1]]
+    assert "no matches on the last scanned page" in result["data"]["coverage_guidance"]["action"]
+    core.close()
+
+
+def test_dense_filtered_partial_coverage_guidance_says_the_list_is_incomplete():
+    first = grid_page("", [row("r1", "Alice", 10)], total=3)
+    second = grid_page("", [row("r2", "Alice", 20)], total=3)
+    adapter = ScriptedAdapter([first, second])
+    core = FullDetailCore(adapter)
+    result = core.query(
+        "s-1", "grid-1", columns=["customer"], where=[("customer", "eq", "Alice")], scope="traverse", max_pages=2,
+    )
+    assert "error" not in result, result
+    assert result["data"]["coverage"]["match_pages"] == [[1, 1], [1, 1]]
+    action = result["data"]["coverage_guidance"]["action"]
+    assert "filtered list is incomplete" in action
+    assert "matches are still dense" in action
+    assert "narrow the query or filter" in action
+    call = result["data"]["coverage_guidance"]["next_call"]
+    assert call["tool"] == "read_rows"
+    assert call["arguments"]["cursor"] == result["next"]
+    assert call["arguments"]["where"] == [["customer", "eq", "Alice"]]
+    core.close()
+
+
+def test_unfiltered_partial_coverage_omits_match_density():
+    first = grid_page("", [row("r1", "Alice", 10)], total=3)
+    second = grid_page("", [row("r2", "Bob", 20)], total=3)
+    core = FullDetailCore(ScriptedAdapter([first, second]))
+    result = core.query("s-1", "grid-1", columns=["customer"], scope="traverse", max_pages=2)
+    assert "error" not in result, result
+    assert "match_pages" not in result["data"]["coverage"]
+    core.close()
+
+
 def test_broad_partial_coverage_guidance_recommends_narrowing_before_exhaustion():
     request = QueryRequest(
         surface="s-1", collection="Orders", columns=None, where=None, group_by=None, measures=None,
         sort=None, limit=None, scope="traverse", cursor=None, max_pages=1, collection_match=None,
     )
-    guidance = QueryOperationsMixin._continuation_guidance(request, "cursor-1", {"coverage": {"total": 100, "seen": 2}})
+    guidance = QueryOperationsMixin._continuation_guidance(request, "cursor-1", {"coverage": {"total": 100, "seen": 2, "matched": 1}})
     assert "narrow" in guidance["action"]
+    assert "only 1/2 scanned rows match" in guidance["action"]
     assert guidance["next_call"]["arguments"]["cursor"] == "cursor-1"
 
 
@@ -549,8 +610,10 @@ def test_read_rows_compact_default_keeps_operational_shape_and_full_keeps_diagno
     assert data["row_count"] == 2
     assert data["headers"] == ["customer"]
     assert compact["next"]
-    for key in ("scope", "population", "answerability", "row_keys", "coverage_guidance"):
+    for key in ("scope", "population", "answerability", "row_keys"):
         assert key not in data
+    assert data["coverage_guidance"]["next_call"]["arguments"]["cursor"] == compact["next"]
+    assert "cursor" not in data["coverage_guidance"]
     assert "end_evidence" in data["coverage"]
     for key in ("ui", "cache_reused"):
         assert key not in data["coverage"]

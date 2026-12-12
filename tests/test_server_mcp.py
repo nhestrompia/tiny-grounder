@@ -348,9 +348,15 @@ def test_done_check_uses_fixture_evidence_and_blocks_once(fixture_server):
         assert grounded["data"]["acknowledged"] is True
         assert grounded["data"]["check"] == {"ok": True}
 
-        rows = call(client, "read_rows", {"collection": "cards-1", "columns": ["Title"]})
+        rows = call(client, "read_rows", {
+            "collection": "cards-1", "columns": ["Title"], "population_time_budget_seconds": 60,
+        })
         assert "error" not in rows, rows
         assert rows["data"]["coverage"]["complete"] is False
+        budget_note = next(item for item in rows["data"]["interpreted_as"] if item["field"] == "population_time_budget_seconds")
+        assert budget_note["given"] == 60
+        assert budget_note["interpreted_as"] == 20.0
+        assert "capped at 20 seconds" in budget_note["reason"]
         blocked = call(client, "done", {
             "result": {"answered": ["Alpha Headphones", "Beta Earbuds"]},
             "check": True,

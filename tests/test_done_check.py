@@ -134,6 +134,48 @@ def test_a_small_count_matching_a_partial_read_does_not_block_a_specific_answer(
     assert still_partial["ok"] is False
 
 
+def test_dense_incomplete_filtered_list_produces_one_nonblocking_warning():
+    evidence = EvidenceIndex()
+    next_call = {"tool": "read_rows", "arguments": {"collection": "Products", "scope": "traverse", "cursor": "cursor-1", "where": {"customer": "Alice"}}}
+    evidence.add_envelope("read_rows", {
+        "coverage": {
+            "seen": 20, "total": 3082, "complete": False,
+            "match_pages": [[3, 10], [4, 10], [5, 10]],
+        },
+        "collection": "Products",
+        "rows": [["Alpha"]],
+        "coverage_guidance": {"next_call": next_call},
+    })
+    out = done_check_payload({"type": "answered", "value": "Answer prose without receipt atoms"}, None, None, evidence)
+    assert out["ok"] is True
+    assert "issues" not in out
+    warnings = [item for item in out["warnings"] if item["detail"] == "answer may come from an incomplete filtered list"]
+    assert len(warnings) == 1
+    assert warnings[0]["severity"] == "warn"
+    assert warnings[0]["next_call"] == next_call
+
+    evidence.add_envelope("read_rows", {
+        "coverage": {"seen": 40, "total": 3082, "complete": False, "match_pages": [[1, 10], [0, 10]]},
+        "collection": "Products", "rows": [["Beta"]], "coverage_guidance": {"next_call": next_call},
+    })
+    out = done_check_payload({"type": "answered", "value": "Answer prose without receipt atoms"}, None, None, evidence)
+    assert not any(item["detail"] == "answer may come from an incomplete filtered list" for item in out.get("warnings", []))
+
+
+def test_dense_incomplete_unfiltered_scan_does_not_use_the_filtered_list_warning():
+    evidence = EvidenceIndex()
+    evidence.add_envelope("read_rows", {
+        "coverage": {
+            "seen": 20, "total": 3082, "complete": False,
+            "match_pages": [[10, 10], [10, 10], [10, 10]],
+        },
+        "collection": "Products",
+        "rows": [["Alpha"]],
+    })
+    out = done_check_payload({"type": "answered", "value": "unmatched prose"}, None, None, evidence)
+    assert not any(item["detail"] == "answer may come from an incomplete filtered list" for item in out.get("warnings", []))
+
+
 def test_best_first_partial_coverage_is_warning_not_block():
     out = done_check_payload(
         {"type": "answered", "value": "Alpha"}, None, None,
@@ -217,6 +259,30 @@ def test_core_check_blocks_once_and_second_done_always_finishes():
         assert second["data"]["check"]["ok"] is False
         assert second["data"]["check"]["enforced"] is False
         assert core.done_result is not None
+    finally:
+        core.close()
+
+
+def test_core_done_check_warns_without_blocking_after_a_dense_partial_filtered_read():
+    from tests.test_server_query_traversal import ScriptedAdapter, grid_page, row
+
+    first = grid_page("", [row("r1", "Alice", 10)], total=3)
+    second = grid_page("", [row("r2", "Alice", 20)], total=3)
+    core = GrounderCore(ScriptedAdapter([first, second]))
+    try:
+        rows = core.read_rows(
+            "grid-1", columns=["customer"], where=[("customer", "eq", "Alice")], scope="traverse", max_pages=2,
+        )
+        assert "error" not in rows, rows
+        assert rows["data"]["coverage"]["match_pages"] == [[1, 1], [1, 1]]
+        out = core.done({"answered": "a summary not present as a row scalar"}, check=True)
+        assert out["data"]["acknowledged"] is True
+        check = out["data"]["check"]
+        assert check["ok"] is True
+        warnings = [item for item in check["warnings"] if item["detail"] == "answer may come from an incomplete filtered list"]
+        assert len(warnings) == 1
+        assert warnings[0]["severity"] == "warn"
+        assert warnings[0]["next_call"]["arguments"]["cursor"] == rows["next"]
     finally:
         core.close()
 

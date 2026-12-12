@@ -173,6 +173,53 @@ def static_page_fixture(total: int = 10) -> Page:
     )
 
 
+def test_static_filtered_partial_coverage_reports_match_density_per_page():
+    from grounder_tool.server.core import GrounderCore
+
+    class DensityAdapter(StaticScriptedAdapter):
+        def fetch_static_collections(self, surface, urls, **kwargs):
+            self.fetch_calls.append(list(urls))
+            out = []
+            for url in urls:
+                page_no = int(url.rsplit("p=", 1)[1].split("&", 1)[0])
+                title = "Wanted item" if page_no == 2 else f"Other {page_no}"
+                item = coll("cards-1", [row(f"p{page_no}-0", title)]).to_dict()
+                item.pop("pager", None)
+                out.append({"url": url, "finalUrl": url, "ok": True, "collections": [item]})
+            return out
+
+    page = static_page_fixture(total=10)
+    page.collections[0].rows[0].cells[0].text = "Wanted initial"
+    adapter = DensityAdapter(page)
+    core = GrounderCore(adapter)
+    result = core.read_rows(
+        "Products",
+        columns=["title"],
+        where=[{"column": "title", "op": "contains", "value": "Wanted"}],
+        scope="traverse",
+        max_pages=3,
+    )
+    assert "error" not in result, result
+    coverage = result["data"]["coverage"]
+    assert coverage["complete"] is False
+    assert coverage["match_pages"] == [[1, 1], [1, 1], [0, 1]]
+    assert coverage["matched"] == 2
+    assert "no matches on the last scanned page" in result["data"]["coverage_guidance"]["action"]
+
+    resumed = core.read_rows(
+        "Products",
+        columns=["title"],
+        where=[{"column": "title", "op": "contains", "value": "Wanted"}],
+        scope="traverse",
+        max_pages=3,
+        cursor=result["next"],
+    )
+    assert "error" not in resumed, resumed
+    assert resumed["data"]["coverage"]["match_pages"] == [[1, 1], [1, 1], [0, 1], [0, 1], [0, 1], [0, 1]]
+    assert adapter.fetch_calls[-1] == ["https://shop.test/cat?p=4", "https://shop.test/cat?p=5", "https://shop.test/cat?p=6"]
+    core.close()
+
+
 def test_time_budget_returns_partial_static_coverage_and_copyable_continuation(monkeypatch):
     from grounder_tool.server.core import GrounderCore
     import grounder_tool.server.static_population as static_population
@@ -339,6 +386,11 @@ def test_small_max_pages_uses_static_index_and_resumes_static_cursor():
     assert first["data"]["coverage"]["pages"] == 2
     assert first["data"]["coverage"]["seen"] == 2
     assert first["next"]
+    guidance = first["data"]["coverage_guidance"]
+    assert guidance["next_call"]["tool"] == "read_rows"
+    assert guidance["next_call"]["arguments"]["cursor"] == first["next"]
+    assert guidance["next_call"]["arguments"]["columns"] == ["title"]
+    assert "cursor" not in guidance
     assert adapter.fetch_calls == [["https://shop.test/cat?p=2"]]
 
     second = core.read_rows("Products", columns=["title"], scope="traverse", max_pages=2, cursor=first["next"])

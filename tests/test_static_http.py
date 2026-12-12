@@ -110,3 +110,22 @@ def test_cookies_follow_browser_rules_for_path_and_secure():
     assert _cookie_header(cookies, "http://shop.test/admin/orders") == "admin=b; session=a"
     assert _cookie_header(cookies, "http://shop.test/administrator") == "session=a"
     assert _cookie_header(cookies, "https://shop.test/catalog") == "secure_only=d; session=a"
+
+
+def test_static_http_marks_timeouts_as_retryable_transport_results():
+    class SlowHandler(StaticHandler):
+        def do_GET(self):
+            import time
+
+            time.sleep(0.15)
+            super().do_GET()
+
+    server, thread = serve(SlowHandler)
+    try:
+        base = f"http://127.0.0.1:{server.server_port}"
+        out = fetch_html_documents([f"{base}/slow"], origin=base, cookies=[], concurrency=1, max_bytes=10_000, timeout_seconds=0.05)
+    finally:
+        stop(server, thread)
+    assert out[0]["ok"] is False
+    assert out[0]["timeout"] is True
+    assert out[0]["elapsed_seconds"] > 0
