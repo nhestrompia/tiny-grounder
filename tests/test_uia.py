@@ -28,6 +28,15 @@ def test_uia_explorer_details_becomes_queryable_table():
     assert result.row_keys == ["file-beta"]
 
 
+def test_uia_window_titles_with_brackets_and_spaces_form_valid_urls():
+    raw = {"window": {"control_type": "Window", "name": "Hosted", "rect": [0, 0, 100, 100], "children": []}}
+    page = page_from_tree(raw, page_id="uia-1", site="Welcome - Visual Studio Code [Administrator]")
+    assert page.url == "uia://Welcome%20-%20Visual%20Studio%20Code%20%5BAdministrator%5D"
+    from urllib.parse import urlparse
+
+    assert urlparse(page.url).scheme == "uia"
+
+
 def test_uia_settings_exposes_toggle_radio_and_range_state():
     page = load("settings_toggles.json")
     by_text = {element.text: element for element in page.elements}

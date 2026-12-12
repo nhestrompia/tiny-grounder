@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 import sys
 from typing import Any, Iterable
+from urllib.parse import quote
 
 from grounder.records import Cell, Collection, Element, Page, Row, validate_element
 
@@ -444,7 +445,7 @@ def page_from_tree(raw: dict[str, Any], page_id: str = "uia", site: str = "windo
     title = str(raw.get("title") or _name(root) or page_id)
     return Page(
         page_id=page_id,
-        url=f"uia://{site}",
+        url=f"uia://{quote(site, safe='')}",
         site=site,
         title=title,
         viewport=[width, height],

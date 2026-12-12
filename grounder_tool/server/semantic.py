@@ -201,7 +201,7 @@ def is_navigation_trigger_label(label: str) -> bool:
 
 
 def _native_desktop_surface(page: Page) -> bool:
-    return urlparse(page.url).scheme in {"ax", "uia"}
+    return str(page.url or "").split(":", 1)[0] in {"ax", "uia"}
 
 
 def _navigation_kind(element: Element, native_surface: bool = False) -> str:
