@@ -104,6 +104,19 @@ def windows_matching(title_re: str) -> list[Any]:
     return out
 
 
+def focus_window_title(title_re: str) -> bool:
+    window = wait_window(title_re, 3)
+    if window is None:
+        return False
+    for method in ("set_focus", "restore"):
+        try:
+            getattr(window, method)()
+        except Exception:
+            pass
+    time.sleep(0.2)
+    return True
+
+
 def launch_executable(path: str, args: list[str] | None = None, cwd: str | None = None) -> int:
     proc = subprocess.Popen([path, *(args or [])], cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return int(proc.pid)
@@ -256,6 +269,14 @@ def prepare_task(task: dict[str, Any]) -> dict[str, Any]:
                 return emit(False, "Registry Editor window did not appear")
     except Exception as exc:
         return emit(False, f"prepare failed: {type(exc).__name__}: {exc}")
+    focus_patterns = {
+        "fixture_state": r"^GrounderFixture$", "calculator_result": r"Calculator", "image_file": r"Paint",
+        "clock_alarm": r"Clock|Alarms", "vscode_setting": r"Visual Studio Code", "vlc_config": r"VLC",
+        "terminal_setting": r"Terminal|PowerShell|cmd", "edge_favorite": r"Bench Beacon|Microsoft Edge",
+    }
+    pattern = focus_patterns.get(str(task.get("checker", "")))
+    if pattern:
+        focus_window_title(pattern)
     return emit(True, "prepared")
 
 

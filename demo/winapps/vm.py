@@ -348,13 +348,19 @@ def helper_spec(operation: str, task_id: str, answer: str = "") -> dict[str, Any
 
 def run_helper(vm: VMConfig, operation: str, task_id: str, answer: str = "", timeout: float = 90.0) -> dict[str, Any]:
     result = run_interactive(vm, f"{operation}-{task_id}", helper_spec(operation, task_id, answer), timeout=timeout)
-    stdout = str(result.get("stdout") or "")
-    lines = [line.strip() for line in stdout.splitlines() if line.strip()]
-    if lines:
-        try:
-            parsed = json.loads(lines[-1])
-            parsed["job"] = result
-            return parsed
-        except json.JSONDecodeError:
-            pass
+    # Windows batch redirection occasionally becomes visible through OpenSSH a fraction of a second after
+    # the done marker. Re-read the completed job output briefly before declaring the helper result invalid.
+    for attempt in range(8):
+        stdout = str(result.get("stdout") or "")
+        lines = [line.strip() for line in stdout.splitlines() if line.strip()]
+        if lines:
+            try:
+                parsed = json.loads(lines[-1])
+                parsed["job"] = result
+                return parsed
+            except json.JSONDecodeError:
+                pass
+        if attempt + 1 < 8 and result.get("jobdir"):
+            time.sleep(0.35)
+            result = {**result, **collect_job(vm, str(result["jobdir"]))}
     return {"ok": False, "message": "no remote JSON output", "job": result}
