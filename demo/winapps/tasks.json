@@ -606,8 +606,7 @@
       "checker": "odt_contains",
       "timeout_seconds": 420,
       "max_calls": 70,
-      "available": false,
-      "skip_reason": "LibreOffice ARM64 installation is blocked by installer size/elevation verification",
+      "available": true,
       "folder": "lo-writer",
       "filename": "violet-log.odt",
       "text": "The night crew waters the violets."

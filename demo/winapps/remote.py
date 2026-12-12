@@ -25,7 +25,7 @@ NPP_EXE = r"C:\bench-tools\npp\notepad++.exe"
 SEVENZIP_EXE = r"C:\bench-tools\7zip\7zFM.exe"
 VSCODE_EXE = r"C:\bench-tools\vscode\Code.exe"
 VLC_EXE = r"C:\bench-tools\vlc\vlc.exe"
-LIBREOFFICE_EXE = r"C:\Program Files\LibreOffice\program\soffice.exe"
+LIBREOFFICE_EXE = r"C:\bench-tools\libreoffice\program\soffice.exe"
 
 
 def load_tasks() -> dict[str, dict[str, Any]]:
@@ -139,7 +139,7 @@ def cleanup_task(task: dict[str, Any]) -> dict[str, Any]:
     close_windows(r"^GrounderFixture$|Fixture Modal Sheet")
     close_windows(r"orbit-note\.txt|npp-orbit\.txt|discard-orbit\.txt")
     close_windows(r"^Calculator$|^Settings$|^Control Panel$|^Task Manager$|^Registry Editor$")
-    stop_processes(["GrounderFixture.exe", "notepad.exe", "notepad++.exe", "7zFM.exe", "Code.exe", "vlc.exe", "soffice.exe"])
+    stop_processes(["GrounderFixture.exe", "notepad.exe", "notepad++.exe", "7zFM.exe", "Code.exe", "vlc.exe", "soffice.exe", "msedge.exe"])
     # Explorer remains the Windows shell process; close only benchmark folder windows.
     for folder_name in (str(task.get("folder", "")), "bench scratch"):
         if folder_name:
@@ -172,6 +172,36 @@ def prepare_file_task(task: dict[str, Any]) -> dict[str, Any]:
     return emit(True, "files prepared", folder=str(folder))
 
 
+def reset_edge_favorite(task: dict[str, Any]) -> None:
+    path = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "Edge" / "User Data" / "Default" / "Favorites"
+    if not path.is_file():
+        return
+    wanted = str(task.get("favorite", ""))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except Exception:
+        return
+
+    def prune(node: Any) -> bool:
+        if not isinstance(node, dict):
+            return False
+        if node.get("type") == "url" and node.get("name") == wanted:
+            return True
+        children = node.get("children")
+        if isinstance(children, list):
+            node["children"] = [child for child in children if not prune(child)]
+        return False
+
+    roots = data.get("roots", {}) if isinstance(data, dict) else {}
+    changed = False
+    for root in roots.values():
+        before = json.dumps(root, sort_keys=True)
+        prune(root)
+        changed = changed or json.dumps(root, sort_keys=True) != before
+    if changed:
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
 def prepare_task(task: dict[str, Any]) -> dict[str, Any]:
     cleanup_task(task)
     checker = str(task["checker"])
@@ -183,7 +213,8 @@ def prepare_task(task: dict[str, Any]) -> dict[str, Any]:
         folder = reset_folder(task)
     elif checker in {"edge_favorite"}:
         folder = reset_folder(task)
-        write_text(folder / "beacon.html", "<!doctype html><title>Bench Beacon</title><h1>Bench Beacon</h1><p>Local fixture page.</p>\n")
+        write_text(folder / "beacon.html", "<!doctype html><html><head><title>Bench Beacon</title></head><body><h1>Bench Beacon</h1><p>Local fixture page.</p></body></html>\n")
+        reset_edge_favorite(task)
 
     app = str(task.get("launch_app", ""))
     try:
@@ -221,7 +252,7 @@ def prepare_task(task: dict[str, Any]) -> dict[str, Any]:
                 return emit(False, "Edge is not installed")
             uri = (folder / "beacon.html").as_uri()
             launch_executable(EDGE_EXE, ["--no-first-run", "--disable-session-crashed-bubble", uri])
-            if wait_window(r"Bench Beacon|Microsoft Edge", 20) is None:
+            if wait_window(r"Bench Beacon|Edge", 20) is None:
                 return emit(False, "Edge window did not appear")
         elif checker == "image_file":
             launch_appshell("Microsoft.Paint_8wekyb3d8bbwe!App")
@@ -272,7 +303,7 @@ def prepare_task(task: dict[str, Any]) -> dict[str, Any]:
     focus_patterns = {
         "fixture_state": r"^GrounderFixture$", "calculator_result": r"Calculator", "image_file": r"Paint",
         "clock_alarm": r"Clock|Alarms", "vscode_setting": r"Visual Studio Code", "vlc_config": r"VLC",
-        "terminal_setting": r"Terminal|PowerShell|cmd", "edge_favorite": r"Bench Beacon|Microsoft Edge",
+        "terminal_setting": r"Terminal|PowerShell|cmd", "edge_favorite": r"Bench Beacon|Edge",
     }
     pattern = focus_patterns.get(str(task.get("checker", "")))
     if pattern:
