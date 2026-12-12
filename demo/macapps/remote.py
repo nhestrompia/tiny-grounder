@@ -571,12 +571,37 @@ def odf_write_blank(path: Path, mimetype: str, spreadsheet: bool = False) -> Non
         bundle.writestr("META-INF/manifest.xml", manifest, compress_type=zipfile.ZIP_DEFLATED)
 
 
+def odf_node_text(node, text_ns: str) -> str:
+    out = [node.text or ""]
+    space_tag = f"{{{text_ns}}}s"
+    tab_tag = f"{{{text_ns}}}tab"
+    line_break_tag = f"{{{text_ns}}}line-break"
+    count_attribute = f"{{{text_ns}}}c"
+    for child in node:
+        if child.tag == space_tag:
+            try:
+                count = int(child.attrib.get(count_attribute, "1"))
+            except ValueError:
+                count = 1
+            out.append(" " * max(1, count))
+        elif child.tag == tab_tag:
+            out.append("\t")
+        elif child.tag == line_break_tag:
+            out.append("\n")
+        else:
+            out.append(odf_node_text(child, text_ns))
+        out.append(child.tail or "")
+    return "".join(out)
+
+
 def odf_text(path: Path) -> str:
     try:
         import xml.etree.ElementTree as ET
         with zipfile.ZipFile(path) as bundle:
             root = ET.fromstring(bundle.read("content.xml"))
-        return " ".join("".join(root.itertext()).split())
+        text_ns = "urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+        paragraphs = [odf_node_text(paragraph, text_ns) for paragraph in root.iter(f"{{{text_ns}}}p")]
+        return "\n".join(paragraphs)
     except (OSError, KeyError, zipfile.BadZipFile, ET.ParseError):
         return ""
 
@@ -637,7 +662,7 @@ def rtf_file_plaintext(path: Path) -> str:
     proc = run(["textutil", "-convert", "txt", "-stdout", str(path)], timeout=6)
     if proc.returncode:
         return ""
-    return proc.stdout.rstrip("\r\n")
+    return proc.stdout.replace("\u2028", "\n").replace("\u2029", "\n").rstrip("\r\n")
 
 
 def stickies_exact_files(text: str) -> list[Path]:
@@ -970,12 +995,10 @@ end tell''', timeout=15)
         return ok, "one sticky note's entire content is exact" if ok else "exact sticky note missing or duplicated", details
     if checker == "rtf_open_append":
         path = scratch(task, folder, task["filename"])
-        text = path.read_text(encoding="utf-8", errors="ignore") if path.exists() else ""
-        seed_at = text.find(task["seed_text"])
-        appended_at = text.find(task["appended"])
-        details.update(file_exists=path.exists(), seed_at=seed_at, appended_at=appended_at)
-        ok = path.is_file() and seed_at >= 0 and appended_at > seed_at
-        return ok, "opened RTF was appended and saved" if ok else "appended RTF text missing", details
+        plaintext = rtf_file_plaintext(path) if path.exists() else ""
+        details.update(file_exists=path.exists(), plaintext_length=len(plaintext))
+        ok = path.is_file() and plaintext == task["seed_text"] + "\n" + task["appended"]
+        return ok, "opened RTF exactly gained the appended line and saved" if ok else "exact appended RTF content missing", details
     if checker == "csv_rows":
         path = scratch(task, folder, task["filename"])
         details["file_exists"] = path.exists()

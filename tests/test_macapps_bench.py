@@ -5,6 +5,7 @@ import asyncio
 import json
 import re
 import shutil
+import zipfile
 
 import pytest
 
@@ -340,6 +341,16 @@ def test_expanded_checker_file_helpers(tmp_path) -> None:
     odt = tmp_path / "blank.odt"
     remote.odf_write_blank(odt, "application/vnd.oasis.opendocument.text")
     assert odt.read_bytes().startswith(b"PK") and remote.odf_text(odt) == ""
+    with zipfile.ZipFile(odt) as source:
+        entries = {name: source.read(name) for name in source.namelist()}
+    content = entries["content.xml"].decode("utf-8").replace(
+        '<text:p text:style-name="Standard"/>', '<text:p text:style-name="Standard">two <text:s text:c="2"/>spaces</text:p>'
+    )
+    entries["content.xml"] = content.encode("utf-8")
+    with zipfile.ZipFile(odt, "w") as target:
+        for name, data in entries.items():
+            target.writestr(name, data)
+    assert remote.odf_text(odt) == "two   spaces"
     csv_path = tmp_path / "rows.csv"
     rows = [["aurora", "5"], ["nebula", "3"], ["zenith", "8"]]
     csv_path.write_text("aurora,5\nnebula,3\nzenith,8\n", encoding="utf-8")
@@ -355,6 +366,27 @@ def test_expanded_checker_file_helpers(tmp_path) -> None:
 
 
 @pytest.mark.skipif(shutil.which("textutil") is None, reason="textutil is macOS-only")
+def test_rtf_open_append_checker_requires_exact_plaintext(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(remote, "scratch_root", lambda: tmp_path)
+    task = {
+        "available": True,
+        "checker": "rtf_open_append",
+        "folder": "bench",
+        "filename": "doc.rtf",
+        "seed_text": "seed line",
+        "appended": "appended line",
+    }
+    path = tmp_path / "bench" / "doc.rtf"
+    path.parent.mkdir()
+    path.write_text(remote.rtf_document("seed line\nappended line"), encoding="utf-8")
+    assert remote.check(task)[0]
+    path.write_text(remote.rtf_document("seed line\nappended line\nextra"), encoding="utf-8")
+    assert not remote.check(task)[0]
+    path.write_text(remote.rtf_document("seed line appended line"), encoding="utf-8")
+    assert not remote.check(task)[0]
+
+
+@pytest.mark.skipif(shutil.which("textutil") is None, reason="textutil is macOS-only")
 def test_stickies_exact_files_use_plaintext_rtf_content(tmp_path, monkeypatch) -> None:
     root = tmp_path / "Stickies"
     note = root / "bench.rtfd"
@@ -364,6 +396,11 @@ def test_stickies_exact_files_use_plaintext_rtf_content(tmp_path, monkeypatch) -
     rtf.write_text(remote.rtf_document(text), encoding="utf-8")
     monkeypatch.setattr(remote, "stickies_dir", lambda: root)
     assert remote.rtf_file_plaintext(rtf) == text
+    multiline = root / "multiline.rtfd"
+    multiline.mkdir()
+    multiline_rtf = multiline / "TXT.rtf"
+    multiline_rtf.write_text(remote.rtf_document("first\nsecond"), encoding="utf-8")
+    assert remote.rtf_file_plaintext(multiline_rtf) == "first\nsecond"
     assert remote.stickies_exact_files(text) == [rtf]
     assert remote.stickies_exact_files(text + " extra") == []
 
