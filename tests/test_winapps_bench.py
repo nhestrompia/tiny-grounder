@@ -91,15 +91,15 @@ def test_jsonc_and_recursive_value_helpers(tmp_path) -> None:
 def test_reset_edge_favorite_removes_only_matching_url(tmp_path, monkeypatch) -> None:
     profile = tmp_path / "Microsoft" / "Edge" / "User Data" / "Default"
     profile.mkdir(parents=True)
-    favorites = profile / "Favorites"
-    favorites.write_text(json.dumps({"roots": {"bookmark_bar": {"children": [
+    bookmarks = profile / "Bookmarks"
+    bookmarks.write_text(json.dumps({"roots": {"bookmark_bar": {"children": [
         {"type": "url", "name": "Bench Beacon", "url": "file:///x"},
         {"type": "url", "name": "Keep Me", "url": "https://example.test"},
         {"type": "folder", "name": "Nested", "children": [{"type": "url", "name": "Bench Beacon", "url": "file:///y"}]},
     ]}}}), encoding="utf-8")
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     reset_edge_favorite({"favorite": "Bench Beacon"})
-    data = json.loads(favorites.read_text(encoding="utf-8"))
+    data = json.loads(bookmarks.read_text(encoding="utf-8"))
     children = data["roots"]["bookmark_bar"]["children"]
     assert [child.get("name") for child in children] == ["Keep Me", "Nested"]
     assert children[1]["children"] == []

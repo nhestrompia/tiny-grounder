@@ -139,7 +139,7 @@ def cleanup_task(task: dict[str, Any]) -> dict[str, Any]:
     close_windows(r"^GrounderFixture$|Fixture Modal Sheet")
     close_windows(r"orbit-note\.txt|npp-orbit\.txt|discard-orbit\.txt")
     close_windows(r"^Calculator$|^Settings$|^Control Panel$|^Task Manager$|^Registry Editor$")
-    stop_processes(["GrounderFixture.exe", "notepad.exe", "notepad++.exe", "7zFM.exe", "Code.exe", "vlc.exe", "soffice.exe", "msedge.exe"])
+    stop_processes(["GrounderFixture.exe", "notepad.exe", "notepad++.exe", "7zFM.exe", "Code.exe", "vlc.exe", "soffice.exe", "soffice.bin", "msedge.exe", "Calculator.exe", "SystemSettings.exe", "Time.exe", "WindowsTerminal.exe", "mspaint.exe", "Taskmgr.exe", "regedit.exe"])
     # Explorer remains the Windows shell process; close only benchmark folder windows.
     for folder_name in (str(task.get("folder", "")), "bench scratch"):
         if folder_name:
@@ -172,15 +172,75 @@ def prepare_file_task(task: dict[str, Any]) -> dict[str, Any]:
     return emit(True, "files prepared", folder=str(folder))
 
 
-def reset_edge_favorite(task: dict[str, Any]) -> None:
-    path = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "Edge" / "User Data" / "Default" / "Favorites"
+def remove_tree_or_file(path: Path) -> None:
+    try:
+        if path.is_dir():
+            shutil.rmtree(path)
+        elif path.exists():
+            path.unlink()
+    except OSError:
+        pass
+
+
+def reset_notepad_session() -> None:
+    base = Path(os.environ.get("LOCALAPPDATA", "")) / "Packages" / "Microsoft.WindowsNotepad_8wekyb3d8bbwe" / "LocalState"
+    remove_tree_or_file(base / "TabState")
+    remove_tree_or_file(base / "WindowState")
+
+
+def reset_json_key(path: Path, key: str) -> None:
     if not path.is_file():
         return
-    wanted = str(task.get("favorite", ""))
     try:
-        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        data = read_jsonc(path)
     except Exception:
         return
+
+    changed = False
+
+    def strip(value: Any) -> None:
+        nonlocal changed
+        if isinstance(value, dict):
+            if key in value:
+                del value[key]
+                changed = True
+            for child in value.values():
+                strip(child)
+        elif isinstance(value, list):
+            for child in value:
+                strip(child)
+
+    strip(data)
+    if changed:
+        path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def reset_application_state(task: dict[str, Any]) -> None:
+    checker = str(task.get("checker", ""))
+    if checker in {"file_exact", "file_unchanged"} and str(task.get("launch_app", "")) != "notepadpp":
+        reset_notepad_session()
+    elif checker == "vscode_setting":
+        remove_tree_or_file(SCRATCH / "vscode-profile")
+    elif checker == "terminal_setting":
+        path = Path(os.environ.get("LOCALAPPDATA", "")) / "Packages" / "Microsoft.WindowsTerminal_8wekyb3d8bbwe" / "LocalState" / "settings.json"
+        reset_json_key(path, str(task.get("setting", "")))
+    elif checker == "vlc_config":
+        remove_tree_or_file(Path(os.environ.get("APPDATA", "")) / "vlc" / "vlcrc")
+
+
+def edge_bookmark_paths() -> list[Path]:
+    base = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "Edge" / "User Data"
+    candidates = [base / "Default" / "Bookmarks"]
+    try:
+        candidates.extend(path / "Bookmarks" for path in base.iterdir() if path.is_dir() and (path.name.startswith("Profile ") or path.name == "Guest Profile"))
+    except OSError:
+        pass
+    existing = [path for path in candidates if path.is_file()]
+    return existing or candidates[:1]
+
+
+def reset_edge_favorite(task: dict[str, Any]) -> None:
+    wanted = str(task.get("favorite", ""))
 
     def prune(node: Any) -> bool:
         if not isinstance(node, dict):
@@ -192,18 +252,24 @@ def reset_edge_favorite(task: dict[str, Any]) -> None:
             node["children"] = [child for child in children if not prune(child)]
         return False
 
-    roots = data.get("roots", {}) if isinstance(data, dict) else {}
-    changed = False
-    for root in roots.values():
-        before = json.dumps(root, sort_keys=True)
-        prune(root)
-        changed = changed or json.dumps(root, sort_keys=True) != before
-    if changed:
-        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    for path in edge_bookmark_paths():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            continue
+        roots = data.get("roots", {}) if isinstance(data, dict) else {}
+        changed = False
+        for root in roots.values():
+            before = json.dumps(root, sort_keys=True)
+            prune(root)
+            changed = changed or json.dumps(root, sort_keys=True) != before
+        if changed:
+            path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
 def prepare_task(task: dict[str, Any]) -> dict[str, Any]:
     cleanup_task(task)
+    reset_application_state(task)
     checker = str(task["checker"])
     folder = None
     if checker in {"file_rename", "file_exact", "file_unchanged", "dir_exists", "answer_exact", "zip_contains", "zip_extracted"}:
@@ -656,13 +722,9 @@ def check_image(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def check_edge_favorite(task: dict[str, Any]) -> dict[str, Any]:
-    path = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "Edge" / "User Data" / "Default" / "Favorites"
-    if not path.is_file():
-        return emit(False, "Edge Favorites file missing")
-    try:
-        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
-    except Exception as exc:
-        return emit(False, f"Edge Favorites unreadable: {exc}")
+    paths = [path for path in edge_bookmark_paths() if path.is_file()]
+    if not paths:
+        return emit(False, "Edge Bookmarks file missing")
     wanted = str(task["favorite"])
 
     def walk(node: Any) -> bool:
@@ -672,9 +734,19 @@ def check_edge_favorite(task: dict[str, Any]) -> dict[str, Any]:
             return any(walk(child) for child in node.get("children", []) if isinstance(child, dict))
         return False
 
-    roots = data.get("roots", {}) if isinstance(data, dict) else {}
-    found = any(walk(node) for node in roots.values())
-    return emit(found, "favorite found" if found else "favorite missing", path=str(path))
+    errors = []
+    for path in paths:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        except Exception as exc:
+            errors.append(f"{path}: {exc}")
+            continue
+        roots = data.get("roots", {}) if isinstance(data, dict) else {}
+        if any(walk(node) for node in roots.values()):
+            return emit(True, "favorite found", path=str(path))
+    if errors and len(errors) == len(paths):
+        return emit(False, "Edge Bookmarks unreadable: " + "; ".join(errors))
+    return emit(False, "favorite missing", path=";".join(str(path) for path in paths))
 
 
 def check_vlc(task: dict[str, Any]) -> dict[str, Any]:
