@@ -520,6 +520,34 @@ def _control_center(control: Any) -> tuple[int, int] | None:
         return None
 
 
+def _send_key_sequence(target: Any, sequence: str, *, pause: float = 0.005, vk_packet: bool = True) -> None:
+    """Send pywinauto key actions through SendInput for both Unicode text and virtual keys.
+
+    pywinauto's VirtualKeyAction uses the legacy keybd_event path. Several modern Windows hosts accept
+    SendInput Unicode/scan-code input but ignore those legacy events, so parse the same keystroke language
+    and dispatch the INPUT structs through SendInput ourselves. Offline tests without pywinauto fall back
+    to the wrapper method, which is also the compatibility path for non-Windows test doubles.
+    """
+    try:
+        import ctypes
+
+        from pywinauto import keyboard, win32functions, win32structures
+    except Exception:
+        target.type_keys(sequence, pause=pause, with_spaces=True, with_tabs=True, set_foreground=False)
+        return
+    actions = keyboard.parse_keys(sequence, True, True, False, vk_packet=vk_packet)
+    for key_action in actions:
+        if not hasattr(key_action, "key"):
+            key_action.run()
+            continue
+        inputs = key_action.GetInput()
+        inserted = win32functions.SendInput(len(inputs), ctypes.byref(inputs), ctypes.sizeof(win32structures.INPUT))
+        if inserted != len(inputs):
+            raise AdapterError("action_failed", f"SendInput inserted {inserted} of {len(inputs)} keyboard events")
+        if pause:
+            time.sleep(pause)
+
+
 def _perform_uia_drag(control: Any, target_control: Any | None = None, target_point: tuple[int, int] | None = None) -> dict[str, Any]:
     """Drag one validated element onto a validated element or screenshot point using real mouse movement."""
     source = _control_center(control)
@@ -577,10 +605,11 @@ def _type_text_with_input(window: Any, control: Any | None, text: str, replace: 
     target = control if control is not None else window
     sequence = _type_keys_literal(text)
     try:
-        try:
-            (control or window).set_focus()
-        except Exception:
-            pass
+        if control is not None:
+            try:
+                control.set_focus()
+            except Exception:
+                pass
         handle = _window_handle(window)
         if handle is None or foreground_window_handle() != handle:
             try:
@@ -590,13 +619,13 @@ def _type_text_with_input(window: Any, control: Any | None, text: str, replace: 
         if handle is None or foreground_window_handle() != handle:
             raise AdapterError("unavailable", "the target window did not receive foreground focus; text input is refused")
         if replace:
-            target.type_keys("^a", pause=0.005, with_spaces=True, with_tabs=True, set_foreground=False)
+            _send_key_sequence(target, "^a")
         elif control is not None:
-            target.type_keys("^{END}", pause=0.005, with_spaces=True, with_tabs=True, set_foreground=False)
+            _send_key_sequence(target, "^{END}")
         if sequence:
-            target.type_keys(sequence, pause=0.005, with_spaces=True, with_tabs=True, set_foreground=False)
+            _send_key_sequence(target, sequence)
         if submit:
-            target.type_keys("{ENTER}", pause=0.005, with_spaces=True, with_tabs=True, set_foreground=False)
+            _send_key_sequence(target, "{ENTER}")
     except AdapterError:
         raise
     except Exception as exc:
@@ -716,11 +745,12 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
     if op == "key":
         # Validate the chord before touching focus: an invalid chord must never move input focus.
         keys = uia_key_sequence(str(action.get("chord", "")))
-        (control or window).set_focus()
+        if control is not None:
+            control.set_focus()
         handle = _window_handle(window)
         if handle is None or foreground_window_handle() != handle:
             raise AdapterError("unavailable", "the target window did not receive foreground focus; key input is refused")
-        window.type_keys(keys, set_foreground=False, vk_packet=False, turn_off_numlock=False)
+        _send_key_sequence(window, keys, vk_packet=False)
         return {"method": "SendInput"}
 
     raise AdapterError("unsupported", f"UIA action {op!r} is not implemented")
