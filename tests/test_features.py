@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 
 from grounder.features import TokenCache, combine_chunk_logits, content_tokens, element_features, encode_page, overlap, stem
-from grounder.records import Element, format_query
+from grounder.records import ROLE_TO_ID, ROLES, Element, format_query, normalize_role
 from grounder.tokenizer import PAD_ID, UNK_ID, load_tokenizer, tokenizer_stats
 
 
@@ -64,6 +64,42 @@ def test_encode_page_shapes_and_truncation(tokenizer):
 def test_encode_page_no_elements(tokenizer):
     out = encode_page(tokenizer, format_query("do", "click login"), [])
     assert out["el_feats"].shape == (0, 10) and out["el_text_ids"].shape == (0, 16)
+
+
+def test_model_role_ids_stay_within_shipped_embedding():
+    assert ROLES == (
+        "button", "link", "textbox", "searchbox", "checkbox", "radio", "switch",
+        "combobox", "option", "tab", "menuitem", "slider", "image", "text",
+        "other", "unknown",
+    )
+    n_roles = 16
+    for role in (*ROLES, "treeitem", "menuitemcheckbox", "spinbutton", "unseen-role"):
+        role_id = ROLE_TO_ID[normalize_role(role)]
+        assert 0 <= role_id < n_roles
+    assert normalize_role("treeitem") == "unknown"
+    assert ROLE_TO_ID[normalize_role("treeitem")] == ROLE_TO_ID["unknown"]
+
+
+def test_treeitem_model_inputs_are_identical_to_unknown_role_inputs(tokenizer):
+    query = format_query("do", "open inbox")
+    fields = {
+        "id": 1,
+        "text": "Inbox",
+        "context": "Folders",
+        "tag": "treeitem",
+        "box": [0.1, 0.2, 0.3, 0.4],
+        "conf": 0.9,
+    }
+    treeitem = Element(role="treeitem", **fields)
+    unknown = Element(role="unknown", **fields)
+    treeitem_encoding = encode_page(tokenizer, query, [treeitem])
+    _same(treeitem_encoding, encode_page(tokenizer, query, [unknown]))
+    assert treeitem_encoding["el_role"].tolist() == [ROLE_TO_ID["unknown"]]
+    np.testing.assert_allclose(
+        treeitem_encoding["el_feats"],
+        np.array([[0.1, 0.05, 0.3, 0.4, 1.0, 1.0, 0.9, 0.5, 0.0, 1.0]], dtype=np.float32),
+        atol=1e-6,
+    )
 
 
 def test_coverage_separates_exact_label_from_longer_label():

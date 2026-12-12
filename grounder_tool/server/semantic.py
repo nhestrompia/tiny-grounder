@@ -200,11 +200,15 @@ def is_navigation_trigger_label(label: str) -> bool:
     return canonical_label(label) in NAVIGATION_TRIGGER_LABELS
 
 
-def _navigation_kind(element: Element) -> str:
+def _native_desktop_surface(page: Page) -> bool:
+    return urlparse(page.url).scheme in {"ax", "uia"}
+
+
+def _navigation_kind(element: Element, native_surface: bool = False) -> str:
     tag = element.tag.casefold()
     if element.role == "tab" or tag == "tabitem":
         return "tab"
-    if element.role == "menuitem" or "menu" in tag or is_navigation_trigger_label(element.text):
+    if element.role == "menuitem" or "menu" in tag or (native_surface and is_navigation_trigger_label(element.text)):
         return "menu"
     if tag in {"treeitem", "axrow", "axdisclosuretriangle"} or element.expanded is not None:
         return "tree"
@@ -213,7 +217,7 @@ def _navigation_kind(element: Element) -> str:
     return element.role or "control"
 
 
-def is_navigation_element(element: Element, collection_member_ids: set[int]) -> bool:
+def is_navigation_element(element: Element, collection_member_ids: set[int], native_surface: bool = False) -> bool:
     in_page_anchor = bool(element.href and "#" in element.href)
     if element.id in collection_member_ids and not (in_page_anchor or element.role == "tab"):
         return False
@@ -229,9 +233,11 @@ def is_navigation_element(element: Element, collection_member_ids: set[int]) -> 
     tag = element.tag.casefold()
     if element.role in NAVIGATION_ROLES or tag in NAVIGATION_TAGS:
         return True
-    # Expand/collapse buttons and explicit navigation-trigger buttons are navigation structure even when
-    # the adapter classes them as ordinary buttons.
-    return element.role == "button" and (element.expanded is not None or is_navigation_trigger_label(element.text))
+    # Expand/collapse buttons and explicit native navigation-trigger buttons are navigation structure even
+    # when the adapter classes them as ordinary buttons.
+    return element.role == "button" and (
+        element.expanded is not None or (native_surface and is_navigation_trigger_label(element.text))
+    )
 
 
 def navigation_edges(page: Page, state: SurfaceState | None = None) -> list[NavigationEdge]:
@@ -259,8 +265,9 @@ def navigation_edges(page: Page, state: SurfaceState | None = None) -> list[Navi
                     if item in by_element_id and by_element_id[item].tag.casefold() == "axdisclosuretriangle"
                 )
     edges: list[NavigationEdge] = []
+    native_surface = _native_desktop_surface(page)
     for element in page.elements:
-        if element.id in disclosure_backing_ids or not is_navigation_element(element, members):
+        if element.id in disclosure_backing_ids or not is_navigation_element(element, members, native_surface):
             continue
         path = context_path(element.context)
         ref = element_ref(state, element) if state is not None else ""
@@ -275,7 +282,7 @@ def navigation_edges(page: Page, state: SurfaceState | None = None) -> list[Navi
             href=element.href,
             selected=element.selected,
             expanded=element.expanded,
-            kind=_navigation_kind(element),
+            kind=_navigation_kind(element, native_surface),
             ref=ref,
         ))
     # Native outlines often expose the backing AXRow/UIA tree item with an empty accessibility label while

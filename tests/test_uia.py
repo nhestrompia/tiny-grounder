@@ -334,7 +334,8 @@ def test_uia_document_treeitem_and_radio_state_are_exposed_with_canonical_roles(
     page = page_from_tree(raw)
     by_text = {element.text: element for element in page.elements}
     assert by_text["Text editor"].role == "textbox"
-    assert by_text["Fixture parent"].role == "treeitem"
+    assert by_text["Fixture parent"].role == "unknown"
+    assert by_text["Fixture parent"].tag == "treeitem"
     assert by_text["Fixture parent"].expanded is False
     assert by_text["Choice Beta"].checked is True
     assert by_text["Choice Beta"].selected is True

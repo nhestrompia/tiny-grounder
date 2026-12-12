@@ -14,7 +14,7 @@ from typing import Any, Iterable, Literal, NotRequired, TypedDict
 ROLES: tuple[str, ...] = (
     "button", "link", "textbox", "searchbox", "checkbox", "radio", "switch",
     "combobox", "option", "tab", "menuitem", "slider", "image", "text",
-    "other", "unknown", "treeitem",
+    "other", "unknown",
 )
 ROLE_TO_ID: dict[str, int] = {r: i for i, r in enumerate(ROLES)}
 

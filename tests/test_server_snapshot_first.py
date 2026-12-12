@@ -799,7 +799,11 @@ def test_uia_fixture_json_exposes_tree_navigation_and_semantic_collections_to_sn
     assert names[page.collections[0].id]
     # Even when a serialized UIA tree represents rows only in collections, hierarchy must not be treated as product data.
     assert page.collections[0].coverage["complete"] is False
-    assert isinstance(edges, list)
+    by_label = {edge.label: edge for edge in edges}
+    assert {"Inbox", "Receipts", "Archive"} <= set(by_label)
+    assert by_label["Inbox"].kind == "tree"
+    assert by_label["Inbox"].tag == "treeitem"
+    assert by_label["Inbox"].expanded is True
 
 
 def test_open_never_dispatches_command_or_unknown_native_menu_paths():

@@ -386,6 +386,20 @@ def test_navigation_trigger_button_is_structural_edge():
     assert edges[0].kind == "menu"
 
 
+def test_web_menu_button_keeps_mainline_navigation_edges():
+    from grounder_tool.server.semantic import navigation_edges
+
+    page = Page(
+        "p1", "https://shop.example/", "shop", "Shop", [800, 600], [800, 600],
+        [
+            Element(id=1, role="button", text="Menu", tag="button", node_id="menu-button", in_viewport=True, enabled=True),
+            Element(id=2, role="link", text="Menu", tag="a", node_id="menu-link", href="/menu", in_viewport=True, enabled=True),
+        ],
+    )
+    edges = navigation_edges(page)
+    assert [(edge.element_id, edge.label, edge.kind) for edge in edges] == [(2, "Menu", "link")]
+
+
 def test_native_destination_location_label_verifies_after_edge_activation():
     from grounder_tool.server.navigation_model import parse_destination, verify_destination
     from grounder_tool.server.semantic import NavigationEdge, canonical_label

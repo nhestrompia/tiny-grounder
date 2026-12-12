@@ -133,9 +133,13 @@ def progress(message: str) -> None:
 
 def find_page_element(page: Any, label: str, *, role: str | None = None) -> Any | None:
     wanted = normal_text(label)
+
+    def role_matches(element: Any) -> bool:
+        return role is None or element.role == role or element.tag.casefold() == role
+
     direct = []
     for element in page.elements:
-        if normal_text(element.text) == wanted and (role is None or element.role == role) and element.node_id:
+        if normal_text(element.text) == wanted and role_matches(element) and element.node_id:
             direct.append(element)
     if direct:
         return direct[0]
@@ -146,7 +150,7 @@ def find_page_element(page: Any, label: str, *, role: str | None = None) -> Any 
                 if normal_text(cell.text) != wanted or cell.ref is None:
                     continue
                 element = by_id.get(cell.ref)
-                if element is not None and element.node_id and (role is None or element.role == role):
+                if element is not None and element.node_id and role_matches(element):
                     return element
     return None
 
@@ -448,8 +452,9 @@ def check_fixture(core: Any, adapter: Any, latencies: list[float], opened_surfac
             raise RuntimeError(f"fixture snapshot failed: {compact_error(envelope)}")
         page = core.states[surface].page
         roles = {element.role for element in page.elements}
+        tags = {element.tag for element in page.elements}
         collection_rows = sum(len(collection.rows) for collection in page.collections)
-        extraction_ok = {"textbox", "checkbox", "radio", "combobox", "treeitem"}.issubset(roles) and collection_rows > 0
+        extraction_ok = {"textbox", "checkbox", "radio", "combobox"}.issubset(roles) and "treeitem" in tags and collection_rows > 0
         action_results.append(result(
             "fixture_extraction",
             extraction_ok,
