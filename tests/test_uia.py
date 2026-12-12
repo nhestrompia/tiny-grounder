@@ -242,6 +242,25 @@ def test_uia_action_dispatch_rejects_radio_uncheck_and_reports_missing_patterns(
     assert err.value.code == "not_actionable"
 
 
+def test_uia_click_falls_back_to_element_input_when_invoke_is_absent():
+    from grounder_tool.server.uia import perform_uia_action
+
+    log = []
+
+    class PlainControl:
+        def rectangle(self):
+            class Rect:
+                left, right, top, bottom = 10, 30, 10, 30
+            return Rect()
+
+        def click_input(self):
+            log.append("element click")
+
+    result = perform_uia_action(FakeWindow(log), PlainControl(), {"op": "click"})
+    assert result["method"] == "SendInput element click"
+    assert log == ["element click"]
+
+
 def test_validate_live_node_rechecks_identity_and_bounds():
     import pytest
 

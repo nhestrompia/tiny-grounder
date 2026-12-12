@@ -301,6 +301,22 @@ def _invoke_control(window: Any, control: Any) -> dict[str, Any]:
     return {"method": "Invoke", "async": True}
 
 
+def _input_click_control(control: Any) -> dict[str, Any] | None:
+    """Fallback physical click for a visible element whose provider exposes no Invoke pattern.
+
+    The reference has already been re-resolved and label-safety checked by the adapter. This is not the
+    free-form coordinate escape hatch: the click point is derived from that validated element's own frame.
+    """
+    try:
+        rect = control.rectangle()
+        if int(rect.right) <= int(rect.left) or int(rect.bottom) <= int(rect.top):
+            return None
+        control.click_input()
+        return {"method": "SendInput element click"}
+    except Exception:
+        return None
+
+
 def _native_window_handle(control: Any) -> int | None:
     try:
         element = getattr(getattr(control, "element_info", None), "element", None)
@@ -505,7 +521,15 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             native = _native_button_click(control)
             if native is not None:
                 return native
-        return _invoke_control(window, control)
+        try:
+            return _invoke_control(window, control)
+        except AdapterError as exc:
+            if exc.code != "not_actionable":
+                raise
+            fallback = _input_click_control(control)
+            if fallback is not None:
+                return fallback
+            raise
 
     if op == "type":
         if control is None:
@@ -529,8 +553,16 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
     if op == "select":
         if control is None:
             raise AdapterError("invalid_argument", "select requires a node reference")
-        _pattern(control, "iface_selection_item").Select()
-        return {"method": "SelectionItem.Select"}
+        try:
+            _pattern(control, "iface_selection_item").Select()
+            return {"method": "SelectionItem.Select"}
+        except AdapterError as exc:
+            if exc.code != "not_actionable":
+                raise
+            fallback = _input_click_control(control)
+            if fallback is not None:
+                return {**fallback, "method": fallback["method"] + " select"}
+            raise
 
     if op == "set_checked":
         if control is None:
