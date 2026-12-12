@@ -247,6 +247,36 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
     # ---- surfaces and revisions ------------------------------------------------------
 
+    def _migrate_surface_state(self, state: SurfaceState) -> dict[str, str] | None:
+        """Move revision continuity to an adapter-certified replacement surface.
+
+        Desktop applications may close and recreate their top-level HWND around an action. The adapter
+        owns the identity evidence for that re-binding; core only uses the certified mapping to move the
+        logical surface state, never window-title heuristics of its own.
+        """
+        adapter = self.adapters.get(state.adapter)
+        if adapter is None or self.states.get(state.id) is not state:
+            return None
+        canonical = getattr(adapter, "canonical_surface", None)
+        replacement_for = getattr(adapter, "replacement_for", None)
+        target = ""
+        try:
+            if callable(canonical):
+                target = str(canonical(state.id) or "")
+            elif callable(replacement_for):
+                target = str(replacement_for(state.id) or "")
+        except Exception:
+            target = ""
+        if not target or target == state.id:
+            return None
+        original = state.id
+        self.states.pop(original, None)
+        if self.states.get(target) is not state:
+            self.states.pop(target, None)
+        state.id = target
+        self.states[target] = state
+        return {"from": original, "to": target}
+
     def _sync_surfaces(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for adapter in self.adapters.values():
@@ -263,11 +293,39 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     self.states[sid] = SurfaceState(
                         sid, adapter.name, str(info.get("kind", "surface")), relevance_oracle=self.relevance_oracle,
                     )
+        for state in list(self.states.values()):
+            self._migrate_surface_state(state)
         return out
 
     def _state(self, surface: str) -> SurfaceState:
         self._sync_surfaces()
         state = self.states.get(surface)
+        if state is None:
+            # A replacement can be certified while core is between operations (for example immediately
+            # after open returns but before the opened state is first resolved). The old id remains an
+            # alias for the same logical surface; refs minted on it still keep strict revision semantics.
+            resolved_target = ""
+            for adapter in self.adapters.values():
+                resolver = getattr(adapter, "resolve_replacement_surface", None)
+                canonical = getattr(adapter, "canonical_surface", None)
+                replacement_for = getattr(adapter, "replacement_for", None)
+                target = ""
+                try:
+                    if callable(resolver):
+                        target = str(resolver(surface) or "")
+                    elif callable(canonical):
+                        target = str(canonical(surface) or "")
+                    elif callable(replacement_for):
+                        target = str(replacement_for(surface) or "")
+                except Exception:
+                    target = ""
+                if target:
+                    resolved_target = target
+                    break
+            if resolved_target:
+                if resolved_target not in self.states:
+                    self._sync_surfaces()
+                state = self.states.get(resolved_target)
         if state is None or state.adapter not in self.adapters:
             known = sorted(self.states)
             raise ServerError("unknown_surface", f"unknown surface {surface!r}; known surfaces: {known}")
@@ -279,6 +337,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     def _extract(self, state: SurfaceState, *, commit: bool = True) -> Page:
         adapter = self._adapter(state)
         page = adapter.extract(state.id)
+        # Extraction itself can be the point at which a desktop adapter proves that the action's HWND
+        # was replaced. Migrate before committing so new refs are minted on the replacement surface.
+        self._migrate_surface_state(state)
         if commit and getattr(page, "_grounder_cache_reused", False) and state.page is page:
             return page
         if commit:
@@ -1031,6 +1092,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 )
             raise
         self._action_failures.pop(self._validation_failure_key(surface, revision, action), None)
+        # A desktop action can close its original HWND and recreate it. If the adapter certified the
+        # replacement during dispatch, migrate before any post-action extraction or receipt is built.
+        self._migrate_surface_state(state)
         # Structure-mutating operations (opening menus, expanding disclosures, selecting rows) change the
         # tree later steps validate against, so they keep strict per-step extraction.
         defer_extract = (
@@ -1047,7 +1111,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             pending = None
             step["deferred_extract"] = True
         else:
-            page, surface_closed, pending = self._post_dispatch_page(surface, state, before_page, spec["op"])
+            page, surface_closed, pending = self._post_dispatch_page(state.id, state, before_page, spec["op"])
         if step is not None:
             step["before_meta"] = outcome.get("before", {})
             step["after_meta"] = outcome.get("after", {})
@@ -1067,7 +1131,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             else:
                 data["readback"] = self._action_readback(adapter, state, node, page, surface_closed)
             self._add_outcome_receipts(data, outcome, spec, node)
-            return self._envelope(surface, state.revision, "act", data)
+            if state.id != surface:
+                data["surface_rebound"] = {"from": surface, "to": state.id}
+            return self._envelope(state.id, state.revision, "act", data)
         data = self._act_receipt(state, adapter, spec, node, before_page, page, outcome, surface_closed)
         if resolution and resolution.get("re_resolved"):
             data["resolution"] = {
@@ -1075,7 +1141,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 "identity_match": resolution.get("identity_match"),
                 "original_ref": resolution.get("original_ref"),
             }
-        return self._envelope(surface, state.revision, "act", data)
+        if state.id != surface:
+            data["surface_rebound"] = {"from": surface, "to": state.id}
+        return self._envelope(state.id, state.revision, "act", data)
 
     def _act_target(self, surface: str, revision: int, action: dict[str, Any]) -> dict[str, Any]:
         return self._call(

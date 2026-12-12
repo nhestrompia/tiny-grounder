@@ -739,7 +739,7 @@ def install_uia_capture_fakes(monkeypatch, info_sequence, *, located_rect=None, 
     monkeypatch.setattr(UIAutomationAdapter, "_uia_window_info", staticmethod(lambda window: dict(next(infos))))
     monkeypatch.setattr(UIAutomationAdapter, "_window_for", lambda self, surface: object())
 
-    def fake_locate(window, node_id):
+    def fake_locate(window, node_id, cached_elements=None):
         return LocatedControl(control=None, node={"rect": list(located_rect), "control_type": "AXButton", "name": "Open"})
 
     monkeypatch.setattr(uia_module, "locate_uia_control", fake_locate)
@@ -805,7 +805,7 @@ def test_uia_screenshot_refuses_moved_crop_after_capture(monkeypatch):
     monkeypatch.setattr(UIAutomationAdapter, "_window_for", lambda self, surface: object())
     monkeypatch.setattr(
         uia_module, "locate_uia_control",
-        lambda window, node_id: LocatedControl(control=None, node={"rect": list(next(rects)), "control_type": "AXButton", "name": "Open"}),
+        lambda window, node_id, cached_elements=None: LocatedControl(control=None, node={"rect": list(next(rects)), "control_type": "AXButton", "name": "Open"}),
     )
 
     def fake_run(argv, **kwargs):

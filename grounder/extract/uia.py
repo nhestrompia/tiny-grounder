@@ -36,7 +36,7 @@ CONTROL_ROLES = {
 }
 ACTIONABLE_TYPES = {
     "button", "splitbutton", "hyperlink", "edit", "search", "searchbox", "checkbox", "radiobutton",
-    "combobox", "listitem", "treeitem", "dataitem", "slider", "spinner", "tabitem", "menuitem",
+    "combobox", "listitem", "treeitem", "dataitem", "slider", "spinner", "tabitem", "menuitem", "document",
 }
 COLLECTION_TYPES = {"table": "table", "grid": "grid", "list": "list", "tree": "list"}
 ROW_TYPES = {"dataitem", "listitem", "treeitem"}
@@ -47,7 +47,7 @@ def _ctype(node: dict[str, Any]) -> str:
 
 
 def _name(node: dict[str, Any]) -> str:
-    return " ".join(str(node.get("name") or node.get("label") or "").split())
+    return " ".join(str(node.get("semantic_name") or node.get("visible_text") or node.get("name") or node.get("label") or "").split())
 
 
 def _children(node: dict[str, Any]) -> list[dict[str, Any]]:
@@ -177,11 +177,20 @@ def _relative_box(rect: list[float], window: list[float]) -> list[float]:
     ]
 
 
+def _cell_text(node: dict[str, Any]) -> str:
+    if node.get("semantic_name"):
+        return _name(node)
+    value = _value(node)
+    if _ctype(node) in {"edit", "textbox", "search", "searchbox"} and value not in (None, ""):
+        return str(value)
+    return _name(node)
+
+
 def _text_descendants(node: dict[str, Any]) -> list[dict[str, Any]]:
     direct = []
     for child in _children(node):
         ctype = _ctype(child)
-        if ctype == "text" and _name(child):
+        if ctype in {"text", "edit", "textbox", "search", "searchbox"} and _cell_text(child):
             direct.append(child)
         elif ctype not in ROW_TYPES and ctype not in COLLECTION_TYPES:
             direct.extend(_text_descendants(child))
@@ -247,6 +256,8 @@ def _flatten_tree(root: dict[str, Any], window: list[float]) -> tuple[list[Eleme
             expanded = _expanded(node)
             if ctype == "radiobutton" and checked is None:
                 checked = bool(node.get("checked")) if node.get("checked") is not None else None
+                if checked is None:
+                    checked = selected
                 if checked is True:
                     selected = True
             element = validate_element({
@@ -344,7 +355,7 @@ def _collection_rows(
         cells: list[Cell] = []
         if texts:
             for pos, text_node in enumerate(texts[: len(labels)]):
-                cells.append(_cell_from_node(labels[pos], text_node, _name(text_node), object_to_element, node))
+                cells.append(_cell_from_node(labels[pos], text_node, _cell_text(text_node), object_to_element, node))
         elif _name(node):
             cells.append(_cell_from_node(labels[0], None, _name(node), object_to_element, node))
         key, quality = _row_key(node, len(rows) if index is None else index)
@@ -507,6 +518,276 @@ def _live_uia_patterns(info: Any) -> dict[str, dict[str, Any]]:
     return patterns
 
 
+UIA_CACHE_PROPERTY_NAMES = (
+    "UIA_NamePropertyId",
+    "UIA_AutomationIdPropertyId",
+    "UIA_ControlTypePropertyId",
+    "UIA_BoundingRectanglePropertyId",
+    "UIA_IsEnabledPropertyId",
+    "UIA_IsOffscreenPropertyId",
+    "UIA_HasKeyboardFocusPropertyId",
+    "UIA_IsDialogPropertyId",
+    "UIA_RuntimeIdPropertyId",
+    "UIA_NativeWindowHandlePropertyId",
+    "UIA_IsInvokePatternAvailablePropertyId",
+    "UIA_IsValuePatternAvailablePropertyId",
+    "UIA_ValueValuePropertyId",
+    "UIA_ValueIsReadOnlyPropertyId",
+    "UIA_IsSelectionItemPatternAvailablePropertyId",
+    "UIA_SelectionItemIsSelectedPropertyId",
+    "UIA_IsTogglePatternAvailablePropertyId",
+    "UIA_ToggleToggleStatePropertyId",
+    "UIA_IsExpandCollapsePatternAvailablePropertyId",
+    "UIA_ExpandCollapseExpandCollapseStatePropertyId",
+    "UIA_IsRangeValuePatternAvailablePropertyId",
+    "UIA_RangeValueValuePropertyId",
+    "UIA_RangeValueMinimumPropertyId",
+    "UIA_RangeValueMaximumPropertyId",
+    "UIA_IsScrollPatternAvailablePropertyId",
+    "UIA_ScrollVerticallyScrollablePropertyId",
+    "UIA_ScrollHorizontallyScrollablePropertyId",
+    "UIA_IsWindowPatternAvailablePropertyId",
+    "UIA_WindowIsModalPropertyId",
+)
+
+
+def _uia_live_defs() -> Any:
+    """The installed pywinauto UIA definitions module across the layouts used by 0.6.x releases."""
+    try:
+        from pywinauto.windows import uia_defs as modern_uia_defs
+
+        return modern_uia_defs
+    except Exception:
+        from pywinauto import uia_defines as legacy_uia_defs
+
+        return legacy_uia_defs
+
+
+def _cached_property(element: Any, property_id: Any, default: Any = None) -> Any:
+    try:
+        value = element.GetCachedPropertyValue(property_id)
+    except Exception:
+        return default
+    return default if value is None else value
+
+
+def _rectangle_values(raw: Any) -> list[float]:
+    try:
+        values = list(raw)
+    except Exception:
+        values = []
+    if len(values) < 4:
+        values = [
+            float(getattr(raw, name, 0.0))
+            for name in ("left", "top", "right", "bottom")
+        ] if raw is not None else []
+        if len(values) == 4 and any(values):
+            left, top, right, bottom = values
+            values = [left, top, right - left, bottom - top]
+    if len(values) < 4:
+        return [0.0, 0.0, 0.0, 0.0]
+    try:
+        return [float(values[index]) for index in range(4)]
+    except (TypeError, ValueError):
+        return [0.0, 0.0, 0.0, 0.0]
+
+
+def _cached_uia_patterns(element: Any, dll: Any) -> dict[str, dict[str, Any]]:
+    """Read pattern availability and state cached in bulk; unsupported defaults are not evidence."""
+
+    def prop(name: str, default: Any = None) -> Any:
+        property_id = getattr(dll, name, None)
+        if property_id is None:
+            return default
+        return _cached_property(element, property_id, default)
+
+    patterns: dict[str, dict[str, Any]] = {}
+    if bool(prop("UIA_IsInvokePatternAvailablePropertyId", False)):
+        patterns["Invoke"] = {"present": True}
+    if bool(prop("UIA_IsValuePatternAvailablePropertyId", False)):
+        raw = prop("UIA_ValueValuePropertyId", "")
+        patterns["Value"] = {
+            "value": "" if raw is None else str(raw),
+            "readonly": bool(prop("UIA_ValueIsReadOnlyPropertyId", False)),
+        }
+    if bool(prop("UIA_IsSelectionItemPatternAvailablePropertyId", False)):
+        patterns["SelectionItem"] = {"selected": bool(prop("UIA_SelectionItemIsSelectedPropertyId", False))}
+    if bool(prop("UIA_IsTogglePatternAvailablePropertyId", False)):
+        patterns["Toggle"] = {"state": prop("UIA_ToggleToggleStatePropertyId")}
+    if bool(prop("UIA_IsExpandCollapsePatternAvailablePropertyId", False)):
+        patterns["ExpandCollapse"] = {"state": prop("UIA_ExpandCollapseExpandCollapseStatePropertyId")}
+    if bool(prop("UIA_IsRangeValuePatternAvailablePropertyId", False)):
+        patterns["RangeValue"] = {
+            "value": prop("UIA_RangeValueValuePropertyId"),
+            "minimum": prop("UIA_RangeValueMinimumPropertyId"),
+            "maximum": prop("UIA_RangeValueMaximumPropertyId"),
+        }
+    if bool(prop("UIA_IsScrollPatternAvailablePropertyId", False)):
+        patterns["Scroll"] = {
+            "vertical": bool(prop("UIA_ScrollVerticallyScrollablePropertyId", False)),
+            "horizontal": bool(prop("UIA_ScrollHorizontallyScrollablePropertyId", False)),
+        }
+    if bool(prop("UIA_IsWindowPatternAvailablePropertyId", False)):
+        patterns["Window"] = {"modal": bool(prop("UIA_WindowIsModalPropertyId", False))}
+    return patterns
+
+
+def shallow_cached_uia_element(element: Any, uia_defs: Any) -> dict[str, Any]:
+    """Serialize one bulk-cached IUIAutomationElement without any per-property cross-process calls."""
+    iuia = uia_defs.IUIA()
+    dll = iuia.UIA_dll
+
+    def prop(name: str, default: Any = None) -> Any:
+        property_id = getattr(dll, name, None)
+        if property_id is None:
+            return default
+        return _cached_property(element, property_id, default)
+
+    raw_type = prop("UIA_ControlTypePropertyId", 0)
+    try:
+        control_type = str(iuia.known_control_type_ids[int(raw_type)])
+    except Exception:
+        control_type = str(raw_type or "")
+    patterns = _cached_uia_patterns(element, dll)
+    runtime_id = prop("UIA_RuntimeIdPropertyId", "")
+    is_dialog = bool(prop("UIA_IsDialogPropertyId", False)) or bool((patterns.get("Window") or {}).get("modal"))
+    return {
+        "control_type": control_type,
+        "name": str(prop("UIA_NamePropertyId", "") or ""),
+        "automation_id": str(prop("UIA_AutomationIdPropertyId", "") or ""),
+        "runtime_id": str(runtime_id or ""),
+        "native_window_handle": int(prop("UIA_NativeWindowHandlePropertyId", 0) or 0),
+        "rect": _rectangle_values(prop("UIA_BoundingRectanglePropertyId", ())),
+        "enabled": bool(prop("UIA_IsEnabledPropertyId", True)),
+        "offscreen": bool(prop("UIA_IsOffscreenPropertyId", False)),
+        "focused": bool(prop("UIA_HasKeyboardFocusPropertyId", False)),
+        "is_dialog": is_dialog,
+        "patterns": patterns,
+        "children": [],
+    }
+
+
+def make_uia_cache_request(uia_defs: Any) -> Any:
+    """One subtree cache request carrying every property extraction needs in a single UIA batch."""
+    iuia = uia_defs.IUIA()
+    dll = iuia.UIA_dll
+    request = iuia.iuia.CreateCacheRequest()
+    request.TreeScope = dll.TreeScope_Subtree
+    try:
+        request.AutomationElementMode = dll.AutomationElementMode_Full
+    except Exception:
+        pass
+    for name in UIA_CACHE_PROPERTY_NAMES:
+        property_id = getattr(dll, name, None)
+        if property_id is None:
+            continue
+        request.AddProperty(property_id)
+    return request
+
+
+def serialize_cached_uia_tree(root: Any, uia_defs: Any, max_depth: int = 24) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Convert one cache-materialized UIA subtree and retain live element objects by extraction path."""
+    elements_by_path: dict[str, Any] = {}
+
+    def visit(element: Any, depth: int, path: str) -> dict[str, Any]:
+        node = shallow_cached_uia_element(element, uia_defs)
+        elements_by_path[path] = element
+        if depth < max_depth:
+            children = []
+            try:
+                cached = element.GetCachedChildren()
+                count = int(cached.Length) if cached is not None else 0
+            except Exception:
+                cached = None
+                count = 0
+            for index in range(count):
+                try:
+                    child = cached.GetElement(index)
+                except Exception:
+                    continue
+                children.append(visit(child, depth + 1, f"{path}.{index}"))
+            node["children"] = children
+        return node
+
+    return visit(root, 0, "0"), elements_by_path
+
+
+def serialize_uia_element_cached(element: Any, handle: int | None = None, max_depth: int = 24) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Bulk-fetch and serialize a live UIA subtree.
+
+    Returns `(serialized_root, elements_by_path)`. The full-reference cached elements remain suitable for
+    constructing live pywinauto wrappers for a subsequent action, while all extracted properties come from
+    the same consistent UIA cache snapshot.
+    """
+    uia_defs = _uia_live_defs()
+    request = make_uia_cache_request(uia_defs)
+    try:
+        root = element.BuildUpdatedCache(request)
+    except Exception:
+        if handle is None:
+            raise
+        root = uia_defs.IUIA().iuia.ElementFromHandleBuildCache(int(handle), request)
+    return serialize_cached_uia_tree(root, uia_defs, max_depth=max_depth)
+
+
+def live_uia_elements_by_node_id(root: dict[str, Any], elements_by_path: dict[str, Any]) -> dict[str, tuple[Any, dict[str, Any]]]:
+    """Index live UIA elements by the same deduplicated node ids extraction assigns."""
+    used_ids: set[str] = set()
+    out: dict[str, tuple[Any, dict[str, Any]]] = {}
+
+    def visit(node: dict[str, Any], path: str) -> None:
+        if is_included_uia_node(node):
+            node_id = uia_element_node_id(node, path, used_ids)
+            element = elements_by_path.get(path)
+            if element is not None:
+                out[node_id] = (element, node)
+        for index, child in enumerate(_children(node)):
+            visit(child, f"{path}.{index}")
+
+    visit(root, "0")
+    return out
+
+
+def shallow_current_uia_element(element: Any) -> dict[str, Any]:
+    """Fresh type/name/geometry for one already resolved full-reference UIA element."""
+    uia_defs = _uia_live_defs()
+    iuia = uia_defs.IUIA()
+    dll = iuia.UIA_dll
+
+    def prop(name: str, default: Any = None) -> Any:
+        property_id = getattr(dll, name, None)
+        if property_id is None:
+            return default
+        try:
+            value = element.GetCurrentPropertyValue(property_id)
+        except Exception:
+            return default
+        return default if value is None else value
+
+    control_type_id = getattr(dll, "UIA_ControlTypePropertyId", None)
+    # Control type is load-bearing for stale-reference validation: unlike optional metadata, a dead or
+    # non-full-reference element must surface its COM error instead of being silently coerced to zero.
+    raw_type = element.GetCurrentPropertyValue(control_type_id) if control_type_id is not None else 0
+    try:
+        control_type = str(iuia.known_control_type_ids[int(raw_type)])
+    except Exception:
+        control_type = str(raw_type or "")
+    return {
+        "control_type": control_type,
+        "name": str(prop("UIA_NamePropertyId", "") or ""),
+        "automation_id": str(prop("UIA_AutomationIdPropertyId", "") or ""),
+        "runtime_id": str(prop("UIA_RuntimeIdPropertyId", "") or ""),
+        "native_window_handle": int(prop("UIA_NativeWindowHandlePropertyId", 0) or 0),
+        "rect": _rectangle_values(prop("UIA_BoundingRectanglePropertyId", ())),
+        "enabled": bool(prop("UIA_IsEnabledPropertyId", True)),
+        "offscreen": bool(prop("UIA_IsOffscreenPropertyId", False)),
+        "focused": bool(prop("UIA_HasKeyboardFocusPropertyId", False)),
+        "is_dialog": bool(prop("UIA_IsDialogPropertyId", False)),
+        "patterns": {},
+        "children": [],
+    }
+
+
 def shallow_uia_element(info: Any) -> dict[str, Any]:
     """Serialize one pywinauto ElementInfo without children; shared by extraction and node resolution."""
     def get(name: str, default: Any = None) -> Any:
@@ -542,6 +823,7 @@ def shallow_uia_element(info: Any) -> dict[str, Any]:
         "name": str(get("name", "") or ""),
         "automation_id": str(get("automation_id", "") or ""),
         "runtime_id": str(get("runtime_id", "") or ""),
+        "native_window_handle": int(get("handle", 0) or element_property("CurrentNativeWindowHandle", "NativeWindowHandle") or 0),
         "rect": bounds,
         "enabled": bool(get("enabled", True)),
         "offscreen": not bool(get("visible", True)),

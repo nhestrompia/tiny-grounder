@@ -90,16 +90,15 @@ def close_uia_surface(surface: str) -> None:
     if not surface.startswith("uia-"):
         return
     try:
-        from pywinauto import Desktop
+        import win32con
+        import win32gui
 
         handle = int(surface.removeprefix("uia-"))
-        for window in Desktop(backend="uia").windows():
-            try:
-                if int(window.handle) == handle:
-                    window.close()
-                    return
-            except Exception:
-                continue
+        if win32gui.IsWindow(handle):
+            win32gui.PostMessage(handle, win32con.WM_CLOSE, 0, 0)
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline and win32gui.IsWindow(handle) and win32gui.IsWindowVisible(handle):
+                time.sleep(0.05)
     except Exception:
         pass
 
@@ -128,11 +127,19 @@ def normal_text(value: Any) -> str:
     return " ".join(str(value or "").casefold().split())
 
 
+def progress(message: str) -> None:
+    print(f"[uia-live-check] {message}", file=sys.stderr, flush=True)
+
+
 def find_page_element(page: Any, label: str, *, role: str | None = None) -> Any | None:
     wanted = normal_text(label)
+
+    def role_matches(element: Any) -> bool:
+        return role is None or element.role == role or element.tag.casefold() == role
+
     direct = []
     for element in page.elements:
-        if normal_text(element.text) == wanted and (role is None or element.role == role) and element.node_id:
+        if normal_text(element.text) == wanted and role_matches(element) and element.node_id:
             direct.append(element)
     if direct:
         return direct[0]
@@ -143,7 +150,7 @@ def find_page_element(page: Any, label: str, *, role: str | None = None) -> Any 
                 if normal_text(cell.text) != wanted or cell.ref is None:
                     continue
                 element = by_id.get(cell.ref)
-                if element is not None and element.node_id and (role is None or element.role == role):
+                if element is not None and element.node_id and role_matches(element):
                     return element
     return None
 
@@ -242,24 +249,41 @@ def close_notepad_without_saving(adapter: Any, surface: str, process: subprocess
             pass
         return candidates
 
+    discard_titles = {"don't save", "do not save"}
+
+    def click_discard_button(candidate: Any) -> bool:
+        nonlocal prompt_seen
+        try:
+            buttons = candidate.descendants(control_type="Button")
+        except Exception:
+            return False
+        for button in buttons:
+            try:
+                if normal_text(button.window_text()) not in discard_titles:
+                    continue
+                prompt_seen = True
+                try:
+                    button.invoke()
+                except Exception:
+                    try:
+                        button.click_input()
+                    except Exception:
+                        pass
+                return True
+            except Exception:
+                continue
+        return False
+
     deadline = time.monotonic() + 6.0
     while time.monotonic() < deadline:
         if surface not in surface_ids(adapter):
             return {"closed": True, "discard_prompt_seen": prompt_seen, "forced": False}
+        clicked = False
         for candidate in candidate_windows():
-            for title in ("Don't Save", "Don't save", "Do not save"):
-                try:
-                    button = candidate.child_window(title=title, control_type="Button")
-                    if button.exists(timeout=0.05):
-                        prompt_seen = True
-                        try:
-                            button.invoke()
-                        except Exception:
-                            button.click_input()
-                        break
-                except Exception:
-                    continue
-        time.sleep(0.15)
+            if click_discard_button(candidate):
+                clicked = True
+                break
+        time.sleep(0.05 if clicked else 0.15)
     forced = False
     if surface in surface_ids(adapter):
         forced = True
@@ -398,10 +422,12 @@ def check_settings(core: Any, latencies: list[float], opened_surfaces: list[str]
 
 
 def nested_action(results: list[dict[str, Any]], name: str, fn: Callable[[], dict[str, Any]]) -> None:
+    progress(f"fixture action start {name}")
     try:
         results.append(fn())
     except Exception as exc:
         results.append(error_result(name, exc))
+    progress(f"fixture action end {name}")
 
 
 def check_fixture(core: Any, adapter: Any, latencies: list[float], opened_surfaces: list[str]) -> dict[str, Any]:
@@ -426,8 +452,9 @@ def check_fixture(core: Any, adapter: Any, latencies: list[float], opened_surfac
             raise RuntimeError(f"fixture snapshot failed: {compact_error(envelope)}")
         page = core.states[surface].page
         roles = {element.role for element in page.elements}
+        tags = {element.tag for element in page.elements}
         collection_rows = sum(len(collection.rows) for collection in page.collections)
-        extraction_ok = {"textbox", "checkbox", "radio", "combobox", "treeitem"}.issubset(roles) and collection_rows > 0
+        extraction_ok = {"textbox", "checkbox", "radio", "combobox"}.issubset(roles) and "treeitem" in tags and collection_rows > 0
         action_results.append(result(
             "fixture_extraction",
             extraction_ok,
@@ -596,12 +623,14 @@ def main() -> int:
         report["supported_actions_expected"] = list(SUPPORTED_UIA_ACTIONS)
 
         def run(name: str, fn: Callable[[], dict[str, Any]]) -> None:
+            progress(f"check start {name}")
             try:
                 report["checks"].append(fn())
             except AdapterError as exc:
                 report["checks"].append(result(name, False, error=exc.detail, code=exc.code))
             except Exception as exc:
                 report["checks"].append(error_result(name, exc))
+            progress(f"check end {name}")
 
         run("notepad_type_close_without_saving", lambda: check_notepad(core, adapter, latencies, opened_surfaces))
         run("explorer_details_collection_navigation", lambda: check_explorer(core, latencies, opened_surfaces))
