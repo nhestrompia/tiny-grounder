@@ -570,11 +570,24 @@ class SnapshotOperationsMixin:
             data = compact_open_receipt(data)
         return self._envelope(state.id, state.revision, "open", data, next_call)
 
+    def _desktop_app_fallback_target(self, destination: Any) -> Any:
+        """A bare app name is explicit when no surface exists and only native desktop targets can be opened."""
+        if not isinstance(destination, str) or not destination.strip() or urlparse(destination).scheme:
+            return destination
+        text = destination.strip()
+        if text.startswith(("/", "~")) or self._sync_surfaces():
+            return destination
+        if not any(adapter.capabilities.get("open_app") for adapter in self.adapters.values()):
+            return destination
+        if any(adapter.capabilities.get("open_url") for adapter in self.adapters.values()):
+            return destination
+        return {"window" if "::" in text else "app": text}
+
     def open(self, destination: Any, view: dict[str, Any] | None = None, disposition: str = "current", stability: str = "standard", detail: str = "full") -> dict[str, Any]:
         def impl():
             receipt_detail, detail_note = self._detail_value(detail)
             view_request = parse_view(view)
-            open_target = self._resolve_root_relative_destination(destination)
+            open_target = self._desktop_app_fallback_target(self._resolve_root_relative_destination(destination))
             menu_path = None
             if not self._is_explicit_open_target(open_target):
                 observed = self._observed_menu_target(open_target)
@@ -724,7 +737,7 @@ class SnapshotOperationsMixin:
                 raise ServerError("stale_revision", "action.revision does not match the revision embedded in ref")
             return clean, surface_id, revision
         op = action.get("op") or action.get("type") or next((key for key in clean if key in REF_ACTION_KEYS | {"menu", "focus", "key", "back", "scroll", "click_at"}), "")
-        if op in REF_ACTION_KEYS:
+        if op in REF_ACTION_KEYS and op != "type":
             raise ServerError("invalid_argument", f"act operation {op!r} requires a ref from the latest snapshot")
         state = self._resolve_surface(action.get("surface"))
         if op == "click_at" and action.get("revision") is not None:

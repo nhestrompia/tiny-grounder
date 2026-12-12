@@ -604,7 +604,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 spec = dict(spec)
                 spec["ref"] = ref_for_element(state, target_element)
                 spec["re_resolved"] = True
-        elif spec["op"] in REF_ACTION_KEYS:
+        elif spec["op"] in REF_ACTION_KEYS and spec["op"] != "type":
             raise ServerError("invalid_argument", f"{spec['op']} requires a ref")
         return spec, node, resolution
 

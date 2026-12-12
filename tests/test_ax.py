@@ -63,6 +63,13 @@ def test_action_arguments_include_persistent_walk_token_only_when_present():
     assert cached[cached.index("--node") + 1] == "ax2"
 
 
+def test_type_action_arguments_propagate_submit():
+    args = ax.ax_action_arguments("Finder", {"op": "type", "text": "new", "submit": True}, node_id="ax1")
+    assert args[args.index("--submit") + 1] == "true"
+    args = ax.ax_action_arguments("Finder", {"op": "type", "text": "new"}, node_id="ax1")
+    assert args[args.index("--submit") + 1] == "false"
+
+
 def test_manual_accessibility_false_adds_opt_out_flag_to_action_args():
     args = ax.ax_action_arguments(
         "Finder", {"op": "click"}, node_id="ax1", manual_accessibility=False,

@@ -1,0 +1,245 @@
+"""Offline tests for the macOS app benchmark harness; no SSH, VM or agent CLI is used."""
+from __future__ import annotations
+
+import json
+import re
+
+import pytest
+
+from demo.macapps import remote
+from demo.macapps.bench import build_prompt, proxy_command
+from demo.macapps.model import interleave, load_tasks, rotate
+from demo.macapps.proxy import answer_from_result, nested_escape_names
+from demo.macapps.report import summarize
+from demo.macapps.tools import DEFAULT_ARMS, FORBIDDEN_TOOL_PATTERNS, TOOLS, tool_spec
+from demo.macapps.vm import VMConfig, remote_helper_command
+from grounder_tool.server.mcp_app import parse_args
+
+
+def test_task_loading_split_and_unavailable() -> None:
+    tasks = load_tasks()
+    assert len(tasks) == 18
+    assert [task.n for task in tasks] == list(range(1, 19))
+    assert all(not task.held_out and task.split == "dev" for task in tasks[:12])
+    assert all(task.held_out and task.split == "held-out" for task in tasks[12:])
+    unavailable = {task.n for task in tasks if not task.available}
+    assert unavailable == {12, 13, 14}
+    assert all(tasks[n - 1].skip_reason for n in unavailable)
+    assert "/Users/" not in json.dumps([task.raw for task in tasks])
+
+
+def test_interleaving_rotates_arms_per_task_and_repeat() -> None:
+    order = interleave(["t1", "t2"], ["a", "b", "c"], 2)
+    assert order[:6] == [
+        ("t1", "a", 0), ("t1", "b", 0), ("t1", "c", 0),
+        ("t2", "b", 0), ("t2", "c", 0), ("t2", "a", 0),
+    ]
+    assert order[6:] == [
+        ("t1", "b", 1), ("t1", "c", 1), ("t1", "a", 1),
+        ("t2", "c", 1), ("t2", "a", 1), ("t2", "b", 1),
+    ]
+    assert rotate(["a", "b", "c"], 4) == ["b", "c", "a"]
+    assert interleave([], ["a"], 3) == []
+
+
+def test_done_answer_parsing() -> None:
+    assert answer_from_result({"answered": "26.6.2"}) == "26.6.2"
+    assert answer_from_result({"answered": {"version": "26.6.2"}}) == '{"version": "26.6.2"}'
+    assert answer_from_result({"completed": True}) == '{"completed": true}'
+
+
+def test_remote_helper_command_quotes_answer() -> None:
+    command = remote_helper_command("check", "settings-read-version", '26.6.2 odd " quote')
+    assert command[:2] == ["sh", "-c"]
+    assert "remote.py check settings-read-version" in command[2]
+    assert "--answer '26.6.2 odd \" quote'" in command[2]
+
+
+def test_checker_parser_helpers(tmp_path, monkeypatch) -> None:
+    png = tmp_path / "blank.png"
+    remote.write_png(png, width=8, height=8)
+    assert png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert remote.png_dimensions(png) == (8, 8)
+    assert remote.png_red_pixels(png) == 0
+    rtf = remote.rtf_document("plain {text}")
+    assert rtf.startswith("{\\rtf") and "plain \\{text\\}" in rtf
+
+
+def test_gui_only_patterns_match_escape_hatches_not_core_input() -> None:
+    patterns = [re.compile(pattern) for pattern in FORBIDDEN_TOOL_PATTERNS]
+    forbidden = ["run_shell_command", "execute_applescript", "read_file", "write_file", "browser_evaluate", "clipboard_read", "terminal_exec", "permissions", "get_system_info"]
+    allowed = ["click", "type_text", "press_key", "hotkey", "drag", "scroll", "get_window_state", "launch_app", "invoke_menu", "desktop_snapshot"]
+    assert all(any(pattern.search(name) for pattern in patterns) for name in forbidden)
+    assert not any(any(pattern.search(name) for pattern in patterns) for name in allowed)
+
+
+def test_nested_batch_escape_detection() -> None:
+    patterns = [re.compile(pattern) for pattern in FORBIDDEN_TOOL_PATTERNS]
+    prohibited = lambda name: any(pattern.search(name) for pattern in patterns)
+    args = {"steps": [{"tool": "click", "args": {"x": 1}}, {"tool": "write_clipboard", "args": {"text": "x"}}]}
+    assert nested_escape_names(args, prohibited) == ["write_clipboard"]
+    assert nested_escape_names({"steps": [{"tool": "click"}]}, prohibited) == []
+    assert nested_escape_names({"steps": [{"op": "run", "script": "osascript -e true"}]}, prohibited) == ["osascript -e true"]
+    assert nested_escape_names({"action": {"op": "menu", "path": ["File", "Save As…"]}}, prohibited) == []
+    assert nested_escape_names({"text": "Terminal was the subject"}, prohibited) == []
+
+
+def test_tool_specs_cover_all_arms_and_pins() -> None:
+    assert set(DEFAULT_ARMS) == {"tiny-grounder", "cua-driver", "peekaboo", "agent-desktop", "computer-use-mcp"}
+    for name in DEFAULT_ARMS:
+        spec = tool_spec(name)
+        assert spec.version and spec.official_source and spec.install and spec.requirements and spec.enforcement
+    assert TOOLS["peekaboo"].version == "4.9.10"
+    assert TOOLS["agent-desktop"].version == "1.4.0"
+    assert TOOLS["computer-use-mcp"].version == "7.8.0"
+    assert "COMPUTER_USE_PROFILE=ax" in TOOLS["computer-use-mcp"].launch[-1]
+    assert TOOLS["cua-driver"].version == "0.73.0"
+
+
+def test_proxy_command_is_uniform_and_logs_done_budget(tmp_path) -> None:
+    task = load_tasks()[0]
+    vm = VMConfig(host="vm.invalid", key=tmp_path / "key", known_hosts=tmp_path / "known_hosts")
+    a = proxy_command("tiny-grounder", task, tmp_path / "a.jsonl", vm)
+    b = proxy_command("cua-driver", task, tmp_path / "b.jsonl", vm)
+    assert a[:2] == b[:2] == ["-m", "demo.macapps.proxy"]
+    assert a[4:8] == b[4:8]
+    assert "--" in a and "--" in b
+    assert "grounder_tool.server.mcp_app" in a[-1]
+    assert "cua-driver" in b[-1]
+
+
+def test_prompt_is_arm_neutral() -> None:
+    prompt = build_prompt("rename the file")
+    assert "ui` MCP server" in prompt
+    assert "snapshot" not in prompt and "click" not in prompt and "shell" in prompt
+    assert "result={\"completed\": true}" in prompt
+
+
+def test_desktop_only_server_args_do_not_require_start_url() -> None:
+    args = parse_args(["--desktop-only", "--log", "x.jsonl"])
+    assert args.desktop_only is True
+    with pytest.raises(SystemExit):
+        parse_args(["--desktop-only", "--no-desktop"])
+    with pytest.raises(SystemExit):
+        parse_args(["--log", "x.jsonl"])
+
+
+def test_summary_table_reports_medians_and_counts() -> None:
+    records = [
+        {"arm": "a", "task_id": "t", "valid": True, "success": True, "wall_seconds": 10, "cost_usd": 0.1,
+         "input_tokens": 100, "output_tokens": 20, "tool_tokens_est": 40, "tool_calls": 5, "steps": 3},
+        {"arm": "a", "task_id": "t", "valid": True, "success": False, "wall_seconds": 20, "cost_usd": 0.2,
+         "input_tokens": 200, "output_tokens": 30, "tool_tokens_est": 60, "tool_calls": 7, "steps": 4},
+        {"arm": "a", "task_id": "t", "valid": False, "success": False, "wall_seconds": 0, "cost_usd": 0,
+         "input_tokens": 0, "output_tokens": 0, "tool_tokens_est": 0, "tool_calls": 0, "steps": 0},
+    ]
+    text = summarize(records)
+    assert "| a | 1/3 | 2/3 | 15.0 | 0.1500 | 150 | 25 | 50 | 6 | 4 |" in text
+    assert "3 attempts; 1 invalid" in text
+
+
+def test_calculator_checker_prefers_edit_field_over_last_expression():
+    page = {"elements": [
+        {"role": "text", "text": "\u200e128\u200e+\u200e256", "context": "Calculator · Last Expression"},
+        {"role": "text", "text": "\u200e384", "context": "Calculator · Edit field"},
+    ]}
+    assert remote.calculator_display_text(page) == "384"
+
+
+def test_arm_specific_escape_hatches_are_hidden() -> None:
+    expectations = {
+        "cua-driver": ["page", "browser_click", "clipboard_write", "run_script", "start_recording", "install_extension", "set_config"],
+        "peekaboo": ["agent", "analyze", "browser", "clipboard", "paste", "capture", "permissions"],
+        "agent-desktop": ["desktop_sandbox_exec", "desktop_sandbox_create", "desktop_skills_get", "desktop_trace", "desktop_clipboard_set", "desktop_batch", "desktop_status", "desktop_version", "desktop_session_start", "desktop_cursor_overlay_enable"],
+    }
+    for arm, names in expectations.items():
+        patterns = [re.compile(pattern) for pattern in TOOLS[arm].forbidden_patterns]
+        assert all(any(pattern.search(name) for pattern in patterns) for name in names), arm
+
+
+def test_peekaboo_image_stays_visible_but_second_model_and_file_args_are_denied() -> None:
+    patterns = [re.compile(pattern) for pattern in TOOLS["peekaboo"].forbidden_patterns]
+    assert not any(pattern.search("image") for pattern in patterns)
+    denies = dict(TOOLS["peekaboo"].argument_denies)
+    assert denies["image"] == ("question", "model", "provider", "path")
+    assert denies["see"] == ("path",) and denies["app"] == ("open", "openTargets")
+    from demo.macapps.proxy import denied_argument_keys, parse_argument_denies
+    denied = parse_argument_denies(["image:question,model,provider,path"])
+    assert denied_argument_keys("image", {"app_target": "frontmost"}, denied) == []
+    assert denied_argument_keys("image", {"question": "what?", "path": "x.png"}, denied) == ["path", "question"]
+
+def test_agent_desktop_launch_is_visible_but_process_and_cdp_args_are_denied() -> None:
+    patterns = [re.compile(pattern) for pattern in TOOLS["agent-desktop"].forbidden_patterns]
+    assert not any(pattern.search("desktop_launch") for pattern in patterns)
+    denies = dict(TOOLS["agent-desktop"].argument_denies)
+    assert denies["desktop_launch"] == ("args", "cdp", "cwd", "env")
+    assert denies["desktop_screenshot"] == ("output_path",)
+
+
+def test_forbidden_nested_step_names_are_pruned_from_advertised_schemas() -> None:
+    from demo.macapps.proxy import schema_without_forbidden_selectors
+    schema = {"properties": {"steps": {"items": {"properties": {"tool": {"enum": ["click", "write_clipboard"]}}}}}}
+    pruned = schema_without_forbidden_selectors(schema, lambda name: name == "write_clipboard")
+    assert pruned["properties"]["steps"]["items"]["properties"]["tool"]["enum"] == ["click"]
+    assert schema["properties"]["steps"]["items"]["properties"]["tool"]["enum"] == ["click", "write_clipboard"]
+
+
+def test_denied_arguments_are_pruned_from_advertised_schemas() -> None:
+    from demo.macapps.proxy import schema_without_denied_args
+    schema = {
+        "type": "object",
+        "properties": {"app": {"type": "string"}, "args": {"type": "array"}, "env": {"type": "object"}},
+        "required": ["app", "args"],
+    }
+    pruned = schema_without_denied_args(schema, frozenset({"args", "env"}))
+    assert list(pruned["properties"]) == ["app"]
+    assert pruned["required"] == ["app"]
+    assert schema["required"] == ["app", "args"]
+
+
+def test_cua_launch_cannot_open_files_urls_or_debug_ports() -> None:
+    denies = dict(TOOLS["cua-driver"].argument_denies)
+    assert denies["launch_app"] == ("additional_arguments", "urls", "webkit_inspector_port")
+
+
+def test_computer_use_doctor_is_hidden_as_system_state() -> None:
+    patterns = [re.compile(pattern) for pattern in TOOLS["computer-use-mcp"].forbidden_patterns]
+    assert any(pattern.search("doctor") for pattern in patterns)
+
+
+def test_file_output_arguments_are_blocked_recursively_without_blocking_menu_paths() -> None:
+    from demo.macapps.proxy import filesystem_escape_args
+    assert filesystem_escape_args({"output_path": "shot.png"}) == ["output_path"]
+    assert filesystem_escape_args({"screenshot_out_file": "shot.png"}) == ["screenshot_out_file"]
+    assert filesystem_escape_args({"actions": [{"op": "screenshot", "out": "x.png"}]}) == ["actions[0].out"]
+    assert filesystem_escape_args({"path": "Format>Font>Italic", "text": "comet-board.png"}) == []
+    assert filesystem_escape_args({"open": "https://example.test"}) == ["open"]
+
+
+def test_proxy_counts_primitive_steps_inside_batches() -> None:
+    from demo.macapps.proxy import DesktopProxy
+    assert DesktopProxy.actionish("act", {"actions": [{"op": "click"}, {"op": "type"}]}) == 2
+    assert DesktopProxy.actionish("run_steps", {"steps": [{"tool": "click"}]}) == 1
+    assert DesktopProxy.actionish("snapshot", {}) == 0
+
+
+def test_visible_mark_note_and_italic_helpers(tmp_path) -> None:
+    blank = tmp_path / "blank.png"
+    marked = tmp_path / "marked.png"
+    remote.write_png(blank, width=8, height=8)
+    remote.write_png(marked, width=8, height=8)
+    from PIL import Image
+    with Image.open(marked) as image:
+        rgb = image.convert("RGB")
+        rgb.putpixel((3, 3), (0, 0, 0))
+        rgb.save(marked)
+    assert remote.png_dark_pixels(blank) == 0
+    assert remote.png_dark_pixels(marked) >= 1
+    body = remote.note_body_html("Bench Orbit Note", "Orbit checklist\nConfirm cover")
+    assert body.count("<h1>") == 1 and "<div>Orbit checklist</div>" in body and "<div>Confirm cover</div>" in body
+    assert remote.rtf_has_italic_on("{\\rtf1 \\i italic}")
+    assert not remote.rtf_has_italic_on("{\\rtf1 \\i0 plain}")
+    sample = "{\\rtf1{\\fonttbl{\\f0\\fswiss Helvetica;\\f1\\fnil American Typewriter;}}\\f1\\fs24 text}"
+    table_only = sample.replace("\\f1\\fs24 text", "\\f0\\fs24 text")
+    assert remote.rtf_uses_nondefault_font(sample)[0]
+    assert not remote.rtf_uses_nondefault_font(table_only)[0]

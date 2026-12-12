@@ -58,8 +58,9 @@ _OMITTED = object()
 DONE_DESCRIPTION = "Finish with result tagged exactly once: {'answered': value}, {'completed': true}, {'blocked': reason}, or {'not_found': reason}. Set check=true to self-check once."
 DONE_COMPAT_DESCRIPTION = "Finish with tagged result. Legacy answer/schema are accepted only for compatibility; non-null answer and result must not conflict."
 ACTION_DESCRIPTION = (
-    "Run action as one op object or actions as a batch of 1-16; batches stop at the first failure or target change. "
-    "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]."
+    "Run one op or a batch of 1-16; batches stop at the first failure or target change. "
+    "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]. "
+    "Desktop type may omit ref."
 )
 ACTION_OPERATIONS = [
     "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
@@ -463,7 +464,7 @@ def build_mcp(
     else:
         tools = [
             (snapshot_, "snapshot", "Capture initial/stale/missing state; open/act receipts are current."),
-            (open_destination, "open", "Open a URL/app/window/path; prefer visible paths over guessed URLs. Optional view applies sort/filter."),
+            (open_destination, "open", "Open a URL/app/window/path; prefer visible paths over guessed URLs. App target example: {'app':'Notes'}. Optional view applies sort/filter."),
             (find_text, "find", "Grep controls/navigation/rows; returns refs/handles and next call. Example: find(text='orders')"),
             (act_inferred_ref, "act", ACTION_DESCRIPTION),
             (read_rows, "read_rows", "Read/filter/sort/aggregate rows or one read-only SELECT. scope='traverse' reads all pages; row_links expose detail hrefs/next_call."),
@@ -564,6 +565,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--run-timeout-seconds", type=float, default=100.0, help="sandboxed run wall-clock budget in seconds (default 100, below common 120 second client timeouts)")
     parser.add_argument("--timing", action="store_true", help="include observe extract/render/core timing measurements in tool output")
     parser.add_argument("--no-desktop", action="store_true", help="disable the native AX/UIA adapter and expose only web surfaces")
+    parser.add_argument("--desktop-only", action="store_true", help="expose only the native desktop adapter; never start or install a browser")
     parser.add_argument("--compat-v1", action="store_true", help="advertise the legacy surfaces/open/observe/find/act/wait_for/query/done tool surface")
     parser.add_argument("--profile", choices=("full", "small"), default="full", help="tool profile; small hides the JavaScript run tool for small local models")
     parser.add_argument("--edge-ranker", default="rules", help="navigation edge ranker: rules or ettin:<model-dir> (default rules)")
@@ -602,8 +604,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             parser.error("--answer-schema must be a JSON object")
     else:
         args.answer_schema = None
-    if args.log and not args.start_url:
-        parser.error("--log requires --start-url")
+    if args.log and not args.start_url and not args.desktop_only:
+        parser.error("--log requires --start-url unless --desktop-only is used")
+    if args.desktop_only and args.no_desktop:
+        parser.error("--desktop-only conflicts with --no-desktop")
+    if args.desktop_only and args.start_url:
+        parser.error("--desktop-only cannot open a start URL")
     if args.max_calls < 1:
         parser.error("--max-calls must be positive")
     if not 1 <= args.run_timeout_seconds <= 115:
@@ -655,16 +661,18 @@ def main(argv: list[str] | None = None) -> int:
         safety_policy = SafetyPolicy.default()
     if args.allow_desktop_click_at:
         safety_policy = dataclasses.replace(safety_policy, allow_desktop_click_at=True)
-    adapters = [WebAdapter(
-        headless=not args.headed,
-        storage_state=args.storage_state or None,
-        allowed_schemes=schemes,
-        allowed_origins=origins,
-        settle_ms=max(0, args.settle_ms),
-        safety_policy=safety_policy,
-        net_log=args.net_log or None,
-    )]
-    adapters[0].browser_installer.start_if_missing()
+    adapters = []
+    if not args.desktop_only:
+        adapters.append(WebAdapter(
+            headless=not args.headed,
+            storage_state=args.storage_state or None,
+            allowed_schemes=schemes,
+            allowed_origins=origins,
+            settle_ms=max(0, args.settle_ms),
+            safety_policy=safety_policy,
+            net_log=args.net_log or None,
+        ))
+        adapters[0].browser_installer.start_if_missing()
     if not args.no_desktop:
         if sys.platform == "darwin":
             from grounder_tool.server.ax import AXAdapter

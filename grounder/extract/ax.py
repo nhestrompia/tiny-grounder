@@ -120,7 +120,11 @@ def ax_action_arguments(
     if isinstance(bounds, (list, tuple)) and len(bounds) == 4:
         args.extend(["--expected-bounds", ",".join(f"{float(v):.3f}" for v in bounds)])
     if op == "type":
-        args.extend(["--text", str(action.get("text", "")), "--replace", "true" if action.get("replace", True) else "false"])
+        args.extend([
+            "--text", str(action.get("text", "")),
+            "--replace", "true" if action.get("replace", True) else "false",
+            "--submit", "true" if action.get("submit") else "false",
+        ])
     elif op == "set_checked":
         args.extend(["--checked", "true" if action.get("checked") else "false"])
     elif op == "expand":

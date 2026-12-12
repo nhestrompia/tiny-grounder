@@ -18,7 +18,7 @@ ALIAS_OPERATION_KEYS = {"input", "press"}
 # The public discriminated union. Host-only safety modifiers are explicit rather than invisible pass-throughs.
 ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "click": {"ref": (str,)},
-    "type": {"ref": (str,), "text": (str,)},
+    "type": {"text": (str,)},
     "fill": {"fields": (list,)},
     "select_option": {"ref": (str,), "values": (list,)},
     "set_checked": {"ref": (str,), "checked": (bool,)},
@@ -34,7 +34,7 @@ ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
 }
 
 ACTION_OPTIONAL_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
-    "type": {"replace": (bool,), "submit": (bool,)},
+    "type": {"ref": (str,), "replace": (bool,), "submit": (bool,)},
     "focus": {"ref": (str,)},
     "key": {"ref": (str,)},
     "scroll": {"ref": (str,), "direction": (str,), "pages": (int, float)},
@@ -264,8 +264,10 @@ def _validate_fill_fields(out: dict[str, Any]) -> None:
 
 def _validate_semantics(out: dict[str, Any]) -> None:
     op = out["op"]
-    if op in REF_ACTION_KEYS and not str(out.get("ref") or "").strip():
+    if op in REF_ACTION_KEYS and op != "type" and not str(out.get("ref") or "").strip():
         raise _invalid(f"field action.ref must be a non-empty reference for {op}", op)
+    if op == "type" and "ref" in out and not str(out.get("ref") or "").strip():
+        raise _invalid("field action.ref must be a non-empty reference", op)
     if op in {"focus", "key"} and "ref" in out and not str(out.get("ref") or "").strip():
         raise _invalid("field action.ref must be a non-empty reference", op)
     if op == "select_option":

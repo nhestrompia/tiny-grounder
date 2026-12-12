@@ -137,6 +137,12 @@ def test_query_pager_dispatch_clears_coordinate_authority():
     core.close()
 
 
+def test_desktop_type_may_target_the_focused_field_without_a_ref():
+    assert normalise_action({"op": "type", "text": "focused text", "submit": True}) == {
+        "op": "type", "text": "focused text", "submit": True,
+    }
+
+
 def test_invalid_revision_type_is_rejected_before_pre_action_refresh():
     adapter = ActionAdapter(action_page(), action_page())
     core, ref, revision = core_and_ref(adapter)

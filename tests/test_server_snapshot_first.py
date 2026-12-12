@@ -788,6 +788,39 @@ def test_ax_fixture_snapshot_and_outline_destination_use_shared_navigation_core(
     core.close()
 
 
+def test_desktop_only_open_accepts_bare_app_names():
+    opened_apps = []
+
+    def fake_dump(**kwargs):
+        return ax_fixture_page()
+
+    adapter = AXAdapter(opener=lambda app: opened_apps.append(app), dumper=fake_dump, open_timeout=0.1)
+    core = GrounderCore(adapter)
+    opened = core.open("FixtureApp")
+    assert "error" not in opened, opened
+    assert opened_apps == ["FixtureApp"]
+    assert opened["surface"].startswith("ax-fixtureapp")
+    second = core.open({"app": "Notes"})
+    assert "error" not in second, second
+    assert opened_apps == ["FixtureApp", "Notes"]
+    assert second["surface"].startswith("ax-notes")
+    core.close()
+
+
+def test_desktop_type_without_ref_targets_current_surface_revision():
+    def fake_dump(**kwargs):
+        return ax_fixture_page()
+
+    adapter = AXAdapter(opener=lambda app: None, dumper=fake_dump, open_timeout=0.1)
+    core = GrounderCore(adapter)
+    opened = core.open("FixtureApp")
+    assert "error" not in opened, opened
+    clean, surface, revision = core._action_target({"op": "type", "text": "focused text"})
+    assert clean == {"op": "type", "text": "focused text"}
+    assert surface == opened["surface"] and revision == opened["revision"]
+    core.close()
+
+
 def test_uia_fixture_json_exposes_tree_navigation_and_semantic_collections_to_snapshot_model():
     raw = json.loads(Path("tests/fixtures/uia/tree_view.json").read_text())
     page = page_from_tree(raw, page_id="uia-tree", site="fixture")
@@ -982,7 +1015,6 @@ def test_web_click_at_refused_and_screenshot_never_authorizes_when_policy_enable
             adapter.dispatch(surface, {"op": "click_at", "x": 150, "y": 120})
     finally:
         core.close()
-
 
 
 def test_compat_style_web_image_observe_clears_prior_coordinate_authority(web_core, nav_server):

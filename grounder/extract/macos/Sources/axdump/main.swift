@@ -13,6 +13,7 @@ struct ActionSpec {
     var node = ""
     var text = ""
     var replace = true
+    var submit = false
     var checked: Bool?
     var expanded: Bool?
     var path = ""
@@ -84,6 +85,7 @@ func parseOptions(_ args: [String]) throws -> Options {
         case "--node": opts.action?.node = try value()
         case "--text": opts.action?.text = try value()
         case "--replace": opts.action?.replace = parseBool(try value(), fallback: true)
+        case "--submit": opts.action?.submit = parseBool(try value(), fallback: false)
         case "--checked": opts.action?.checked = parseBool(try value(), fallback: false)
         case "--expanded": opts.action?.expanded = parseBool(try value(), fallback: false)
         case "--path": opts.action?.path = try value()
@@ -1131,6 +1133,41 @@ func postUnicodeText(_ text: String, to pid: pid_t) {
     }
 }
 
+func submitTextInput(_ spec: ActionSpec, element: AXUIElement, pid: pid_t) throws {
+    guard spec.submit else { return }
+    Thread.sleep(forTimeInterval: 0.03)
+    guard activateAndWait(pid: pid) else {
+        throw RequestError(message: "action_failed: the target application did not become frontmost for submit", code: 6)
+    }
+    _ = focusElement(element)
+    guard postKey("return", to: pid) else {
+        throw RequestError(message: "action_failed: could not post Return after typing", code: 6)
+    }
+}
+
+func typeFocusedText(_ spec: ActionSpec, app: AXUIElement, pid: pid_t) throws -> String {
+    guard let focused = axElement(app, kAXFocusedUIElementAttribute) else {
+        throw RequestError(message: "invalid_argument: ref-less type needs a focused input element", code: 4, preDispatch: true)
+    }
+    if isSecureText(focused) {
+        throw RequestError(message: "password_refused: secure text fields are never written through this adapter", code: 6, preDispatch: true)
+    }
+    guard activateAndWait(pid: pid) else {
+        throw RequestError(message: "action_failed: the target application did not become frontmost for keyboard input", code: 6)
+    }
+    if spec.replace, !postKey("command+a", to: pid) {
+        throw RequestError(message: "action_failed: could not select existing text for replacement", code: 6)
+    }
+    postUnicodeText(spec.text, to: pid)
+    if spec.submit {
+        Thread.sleep(forTimeInterval: 0.03)
+        guard postKey("return", to: pid) else {
+            throw RequestError(message: "action_failed: could not post Return after typing", code: 6)
+        }
+    }
+    return spec.submit ? "focused-keyboard+return" : "focused-keyboard"
+}
+
 func typeText(_ spec: ActionSpec, element: AXUIElement, pid: pid_t) throws -> String {
     if isSecureText(element) {
         throw RequestError(message: "password_refused: secure text fields are never written through this adapter", code: 6)
@@ -1143,7 +1180,8 @@ func typeText(_ spec: ActionSpec, element: AXUIElement, pid: pid_t) throws -> St
     }
     if isSettable(element, kAXValueAttribute),
        setAttribute(element, kAXValueAttribute, desired as CFString) {
-        return "AXValue"
+        try submitTextInput(spec, element: element, pid: pid)
+        return spec.submit ? "AXValue+return" : "AXValue"
     }
     guard activateAndWait(pid: pid) else {
         throw RequestError(message: "action_failed: the target application did not become frontmost for keyboard input", code: 6)
@@ -1155,7 +1193,8 @@ func typeText(_ spec: ActionSpec, element: AXUIElement, pid: pid_t) throws -> St
         throw RequestError(message: "action_failed: could not select existing text for replacement", code: 6)
     }
     postUnicodeText(spec.text, to: pid)
-    return "keyboard"
+    try submitTextInput(spec, element: element, pid: pid)
+    return spec.submit ? "keyboard+return" : "keyboard"
 }
 
 func selectElement(_ element: AXUIElement) throws -> String {
@@ -1326,6 +1365,15 @@ struct OnScreenWindow {
     let pid: pid_t
     let layer: Int
     let rect: CGRect
+    let owner: String
+}
+
+func isTransparentFullScreenSystemOverlay(_ window: OnScreenWindow) -> Bool {
+    guard window.layer > 0 else { return false }
+    guard ["Notification Center", "Dock", "Window Server"].contains(window.owner) else { return false }
+    guard let screen = NSScreen.main else { return false }
+    let frame = screen.frame
+    return window.rect.width >= frame.width * 0.9 && window.rect.height >= frame.height * 0.9
 }
 
 /// Front-to-back on-screen windows from the window server. Metadata (bounds/pid/layer) is available
@@ -1340,7 +1388,10 @@ func onScreenWindows() -> [OnScreenWindow] {
               let boundsDict = entry[kCGWindowBounds as String] as? [String: Any],
               let rect = CGRect(dictionaryRepresentation: boundsDict as CFDictionary)
         else { continue }
-        out.append(OnScreenWindow(id: CGWindowID(idNumber.uint32Value), pid: pid_t(pidNumber.int32Value), layer: layerNumber.intValue, rect: rect))
+        out.append(OnScreenWindow(
+            id: CGWindowID(idNumber.uint32Value), pid: pid_t(pidNumber.int32Value), layer: layerNumber.intValue,
+            rect: rect, owner: entry[kCGWindowOwnerName as String] as? String ?? ""
+        ))
     }
     return out
 }
@@ -1398,7 +1449,9 @@ func clickAtPoint(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, win
     let point = CGPoint(x: windowRect[0] + x, y: windowRect[1] + y)
     // CGWindowListCopyWindowInfo is ordered front-to-back: the first window covering the target pixel
     // must be the captured one, otherwise the click would land on whatever occludes it.
-    let covering = onScreenWindows().filter { $0.layer >= 0 && $0.rect.contains(point) }
+    let covering = onScreenWindows().filter {
+        $0.layer >= 0 && $0.rect.contains(point) && !isTransparentFullScreenSystemOverlay($0)
+    }
     guard covering.first?.id == windowId else {
         throw RequestError(message: "invalid_bounds: the target pixel is covered by another window", code: 5)
     }
@@ -1428,7 +1481,7 @@ func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIEl
         if performAXAction(element, "AXConfirm") { return ("AXConfirm", true) }
         throw RequestError(message: "not_actionable: the element does not support AXPress", code: 6)
     case "type":
-        guard let element else { throw RequestError(message: "invalid_argument: type requires --node", code: 4) }
+        guard let element else { return (try typeFocusedText(spec, app: app, pid: pid), false) }
         return (try typeText(spec, element: element, pid: pid), true)
     case "select":
         guard let element else { throw RequestError(message: "invalid_argument: select requires --node", code: 4) }

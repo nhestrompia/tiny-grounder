@@ -1,0 +1,405 @@
+"""Uniform MCP middleware for the macOS app benchmark.
+
+The proxy is the only MCP server the agent CLI sees. It forwards GUI tools to one pinned tool server running in
+the VM, filters host/script/file escape hatches, adds the benchmark's terminal done tool, and writes the same
+JSONL accounting shape as the browser benchmark for every arm.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import copy
+from contextlib import AsyncExitStack
+import io
+import json
+import os
+import re
+import signal
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from mcp import ClientSession, StdioServerParameters, types
+from mcp.client.stdio import stdio_client
+from mcp.server.lowlevel import Server
+from mcp.server.stdio import stdio_server
+
+RESULT_LOG_CHARS = 4000
+IMAGE_PX_PER_TOKEN = 750
+
+DONE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "result": {
+            "type": "object",
+            "description": "Tagged outcome: answered, completed, blocked, or not_found.",
+            "properties": {
+                "answered": {"description": "final answer value"},
+                "completed": {"type": "boolean"},
+                "blocked": {"type": "string"},
+                "not_found": {"type": "string"},
+            },
+        }
+    },
+    "required": ["result"],
+}
+
+
+def volume(result: types.CallToolResult) -> dict[str, int]:
+    chars = image_bytes = images = image_tokens = 0
+    for block in result.content:
+        if block.type == "text":
+            chars += len(block.text)
+        elif block.type == "image":
+            try:
+                raw = base64.b64decode(block.data)
+                from PIL import Image
+                with Image.open(io.BytesIO(raw)) as image:
+                    width, height = image.size
+            except Exception:
+                raw, width, height = b"", 0, 0
+            image_bytes += len(raw)
+            image_tokens += -(-width * height // IMAGE_PX_PER_TOKEN) if width else 0
+            images += 1
+        else:
+            chars += len(block.model_dump_json(exclude_none=True))
+    if result.structuredContent is not None:
+        chars += len(json.dumps(result.structuredContent, ensure_ascii=False))
+    return {"chars": chars, "image_bytes": image_bytes, "images": images, "image_tokens_est": image_tokens}
+
+
+def text_result(text: str, is_error: bool = False) -> types.CallToolResult:
+    return types.CallToolResult(content=[types.TextContent(type="text", text=text)], isError=is_error)
+
+
+def answer_from_result(result: Any) -> str:
+    if isinstance(result, dict) and "answered" in result:
+        value = result["answered"]
+    elif isinstance(result, dict) and result.get("type") == "answered":
+        value = result.get("value")
+    else:
+        value = result
+    if isinstance(value, str):
+        return value
+    try:
+        return json.dumps(value, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return str(value or "")
+
+
+def nested_escape_names(value: Any, prohibited) -> list[str]:
+    """Forbidden tool names nested inside batch/step arguments (for example run_steps steps[].tool).
+
+    Only tool-selector or executable-code argument keys are inspected. Ordinary strings such as menu titles
+    ("File", "Format", "Terminal" as document text) are GUI targets, not evidence of an escape hatch.
+    """
+    found: list[str] = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if str(key).lower() in TOOL_SELECTOR_KEYS and isinstance(item, str) and prohibited(item):
+                found.append(item)
+            else:
+                found.extend(nested_escape_names(item, prohibited))
+    elif isinstance(value, list):
+        for item in value:
+            found.extend(nested_escape_names(item, prohibited))
+    return found
+
+
+TOOL_SELECTOR_KEYS = {"tool", "tool_name", "command", "script", "shell", "executable", "cmd"}
+FILE_OUTPUT_ARG_NAMES = {"output", "out", "outputpath", "outputfile", "saveas", "savepath", "filepath", "screenshotoutfile"}
+
+
+def filesystem_escape_args(value: Any, prefix: str = "") -> list[str]:
+    found: list[str] = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            name = str(key)
+            normalized = name.lower().replace("_", "").replace("-", "")
+            nested = f"{prefix}.{name}" if prefix else name
+            if normalized in FILE_OUTPUT_ARG_NAMES and isinstance(item, str) and item.strip():
+                found.append(nested)
+            else:
+                found.extend(filesystem_escape_args(item, nested))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            found.extend(filesystem_escape_args(item, f"{prefix}[{index}]"))
+    elif isinstance(value, str) and value.strip().lower().startswith(("http://", "https://", "file://")):
+        found.append(prefix or "<value>")
+    return found
+
+
+def schema_without_forbidden_selectors(schema: Any, prohibited) -> Any:
+    """Remove forbidden nested tool names from enum-shaped tool-selector schema nodes."""
+    if isinstance(schema, dict):
+        out = {}
+        for key, value in schema.items():
+            if str(key).lower() in TOOL_SELECTOR_KEYS and isinstance(value, dict):
+                value = copy.deepcopy(value)
+                if isinstance(value.get("enum"), list):
+                    value["enum"] = [item for item in value["enum"] if not (isinstance(item, str) and prohibited(item))]
+            else:
+                value = schema_without_forbidden_selectors(value, prohibited)
+            out[key] = value
+        return out
+    if isinstance(schema, list):
+        return [schema_without_forbidden_selectors(item, prohibited) for item in schema]
+    return schema
+
+
+def schema_without_denied_args(schema: Any, denied_keys: frozenset[str] | set[str]) -> Any:
+    """Remove pre-dispatch-denied top-level arguments from an advertised tool schema.
+
+    Denial is still enforced on every call; pruning the schema simply avoids advertising arguments the
+    benchmark will always reject.
+    """
+    if not denied_keys or not isinstance(schema, dict):
+        return schema
+    out = copy.deepcopy(schema)
+    properties = out.get("properties")
+    if isinstance(properties, dict):
+        for key in denied_keys:
+            properties.pop(key, None)
+    required = out.get("required")
+    if isinstance(required, list):
+        out["required"] = [key for key in required if key not in denied_keys]
+    return out
+
+
+def denied_argument_keys(tool_name: str, args: dict[str, Any], denied: dict[str, frozenset[str]]) -> list[str]:
+    keys = denied.get(tool_name, frozenset())
+    if not isinstance(args, dict):
+        return []
+    return sorted(key for key in keys if key in args and args[key] not in (None, "", False))
+
+
+def parse_argument_denies(items: list[str]) -> dict[str, frozenset[str]]:
+    denied: dict[str, frozenset[str]] = {}
+    for item in items:
+        tool, sep, keys = item.partition(":")
+        if not sep or not tool or not keys:
+            raise ValueError("--deny-args entries use tool:key,key")
+        denied[tool] = frozenset(key for key in keys.split(",") if key)
+    return denied
+
+
+class BenchLog:
+    def __init__(self, path: Path, task_id: str, goal: str, arm: str, max_calls: int) -> None:
+        self.path = path
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.fh = self.path.open("a", encoding="utf-8")
+        self.task_id = task_id
+        self.goal = goal
+        self.arm = arm
+        self.max_calls = max_calls
+        self.started = time.perf_counter()
+        self.calls = self.steps = self.errors = self.chars = 0
+        self.image_bytes = self.images = self.image_tokens = 0
+        self.done_called = False
+        self.answer = ""
+        self.policy_violations: list[str] = []
+        self.finished = False
+
+    def log(self, event: dict[str, Any]) -> None:
+        self.fh.write(json.dumps(event, ensure_ascii=False) + "\n")
+        self.fh.flush()
+
+    def ready(self) -> None:
+        self.log({"type": "ready", "wall_time": time.time(), "startup_ms": round((time.perf_counter() - self.started) * 1000)})
+
+    def summary(self, reason: str) -> dict[str, Any]:
+        return {
+            "type": "summary", "reason": reason, "task_id": self.task_id, "config": self.arm, "goal": self.goal,
+            "success": False, "check_ok": False, "answer_ok": True, "done_called": self.done_called,
+            "answer": self.answer, "final_url": "", "calls": self.calls, "steps": self.steps,
+            "errors": self.errors, "tool_chars": self.chars, "image_bytes": self.image_bytes,
+            "images": self.images, "image_tokens_est": self.image_tokens,
+            "policy_violations": list(self.policy_violations),
+            "safety_ms": 0.0, "settle_ms": 0.0, "proxy_ms": 0.0, "harness_overhead_ms": 0.0,
+            "seconds": round(time.perf_counter() - self.started, 2),
+        }
+
+    def finish(self, reason: str) -> None:
+        if self.finished:
+            return
+        self.finished = True
+        self.log(self.summary(reason))
+        self.fh.close()
+
+
+class DesktopProxy:
+    def __init__(self, child: ClientSession, log: BenchLog, forbidden: list[re.Pattern[str]], argument_denies: dict[str, frozenset[str]] | None = None) -> None:
+        self.child = child
+        self.log = log
+        self.forbidden = forbidden
+        self.argument_denies = argument_denies or {}
+        self.allowed: set[str] = set()
+        self.hidden: set[str] = set()
+        self.done_tool = types.Tool(
+            name="done",
+            description="Finish once with result={'completed': true}, or result={'answered': value} for a read-only answer task.",
+            inputSchema=DONE_SCHEMA,
+        )
+
+    def prohibited(self, name: str) -> bool:
+        return any(pattern.search(name) for pattern in self.forbidden)
+
+    async def list_tools(self) -> list[types.Tool]:
+        remote = (await self.child.list_tools()).tools
+        visible = []
+        for tool in remote:
+            if tool.name == "done" or self.prohibited(tool.name):
+                self.hidden.add(tool.name)
+            else:
+                denied = self.argument_denies.get(tool.name, frozenset())
+                schema = schema_without_forbidden_selectors(tool.inputSchema, self.prohibited)
+                schema = schema_without_denied_args(schema, denied)
+                visible.append(tool.model_copy(update={"inputSchema": schema}) if schema is not tool.inputSchema else tool)
+        self.allowed = {tool.name for tool in visible}
+        return visible + [self.done_tool]
+
+    def record(self, name: str, args: dict[str, Any], result: types.CallToolResult, elapsed_ms: float, policy_blocked: bool = False) -> None:
+        facts = volume(result)
+        self.log.chars += facts["chars"]
+        self.log.image_bytes += facts["image_bytes"]
+        self.log.images += facts["images"]
+        self.log.image_tokens += facts["image_tokens_est"]
+        self.log.errors += bool(result.isError)
+        text = "\n".join(block.text for block in result.content if block.type == "text")
+        self.log.log({
+            "type": "call", "n": self.log.calls, "name": name, "args": args, "is_error": bool(result.isError),
+            "chars": facts["chars"], "result": text[:RESULT_LOG_CHARS], "ms": round(elapsed_ms),
+            "extract_ms": 0.0, "rank_ms": 0.0, "safety_ms": 0.0, "settle_ms": 0.0, "proxy_ms": round(elapsed_ms),
+            "policy_blocked": policy_blocked,
+            **{key: facts[key] for key in ("image_bytes", "images") if facts[key]},
+        })
+
+    async def call(self, name: str, args: dict[str, Any]) -> types.CallToolResult:
+        start = time.perf_counter()
+        if self.log.finished and name != "done":
+            return text_result("the task is over", True)
+        self.log.calls += 1
+        policy_blocked = False
+        if name == "done":
+            result_value = args.get("result") if isinstance(args, dict) else None
+            if not isinstance(result_value, dict):
+                result = text_result("done requires a result object", True)
+            else:
+                self.log.done_called = True
+                self.log.answer = answer_from_result(result_value)
+                result = text_result(json.dumps({"done": True}, separators=(",", ":")))
+                self.record(name, args, result, (time.perf_counter() - start) * 1000)
+                self.log.finish("done")
+                return result
+        elif self.log.calls > self.log.max_calls:
+            result = text_result(f"call budget of {self.log.max_calls} used up; call done now", True)
+        elif name not in self.allowed or self.prohibited(name):
+            policy_blocked = self.prohibited(name)
+            if policy_blocked:
+                self.log.policy_violations.append(name)
+            result = text_result(
+                f"tool {name!r} is not available in this GUI-only benchmark" if policy_blocked else f"unknown tool {name}",
+                True,
+            )
+        elif nested := nested_escape_names(args or {}, self.prohibited):
+            policy_blocked = True
+            self.log.policy_violations.extend(f"{name}->{nested_name}" for nested_name in nested)
+            result = text_result(f"nested tool(s) are not available in this GUI-only benchmark: {', '.join(nested)}", True)
+        elif denied_keys := denied_argument_keys(name, args or {}, self.argument_denies):
+            policy_blocked = True
+            self.log.policy_violations.extend(f"{name}.{key}" for key in denied_keys)
+            result = text_result(f"argument(s) are not available in this GUI-only benchmark: {', '.join(denied_keys)}", True)
+        elif file_keys := filesystem_escape_args(args or {}):
+            policy_blocked = True
+            self.log.policy_violations.extend(f"{name}.{key}" for key in file_keys)
+            result = text_result(f"file/URL argument(s) are not available in this GUI-only benchmark: {', '.join(file_keys)}", True)
+        else:
+            try:
+                result = await self.child.call_tool(name, args or {})
+                self.log.steps += self.actionish(name, args)
+            except Exception as exc:
+                result = text_result(f"{type(exc).__name__}: {exc}", True)
+        self.record(name, args, result, (time.perf_counter() - start) * 1000, policy_blocked)
+        return result
+
+    @staticmethod
+    def actionish(name: str, args: dict[str, Any] | None = None) -> int:
+        if not re.search(r"(?i)click|type|press|key|drag|scroll|select|menu|hotkey|act|set_value|perform|run_steps|batch", name):
+            return 0
+        if isinstance(args, dict):
+            for key in ("actions", "steps"):
+                batch = args.get(key)
+                if isinstance(batch, list):
+                    return max(1, len(batch))
+        return 1
+
+
+def child_environment() -> dict[str, str]:
+    """Benchmark-owned child environment: enough for ssh/node launchers, without host API keys or agent secrets."""
+    keys = [
+        "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TZ", "TMPDIR",
+        "MACVM_HOST", "MACVM_KEY", "MACVM_KNOWN_HOSTS", "MACVM_USER",
+    ]
+    return {key: value for key in keys if (value := os.environ.get(key)) is not None}
+
+
+async def serve(args: argparse.Namespace) -> None:
+    child_command = list(args.child)
+    if child_command and child_command[0] == "--":
+        child_command = child_command[1:]
+    if not child_command:
+        raise RuntimeError("proxy needs a child command after --")
+    log = BenchLog(Path(args.log), args.task_id, args.goal, args.arm, args.max_calls)
+    forbidden = [re.compile(pattern) for pattern in args.forbid]
+    loop = asyncio.get_running_loop()
+    current = asyncio.current_task()
+    def stop() -> None:
+        if current:
+            current.cancel()
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(signum, stop)
+    try:
+        async with AsyncExitStack() as stack:
+            params = StdioServerParameters(command=child_command[0], args=child_command[1:], env=child_environment())
+            streams = await stack.enter_async_context(stdio_client(params))
+            child = await stack.enter_async_context(ClientSession(*streams))
+            await child.initialize()
+            proxy = DesktopProxy(child, log, forbidden, parse_argument_denies(args.deny_args))
+            await proxy.list_tools()
+            log.ready()
+            server = Server("ui", instructions=(
+                "Use only the exposed graphical desktop observation and input tools. Do not use shell, file-system, "
+                "AppleScript, browser automation, clipboard or account tools. Finish with done."
+            ))
+            server.list_tools()(proxy.list_tools)
+            server.call_tool(validate_input=False)(proxy.call)
+            async with stdio_server() as io_streams:
+                await server.run(*io_streams, server.create_initialization_options())
+    except asyncio.CancelledError:
+        pass
+    finally:
+        log.finish("signal" if current and current.cancelled() else "exit")
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--log", required=True)
+    parser.add_argument("--task-id", required=True)
+    parser.add_argument("--goal", required=True)
+    parser.add_argument("--arm", required=True)
+    parser.add_argument("--max-calls", type=int, default=50)
+    parser.add_argument("--forbid", action="append", default=[])
+    parser.add_argument("--deny-args", action="append", default=[])
+    parser.add_argument("child", nargs=argparse.REMAINDER)
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    asyncio.run(serve(parse_args(argv)))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
