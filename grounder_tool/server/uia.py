@@ -520,10 +520,10 @@ def _control_center(control: Any) -> tuple[int, int] | None:
         return None
 
 
-def _perform_uia_drag(control: Any, target_control: Any) -> dict[str, Any]:
-    """Drag one validated element onto another using real mouse movement."""
+def _perform_uia_drag(control: Any, target_control: Any | None = None, target_point: tuple[int, int] | None = None) -> dict[str, Any]:
+    """Drag one validated element onto a validated element or screenshot point using real mouse movement."""
     source = _control_center(control)
-    target = _control_center(target_control)
+    target = _control_center(target_control) if target_control is not None else target_point
     if source is None or target is None:
         raise AdapterError("invalid_bounds", "the drag source or target did not produce a visible frame")
     try:
@@ -577,30 +577,34 @@ def _type_text_with_input(window: Any, control: Any | None, text: str, replace: 
     target = control if control is not None else window
     sequence = _type_keys_literal(text)
     try:
-        if control is not None:
+        try:
+            (control or window).set_focus()
+        except Exception:
+            pass
+        handle = _window_handle(window)
+        if handle is None or foreground_window_handle() != handle:
             try:
-                control.set_focus()
+                activate_uia_window(window)
             except Exception:
                 pass
-        else:
-            try:
-                window.set_focus()
-            except Exception:
-                pass
+        if handle is None or foreground_window_handle() != handle:
+            raise AdapterError("unavailable", "the target window did not receive foreground focus; text input is refused")
         if replace:
-            target.type_keys("^a", pause=0.005, with_spaces=True, with_tabs=True)
+            target.type_keys("^a", pause=0.005, with_spaces=True, with_tabs=True, set_foreground=False)
         elif control is not None:
-            target.type_keys("^{END}", pause=0.005, with_spaces=True, with_tabs=True)
+            target.type_keys("^{END}", pause=0.005, with_spaces=True, with_tabs=True, set_foreground=False)
         if sequence:
-            target.type_keys(sequence, pause=0.005, with_spaces=True, with_tabs=True)
+            target.type_keys(sequence, pause=0.005, with_spaces=True, with_tabs=True, set_foreground=False)
         if submit:
-            target.type_keys("{ENTER}", pause=0.005, with_spaces=True, with_tabs=True)
+            target.type_keys("{ENTER}", pause=0.005, with_spaces=True, with_tabs=True, set_foreground=False)
+    except AdapterError:
+        raise
     except Exception as exc:
         raise AdapterError("action_failed", str(exc)) from exc
     return {"method": "SendInput keyboard text"}
 
 
-def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any], element: Element | None = None, target_control: Any | None = None) -> dict[str, Any]:
+def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any], element: Element | None = None, target_control: Any | None = None, target_point: tuple[int, int] | None = None) -> dict[str, Any]:
     """Dispatch one validated action through UIA control patterns on duck-typed pywinauto wrappers."""
     op = str(action.get("op", ""))
 
@@ -623,9 +627,9 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             raise
 
     if op == "drag":
-        if control is None or target_control is None:
-            raise AdapterError("invalid_argument", "drag requires source and target node references")
-        return _perform_uia_drag(control, target_control)
+        if control is None or (target_control is None and target_point is None):
+            raise AdapterError("invalid_argument", "drag requires a source reference and a target reference or point")
+        return _perform_uia_drag(control, target_control, target_point)
 
     if op == "type":
         text = str(action.get("text", ""))
@@ -1705,16 +1709,22 @@ class UIAutomationAdapter(DesktopAdapter):
                     validate_live_node(located.node, element)
                 control = located.control
         target_control = None
-        if op == "drag":
+        coordinate_drag = False
+        if op == "drag" and action.get("_to_node_id"):
             target_node_id = str(action.get("_to_node_id") or "")
-            if not target_node_id:
-                raise AdapterError("invalid_argument", "drag requires a target node reference")
             target_control = locate_uia_control(window, target_node_id, cached_elements=getattr(self, "_last_uia_elements", {}).get(canonical)).control
+        elif op == "drag":
+            coordinate_drag = True
         before_page = self._last_pages.get(canonical)
         before = {"title": before_page.title if before_page else window.window_text(), "url": before_page.url if before_page else ""}
         try:
             action_window = self._activation_window_for(window) if op == "focus" else window
-            result = self._click_at(window, canonical, action) if op == "click_at" else perform_uia_action(action_window, control, action, element, target_control)
+            if op == "click_at":
+                result = self._click_at(window, canonical, action)
+            elif coordinate_drag:
+                result = self._drag_at(window, canonical, action, control)
+            else:
+                result = perform_uia_action(action_window, control, action, element, target_control)
             if action.get("discard_created_document") is True:
                 self.created_documents.discard(str(info.get("app", "")), str(info.get("title") or info.get("window_title") or ""))
         except AdapterError:
@@ -1797,6 +1807,39 @@ class UIAutomationAdapter(DesktopAdapter):
                 os.unlink(raw_path)
             except OSError:
                 pass
+
+
+    def _drag_at(self, window: Any, surface: str, action: dict[str, Any], control: Any) -> dict[str, Any]:
+        """Validate a screenshot-frame drop point with the same freshness/occlusion rules as click_at."""
+        frame, x, y = coordinate_target(action)
+        info = self._surfaces.get(surface, {})
+        page = self._last_pages.get(surface) or self.snapshot(surface)
+        px, py = frame_screen_point(frame, x, y)
+        int_x, int_y = math.floor(px), math.floor(py)
+        bx, by, bw, bh = (float(v) for v in frame["window_bounds"])
+        vw, vh = (float(v) for v in frame["viewport"])
+        snapped_x = (int_x - bx) * (vw / bw)
+        snapped_y = (int_y - by) * (vh / bh)
+        enforce_coordinate_safety(
+            page, frame, snapped_x, snapped_y, self.safety_policy,
+            app=str(info.get("app", "")), window_title=str(info.get("title") or info.get("window_title") or ""),
+            created_documents=self.created_documents,
+        )
+        fresh = self._uia_window_info(window)
+        bounds = frame.get("window_bounds") or []
+        same = (
+            int(frame.get("pid") or -1) == fresh["pid"]
+            and int(frame.get("window_id") or -1) == fresh["handle"]
+            and len(bounds) == 4 and all(abs(float(a) - float(b)) <= 1.0 for a, b in zip(bounds, fresh["bounds"]))
+        )
+        if not same:
+            raise AdapterError("stale_ref", "the window changed since the screenshot was captured")
+        handle = fresh["handle"]
+        if foreground_window_handle() != handle:
+            raise AdapterError("unavailable", "the captured window is not the foreground window")
+        if window_from_point_ancestor((int_x, int_y)) != handle:
+            raise AdapterError("invalid_bounds", "the drop pixel is covered by another window")
+        return _perform_uia_drag(control, target_point=(int_x, int_y))
 
     def _click_at(self, window: Any, surface: str, action: dict[str, Any]) -> dict[str, Any]:
         """One validated coordinate click: fresh binding must match the captured frame exactly."""

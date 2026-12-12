@@ -98,7 +98,7 @@ ACTION_OPERATION_PROPERTIES = {
     "click": {"ref"}, "type": {"ref", "text", "replace", "submit"}, "fill": {"fields"},
     "select_option": {"ref", "values"}, "set_checked": {"ref", "checked"}, "select": {"ref"},
     "expand": {"ref", "expanded"}, "menu": {"path"}, "focus": {"ref"}, "key": {"ref", "chord"},
-    "back": set(), "scroll": {"ref", "direction", "pages"}, "click_at": {"x", "y"}, "hover": {"ref"}, "drag": {"ref", "to_ref"},
+    "back": set(), "scroll": {"ref", "direction", "pages"}, "click_at": {"x", "y"}, "hover": {"ref"}, "drag": {"ref", "to_ref", "x", "y"},
 }
 
 

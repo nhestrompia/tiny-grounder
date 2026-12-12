@@ -665,7 +665,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 spec = dict(spec)
                 spec["ref"] = ref_for_element(state, target_element)
                 spec["re_resolved"] = True
-            if spec.get("op") == "drag":
+            if spec.get("op") == "drag" and spec.get("to_ref"):
                 _drop_element, _drop_resolution, drop_node = validate_ref(
                     state,
                     adapter,
@@ -822,6 +822,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if spec["op"] == "click_at" and not desktop_click_at:
             raise ServerError("unsupported", "click_at is desktop-only; use a ref from snapshot/find")
         if desktop_click_at:
+            self._validate_desktop_click_at(state, revision, spec)
+        elif spec["op"] == "drag" and "x" in spec and isinstance(adapter, DesktopAdapter):
             self._validate_desktop_click_at(state, revision, spec)
         if not adapter.capabilities.get(spec["op"]):
             raise ServerError("unsupported", f"adapter {adapter.name} does not implement {spec['op']}")

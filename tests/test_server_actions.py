@@ -375,3 +375,17 @@ def test_repeated_modal_block_is_marked_as_a_loop():
     assert second["error"]["recovery"]["failure_count"] == 2
     assert "do not retry it unchanged" in second["error"]["recovery"]["action"]
     assert adapter.dispatch_count == 0
+
+
+def test_drag_target_shape_requires_exactly_one_endpoint():
+    import pytest
+
+    from grounder_tool.server.actions import normalise_action
+    from grounder_tool.server.errors import ServerError
+
+    assert normalise_action({"op": "drag", "ref": "a", "x": 10, "y": 20})["x"] == 10
+    assert normalise_action({"op": "drag", "ref": "a", "to_ref": "b"})["to_ref"] == "b"
+    with pytest.raises(ServerError):
+        normalise_action({"op": "drag", "ref": "a"})
+    with pytest.raises(ServerError):
+        normalise_action({"op": "drag", "ref": "a", "to_ref": "b", "x": 10, "y": 20})

@@ -139,7 +139,7 @@ class FakeControl:
     def set_focus(self):
         self.log.append("control focus")
 
-    def type_keys(self, keys, pause=None, with_spaces=False, with_tabs=False):
+    def type_keys(self, keys, pause=None, with_spaces=False, with_tabs=False, set_foreground=True):
         self.log.append(("type_keys", keys, pause, with_spaces, with_tabs))
         if keys == "^a":
             self.iface_value.CurrentValue = ""
@@ -175,6 +175,7 @@ class FakeMenuItem:
 class FakeWindow:
     def __init__(self, log):
         self.log = log
+        self.handle = 1
         self.menu_items = []
 
     def descendants(self, control_type=None):
@@ -191,11 +192,13 @@ class FakeWindow:
     def set_focus(self):
         self.log.append("window focus")
 
-    def type_keys(self, keys, pause=None, with_spaces=False, with_tabs=False):
+    def type_keys(self, keys, pause=None, with_spaces=False, with_tabs=False, set_foreground=True):
         self.log.append(("window type_keys", keys, pause, with_spaces, with_tabs))
 
 
-def test_uia_action_dispatch_uses_control_patterns():
+def test_uia_action_dispatch_uses_control_patterns(monkeypatch):
+    monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
+    monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
     from grounder.records import Element
     from grounder_tool.server.uia import perform_uia_action
 
@@ -305,7 +308,9 @@ def test_uia_drag_uses_element_frames():
     assert log == [((120, 130), True)]
 
 
-def test_uia_focused_type_uses_keyboard_input():
+def test_uia_focused_type_uses_keyboard_input(monkeypatch):
+    monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
+    monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
     from grounder_tool.server.uia import perform_uia_action
 
     log = []

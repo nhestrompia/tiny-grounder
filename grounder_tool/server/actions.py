@@ -31,7 +31,7 @@ ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "scroll": {},
     "click_at": {"x": (int, float), "y": (int, float)},
     "hover": {"ref": (str,)},
-    "drag": {"ref": (str,), "to_ref": (str,)},
+    "drag": {"ref": (str,)},
 }
 
 ACTION_OPTIONAL_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
@@ -40,7 +40,7 @@ ACTION_OPTIONAL_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "key": {"ref": (str,)},
     "scroll": {"ref": (str,), "direction": (str,), "pages": (int, float)},
     "click_at": {},
-    "drag": {},
+    "drag": {"to_ref": (str,), "x": (int, float), "y": (int, float)},
 }
 HOST_SAFETY_KEYS: dict[str, tuple[type, ...]] = {
     "target_app": (str,),
@@ -64,7 +64,7 @@ ACTION_EXAMPLES = {
     "scroll": '{"type":"scroll","direction":"down","pages":1} or {"type":"scroll","ref":"<ref>","direction":"down","pages":1}',
     "click_at": '{"type":"click_at","x":100,"y":200}',
     "hover": '{"type":"hover","ref":"<ref>"}',
-    "drag": '{"type":"drag","ref":"<source ref>","to_ref":"<target ref>"}',
+    "drag": '{"type":"drag","ref":"<source ref>","to_ref":"<target ref>"} or {"type":"drag","ref":"<source ref>","x":100,"y":200}',
 }
 
 
@@ -297,6 +297,15 @@ def _validate_semantics(out: dict[str, Any], allow_focused_type: bool = False) -
         if isinstance(pages, bool) or not isinstance(pages, (int, float)) or float(pages) <= 0:
             raise _invalid("field action.pages must be a positive number", op)
         out["direction"] = direction
+    if op == "drag":
+        has_ref_target = bool(str(out.get("to_ref") or "").strip())
+        has_coordinate_target = "x" in out or "y" in out
+        if has_ref_target == has_coordinate_target:
+            raise _invalid("drag requires exactly one target: action.to_ref or action.x/action.y", op)
+        if has_coordinate_target:
+            for key in ("x", "y"):
+                if isinstance(out.get(key), bool) or not isinstance(out.get(key), (int, float)):
+                    raise _invalid(f"field action.{key} must be a number", op)
     if op == "click_at":
         for key in ("x", "y"):
             if isinstance(out.get(key), bool) or not isinstance(out.get(key), (int, float)):
