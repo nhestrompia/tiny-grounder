@@ -1057,3 +1057,7 @@ def test_named_empty_list_is_visible_as_element_and_empty_collection():
     state.page = page
     relevant = GrounderCore._relevant_collections(state, page, {"entries": [{"type": "changed", "collection": collection.id}]})
     assert relevant[0]["ref"] == f"uia-test:r3:{target.node_id}"
+
+    from grounder_tool.server.receipts import slim_collection
+
+    assert slim_collection(relevant[0])["ref"] == f"uia-test:r3:{target.node_id}"

@@ -57,6 +57,7 @@ def slim_collection(collection: dict[str, Any] | None, *, drop_first_rows: bool 
         "handle": collection.get("handle"),
         "name": collection.get("name") or collection.get("title") or collection.get("label"),
         "kind": collection.get("kind"),
+        "ref": collection.get("ref"),
         "state": collection.get("state", coverage.get("state")),
         "ready": collection.get("ready"),
         "visible": collection.get("visible", collection.get("rows_visible", coverage.get("seen"))),
