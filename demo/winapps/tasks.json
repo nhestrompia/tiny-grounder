@@ -268,7 +268,7 @@
         "save dialog",
         "OCR"
       ],
-      "goal": "In Paint, create a new blank image, use the text tool to write ORBIT in large dark letters on the canvas, and save it as orbit-poster.png in the bench scratch folder.",
+      "goal": "In Paint, create a new blank image, use the text tool to write ORBIT in large dark letters on the canvas, and save it as C:\\tg-scratch\\winapps-state\\paint-create\\orbit-poster.png.",
       "split": "dev",
       "held_out": false,
       "checker": "image_file",
@@ -600,7 +600,7 @@
         "text editing",
         "save dialog"
       ],
-      "goal": "In LibreOffice Writer, type exactly 'The night crew waters the violets.' and save the document as violet-log.odt in the bench scratch folder.",
+      "goal": "In LibreOffice Writer, type exactly 'The night crew waters the violets.' and save the document as C:\\tg-scratch\\winapps-state\\lo-writer\\violet-log.odt.",
       "split": "heldout",
       "held_out": true,
       "checker": "odt_contains",
