@@ -633,6 +633,27 @@ def stickies_remove_text(text: str) -> None:
         shutil.rmtree(rtf.parent, ignore_errors=True)
 
 
+def rtf_file_plaintext(path: Path) -> str:
+    proc = run(["textutil", "-convert", "txt", "-stdout", str(path)], timeout=6)
+    if proc.returncode:
+        return ""
+    return proc.stdout.rstrip("\r\n")
+
+
+def stickies_exact_files(text: str) -> list[Path]:
+    root = stickies_dir()
+    if not root.exists():
+        return []
+    matches = []
+    for rtf in root.glob("*.rtfd/TXT.rtf"):
+        try:
+            if rtf_file_plaintext(rtf) == text:
+                matches.append(rtf)
+        except OSError:
+            continue
+    return matches
+
+
 def ocrlines_text(path: Path) -> str:
     helper = HOME / "tg/grounder/extract/macos/.build/release/ocrlines"
     if not helper.exists() or not path.exists():
@@ -651,16 +672,24 @@ def ocrlines_text(path: Path) -> str:
     return str(payload)
 
 
-def csv_contains_rows(path: Path, rows: list[list[str]]) -> bool:
+def csv_rows(path: Path) -> list[list[str]]:
     if not path.exists():
-        return False
+        return []
     try:
         with path.open(newline="", encoding="utf-8") as handle:
-            actual = [[cell.strip() for cell in row] for row in csv.reader(handle) if row]
+            return [[cell.strip() for cell in row] for row in csv.reader(handle) if row]
     except (OSError, csv.Error):
-        return False
+        return []
+
+
+def csv_contains_rows(path: Path, rows: list[list[str]]) -> bool:
+    actual = csv_rows(path)
     wanted = [[str(cell) for cell in row] for row in rows]
     return all(row in actual for row in wanted)
+
+
+def csv_exact_rows(path: Path, rows: list[list[str]]) -> bool:
+    return csv_rows(path) == [[str(cell) for cell in row] for row in rows]
 
 
 def prepare_expanded(task: dict) -> bool:
@@ -857,6 +886,7 @@ tell application "Reminders"
   if (count of matches) is not 1 then return "duplicate-reminder"
   if body of item 1 of matches is not {quote_script(task["body"])} then return "wrong-body"
   if priority of item 1 of matches is not 1 then return "wrong-priority"
+  if completed of item 1 of matches then return "completed"
   return "ok"
  end tell
 end tell''', timeout=15)
@@ -875,7 +905,9 @@ tell application "Calendar"
   set hours of expectedStart to {int(task["hour"])}
   set minutes of expectedStart to 0
   set seconds of expectedStart to 0
+  set expectedEnd to expectedStart + 3600
   if start date of item 1 of matches is not expectedStart then return "wrong-start"
+  if end date of item 1 of matches is not expectedEnd then return "wrong-duration"
   return "ok"
  end tell
 end tell''', timeout=15)
@@ -932,10 +964,10 @@ end tell''', timeout=15)
         ok = names.count(task["shortcut"]) == 1
         return ok, "shortcut appears exactly once" if ok else "shortcut missing or duplicated", details
     if checker == "stickies_note_exact":
-        matches = stickies_matching_files(task["text"])
+        matches = stickies_exact_files(task["text"])
         details["matching_notes"] = len(matches)
         ok = len(matches) == 1
-        return ok, "sticky note contains the exact text" if ok else "exact sticky note missing or duplicated", details
+        return ok, "one sticky note's entire content is exact" if ok else "exact sticky note missing or duplicated", details
     if checker == "rtf_open_append":
         path = scratch(task, folder, task["filename"])
         text = path.read_text(encoding="utf-8", errors="ignore") if path.exists() else ""
@@ -947,8 +979,8 @@ end tell''', timeout=15)
     if checker == "csv_rows":
         path = scratch(task, folder, task["filename"])
         details["file_exists"] = path.exists()
-        ok = csv_contains_rows(path, task["rows"])
-        return ok, "CSV contains the invented rows" if ok else "CSV rows missing", details
+        ok = csv_exact_rows(path, task["rows"])
+        return ok, "CSV exactly contains the invented rows" if ok else "CSV rows missing or extra/misordered", details
     if checker == "vlc_media_opened":
         recent = vlc_recent_media()
         details["recent_matches"] = [item for item in recent if task["filename"] in item][:5]

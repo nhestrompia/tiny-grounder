@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import shutil
 
 import pytest
 
@@ -340,12 +341,31 @@ def test_expanded_checker_file_helpers(tmp_path) -> None:
     remote.odf_write_blank(odt, "application/vnd.oasis.opendocument.text")
     assert odt.read_bytes().startswith(b"PK") and remote.odf_text(odt) == ""
     csv_path = tmp_path / "rows.csv"
+    rows = [["aurora", "5"], ["nebula", "3"], ["zenith", "8"]]
     csv_path.write_text("aurora,5\nnebula,3\nzenith,8\n", encoding="utf-8")
     assert remote.csv_contains_rows(csv_path, [["aurora", "5"], ["zenith", "8"]])
     assert not remote.csv_contains_rows(csv_path, [["aurora", "6"]])
+    assert remote.csv_exact_rows(csv_path, rows)
+    assert not remote.csv_exact_rows(csv_path, rows[:2])
+    csv_path.write_text("aurora,5\nnebula,3\nzenith,8\nextra,1\n", encoding="utf-8")
+    assert not remote.csv_exact_rows(csv_path, rows)
     wav = tmp_path / "tone.wav"
     remote.write_wav_tone(wav, seconds=0.01)
     assert wav.read_bytes()[:4] == b"RIFF"
+
+
+@pytest.mark.skipif(shutil.which("textutil") is None, reason="textutil is macOS-only")
+def test_stickies_exact_files_use_plaintext_rtf_content(tmp_path, monkeypatch) -> None:
+    root = tmp_path / "Stickies"
+    note = root / "bench.rtfd"
+    note.mkdir(parents=True)
+    text = "Marble comets nap behind the blue shed."
+    rtf = note / "TXT.rtf"
+    rtf.write_text(remote.rtf_document(text), encoding="utf-8")
+    monkeypatch.setattr(remote, "stickies_dir", lambda: root)
+    assert remote.rtf_file_plaintext(rtf) == text
+    assert remote.stickies_exact_files(text) == [rtf]
+    assert remote.stickies_exact_files(text + " extra") == []
 
 
 def test_app_pids_prefers_real_foreground_app(monkeypatch) -> None:
