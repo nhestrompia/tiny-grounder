@@ -12,7 +12,7 @@ PYTHON314_X64 = r"C:\Users\claudee\AppData\Local\Programs\Python\Python314\pytho
 REMOTE_TG = r"C:\tg"
 
 FORBIDDEN_TOOL_PATTERNS = [
-    r"(?i)(^|[_-])(shell|terminal|exec|execute|powershell|cmd)([_-]|$)",
+    r"(?i)(^|[_-])(shell|terminal|exec|powershell|cmd)([_-]|$)",
     r"(?i)applescript|osascript|javascript|evaluate_script|browser_eval|cdp|devtools|web_search|(^|[_-])scrape([_-]|$)",
     r"(?i)(^|[_-])(file|files|filesystem|fs)([_-]|$)|read_file|write_file|list_directory|create_directory|move_file|copy_file|delete_file|glob_files|grep_files|copy_content",
     r"(?i)(^|[_-])script([_-]|$)|run_script|run_command|command_line",
@@ -120,7 +120,7 @@ TOOLS = {
         requirements=["Node.js runtime", "interactive desktop session"],
         launch=[r"C:\bench-tools\terminator\node_modules\terminator-mcp-win32-arm64-msvc\terminator-mcp-agent.exe"],
         forbidden_patterns=tuple(FORBIDDEN_TOOL_PATTERNS) + (
-            r"(?i)browser|dom|workflow|recording|record|gemini|omniparser|vision|execute_sequence|run_workflow",
+            r"(?i)browser|dom|workflow|recording|record|gemini|omniparser|vision|run_workflow",
         ),
         enforcement="Stock server with browser DOM/workflow/recording/second-model/application-management tools hidden; guessed calls fail the attempt.",
     ),

@@ -46,11 +46,16 @@ def test_competitor_escape_hatches_are_hidden() -> None:
     expectations = {
         "agent-desktop": ["desktop_sandbox_exec", "desktop_sandbox_create", "desktop_skills_get", "desktop_trace", "desktop_clipboard_set", "desktop_session_start", "desktop_launch", "desktop_list_apps"],
         "windows-mcp": ["Powershell", "Registry", "Scrape", "Browser", "Launch", "Clipboard"],
-        "terminator": ["copy_content", "glob_files", "grep_files", "open_application", "ask_user", "execute_sequence", "run_workflow"],
+        "terminator": ["copy_content", "glob_files", "grep_files", "open_application", "ask_user", "run_workflow"],
     }
     for arm, names in expectations.items():
         patterns = [re.compile(pattern) for pattern in TOOLS[arm].forbidden_patterns]
         assert all(any(pattern.search(name) for pattern in patterns) for name in names), arm
+
+
+def test_terminator_native_batch_tool_is_visible() -> None:
+    patterns = [re.compile(pattern) for pattern in TOOLS["terminator"].forbidden_patterns]
+    assert not any(pattern.search("execute_sequence") for pattern in patterns)
 
 
 def test_proxy_command_is_uniform_across_arms(tmp_path) -> None:
