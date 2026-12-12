@@ -1641,7 +1641,7 @@ class UIAutomationAdapter(DesktopAdapter):
             try:
                 proc = subprocess.run(
                     [sys.executable, "-m", "grounder_tool.server.uia_capture", str(before["handle"]), str(before["pid"]), raw_path],
-                    capture_output=True, text=True, timeout=8,
+                    capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=8,
                 )
             except subprocess.TimeoutExpired as exc:
                 raise AdapterError("timeout", "the UIA capture helper did not finish within 8s") from exc
