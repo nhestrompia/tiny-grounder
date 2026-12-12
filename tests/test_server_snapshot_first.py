@@ -863,6 +863,30 @@ def test_desktop_batch_type_without_ref_dispatches_to_the_focused_native_element
     core.close()
 
 
+def test_desktop_batch_tolerates_document_title_modification_markers():
+    calls = []
+    dumps = []
+
+    def fake_dump(**kwargs):
+        dumps.append(1)
+        page = ax_fixture_page()
+        page.title = f"Fixture document {'*' if len(dumps) > 2 else ''}"
+        return page
+
+    def fake_action(**kwargs):
+        calls.append(kwargs)
+        return {"method": "focused-keyboard"}
+
+    adapter = AXAdapter(opener=lambda app: None, dumper=fake_dump, action_runner=fake_action, open_timeout=0.1)
+    core = GrounderCore(adapter)
+    opened = core.open("FixtureApp")
+    assert "error" not in opened, opened
+    result = core.act([{"op": "key", "chord": "ENTER"}, {"op": "type", "text": "focused text"}])
+    assert result["data"]["status"] == "completed", result
+    assert len(calls) == 2
+    core.close()
+
+
 def test_uia_fixture_json_exposes_tree_navigation_and_semantic_collections_to_snapshot_model():
     raw = json.loads(Path("tests/fixtures/uia/tree_view.json").read_text())
     page = page_from_tree(raw, page_id="uia-tree", site="fixture")

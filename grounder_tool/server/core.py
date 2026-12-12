@@ -809,7 +809,14 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             before_page = state.page
         else:
             before_page = self._refresh_action_page(state, adapter)
-        if window_identity is not None and (before_page.url, before_page.title) != window_identity:
+        # Browser batches use URL/title as a navigation guard. Desktop document titles, by contrast,
+        # routinely gain or lose modification markers after ordinary typing; the pinned HWND/window identity
+        # and strict per-step refs remain the safety boundary there.
+        if (
+            window_identity is not None
+            and state.adapter not in {"ax", "uia"}
+            and (before_page.url, before_page.title) != window_identity
+        ):
             raise ServerError(
                 "stale_ref",
                 "the surface window changed since the batch started",
