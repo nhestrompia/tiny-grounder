@@ -13,7 +13,7 @@ FORM_RECEIPT_CHARS = 900
 FIELD_ROLES = {"textbox", "searchbox", "combobox", "checkbox", "radio", "switch", "slider", "spinbutton"}
 SUBMIT_LABELS = {
     "apply", "apply filters", "filter", "search", "submit", "run", "run report", "go", "update",
-    "generate", "generate report", "view", "view report", "show", "show results",
+    "generate", "generate report", "view", "view report", "show", "show results", "save", "open", "ok",
 }
 EXCLUDED_WORDS = ("newsletter", "subscribe", "sign in", "signin", "log in", "login", "password")
 
@@ -75,7 +75,8 @@ def receipt_form_controls(state: SurfaceState, page: Page) -> list[dict[str, Any
     DOM extraction supplies form membership, submit association, row-control exclusion and select options.
     The fallback is deliberately conservative for adapter-produced test doubles that lack that metadata.
     """
-    if not primary_collection_empty_or_absent(page):
+    desktop_adapter = state.adapter in {"ax", "uia"}
+    if not desktop_adapter and not primary_collection_empty_or_absent(page):
         return []
     raw_items = getattr(page, "form_controls", None)
     if isinstance(raw_items, list):
