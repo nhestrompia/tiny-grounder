@@ -1153,72 +1153,255 @@ func postUnicodeText(_ text: String, to pid: pid_t) {
     }
 }
 
-func submitTextInput(_ spec: ActionSpec, element: AXUIElement, pid: pid_t) throws {
-    guard spec.submit else { return }
-    Thread.sleep(forTimeInterval: 0.03)
-    guard activateAndWait(pid: pid) else {
-        throw RequestError(message: "action_failed: the target application did not become frontmost for submit", code: 6)
+func focusedElement(app: AXUIElement) -> AXUIElement? {
+    axElement(app, kAXFocusedUIElementAttribute)
+}
+
+func isElementWithin(_ candidate: AXUIElement, ancestor: AXUIElement) -> Bool {
+    var node: AXUIElement? = candidate
+    for _ in 0..<10 {
+        guard let current = node else { return false }
+        if CFEqual(current, ancestor) { return true }
+        node = parentElement(current)
     }
-    _ = focusElement(element)
-    guard postKey("return", to: pid) else {
-        throw RequestError(message: "action_failed: could not post Return after typing", code: 6)
+    return false
+}
+
+func targetHasActiveEditing(_ target: AXUIElement, app: AXUIElement) -> Bool {
+    guard let focused = focusedElement(app: app) else { return false }
+    return CFEqual(focused, target) || isElementWithin(focused, ancestor: target)
+}
+
+func inlineTextContainer(_ element: AXUIElement) -> (rowOrCell: AXUIElement?, insideCollection: Bool) {
+    var cell: AXUIElement?
+    var insideCollection = false
+    var node = parentElement(element)
+    for _ in 0..<10 {
+        guard let current = node else { break }
+        let role = string(current, kAXRoleAttribute) ?? ""
+        if collectionRoles.contains(role) { insideCollection = true }
+        if role == "AXRow" { return (current, true) }
+        if cell == nil, role == "AXCell" { cell = current }
+        node = parentElement(current)
+    }
+    return (cell, insideCollection || cell != nil)
+}
+
+func clickElementCenter(_ element: AXUIElement) -> Bool {
+    guard let rect = frame(element), rect.count == 4, rect[2] >= 1, rect[3] >= 1 else { return false }
+    let point = CGPoint(x: rect[0] + rect[2] / 2, y: rect[1] + rect[3] / 2)
+    guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
+          let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) else { return false }
+    down.post(tap: .cghidEventTap)
+    Thread.sleep(forTimeInterval: 0.02)
+    up.post(tap: .cghidEventTap)
+    return true
+}
+
+func waitForActiveTextEditing(_ target: AXUIElement, app: AXUIElement, timeout: TimeInterval = 0.6) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        if targetHasActiveEditing(target, app: app) { return true }
+        Thread.sleep(forTimeInterval: 0.03)
+    }
+    return targetHasActiveEditing(target, app: app)
+}
+
+func displayedText(_ element: AXUIElement) -> String? {
+    valueString(element, kAXValueAttribute) ?? string(element, kAXTitleAttribute)
+}
+
+func keyboardTypeDesiredText(_ desired: String, submit: Bool, pid: pid_t) throws {
+    guard postKey("command+a", to: pid) else {
+        throw RequestError(message: "action_failed: could not select existing text for replacement", code: 6)
+    }
+    postUnicodeText(desired, to: pid)
+    if submit {
+        Thread.sleep(forTimeInterval: 0.03)
+        guard postKey("return", to: pid) else {
+            throw RequestError(message: "action_failed: could not post Return after typing", code: 6)
+        }
     }
 }
 
+func waitForControlText(_ element: AXUIElement, desired: String, timeout: TimeInterval = 0.8) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    var firstMatch: Date?
+    while Date() < deadline {
+        if displayedText(element) == desired {
+            if let firstMatch, Date().timeIntervalSince(firstMatch) >= 0.15 { return true }
+            if firstMatch == nil { firstMatch = Date() }
+        } else {
+            firstMatch = nil
+        }
+        Thread.sleep(forTimeInterval: 0.04)
+    }
+    return false
+}
+
+func editingSessionActive(_ editor: AXUIElement, app: AXUIElement) -> Bool {
+    guard let focused = focusedElement(app: app) else { return false }
+    return CFEqual(focused, editor) || isElementWithin(focused, ancestor: editor)
+}
+
+func waitForEditingSessionExit(_ editor: AXUIElement, app: AXUIElement, timeout: TimeInterval = 1.2) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        if !editingSessionActive(editor, app: app) { return true }
+        Thread.sleep(forTimeInterval: 0.04)
+    }
+    return !editingSessionActive(editor, app: app)
+}
+
+func treeDisplaysText(_ element: AXUIElement, desired: String, depth: Int = 0) -> Bool {
+    if depth > 5 || isSecureText(element) { return false }
+    if displayedText(element) == desired { return true }
+    return children(element).contains { treeDisplaysText($0, desired: desired, depth: depth + 1) }
+}
+
+func persistedInlineTextVisible(_ target: AXUIElement, container: AXUIElement?, desired: String) -> Bool {
+    if displayedText(target) == desired { return true }
+    return container.map { treeDisplaysText($0, desired: desired) } ?? false
+}
+
+func waitForPersistedInlineText(_ target: AXUIElement, container: AXUIElement?, desired: String, timeout: TimeInterval = 1.2) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    var firstMatch: Date?
+    while Date() < deadline {
+        if persistedInlineTextVisible(target, container: container, desired: desired) {
+            if let firstMatch, Date().timeIntervalSince(firstMatch) >= 0.15 { return true }
+            if firstMatch == nil { firstMatch = Date() }
+        } else {
+            firstMatch = nil
+        }
+        Thread.sleep(forTimeInterval: 0.04)
+    }
+    return false
+}
+
+func matchingInlineEditor(app: AXUIElement, target: AXUIElement, targetFrame: [Double]?, initialValue: String) -> AXUIElement? {
+    guard let focused = focusedElement(app: app), textInputRoles.contains(string(focused, kAXRoleAttribute) ?? "") else { return nil }
+    if CFEqual(focused, target) || isElementWithin(focused, ancestor: target) { return focused }
+    guard let targetFrame, let editorFrame = frame(focused),
+          inlineEditorCandidateMatches(
+              targetFrame: targetFrame, editorFrame: editorFrame,
+              initialValue: initialValue, editorValue: valueString(focused, kAXValueAttribute)
+          ) else { return nil }
+    return focused
+}
+
+func waitForInlineEditor(app: AXUIElement, target: AXUIElement, targetFrame: [Double]?, initialValue: String, timeout: TimeInterval = 0.9) -> AXUIElement? {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        if let editor = matchingInlineEditor(app: app, target: target, targetFrame: targetFrame, initialValue: initialValue) { return editor }
+        Thread.sleep(forTimeInterval: 0.04)
+    }
+    return matchingInlineEditor(app: app, target: target, targetFrame: targetFrame, initialValue: initialValue)
+}
+
+func desiredText(for spec: ActionSpec, currentValue: String?) -> String {
+    spec.replace ? spec.text : (currentValue ?? "") + spec.text
+}
+
+func typeInlineCollectionText(_ spec: ActionSpec, element: AXUIElement, container: AXUIElement, app: AXUIElement, pid: pid_t) throws -> String {
+    let targetFrame = frame(element)
+    let initialValue = valueString(element, kAXValueAttribute) ?? string(element, kAXTitleAttribute) ?? ""
+    if bool(container, "AXSelected") != true {
+        _ = try? selectElement(container)
+        Thread.sleep(forTimeInterval: 0.12)
+    }
+    if bool(container, "AXSelected") == false {
+        throw RequestError(message: "not_actionable: the containing row or cell could not be selected for editing", code: 6)
+    }
+    guard postKey("return", to: pid) else {
+        throw RequestError(message: "action_failed: could not post the row edit key", code: 6)
+    }
+    guard let editor = waitForInlineEditor(app: app, target: element, targetFrame: targetFrame, initialValue: initialValue) else {
+        throw RequestError(message: "not_actionable: the row edit gesture did not create an editable text session", code: 6)
+    }
+    let currentValue = valueString(editor, kAXValueAttribute)
+    let desired = desiredText(for: spec, currentValue: currentValue)
+    try keyboardTypeDesiredText(desired, submit: spec.submit, pid: pid)
+    if spec.submit {
+        let exited = waitForEditingSessionExit(editor, app: app)
+        guard exited, waitForPersistedInlineText(element, container: container, desired: desired) else {
+            throw RequestError(message: "action_failed: the typed value did not persist after the edit session committed", code: 6)
+        }
+        return "inline-keyboard+return+verified"
+    }
+    guard waitForControlText(editor, desired: desired) else {
+        throw RequestError(message: "action_failed: the typed value was not present in the active editor", code: 6)
+    }
+    return "inline-keyboard+verified"
+}
+
 func typeFocusedText(_ spec: ActionSpec, app: AXUIElement, pid: pid_t) throws -> String {
-    guard let focused = axElement(app, kAXFocusedUIElementAttribute) else {
+    guard let focused = focusedElement(app: app) else {
         throw RequestError(message: "invalid_argument: ref-less type needs a focused input element", code: 4, preDispatch: true)
     }
     if isSecureText(focused) {
         throw RequestError(message: "password_refused: secure text fields are never written through this adapter", code: 6, preDispatch: true)
     }
     let focusedRole = string(focused, kAXRoleAttribute) ?? ""
-    guard ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(focusedRole) else {
+    guard textInputRoles.contains(focusedRole) else {
         throw RequestError(message: "invalid_argument: ref-less type needs a focused editable text element", code: 4, preDispatch: true)
     }
     guard activateAndWait(pid: pid) else {
         throw RequestError(message: "action_failed: the target application did not become frontmost for keyboard input", code: 6)
     }
-    if spec.replace, !postKey("command+a", to: pid) {
-        throw RequestError(message: "action_failed: could not select existing text for replacement", code: 6)
+    let desired = desiredText(for: spec, currentValue: valueString(focused, kAXValueAttribute))
+    try keyboardTypeDesiredText(desired, submit: spec.submit, pid: pid)
+    guard waitForControlText(focused, desired: desired, timeout: spec.submit ? 0.35 : 0.8) else {
+        throw RequestError(message: "action_failed: the typed value could not be confirmed by a fresh read after input", code: 6)
     }
-    postUnicodeText(spec.text, to: pid)
-    if spec.submit {
-        Thread.sleep(forTimeInterval: 0.03)
-        guard postKey("return", to: pid) else {
-            throw RequestError(message: "action_failed: could not post Return after typing", code: 6)
-        }
-    }
-    return spec.submit ? "focused-keyboard+return" : "focused-keyboard"
+    return spec.submit ? "focused-keyboard+return+verified" : "focused-keyboard+verified"
 }
 
-func typeText(_ spec: ActionSpec, element: AXUIElement, pid: pid_t) throws -> String {
+func typeText(_ spec: ActionSpec, element: AXUIElement, app: AXUIElement, pid: pid_t) throws -> String {
     if isSecureText(element) {
         throw RequestError(message: "password_refused: secure text fields are never written through this adapter", code: 6)
     }
-    let desired: String
-    if spec.replace {
-        desired = spec.text
-    } else {
-        desired = (valueString(element, kAXValueAttribute) ?? "") + spec.text
-    }
-    if isSettable(element, kAXValueAttribute),
-       setAttribute(element, kAXValueAttribute, desired as CFString) {
-        try submitTextInput(spec, element: element, pid: pid)
-        return spec.submit ? "AXValue+return" : "AXValue"
+    let role = string(element, kAXRoleAttribute) ?? ""
+    guard textInputRoles.contains(role) else {
+        throw RequestError(message: "unsupported: type on AX targets a text field, text area, search field or combo box", code: 4, preDispatch: true)
     }
     guard activateAndWait(pid: pid) else {
         throw RequestError(message: "action_failed: the target application did not become frontmost for keyboard input", code: 6)
     }
-    guard focusElement(element) else {
-        throw RequestError(message: "not_actionable: the text element cannot be focused for keyboard input", code: 6)
+
+    let containerInfo = inlineTextContainer(element)
+    let acceptsAXFocus = isSettable(element, kAXFocusedAttribute) || bool(element, kAXFocusedAttribute) == true
+    var entry = textEditEntryPlan(
+        axRole: role, focusedWithin: targetHasActiveEditing(element, app: app),
+        acceptsAXFocus: acceptsAXFocus, insideCollection: containerInfo.insideCollection
+    )
+    if entry == .unavailable {
+        throw RequestError(message: "unsupported: type on AX targets a text field, text area, search field or combo box", code: 4, preDispatch: true)
     }
-    if spec.replace, !postKey("command+a", to: pid) {
-        throw RequestError(message: "action_failed: could not select existing text for replacement", code: 6)
+
+    if entry == .activateControlThenKeyboard {
+        if focusElement(element), waitForActiveTextEditing(element, app: app) {
+            entry = .alreadyEditing
+        } else if clickElementCenter(element), waitForActiveTextEditing(element, app: app) {
+            entry = .alreadyEditing
+        } else if containerInfo.insideCollection, containerInfo.rowOrCell != nil {
+            entry = .inlineCollectionEditor
+        }
     }
-    postUnicodeText(spec.text, to: pid)
-    try submitTextInput(spec, element: element, pid: pid)
-    return spec.submit ? "keyboard+return" : "keyboard"
+
+    if entry == .inlineCollectionEditor, let container = containerInfo.rowOrCell {
+        return try typeInlineCollectionText(spec, element: element, container: container, app: app, pid: pid)
+    }
+    guard targetHasActiveEditing(element, app: app) else {
+        throw RequestError(message: "not_actionable: the text element did not enter an active editing state", code: 6)
+    }
+
+    let desired = desiredText(for: spec, currentValue: valueString(element, kAXValueAttribute))
+    try keyboardTypeDesiredText(desired, submit: spec.submit, pid: pid)
+    guard waitForControlText(element, desired: desired, timeout: spec.submit ? 0.5 : 0.8) else {
+        throw RequestError(message: "action_failed: the typed value did not persist in a fresh read after input", code: 6)
+    }
+    return spec.submit ? "keyboard+return+verified" : "keyboard+verified"
 }
 
 func normalisedOptionTitle(_ text: String) -> String {
@@ -1629,7 +1812,7 @@ func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIEl
         throw RequestError(message: "not_actionable: the element does not support AXPress", code: 6)
     case "type":
         guard let element else { return (try typeFocusedText(spec, app: app, pid: pid), false) }
-        return (try typeText(spec, element: element, pid: pid), true)
+        return (try typeText(spec, element: element, app: app, pid: pid), true)
     case "select":
         guard let element else { throw RequestError(message: "invalid_argument: select requires --node", code: 4) }
         return (try selectElement(element), true)

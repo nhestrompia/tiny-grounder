@@ -127,6 +127,30 @@ final class LogicTests: XCTestCase {
         XCTAssertFalse(isCollectionRow(axRole: "AXCell", inCollection: true, text: "alpha.txt", rect: [0, 0, 500, 22]))
     }
 
+    func testNonEditingCollectionTextUsesInlineEditorEntry() {
+        XCTAssertEqual(textEditEntryPlan(axRole: "AXTextField", focusedWithin: false, acceptsAXFocus: false, insideCollection: true),
+                       .inlineCollectionEditor)
+        XCTAssertEqual(textEditEntryPlan(axRole: "AXTextField", focusedWithin: true, acceptsAXFocus: false, insideCollection: true),
+                       .alreadyEditing)
+        XCTAssertEqual(textEditEntryPlan(axRole: "AXTextField", focusedWithin: false, acceptsAXFocus: true, insideCollection: true),
+                       .activateControlThenKeyboard)
+        XCTAssertEqual(textEditEntryPlan(axRole: "AXStaticText", focusedWithin: false, acceptsAXFocus: false, insideCollection: true),
+                       .unavailable)
+    }
+
+    func testInlineEditorCandidateRequiresTargetGeometryAndInitialValue() {
+        let target = [430.0, 193.0, 99.0, 18.0]
+        let editor = [430.0, 193.0, 95.0, 16.0]
+        XCTAssertTrue(inlineEditorCandidateMatches(targetFrame: target, editorFrame: editor,
+                                                   initialValue: "comet-draft.txt", editorValue: "comet-draft.txt"))
+        XCTAssertFalse(inlineEditorCandidateMatches(targetFrame: target, editorFrame: editor,
+                                                    initialValue: "comet-draft.txt", editorValue: "other.txt"))
+        XCTAssertFalse(inlineEditorCandidateMatches(targetFrame: target, editorFrame: [700.0, 300.0, 95.0, 16.0],
+                                                    initialValue: "comet-draft.txt", editorValue: "comet-draft.txt"))
+        XCTAssertTrue(inlineEditorCandidateMatches(targetFrame: target, editorFrame: editor,
+                                                   initialValue: "", editorValue: ""))
+    }
+
     func testSecureTextRoleOrSubrole() {
         XCTAssertTrue(isSecureTextRole("AXSecureTextField", subrole: nil))
         XCTAssertTrue(isSecureTextRole("AXTextField", subrole: "AXSecureTextField"))

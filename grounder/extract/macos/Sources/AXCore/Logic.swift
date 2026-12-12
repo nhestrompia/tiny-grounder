@@ -10,6 +10,40 @@ public let actionableActions: Set<String> = [
 ]
 /// Roles that take input and are kept even without an action.
 public let editableRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSlider"]
+/// Text roles that can hold a caret or editing session. Sliders are editable but are not text input.
+public let textInputRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]
+
+/// How a text target can enter an editing session. A non-focusable text cell inside a collection is
+/// display chrome until the row's edit gesture creates a real editor; writing its AXValue directly only
+/// changes what is painted, so that state must take the inline-editor path or fail.
+public enum TextEditEntryPlan: Equatable {
+    case alreadyEditing
+    case activateControlThenKeyboard
+    case inlineCollectionEditor
+    case unavailable
+}
+
+public func textEditEntryPlan(axRole: String, focusedWithin: Bool, acceptsAXFocus: Bool, insideCollection: Bool) -> TextEditEntryPlan {
+    guard textInputRoles.contains(axRole) else { return .unavailable }
+    if focusedWithin { return .alreadyEditing }
+    if insideCollection && !acceptsAXFocus { return .inlineCollectionEditor }
+    return .activateControlThenKeyboard
+}
+
+/// Geometry/value association for the transient editor created by a collection row edit gesture.
+/// Editors may be detached from the row in the AX parent chain, but they appear over the target cell and
+/// initially expose the same value. A non-empty initial value must match exactly; geometry always must.
+public func inlineEditorCandidateMatches(
+    targetFrame: [Double], editorFrame: [Double], initialValue: String, editorValue: String?, tolerance: Double = 8.0
+) -> Bool {
+    guard targetFrame.count == 4, editorFrame.count == 4,
+          targetFrame[2] > 0, targetFrame[3] > 0, editorFrame[2] > 0, editorFrame[3] > 0 else { return false }
+    if !initialValue.isEmpty && editorValue != initialValue { return false }
+    let centreX = editorFrame[0] + editorFrame[2] / 2
+    let centreY = editorFrame[1] + editorFrame[3] / 2
+    return centreX >= targetFrame[0] - tolerance && centreX <= targetFrame[0] + targetFrame[2] + tolerance
+        && centreY >= targetFrame[1] - tolerance && centreY <= targetFrame[1] + targetFrame[3] + tolerance
+}
 /// Control roles are kept even when an app fails to advertise their actions; several macOS template pickers do this.
 private let controlRoles: Set<String> = [
     "AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuItem", "AXMenuButton",
