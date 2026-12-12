@@ -589,9 +589,13 @@ class DestinationNavigator:
         latest = self.extract(state)
         started = time.monotonic()
         last_signature = state_signature(latest, navigation_edges(latest, state))
-        adapter_settled = bool(getattr(self.adapter_for(state), "settled_after_dispatch", False))
+        adapter = self.adapter_for(state)
+        adapter_settled = bool(getattr(adapter, "settled_after_dispatch", False))
+        adapter_content_ready = getattr(adapter, "navigation_content_ready", None)
 
         def content_ready(page: Page, elapsed: float) -> bool:
+            if callable(adapter_content_ready):
+                return bool(adapter_content_ready(page, elapsed))
             populated_collection = any(collection.rows or collection.coverage.get("state") not in {"", "empty"} for collection in page.collections)
             return not require_content or bool(page.title and populated_collection) or elapsed >= 5.0
 

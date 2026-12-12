@@ -20,6 +20,8 @@ from grounder_tool.server.errors import ServerError
 from grounder_tool.server.inputs import normalize_operator
 from grounder_tool.server.natural_input import interpret_filter_value, natural_filter_entries
 from grounder_tool.server.semantic import (
+    NAVIGATION_ROLES,
+    NAVIGATION_TAGS,
     NavigationEdge,
     canonical_label,
     collection_ready,
@@ -539,6 +541,21 @@ def verify_destination(page: Page, destination: Destination, edges: list[Navigat
 
     if selected:
         return Arrival(True, True, f"selected {selected[0].kind} {selected[0].label!r}", observed)
+    native_surface = urlparse(page.url).scheme in {"ax", "uia"}
+    if native_surface and last_edge is not None and last_edge.canonical == target:
+        # Desktop navigation often collapses or virtualises the selected item after activation, while
+        # the window title remains the application name. A non-navigation destination label in the
+        # settled window (a heading/breadcrumb) is the independent location marker. `last_edge` is
+        # retained by the walk only when dispatch observably changed the window.
+        location_label = any(
+            element.in_viewport
+            and canonical_label(element.text) == target
+            and element.role not in NAVIGATION_ROLES
+            and element.tag.casefold() not in NAVIGATION_TAGS
+            for element in page.elements
+        )
+        if location_label:
+            return Arrival(True, True, "native navigation activation plus destination location label", observed)
     expanded = [edge for edge in matching_edges if edge.kind == "tree" and edge.expanded is True]
     if expanded and destination.kind in {"auto", "outline", "collection", "category"}:
         return Arrival(True, True, f"expanded outline item {expanded[0].label!r}", observed)
