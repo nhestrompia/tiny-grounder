@@ -22,7 +22,7 @@ FORBIDDEN_TOOL_PATTERNS = [
     # Applications are pre-opened by the harness. A general launcher is otherwise a process escape hatch.
     r"(?i)(^|[_-])(launch|open_app|open_application|start_app|close_app|kill_app)([_-]|$)|desktop_launch|list_apps",
     # Agent-desktop administration/session/sandbox surfaces are not GUI control.
-    r"(?i)sandbox_|skills_|session_|trace_|cursor_overlay|open_system_surface|notification",
+    r"(?i)sandbox_|skills_|session_|trace([_-]|$)|cursor_overlay|open_system_surface|notification",
     # Agentic second-model tools would replace the benchmarked agent rather than serve it.
     r"(?i)gemini_computer_use|computer_use_agent|autonomous|ask_user",
 ]
