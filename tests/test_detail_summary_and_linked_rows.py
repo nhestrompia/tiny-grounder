@@ -832,6 +832,9 @@ def test_completion_timing_detects_serialization_without_flagging_parallel_fetch
     ("http://x.test/orders/reorder/3", "View Order Reorder", True),
     ("http://x.test/heat-transfer-paper-for-dark-cotton-shirts.html", "Heat Transfer Paper for Dark Cotton Shirts", False),
     ("http://x.test/stain-remover-that-helps-remove-ink.html", "Stain Remover That Helps Remove Ink", False),
+    ("http://x.test/admin/order/hold/order_id/7/key/abc", "Order 7", True),
+    ("http://x.test/admin/order/email/order_id/7/key/abc", "Order 7", True),
+    ("http://x.test/admin/order/view/order_id/7/key/abc", "View", False),
 ])
 def test_action_like_links_are_recognized_without_blocking_items(href, label, expected):
     from grounder_tool.server.linked_reads import action_like_link

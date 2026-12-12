@@ -20,7 +20,7 @@ LINKED_MAX_SNIPPETS = 2
 _ACTION_VERBS = frozenset(
     "logout logoff signout delete remove destroy cancel checkout approve reject accept decline unsubscribe subscribe buy "
     "purchase submit confirm transfer send pay refund void reorder add cart basket wishlist archive reset clear flush "
-    "enable disable activate deactivate toggle execute run vote".split()
+    "enable disable activate deactivate toggle execute run vote hold unhold email notify".split()
 )
 _ACTION_PHRASE_RE = re.compile(r"\b(?:log|sign)\s+(?:out|off)\b|\bplace\s+order\b", re.I)
 # A segment such as `delete` or `add-to-cart` names an action; a long slug that merely contains "remove" is an item name.
