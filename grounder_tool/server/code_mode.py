@@ -99,6 +99,9 @@ function __grounderLinkedLiterals(value) {
   return terms.join('|');
 }
 async function lookupRows(parentCollection, parentOptions, detailCollection, detailOptions, lookupOptions) {
+  if (parentCollection && typeof parentCollection === 'object') {
+    parentCollection = parentCollection.collection || parentCollection.name || parentCollection.handle || parentCollection.id;
+  }
   const parentPlan = Object.assign({scope: 'traverse'}, parentOptions || {});
   const detailPlan = Object.assign({}, detailOptions || {});
   const lookup = Object.assign({}, lookupOptions || {});
@@ -425,12 +428,14 @@ class _HostBridge:
             linked=options.get("linked"),
         )
         data = envelope.get("data") if isinstance(envelope, dict) else {}
-        links = data.get("links") if isinstance(data, dict) else []
-        if not envelope.get("error") and self.listing_link_read is None and any(isinstance(item, str) and item for item in links or []):
-            self.listing_link_read = {
-                "collection": str(collection),
-                "links": [item for item in links if isinstance(item, str) and item],
-            }
+        raw_links = data.get("links") if isinstance(data, dict) else []
+        if isinstance(raw_links, dict):
+            link_values = list(raw_links.values())
+        else:
+            link_values = list(raw_links or [])
+        links = [item for item in link_values if isinstance(item, str) and item]
+        if not envelope.get("error") and self.listing_link_read is None and links:
+            self.listing_link_read = {"collection": str(collection), "links": links}
         return envelope
 
     def _operation_surface(self, op: str, args: list[Any]) -> str | None:

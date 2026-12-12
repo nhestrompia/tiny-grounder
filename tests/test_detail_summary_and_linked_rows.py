@@ -1016,6 +1016,16 @@ def test_run_lookup_rows_requires_linked_text():
     core.close()
 
 
+def test_run_lookup_rows_accepts_a_collection_object_reference():
+    adapter = LinkedScriptedAdapter([linked_fixture_page(2)])
+    core = GrounderCore(adapter)
+    out = core.run("const r = await lookupRows({collection: 'Products'}, {linked: 'modular'}); return r.linked.length")
+    assert "error" not in out, out
+    assert out["data"]["returned"] == 2
+    assert adapter.fetched
+    core.close()
+
+
 def test_long_linked_listings_advertise_the_linked_read_in_row_snapshot_and_find_receipts():
     core = GrounderCore(LinkedScriptedAdapter([linked_fixture_page(12)]))
     expected = {"tool": "read_rows", "arguments": {"collection": "Products", "scope": "traverse", "linked": "<text>"}}

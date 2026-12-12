@@ -171,7 +171,7 @@ def select_row_link(
 
 
 LISTING_MIN_ROWS = 8
-LINKED_HINT_MIN_ROWS = 12
+LINKED_HINT_MIN_ROWS = LISTING_MIN_ROWS
 
 
 def primary_listing_collection(page: Page) -> Collection | None:

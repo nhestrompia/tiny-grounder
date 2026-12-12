@@ -220,13 +220,14 @@ return await lookupRows(
     result = web_core.run(script)
     assert "error" not in result, result
     returned = result["data"]["returned"]
-    assert returned["matches"]
-    assert returned["matches"][0]["parent"]["order"] == 100000009
-    assert returned["matches"][0]["detail_rows"]
-    assert returned["candidates"]["scanned"] <= 3
+    assert returned["linked"][0]["matches"]
+    assert returned["linked"][0]["values"][0] == 100000009
+    assert returned["linked_coverage"]["matched"] == 2
+    assert returned["linked_coverage"]["errors"] == 6
+    assert returned["row_count"] == 9
 
 
-def test_lookup_rows_reports_partial_when_detail_budget_is_hit(web_core, account_server):
+def test_lookup_rows_reports_an_incomplete_linked_scan_honestly(web_core, account_server):
     open_orders(web_core, account_server)
     script = """
 return await lookupRows(
@@ -240,7 +241,8 @@ return await lookupRows(
     result = web_core.run(script)
     assert "error" not in result, result
     returned = result["data"]["returned"]
-    assert returned["matches"] == []
-    assert returned["partial"] is True
-    assert returned["stop_reason"] == "budget"
-    assert returned["candidates"]["scanned"] == 2
+    assert all(not item.get("matches") for item in returned["linked"])
+    assert returned["linked_coverage"]["matched"] == 0
+    assert returned["linked_coverage"]["errors"] == 6
+    assert returned["linked_coverage"]["scan_complete"] is False
+    assert "not verified" in returned["linked_note"]
