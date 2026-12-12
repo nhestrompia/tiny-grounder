@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import zipfile
+from types import SimpleNamespace
 
 import pytest
 
@@ -62,6 +63,64 @@ def test_remote_helper_command_quotes_answer() -> None:
     assert command[:2] == ["sh", "-c"]
     assert "remote.py check settings-read-version" in command[2]
     assert "--answer '26.6.2 odd \" quote'" in command[2]
+
+
+def test_settings_version_checker_accepts_exact_version_in_prose(monkeypatch) -> None:
+    def fake_run(argv, **kwargs):
+        assert argv == ["sw_vers", "-productVersion"]
+        return SimpleNamespace(stdout="26.6.2\n", stderr="", returncode=0)
+
+    monkeypatch.setattr(remote, "run", fake_run)
+    task = {"checker": "macos_version_answer", "available": True}
+    assert remote.check(task, "macOS Tahoe Version 26.6.2")[0]
+    assert not remote.check(task, "26.6.20")[0]
+    assert not remote.check(task, "126.6.2")[0]
+    assert not remote.check(task, "macOS Tahoe")[0]
+
+
+def test_reminders_applescript_retries_stale_connection(monkeypatch) -> None:
+    calls = []
+    quits = []
+    opens = []
+
+    def fake_osascript(script, timeout=8.0, check=False):
+        calls.append(script)
+        if len(calls) == 1:
+            return SimpleNamespace(returncode=1, stdout="", stderr="Reminders got an error: Connection is invalid. (-609)")
+        return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+
+    def fake_run(argv, **kwargs):
+        opens.append(argv)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(remote, "osascript", fake_osascript)
+    monkeypatch.setattr(remote, "quit_app", lambda app: quits.append(app))
+    monkeypatch.setattr(remote, "run", fake_run)
+    monkeypatch.setattr(remote.time, "sleep", lambda seconds: None)
+
+    proc = remote.reminders_osascript("tell application \"Reminders\" to return 1", check=True)
+
+    assert proc.returncode == 0
+    assert len(calls) == 2
+    assert quits == ["Reminders"]
+    assert opens == [["/usr/bin/open", "-a", "Reminders"]]
+
+
+def test_clock_reset_restarts_mobiletimer_before_opening_clock(monkeypatch) -> None:
+    events = []
+    monkeypatch.setattr(remote, "quit_benchmark_apps", lambda: None)
+    monkeypatch.setattr(remote, "quit_app", lambda app: events.append(("quit", app)))
+    monkeypatch.setattr(remote, "clock_alarm_delete", lambda title: events.append(("delete", title)))
+    monkeypatch.setattr(remote, "clock_restart_mobiletimer", lambda: events.append(("restart", "mobiletimerd")))
+    monkeypatch.setattr(remote, "open_app", lambda app, wait=0.8: events.append(("open", app)))
+
+    remote.prepare({"checker": "clock_alarm", "title": "Bench alarm", "available": True})
+
+    assert events == [
+        ("delete", "Bench alarm"),
+        ("restart", "mobiletimerd"),
+        ("open", "Clock"),
+    ]
 
 
 def test_checker_parser_helpers(tmp_path, monkeypatch) -> None:

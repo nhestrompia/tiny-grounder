@@ -215,19 +215,37 @@ end tell''', timeout=15)
     return proc.stdout.strip() if proc.returncode == 0 else ""
 
 
+def reminders_osascript(script: str, timeout: float = 8.0, check: bool = False, attempts: int = 3) -> subprocess.CompletedProcess:
+    """Run a Reminders AppleScript, relaunching the app when its XPC connection is stale."""
+    proc = osascript(script, timeout=timeout, check=False)
+    for attempt in range(1, attempts):
+        if proc.returncode == 0:
+            return proc
+        detail = f"{proc.stderr}\n{proc.stdout}".lower()
+        if "connection is invalid" not in detail and "-609" not in detail:
+            break
+        quit_app("Reminders")
+        run(["/usr/bin/open", "-a", "Reminders"], timeout=5)
+        time.sleep(0.4 + 0.2 * attempt)
+        proc = osascript(script, timeout=timeout, check=False)
+    if check and proc.returncode:
+        raise RuntimeError(proc.stderr.strip() or "Reminders osascript failed")
+    return proc
+
+
 def reminder_reset(list_name: str) -> None:
-    osascript(f'''
+    reminders_osascript(f'''
 tell application "Reminders"
  repeat 10 times
   if not (exists list {quote_script(list_name)}) then exit repeat
   delete list {quote_script(list_name)}
  end repeat
  if exists list {quote_script(list_name)} then error "benchmark reminders list could not be deleted"
-end tell''', timeout=15)
+end tell''', timeout=15, check=True)
 
 
 def reminder_delete_everywhere(reminder_name: str) -> None:
-    osascript(f'''
+    reminders_osascript(f'''
 tell application "Reminders"
  repeat with reminderList in lists
   tell reminderList
@@ -238,11 +256,11 @@ tell application "Reminders"
    end repeat
   end tell
  end repeat
-end tell''', timeout=15)
+end tell''', timeout=15, check=True)
 
 
 def reminder_create_list(list_name: str) -> None:
-    osascript(f'tell application "Reminders" to make new list with properties {{name:{quote_script(list_name)}}}', timeout=8, check=True)
+    reminders_osascript(f'tell application "Reminders" to make new list with properties {{name:{quote_script(list_name)}}}', timeout=8, check=True)
 
 
 def calendar_delete_events(calendar_name: str) -> None:
@@ -299,7 +317,7 @@ end tell''', timeout=12)
 
 
 def reminder_count(list_name: str) -> int:
-    proc = osascript(f'''
+    proc = reminders_osascript(f'''
 tell application "Reminders"
  if not (exists list {quote_script(list_name)}) then return -1
  tell list {quote_script(list_name)} to return count of reminders
@@ -473,6 +491,13 @@ def clock_alarm_delete(title: str) -> None:
         conn.close()
     except sqlite3.Error:
         pass
+
+
+def clock_restart_mobiletimer() -> None:
+    """Restart the per-user Clock daemon after direct database cleanup so it drops cached alarm rows."""
+    uid = os.getuid()
+    run(["launchctl", "kickstart", "-k", f"gui/{uid}/com.apple.mobiletimerd"], timeout=5)
+    time.sleep(0.5)
 
 
 def shortcut_delete(name: str) -> None:
@@ -733,6 +758,7 @@ def prepare_expanded(task: dict) -> bool:
         open_app("TextEdit", 1.0)
     elif checker == "clock_alarm":
         clock_alarm_delete(task["title"])
+        clock_restart_mobiletimer()
         open_app("Clock", 1.2)
     elif checker == "fontbook_collection":
         (HOME / "Library/FontCollections" / (task["collection"] + ".collection")).unlink(missing_ok=True)
@@ -745,7 +771,7 @@ def prepare_expanded(task: dict) -> bool:
         reminder_delete_everywhere(task["reminder"])
         reminder_create_list(task["list"])
         open_app("Reminders", 1.2)
-        osascript(f'tell application "Reminders" to show list {quote_script(task["list"])}', timeout=6)
+        reminders_osascript(f'tell application "Reminders" to show list {quote_script(task["list"])}', timeout=6)
         time.sleep(0.5)
     elif checker == "calendar_event_location":
         calendar_ensure(task["calendar"])
@@ -902,7 +928,7 @@ def check_expanded(task: dict) -> tuple[bool, str, dict] | None:
         ok = note_folder_exists(task["folder_name"]) and text == expected
         return ok, "folder contains the exact note" if ok else "folder or exact note missing", details
     if checker == "reminder_note_priority":
-        proc = osascript(f'''
+        proc = reminders_osascript(f'''
 tell application "Reminders"
  if not (exists list {quote_script(task["list"])}) then return "missing-list"
  tell list {quote_script(task["list"])}
@@ -1220,7 +1246,7 @@ def check(task: dict, answer: str = "") -> tuple[bool, str, dict]:
         ok = task["seed"].splitlines()[0] in text and text.endswith(task["appended"]) and text.count(task["appended"]) == 1
         return ok, "seeded note ends with the appended line" if ok else "appended line is missing or is not at the end", details
     if checker == "reminder_dated":
-        proc = osascript(f'''
+        proc = reminders_osascript(f'''
 tell application "Reminders"
  if not (exists list {quote_script(task["list"])}) then return "missing-list"
  tell list {quote_script(task["list"])}
@@ -1274,7 +1300,7 @@ end tell''', timeout=15)
         actual = run(["sw_vers", "-productVersion"], timeout=3, check=True).stdout.strip()
         supplied = answer.strip().strip('"')
         details["actual"] = actual
-        ok = supplied == actual
+        ok = re.search(r"(?<!\d)" + re.escape(actual) + r"(?!\d)", supplied) is not None
         return ok, f"answer {supplied!r}, system reports {actual!r}", details
     if checker == "rtf_nondefault_font":
         path = scratch(task, folder, task["filename"])
