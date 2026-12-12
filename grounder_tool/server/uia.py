@@ -533,7 +533,7 @@ def _send_key_sequence(target: Any, sequence: str, *, pause: float = 0.005, vk_p
 
         from pywinauto import keyboard, win32functions, win32structures
     except Exception:
-        target.type_keys(sequence, pause=pause, with_spaces=True, with_tabs=True, set_foreground=False)
+        target.type_keys(sequence, set_foreground=False, vk_packet=vk_packet, turn_off_numlock=False)
         return
     actions = keyboard.parse_keys(sequence, True, True, False, vk_packet=vk_packet)
     for key_action in actions:
@@ -745,12 +745,17 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
     if op == "key":
         # Validate the chord before touching focus: an invalid chord must never move input focus.
         keys = uia_key_sequence(str(action.get("chord", "")))
-        if control is not None:
-            control.set_focus()
+        target = control if control is not None else window
+        target.set_focus()
         handle = _window_handle(window)
         if handle is None or foreground_window_handle() != handle:
+            try:
+                activate_uia_window(window)
+            except Exception:
+                pass
+        if handle is None or foreground_window_handle() != handle:
             raise AdapterError("unavailable", "the target window did not receive foreground focus; key input is refused")
-        _send_key_sequence(window, keys, vk_packet=False)
+        _send_key_sequence(target, keys, vk_packet=False)
         return {"method": "SendInput"}
 
     raise AdapterError("unsupported", f"UIA action {op!r} is not implemented")
