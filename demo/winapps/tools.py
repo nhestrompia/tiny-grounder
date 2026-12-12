@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 PYTHON = r"C:\Program Files\Python312-arm64\python.exe"
-PYTHON314 = r"C:\bench-tools\python314-arm64\python.exe"
+PYTHON314_X64 = r"C:\Users\claudee\AppData\Local\Programs\Python\Python314\python.exe"
 REMOTE_TG = r"C:\tg"
 
 FORBIDDEN_TOOL_PATTERNS = [
@@ -87,14 +87,19 @@ TOOLS = {
         name="windows-mcp",
         version="0.9.1",
         official_source="https://pypi.org/project/windows-mcp/0.9.1/ and https://github.com/CursorTouch/Windows-MCP",
-        checksum_sha256="recorded in README after the pinned wheel download; wheel installation is blocked until Python 3.14 ARM64 is provisioned",
+        checksum_sha256="windows_mcp-0.9.1-py3-none-any.whl sha256 2decd3274276211490c52042ec59b2bd35dd3bc9b43416dff304502df92b4d29",
         rationale="most relevant and most widely used Windows-specific MCP server (about 12.8k GitHub stars, actively maintained)",
         install=[
-            "provision a per-user official Python 3.14 ARM64 runtime because the pinned wheel declares Requires-Python >=3.14",
-            "install the pinned windows-mcp wheel and its locked dependencies into C:\\bench-tools\\windows-mcp",
+            "install the official per-user Python 3.14.10 AMD64 runtime (required because dxcam publishes only win_amd64 wheels; Windows ARM64 runs it through x64 emulation)",
+            "verify python-3.14.10-amd64.exe sha256 92480239264744fe0386a1bd8275786fefa126e3129e56a68e22b52c73329965",
+            "install the pinned windows-mcp==0.9.1 wheel and pip-resolved binary dependencies into C:\\bench-tools\\windows-mcp",
         ],
-        requirements=["Python 3.14 ARM64", "interactive desktop session", "no account or elevation"],
-        launch=[PYTHON314, "-m", "windows_mcp"],
+        requirements=["Python 3.14.10 AMD64 under Windows x64 emulation", "interactive desktop session", "no account or elevation"],
+        launch=[
+            PYTHON314_X64, "-c",
+            "import site; site.addsitedir(r'C:\\bench-tools\\windows-mcp'); from windows_mcp.__main__ import main; main()",
+            "serve", "--transport", "stdio", "--no-control",
+        ],
         forbidden_patterns=tuple(FORBIDDEN_TOOL_PATTERNS) + (
             r"(?i)(^|[_-])app([_-]|$)|launch_app|switch_app|resize_app",
             r"(?i)powershell|registry|scrape|browser|dom",
@@ -107,13 +112,13 @@ TOOLS = {
     ),
     "terminator": ToolSpec(
         name="terminator",
-        version="pin pending installation",
+        version="0.24.28",
         official_source="https://github.com/mediar-ai/terminator and npm package terminator-mcp-agent",
-        checksum_sha256="pending npm lockfile/tarball hash",
+        checksum_sha256="npm terminator-mcp-agent-0.24.28.tgz sha1 6188e715ff33b0623baa71118995532df53201a6; native terminator-mcp-win32-arm64-msvc-0.24.28.tgz sha1 478b0e0679db6e719fd2384bd9c83357d8647db4",
         rationale="Windows-only accessibility automation MCP with high relevance, but includes browser/workflow/second-model capabilities requiring strict filtering",
         install=["install the pinned terminator-mcp-agent npm package and its Windows binary dependency under C:\\bench-tools\\terminator"],
         requirements=["Node.js runtime", "interactive desktop session"],
-        launch=[r"C:\bench-tools\terminator\terminator-mcp-agent.exe"],
+        launch=[r"C:\bench-tools\terminator\node_modules\terminator-mcp-win32-arm64-msvc\terminator-mcp-agent.exe"],
         forbidden_patterns=tuple(FORBIDDEN_TOOL_PATTERNS) + (
             r"(?i)browser|dom|workflow|recording|record|gemini|omniparser|vision|execute_sequence|run_workflow",
         ),
