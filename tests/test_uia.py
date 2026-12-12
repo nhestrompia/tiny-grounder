@@ -1019,3 +1019,21 @@ def test_core_migrates_revision_state_to_adapter_certified_replacement_surface()
     late_core = GrounderCore(late)
     assert late_core._state("uia-1").id == "uia-2"
     late_core.close()
+
+
+def test_named_empty_list_is_visible_as_element_and_empty_collection():
+    from grounder.extract.uia import page_from_tree
+
+    page = page_from_tree({
+        "title": "Fixture",
+        "rect": [0, 0, 400, 300],
+        "children": [
+            {"control_type": "list", "name": "Drop target", "rect": [180, 20, 150, 80], "enabled": True, "children": []},
+        ],
+    })
+    target = next(element for element in page.elements if element.text == "Drop target")
+    assert target.role == "other"
+    assert target.tag == "list"
+    collection = next(collection for collection in page.collections if collection.label == "Drop target")
+    assert collection.rows == []
+    assert collection.coverage["state"] == "empty"

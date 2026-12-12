@@ -34,6 +34,10 @@ CONTROL_ROLES = {
     "text": "text",
     "image": "image",
     "document": "textbox",
+    "list": "other",
+    "table": "other",
+    "grid": "other",
+    "tree": "other",
 }
 ACTIONABLE_TYPES = {
     "button", "splitbutton", "hyperlink", "edit", "search", "searchbox", "checkbox", "radiobutton",
@@ -210,7 +214,8 @@ def is_included_uia_node(node: dict[str, Any]) -> bool:
     ctype = _ctype(node)
     role = CONTROL_ROLES.get(ctype, "unknown")
     name = _name(node) or str(_value(node) or "")
-    return role != "unknown" and (ctype in ACTIONABLE_TYPES or (ctype == "text" and bool(name)))
+    empty_named_collection = ctype in COLLECTION_TYPES and bool(name) and not any(_ctype(child) in ROW_TYPES for child in _children(node))
+    return role != "unknown" and (ctype in ACTIONABLE_TYPES or empty_named_collection or (ctype == "text" and bool(name)))
 
 
 def _is_dialog(node: dict[str, Any]) -> bool:
@@ -410,17 +415,20 @@ def _collections(root: dict[str, Any], object_to_element: dict[int, int]) -> lis
         if ctype in COLLECTION_TYPES:
             columns = headers_for(node)
             rows = _collection_rows(node, COLLECTION_TYPES[ctype], columns, object_to_element)
-            if rows:
+            if rows or _name(node):
                 seen = len(rows)
                 collapsed_rows = sum(1 for row in rows if row.unvisited)
                 complete = not collapsed_rows
+                coverage = {"seen": seen, "total": seen + sum(r.unvisited or 0 for r in rows), "complete": complete, **({"collapsed_rows": collapsed_rows} if collapsed_rows else {})}
+                if not rows:
+                    coverage["state"] = "empty"
                 out.append(Collection(
                     id=f"{COLLECTION_TYPES[ctype]}-{len(out) + 1}",
                     kind=COLLECTION_TYPES[ctype],
                     label=_name(node),
                     columns=columns,
                     rows=rows,
-                    coverage={"seen": seen, "total": seen + sum(r.unvisited or 0 for r in rows), "complete": complete, **({"collapsed_rows": collapsed_rows} if collapsed_rows else {})},
+                    coverage=coverage,
                 ))
         for child in _children(node):
             visit(child)
