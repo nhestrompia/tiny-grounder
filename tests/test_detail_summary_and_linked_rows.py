@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -231,6 +232,18 @@ class LinkedScriptedAdapter(ScriptedAdapter):
         return [{"ok": True, "url": url, "matches": [f"hit {terms[0]}"]} for url in urls]
 
 
+class SlowLinkedScriptedAdapter(LinkedScriptedAdapter):
+    def fetch_linked_text(self, surface, urls, terms, **kwargs):
+        time.sleep(0.2)
+        return super().fetch_linked_text(surface, urls, terms, **kwargs)
+
+
+def _limited_linked_read_budget(monkeypatch, seconds=1.0):
+    from grounder_tool.server import query_api
+
+    monkeypatch.setattr(query_api, "READ_ROWS_TOTAL_TIME_BUDGET_SECONDS", seconds)
+
+
 def test_linked_input_validation_errors_are_recoverable():
     core = GrounderCore(LinkedScriptedAdapter([linked_fixture_page()]))
     cases = [
@@ -246,24 +259,24 @@ def test_linked_input_validation_errors_are_recoverable():
         assert detail in out["error"]["detail"]
 
 
-def test_linked_row_cap_keeps_alignment_and_reports_unchecked_rows():
+def test_linked_rows_keep_alignment_without_an_artificial_row_cap():
     adapter = LinkedScriptedAdapter([linked_fixture_page(21)])
     out = GrounderCore(adapter).read_rows("Products", linked="modular")
     data = out["data"]
-    assert len(data["linked"]) == 20  # positional prefix of the rows; the note covers the rest
+    assert len(data["linked"]) == 21
     assert data["linked"][0]["matches"] == ["hit modular"]
     assert data["linked"][0]["values"]
-    assert data["linked"][19]["matches"] == ["hit modular"]
+    assert data["linked"][20]["matches"] == ["hit modular"]
     assert data["linked_coverage"] == {
-        "returned": 21, "verified": 20, "matched": 20, "skipped": 0, "errors": 0, "unchecked": 1, "scan_complete": False,
+        "returned": 21, "verified": 21, "matched": 21, "skipped": 0, "errors": 0, "unchecked": 0, "scan_complete": True,
     }
-    assert "1 returned rows were not checked" in data["linked_note"]
-    assert "row 21" in data["linked_note"]
-    assert [url for call in adapter.fetched for url in call[0]] == [f"http://fixture.test/item-{index}" for index in range(20)]
+    assert "linked_note" not in data
+    assert [url for call in adapter.fetched for url in call[0]] == [f"http://fixture.test/item-{index}" for index in range(21)]
 
 
-def test_linked_continuation_exists_when_the_parent_population_is_already_complete():
-    adapter = LinkedScriptedAdapter([linked_fixture_page(21)])
+def test_linked_continuation_exists_when_the_parent_population_is_already_complete(monkeypatch):
+    _limited_linked_read_budget(monkeypatch)
+    adapter = SlowLinkedScriptedAdapter([linked_fixture_page(21)])
     core = GrounderCore(adapter)
     try:
         first = core.read_rows("Products", scope="traverse", linked="modular")
@@ -289,9 +302,10 @@ def test_linked_continuation_exists_when_the_parent_population_is_already_comple
         core.close()
 
 
-def test_completed_population_cursor_rejects_changed_rows():
+def test_completed_population_cursor_rejects_changed_rows(monkeypatch):
+    _limited_linked_read_budget(monkeypatch)
     page = linked_fixture_page(21)
-    adapter = LinkedScriptedAdapter([page])
+    adapter = SlowLinkedScriptedAdapter([page])
     core = GrounderCore(adapter)
     try:
         first = core.read_rows("Products", scope="traverse", linked="modular")
@@ -303,9 +317,10 @@ def test_completed_population_cursor_rejects_changed_rows():
         core.close()
 
 
-def test_completed_population_cursor_rejects_a_changed_total():
+def test_completed_population_cursor_rejects_a_changed_total(monkeypatch):
+    _limited_linked_read_budget(monkeypatch)
     page = linked_fixture_page(21)
-    adapter = LinkedScriptedAdapter([page])
+    adapter = SlowLinkedScriptedAdapter([page])
     core = GrounderCore(adapter)
     try:
         first = core.read_rows("Products", scope="traverse", linked="modular")
@@ -460,7 +475,16 @@ def test_linked_stage_uses_only_the_remaining_total_read_budget(monkeypatch):
         core.close()
 
 
-def test_linked_budget_cap_is_reported_and_continuation_uses_the_effective_budget():
+def test_linked_budget_cap_is_reported_and_continuation_uses_the_effective_budget(monkeypatch):
+    from grounder_tool.server import query_api
+
+    original_attach = query_api.attach_linked_results
+
+    def compressed_budget_attach(*args, **kwargs):
+        kwargs["time_budget_seconds"] = 0.0
+        return original_attach(*args, **kwargs)
+
+    monkeypatch.setattr(query_api, "attach_linked_results", compressed_budget_attach)
     adapter = LinkedScriptedAdapter([linked_fixture_page(21)])
     core = GrounderCore(adapter)
     try:
@@ -473,6 +497,22 @@ def test_linked_budget_cap_is_reported_and_continuation_uses_the_effective_budge
         assert out["data"]["coverage_guidance"]["next_call"]["arguments"]["population_time_budget_seconds"] == 20.0
     finally:
         core.close()
+
+
+def test_first_linked_read_uses_the_remaining_total_read_budget():
+    adapter = LinkedScriptedAdapter([linked_fixture_page(1)])
+    seen_timeouts = []
+    original_fetch = adapter.fetch_linked_text
+
+    def fetch(surface, urls, terms, **kwargs):
+        seen_timeouts.append(kwargs.get("timeout_seconds"))
+        return original_fetch(surface, urls, terms, **kwargs)
+
+    adapter.fetch_linked_text = fetch
+    out = GrounderCore(adapter).read_rows("Products", linked="modular")
+    assert "error" not in out, out
+    assert len(seen_timeouts) == 1
+    assert seen_timeouts[0] > 18.0
 
 
 def test_linked_cross_origin_rows_are_skipped_without_fetch():
@@ -549,6 +589,34 @@ def test_slow_linked_pages_get_time_to_answer():
     assert min(item[2] for item in seen) >= 5
 
 
+def test_linked_cursor_outcomes_match_relative_and_absolute_href_keys():
+    from grounder_tool.server.linked_reads import attach_linked_results
+
+    page = linked_fixture_page(1)
+    row = page.collections[0].rows[0]
+    row.key = "/item-0"
+    row.key_quality = "href"
+    merged = page.collections[0]
+
+    class Adapter:
+        def __init__(self):
+            self.calls = 0
+
+        def fetch_linked_text(self, surface, urls, terms, **kwargs):
+            self.calls += 1
+            return [{"ok": True, "url": url, "matches": ["new"]} for url in urls]
+
+    adapter = Adapter()
+    linked, _note, coverage, outcomes = attach_linked_results(
+        adapter, "s-1", page, merged, [["Item 0"]], [row.key], {row.key: "http://fixture.test/item-0"}, "modular",
+        prior_outcomes={"http://fixture.test/item-0": {"matches": ["hit"]}}, return_state=True,
+    )
+    assert adapter.calls == 0
+    assert linked == [{"matches": ["hit"], "values": ["Item 0"]}]
+    assert coverage["verified"] == 1
+    assert outcomes["http://fixture.test/item-0"]["matches"] == ["hit"]
+
+
 def test_linked_timeouts_are_unchecked_and_retried_with_legacy_error_state():
     from grounder_tool.server.linked_reads import attach_linked_results
 
@@ -591,10 +659,8 @@ def test_linked_timeouts_are_unchecked_and_retried_with_legacy_error_state():
     assert outcomes["r1"] == {"error": "HTTP 404"}
 
 
-def test_serialized_same_cookie_linked_fetches_reduce_concurrency(web_core, monkeypatch):
+def test_serialized_same_cookie_linked_fetches_pipeline_after_probe(web_core):
     import time
-
-    from grounder_tool.server import linked_reads
 
     delay = 0.15
 
@@ -628,7 +694,6 @@ def test_serialized_same_cookie_linked_fetches_reduce_concurrency(web_core, monk
         def log_message(self, *args):
             return
 
-    monkeypatch.setattr(linked_reads, "LINKED_FETCH_TIMEOUT_SECONDS", 1.0)
     server = ThreadingHTTPServer(("127.0.0.1", 0), SerializedHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -648,13 +713,13 @@ def test_serialized_same_cookie_linked_fetches_reduce_concurrency(web_core, monk
         assert "error" not in out, out
         assert out["data"]["linked_coverage"]["errors"] == 0
         assert out["data"]["linked_coverage"]["verified"] == 6
-        assert batches[:3] == [(2, 2), (1, 1), (1, 1)]
+        assert batches == [(2, 2), (4, 4)]
     finally:
         server.shutdown()
         server.server_close()
 
 
-def test_serialized_fixture_scan_leaves_rows_unchecked_instead_of_abandoned(monkeypatch):
+def test_serialized_fixture_scan_leaves_rows_unchecked_instead_of_abandoned():
     import time
 
     from grounder_tool.server import linked_reads
@@ -667,8 +732,9 @@ def test_serialized_fixture_scan_leaves_rows_unchecked_instead_of_abandoned(monk
         lock = threading.Lock()
 
         def do_GET(self):
+            time.sleep(delay * 0.48)
             with type(self).lock:
-                time.sleep(delay)
+                time.sleep(delay * 0.52)
                 body = b"<!doctype html><title>Item</title><main><p>needle detail</p></main>"
                 self.send_response(200)
                 self.send_header("content-type", "text/html; charset=utf-8")
@@ -697,7 +763,6 @@ def test_serialized_fixture_scan_leaves_rows_unchecked_instead_of_abandoned(monk
                 timeout_seconds=timeout_seconds,
             )
 
-    monkeypatch.setattr(linked_reads, "LINKED_FETCH_TIMEOUT_SECONDS", 0.9)
     server = ThreadingHTTPServer(("127.0.0.1", 0), LockedHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -714,12 +779,12 @@ def test_serialized_fixture_scan_leaves_rows_unchecked_instead_of_abandoned(monk
             max_rows=row_count, time_budget_seconds=2.0, return_state=True,
         )
         assert coverage["errors"] == 0
-        assert coverage["verified"] >= 5
+        assert coverage["verified"] >= 9
         assert coverage["unchecked"] == row_count - coverage["verified"]
         assert coverage["unchecked"] > 0
         assert "timed out or did not complete" not in note
         assert all("error" not in item for item in linked)
-        assert adapter.batch_sizes[:3] == [2, 1, 1]
+        assert adapter.batch_sizes[:2] == [2, 5]
     finally:
         server.shutdown()
         server.server_close()

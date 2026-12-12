@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Make linked detail-page checks resumable and honest: row links prefer detail targets over action columns, matched rows carry their source values, partial coverage names unchecked rows, and partial catalog reads report match density with copyable continuation guidance.
-- Keep linked scans retryable on session-serialized sites by bounding fetch timeouts, reducing serialized concurrency, estimating continuation reads, warning on dense incomplete filtered lists, and reporting capped read budgets.
+- Keep linked scans retryable on session-serialized sites by bounding fetches to the remaining read budget, pipelining serialized sessions, preserving cursor row identity across live and static extraction, estimating continuation reads, warning on dense incomplete filtered lists, and reporting capped read budgets.
 
 ## 0.1.0b2 - 2026-12-11
 

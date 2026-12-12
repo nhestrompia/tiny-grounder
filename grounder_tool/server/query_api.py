@@ -40,7 +40,7 @@ from grounder_tool.server.traverse import (
     find_collection,
     population_info,
     rediscover_collection,
-    row_content_fingerprint,
+    row_population_fingerprint,
     traverse_collection,
 )
 
@@ -1258,10 +1258,10 @@ class QueryOperationsMixin:
         if isinstance(initial_total, int) and isinstance(cursor_total, int) and initial_total != cursor_total:
             raise ServerError("invalid_cursor", "the population size changed after this cursor was created; restart the read")
         if initial_collection.rows:
-            cursor_fingerprints = {row_content_fingerprint(row) for row in rows}
-            visible_fingerprints = [row_content_fingerprint(row) for row in initial_collection.rows]
+            cursor_fingerprints = {row_population_fingerprint(row, base_url=initial_page.url) for row in rows}
+            visible_fingerprints = [row_population_fingerprint(row, base_url=initial_page.url) for row in initial_collection.rows]
             if len(initial_collection.rows) == len(rows):
-                compatible = visible_fingerprints == [row_content_fingerprint(row) for row in rows]
+                compatible = visible_fingerprints == [row_population_fingerprint(row, base_url=initial_page.url) for row in rows]
             else:
                 compatible = all(fingerprint in cursor_fingerprints for fingerprint in visible_fingerprints)
             if not compatible:
@@ -1457,7 +1457,7 @@ class QueryOperationsMixin:
         coverage["population_scope"] = request.scope
         return {key: value for key, value in coverage.items() if not key.startswith("_")}
 
-    def _result_links(self, page: Page, merged: Collection, row_keys: list[Any]) -> dict[str, str]:
+    def _result_links(self, page: Page, merged: Collection, row_keys: list[Any], *, resolve_elements: bool = True) -> dict[str, str]:
         rows = {str(row.key): row for row in merged.rows}
         links: dict[str, str] = {}
         for item in row_keys:
@@ -1476,6 +1476,7 @@ class QueryOperationsMixin:
                     page=page,
                     page_url=page.url,
                     safety_policy=getattr(self, "safety_policy", None),
+                    resolve_elements=resolve_elements,
                 )
                 if choice is not None:
                     links[str(key)] = choice["href"]
@@ -1490,6 +1491,7 @@ class QueryOperationsMixin:
         links: dict[str, str],
         *,
         include_refs: bool,
+        resolve_elements: bool = True,
     ) -> list[dict[str, Any]]:
         rows = {str(row.key): row for row in merged.rows}
         columns = merged.columns or []
@@ -1508,6 +1510,7 @@ class QueryOperationsMixin:
                 page=page,
                 page_url=page.url,
                 safety_policy=getattr(self, "safety_policy", None),
+                resolve_elements=resolve_elements,
             )
             detail: dict[str, Any] = {"row": index, "key": key, "href": href}
             if choice is not None:
@@ -1583,21 +1586,20 @@ class QueryOperationsMixin:
         duplicate_rows = _duplicate_row_groups(result.rows)
         if duplicate_rows:
             data["duplicate_rows"] = duplicate_rows
-        links = self._result_links(page, merged, result.row_keys)
+        resolve_link_elements = request.scope != "traverse"
+        links = self._result_links(page, merged, result.row_keys, resolve_elements=resolve_link_elements)
         if links:
             data["links"] = links
             data["row_link_details"] = self._row_link_details(
-                state, page, merged, result.row_keys, links, include_refs=request.scope != "traverse"
+                state, page, merged, result.row_keys, links,
+                include_refs=request.scope != "traverse", resolve_elements=resolve_link_elements,
             )
             if len(links) >= MAX_RESULT_LINKS:
                 data["links_note"] = "at most the first 50 returned row keys are linked; narrow or limit the query for complete row actions"
         if request.linked:
             linked_budget = LINKED_TIME_BUDGET_SECONDS
             if overall_started is not None:
-                linked_budget = max(0.0, min(
-                    linked_budget,
-                    READ_ROWS_TOTAL_TIME_BUDGET_SECONDS - (time.monotonic() - overall_started),
-                ))
+                linked_budget = max(0.0, READ_ROWS_TOTAL_TIME_BUDGET_SECONDS - (time.monotonic() - overall_started))
             prior_scan = (cursor_state or {}).get("linked_scan") if isinstance((cursor_state or {}).get("linked_scan"), dict) else {}
             prior_outcomes = prior_scan.get("outcomes") if prior_scan.get("text") == request.linked else {}
             prior_outcome_count = (
@@ -1610,6 +1612,7 @@ class QueryOperationsMixin:
                 time_budget_seconds=linked_budget,
                 prior_outcomes=prior_outcomes if isinstance(prior_outcomes, dict) else {},
                 return_state=True,
+                resolve_elements=resolve_link_elements,
             )
             data["linked"] = linked_rows
             data["linked_coverage"] = linked_coverage
@@ -1621,8 +1624,8 @@ class QueryOperationsMixin:
             }
             notes = [linked_note] if linked_note else []
             budget_unchecked = any(isinstance(item, dict) and item.get("unchecked") for item in linked_rows)
-            if budget_unchecked and linked_budget + 0.05 < LINKED_TIME_BUDGET_SECONDS:
-                total_budget = READ_ROWS_TOTAL_TIME_BUDGET_SECONDS
+            total_budget = READ_ROWS_TOTAL_TIME_BUDGET_SECONDS
+            if budget_unchecked and linked_budget + 0.25 < total_budget:
                 notes.append(f"linked-page checking was limited to {linked_budget:.1f} seconds by the {total_budget:g} second total read_rows budget")
             if notes:
                 data["linked_note"] = "; ".join(notes)

@@ -12,10 +12,8 @@ from grounder_tool.server.errors import ServerError
 from grounder_tool.server.safety import SafetyPolicy
 from grounder_tool.server.semantic import canonical_label
 
-LINKED_MAX_ROWS = 20
 LINKED_MAX_TEXT_CHARS = 100
 LINKED_TIME_BUDGET_SECONDS = 18.0
-LINKED_FETCH_TIMEOUT_SECONDS = 8.0
 LINKED_CONCURRENCY = 5
 LINKED_MAX_SNIPPETS = 2
 
@@ -72,6 +70,7 @@ def row_link_candidates(
     page: Page | None = None,
     page_url: str = "",
     safety_policy: SafetyPolicy | None = None,
+    resolve_elements: bool = True,
 ) -> list[dict[str, Any]]:
     """All link targets in one row, in document order, with per-link action classification.
 
@@ -109,7 +108,7 @@ def row_link_candidates(
             "position": len(candidates),
         })
 
-    if page is not None:
+    if page is not None and resolve_elements:
         elements = {element.id: element for element in getattr(page, "elements", []) or []}
         for ref in getattr(row, "actions", []) or []:
             element = elements.get(ref)
@@ -136,9 +135,12 @@ def select_row_link(
     page: Page | None = None,
     page_url: str = "",
     safety_policy: SafetyPolicy | None = None,
+    resolve_elements: bool = True,
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """Choose the safest, most detail-like row link; return it plus every candidate for diagnostics."""
-    candidates = row_link_candidates(row, columns, page=page, page_url=page_url, safety_policy=safety_policy)
+    candidates = row_link_candidates(
+        row, columns, page=page, page_url=page_url, safety_policy=safety_policy, resolve_elements=resolve_elements,
+    )
     safe = [candidate for candidate in candidates if not candidate["action"]]
     if not safe:
         return None, candidates
@@ -238,10 +240,42 @@ def _serialized_session_interval(items: list[dict[str, Any]]) -> float:
     return _timing_slope(times) if len(times) >= 2 else 0.0
 
 
+def _serialized_session_first_latency(items: list[dict[str, Any]]) -> float:
+    times = _sorted_elapsed_times(items)
+    return times[0] if times else 0.0
+
+
+def _serialized_launch_count(
+    remaining_seconds: float,
+    *,
+    first_latency_seconds: float,
+    interval_seconds: float,
+    max_concurrency: int = LINKED_CONCURRENCY,
+) -> int:
+    """How many queued serialized requests can reasonably finish inside the remaining budget."""
+    if first_latency_seconds <= 0 or interval_seconds <= 0:
+        return 0
+    count = 0
+    for position in range(1, max(1, int(max_concurrency)) + 1):
+        expected = first_latency_seconds + (position - 1) * interval_seconds
+        if expected * 1.03 + 0.005 <= remaining_seconds:
+            count = position
+        else:
+            break
+    return count
+
+
 def _single_key(item: Any) -> str:
     if isinstance(item, list) or item is None:
         return ""
     return str(item)
+
+
+def _outcome_key(key: str, page_url: str) -> str:
+    """Canonical cursor key for href-keyed rows across live relative and static absolute extraction."""
+    if key.startswith(("/", "./", "../")) or re.match(r"^[a-z][a-z0-9+.-]*://", key, re.I):
+        return urljoin(page_url, key)
+    return key
 
 
 def _position_ranges(positions: list[int], *, max_chars: int = 140) -> str:
@@ -302,10 +336,11 @@ def attach_linked_results(
     linked_text: str,
     *,
     safety_policy: SafetyPolicy | None = None,
-    max_rows: int = LINKED_MAX_ROWS,
+    max_rows: int | None = None,
     time_budget_seconds: float = LINKED_TIME_BUDGET_SECONDS,
     prior_outcomes: dict[str, dict[str, Any]] | None = None,
     return_state: bool = False,
+    resolve_elements: bool = True,
 ) -> tuple[list[dict[str, Any]], str] | tuple[list[dict[str, Any]], str, dict[str, Any], dict[str, dict[str, Any]]]:
     """Return one explicit result per projected row, plus a note when rows were unchecked."""
     started = time.monotonic()
@@ -318,16 +353,20 @@ def attach_linked_results(
 
     for index in range(row_count):
         key = _single_key(row_keys[index] if index < len(row_keys) else None)
-        if key and key in remembered:
-            if _retriable_error_outcome(remembered[key]):
+        scan_key = _outcome_key(key, page.url) if key else ""
+        remembered_outcome = remembered.get(scan_key) or (remembered.get(key) if key else None)
+        if scan_key and remembered_outcome:
+            if _retriable_error_outcome(remembered_outcome):
+                outcomes.pop(scan_key, None)
                 outcomes.pop(key, None)
                 pending.append(index)
             else:
-                aligned[index] = _remembered_outcome(remembered[key], rows, index)
+                aligned[index] = _remembered_outcome(remembered_outcome, rows, index)
         else:
             pending.append(index)
 
-    selected = set(pending[:max_rows])
+    limited = max_rows is not None
+    selected = set(pending[:max_rows] if limited else pending)
     unchecked_beyond_limit = max(0, len(pending) - len(selected))
     unchecked_time = 0
     unchecked_fetch = 0
@@ -339,6 +378,7 @@ def attach_linked_results(
             aligned[index] = {"unchecked": "linked-page time budget was exhausted"}
             continue
         key = _single_key(row_keys[index] if index < len(row_keys) else None)
+        scan_key = _outcome_key(key, page.url) if key else ""
         if not key:
             outcome = {"skipped": "row has no single linked page"}
             aligned[index] = outcome
@@ -350,6 +390,7 @@ def attach_linked_results(
             page=page,
             page_url=page.url,
             safety_policy=safety_policy,
+            resolve_elements=resolve_elements,
         ) if row is not None else (None, [])
         fallback = links.get(key)
         if fallback:
@@ -370,26 +411,26 @@ def attach_linked_results(
         if row is None or not row_candidates:
             outcome = {"skipped": "row has no linked page"}
             aligned[index] = outcome
-            outcomes[key] = {k: v for k, v in outcome.items() if k != "values"}
+            outcomes[scan_key] = {k: v for k, v in outcome.items() if k != "values"}
             continue
         if choice is None:
             outcome = {"skipped": "action-like link not fetched"}
             aligned[index] = outcome
-            outcomes[key] = {k: v for k, v in outcome.items() if k != "values"}
+            outcomes[scan_key] = {k: v for k, v in outcome.items() if k != "values"}
             continue
         absolute = choice["href"]
         if _origin(absolute) != _origin(page.url):
             outcome = {"skipped": "cross-origin link not fetched"}
             aligned[index] = outcome
-            outcomes[key] = {k: v for k, v in outcome.items() if k != "values"}
+            outcomes[scan_key] = {k: v for k, v in outcome.items() if k != "values"}
             continue
         if choice.get("action") or action_like_link(absolute, str(choice.get("label") or ""), safety_policy):
             outcome = {"skipped": "action-like link not fetched"}
             aligned[index] = outcome
-            outcomes[key] = {k: v for k, v in outcome.items() if k != "values"}
+            outcomes[scan_key] = {k: v for k, v in outcome.items() if k != "values"}
             continue
         fetch_url = urldefrag(absolute)[0]
-        candidates.append({"row": index, "url": fetch_url, "key": key})
+        candidates.append({"row": index, "url": fetch_url, "key": scan_key})
 
     outcomes_by_row: dict[int, dict[str, Any]] = {}
     unique_urls: list[str] = []
@@ -410,15 +451,26 @@ def attach_linked_results(
         adaptive = bool(getattr(adapter, "linked_fetch_reports_timing", False))
         probing = adaptive
         serialized = False
+        serialized_first_latency = 0.0
         serialized_interval = 0.0
-        batch_size = min(2 if adaptive else LINKED_CONCURRENCY, LINKED_CONCURRENCY)
         while position < len(unique_urls):
             remaining = time_budget_seconds - (time.monotonic() - started)
             if remaining <= 0.2:
                 break
-            if serialized and serialized_interval and remaining < serialized_interval * 1.2 + 0.05:
-                break
+            if serialized:
+                batch_size = _serialized_launch_count(
+                    remaining,
+                    first_latency_seconds=serialized_first_latency,
+                    interval_seconds=serialized_interval,
+                    max_concurrency=LINKED_CONCURRENCY,
+                )
+                if batch_size <= 0:
+                    break
+            else:
+                batch_size = min(2 if probing else LINKED_CONCURRENCY, LINKED_CONCURRENCY)
             batch = unique_urls[position:position + batch_size]
+            if not batch:
+                break
             attempted_urls.update(batch)
             try:
                 fetched = adapter.fetch_linked_text(
@@ -426,20 +478,23 @@ def attach_linked_results(
                     batch,
                     linked_terms(linked_text),
                     concurrency=len(batch),
-                    timeout_seconds=min(LINKED_FETCH_TIMEOUT_SECONDS, max(0.25, remaining)),
+                    timeout_seconds=max(0.05, remaining * 0.98),
                 )
                 for url, item in zip(batch, fetched):
                     fetched_by_url[url] = item
-                if probing:
-                    probing = False
+                if adaptive:
                     fetched_items = list(fetched)
-                    serialized = _serialized_session_timing(fetched_items)
-                    serialized_interval = _serialized_session_interval(fetched_items) if serialized else 0.0
-                    batch_size = 1 if serialized else LINKED_CONCURRENCY
+                    if _serialized_session_timing(fetched_items):
+                        serialized = True
+                        first = _serialized_session_first_latency(fetched_items)
+                        interval = _serialized_session_interval(fetched_items)
+                        serialized_first_latency = max(serialized_first_latency, first)
+                        serialized_interval = max(serialized_interval, interval)
+                    probing = False
             except Exception as exc:  # an adapter/transport failure is retryable cursor state, not row evidence
                 fetch_error = str(exc)[:160]
                 probing = False
-                batch_size = LINKED_CONCURRENCY
+                serialized = False
             position += len(batch)
 
     for url in unique_urls:

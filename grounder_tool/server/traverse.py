@@ -9,6 +9,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Any
+from urllib.parse import urljoin
 
 from grounder.records import Collection, Page, Row
 from grounder_tool.pager import pager_next, pager_prev
@@ -137,6 +138,31 @@ def row_content_fingerprint(row: Row) -> str:
                 "unit": cell.unit,
                 "state": jsonable(cell.state, sort_keys=True),
                 "href": cell.href,
+            }
+            for cell in row.cells
+        ],
+        "selected": row.selected,
+        "expanded": row.expanded,
+        "depth": row.depth,
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def row_population_fingerprint(row: Row, *, base_url: str = "") -> str:
+    """Visible-row identity that is stable across the live and static HTML extractors.
+
+    The extractors legitimately differ in typed values, element refs and whether hrefs are
+    resolved. Population-cursor validation only needs to know that the user-visible rows are
+    the same, so this fingerprint uses normalized text and consistently resolved hrefs.
+    """
+    payload = {
+        "cells": [
+            {
+                "column": cell.column,
+                "text": " ".join(str(cell.text or "").split()),
+                "unit": cell.unit,
+                "href": urljoin(base_url, cell.href) if cell.href else "",
             }
             for cell in row.cells
         ],
