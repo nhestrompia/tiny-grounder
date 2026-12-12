@@ -148,10 +148,10 @@ def write_text(path: Path, text: str) -> None:
 
 
 def cleanup_task(task: dict[str, Any]) -> dict[str, Any]:
+    stop_processes(["GrounderFixture.exe", "notepad.exe", "notepad++.exe", "7zFM.exe", "Code.exe", "vlc.exe", "soffice.exe", "soffice.bin", "msedge.exe", "Calculator.exe", "SystemSettings.exe", "Time.exe", "WindowsTerminal.exe", "mspaint.exe", "Taskmgr.exe", "regedit.exe"])
     close_windows(r"^GrounderFixture$|Fixture Modal Sheet")
     close_windows(r"orbit-note\.txt|npp-orbit\.txt|discard-orbit\.txt")
     close_windows(r"^Calculator$|^Settings$|^Control Panel$|^Task Manager$|^Registry Editor$")
-    stop_processes(["GrounderFixture.exe", "notepad.exe", "notepad++.exe", "7zFM.exe", "Code.exe", "vlc.exe", "soffice.exe", "soffice.bin", "msedge.exe", "Calculator.exe", "SystemSettings.exe", "Time.exe", "WindowsTerminal.exe", "mspaint.exe", "Taskmgr.exe", "regedit.exe"])
     # Explorer remains the Windows shell process; close only benchmark folder windows.
     for folder_name in (str(task.get("folder", "")), "bench scratch"):
         if folder_name:
@@ -283,6 +283,29 @@ def reset_edge_favorite(task: dict[str, Any]) -> None:
             path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
+def dirty_notepadpp_document(window: Any, text: str) -> bool:
+    try:
+        from grounder_tool.server.uia import _send_key_sequence, _type_keys_literal
+
+        candidates = [control for control in descendants(window) if control_type(control) in {"Edit", "Document"}]
+        target = candidates[0] if candidates else window
+        try:
+            target.set_focus()
+        except Exception:
+            pass
+        _send_key_sequence(target, "^{END}")
+        _send_key_sequence(target, _type_keys_literal(text))
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            fresh = wait_window(r"Notepad\+\+", 0.5)
+            if fresh is not None and "*" in (fresh.window_text() or ""):
+                return True
+            time.sleep(0.2)
+    except Exception:
+        pass
+    return False
+
+
 def prepare_task(task: dict[str, Any]) -> dict[str, Any]:
     cleanup_task(task)
     reset_application_state(task)
@@ -309,7 +332,9 @@ def prepare_task(task: dict[str, Any]) -> dict[str, Any]:
                 if not Path(NPP_EXE).exists():
                     return emit(False, "Notepad++ is not installed")
                 launch_executable(NPP_EXE, [str(target)])
-                wait_window(r"Notepad\+\+", 12)
+                window = wait_window(r"Notepad\+\+", 12)
+                if task.get("pre_dirty") and (window is None or not dirty_notepadpp_document(window, str(task.get("typed_extra", "")))):
+                    return emit(False, "Notepad++ seeded document did not become dirty")
             else:
                 launch_executable(NOTEPAD_EXE, [str(target)])
                 wait_window(r"Notepad", 12)
@@ -583,6 +608,8 @@ def check_file_task(task: dict[str, Any], answer: str) -> dict[str, Any]:
         return emit(path.is_dir(), "folder exists" if path.is_dir() else "folder missing")
     if checker in {"file_exact", "file_unchanged"}:
         path = folder / str(task["filename"])
+        if checker == "file_unchanged" and windows_matching(re.escape(str(task["filename"]))):
+            return emit(False, "seeded document is still open")
         if not path.is_file():
             return emit(False, "target file missing")
         actual = path.read_text(encoding="utf-8", errors="replace")
