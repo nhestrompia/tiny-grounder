@@ -1049,3 +1049,11 @@ def test_named_empty_list_is_visible_as_element_and_empty_collection():
     collection = next(collection for collection in page.collections if collection.label == "Drop target")
     assert collection.rows == []
     assert collection.coverage["state"] == "empty"
+
+    from grounder_tool.server.core import GrounderCore
+    from grounder_tool.server.refs import SurfaceState
+
+    state = SurfaceState("uia-test", "uia", "desktop", revision=3)
+    state.page = page
+    relevant = GrounderCore._relevant_collections(state, page, {"entries": [{"type": "changed", "collection": collection.id}]})
+    assert relevant[0]["ref"] == f"uia-test:r3:{target.node_id}"

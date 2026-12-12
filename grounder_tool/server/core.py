@@ -10,7 +10,7 @@ from dataclasses import replace
 from typing import Any
 from urllib.parse import urlparse
 
-from grounder.records import Element, Page
+from grounder.records import Collection, Element, Page
 from grounder_tool.query import QueryError
 from grounder_tool.rankers import ExactRanker, Ranker
 from grounder_tool.server.actions import action_alternatives, REF_ACTION_KEYS, normalise_action
@@ -26,7 +26,7 @@ from grounder_tool.server.snapshot_first import SnapshotOperationsMixin
 from grounder_tool.server.population_cache import StaticPopulationCache
 from grounder_tool.server.query_api import QueryOperationsMixin
 from grounder_tool.server.receipts import receipt_headers
-from grounder_tool.server.semantic import navigation_edges, semantic_collection_names
+from grounder_tool.server.semantic import canonical_label, navigation_edges, semantic_collection_names
 from grounder_tool.server.diff import diff_pages
 from grounder_tool.server.done_check import (
     DetailNavigationTracker,
@@ -853,6 +853,28 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         return selected[:8]
 
     @staticmethod
+    def _empty_collection_ref(state: SurfaceState, page: Page, collection: Collection, semantic_name: str) -> str:
+        if collection.rows:
+            return ""
+        names = {canonical_label(collection.label), canonical_label(semantic_name)}
+        names.discard("")
+        if not names:
+            return ""
+        container_tags = {"list", "listbox", "table", "grid", "datagrid", "tree", "ul", "ol", "select"}
+        matches = [
+            element
+            for element in page.elements
+            if element.node_id
+            and element.enabled is not False
+            and element.in_viewport is not False
+            and str(element.tag or "").casefold() in container_tags
+            and canonical_label(element.text) in names
+        ]
+        if len(matches) != 1:
+            return ""
+        return ref_for_element(state, matches[0])
+
+    @staticmethod
     def _relevant_collections(state: SurfaceState, page: Page, record_diff: dict[str, Any]) -> list[dict[str, Any]]:
         changed_ids = {
             str(entry.get("collection"))
@@ -884,6 +906,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     if column.get("label") or column.get("id")
                 ],
             }
+            container_ref = GrounderCore._empty_collection_ref(state, page, collection, names.get(collection.id, collection.label))
+            if container_ref:
+                item["ref"] = container_ref
             first_rows = collection_row_previews(state, page, collection, 2)
             if first_rows:
                 item["first_rows"] = first_rows
