@@ -16,7 +16,7 @@ from grounder_tool.server.destination_match import choose_path_match, discover_p
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.find_text import find_text_data, text_matches
 from grounder_tool.server.inputs import normalize_max_pages, normalize_read_rows_plan, resolve_collection_name
-from grounder_tool.server.linked_reads import validate_linked_input
+from grounder_tool.server.linked_reads import page_linked_read_hint, validate_linked_input
 from grounder_tool.server.navigation import DestinationNavigator, NavigationResult
 from grounder_tool.server.navigation_model import Arrival, Destination, classify_menu_path, parse_destination, parse_view
 from grounder_tool.server.recovery import enrich_error_payload
@@ -173,6 +173,10 @@ class SnapshotOperationsMixin:
             state = self._resolve_surface(surface)
             page = self._extract(state)
             data = snapshot_data(state, page, text=text, root=root, budget=budget, view_service=self.views, capabilities=self._adapter(state).capabilities, redact=self.safety.redact)
+            if data.get("collections"):
+                hint = page_linked_read_hint(page, safety_policy=self.safety_policy)
+                if hint is not None:
+                    data["link_hint"] = hint
             return self._envelope(state.id, state.revision, "snapshot", data)
 
         probe = surface if isinstance(surface, str) and surface not in {"current", "active"} and not urlparse(surface).scheme else ""
@@ -550,6 +554,9 @@ class SnapshotOperationsMixin:
             "next_call": self._open_next_call(status, state, destination, collection, view_request),
             **({"form": form_controls} if form_controls else {}),
         }
+        hint = page_linked_read_hint(page, safety_policy=self.safety_policy)
+        if hint is not None:
+            data["link_hint"] = hint
         self._detail_navigation.observe(page)
         linked_next = self._linked_detail_next_call(state, page)
         if linked_next is not None:
@@ -714,6 +721,9 @@ class SnapshotOperationsMixin:
                     bindings.append({"collection": collection.id, "label": collection.label, **binding})
             if bindings:
                 data["binding"] = {"subgoal": intent, "collections": bindings}
+            hint = page_linked_read_hint(page, safety_policy=self.safety_policy)
+            if hint is not None:
+                data["link_hint"] = hint
             return self._envelope(state.id, state.revision, "find", data)
 
         probe = surface if isinstance(surface, str) and surface not in {"current", "active"} else ""

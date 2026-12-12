@@ -18,7 +18,7 @@ from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.collection_identity import unique_collection_source
 from grounder_tool.server.inputs import normalize_read_rows_plan
-from grounder_tool.server.linked_reads import LINKED_TIME_BUDGET_SECONDS, _retriable_error_outcome, attach_linked_results, select_row_link
+from grounder_tool.server.linked_reads import LINKED_TIME_BUDGET_SECONDS, _retriable_error_outcome, attach_linked_results, collection_linked_read_hint, select_row_link
 from grounder_tool.server.match_density import dense_match_tail
 from grounder_tool.server.refs import SurfaceState, fingerprint_page, ref_for_element
 from grounder_tool.server.semantic import canonical_label
@@ -230,7 +230,7 @@ def _project_binding_rows(binding: dict[str, Any], row_keys: list[Any]) -> dict[
     return out
 
 
-def compact_query_data(data: dict[str, Any], page_url: str = "") -> dict[str, Any]:
+def compact_query_data(data: dict[str, Any], page_url: str = "", linked_hint: dict[str, Any] | None = None) -> dict[str, Any]:
     """Project a query result to the operational default while `detail="full"` retains diagnostics."""
     full_coverage = dict(data.get("coverage") or {})
     coverage = _compact_coverage(full_coverage)
@@ -293,6 +293,8 @@ def compact_query_data(data: dict[str, Any], page_url: str = "") -> dict[str, An
         compact["continuation_hint"] = data["continuation_hint"]
     if isinstance(compact.get("binding"), dict):
         compact["binding"] = _project_binding_rows(compact["binding"], data.get("row_keys") or [])
+    if linked_hint is not None:
+        compact["link_hint"] = linked_hint
     row_links = _compact_row_links(data, page_url)
     if row_links:
         compact["links"] = row_links
@@ -1140,7 +1142,15 @@ class QueryOperationsMixin:
         data = _evidence_surfaces_before_rows(data)
         next_cursor = self._continuation_cursor(state, query_request, canonical, merged, traversal, data)
         if query_request.detail == "compact":
-            data = compact_query_data(data, page.url)
+            hint = None
+            if not query_request.linked:
+                hint = collection_linked_read_hint(
+                    page,
+                    merged,
+                    str((query_request.collection_match or {}).get("name") or merged.label or query_request.collection),
+                    safety_policy=self.safety_policy,
+                )
+            data = compact_query_data(data, page.url, hint)
         return self._envelope(state.id, state.revision, "query", data, next_cursor), normalized
 
     def _select_page_size(self, state: SurfaceState, page: Page, collection: Collection, value: str) -> bool:
@@ -1800,7 +1810,15 @@ class QueryOperationsMixin:
         data = _evidence_surfaces_before_rows(data)
         next_cursor = self._continuation_cursor(state, request, canonical, merged, traversal, data)
         if request.detail == "compact":
-            data = compact_query_data(data, page.url)
+            hint = None
+            if not request.linked:
+                hint = collection_linked_read_hint(
+                    page,
+                    merged,
+                    str((request.collection_match or {}).get("name") or merged.label or request.collection),
+                    safety_policy=self.safety_policy,
+                )
+            data = compact_query_data(data, page.url, hint)
         return self._envelope(request.surface, state.revision, "query", data, next_cursor)
 
     def query(

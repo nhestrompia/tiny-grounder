@@ -16,6 +16,7 @@ from typing import Any
 from urllib.parse import urldefrag, urljoin, urlparse
 
 from grounder.records import Collection, Page
+from grounder_tool.server.linked_reads import primary_listing_collection
 from grounder_tool.server.match_density import dense_match_tail
 from grounder_tool.server.refs import SurfaceState
 from grounder_tool.server.semantic import active_view_state, canonical_navigation_hint, infer_breadcrumb, navigation_collection, navigation_edges, view_control_state
@@ -410,21 +411,8 @@ def _dedupe_entries(entries: list[EvidenceEntry]) -> list[EvidenceEntry]:
     return out
 
 
-LISTING_MIN_ROWS = 8
-
-
 def _primary_row_collection(page: Page) -> Collection | None:
-    """The main listing collection, or None when a page reads as a detail/specification page."""
-    candidates = []
-    for collection in page.collections:
-        if collection.kind not in {"table", "grid", "cards", "list"} or navigation_collection(collection):
-            continue
-        total = (collection.coverage or {}).get("total")
-        known = max(len(collection.rows), total if isinstance(total, int) and not isinstance(total, bool) else 0)
-        pager = collection.pager or {}
-        if pager.get("next_ref") is not None or pager.get("prev_ref") is not None or known >= LISTING_MIN_ROWS:
-            candidates.append(collection)
-    return max(candidates, key=lambda collection: len(collection.rows), default=None)
+    return primary_listing_collection(page)
 
 
 def _has_primary_row_collection(page: Page) -> bool:

@@ -10,7 +10,7 @@ from urllib.parse import urldefrag, urljoin, urlparse
 from grounder.records import Collection, Page
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.safety import SafetyPolicy
-from grounder_tool.server.semantic import canonical_label
+from grounder_tool.server.semantic import canonical_label, navigation_collection, semantic_collection_names
 
 LINKED_MAX_TEXT_CHARS = 100
 LINKED_TIME_BUDGET_SECONDS = 18.0
@@ -168,6 +168,78 @@ def select_row_link(
         if candidate.get("column") and not is_action_column(candidate):
             return candidate, candidates
     return safe[0], candidates
+
+
+LISTING_MIN_ROWS = 8
+LINKED_HINT_MIN_ROWS = 12
+
+
+def primary_listing_collection(page: Page) -> Collection | None:
+    """The main row collection when the page reads as a listing rather than a detail/specification page."""
+    candidates = []
+    for collection in page.collections:
+        if collection.kind not in {"table", "grid", "cards", "list"} or navigation_collection(collection):
+            continue
+        total = (collection.coverage or {}).get("total")
+        known = max(len(collection.rows), total if isinstance(total, int) and not isinstance(total, bool) else 0)
+        pager = collection.pager or {}
+        if pager.get("next_ref") is not None or pager.get("prev_ref") is not None or known >= LISTING_MIN_ROWS:
+            candidates.append(collection)
+    return max(candidates, key=lambda collection: len(collection.rows), default=None)
+
+
+def paginated_or_long_listing(collection: Collection) -> bool:
+    coverage = collection.coverage or {}
+    pager = collection.pager or {}
+    rows = len(collection.rows)
+    seen = coverage.get("seen", rows)
+    total = coverage.get("total")
+    if pager.get("next_ref") is not None or pager.get("prev_ref") is not None:
+        return True
+    if coverage.get("complete") is False:
+        return True
+    if isinstance(total, int) and not isinstance(total, bool) and isinstance(seen, int) and total > seen:
+        return True
+    pages_expected = coverage.get("pages_expected")
+    if isinstance(pages_expected, int) and pages_expected > 1:
+        return True
+    return rows >= LINKED_HINT_MIN_ROWS
+
+
+def _same_origin_safe_detail_link(page: Page, collection: Collection, safety_policy: SafetyPolicy | None) -> bool:
+    for row in collection.rows[:20]:
+        choice, _candidates = select_row_link(row, collection.columns, page=page, safety_policy=safety_policy)
+        if choice is not None and _origin(str(choice.get("href") or "")) == _origin(page.url):
+            return True
+    return False
+
+
+def collection_linked_read_hint(
+    page: Page,
+    collection: Collection,
+    collection_name: str,
+    *,
+    safety_policy: SafetyPolicy | None = None,
+) -> dict[str, Any] | None:
+    """A copyable linked-read template for long listings whose rows expose safe detail pages."""
+    if not paginated_or_long_listing(collection):
+        return None
+    if not _same_origin_safe_detail_link(page, collection, safety_policy):
+        return None
+    return {
+        "tool": "read_rows",
+        "arguments": {"collection": collection_name or collection.label or collection.id, "scope": "traverse", "linked": "<text>"},
+    }
+
+
+def page_linked_read_hint(page: Page, *, safety_policy: SafetyPolicy | None = None) -> dict[str, Any] | None:
+    collection = primary_listing_collection(page)
+    if collection is None:
+        return None
+    names = semantic_collection_names(page)
+    return collection_linked_read_hint(
+        page, collection, names.get(collection.id) or collection.label or collection.id, safety_policy=safety_policy,
+    )
 
 
 def _names_action(text: str) -> bool:

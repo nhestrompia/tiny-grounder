@@ -966,3 +966,137 @@ def test_plain_listing_read_makes_no_linked_detail_requests(web_core, fixture_se
     out = web_core.read_rows("Orders")
     assert "error" not in out, out
     assert not any(path.startswith("/orders/") for _method, path in requests)
+
+
+def test_run_lookup_rows_uses_the_shared_linked_read_path():
+    adapter = LinkedScriptedAdapter([linked_fixture_page(3)])
+    core = GrounderCore(adapter)
+    out = core.run(
+        "const r = await lookupRows('Products', {linked: 'modular'});"
+        "return {row_count: r.row_count, linked: r.linked.length, coverage: r.linked_coverage, keys: Object.keys(r).sort()};"
+    )
+    assert "error" not in out, out
+    returned = out["data"]["returned"]
+    assert returned["row_count"] == returned["linked"] == 3
+    assert returned["coverage"] == {
+        "returned": 3,
+        "verified": 3,
+        "matched": 3,
+        "skipped": 0,
+        "errors": 0,
+        "unchecked": 0,
+        "scan_complete": True,
+    }
+    assert "linked" in returned["keys"] and "linked_coverage" in returned["keys"]
+    assert adapter.fetched == [(["http://fixture.test/item-0", "http://fixture.test/item-1", "http://fixture.test/item-2"], ["modular"])]
+    assert [operation["op"] for operation in out["receipt"]["operations"]] == ["rows"]
+    assert out["receipt"]["effects"]["fetch_rows"] == 0
+    core.close()
+
+
+def test_run_lookup_rows_accepts_legacy_detail_where_as_linked_terms():
+    adapter = LinkedScriptedAdapter([linked_fixture_page(2)])
+    core = GrounderCore(adapter)
+    out = core.run(
+        "const r = await lookupRows('Products', {}, 'Ignored detail collection',"
+        " {where: [['Title', 'contains', 'modular']]}, {budget: 8});"
+        "return {linked: r.linked.length, coverage: r.linked_coverage};"
+    )
+    assert "error" not in out, out
+    assert out["data"]["returned"]["linked"] == 2
+    assert adapter.fetched[0][1] == ["modular"]
+    core.close()
+
+
+def test_run_lookup_rows_requires_linked_text():
+    core = GrounderCore(LinkedScriptedAdapter([linked_fixture_page(2)]))
+    out = core.run("return await lookupRows('Products', {})")
+    assert out["error"]["code"] == "script_error"
+    assert "requires linked text" in out["error"]["detail"]
+    core.close()
+
+
+def test_long_linked_listings_advertise_the_linked_read_in_row_snapshot_and_find_receipts():
+    core = GrounderCore(LinkedScriptedAdapter([linked_fixture_page(12)]))
+    expected = {"tool": "read_rows", "arguments": {"collection": "Products", "scope": "traverse", "linked": "<text>"}}
+    assert core.read_rows("Products")["data"]["link_hint"] == expected
+    assert core.snapshot()["data"]["link_hint"] == expected
+    assert core.find_text("Item 1")["data"]["link_hint"] == expected
+    core.close()
+
+
+def test_paginated_short_listings_advertise_the_linked_read():
+    page = linked_fixture_page(3)
+    collection = page.collections[0]
+    collection.coverage = {"seen": 3, "total": 30, "complete": False}
+    collection.pager = {"next_ref": 0}
+    core = GrounderCore(LinkedScriptedAdapter([page]))
+    hint = core.read_rows("Products")["data"].get("link_hint")
+    assert hint == {"tool": "read_rows", "arguments": {"collection": "Products", "scope": "traverse", "linked": "<text>"}}
+    core.close()
+
+
+def test_long_listings_without_detail_links_do_not_advertise_the_linked_read():
+    page = linked_fixture_page(12)
+    for row in page.collections[0].rows:
+        row.cells[0].href = ""
+    core = GrounderCore(LinkedScriptedAdapter([page]))
+    assert "link_hint" not in core.read_rows("Products")["data"]
+    assert "link_hint" not in core.snapshot()["data"]
+    assert "link_hint" not in core.find_text("Item 1")["data"]
+    core.close()
+
+
+def test_run_detail_open_loop_receipt_points_to_the_linked_read(web_core, fixture_server):
+    import json
+
+    base, _requests = fixture_server
+    script = f"""
+      const base = {json.dumps(base)};
+      await open(base + '/orders');
+      await rows('Orders', {{scope: 'visible'}});
+      for (const id of [1, 2, 3]) await open(base + '/orders/view/' + id + '/');
+      return true;
+    """
+    out = web_core.run(script)
+    assert "error" not in out, out
+    assert out["receipt"]["link_hint"] == {
+        "tool": "read_rows",
+        "arguments": {"collection": "Orders", "scope": "traverse", "linked": "<text>"},
+    }
+
+
+def test_run_receipt_does_not_hint_before_a_detail_open_loop(web_core, fixture_server):
+    import json
+
+    base, _requests = fixture_server
+    script = f"""
+      const base = {json.dumps(base)};
+      await open(base + '/orders');
+      await rows('Orders', {{scope: 'visible'}});
+      for (const id of [1, 2]) await open(base + '/orders/view/' + id + '/');
+      return true;
+    """
+    out = web_core.run(script)
+    assert "error" not in out, out
+    assert "link_hint" not in out["receipt"]
+
+
+def test_run_lookup_rows_preserves_linked_cursor_and_continuation_shape(monkeypatch):
+    _limited_linked_read_budget(monkeypatch)
+    adapter = SlowLinkedScriptedAdapter([linked_fixture_page(21)])
+    core = GrounderCore(adapter)
+    try:
+        out = core.run(
+            "const r = await lookupRows('Products', {scope: 'traverse', linked: 'modular'});"
+            "return {next: r.next, coverage: r.linked_coverage, guidance: r.coverage_guidance};"
+        )
+        assert "error" not in out, out
+        returned = out["data"]["returned"]
+        assert returned["next"]
+        assert returned["coverage"]["unchecked"] > 0
+        assert returned["guidance"]["next_call"]["tool"] == "read_rows"
+        assert returned["guidance"]["next_call"]["arguments"]["cursor"] == returned["next"]
+        assert returned["guidance"]["next_call"]["arguments"]["linked"] == "modular"
+    finally:
+        core.close()
