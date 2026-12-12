@@ -39,6 +39,8 @@ AX_CAPABILITIES: dict[str, bool] = {
     "screenshot": True,
     "ocr": True,
     "click": True,
+    "context_menu": True,
+    "adjust": True,
     "type": True,
     "select_option": True,
     "set_checked": True,

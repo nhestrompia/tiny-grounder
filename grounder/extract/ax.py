@@ -87,6 +87,8 @@ def ax_action_arguments(
     op = str(action.get("op", ""))
     cli_ops = {
         "click": "press",
+        "context_menu": "show-menu",
+        "adjust": "adjust",
         "type": "type",
         "select": "select",
         "select_option": "select-option",
@@ -126,6 +128,8 @@ def ax_action_arguments(
             "--replace", "true" if action.get("replace", True) else "false",
             "--submit", "true" if action.get("submit") else "false",
         ])
+    elif op == "adjust":
+        args.extend(["--amount", str(int(action.get("amount", 0)))])
     elif op == "select_option":
         for value in action.get("values", []):
             args.extend(["--value", str(value)])

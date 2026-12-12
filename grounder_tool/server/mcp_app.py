@@ -62,7 +62,7 @@ ACTION_DESCRIPTION = (
     "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]."
 )
 ACTION_OPERATIONS = [
-    "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
+    "click", "context_menu", "adjust", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
     "key", "back", "scroll", "click_at", "hover",
 ]
 ACTION_PROPERTIES = {
@@ -85,6 +85,7 @@ ACTION_PROPERTIES = {
     },
     "values": {"type": "array", "items": {"type": "string"}},
     "checked": {"type": "boolean"},
+    "amount": {"type": "integer"},
     "expanded": {"type": "boolean"},
     "path": {"type": "array", "items": {"type": "string"}},
     "chord": {"type": "string"},
@@ -94,7 +95,7 @@ ACTION_PROPERTIES = {
     "y": {"type": "number"},
 }
 ACTION_OPERATION_PROPERTIES = {
-    "click": {"ref"}, "type": {"ref", "text", "replace", "submit"}, "fill": {"fields"},
+    "click": {"ref"}, "context_menu": {"ref"}, "adjust": {"ref", "amount"}, "type": {"ref", "text", "replace", "submit"}, "fill": {"fields"},
     "select_option": {"ref", "values"}, "set_checked": {"ref", "checked"}, "select": {"ref"},
     "expand": {"ref", "expanded"}, "menu": {"path"}, "focus": {"ref"}, "key": {"ref", "chord"},
     "back": set(), "scroll": {"ref", "direction", "pages"}, "click_at": {"x", "y"}, "hover": {"ref"},

@@ -375,3 +375,8 @@ def test_repeated_modal_block_is_marked_as_a_loop():
     assert second["error"]["recovery"]["failure_count"] == 2
     assert "do not retry it unchanged" in second["error"]["recovery"]["action"]
     assert adapter.dispatch_count == 0
+
+
+def test_context_menu_and_adjust_actions_are_canonical_ref_ops():
+    assert normalise_action({"context_menu": "ax:r1:n2"}) == {"op": "context_menu", "ref": "ax:r1:n2"}
+    assert normalise_action({"op": "adjust", "ref": "ax:r1:n3", "amount": 7}) == {"op": "adjust", "ref": "ax:r1:n3", "amount": 7}

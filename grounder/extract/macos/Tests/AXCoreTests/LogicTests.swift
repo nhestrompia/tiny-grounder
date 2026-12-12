@@ -133,7 +133,7 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(textEditEntryPlan(axRole: "AXTextField", focusedWithin: true, acceptsAXFocus: false, insideCollection: true),
                        .alreadyEditing)
         XCTAssertEqual(textEditEntryPlan(axRole: "AXTextField", focusedWithin: false, acceptsAXFocus: true, insideCollection: true),
-                       .activateControlThenKeyboard)
+                       .clickControlThenKeyboard)
         XCTAssertEqual(textEditEntryPlan(axRole: "AXStaticText", focusedWithin: false, acceptsAXFocus: false, insideCollection: true),
                        .unavailable)
     }

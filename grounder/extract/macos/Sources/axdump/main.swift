@@ -10,6 +10,7 @@ import Foundation
 
 struct ActionSpec {
     var name = ""
+    var amount = 0
     var node = ""
     var text = ""
     var replace = true
@@ -89,6 +90,7 @@ func parseOptions(_ args: [String]) throws -> Options {
         case "--submit": opts.action?.submit = parseBool(try value(), fallback: false)
         case "--value": opts.action?.values.append(try value())
         case "--checked": opts.action?.checked = parseBool(try value(), fallback: false)
+        case "--amount": opts.action?.amount = Int(try value()) ?? 0
         case "--expanded": opts.action?.expanded = parseBool(try value(), fallback: false)
         case "--path": opts.action?.path = try value()
         case "--direction": opts.action?.direction = try value()
@@ -130,10 +132,12 @@ func findApp(_ opts: Options) throws -> (pid: pid_t, name: String) {
         return (pid, NSRunningApplication(processIdentifier: pid)?.localizedName ?? "")
     }
     let name = opts.appName!.lowercased()
-    let match = NSWorkspace.shared.runningApplications.first {
+    let matches = NSWorkspace.shared.runningApplications.filter {
         $0.localizedName?.lowercased() == name || $0.bundleIdentifier?.lowercased() == name
     }
-    guard let app = match else { throw RequestError(message: "no running app named '\(opts.appName!)'", code: 3) }
+    guard let app = matches.first(where: { $0.activationPolicy == .regular }) ?? matches.first else {
+        throw RequestError(message: "no running app named '\(opts.appName!)'", code: 3)
+    }
     return (app.processIdentifier, app.localizedName ?? "")
 }
 
@@ -851,8 +855,12 @@ func setAttribute(_ el: AXUIElement, _ name: String, _ value: CFTypeRef) -> Bool
 }
 
 @discardableResult
+func axActionError(_ el: AXUIElement, _ name: String) -> AXError {
+    AXUIElementPerformAction(el, name as CFString)
+}
+
 func performAXAction(_ el: AXUIElement, _ name: String) -> Bool {
-    AXUIElementPerformAction(el, name as CFString) == .success
+    axActionError(el, name) == .success
 }
 
 func parentElement(_ el: AXUIElement) -> AXUIElement? {
@@ -1187,17 +1195,6 @@ func inlineTextContainer(_ element: AXUIElement) -> (rowOrCell: AXUIElement?, in
     return (cell, insideCollection || cell != nil)
 }
 
-func clickElementCenter(_ element: AXUIElement) -> Bool {
-    guard let rect = frame(element), rect.count == 4, rect[2] >= 1, rect[3] >= 1 else { return false }
-    let point = CGPoint(x: rect[0] + rect[2] / 2, y: rect[1] + rect[3] / 2)
-    guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
-          let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) else { return false }
-    down.post(tap: .cghidEventTap)
-    Thread.sleep(forTimeInterval: 0.02)
-    up.post(tap: .cghidEventTap)
-    return true
-}
-
 func waitForActiveTextEditing(_ target: AXUIElement, app: AXUIElement, timeout: TimeInterval = 0.6) -> Bool {
     let deadline = Date().addingTimeInterval(timeout)
     while Date() < deadline {
@@ -1335,7 +1332,7 @@ func typeInlineCollectionText(_ spec: ActionSpec, element: AXUIElement, containe
     return "inline-keyboard+verified"
 }
 
-func typeFocusedText(_ spec: ActionSpec, app: AXUIElement, pid: pid_t) throws -> String {
+func typeFocusedText(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, windowRect: [Double], pid: pid_t) throws -> String {
     guard let focused = focusedElement(app: app) else {
         throw RequestError(message: "invalid_argument: ref-less type needs a focused input element", code: 4, preDispatch: true)
     }
@@ -1349,6 +1346,17 @@ func typeFocusedText(_ spec: ActionSpec, app: AXUIElement, pid: pid_t) throws ->
     guard activateAndWait(pid: pid) else {
         throw RequestError(message: "action_failed: the target application did not become frontmost for keyboard input", code: 6)
     }
+    for _ in 0..<2 {
+        guard let clickFrame = frame(focused) else {
+            throw RequestError(message: "invalid_bounds: the focused text element has no clickable frame", code: 5)
+        }
+        _ = try clickElementCenterValidated(element: focused, elementFrame: clickFrame, app: app, window: window, windowRect: windowRect, pid: pid)
+        if waitForActiveTextEditing(focused, app: app) { break }
+        Thread.sleep(forTimeInterval: 0.12)
+    }
+    guard targetHasActiveEditing(focused, app: app) else {
+        throw RequestError(message: "not_actionable: the focused text element did not enter an active editing state", code: 6)
+    }
     let desired = desiredText(for: spec, currentValue: valueString(focused, kAXValueAttribute))
     try keyboardTypeDesiredText(desired, submit: spec.submit, pid: pid)
     guard waitForControlText(focused, desired: desired, timeout: spec.submit ? 0.35 : 0.8) else {
@@ -1357,7 +1365,7 @@ func typeFocusedText(_ spec: ActionSpec, app: AXUIElement, pid: pid_t) throws ->
     return spec.submit ? "focused-keyboard+return+verified" : "focused-keyboard+verified"
 }
 
-func typeText(_ spec: ActionSpec, element: AXUIElement, app: AXUIElement, pid: pid_t) throws -> String {
+func typeText(_ spec: ActionSpec, element: AXUIElement, app: AXUIElement, window: AXUIElement, windowRect: [Double], pid: pid_t) throws -> String {
     if isSecureText(element) {
         throw RequestError(message: "password_refused: secure text fields are never written through this adapter", code: 6)
     }
@@ -1379,13 +1387,29 @@ func typeText(_ spec: ActionSpec, element: AXUIElement, app: AXUIElement, pid: p
         throw RequestError(message: "unsupported: type on AX targets a text field, text area, search field or combo box", code: 4, preDispatch: true)
     }
 
-    if entry == .activateControlThenKeyboard {
-        if focusElement(element), waitForActiveTextEditing(element, app: app) {
-            entry = .alreadyEditing
-        } else if clickElementCenter(element), waitForActiveTextEditing(element, app: app) {
-            entry = .alreadyEditing
-        } else if containerInfo.insideCollection, containerInfo.rowOrCell != nil {
+    if entry == .clickControlThenKeyboard {
+        var clickError: RequestError?
+        for _ in 0..<2 {
+            do {
+                guard let clickFrame = frame(element) else {
+                    throw RequestError(message: "invalid_bounds: the text element has no clickable frame", code: 5)
+                }
+                _ = try clickElementCenterValidated(element: element, elementFrame: clickFrame, app: app, window: window, windowRect: windowRect, pid: pid)
+                if waitForActiveTextEditing(element, app: app) {
+                    entry = .alreadyEditing
+                    break
+                }
+            } catch let error as RequestError {
+                clickError = error
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.12)
+        }
+        if entry != .alreadyEditing, clickError == nil, containerInfo.insideCollection, containerInfo.rowOrCell != nil {
             entry = .inlineCollectionEditor
+        }
+        if entry != .alreadyEditing, entry != .inlineCollectionEditor, let clickError {
+            throw clickError
         }
     }
 
@@ -1568,6 +1592,22 @@ func menuTitle(_ element: AXUIElement) -> String {
     collapse(string(element, kAXTitleAttribute) ?? valueString(element, kAXValueAttribute) ?? "", limit: maxTextChars)
 }
 
+func clickMenuBarItem(_ element: AXUIElement) -> Bool {
+    guard let elementFrame = frame(element), elementFrame.count == 4, elementFrame[2] >= 1, elementFrame[3] >= 1 else { return false }
+    let point = CGPoint(x: elementFrame[0] + elementFrame[2] / 2, y: elementFrame[1] + elementFrame[3] / 2)
+    let source = CGEventSource(stateID: .hidSystemState)
+    guard let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left),
+          let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
+          let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) else { return false }
+    move.post(tap: .cghidEventTap)
+    usleep(30_000)
+    down.post(tap: .cghidEventTap)
+    usleep(30_000)
+    up.post(tap: .cghidEventTap)
+    usleep(120_000)
+    return true
+}
+
 func pickMenuItem(app: AXUIElement, path: String) throws -> String {
     let normalisedPath = path.replacingOccurrences(of: "->", with: ">")
     let parts = normalisedPath.split(separator: ">", omittingEmptySubsequences: false)
@@ -1592,8 +1632,20 @@ func pickMenuItem(app: AXUIElement, path: String) throws -> String {
         guard current != nil else {
             throw RequestError(message: "not_found: menu path component '\(part)' was not found", code: 4)
         }
+        if index == 0, let menuBarItem = current {
+            _ = clickMenuBarItem(menuBarItem)
+        }
     }
     guard let item = current else { throw RequestError(message: "not_found: menu item was not found", code: 4) }
+    let submenuItems = directMenuItems(of: item)
+    if !submenuItems.isEmpty {
+        let leafItems = submenuItems.filter { !children($0).contains(where: { string($0, kAXRoleAttribute) == "AXMenu" }) }
+        let names = (leafItems.isEmpty ? submenuItems : leafItems).map(menuTitle).filter { !$0.isEmpty }.prefix(12).joined(separator: ", ")
+        throw RequestError(message: "invalid_argument: menu path names a submenu, not a command; choose a leaf item\(names.isEmpty ? "" : " (for example: \(names))")", code: 4)
+    }
+    if children(item).contains(where: { string($0, kAXRoleAttribute) == "AXMenu" }) {
+        throw RequestError(message: "invalid_argument: menu path names a submenu, not a command; choose a leaf item", code: 4)
+    }
     if bool(item, kAXEnabledAttribute) == false {
         throw RequestError(message: "disabled: the menu item is disabled in the current application state", code: 6)
     }
@@ -1789,6 +1841,52 @@ func clickAtPoint(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, win
     return "CGEvent click"
 }
 
+func clickElementCenterValidated(element: AXUIElement, elementFrame: [Double], app: AXUIElement, window: AXUIElement, windowRect: [Double], pid: pid_t) throws -> String {
+    guard elementFrame.count == 4, elementFrame[2] >= 1, elementFrame[3] >= 1 else {
+        throw RequestError(message: "invalid_bounds: the referenced element has no clickable frame", code: 5)
+    }
+    let sheets = attachedSheets(window)
+    let surfaceBounds = interactionBounds(windowFrame: windowRect, sheets: sheets)
+    guard surfaceBounds.count == 4 else {
+        throw RequestError(message: "invalid_bounds: the interaction surface has no frame", code: 5)
+    }
+    let point = CGPoint(x: elementFrame[0] + elementFrame[2] / 2, y: elementFrame[1] + elementFrame[3] / 2)
+    guard surfaceBounds[0] <= Double(point.x), Double(point.x) < surfaceBounds[0] + surfaceBounds[2],
+          surfaceBounds[1] <= Double(point.y), Double(point.y) < surfaceBounds[1] + surfaceBounds[3] else {
+        throw RequestError(message: "invalid_bounds: the referenced element is outside the interaction surface", code: 5)
+    }
+    guard activateAndWait(pid: pid) else {
+        throw RequestError(message: "unavailable: the referenced window's application could not be activated", code: 3)
+    }
+    _ = performAXAction(window, "AXRaise")
+    if isSettable(window, kAXMainAttribute) { _ = setAttribute(window, kAXMainAttribute, true as CFBoolean) }
+    if isSettable(window, kAXFocusedAttribute) { _ = setAttribute(window, kAXFocusedAttribute, true as CFBoolean) }
+    guard focusedOnWindowOrAttachedSheet(app: app, window: window) else {
+        throw RequestError(message: "unavailable: the referenced window could not be activated", code: 3)
+    }
+    let windowId = try cgWindowID(forPID: pid, axBounds: windowRect)
+    let covering = onScreenWindows().filter {
+        $0.layer >= 0 && $0.rect.contains(point) && !isTransparentFullScreenSystemOverlay($0)
+    }
+    var allowedWindowIDs = attachedSheetWindowIDs(forPID: pid, sheets: sheets)
+    allowedWindowIDs.insert(windowId)
+    guard let coveringId = covering.first?.id, allowedWindowIDs.contains(coveringId) else {
+        throw RequestError(message: "invalid_bounds: the referenced element is covered by another window", code: 5)
+    }
+    let source = CGEventSource(stateID: .hidSystemState)
+    guard let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left),
+          let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
+          let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) else {
+        throw RequestError(message: "action_failed: could not create the click event", code: 6)
+    }
+    move.post(tap: .cghidEventTap)
+    usleep(30_000)
+    down.post(tap: .cghidEventTap)
+    usleep(30_000)
+    up.post(tap: .cghidEventTap)
+    return "CGEvent ref click"
+}
+
 func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, windowRect: [Double], walker: Walker, pid: pid_t,
                             resolvedElement: AXUIElement? = nil, resolvedFrame: [Double]? = nil) throws -> (method: String, nodeUsed: Bool) {
     let element: AXUIElement?
@@ -1802,17 +1900,53 @@ func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIEl
     switch spec.name {
     case "press":
         guard let element else { throw RequestError(message: "invalid_argument: press requires --node", code: 4) }
-        if performAXAction(element, "AXPress") { return ("AXPress", true) }
-        if performAXAction(element, "AXConfirm") { return ("AXConfirm", true) }
+        let pressError = axActionError(element, "AXPress")
+        if pressError == .success { return ("AXPress", true) }
+        let confirmError = axActionError(element, "AXConfirm")
+        if confirmError == .success { return ("AXConfirm", true) }
+        var pickError: AXError? = nil
+        if string(element, kAXRoleAttribute) == "AXMenuItem" {
+            pickError = axActionError(element, "AXPick")
+            if pickError == .success { return ("AXPick", true) }
+        }
         // Editable native controls commonly expose focus and value mutation but no AXPress. A semantic
-        // click on one means "put the caret here", so focus it rather than forcing coordinate guessing.
+        // click on one means "put the caret here", so use the same real pointer input a user would.
         if editableRoles.contains(string(element, kAXRoleAttribute) ?? "") {
-            return (try focusTarget(window: window, element: element, pid: pid), true)
+            let clickFrame = resolvedFrame ?? frame(element) ?? []
+            return (try clickElementCenterValidated(element: element, elementFrame: clickFrame, app: app, window: window, windowRect: windowRect, pid: pid), true)
+        }
+        let errors = [pressError, confirmError, pickError ?? .actionUnsupported]
+        let unsupported = errors.allSatisfy { $0 == .actionUnsupported || $0 == .notImplemented }
+        let failedButtonPress = (string(element, kAXRoleAttribute) ?? "") == "AXButton"
+            && errors.allSatisfy { $0 == .actionUnsupported || $0 == .notImplemented || $0 == .cannotComplete }
+        if unsupported || failedButtonPress {
+            let clickFrame = resolvedFrame ?? frame(element) ?? []
+            return (try clickElementCenterValidated(element: element, elementFrame: clickFrame, app: app, window: window, windowRect: windowRect, pid: pid), true)
         }
         throw RequestError(message: "not_actionable: the element does not support AXPress", code: 6)
+    case "show-menu":
+        guard let element else { throw RequestError(message: "invalid_argument: context_menu requires --node", code: 4) }
+        if performAXAction(element, "AXShowMenu") { return ("AXShowMenu", true) }
+        throw RequestError(message: "not_actionable: the element does not expose a contextual menu", code: 6)
+    case "adjust":
+        guard let element else { throw RequestError(message: "invalid_argument: adjust requires --node", code: 4) }
+        guard spec.amount != 0, abs(spec.amount) <= 50 else {
+            throw RequestError(message: "invalid_argument: adjust amount must be a non-zero integer with absolute value at most 50", code: 4)
+        }
+        let actionName = spec.amount > 0 ? "AXIncrement" : "AXDecrement"
+        var performed = 0
+        for _ in 0..<abs(spec.amount) {
+            guard performAXAction(element, actionName) else { break }
+            performed += 1
+            usleep(20_000)
+        }
+        guard performed > 0 else {
+            throw RequestError(message: "not_actionable: the element does not support \(actionName)", code: 6)
+        }
+        return ("\(actionName) x\(performed)", true)
     case "type":
-        guard let element else { return (try typeFocusedText(spec, app: app, pid: pid), false) }
-        return (try typeText(spec, element: element, app: app, pid: pid), true)
+        guard let element else { return (try typeFocusedText(spec, app: app, window: window, windowRect: windowRect, pid: pid), false) }
+        return (try typeText(spec, element: element, app: app, window: window, windowRect: windowRect, pid: pid), true)
     case "select":
         guard let element else { throw RequestError(message: "invalid_argument: select requires --node", code: 4) }
         return (try selectElement(element), true)

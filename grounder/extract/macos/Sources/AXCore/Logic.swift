@@ -18,7 +18,7 @@ public let textInputRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearch
 /// changes what is painted, so that state must take the inline-editor path or fail.
 public enum TextEditEntryPlan: Equatable {
     case alreadyEditing
-    case activateControlThenKeyboard
+    case clickControlThenKeyboard
     case inlineCollectionEditor
     case unavailable
 }
@@ -27,7 +27,7 @@ public func textEditEntryPlan(axRole: String, focusedWithin: Bool, acceptsAXFocu
     guard textInputRoles.contains(axRole) else { return .unavailable }
     if focusedWithin { return .alreadyEditing }
     if insideCollection && !acceptsAXFocus { return .inlineCollectionEditor }
-    return .activateControlThenKeyboard
+    return .clickControlThenKeyboard
 }
 
 /// Geometry/value association for the transient editor created by a collection row edit gesture.

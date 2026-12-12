@@ -9,15 +9,17 @@ from grounder_tool.server.errors import ServerError
 # Canonical public operations. `fill` is the batch form operation; a single-field fill/input alias is
 # rewritten to `type` before validation. `hover` is public only where the adapter declares it.
 ACTION_KEYS = {
-    "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
+    "click", "context_menu", "adjust", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
     "key", "back", "scroll", "click_at", "hover",
 }
-REF_ACTION_KEYS = {"click", "type", "select_option", "set_checked", "select", "expand", "hover"}
+REF_ACTION_KEYS = {"click", "context_menu", "adjust", "type", "select_option", "set_checked", "select", "expand", "hover"}
 ALIAS_OPERATION_KEYS = {"input", "press"}
 
 # The public discriminated union. Host-only safety modifiers are explicit rather than invisible pass-throughs.
 ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "click": {"ref": (str,)},
+    "context_menu": {"ref": (str,)},
+    "adjust": {"ref": (str,), "amount": (int,)},
     "type": {"ref": (str,), "text": (str,)},
     "fill": {"fields": (list,)},
     "select_option": {"ref": (str,), "values": (list,)},
@@ -49,6 +51,8 @@ HOST_SAFETY_KEYS: dict[str, tuple[type, ...]] = {
 
 ACTION_EXAMPLES = {
     "click": '{"type":"click","ref":"<ref>"}',
+    "context_menu": '{"type":"context_menu","ref":"<ref>"}',
+    "adjust": '{"type":"adjust","ref":"<ref>","amount":5}',
     "type": '{"type":"type","ref":"<ref>","text":"text","replace":true}',
     "fill": '{"type":"fill","fields":[{"name":"From","value":"01/01/2024"},{"ref":"<ref>","text":"text"}]}',
     "select_option": '{"type":"select_option","ref":"<ref>","values":["value"]}',

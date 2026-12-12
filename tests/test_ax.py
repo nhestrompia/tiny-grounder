@@ -105,3 +105,15 @@ def test_select_option_action_arguments_pass_every_requested_value():
     assert args[args.index("--act") + 1] == "select-option"
     values = [args[index + 1] for index, item in enumerate(args) if item == "--value"]
     assert values == ["Plain Text", "Rich Text Document"]
+
+
+def test_context_menu_action_arguments():
+    args = ax.ax_action_arguments("Finder", {"op": "context_menu"}, node_id="ax9")
+    assert args[args.index("--act") + 1] == "show-menu"
+    assert args[args.index("--node") + 1] == "ax9"
+
+
+def test_adjust_action_arguments():
+    args = ax.ax_action_arguments("Settings", {"op": "adjust", "amount": 8}, node_id="ax49")
+    assert args[args.index("--act") + 1] == "adjust"
+    assert args[args.index("--amount") + 1] == "8"
