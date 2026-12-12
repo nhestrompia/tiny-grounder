@@ -61,7 +61,7 @@ _LIST_SPLIT_RE = re.compile(r"\s*[;\n]\s*|(?<!\d),(?!\d{3}\b)\s*")
 _SKIP_KEYS = {
     "act_call", "arguments", "budget", "call", "continuation", "continuation_action",
     "coverage_guidance", "corrected_call", "image", "image_base64", "interpreted_as",
-    "next", "next_call", "recovery", "retry", "view",
+    "next", "next_call", "link_hint", "recovery", "retry", "view",
 }
 _STOP_TOKENS = {"a", "an", "and", "by", "for", "from", "in", "of", "on", "the", "to", "with"}
 _GENERIC_DESTINATION_TOKENS = {"page", "site", "website"}
