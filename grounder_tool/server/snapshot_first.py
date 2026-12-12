@@ -570,12 +570,42 @@ class SnapshotOperationsMixin:
             data = compact_open_receipt(data)
         return self._envelope(state.id, state.revision, "open", data, next_call)
 
+    def _adapter_for_name(self, name: str) -> Any:
+        return self.adapters[name]
+
     def _desktop_app_fallback_target(self, destination: Any) -> Any:
-        """A bare app name is explicit when no surface exists and only native desktop targets can be opened."""
+        """Resolve bare desktop app/window names without confusing them for in-window navigation.
+
+        An already open exact window title is a stronger interpretation than a same-named link inside the
+        foreground window. When no window exists, a bare name remains the documented native app fallback.
+        """
         if not isinstance(destination, str) or not destination.strip() or urlparse(destination).scheme:
             return destination
         text = destination.strip()
-        if text.startswith(("/", "~")) or self._sync_surfaces():
+        surfaces = self._sync_surfaces()
+        if text.startswith(("/", "~")):
+            return destination
+        desktop_surfaces = [info for info in surfaces if str(info.get("adapter") or "") in self.adapters and self._adapter_for_name(str(info.get("adapter") or "")).capabilities.get("open_app")]
+        wanted = " ".join(text.casefold().split())
+        matches = []
+        seen = set()
+        for info in desktop_surfaces:
+            title = " ".join(str(info.get("title") or "").casefold().split())
+            if title != wanted:
+                continue
+            sid = str(info.get("id") or "")
+            adapter = self._adapter_for_name(str(info.get("adapter") or ""))
+            replacement_for = getattr(adapter, "replacement_for", None)
+            canonical = str(replacement_for(sid) or sid) if replacement_for is not None else sid
+            if canonical not in seen:
+                seen.add(canonical)
+                matches.append((canonical, bool(info.get("active"))))
+        if len(matches) == 1:
+            return {"surface": matches[0][0]}
+        if len(matches) > 1:
+            active = [sid for sid, is_active in matches if is_active]
+            return {"surface": active[0] if len(active) == 1 else sorted(sid for sid, _active in matches)[0]}
+        if surfaces:
             return destination
         if not any(adapter.capabilities.get("open_app") for adapter in self.adapters.values()):
             return destination

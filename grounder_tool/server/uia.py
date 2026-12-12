@@ -1500,7 +1500,12 @@ class UIAutomationAdapter(DesktopAdapter):
     def open_target(self, kind: str, target: str, disposition: str = "current") -> str:
         if kind in {"surface", "window"}:
             window = self._window_for(target)
-            window.set_focus()
+            activated = activate_uia_window(self._activation_window_for(window))
+            if not activated:
+                try:
+                    window.set_focus()
+                except Exception:
+                    pass
             return target
         if kind == "menu":
             surface = next((info["id"] for info in self.surfaces() if info.get("active")), "")
