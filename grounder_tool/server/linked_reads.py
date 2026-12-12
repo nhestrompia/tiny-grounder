@@ -36,6 +36,8 @@ def validate_linked_input(linked: Any, *, sql: Any = None, group_by: Any = None,
     text = " ".join(linked.split())
     if not text:
         raise ServerError("invalid_argument", "linked must not be empty")
+    if re.fullmatch(r"<[^<>]{1,30}>", text):
+        raise ServerError("invalid_argument", f"replace the {text} placeholder with the literal text to find on linked pages")
     if len(text) > LINKED_MAX_TEXT_CHARS:
         raise ServerError("invalid_argument", f"linked must be at most {LINKED_MAX_TEXT_CHARS} characters")
     if sql not in (None, ""):

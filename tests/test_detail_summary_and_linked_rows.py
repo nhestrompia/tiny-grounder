@@ -1113,3 +1113,12 @@ def test_run_lookup_rows_preserves_linked_cursor_and_continuation_shape(monkeypa
         assert returned["guidance"]["next_call"]["arguments"]["linked"] == "modular"
     finally:
         core.close()
+
+
+def test_linked_placeholder_from_hint_is_rejected():
+    from grounder_tool.server.errors import ServerError
+    from grounder_tool.server.linked_reads import validate_linked_input
+
+    with pytest.raises(ServerError, match="placeholder"):
+        validate_linked_input("<text>")
+    assert validate_linked_input("<b>bold</b> lamp") == "<b>bold</b> lamp"
