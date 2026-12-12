@@ -171,7 +171,30 @@ class SnapshotOperationsMixin:
         def impl():
             state = self._resolve_surface(surface)
             page = self._extract(state)
-            data = snapshot_data(state, page, text=text, root=root, budget=budget, view_service=self.views, capabilities=self._adapter(state).capabilities, redact=self.safety.redact)
+            adapter = self._adapter(state)
+            data = snapshot_data(state, page, text=text, root=root, budget=budget, view_service=self.views, capabilities=adapter.capabilities, redact=self.safety.redact)
+            if adapter.capabilities.get("open_window"):
+                surfaces = self._sync_surfaces()
+                if len(surfaces) > 1:
+                    windows = []
+                    seen = set()
+                    for info in surfaces:
+                        sid = str(info.get("id") or "")
+                        surface_adapter = self.adapters.get(str(info.get("adapter") or ""))
+                        replacement_for = getattr(surface_adapter, "replacement_for", None)
+                        canonical = str(replacement_for(sid) or sid) if replacement_for is not None else sid
+                        if canonical in seen or not str(info.get("title") or "").strip():
+                            continue
+                        seen.add(canonical)
+                        windows.append({
+                            "surface": canonical,
+                            "title": str(info.get("title") or ""),
+                            **({"active": True} if info.get("active") else {}),
+                        })
+                    if len(windows) > 1:
+                        data["windows"] = sorted(windows[:12], key=lambda item: (not item.get("active"), str(item.get("title") or "").casefold()))
+                        if len(windows) > 12:
+                            data["windows_omitted"] = len(windows) - 12
             return self._envelope(state.id, state.revision, "snapshot", data)
 
         probe = surface if isinstance(surface, str) and surface not in {"current", "active"} and not urlparse(surface).scheme else ""
