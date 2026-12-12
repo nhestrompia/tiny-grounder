@@ -28,10 +28,10 @@ Hidden tools: none. The default-profile `run` tool is retained because its Quick
 Launch:
 
 ```sh
-"/Applications/CuaDriver.app/Contents/MacOS/cua-driver" mcp
+"/Applications/CuaDriver.app/Contents/MacOS/cua-driver" mcp --direct
 ```
 
-Flags: none; the stock MCP server is used. `launch_app` remains visible for installed GUI apps, but `urls`, `additional_arguments`, and `webkit_inspector_port` are removed/refused because they can open arbitrary files/URLs or a debug port.
+Flags: `--direct` makes the MCP process own the runtime, so it uses the SSH session's Accessibility and Screen Recording grants (the standalone CuaDriver.app has none in the VM). `launch_app` remains visible for installed GUI apps, but `urls`, `additional_arguments`, and `webkit_inspector_port` are removed/refused because they can open arbitrary files/URLs or a debug port.
 
 Visible tools (37): `bring_to_front`, `click`, `double_click`, `drag`, `end_session`, `get_accessibility_tree`, `get_agent_cursor_state`, `get_config`, `get_cursor_position`, `get_desktop_state`, `get_guide`, `get_screen_size`, `get_session`, `get_window_state`, `health_report`, `hotkey`, `invoke_menu`, `launch_app`, `list_apps`, `list_sessions`, `list_windows`, `move_cursor`, `parse_visual_regions`, `press_key`, `right_click`, `run_steps`, `scroll`, `set_agent_cursor_badge`, `set_agent_cursor_enabled`, `set_agent_cursor_motion`, `set_agent_cursor_theme`, `set_value`, `set_window_frame`, `start_session`, `type_text`, `verify_state`, `zoom`.
 

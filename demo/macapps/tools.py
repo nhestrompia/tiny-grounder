@@ -74,7 +74,7 @@ TOOLS = {
             "CuaDriver.app bundle and its per-app Accessibility and Screen Recording grants",
             "network access only for the one-time install; no Node, Homebrew or API key",
         ],
-        launch=["sh", "-c", '"/Applications/CuaDriver.app/Contents/MacOS/cua-driver" mcp'],
+        launch=["sh", "-c", '"/Applications/CuaDriver.app/Contents/MacOS/cua-driver" mcp --direct'],
         argument_denies=(("launch_app", ("additional_arguments", "urls", "webkit_inspector_port")),),
         forbidden_patterns=tuple(FORBIDDEN_TOOL_PATTERNS) + (
             r"(?i)(^|[_-])page([_-]|$)", r"(?i)recording|trajectory|install_|check_for_update|set_config|kill_app|agent_display",
