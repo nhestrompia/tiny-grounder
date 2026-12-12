@@ -13,7 +13,7 @@ FORM_RECEIPT_CHARS = 900
 FIELD_ROLES = {"textbox", "searchbox", "combobox", "checkbox", "radio", "switch", "slider", "spinbutton"}
 SUBMIT_LABELS = {
     "apply", "apply filters", "filter", "search", "submit", "run", "run report", "go", "update",
-    "generate", "generate report", "view", "view report", "show", "show results", "save", "open", "ok",
+    "generate", "generate report", "view", "view report", "show", "show results", "save", "ok",
 }
 EXCLUDED_WORDS = ("newsletter", "subscribe", "sign in", "signin", "log in", "login", "password")
 
