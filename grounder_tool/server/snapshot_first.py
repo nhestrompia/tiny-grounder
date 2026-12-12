@@ -722,7 +722,7 @@ class SnapshotOperationsMixin:
             if bindings:
                 data["binding"] = {"subgoal": intent, "collections": bindings}
             hint = page_linked_read_hint(page, safety_policy=self.safety_policy)
-            if hint is not None:
+            if hint is not None and any(item.get("type") == "row" for item in data.get("matches") or []):
                 data["link_hint"] = hint
             return self._envelope(state.id, state.revision, "find", data)
 

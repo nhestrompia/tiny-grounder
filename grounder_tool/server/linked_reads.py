@@ -171,7 +171,6 @@ def select_row_link(
 
 
 LISTING_MIN_ROWS = 8
-LINKED_HINT_MIN_ROWS = LISTING_MIN_ROWS
 
 
 def primary_listing_collection(page: Page) -> Collection | None:
@@ -203,7 +202,7 @@ def paginated_or_long_listing(collection: Collection) -> bool:
     pages_expected = coverage.get("pages_expected")
     if isinstance(pages_expected, int) and pages_expected > 1:
         return True
-    return rows >= LINKED_HINT_MIN_ROWS
+    return rows >= LISTING_MIN_ROWS
 
 
 def _same_origin_safe_detail_link(page: Page, collection: Collection, safety_policy: SafetyPolicy | None) -> bool:
