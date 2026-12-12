@@ -139,6 +139,21 @@ class FakeControl:
     def set_focus(self):
         self.log.append("control focus")
 
+    def type_keys(self, keys, pause=None, with_spaces=False, with_tabs=False):
+        self.log.append(("type_keys", keys, pause, with_spaces, with_tabs))
+        if keys == "^a":
+            self.iface_value.CurrentValue = ""
+        elif keys == "^{END}":
+            pass
+        elif keys == "{ENTER}":
+            self.iface_value.CurrentValue += "\n"
+        else:
+            plain = keys.replace("{ENTER}", "\n").replace("{TAB}", "\t")
+            for char in "+^%()~":
+                plain = plain.replace("{" + char + "}", char)
+            plain = plain.replace("{{}", "{").replace("{}}", "}")
+            self.iface_value.CurrentValue += plain
+
 
 class FakeMenuItem:
     def __init__(self, log, label, invoke=None, expand=None):
@@ -176,6 +191,9 @@ class FakeWindow:
     def set_focus(self):
         self.log.append("window focus")
 
+    def type_keys(self, keys, pause=None, with_spaces=False, with_tabs=False):
+        self.log.append(("window type_keys", keys, pause, with_spaces, with_tabs))
+
 
 def test_uia_action_dispatch_uses_control_patterns():
     from grounder.records import Element
@@ -184,14 +202,14 @@ def test_uia_action_dispatch_uses_control_patterns():
     log = []
     control, window = FakeControl(log), FakeWindow(log)
     assert perform_uia_action(window, control, {"op": "click"})["method"] == "Invoke"
-    assert perform_uia_action(window, control, {"op": "type", "text": "d", "replace": False})["method"] == "Value.SetValue"
+    assert perform_uia_action(window, control, {"op": "type", "text": "d", "replace": False})["method"] == "SendInput keyboard text"
     assert control.iface_value.CurrentValue == "abcd"
     assert perform_uia_action(window, control, {"op": "select"})["method"] == "SelectionItem.Select"
     assert perform_uia_action(window, control, {"op": "set_checked", "checked": True})["method"] == "Toggle"
     assert perform_uia_action(window, control, {"op": "expand", "expanded": True})["method"] == "ExpandCollapse.Expand"
     slider = Element(id=1, role="slider", text="Volume")
     assert perform_uia_action(window, control, {"op": "type", "text": "7"}, slider)["method"] == "RangeValue.SetValue"
-    assert ("Invoke" in log) and ("Value.SetValue", "abcd") in log
+    assert "Invoke" in log
     assert "SelectionItem.Select" in log and "Toggle" in log and "Expand" in log
     assert ("RangeValue.SetValue", 7.0) in log
 
@@ -285,6 +303,15 @@ def test_uia_drag_uses_element_frames():
     result = perform_uia_action(FakeWindow(log), source, {"op": "drag"}, target_control=target)
     assert result["method"] == "SendInput element drag"
     assert log == [((120, 130), True)]
+
+
+def test_uia_focused_type_uses_keyboard_input():
+    from grounder_tool.server.uia import perform_uia_action
+
+    log = []
+    result = perform_uia_action(FakeWindow(log), None, {"op": "type", "text": "a+b\n"})
+    assert result["method"] == "SendInput keyboard text"
+    assert ("window type_keys", "a{+}b{ENTER}", 0.005, True, True) in log
 
 
 def test_validate_live_node_rechecks_identity_and_bounds():

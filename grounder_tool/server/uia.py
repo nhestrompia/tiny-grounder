@@ -549,6 +549,57 @@ def _perform_uia_drag(control: Any, target_control: Any) -> dict[str, Any]:
         raise AdapterError("action_failed", str(exc)) from exc
 
 
+def _type_keys_literal(text: str) -> str:
+    """Encode arbitrary text for pywinauto keyboard input without control-character interpretation."""
+    out: list[str] = []
+    for char in str(text).replace("\r\n", "\n").replace("\r", "\n"):
+        if char == "\n":
+            out.append("{ENTER}")
+        elif char == "\t":
+            out.append("{TAB}")
+        elif char == "{":
+            out.append("{{}")
+        elif char == "}":
+            out.append("{}}")
+        elif char in "+^%()~":
+            out.append("{" + char + "}")
+        else:
+            out.append(char)
+    return "".join(out)
+
+
+def _type_text_with_input(window: Any, control: Any | None, text: str, replace: bool, submit: bool) -> dict[str, Any]:
+    """Type through the keyboard so applications observe real edit input rather than a UIA value write.
+
+    Some hosted editors accept Value.SetValue visually without marking their document model modified; keyboard
+    input is slower but is the operation a GUI user actually performs and keeps dirty/save state truthful.
+    """
+    target = control if control is not None else window
+    sequence = _type_keys_literal(text)
+    try:
+        if control is not None:
+            try:
+                control.set_focus()
+            except Exception:
+                pass
+        else:
+            try:
+                window.set_focus()
+            except Exception:
+                pass
+        if replace:
+            target.type_keys("^a", pause=0.005, with_spaces=True, with_tabs=True)
+        elif control is not None:
+            target.type_keys("^{END}", pause=0.005, with_spaces=True, with_tabs=True)
+        if sequence:
+            target.type_keys(sequence, pause=0.005, with_spaces=True, with_tabs=True)
+        if submit:
+            target.type_keys("{ENTER}", pause=0.005, with_spaces=True, with_tabs=True)
+    except Exception as exc:
+        raise AdapterError("action_failed", str(exc)) from exc
+    return {"method": "SendInput keyboard text"}
+
+
 def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any], element: Element | None = None, target_control: Any | None = None) -> dict[str, Any]:
     """Dispatch one validated action through UIA control patterns on duck-typed pywinauto wrappers."""
     op = str(action.get("op", ""))
@@ -577,23 +628,26 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
         return _perform_uia_drag(control, target_control)
 
     if op == "type":
-        if control is None:
-            raise AdapterError("invalid_argument", "type requires a node reference")
         text = str(action.get("text", ""))
         if element is not None and element.role == "slider":
+            if control is None:
+                raise AdapterError("invalid_argument", "type requires a node reference")
             try:
                 value = float(text)
             except ValueError as exc:
                 raise AdapterError("invalid_argument", "a slider value must be numeric") from exc
             _pattern(control, "iface_range_value").SetValue(value)
             return {"method": "RangeValue.SetValue"}
-        iface = _pattern(control, "iface_value")
-        if bool(getattr(iface, "CurrentIsReadOnly", False)):
-            raise AdapterError("disabled", "the target value is read-only")
-        if not action.get("replace", True):
-            text = str(getattr(iface, "CurrentValue", "")) + text
-        iface.SetValue(text)
-        return {"method": "Value.SetValue"}
+        if control is not None:
+            try:
+                iface = control.iface_value
+                if bool(getattr(iface, "CurrentIsReadOnly", False)):
+                    raise AdapterError("disabled", "the target value is read-only")
+            except AdapterError:
+                raise
+            except Exception:
+                pass
+        return _type_text_with_input(window, control, text, bool(action.get("replace", True)), bool(action.get("submit", False)))
 
     if op == "select":
         if control is None:
