@@ -604,7 +604,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 spec = dict(spec)
                 spec["ref"] = ref_for_element(state, target_element)
                 spec["re_resolved"] = True
-        elif spec["op"] in REF_ACTION_KEYS and spec["op"] != "type":
+        elif spec["op"] in REF_ACTION_KEYS and not (spec["op"] == "type" and isinstance(adapter, DesktopAdapter)):
             raise ServerError("invalid_argument", f"{spec['op']} requires a ref")
         return spec, node, resolution
 
@@ -730,9 +730,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         use_cache: bool = True,
     ):
         state = self._state(surface)
-        spec = normalise_action(action)
-        self._validate_revision_type(revision)
         adapter = self._adapter(state)
+        spec = normalise_action(action, allow_focused_type=isinstance(adapter, DesktopAdapter))
+        self._validate_revision_type(revision)
         cached_node = self._cached_action_node(state, adapter, spec, revision) if use_cache else None
         if cached_node is not None and state.page is not None:
             before_page = state.page
@@ -1102,7 +1102,36 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 "invalid_argument",
                 "row-scoped shorthand is not supported in action batches; use a ref from a snapshot for each target",
             )
-        clean = normalise_action({key: value for key, value in raw.items() if key not in {"surface", "revision"}})
+        payload = {key: value for key, value in raw.items() if key not in {"surface", "revision"}}
+        surface_id = revision = None
+        try:
+            clean = normalise_action(payload)
+        except ServerError as validation_error:
+            # Validation precedes routing on the public web contract. Ref-less type is the one desktop-only
+            # exception, and only when the missing ref is the sole schema violation; every other batch error
+            # keeps origin/main's exact validation-first behavior.
+            probe = dict(payload)
+            probe["ref"] = "__batch_ref_probe__"
+            try:
+                probe_clean = normalise_action(probe)
+            except ServerError:
+                raise validation_error
+            if probe_clean.get("op") != "type" or "ref" in payload:
+                raise validation_error
+            routed_raw = dict(payload)
+            for key in ("surface", "revision"):
+                if raw.get(key) is not None:
+                    routed_raw[key] = raw[key]
+            if routed_raw.get("surface") is None and pinned_surface is not None:
+                routed_raw["surface"] = pinned_surface
+            try:
+                _payload, surface_id, revision = self._action_target(routed_raw)
+            except ServerError:
+                raise validation_error
+            state = self._state(surface_id)
+            if not isinstance(self._adapter(state), DesktopAdapter):
+                raise validation_error
+            clean = normalise_action(payload, allow_focused_type=True)
         if clean.get("app") or clean.get("target_app"):
             raise ServerError(
                 "invalid_argument",
@@ -1126,7 +1155,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 routed["surface"] = field_surface
             elif pinned_surface is not None:
                 routed["surface"] = pinned_surface
-        _payload, surface_id, revision = self._action_target(routed)
+        if surface_id is None or revision is None:
+            _payload, surface_id, revision = self._action_target(routed)
         if pinned_surface is not None and surface_id != pinned_surface:
             raise ServerError(
                 "wrong_surface",

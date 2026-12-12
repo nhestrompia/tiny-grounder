@@ -18,7 +18,7 @@ ALIAS_OPERATION_KEYS = {"input", "press"}
 # The public discriminated union. Host-only safety modifiers are explicit rather than invisible pass-throughs.
 ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "click": {"ref": (str,)},
-    "type": {"text": (str,)},
+    "type": {"ref": (str,), "text": (str,)},
     "fill": {"fields": (list,)},
     "select_option": {"ref": (str,), "values": (list,)},
     "set_checked": {"ref": (str,), "checked": (bool,)},
@@ -34,7 +34,7 @@ ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
 }
 
 ACTION_OPTIONAL_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
-    "type": {"ref": (str,), "replace": (bool,), "submit": (bool,)},
+    "type": {"replace": (bool,), "submit": (bool,)},
     "focus": {"ref": (str,)},
     "key": {"ref": (str,)},
     "scroll": {"ref": (str,), "direction": (str,), "pages": (int, float)},
@@ -218,7 +218,7 @@ def _normalise_aliases(out: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _validate_typed_fields(out: dict[str, Any]) -> None:
+def _validate_typed_fields(out: dict[str, Any], allow_focused_type: bool = False) -> None:
     op = out["op"]
     required = ACTION_SCHEMA[op]
     optional = ACTION_OPTIONAL_SCHEMA.get(op, {})
@@ -229,6 +229,8 @@ def _validate_typed_fields(out: dict[str, Any]) -> None:
         raise _invalid(f"unexpected key action.{key} for operation {op!r}", op)
     for key, types in required.items():
         if key not in out:
+            if allow_focused_type and op == "type" and key == "ref":
+                continue
             raise _invalid(f"missing required field action.{key} ({_type_name(types)})", op)
     for key, types in {**required, **optional, **HOST_SAFETY_KEYS}.items():
         if key not in out:
@@ -262,12 +264,11 @@ def _validate_fill_fields(out: dict[str, Any]) -> None:
             raise _invalid(f"unexpected key action.fields[{index}].{unexpected[0]}", "fill")
 
 
-def _validate_semantics(out: dict[str, Any]) -> None:
+def _validate_semantics(out: dict[str, Any], allow_focused_type: bool = False) -> None:
     op = out["op"]
-    if op in REF_ACTION_KEYS and op != "type" and not str(out.get("ref") or "").strip():
-        raise _invalid(f"field action.ref must be a non-empty reference for {op}", op)
-    if op == "type" and "ref" in out and not str(out.get("ref") or "").strip():
-        raise _invalid("field action.ref must be a non-empty reference", op)
+    if op in REF_ACTION_KEYS and not str(out.get("ref") or "").strip():
+        if not (allow_focused_type and op == "type" and "ref" not in out):
+            raise _invalid(f"field action.ref must be a non-empty reference for {op}", op)
     if op in {"focus", "key"} and "ref" in out and not str(out.get("ref") or "").strip():
         raise _invalid("field action.ref must be a non-empty reference", op)
     if op == "select_option":
@@ -310,7 +311,7 @@ def action_alternatives(op: str, state: dict[str, Any] | None = None) -> list[di
         return [{"op": "click", "ref": "<same ref>", "then": "type into the focused editable control"}]
     return [{"op": "snapshot", "why": "inspect fresh target identity and non-default operation hints before choosing a different control"}]
 
-def normalise_action(action: dict[str, Any]) -> dict[str, Any]:
+def normalise_action(action: dict[str, Any], *, allow_focused_type: bool = False) -> dict[str, Any]:
     """Return the canonical typed action or reject it before any dispatch can occur.
 
     Validation is fail-closed: unknown operations, missing required fields and unexpected keys all produce a
@@ -321,6 +322,6 @@ def normalise_action(action: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(action, dict):
         raise ServerError("invalid_argument", "action must be a tagged object")
     out = _normalise_aliases(_compatibility_normalise(action))
-    _validate_typed_fields(out)
-    _validate_semantics(out)
+    _validate_typed_fields(out, allow_focused_type=allow_focused_type)
+    _validate_semantics(out, allow_focused_type=allow_focused_type)
     return out

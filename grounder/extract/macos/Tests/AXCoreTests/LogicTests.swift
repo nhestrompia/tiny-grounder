@@ -72,6 +72,17 @@ final class LogicTests: XCTestCase {
         XCTAssertFalse(isVisible([500, 350, 0, 30], window: window))
     }
 
+    func testSheetFramesContributeToVisibilityAndUnionBounds() {
+        let window = [100.0, 100.0, 400.0, 300.0]
+        let sheet = [50.0, 130.0, 600.0, 360.0]
+        let sheetOnlyControl = [510.0, 430.0, 80.0, 28.0]
+        XCTAssertFalse(isVisible(sheetOnlyControl, window: window))
+        XCTAssertTrue(isVisibleInFrames(sheetOnlyControl, frames: [window, sheet]))
+        XCTAssertEqual(unionRects([window, sheet]), [50.0, 100.0, 600.0, 390.0])
+        XCTAssertEqual(unionRects([window]), window)
+        XCTAssertEqual(unionRects([]), [])
+    }
+
     func testDumpJSONUsesRecordFieldNames() throws {
         let el = DumpElement(id: 1, role: "button", text: "OK", context: "", tag: "AXButton", box: [0, 0, 1, 1],
                              absBox: [1, 2, 3, 4], inViewport: true, enabled: true)

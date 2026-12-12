@@ -14,6 +14,7 @@ struct ActionSpec {
     var text = ""
     var replace = true
     var submit = false
+    var values: [String] = []
     var checked: Bool?
     var expanded: Bool?
     var path = ""
@@ -86,6 +87,7 @@ func parseOptions(_ args: [String]) throws -> Options {
         case "--text": opts.action?.text = try value()
         case "--replace": opts.action?.replace = parseBool(try value(), fallback: true)
         case "--submit": opts.action?.submit = parseBool(try value(), fallback: false)
+        case "--value": opts.action?.values.append(try value())
         case "--checked": opts.action?.checked = parseBool(try value(), fallback: false)
         case "--expanded": opts.action?.expanded = parseBool(try value(), fallback: false)
         case "--path": opts.action?.path = try value()
@@ -578,8 +580,26 @@ func elementStateValue(_ attrs: AXAttributes, element el: AXUIElement, axRole: S
     return nil
 }
 
+func attachedSheets(_ window: AXUIElement) -> [AXUIElement] {
+    axElements(window, "AXSheets")
+}
+
+func interactionBounds(windowFrame: [Double], sheets: [AXUIElement]) -> [Double] {
+    unionRects([windowFrame] + sheets.compactMap { frame($0) })
+}
+
+func isAttachedSheet(_ candidate: AXUIElement, of window: AXUIElement) -> Bool {
+    attachedSheets(window).contains { CFEqual($0, candidate) }
+}
+
+func focusedOnWindowOrAttachedSheet(app: AXUIElement, window: AXUIElement) -> Bool {
+    guard let focused = axElement(app, kAXFocusedWindowAttribute) else { return false }
+    return CFEqual(focused, window) || isAttachedSheet(focused, of: window)
+}
+
 struct Walker {
     let window: [Double]
+    let visibilityFrames: [[Double]]
     let windowTitle: String
     let opts: Options
     let deadline: Date
@@ -669,7 +689,7 @@ struct Walker {
         var card = false
         var collectionRow = false
         if !isKept(axRole: axRole, actions: acts), inCollection, !insideCard,
-           let rect = attrs.frame(), isVisible(rect, window: window) {
+           let rect = attrs.frame(), isVisibleInFrames(rect, frames: visibilityFrames) {
             let rowText = attrs.string(kAXDescriptionAttribute) ?? rowStaticTextWalking(attrs, element: el) ?? attrs.string(kAXTitleAttribute) ?? (secureRole ? nil : valueMergedAttrs(el, base: attrs, secure: false).valueString(kAXValueAttribute)) ?? ""
             collectionRow = isCollectionRow(axRole: axRole, inCollection: inCollection, text: rowText, rect: rect)
             if cardRoles.contains(axRole) {
@@ -679,7 +699,7 @@ struct Walker {
         }
         if card || collectionRow || isKept(axRole: axRole, actions: acts),
            let role = (card || collectionRow) ? "other" : mapRole(axRole, parentRole: parentRole, actions: acts),
-           let rect = attrs.frame(), isVisible(rect, window: window) {
+           let rect = attrs.frame(), isVisibleInFrames(rect, frames: visibilityFrames) {
             let secure = secureRole
             // Fetch AXValue only here, only for non-secure elements: non-kept nodes never pay for it
             // and secure fields never expose a value to this process.
@@ -1152,6 +1172,10 @@ func typeFocusedText(_ spec: ActionSpec, app: AXUIElement, pid: pid_t) throws ->
     if isSecureText(focused) {
         throw RequestError(message: "password_refused: secure text fields are never written through this adapter", code: 6, preDispatch: true)
     }
+    let focusedRole = string(focused, kAXRoleAttribute) ?? ""
+    guard ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(focusedRole) else {
+        throw RequestError(message: "invalid_argument: ref-less type needs a focused editable text element", code: 4, preDispatch: true)
+    }
     guard activateAndWait(pid: pid) else {
         throw RequestError(message: "action_failed: the target application did not become frontmost for keyboard input", code: 6)
     }
@@ -1195,6 +1219,98 @@ func typeText(_ spec: ActionSpec, element: AXUIElement, pid: pid_t) throws -> St
     postUnicodeText(spec.text, to: pid)
     try submitTextInput(spec, element: element, pid: pid)
     return spec.submit ? "keyboard+return" : "keyboard"
+}
+
+func normalisedOptionTitle(_ text: String) -> String {
+    collapse(text, limit: maxValueChars).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+}
+
+func menuItemsInside(_ element: AXUIElement, depth: Int = 0) -> [AXUIElement] {
+    guard depth <= 5 else { return [] }
+    var out: [AXUIElement] = []
+    for child in children(element) {
+        let role = string(child, kAXRoleAttribute) ?? ""
+        if isMenuItem(child) { out.append(child) }
+        if role == "AXMenu" || isMenuItem(child) {
+            out.append(contentsOf: menuItemsInside(child, depth: depth + 1))
+        }
+    }
+    return out
+}
+
+func popupOptionMatches(_ element: AXUIElement, desired: [String]) -> [String] {
+    menuItemsInside(element).compactMap { item in
+        let title = menuTitle(item)
+        return desired.contains { normalisedOptionTitle($0) == normalisedOptionTitle(title) } ? title : nil
+    }
+}
+
+func popupStateMatches(_ element: AXUIElement, desired: [String]) -> Bool {
+    guard let current = elementStateValue(element, axRole: string(element, kAXRoleAttribute) ?? "", secure: false) else { return false }
+    let normalised = normalisedOptionTitle(current)
+    return desired.contains { normalisedOptionTitle($0) == normalised }
+}
+
+func waitForPopupState(_ element: AXUIElement, desired: [String], timeout: TimeInterval = 0.8) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        if popupStateMatches(element, desired: desired) { return true }
+        Thread.sleep(forTimeInterval: 0.04)
+    }
+    return popupStateMatches(element, desired: desired)
+}
+
+/// Choose one exact option in a native popup/combo button. AX menu items often exist only while the popup
+/// is open, so direct selection is attempted first and the popup is then opened generically for a retry.
+func selectPopupOption(_ spec: ActionSpec, element: AXUIElement, pid: pid_t) throws -> String {
+    let role = string(element, kAXRoleAttribute) ?? ""
+    guard ["AXPopUpButton", "AXComboBox", "AXMenuButton"].contains(role) else {
+        throw RequestError(message: "unsupported: select_option on AX targets a native popup or combo button", code: 4)
+    }
+    let desired = spec.values.map { collapse($0, limit: maxValueChars) }.filter { !$0.isEmpty }
+    guard !desired.isEmpty else {
+        throw RequestError(message: "invalid_argument: select_option requires at least one non-empty value", code: 4)
+    }
+    if popupStateMatches(element, desired: desired) { return "already-set" }
+
+    func matchingItem() -> AXUIElement? {
+        let items = menuItemsInside(element)
+        for value in desired {
+            let wanted = normalisedOptionTitle(value)
+            if let item = items.first(where: { normalisedOptionTitle(menuTitle($0)) == wanted }) {
+                return item
+            }
+        }
+        return nil
+    }
+
+    if let item = matchingItem(), bool(item, kAXEnabledAttribute) != false {
+        let picked = performAXAction(item, "AXPick")
+        if picked && waitForPopupState(element, desired: desired, timeout: 0.25) { return "AXPick popup option" }
+        if performAXAction(item, "AXPress"), waitForPopupState(element, desired: desired, timeout: 0.4) {
+            return "AXPress popup option"
+        }
+    }
+
+    guard activateAndWait(pid: pid) else {
+        throw RequestError(message: "action_failed: the target application did not become frontmost for popup selection", code: 6)
+    }
+    if !performAXAction(element, "AXPress") { _ = performAXAction(element, "AXShowMenu") }
+    Thread.sleep(forTimeInterval: 0.08)
+    guard let item = matchingItem() else {
+        let available = menuItemsInside(element).map { menuTitle($0) }.filter { !$0.isEmpty }.prefix(8).joined(separator: ", ")
+        let suffix = available.isEmpty ? "" : "; available options include: \(available)"
+        throw RequestError(message: "not_found: no popup option exactly matches the requested value\(suffix)", code: 4)
+    }
+    if bool(item, kAXEnabledAttribute) == false {
+        throw RequestError(message: "disabled: the matching popup option is disabled", code: 6)
+    }
+    let picked = performAXAction(item, "AXPick")
+    if picked && waitForPopupState(element, desired: desired, timeout: 0.25) { return "AXPick popup option" }
+    if performAXAction(item, "AXPress"), waitForPopupState(element, desired: desired, timeout: 0.4) {
+        return "AXPress popup option"
+    }
+    throw RequestError(message: "action_failed: the popup option did not become selected", code: 6)
 }
 
 func selectElement(_ element: AXUIElement) throws -> String {
@@ -1357,6 +1473,7 @@ struct VisualWindow: Encodable {
     let pid: pid_t
     let window_id: CGWindowID
     let bounds: [Double]
+    let surface_bounds: [Double]
     let crop: [Double]?
 }
 
@@ -1396,6 +1513,17 @@ func onScreenWindows() -> [OnScreenWindow] {
     return out
 }
 
+func cgWindowIDsMatching(forPID pid: pid_t, axBounds: [Double], requireLayerZero: Bool) -> [CGWindowID] {
+    guard axBounds.count == 4 else { return [] }
+    return onScreenWindows().filter { candidate in
+        candidate.pid == pid && (!requireLayerZero || candidate.layer == 0) && candidate.layer >= 0
+            && abs(Double(candidate.rect.origin.x) - axBounds[0]) <= 2
+            && abs(Double(candidate.rect.origin.y) - axBounds[1]) <= 2
+            && abs(Double(candidate.rect.width) - axBounds[2]) <= 2
+            && abs(Double(candidate.rect.height) - axBounds[3]) <= 2
+    }.map(\.id)
+}
+
 /// The CG window id backing one AX window: the unique on-screen layer-0 window of the same process whose
 /// bounds match the AX frame within 2pt. Ambiguity or absence fails closed — capture or coordinate input
 /// must never silently bind to a sibling window.
@@ -1403,17 +1531,24 @@ func cgWindowID(forPID pid: pid_t, axBounds: [Double]) throws -> CGWindowID {
     guard axBounds.count == 4 else {
         throw RequestError(message: "invalid_bounds: the AX window frame is missing", code: 5)
     }
-    let matches = onScreenWindows().filter { candidate in
-        candidate.pid == pid && candidate.layer == 0
-            && abs(Double(candidate.rect.origin.x) - axBounds[0]) <= 2
-            && abs(Double(candidate.rect.origin.y) - axBounds[1]) <= 2
-            && abs(Double(candidate.rect.width) - axBounds[2]) <= 2
-            && abs(Double(candidate.rect.height) - axBounds[3]) <= 2
-    }
+    let matches = cgWindowIDsMatching(forPID: pid, axBounds: axBounds, requireLayerZero: true)
     guard matches.count == 1, let match = matches.first else {
         throw RequestError(message: "invalid_bounds: no unique on-screen window matches the AX window frame", code: 5)
     }
-    return match.id
+    return match
+}
+
+/// Attached sheets are part of the same logical interaction surface. They often have their own window-server
+/// id even though `screencapture -l` composites them with the owner, so exact same-process geometry may
+/// whitelist them for coordinate input. Ambiguous or absent matches simply do not widen the allowance.
+func attachedSheetWindowIDs(forPID pid: pid_t, sheets: [AXUIElement]) -> Set<CGWindowID> {
+    var out = Set<CGWindowID>()
+    for sheet in sheets {
+        guard let sheetFrame = frame(sheet) else { continue }
+        let matches = cgWindowIDsMatching(forPID: pid, axBounds: sheetFrame, requireLayerZero: false)
+        if matches.count == 1, let id = matches.first { out.insert(id) }
+    }
+    return out
 }
 
 /// One validated coordinate click inside the captured window. Every binding check compares against the
@@ -1423,7 +1558,12 @@ func clickAtPoint(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, win
     guard let x = spec.x, let y = spec.y, x.isFinite, y.isFinite else {
         throw RequestError(message: "invalid_bounds: click-at requires finite --x and --y", code: 4)
     }
-    guard x >= 0, y >= 0, x < windowRect[2], y < windowRect[3] else {
+    let sheets = attachedSheets(window)
+    let surfaceBounds = interactionBounds(windowFrame: windowRect, sheets: sheets)
+    guard surfaceBounds.count == 4 else {
+        throw RequestError(message: "invalid_bounds: the captured interaction surface has no frame", code: 5)
+    }
+    guard x >= 0, y >= 0, x < surfaceBounds[2], y < surfaceBounds[3] else {
         throw RequestError(message: "invalid_bounds: coordinates (\(x), \(y)) are outside the captured window", code: 4)
     }
     guard let expectedPid = spec.expectedPid, expectedPid == pid else {
@@ -1433,26 +1573,28 @@ func clickAtPoint(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, win
         throw RequestError(message: "invalid_argument: click-at requires --expected-window-id from a fresh screenshot", code: 4)
     }
     guard spec.expectedWindowBounds.count == 4,
-          zip(spec.expectedWindowBounds, windowRect).allSatisfy({ abs($0 - $1) <= 0.5 }) else {
+          zip(spec.expectedWindowBounds, surfaceBounds).allSatisfy({ abs($0 - $1) <= 0.5 }) else {
         throw RequestError(message: "invalid_bounds: the window moved or resized since the screenshot was captured", code: 5)
     }
     guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
         throw RequestError(message: "unavailable: the captured window's application is not frontmost", code: 3)
     }
-    guard let focused = axElement(app, kAXFocusedWindowAttribute), CFEqual(focused, window) else {
+    guard focusedOnWindowOrAttachedSheet(app: app, window: window) else {
         throw RequestError(message: "unavailable: the captured window is no longer the focused window", code: 3)
     }
     let windowId = try cgWindowID(forPID: pid, axBounds: windowRect)
     guard windowId == expectedId else {
         throw RequestError(message: "stale_ref: the on-screen window changed since the screenshot was captured", code: 5)
     }
-    let point = CGPoint(x: windowRect[0] + x, y: windowRect[1] + y)
+    let point = CGPoint(x: surfaceBounds[0] + x, y: surfaceBounds[1] + y)
     // CGWindowListCopyWindowInfo is ordered front-to-back: the first window covering the target pixel
     // must be the captured one, otherwise the click would land on whatever occludes it.
     let covering = onScreenWindows().filter {
         $0.layer >= 0 && $0.rect.contains(point) && !isTransparentFullScreenSystemOverlay($0)
     }
-    guard covering.first?.id == windowId else {
+    var allowedWindowIDs = attachedSheetWindowIDs(forPID: pid, sheets: sheets)
+    allowedWindowIDs.insert(windowId)
+    guard let coveringId = covering.first?.id, allowedWindowIDs.contains(coveringId) else {
         throw RequestError(message: "invalid_bounds: the target pixel is covered by another window", code: 5)
     }
     guard let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
@@ -1479,6 +1621,11 @@ func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIEl
         guard let element else { throw RequestError(message: "invalid_argument: press requires --node", code: 4) }
         if performAXAction(element, "AXPress") { return ("AXPress", true) }
         if performAXAction(element, "AXConfirm") { return ("AXConfirm", true) }
+        // Editable native controls commonly expose focus and value mutation but no AXPress. A semantic
+        // click on one means "put the caret here", so focus it rather than forcing coordinate guessing.
+        if editableRoles.contains(string(element, kAXRoleAttribute) ?? "") {
+            return (try focusTarget(window: window, element: element, pid: pid), true)
+        }
         throw RequestError(message: "not_actionable: the element does not support AXPress", code: 6)
     case "type":
         guard let element else { return (try typeFocusedText(spec, app: app, pid: pid), false) }
@@ -1486,6 +1633,9 @@ func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIEl
     case "select":
         guard let element else { throw RequestError(message: "invalid_argument: select requires --node", code: 4) }
         return (try selectElement(element), true)
+    case "select-option":
+        guard let element else { throw RequestError(message: "invalid_argument: select_option requires --node", code: 4) }
+        return (try selectPopupOption(spec, element: element, pid: pid), true)
     case "set-checked":
         guard let element else { throw RequestError(message: "invalid_argument: set_checked requires --node", code: 4) }
         return (try setChecked(spec, element: element), true)
@@ -1629,7 +1779,9 @@ func runRequest(_ args: [String], cache: ActionElementCache) throws -> RequestOu
         throw RequestError(message: "unavailable: could not bind the target window", code: 3)
     }
 
-    var walker = Walker(window: windowFrame, windowTitle: title, opts: opts, deadline: Date().addingTimeInterval(opts.timeout))
+    let sheets = attachedSheets(window)
+    let surfaceFrames = [windowFrame] + sheets.compactMap { frame($0) }
+    var walker = Walker(window: windowFrame, visibilityFrames: surfaceFrames, windowTitle: title, opts: opts, deadline: Date().addingTimeInterval(opts.timeout))
     walker.windowElement = window
     if !cacheHit {
         if let action = opts.action, !action.node.isEmpty, let index = nodeIndex(action.node), index >= 0 {
@@ -1643,6 +1795,12 @@ func runRequest(_ args: [String], cache: ActionElementCache) throws -> RequestOu
         }
         if opts.action == nil || opts.action?.node.isEmpty == false {
             walker.visit(window, parentRole: nil, groupTitle: "", siblings: [], depth: 0)
+            // Save/open panels are attached sheets, not independent application windows. They can be wider
+            // than their owner and are not always present in the owner's AXChildren, so traverse them as
+            // additional roots of the same interaction surface rather than clipping their controls away.
+            for sheet in sheets {
+                walker.visit(sheet, parentRole: nil, groupTitle: "", siblings: [], depth: 0)
+            }
         }
     }
     let encoder = JSONEncoder()
@@ -1673,7 +1831,8 @@ func runRequest(_ args: [String], cache: ActionElementCache) throws -> RequestOu
             crop = elementFrame
         }
         let windowId = try cgWindowID(forPID: pid, axBounds: windowFrame)
-        var output = RequestOutput(data: try encoder.encode(VisualWindow(pid: pid, window_id: windowId, bounds: windowFrame, crop: crop)))
+        let surfaceBounds = interactionBounds(windowFrame: windowFrame, sheets: attachedSheets(window))
+        var output = RequestOutput(data: try encoder.encode(VisualWindow(pid: pid, window_id: windowId, bounds: windowFrame, surface_bounds: surfaceBounds, crop: crop)))
         output.cacheHit = cacheHit
         return output
     }

@@ -14,10 +14,9 @@ FORBIDDEN_TOOL_PATTERNS = [
     r"(?i)(^|[_-])(file|filesystem|fs)([_-]|$)|read_file|write_file",
     r"(?i)javascript|evaluate_script|browser_eval|cdp|devtools|(^|[_-])browser([_-]|$)|web_search|(^|[_-])scrape([_-]|$)",
     r"(?i)(^|[_-])script([_-]|$)|run_script",
-    r"(?i)(^|[_-])(process|registry|notification|permission|permissions)([_-]|$)",
+    r"(?i)(^|[_-])(process|registry|permission|permissions)([_-]|$)",
     r"(?i)system_info|systeminfo|os_version|macos_version|defaults_read|(^|[_-])plist([_-]|$)|(^|[_-])sqlite([_-]|$)|(^|[_-])database([_-]|$)",
     r"(?i)clipboard|pasteboard",
-    r"(?i)(^|[_-])batch([_-]|$)",
 ]
 
 
@@ -36,7 +35,7 @@ class ToolSpec:
 
 TINY_COMMAND = (
     'cd "$HOME/tg" && .venv/bin/python -m grounder_tool.server.mcp_app '
-    '--desktop-only --profile small --allow-actions --allow-desktop-click-at'
+    '--desktop-only --allow-actions'
 )
 
 TOOLS = {
@@ -55,9 +54,10 @@ TOOLS = {
         ],
         launch=["sh", "-c", TINY_COMMAND],
         enforcement=(
-            "The server runs --profile small, so the sandboxed JavaScript run tool is absent. The desktop adapter "
-            "exposes GUI observation/input only. The benchmark MCP proxy also hides shell/file/script/clipboard/browser "
-            "tool names and records any guessed call as a policy violation."
+            "The server uses the default full profile, including the QuickJS run tool: that sandbox has no host "
+            "filesystem, network, process, shell or AppleScript capability, so it is not an escape hatch. Only "
+            "--desktop-only and --allow-actions are added for this desktop benchmark. The proxy also hides "
+            "shell/file/script/clipboard/browser tool names and records any guessed call as a policy violation."
         ),
     ),
     "cua-driver": ToolSpec(
@@ -77,13 +77,13 @@ TOOLS = {
         launch=["sh", "-c", '"/Applications/CuaDriver.app/Contents/MacOS/cua-driver" mcp'],
         argument_denies=(("launch_app", ("additional_arguments", "urls", "webkit_inspector_port")),),
         forbidden_patterns=tuple(FORBIDDEN_TOOL_PATTERNS) + (
-            r"(?i)(^|[_-])page([_-]|$)", r"(?i)recording|trajectory|install_|check_for_update|get_guide|set_config|kill_app|agent_display",
+            r"(?i)(^|[_-])page([_-]|$)", r"(?i)recording|trajectory|install_|check_for_update|set_config|kill_app|agent_display",
         ),
         enforcement=(
             "Launch stock `cua-driver mcp`; it has no benchmark-owned host shell. The proxy hides and refuses "
             "shell/terminal/exec, AppleScript, file-system, clipboard and browser/evaluate tool names. launch_app remains "
-            "for GUI apps, but urls, additional argv and WebKit inspector arguments are refused; any use or guessed "
-            "invocation is recorded as a policy failure."
+            "for GUI apps, but urls, additional argv and WebKit inspector arguments are refused; display-space creation "
+            "is treated as desktop administration. Any use or guessed invocation is recorded as a policy failure."
         ),
     ),
     "peekaboo": ToolSpec(
@@ -101,18 +101,19 @@ TOOLS = {
             "Accessibility and Screen Recording grants; no model provider key for the raw MCP tools",
         ],
         launch=["sh", "-c", '"$HOME/.local/bin/peekaboo" mcp serve --transport stdio --allow-foreground'],
-        argument_denies=(("image", ("question", "model", "provider", "path")), ("see", ("path",)), ("app", ("open", "openTargets"))),
+        argument_denies=(("image", ("question", "model", "provider", "path")), ("see", ("path",)), ("app", ("open", "openTargets")), ("capture", ("input", "output_dir", "video_out"))),
         forbidden_patterns=tuple(FORBIDDEN_TOOL_PATTERNS) + (
             r"(?i)(^|[_-])agent([_-]|$)", r"(?i)(^|[_-])analyze([_-]|$)",
-            r"(?i)(^|[_-])(capture|paste|permissions)([_-]|$)",
+            r"(?i)(^|[_-])(paste|permissions)([_-]|$)",
         ),
         enforcement=(
             "Expose the raw `peekaboo mcp` native UI tools, not `peekaboo agent` or `analyze` (they would use a second "
             "model/agent). The screenshot `image`/`see` tools stay visible, but question/model/provider/path arguments are "
             "refused so they cannot become second-model analysis or agent-chosen file operations; `app` cannot "
             "launch caller-chosen documents or URLs. `--allow-foreground` "
-            "is required because the benchmark tasks operate the foreground GUI. The proxy hides/refuses "
-            "shell/file/script/clipboard/browser escape hatches and counts attempts as failures."
+            "is required because the benchmark tasks operate the foreground GUI. capture remains visible as bounded "
+            "screen/window observation, but video-file input and caller-chosen output paths are refused. The proxy "
+            "hides/refuses shell/file/script/clipboard/browser escape hatches and counts attempts as failures."
         ),
     ),
     "agent-desktop": ToolSpec(
@@ -130,13 +131,14 @@ TOOLS = {
         ],
         launch=["sh", "-c", '"$HOME/.local/bin/agent-desktop" mcp --headed'],
         argument_denies=(("desktop_launch", ("args", "cdp", "cwd", "env")), ("desktop_screenshot", ("output_path",))),
-        forbidden_patterns=tuple(FORBIDDEN_TOOL_PATTERNS) + (r"(?i)sandbox|skills|trace", r"(?i)^desktop_(session|cursor_overlay)", r"(?i)^desktop_(status|version)"),
+        forbidden_patterns=tuple(FORBIDDEN_TOOL_PATTERNS) + (r"(?i)sandbox|skills|trace", r"(?i)^desktop_session"),
         enforcement=(
             "Run stock `agent-desktop mcp --headed` so physical GUI input is available. Its broad command inventory is "
             "constrained by the benchmark proxy: desktop_launch stays visible for already-installed apps, but executable "
             "argv/env/cwd/CDP arguments are refused; desktop_screenshot cannot choose an output path; sandbox, trace, "
-            "skills, session/cursor-overlay, shell/file/script/clipboard/browser/evaluate commands are hidden and "
-            "pre-dispatch refusals count as policy failures."
+            "skills, file-writing session, shell/file/script/clipboard/browser/evaluate commands are hidden and "
+            "pre-dispatch refusals count as policy failures. Status/version, notification and cursor-overlay controls "
+            "remain visible because they are ordinary read-only or GUI capabilities, not escape hatches."
         ),
     ),
     "computer-use-mcp": ToolSpec(

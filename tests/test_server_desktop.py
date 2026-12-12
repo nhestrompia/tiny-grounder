@@ -484,3 +484,13 @@ def test_pre_dispatch_error_with_flag_surfaces_dispatched_false():
     assert acted["error"]["code"] == "stale_ref"
     assert acted["error"]["recovery"]["dispatched"] is False
     core.close()
+
+
+def test_ax_adapter_exposes_native_select_option_and_capture_bounds_use_sheet_union():
+    from grounder_tool.server.ax import capture_bounds
+
+    adapter = AXAdapter(opener=lambda app: None, dumper=lambda *, app: fixture_page(), open_timeout=0.1)
+    assert adapter.capabilities["select_option"] is True
+    assert capture_bounds({"bounds": [100, 100, 400, 300], "surface_bounds": [50, 100, 600, 390]}) == [50.0, 100.0, 600.0, 390.0]
+    assert capture_bounds({"bounds": [100, 100, 400, 300]}) == [100.0, 100.0, 400.0, 300.0]
+    adapter.close()

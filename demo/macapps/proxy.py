@@ -93,15 +93,26 @@ def nested_escape_names(value: Any, prohibited) -> list[str]:
     """Forbidden tool names nested inside batch/step arguments (for example run_steps steps[].tool).
 
     Only tool-selector or executable-code argument keys are inspected. Ordinary strings such as menu titles
-    ("File", "Format", "Terminal" as document text) are GUI targets, not evidence of an escape hatch.
+    ("File", "Format", "Terminal" as document text) are GUI targets, not evidence of an escape hatch. Some
+    batch tools take their batch as a JSON-encoded string; that string is parsed only when the argument key
+    itself names a batch payload, never when JSON is merely text being typed into a document.
     """
     found: list[str] = []
     if isinstance(value, dict):
         for key, item in value.items():
-            if str(key).lower() in TOOL_SELECTOR_KEYS and isinstance(item, str) and prohibited(item):
+            key_name = str(key).lower()
+            if key_name in TOOL_SELECTOR_KEYS and isinstance(item, str) and prohibited(item):
                 found.append(item)
-            else:
-                found.extend(nested_escape_names(item, prohibited))
+                continue
+            if key_name in BATCH_PAYLOAD_KEYS and isinstance(item, str):
+                try:
+                    decoded = json.loads(item)
+                except (TypeError, json.JSONDecodeError):
+                    decoded = None
+                if isinstance(decoded, (dict, list)):
+                    found.extend(nested_escape_names(decoded, prohibited))
+                    continue
+            found.extend(nested_escape_names(item, prohibited))
     elif isinstance(value, list):
         for item in value:
             found.extend(nested_escape_names(item, prohibited))
@@ -109,6 +120,7 @@ def nested_escape_names(value: Any, prohibited) -> list[str]:
 
 
 TOOL_SELECTOR_KEYS = {"tool", "tool_name", "command", "script", "shell", "executable", "cmd"}
+BATCH_PAYLOAD_KEYS = {"actions", "steps", "commands", "actions_json", "steps_json", "commands_json", "batch", "batch_json"}
 FILE_OUTPUT_ARG_NAMES = {"output", "out", "outputpath", "outputfile", "saveas", "savepath", "filepath", "screenshotoutfile"}
 
 
@@ -329,8 +341,13 @@ class DesktopProxy:
         if not re.search(r"(?i)click|type|press|key|drag|scroll|select|menu|hotkey|act|set_value|perform|run_steps|batch", name):
             return 0
         if isinstance(args, dict):
-            for key in ("actions", "steps"):
+            for key in BATCH_PAYLOAD_KEYS:
                 batch = args.get(key)
+                if isinstance(batch, str):
+                    try:
+                        batch = json.loads(batch)
+                    except (TypeError, json.JSONDecodeError):
+                        batch = None
                 if isinstance(batch, list):
                     return max(1, len(batch))
         return 1

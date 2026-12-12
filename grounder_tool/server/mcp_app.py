@@ -58,9 +58,8 @@ _OMITTED = object()
 DONE_DESCRIPTION = "Finish with result tagged exactly once: {'answered': value}, {'completed': true}, {'blocked': reason}, or {'not_found': reason}. Set check=true to self-check once."
 DONE_COMPAT_DESCRIPTION = "Finish with tagged result. Legacy answer/schema are accepted only for compatibility; non-null answer and result must not conflict."
 ACTION_DESCRIPTION = (
-    "Run one op or a batch of 1-16; batches stop at the first failure or target change. "
-    "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]. "
-    "Desktop type may omit ref."
+    "Run action as one op object or actions as a batch of 1-16; batches stop at the first failure or target change. "
+    "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]."
 )
 ACTION_OPERATIONS = [
     "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
@@ -464,7 +463,7 @@ def build_mcp(
     else:
         tools = [
             (snapshot_, "snapshot", "Capture initial/stale/missing state; open/act receipts are current."),
-            (open_destination, "open", "Open a URL/app/window/path; prefer visible paths over guessed URLs. App target example: {'app':'Notes'}. Optional view applies sort/filter."),
+            (open_destination, "open", "Open a URL/app/window/path; prefer visible paths over guessed URLs. Optional view applies sort/filter."),
             (find_text, "find", "Grep controls/navigation/rows; returns refs/handles and next call. Example: find(text='orders')"),
             (act_inferred_ref, "act", ACTION_DESCRIPTION),
             (read_rows, "read_rows", "Read/filter/sort/aggregate rows or one read-only SELECT. scope='traverse' reads all pages; row_links expose detail hrefs/next_call."),

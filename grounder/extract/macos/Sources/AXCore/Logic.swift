@@ -233,6 +233,26 @@ public func isVisible(_ rect: [Double], window: [Double]) -> Bool {
         && rect[1] < window[1] + window[3] && rect[1] + rect[3] > window[1]
 }
 
+/// True when the rect has area and overlaps any frame in an interaction surface. macOS sheets can be
+/// wider or lower than their owner window even though they are logically part of that window's UI.
+public func isVisibleInFrames(_ rect: [Double], frames: [[Double]]) -> Bool {
+    frames.contains { frame in frame.count == 4 && isVisible(rect, window: frame) }
+}
+
+/// Smallest rectangle containing every valid frame. Invalid entries are ignored; with none the result is empty.
+public func unionRects(_ rects: [[Double]]) -> [Double] {
+    let valid = rects.filter { $0.count == 4 && $0[2] >= 0 && $0[3] >= 0 }
+    guard let first = valid.first else { return [] }
+    var left = first[0], top = first[1], right = first[0] + first[2], bottom = first[1] + first[3]
+    for rect in valid.dropFirst() {
+        left = min(left, rect[0])
+        top = min(top, rect[1])
+        right = max(right, rect[0] + rect[2])
+        bottom = max(bottom, rect[1] + rect[3])
+    }
+    return [left, top, right - left, bottom - top]
+}
+
 // MARK: - cached-action validation decisions
 
 /// Whether an element may use the cached-element fast path at all. Borrowed-label elements (collection

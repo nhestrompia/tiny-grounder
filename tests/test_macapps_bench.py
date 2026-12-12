@@ -80,8 +80,19 @@ def test_nested_batch_escape_detection() -> None:
     assert nested_escape_names(args, prohibited) == ["write_clipboard"]
     assert nested_escape_names({"steps": [{"tool": "click"}]}, prohibited) == []
     assert nested_escape_names({"steps": [{"op": "run", "script": "osascript -e true"}]}, prohibited) == ["osascript -e true"]
+    assert nested_escape_names({"commands_json": json.dumps([{"command": "desktop_sandbox_exec", "args": {}}])}, prohibited) == ["desktop_sandbox_exec"]
+    assert nested_escape_names({"steps": json.dumps([{"tool": "write_clipboard", "args": {"text": "x"}}])}, prohibited) == ["write_clipboard"]
+    assert nested_escape_names({"text": json.dumps({"command": "run_script"})}, prohibited) == []
     assert nested_escape_names({"action": {"op": "menu", "path": ["File", "Save As…"]}}, prohibited) == []
     assert nested_escape_names({"text": "Terminal was the subject"}, prohibited) == []
+
+
+def test_json_encoded_batch_strings_count_as_their_nested_steps() -> None:
+    from demo.macapps.proxy import DesktopProxy
+
+    args = {"commands_json": json.dumps([{"command": "desktop_click", "args": {}}, {"command": "desktop_type", "args": {}}])}
+    assert DesktopProxy.actionish("desktop_batch", args) == 2
+    assert DesktopProxy.actionish("run_steps", {"steps": json.dumps([{"tool": "click"}])}) == 1
 
 
 def test_tool_specs_cover_all_arms_and_pins() -> None:
@@ -149,12 +160,33 @@ def test_calculator_checker_prefers_edit_field_over_last_expression():
 def test_arm_specific_escape_hatches_are_hidden() -> None:
     expectations = {
         "cua-driver": ["page", "browser_click", "clipboard_write", "run_script", "start_recording", "install_extension", "set_config"],
-        "peekaboo": ["agent", "analyze", "browser", "clipboard", "paste", "capture", "permissions"],
-        "agent-desktop": ["desktop_sandbox_exec", "desktop_sandbox_create", "desktop_skills_get", "desktop_trace", "desktop_clipboard_set", "desktop_batch", "desktop_status", "desktop_version", "desktop_session_start", "desktop_cursor_overlay_enable"],
+        "peekaboo": ["agent", "analyze", "browser", "clipboard", "paste", "permissions"],
+        "agent-desktop": ["desktop_sandbox_exec", "desktop_sandbox_create", "desktop_skills_get", "desktop_trace", "desktop_clipboard_set", "desktop_session_start"],
     }
     for arm, names in expectations.items():
         patterns = [re.compile(pattern) for pattern in TOOLS[arm].forbidden_patterns]
         assert all(any(pattern.search(name) for pattern in patterns) for name in names), arm
+
+
+def test_non_escape_metadata_notifications_and_cursor_tools_stay_visible() -> None:
+    agent_patterns = [re.compile(pattern) for pattern in TOOLS["agent-desktop"].forbidden_patterns]
+    for name in ["desktop_status", "desktop_version", "desktop_notification_action", "desktop_dismiss_notification", "desktop_cursor_overlay_enable"]:
+        assert not any(pattern.search(name) for pattern in agent_patterns), name
+    cua_patterns = [re.compile(pattern) for pattern in TOOLS["cua-driver"].forbidden_patterns]
+    assert not any(pattern.search("get_guide") for pattern in cua_patterns)
+
+
+def test_native_batch_and_observation_tools_stay_visible_with_escape_arguments_denied() -> None:
+    agent_patterns = [re.compile(pattern) for pattern in TOOLS["agent-desktop"].forbidden_patterns]
+    assert not any(pattern.search("desktop_batch") for pattern in agent_patterns)
+    peekaboo_patterns = [re.compile(pattern) for pattern in TOOLS["peekaboo"].forbidden_patterns]
+    assert not any(pattern.search("capture") for pattern in peekaboo_patterns)
+    denies = dict(TOOLS["peekaboo"].argument_denies)
+    assert denies["capture"] == ("input", "output_dir", "video_out")
+    assert "--profile small" not in TOOLS["tiny-grounder"].launch[-1]
+    assert "--allow-desktop-click-at" not in TOOLS["tiny-grounder"].launch[-1]
+    assert "--desktop-only" in TOOLS["tiny-grounder"].launch[-1]
+    assert "--allow-actions" in TOOLS["tiny-grounder"].launch[-1]
 
 
 def test_peekaboo_image_stays_visible_but_second_model_and_file_args_are_denied() -> None:

@@ -40,7 +40,7 @@ AX_CAPABILITIES: dict[str, bool] = {
     "ocr": True,
     "click": True,
     "type": True,
-    "select_option": False,
+    "select_option": True,
     "set_checked": True,
     "select": True,
     "expand": True,
@@ -60,7 +60,7 @@ AX_OPEN_POLL_INTERVAL_SECONDS = 0.15
 
 AX_CAPABILITY_NOTES: dict[str, str] = {
     "open_document": "macOS can open documents, but document targets are not yet attributed to one safe window",
-    "select_option": "use select for native rows/items or menu for menu paths; popup option enumeration is not implemented",
+    "select_option": "native popup and combo buttons support exact-value selection",
     "modal_ownership": "axdump does not yet expose modal ownership",
     "click_at": "coordinate input is gated behind the allow_desktop_click_at safety policy",
 }
@@ -88,6 +88,13 @@ def _error_from_axdump(exc: AxdumpError) -> AdapterError:
     if exc.returncode == 3:
         return AdapterError("unavailable", detail)
     return AdapterError("action_failed", detail)
+
+
+def capture_bounds(window_info: dict[str, Any]) -> list[float]:
+    """Bounds of the composited window capture: the owner plus any attached sheet area."""
+    surface = window_info.get("surface_bounds")
+    source = surface if isinstance(surface, list) and len(surface) == 4 else window_info.get("bounds")
+    return [float(v) for v in (source or [])]
 
 
 class AXAdapter(DesktopAdapter):
@@ -448,6 +455,16 @@ class AXAdapter(DesktopAdapter):
             and all(abs(float(a) - float(b)) <= 0.5 for a, b in zip(before.get("bounds") or [], after.get("bounds") or []))
             and len(before.get("bounds") or []) == len(after.get("bounds") or []) == 4
             and before.get("crop") == after.get("crop")
+            and (
+                before.get("surface_bounds") == after.get("surface_bounds")
+                or (
+                    len(before.get("surface_bounds") or []) == len(after.get("surface_bounds") or []) == 4
+                    and all(
+                        abs(float(a) - float(b)) <= 0.5
+                        for a, b in zip(before.get("surface_bounds") or [], after.get("surface_bounds") or [])
+                    )
+                )
+            )
         )
         if not same:
             raise AdapterError("stale_ref", "the window changed while it was being captured")
@@ -461,7 +478,7 @@ class AXAdapter(DesktopAdapter):
             raise AdapterError("invalid_bounds", "the crop element did not produce a window frame")
         window_id = int(before["window_id"])
         pid = int(before["pid"])
-        bounds = [float(v) for v in before["bounds"]]
+        bounds = capture_bounds(before)
         fd, raw_path = tempfile.mkstemp(suffix=".png", prefix="grounder-capture-")
         os.close(fd)
         try:

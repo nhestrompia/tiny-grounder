@@ -73,6 +73,26 @@ def verbose_open_data() -> dict[str, Any]:
     }
 
 
+def canonical_tool_dump(tools) -> str:
+    return json.dumps([
+        {"name": tool.name, "description": tool.description, "inputSchema": tool.inputSchema}
+        for tool in tools
+    ], ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
+
+
+def test_mcp_tool_schema_dump_is_byte_identical_to_main() -> None:
+    from pathlib import Path
+
+    core = make_core()
+    mcp, pool = build_mcp(core, profile="full")
+    try:
+        tools = asyncio.run(mcp.list_tools())
+    finally:
+        pool.shutdown()
+    expected = Path("tests/fixtures/mcp_tool_schema_main.json").read_text(encoding="utf-8")
+    assert canonical_tool_dump(tools) == expected
+
+
 def test_mcp_tools_use_unstructured_text_results() -> None:
     core = make_core()
     mcp, pool = build_mcp(core, profile="full")
@@ -180,7 +200,6 @@ def test_enabled_click_at_policy_still_does_not_advertise_web_coordinate_action(
     action = next(tool.inputSchema for tool in tools if tool.name == "act")["properties"]["action"]
     assert "click_at" not in action["properties"]["op"]["enum"]
     assert "x" not in action["properties"] and "y" not in action["properties"]
-
 
 
 def test_act_missing_and_conflicting_inputs_include_retry_recovery() -> None:

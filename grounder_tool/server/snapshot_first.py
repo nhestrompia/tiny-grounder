@@ -10,7 +10,7 @@ from urllib.parse import parse_qsl, urljoin, urlparse
 
 from grounder.records import Page
 from grounder_tool.server.actions import REF_ACTION_KEYS
-from grounder_tool.server.adapter import AdapterError
+from grounder_tool.server.adapter import AdapterError, DesktopAdapter
 from grounder_tool.server.destination_match import choose_path_match, discover_paths
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.find_text import find_text_data, text_matches
@@ -737,9 +737,18 @@ class SnapshotOperationsMixin:
                 raise ServerError("stale_revision", "action.revision does not match the revision embedded in ref")
             return clean, surface_id, revision
         op = action.get("op") or action.get("type") or next((key for key in clean if key in REF_ACTION_KEYS | {"menu", "focus", "key", "back", "scroll", "click_at"}), "")
-        if op in REF_ACTION_KEYS and op != "type":
-            raise ServerError("invalid_argument", f"act operation {op!r} requires a ref from the latest snapshot")
-        state = self._resolve_surface(action.get("surface"))
+        if op in REF_ACTION_KEYS:
+            ref_error = ServerError("invalid_argument", f"act operation {op!r} requires a ref from the latest snapshot")
+            if op != "type":
+                raise ref_error
+            try:
+                state = self._resolve_surface(action.get("surface"))
+            except ServerError:
+                raise ref_error
+            if not isinstance(self._adapter(state), DesktopAdapter):
+                raise ref_error
+        else:
+            state = self._resolve_surface(action.get("surface"))
         if op == "click_at" and action.get("revision") is not None:
             # Coordinate tokens are revisioned: never silently substitute the latest revision for an
             # explicit (possibly stale) screenshot revision the caller supplied.

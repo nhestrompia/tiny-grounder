@@ -6,6 +6,7 @@ from grounder.records import Cell, Collection, Element, Page, Row
 from grounder_tool.server.actions import normalise_action
 from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.core import GrounderCore
+from grounder_tool.server.errors import ServerError
 from grounder_tool.server import compat_v1
 from grounder_tool.server.navigation import DestinationNavigator
 from grounder_tool.server.refs import SurfaceState, same_element_identity
@@ -137,10 +138,39 @@ def test_query_pager_dispatch_clears_coordinate_authority():
     core.close()
 
 
-def test_desktop_type_may_target_the_focused_field_without_a_ref():
-    assert normalise_action({"op": "type", "text": "focused text", "submit": True}) == {
+def test_public_type_still_requires_a_ref_and_desktop_only_internal_hook_relaxes_it():
+    try:
+        normalise_action({"op": "type", "text": "focused text", "submit": True})
+    except ServerError as exc:
+        assert exc.code == "invalid_argument"
+        assert exc.detail == 'missing required field action.ref (string); expected shape: {"type":"type","ref":"<ref>","text":"text","replace":true}'
+    else:
+        raise AssertionError("public type validation accepted a missing ref")
+    assert normalise_action({"op": "type", "text": "focused text", "submit": True}, allow_focused_type=True) == {
         "op": "type", "text": "focused text", "submit": True,
     }
+
+
+def test_web_surface_refless_type_returns_the_original_act_error():
+    adapter = ActionAdapter(action_page(), action_page())
+    core, _ref, _revision = core_and_ref(adapter)
+    result = core.act({"op": "type", "text": "focused text"})
+    assert result["error"]["code"] == "invalid_argument"
+    assert result["error"]["detail"] == "act operation 'type' requires a ref from the latest snapshot"
+    assert adapter.dispatch_count == 0
+    core.close()
+
+
+def test_web_batch_refless_type_keeps_validation_first_error():
+    adapter = ActionAdapter(action_page(), action_page())
+    core, _ref, _revision = core_and_ref(adapter)
+    result = core.act([{"op": "type", "text": "focused text"}])
+    step = result["data"]["steps"][0]
+    assert step["status"] == "failed"
+    assert step["error"]["code"] == "invalid_argument"
+    assert step["error"]["detail"] == 'missing required field action.ref (string); expected shape: {"type":"type","ref":"<ref>","text":"text","replace":true}'
+    assert adapter.dispatch_count == 0
+    core.close()
 
 
 def test_invalid_revision_type_is_rejected_before_pre_action_refresh():

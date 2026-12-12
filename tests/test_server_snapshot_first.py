@@ -821,6 +821,48 @@ def test_desktop_type_without_ref_targets_current_surface_revision():
     core.close()
 
 
+def test_desktop_type_without_ref_dispatches_to_the_focused_native_element():
+    calls = []
+
+    def fake_dump(**kwargs):
+        return ax_fixture_page()
+
+    def fake_action(**kwargs):
+        calls.append(kwargs)
+        return {"method": "focused-keyboard"}
+
+    adapter = AXAdapter(opener=lambda app: None, dumper=fake_dump, action_runner=fake_action, open_timeout=0.1)
+    core = GrounderCore(adapter)
+    opened = core.open("FixtureApp")
+    assert "error" not in opened, opened
+    result = core.act({"op": "type", "text": "focused text"})
+    assert "error" not in result, result
+    assert calls and calls[0]["node_id"] is None
+    assert calls[0]["action"] == {"op": "type", "text": "focused text"}
+    core.close()
+
+
+def test_desktop_batch_type_without_ref_dispatches_to_the_focused_native_element():
+    calls = []
+
+    def fake_dump(**kwargs):
+        return ax_fixture_page()
+
+    def fake_action(**kwargs):
+        calls.append(kwargs)
+        return {"method": "focused-keyboard"}
+
+    adapter = AXAdapter(opener=lambda app: None, dumper=fake_dump, action_runner=fake_action, open_timeout=0.1)
+    core = GrounderCore(adapter)
+    opened = core.open("FixtureApp")
+    assert "error" not in opened, opened
+    result = core.act([{"op": "type", "text": "focused text"}])
+    assert result["data"]["status"] == "completed", result
+    assert calls and calls[0]["node_id"] is None
+    assert calls[0]["action"] == {"op": "type", "text": "focused text"}
+    core.close()
+
+
 def test_uia_fixture_json_exposes_tree_navigation_and_semantic_collections_to_snapshot_model():
     raw = json.loads(Path("tests/fixtures/uia/tree_view.json").read_text())
     page = page_from_tree(raw, page_id="uia-tree", site="fixture")

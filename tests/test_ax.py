@@ -96,3 +96,12 @@ def test_manual_accessibility_false_reaches_dump_and_action_runner():
     except Exception:
         pass
     assert "--no-manual-accessibility" in captured[-1]
+
+
+def test_select_option_action_arguments_pass_every_requested_value():
+    args = ax.ax_action_arguments(
+        "TextEditor", {"op": "select_option", "values": ["Plain Text", "Rich Text Document"]}, node_id="ax7",
+    )
+    assert args[args.index("--act") + 1] == "select-option"
+    values = [args[index + 1] for index, item in enumerate(args) if item == "--value"]
+    assert values == ["Plain Text", "Rich Text Document"]

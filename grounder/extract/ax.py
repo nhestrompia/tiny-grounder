@@ -89,6 +89,7 @@ def ax_action_arguments(
         "click": "press",
         "type": "type",
         "select": "select",
+        "select_option": "select-option",
         "set_checked": "set-checked",
         "expand": "expand",
         "menu": "menu",
@@ -125,6 +126,9 @@ def ax_action_arguments(
             "--replace", "true" if action.get("replace", True) else "false",
             "--submit", "true" if action.get("submit") else "false",
         ])
+    elif op == "select_option":
+        for value in action.get("values", []):
+            args.extend(["--value", str(value)])
     elif op == "set_checked":
         args.extend(["--checked", "true" if action.get("checked") else "false"])
     elif op == "expand":
