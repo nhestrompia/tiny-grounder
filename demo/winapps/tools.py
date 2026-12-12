@@ -14,17 +14,17 @@ REMOTE_TG = r"C:\tg"
 FORBIDDEN_TOOL_PATTERNS = [
     r"(?i)(^|[_-])(shell|terminal|exec|execute|powershell|cmd)([_-]|$)",
     r"(?i)applescript|osascript|javascript|evaluate_script|browser_eval|cdp|devtools|web_search|(^|[_-])scrape([_-]|$)",
-    r"(?i)(^|[_-])(file|filesystem|fs)([_-]|$)|read_file|write_file|list_directory|create_directory|move_file|copy_file|delete_file",
+    r"(?i)(^|[_-])(file|files|filesystem|fs)([_-]|$)|read_file|write_file|list_directory|create_directory|move_file|copy_file|delete_file|glob_files|grep_files|copy_content",
     r"(?i)(^|[_-])script([_-]|$)|run_script|run_command|command_line",
     r"(?i)(^|[_-])(process|registry|permission|permissions)([_-]|$)",
     r"(?i)system_info|systeminfo|os_version|windows_version|(^|[_-])sqlite([_-]|$)|(^|[_-])database([_-]|$)",
     r"(?i)clipboard|pasteboard",
     # Applications are pre-opened by the harness. A general launcher is otherwise a process escape hatch.
-    r"(?i)(^|[_-])(launch|open_app|start_app|close_app|kill_app)([_-]|$)|desktop_launch",
+    r"(?i)(^|[_-])(launch|open_app|open_application|start_app|close_app|kill_app)([_-]|$)|desktop_launch|list_apps",
     # Agent-desktop administration/session/sandbox surfaces are not GUI control.
     r"(?i)sandbox_|skills_|session_|trace_|cursor_overlay|open_system_surface|notification",
     # Agentic second-model tools would replace the benchmarked agent rather than serve it.
-    r"(?i)gemini_computer_use|computer_use_agent|autonomous",
+    r"(?i)gemini_computer_use|computer_use_agent|autonomous|ask_user",
 ]
 
 
