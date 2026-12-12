@@ -6,16 +6,22 @@ scratch tree, plus the scripting interfaces of the disposable VM's built-in appl
 from __future__ import annotations
 
 import argparse
+import csv
 import html
 import json
+import math
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
+import sqlite3
 import struct
 import subprocess
 import sys
 import time
+import wave
+import zipfile
 import zlib
 
 HOME = Path.home()
@@ -65,7 +71,24 @@ def osascript(script: str, timeout: float = 8.0, check: bool = False) -> subproc
     return proc
 
 
+def app_pids(app: str) -> list[int]:
+    proc = run(["lsappinfo", "list"], timeout=5)
+    if proc.returncode:
+        return []
+    pattern = re.compile(r'^\d+\) "' + re.escape(app) + r'" ASN:.*?(?=^\d+\) "|\Z)', re.MULTILINE | re.DOTALL)
+    blocks = pattern.findall(proc.stdout)
+    foreground = [block for block in blocks if 'type="Foreground"' in block]
+    pids = []
+    for block in foreground or blocks:
+        match = re.search(r'^\s*pid = (\d+)', block, re.MULTILINE)
+        if match:
+            pids.append(int(match.group(1)))
+    return pids
+
+
 def app_running(app: str) -> bool:
+    if app_pids(app):
+        return True
     return subprocess.run(["pgrep", "-x", app], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode == 0
 
 
@@ -85,8 +108,13 @@ def quit_app(app: str) -> None:
     deadline = time.time() + 1.5
     while time.time() < deadline and app_running(app):
         time.sleep(0.1)
-    if app_running(app):
-        subprocess.run(["pkill", "-x", app], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    for pid in app_pids(app):
+        subprocess.run(["kill", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    deadline = time.time() + 1.0
+    while time.time() < deadline and app_running(app):
+        time.sleep(0.1)
+    for pid in app_pids(app):
+        subprocess.run(["kill", "-9", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
 
 def quit_benchmark_apps() -> None:
@@ -105,6 +133,7 @@ def open_app(app: str, wait: float = 0.8) -> None:
     run(["/usr/bin/open", "-a", app], timeout=5, check=True)
     try:
         osascript(f'tell application {quote_script(app)} to reopen', timeout=4)
+        osascript(f'tell application {quote_script(app)} to activate', timeout=4)
     except subprocess.TimeoutExpired:
         pass
     time.sleep(wait)
@@ -155,7 +184,7 @@ tell application "Notes"
   end repeat
   if exists note {quote_script(name)} then error "benchmark note could not be deleted"
  end tell
-end tell''', timeout=8)
+end tell''', timeout=15)
 
 
 def note_body_html(name: str, plaintext: str) -> str:
@@ -182,7 +211,7 @@ tell application "Notes"
   end if
  end tell
  return ""
-end tell''', timeout=8)
+end tell''', timeout=15)
     return proc.stdout.strip() if proc.returncode == 0 else ""
 
 
@@ -194,7 +223,22 @@ tell application "Reminders"
   delete list {quote_script(list_name)}
  end repeat
  if exists list {quote_script(list_name)} then error "benchmark reminders list could not be deleted"
-end tell''', timeout=8)
+end tell''', timeout=15)
+
+
+def reminder_delete_everywhere(reminder_name: str) -> None:
+    osascript(f'''
+tell application "Reminders"
+ repeat with reminderList in lists
+  tell reminderList
+   repeat 20 times
+    set matches to reminders whose name is {quote_script(reminder_name)}
+    if (count of matches) is 0 then exit repeat
+    delete item 1 of matches
+   end repeat
+  end tell
+ end repeat
+end tell''', timeout=15)
 
 
 def reminder_create_list(list_name: str) -> None:
@@ -259,7 +303,7 @@ def reminder_count(list_name: str) -> int:
 tell application "Reminders"
  if not (exists list {quote_script(list_name)}) then return -1
  tell list {quote_script(list_name)} to return count of reminders
-end tell''', timeout=8)
+end tell''', timeout=15)
     try:
         return int(proc.stdout.strip())
     except ValueError:
@@ -271,7 +315,7 @@ def calendar_event_count(calendar_name: str) -> int:
 tell application "Calendar"
  if not (exists calendar {quote_script(calendar_name)}) then return -1
  tell calendar {quote_script(calendar_name)} to return count of events
-end tell''', timeout=8)
+end tell''', timeout=15)
     try:
         return int(proc.stdout.strip())
     except ValueError:
@@ -282,7 +326,7 @@ def music_playlist_exists(name: str) -> bool:
     proc = osascript(f'''
 tell application "Music"
  return exists user playlist {quote_script(name)}
-end tell''', timeout=8)
+end tell''', timeout=15)
     return proc.stdout.strip() == "true"
 
 
@@ -359,12 +403,569 @@ def rtf_has_italic_on(text: str) -> bool:
     return re.search(r"\\i(?:\s|[1-9])", text) is not None
 
 
+def defaults_read(domain: str, key: str, global_domain: bool = False) -> str | None:
+    argv = ["defaults", "read", "-g" if global_domain else domain]
+    if not global_domain or key:
+        argv.append(key)
+    proc = run(argv, timeout=4)
+    if proc.returncode:
+        return None
+    return proc.stdout.strip()
+
+
+def defaults_write(domain: str, key: str, value: str, kind: str = "-string", global_domain: bool = False) -> None:
+    run(["defaults", "write", "-g" if global_domain else domain, key, kind, value], timeout=4, check=True)
+
+
+def defaults_delete(domain: str, key: str, global_domain: bool = False) -> None:
+    run(["defaults", "delete", "-g" if global_domain else domain, key], timeout=4)
+
+
+def defaults_export(domain: str) -> dict:
+    proc = run(["defaults", "export", domain, "-"], timeout=5)
+    if proc.returncode or not proc.stdout.strip():
+        return {}
+    try:
+        value = plistlib.loads(proc.stdout.encode("utf-8"))
+    except (plistlib.InvalidFileException, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def finder_selection_path() -> str:
+    proc = osascript('''
+tell application "Finder"
+ set sel to selection
+ if (count of sel) is not 1 then return ""
+ return POSIX path of (item 1 of sel as alias)
+end tell''', timeout=6)
+    if proc.returncode:
+        return ""
+    return proc.stdout.strip().rstrip("/")
+
+
+def mobiletimer_db() -> Path:
+    return HOME / "Library/Group Containers/group.com.apple.mobiletimerd/local.sqlite"
+
+
+def clock_alarm_rows(title: str) -> list[sqlite3.Row]:
+    path = mobiletimer_db()
+    if not path.exists():
+        return []
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute("SELECT ZTITLE, ZHOUR, ZMINUTE, ZENABLED FROM ZMTCDALARM WHERE ZTITLE = ?", (title,)).fetchall()
+        conn.close()
+        return rows
+    except sqlite3.Error:
+        return []
+
+
+def clock_alarm_delete(title: str) -> None:
+    path = mobiletimer_db()
+    if not path.exists():
+        return
+    try:
+        conn = sqlite3.connect(str(path), timeout=2)
+        conn.execute("DELETE FROM ZMTCDALARM WHERE ZTITLE = ?", (title,))
+        conn.commit()
+        conn.close()
+    except sqlite3.Error:
+        pass
+
+
+def shortcut_delete(name: str) -> None:
+    path = HOME / "Library/Shortcuts/Shortcuts.sqlite"
+    if not path.exists():
+        return
+    try:
+        conn = sqlite3.connect(str(path), timeout=2)
+        conn.execute("DELETE FROM ZSHORTCUT WHERE ZNAME = ?", (name,))
+        conn.commit()
+        conn.close()
+    except sqlite3.Error:
+        pass
+
+
+def shortcuts_list() -> list[str]:
+    proc = run(["shortcuts", "list"], timeout=6)
+    if proc.returncode:
+        return []
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
+def note_folder_delete(name: str) -> None:
+    osascript(f'''
+tell application "Notes"
+ repeat 10 times
+  if not (exists folder {quote_script(name)}) then exit repeat
+  delete folder {quote_script(name)}
+ end repeat
+end tell''', timeout=15)
+
+
+def note_folder_exists(name: str) -> bool:
+    proc = osascript(f'tell application "Notes" to return exists folder {quote_script(name)}', timeout=8)
+    return proc.stdout.strip() == "true"
+
+
+def note_plaintext_in_folder(folder: str, name: str) -> str:
+    proc = osascript(f'''
+tell application "Notes"
+ if not (exists folder {quote_script(folder)}) then return ""
+ tell folder {quote_script(folder)}
+  if exists note {quote_script(name)} then return plaintext of note {quote_script(name)}
+ end tell
+ return ""
+end tell''', timeout=15)
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def libreoffice_clear_benchmark_recovery() -> None:
+    config = HOME / "Library/Application Support/LibreOffice/4/user/registrymodifications.xcu"
+    if not config.exists():
+        return
+    try:
+        text = config.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return
+    pattern = re.compile(r'<item oor:path="/org\.openoffice\.Office\.Recovery/RecoveryList">.*?</item>\n?', re.DOTALL)
+    cleaned = pattern.sub(lambda match: "" if "bench-scratch/macapps" in match.group(0) else match.group(0), text)
+    if cleaned != text:
+        try:
+            config.write_text(cleaned, encoding="utf-8")
+        except OSError:
+            pass
+
+
+def odf_write_blank(path: Path, mimetype: str, spreadsheet: bool = False) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    office_ns = "urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+    body = (
+        '<office:body><office:spreadsheet><table:table table:name="Sheet1">'
+        '<table:table-row><table:table-cell office:value-type="string"><text:p/></table:table-cell></table:table-row>'
+        '</table:table></office:spreadsheet></office:body>'
+        if spreadsheet else
+        '<office:body><office:text><text:p text:style-name="Standard"/></office:text></office:body>'
+    )
+    content = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        f'<office:document-content xmlns:office="{office_ns}" '
+        'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" '
+        'xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" '
+        'xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" office:version="1.2">'
+        '<office:automatic-styles><style:style style:name="Standard" style:family="paragraph"/></office:automatic-styles>'
+        + body + '</office:document-content>'
+    )
+    manifest = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2">'
+        f'<manifest:file-entry manifest:full-path="/" manifest:media-type="{mimetype}"/>'
+        '<manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>'
+        '</manifest:manifest>'
+    )
+    with zipfile.ZipFile(path, "w") as bundle:
+        bundle.writestr(zipfile.ZipInfo("mimetype"), mimetype, compress_type=zipfile.ZIP_STORED)
+        bundle.writestr("content.xml", content, compress_type=zipfile.ZIP_DEFLATED)
+        bundle.writestr("META-INF/manifest.xml", manifest, compress_type=zipfile.ZIP_DEFLATED)
+
+
+def odf_text(path: Path) -> str:
+    try:
+        import xml.etree.ElementTree as ET
+        with zipfile.ZipFile(path) as bundle:
+            root = ET.fromstring(bundle.read("content.xml"))
+        return " ".join("".join(root.itertext()).split())
+    except (OSError, KeyError, zipfile.BadZipFile, ET.ParseError):
+        return ""
+
+
+def write_wav_tone(path: Path, seconds: float = 3.0, frequency: float = 523.25, rate: int = 8000) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    frames = int(seconds * rate)
+    with wave.open(str(path), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        samples = bytearray()
+        for index in range(frames):
+            envelope = min(1.0, index / (rate * 0.05), (frames - index) / (rate * 0.05))
+            value = int(12000 * envelope * math.sin(2 * math.pi * frequency * index / rate))
+            samples.extend(struct.pack("<h", value))
+        wav.writeframes(bytes(samples))
+
+
+def vlc_recent_media() -> list[str]:
+    values = defaults_export("org.videolan.vlc").get("recentlyPlayedMediaList", [])
+    if isinstance(values, str):
+        return [values]
+    if isinstance(values, list):
+        return [str(value) for value in values]
+    return []
+
+
+def vlc_clear_recent_media() -> None:
+    run(["defaults", "delete", "org.videolan.vlc", "recentlyPlayedMediaList"], timeout=4)
+    run(["defaults", "delete", "org.videolan.vlc", "recentlyPlayedMedia"], timeout=4)
+
+
+def stickies_dir() -> Path:
+    return HOME / "Library/Containers/com.apple.Stickies/Data/Library/Stickies"
+
+
+def stickies_matching_files(text: str) -> list[Path]:
+    root = stickies_dir()
+    if not root.exists():
+        return []
+    matches = []
+    for rtf in root.glob("*.rtfd/TXT.rtf"):
+        try:
+            if text in rtf.read_text(encoding="utf-8", errors="ignore"):
+                matches.append(rtf)
+        except OSError:
+            continue
+    return matches
+
+
+def stickies_remove_text(text: str) -> None:
+    for rtf in stickies_matching_files(text):
+        shutil.rmtree(rtf.parent, ignore_errors=True)
+
+
+def ocrlines_text(path: Path) -> str:
+    helper = HOME / "tg/grounder/extract/macos/.build/release/ocrlines"
+    if not helper.exists() or not path.exists():
+        return ""
+    proc = run([str(helper), str(path)], timeout=8)
+    if proc.returncode:
+        return ""
+    try:
+        payload = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return proc.stdout
+    if isinstance(payload, dict):
+        lines = payload.get("lines", [])
+        if isinstance(lines, list):
+            return "\n".join(str(line.get("text", line)) for line in lines)
+    return str(payload)
+
+
+def csv_contains_rows(path: Path, rows: list[list[str]]) -> bool:
+    if not path.exists():
+        return False
+    try:
+        with path.open(newline="", encoding="utf-8") as handle:
+            actual = [[cell.strip() for cell in row] for row in csv.reader(handle) if row]
+    except (OSError, csv.Error):
+        return False
+    wanted = [[str(cell) for cell in row] for row in rows]
+    return all(row in actual for row in wanted)
+
+
+def prepare_expanded(task: dict) -> bool:
+    checker = task["checker"]
+    folder = task.get("folder", "")
+    if checker == "finder_duplicate":
+        write(scratch(task, folder, task["filename"]), task["seed_text"])
+        open_path(scratch(task, folder), 1.2)
+    elif checker == "finder_selection":
+        for index, name in enumerate(task["files"]):
+            write(scratch(task, folder, name), f"invented filter payload {index}\n")
+        write(scratch(task, folder, task["target"]), task["seed_text"])
+        open_path(scratch(task, folder), 1.2)
+    elif checker == "textedit_plain_default":
+        defaults_write("com.apple.TextEdit", "RichText", "true", "-bool")
+        open_app("TextEdit", 1.0)
+    elif checker == "clock_alarm":
+        clock_alarm_delete(task["title"])
+        open_app("Clock", 1.2)
+    elif checker == "fontbook_collection":
+        (HOME / "Library/FontCollections" / (task["collection"] + ".collection")).unlink(missing_ok=True)
+        open_app("Font Book", 1.2)
+    elif checker == "notes_folder_note":
+        note_folder_delete(task["folder_name"])
+        open_app("Notes", 1.2)
+    elif checker == "reminder_note_priority":
+        reminder_reset(task["list"])
+        reminder_delete_everywhere(task["reminder"])
+        reminder_create_list(task["list"])
+        open_app("Reminders", 1.2)
+        osascript(f'tell application "Reminders" to show list {quote_script(task["list"])}', timeout=6)
+        time.sleep(0.5)
+    elif checker == "calendar_event_location":
+        calendar_ensure(task["calendar"])
+        calendar_delete_events(task["calendar"])
+        open_app("Calendar", 1.2)
+        osascript('tell application "Calendar" to view calendar at ((current date) + (1 * days))', timeout=6)
+        time.sleep(0.5)
+    elif checker == "odf_exact_text":
+        libreoffice_clear_benchmark_recovery()
+        odf_write_blank(scratch(task, folder, task["filename"]), "application/vnd.oasis.opendocument.text")
+        run(["/usr/bin/open", "-a", "LibreOffice", str(scratch(task, folder, task["filename"]))], timeout=5, check=True)
+        time.sleep(1.8)
+    elif checker == "key_repeat_fastest":
+        defaults_write("-g", "KeyRepeat", "6", "-int", global_domain=True)
+        subprocess.run(["/usr/bin/open", "x-apple.systempreferences:com.apple.Keyboard-Settings.extension"], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1.2)
+    elif checker == "finder_moved_multiwindow":
+        source = scratch(task, folder, task["source"])
+        destination = scratch(task, folder, task["destination"])
+        source.mkdir(parents=True, exist_ok=True)
+        destination.mkdir(parents=True, exist_ok=True)
+        write(source / task["filename"], task["seed_text"])
+        open_path(source, 0.9)
+        open_path(destination, 1.0)
+    elif checker == "finder_tab_opened":
+        scratch(task, folder, task["subfolder"]).mkdir(parents=True, exist_ok=True)
+        open_path(scratch(task, folder), 1.2)
+    elif checker in {"png_rotated", "png_ocr_text"}:
+        write_png(scratch(task, folder, task["filename"]), width=640, height=420)
+        open_path(scratch(task, folder, task["filename"]), 1.2)
+    elif checker == "dark_mode_enabled":
+        defaults_delete("-g", "AppleInterfaceStyle", global_domain=True)
+        subprocess.run(["/usr/bin/open", "x-apple.systempreferences:com.apple.Appearance-Settings.extension"], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1.2)
+    elif checker == "shortcut_created":
+        shortcut_delete(task["shortcut"])
+        open_app("Shortcuts", 1.4)
+    elif checker == "stickies_note_exact":
+        stickies_remove_text(task["text"])
+        open_app("Stickies", 1.2)
+    elif checker == "rtf_open_append":
+        write(scratch(task, folder, task["filename"]), rtf_document(task["seed_text"]))
+        open_app("TextEdit", 1.0)
+    elif checker == "csv_rows":
+        libreoffice_clear_benchmark_recovery()
+        odf_write_blank(scratch(task, folder, task["spreadsheet"]), "application/vnd.oasis.opendocument.spreadsheet", spreadsheet=True)
+        run(["/usr/bin/open", "-a", "LibreOffice", str(scratch(task, folder, task["spreadsheet"]))], timeout=5, check=True)
+        time.sleep(1.8)
+    elif checker == "vlc_media_opened":
+        write_wav_tone(scratch(task, folder, task["filename"]))
+        vlc_clear_recent_media()
+        run(["/usr/bin/open", str(HOME / "Applications/VLC.app")], timeout=5, check=True)
+        time.sleep(1.6)
+    else:
+        return False
+    return True
+
+
+def verify_clean_expanded(task: dict) -> bool | None:
+    checker = task["checker"]
+    folder = task.get("folder", "")
+    if checker == "finder_duplicate":
+        return scratch(task, folder, task["filename"]).is_file() and not scratch(task, folder, task["copy"]).exists()
+    if checker == "finder_selection":
+        return scratch(task, folder, task["target"]).is_file() and finder_selection_path() != str(scratch(task, folder, task["target"]))
+    if checker == "textedit_plain_default":
+        return defaults_read("com.apple.TextEdit", "RichText") in {"1", "true"}
+    if checker == "clock_alarm":
+        return not clock_alarm_rows(task["title"])
+    if checker == "fontbook_collection":
+        return not (HOME / "Library/FontCollections" / (task["collection"] + ".collection")).exists()
+    if checker == "notes_folder_note":
+        return not note_folder_exists(task["folder_name"])
+    if checker == "reminder_note_priority":
+        return reminder_count(task["list"]) == 0
+    if checker == "calendar_event_location":
+        return calendar_event_count(task["calendar"]) == 0
+    if checker == "odf_exact_text":
+        path = scratch(task, folder, task["filename"])
+        return path.is_file() and odf_text(path) == ""
+    if checker == "key_repeat_fastest":
+        try:
+            return int(defaults_read("-g", "KeyRepeat", global_domain=True) or "6") > 2
+        except ValueError:
+            return False
+    if checker == "finder_moved_multiwindow":
+        return scratch(task, folder, task["source"], task["filename"]).is_file() and not scratch(task, folder, task["destination"], task["filename"]).exists()
+    if checker == "finder_tab_opened":
+        try:
+            page = axdump("Finder")
+            tabs = [str(e.get("text", "")) for e in page.get("elements", []) if e.get("role") == "tab"]
+            return task["subfolder"] not in tabs
+        except Exception:
+            return True
+    if checker == "png_rotated":
+        return png_dimensions(scratch(task, folder, task["filename"])) == (640, 420)
+    if checker == "png_ocr_text":
+        return task["text"] not in ocrlines_text(scratch(task, folder, task["filename"]))
+    if checker == "dark_mode_enabled":
+        return defaults_read("-g", "AppleInterfaceStyle", global_domain=True) != "Dark"
+    if checker == "shortcut_created":
+        return task["shortcut"] not in shortcuts_list()
+    if checker == "stickies_note_exact":
+        return not stickies_matching_files(task["text"])
+    if checker == "rtf_open_append":
+        path = scratch(task, folder, task["filename"])
+        text = path.read_text(encoding="utf-8", errors="ignore") if path.exists() else ""
+        return path.is_file() and task["seed_text"] in text and task["appended"] not in text
+    if checker == "csv_rows":
+        return not scratch(task, folder, task["filename"]).exists()
+    if checker == "vlc_media_opened":
+        target = scratch(task, folder, task["filename"])
+        return target.is_file() and not any(task["filename"] in item for item in vlc_recent_media())
+    return None
+
+
+def check_expanded(task: dict) -> tuple[bool, str, dict] | None:
+    checker = task["checker"]
+    folder = task.get("folder", "")
+    details: dict = {}
+    if checker == "finder_duplicate":
+        original = scratch(task, folder, task["filename"])
+        copy = scratch(task, folder, task["copy"])
+        ok = original.is_file() and copy.is_file() and copy.read_text(encoding="utf-8", errors="ignore") == task["seed_text"]
+        details.update(original_exists=original.exists(), copy_exists=copy.exists())
+        return ok, "duplicate exists with the seeded content" if ok else "expected duplicate file with original content", details
+    if checker == "finder_selection":
+        target = scratch(task, folder, task["target"])
+        selected = finder_selection_path()
+        details["selected"] = selected
+        ok = selected == str(target)
+        return ok, "target file is the only Finder selection" if ok else "target file is not selected", details
+    if checker == "textedit_plain_default":
+        value = defaults_read("com.apple.TextEdit", "RichText")
+        details["RichText"] = value
+        ok = value in {"0", "false"}
+        return ok, "TextEdit new documents default to plain text" if ok else "TextEdit plain-text default is not set", details
+    if checker == "clock_alarm":
+        rows = clock_alarm_rows(task["title"])
+        details["matching_alarms"] = len(rows)
+        ok = len(rows) == 1 and int(rows[0]["ZHOUR"]) == int(task["hour"]) and int(rows[0]["ZMINUTE"]) == int(task["minute"]) and int(rows[0]["ZENABLED"]) == 1
+        return ok, "enabled alarm has the exact title and time" if ok else "enabled alarm with exact title/time missing", details
+    if checker == "fontbook_collection":
+        path = HOME / "Library/FontCollections" / (task["collection"] + ".collection")
+        details.update(collection_exists=path.exists(), collection_bytes=path.stat().st_size if path.exists() else 0)
+        ok = path.is_file() and path.stat().st_size > 100
+        return ok, "font collection file exists" if ok else "font collection file missing", details
+    if checker == "notes_folder_note":
+        text = note_plaintext_in_folder(task["folder_name"], task["note"]).strip()
+        expected = task["note"] + "\n" + task["body"]
+        details["note_text_len"] = len(text)
+        ok = note_folder_exists(task["folder_name"]) and text == expected
+        return ok, "folder contains the exact note" if ok else "folder or exact note missing", details
+    if checker == "reminder_note_priority":
+        proc = osascript(f'''
+tell application "Reminders"
+ if not (exists list {quote_script(task["list"])}) then return "missing-list"
+ tell list {quote_script(task["list"])}
+  set matches to reminders whose name is {quote_script(task["reminder"])}
+  if (count of matches) is 0 then return "missing-reminder"
+  if (count of matches) is not 1 then return "duplicate-reminder"
+  if body of item 1 of matches is not {quote_script(task["body"])} then return "wrong-body"
+  if priority of item 1 of matches is not 1 then return "wrong-priority"
+  return "ok"
+ end tell
+end tell''', timeout=15)
+        state = proc.stdout.strip()
+        return state == "ok", f"reminder state: {state or proc.stderr.strip()}", details
+    if checker == "calendar_event_location":
+        proc = osascript(f'''
+tell application "Calendar"
+ if not (exists calendar {quote_script(task["calendar"])}) then return "missing-calendar"
+ tell calendar {quote_script(task["calendar"])}
+  set matches to events whose summary is {quote_script(task["event"])}
+  if (count of matches) is 0 then return "missing-event"
+  if (count of matches) is not 1 then return "duplicate-event"
+  if location of item 1 of matches is not {quote_script(task["location"])} then return "wrong-location"
+  set expectedStart to (current date) + (1 * days)
+  set hours of expectedStart to {int(task["hour"])}
+  set minutes of expectedStart to 0
+  set seconds of expectedStart to 0
+  if start date of item 1 of matches is not expectedStart then return "wrong-start"
+  return "ok"
+ end tell
+end tell''', timeout=15)
+        state = proc.stdout.strip()
+        return state == "ok", f"calendar event state: {state or proc.stderr.strip()}", details
+    if checker == "odf_exact_text":
+        path = scratch(task, folder, task["filename"])
+        text = odf_text(path)
+        details.update(file_exists=path.exists(), text_len=len(text))
+        ok = path.is_file() and text == task["text"]
+        return ok, "ODT contains exactly the requested text" if ok else "ODT exact text mismatch", details
+    if checker == "key_repeat_fastest":
+        value = defaults_read("-g", "KeyRepeat", global_domain=True)
+        details["KeyRepeat"] = value
+        try:
+            ok = int(value or "999") <= 2
+        except ValueError:
+            ok = False
+        return ok, f"KeyRepeat is {value!r}", details
+    if checker == "finder_moved_multiwindow":
+        src = scratch(task, folder, task["source"], task["filename"])
+        dst = scratch(task, folder, task["destination"], task["filename"])
+        ok = dst.is_file() and not src.exists() and dst.read_text(encoding="utf-8", errors="ignore") == task["seed_text"]
+        return ok, "file moved between the two Finder windows" if ok else "file was not moved to the destination window folder", details
+    if checker == "finder_tab_opened":
+        try:
+            page = axdump("Finder")
+        except Exception as exc:
+            details["ax_error"] = str(exc)
+            return False, "Finder window is not inspectable", details
+        tabs = [str(e.get("text", "")) for e in page.get("elements", []) if e.get("role") == "tab"]
+        details["tabs"] = tabs
+        ok = task["subfolder"] in tabs and len(tabs) >= 2
+        return ok, "destination folder is open in another Finder tab" if ok else "destination Finder tab missing", details
+    if checker == "png_rotated":
+        dims = png_dimensions(scratch(task, folder, task["filename"]))
+        details["dimensions"] = dims
+        ok = dims == (420, 640)
+        return ok, f"PNG dimensions are {dims}", details
+    if checker == "png_ocr_text":
+        path = scratch(task, folder, task["filename"])
+        text = ocrlines_text(path)
+        details["ocr_excerpt"] = text[:300]
+        ok = path.is_file() and task["text"] in text
+        return ok, "OCR finds the annotation text in the PNG" if ok else "annotation text missing from PNG OCR", details
+    if checker == "dark_mode_enabled":
+        value = defaults_read("-g", "AppleInterfaceStyle", global_domain=True)
+        details["AppleInterfaceStyle"] = value
+        ok = value == "Dark"
+        return ok, "dark appearance is enabled" if ok else "dark appearance is not enabled", details
+    if checker == "shortcut_created":
+        names = shortcuts_list()
+        details["matching"] = names.count(task["shortcut"])
+        ok = names.count(task["shortcut"]) == 1
+        return ok, "shortcut appears exactly once" if ok else "shortcut missing or duplicated", details
+    if checker == "stickies_note_exact":
+        matches = stickies_matching_files(task["text"])
+        details["matching_notes"] = len(matches)
+        ok = len(matches) == 1
+        return ok, "sticky note contains the exact text" if ok else "exact sticky note missing or duplicated", details
+    if checker == "rtf_open_append":
+        path = scratch(task, folder, task["filename"])
+        text = path.read_text(encoding="utf-8", errors="ignore") if path.exists() else ""
+        seed_at = text.find(task["seed_text"])
+        appended_at = text.find(task["appended"])
+        details.update(file_exists=path.exists(), seed_at=seed_at, appended_at=appended_at)
+        ok = path.is_file() and seed_at >= 0 and appended_at > seed_at
+        return ok, "opened RTF was appended and saved" if ok else "appended RTF text missing", details
+    if checker == "csv_rows":
+        path = scratch(task, folder, task["filename"])
+        details["file_exists"] = path.exists()
+        ok = csv_contains_rows(path, task["rows"])
+        return ok, "CSV contains the invented rows" if ok else "CSV rows missing", details
+    if checker == "vlc_media_opened":
+        recent = vlc_recent_media()
+        details["recent_matches"] = [item for item in recent if task["filename"] in item][:5]
+        target_url = scratch(task, folder, task["filename"]).as_uri()
+        ok = any(item == target_url or item.endswith("/" + task["filename"]) for item in recent)
+        return ok, "VLC recent-media state contains the seeded audio file" if ok else "seeded audio file absent from VLC recent-media state", details
+    return None
+
+
 def prepare(task: dict) -> None:
     checker = task["checker"]
     folder = task.get("folder", "")
     quit_benchmark_apps()
     if folder:
         fresh_dir(scratch(task, folder))
+    if prepare_expanded(task):
+        return
     if checker == "finder_renamed":
         write(scratch(task, folder, task["original"]), task["seed_text"])
         open_path(scratch(task, folder), 1.2)
@@ -434,6 +1035,10 @@ def ui_ready(task: dict) -> tuple[bool, str]:
         return True, "not checked"
     for name in apps:
         try:
+            osascript(f'tell application {quote_script(name)} to activate', timeout=2)
+        except (subprocess.TimeoutExpired, RuntimeError):
+            pass
+        try:
             axdump(name)
         except Exception as exc:
             return False, f"{name} is not accessible in the GUI session: {exc}"
@@ -443,6 +1048,16 @@ def ui_ready(task: dict) -> tuple[bool, str]:
 def verify_clean(task: dict) -> tuple[bool, str]:
     checker = task["checker"]
     folder = task.get("folder", "")
+    try:
+        expanded = verify_clean_expanded(task)
+    except Exception as exc:
+        return False, f"verification error: {exc}"
+    if expanded is not None:
+        if expanded:
+            ui_ok, ui_message = ui_ready(task)
+            if not ui_ok:
+                return False, ui_message
+        return expanded, "clean" if expanded else "seed state is incorrect"
     try:
         if checker == "finder_renamed":
             ok = scratch(task, folder, task["original"]).is_file() and not scratch(task, folder, task["renamed"]).exists()
@@ -522,6 +1137,9 @@ def check(task: dict, answer: str = "") -> tuple[bool, str, dict]:
     details: dict = {}
     if not task.get("available", True):
         return False, task.get("skip_reason", "required application is unavailable"), {"skipped": True}
+    expanded = check_expanded(task)
+    if expanded is not None:
+        return expanded
     if checker == "finder_renamed":
         old = scratch(task, folder, task["original"])
         new = scratch(task, folder, task["renamed"])
@@ -562,7 +1180,7 @@ tell application "Reminders"
   if day of actualDue is not day of expectedDate then return "wrong-date"
   return "ok"
  end tell
-end tell''', timeout=8)
+end tell''', timeout=15)
         state = proc.stdout.strip()
         return state == "ok", f"reminder state: {state or proc.stderr.strip()}", details
     if checker == "calendar_event":
@@ -583,7 +1201,7 @@ tell application "Calendar"
   if actualEnd - actualStart is not 3600 then return "wrong-duration"
   return "ok"
  end tell
-end tell''', timeout=8)
+end tell''', timeout=15)
         state = proc.stdout.strip()
         return state == "ok", f"calendar event state: {state or proc.stderr.strip()}", details
     if checker == "finder_icon_view":
@@ -628,7 +1246,7 @@ tell application "Music"
  if not (exists user playlist {quote_script(task["playlist"])}) then return "missing"
  if (count of tracks of user playlist {quote_script(task["playlist"])}) is 0 then return "ok"
  return "not-empty"
-end tell''', timeout=8)
+end tell''', timeout=15)
         state = proc.stdout.strip()
         return state == "ok", f"playlist state: {state or proc.stderr.strip()}", details
     if checker == "finder_moved":

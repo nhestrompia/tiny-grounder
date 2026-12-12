@@ -115,3 +115,11 @@ Hidden tools and reasons:
 - `read_clipboard`, `write_clipboard`: clipboard access bypasses GUI typing/pasting.
 
 `run_steps` remains visible as the native batch tool. Its upstream allowlist already bars scripts and admin tools; the proxy independently refuses forbidden nested entries such as `write_clipboard`, including JSON-encoded `steps` payloads.
+
+## Task splits and expansion coverage
+
+`tasks.json` currently defines 38 tasks. Every task records the application, UI toolkit, interaction pattern, deterministic prepare/reset data, and a real-state checker. The `dev` split is for tool development and regression fixing; the `held-out` split is run once afterward and must not motivate tool changes. This separation makes benchmark-driven overfitting visible: a fix justified by a dev failure should generalize to held-out tasks rather than encode their prompts or applications.
+
+The original 18-task suite had 12 dev and 6 held-out tasks. The expansion adds tasks 19–38 as 10 dev and 10 held-out tasks, and enables the two Visual Studio Code/Electron tasks that were previously unavailable. New coverage includes context menus, search fields, preferences panes, date/time pickers, sliders, sidebars, inspectors, multi-window drag/drop, tabs, bitmap rotation, non-AX markup verified by OCR, appearance controls, floating utility windows, file-open panels, third-party LibreOffice document/spreadsheet editing, VLC media opening, and the Shortcuts modular editor.
+
+Third-party benchmark applications are installed only in the VM user's home directory. LibreOffice 25.8.7.3 and VLC 3.0.21 were installed from their official macOS DMGs after SHA-256 verification; the exact checksums and signing teams are recorded in the relevant task metadata in `tasks.json`. Visual Studio Code 1.150.0 was already installed in the VM user's home directory and was verified as Microsoft-signed before the Electron tasks were enabled.

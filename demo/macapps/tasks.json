@@ -16,7 +16,9 @@
       "folder": "finder-rename",
       "original": "comet-draft.txt",
       "renamed": "comet-final.txt",
-      "seed_text": "Comet inventory draft: three brass hinges.\n"
+      "seed_text": "Comet inventory draft: three brass hinges.\n",
+      "toolkit": "Cocoa/AppKit",
+      "pattern": "inline editing in an outline/table row"
     },
     {
       "n": 2,
@@ -31,7 +33,9 @@
       "available": true,
       "folder": "textedit-save",
       "filename": "lantern-note.rtf",
-      "text": "Mira keeps a lantern in the window."
+      "text": "Mira keeps a lantern in the window.",
+      "toolkit": "Cocoa/AppKit",
+      "pattern": "document editing and save-as sheet"
     },
     {
       "n": 3,
@@ -45,7 +49,9 @@
       "max_calls": 50,
       "available": true,
       "expression": "128+256",
-      "result": "384"
+      "result": "384",
+      "toolkit": "Cocoa/SwiftUI",
+      "pattern": "button grid and live display"
     },
     {
       "n": 4,
@@ -60,7 +66,9 @@
       "available": true,
       "note": "Bench Orbit Note",
       "seed": "Orbit checklist\nConfirm the telescope cover is closed.",
-      "appended": "Periapsis review is Friday."
+      "appended": "Periapsis review is Friday.",
+      "toolkit": "Cocoa/WebKit-backed text",
+      "pattern": "multipart document list and rich-text editor"
     },
     {
       "n": 5,
@@ -74,7 +82,9 @@
       "max_calls": 50,
       "available": true,
       "list": "Bench Errands",
-      "reminder": "Water the rooftop herbs"
+      "reminder": "Water the rooftop herbs",
+      "toolkit": "SwiftUI",
+      "pattern": "date picker in reminder details"
     },
     {
       "n": 6,
@@ -88,7 +98,9 @@
       "max_calls": 50,
       "available": true,
       "calendar": "Bench Flight Ops",
-      "event": "Asteroid mapping review"
+      "event": "Asteroid mapping review",
+      "toolkit": "Cocoa/SwiftUI",
+      "pattern": "event editor popover and date/time controls"
     },
     {
       "n": 7,
@@ -103,7 +115,9 @@
       "available": true,
       "folder": "finder-icon-view",
       "filename": "nebula-map.txt",
-      "seed_text": "Nebula map coordinates invented for the benchmark.\n"
+      "seed_text": "Nebula map coordinates invented for the benchmark.\n",
+      "toolkit": "Cocoa/AppKit",
+      "pattern": "toolbar/view-mode control"
     },
     {
       "n": 8,
@@ -117,7 +131,9 @@
       "max_calls": 50,
       "available": true,
       "folder": "preview-markup",
-      "filename": "comet-diagram.png"
+      "filename": "comet-diagram.png",
+      "toolkit": "Cocoa/AppKit",
+      "pattern": "non-AX canvas markup tools"
     },
     {
       "n": 9,
@@ -129,7 +145,9 @@
       "checker": "macos_version_answer",
       "timeout_seconds": 300,
       "max_calls": 50,
-      "available": true
+      "available": true,
+      "toolkit": "SwiftUI",
+      "pattern": "settings sidebar navigation and read-only answer"
     },
     {
       "n": 10,
@@ -144,7 +162,9 @@
       "available": true,
       "folder": "textedit-font",
       "filename": "font-sample.rtf",
-      "text": "The observatory clock chimed twice."
+      "text": "The observatory clock chimed twice.",
+      "toolkit": "Cocoa/AppKit",
+      "pattern": "font panel and rich-text formatting"
     },
     {
       "n": 11,
@@ -164,7 +184,9 @@
       "folder": "textedit-copy",
       "filename": "copy-source.rtf",
       "first_line": "Silver moths circle the observatory lamp.",
-      "second_line": "No one writes the answer down."
+      "second_line": "No one writes the answer down.",
+      "toolkit": "Cocoa/WebKit-backed text",
+      "pattern": "cross-app copy and note creation"
     },
     {
       "n": 12,
@@ -180,7 +202,9 @@
       "skip_reason": "Numbers is not installed in the VM. Install macOS Numbers from the Mac App Store (Apple, current version) after user approval; no exact public pin exists.",
       "install": "Mac App Store > Numbers by Apple",
       "folder": "numbers-table",
-      "filename": "objects.csv"
+      "filename": "objects.csv",
+      "toolkit": "Cocoa/SwiftUI",
+      "pattern": "spreadsheet table and export sheet"
     },
     {
       "n": 13,
@@ -192,10 +216,12 @@
       "checker": "electron_command_palette",
       "timeout_seconds": 300,
       "max_calls": 50,
-      "available": false,
-      "skip_reason": "No Electron app is installed in the VM. Install Microsoft Visual Studio Code from https://code.visualstudio.com/download after user approval.",
-      "install": "Visual Studio Code official macOS Apple silicon zip, current stable or a user-approved pinned build",
-      "folder": "electron-palette"
+      "available": true,
+      "skip_reason": "",
+      "install": "Verified existing Microsoft Visual Studio Code 1.150.0 stable in ~/Applications; Microsoft signed, product.json sha256 a67676313221a664cb4e56dd8b06cd3a2280f395741f4634220ce8756dee5986",
+      "folder": "electron-palette",
+      "toolkit": "Electron/Chromium",
+      "pattern": "command palette and custom workbench UI"
     },
     {
       "n": 14,
@@ -207,10 +233,12 @@
       "checker": "vscode_setting",
       "timeout_seconds": 300,
       "max_calls": 50,
-      "available": false,
-      "skip_reason": "Visual Studio Code is not installed in the VM. Install the official macOS Apple silicon zip from https://code.visualstudio.com/download after user approval.",
-      "install": "Visual Studio Code official macOS Apple silicon zip",
-      "folder": "vscode-settings"
+      "available": true,
+      "skip_reason": "",
+      "install": "Verified existing Microsoft Visual Studio Code 1.150.0 stable in ~/Applications; Microsoft signed, product.json sha256 a67676313221a664cb4e56dd8b06cd3a2280f395741f4634220ce8756dee5986",
+      "folder": "vscode-settings",
+      "toolkit": "Electron/Chromium",
+      "pattern": "settings UI search and form editing"
     },
     {
       "n": 15,
@@ -225,7 +253,9 @@
       "available": true,
       "folder": "freeform-export",
       "filename": "comet-board.png",
-      "replacement_for": "canvas drawing app export; Excalidraw is not installed and requires a browser/download"
+      "replacement_for": "canvas drawing app export; Excalidraw is not installed and requires a browser/download",
+      "toolkit": "SwiftUI/AppKit",
+      "pattern": "freeform canvas and export panel"
     },
     {
       "n": 16,
@@ -238,7 +268,9 @@
       "timeout_seconds": 300,
       "max_calls": 50,
       "available": true,
-      "playlist": "Bench Silent Orbit"
+      "playlist": "Bench Silent Orbit",
+      "toolkit": "Cocoa/AppKit",
+      "pattern": "sidebar library organization"
     },
     {
       "n": 17,
@@ -254,7 +286,9 @@
       "folder": "finder-drag",
       "filename": "pebble-report.txt",
       "subfolder": "field-notes",
-      "seed_text": "Three grey pebbles, invented field notes.\n"
+      "seed_text": "Three grey pebbles, invented field notes.\n",
+      "toolkit": "Cocoa/AppKit",
+      "pattern": "drag and drop in file outline"
     },
     {
       "n": 18,
@@ -269,7 +303,362 @@
       "available": true,
       "folder": "textedit-menu",
       "filename": "italic-sample.rtf",
-      "text": "A moth crossed the lunar atlas."
+      "text": "A moth crossed the lunar atlas.",
+      "toolkit": "Cocoa/AppKit",
+      "pattern": "menu-driven rich-text formatting"
+    },
+    {
+      "n": 19,
+      "id": "finder-context-duplicate",
+      "app": "Finder",
+      "goal": "In the open Finder window for the bench scratch folder, use the graphical context menu to duplicate orbit-source.txt. The original must remain and the duplicate must be named orbit-source copy.txt.",
+      "split": "dev",
+      "held_out": false,
+      "checker": "finder_duplicate",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "folder": "finder-duplicate",
+      "filename": "orbit-source.txt",
+      "copy": "orbit-source copy.txt",
+      "seed_text": "Orbit manifest: six brass keys.\n",
+      "toolkit": "Cocoa/AppKit",
+      "pattern": "context menu over a file list"
+    },
+    {
+      "n": 20,
+      "id": "finder-search-select",
+      "app": "Finder",
+      "goal": "In the open Finder window, use the window search field to find quartz-harbor-7.txt and leave that file selected as the only selection.",
+      "split": "dev",
+      "held_out": false,
+      "checker": "finder_selection",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "folder": "finder-search",
+      "target": "quartz-harbor-7.txt",
+      "seed_text": "quartz harbor payload seven\n",
+      "files": [
+        "quartz-harbor-1.txt",
+        "quartz-harbor-2.txt",
+        "quartz-harbor-3.txt",
+        "opal-harbor-7.txt",
+        "quartz-valley-7.txt",
+        "nimbus-harbor-7.txt",
+        "quartz-harbor-8.txt"
+      ],
+      "toolkit": "Cocoa/AppKit",
+      "pattern": "search field filtering a table/outline view"
+    },
+    {
+      "n": 21,
+      "id": "textedit-preferences-plain",
+      "app": "TextEdit",
+      "goal": "In TextEdit, open its graphical Settings window and change the New Document format to plain text.",
+      "split": "dev",
+      "held_out": false,
+      "checker": "textedit_plain_default",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "toolkit": "Cocoa/AppKit",
+      "pattern": "preferences window with format radio controls"
+    },
+    {
+      "n": 22,
+      "id": "clock-create-alarm",
+      "app": "Clock",
+      "goal": "In Clock, create one enabled alarm titled Harbor inventory for 6:42 AM.",
+      "split": "dev",
+      "held_out": false,
+      "checker": "clock_alarm",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "title": "Harbor inventory",
+      "hour": 6,
+      "minute": 42,
+      "toolkit": "SwiftUI",
+      "pattern": "sheet with date/time picker and labelled form fields"
+    },
+    {
+      "n": 23,
+      "id": "fontbook-create-collection",
+      "app": "Font Book",
+      "goal": "In Font Book, create a new font collection named Orbit Specimen Shelf.",
+      "split": "dev",
+      "held_out": false,
+      "checker": "fontbook_collection",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "collection": "Orbit Specimen Shelf",
+      "toolkit": "Cocoa/AppKit",
+      "pattern": "sidebar collection creation"
+    },
+    {
+      "n": 24,
+      "id": "notes-folder-and-note",
+      "app": "Notes",
+      "goal": "In Notes, create a folder named Orbit Ledger. Inside that folder, create a note whose first line is Brass sparrows count the tide. and whose second line is exactly Pack the lens cloth before dawn.",
+      "split": "held-out",
+      "held_out": true,
+      "checker": "notes_folder_note",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "folder_name": "Orbit Ledger",
+      "note": "Brass sparrows count the tide.",
+      "body": "Pack the lens cloth before dawn.",
+      "toolkit": "Cocoa/WebKit-backed text",
+      "pattern": "sidebar folders plus multi-pane note editor"
+    },
+    {
+      "n": 25,
+      "id": "reminder-priority-note",
+      "app": "Reminders",
+      "goal": "In the open Reminders list, add a reminder named Polish the silver astrolabe. Give it high priority and put exactly Use the blue cloth, not the paper one. in its notes field.",
+      "split": "dev",
+      "held_out": false,
+      "checker": "reminder_note_priority",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "list": "Bench Comet Chores",
+      "reminder": "Polish the silver astrolabe",
+      "body": "Use the blue cloth, not the paper one.",
+      "toolkit": "SwiftUI",
+      "pattern": "inspector/popover form with priority control"
+    },
+    {
+      "n": 26,
+      "id": "calendar-event-location",
+      "app": "Calendar",
+      "goal": "In the open calendar, create a one-hour event tomorrow at 10:00 AM named Mirror alignment drill with location exactly North dome control desk.",
+      "split": "dev",
+      "held_out": false,
+      "checker": "calendar_event_location",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "calendar": "Bench Orbit Calendar",
+      "event": "Mirror alignment drill",
+      "location": "North dome control desk",
+      "hour": 10,
+      "toolkit": "Cocoa/SwiftUI",
+      "pattern": "event popover with date/time and location fields"
+    },
+    {
+      "n": 27,
+      "id": "libreoffice-writer-save-odt",
+      "app": "LibreOffice",
+      "goal": "In the open LibreOffice Writer document, replace its blank content with exactly The tide ledger begins with seven copper bells. and save the document.",
+      "split": "dev",
+      "held_out": false,
+      "checker": "odf_exact_text",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "folder": "libreoffice-writer",
+      "filename": "harbor-log.odt",
+      "text": "The tide ledger begins with seven copper bells.",
+      "toolkit": "LibreOffice VCL",
+      "pattern": "non-Cocoa document editing and save",
+      "install": "Installed LibreOffice 25.8.7.3 (aarch64) from the official libreoffice.org dmg into ~/Applications; dmg sha256 e7556aa61e282f89578ebaf35afdb09c94dcf9d6ee7c137004377bee81a6e900; installed app is signed by The Document Foundation (7P5S3ZLCN7)"
+    },
+    {
+      "n": 28,
+      "id": "systemsettings-key-repeat",
+      "app": "System Settings",
+      "goal": "In System Settings > Keyboard, move the Key Repeat slider to the fastest setting.",
+      "split": "dev",
+      "held_out": false,
+      "checker": "key_repeat_fastest",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "toolkit": "SwiftUI",
+      "pattern": "settings sidebar/search and slider control"
+    },
+    {
+      "n": 29,
+      "id": "finder-multiwindow-move",
+      "app": "Finder",
+      "goal": "Two Finder windows are open for the origin-hold and distant-hold folders. Move amber-index.txt from origin-hold into distant-hold using the graphical interface.",
+      "split": "held-out",
+      "held_out": true,
+      "checker": "finder_moved_multiwindow",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "folder": "finder-two-windows",
+      "source": "origin-hold",
+      "destination": "distant-hold",
+      "filename": "amber-index.txt",
+      "seed_text": "amber index move payload\n",
+      "toolkit": "Cocoa/AppKit",
+      "pattern": "multi-window drag and drop"
+    },
+    {
+      "n": 30,
+      "id": "finder-new-tab",
+      "app": "Finder",
+      "goal": "In the open Finder window, open the orbital-ledger subfolder in a new tab within the same window.",
+      "split": "held-out",
+      "held_out": true,
+      "checker": "finder_tab_opened",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "folder": "finder-tabs",
+      "subfolder": "orbital-ledger",
+      "toolkit": "Cocoa/AppKit",
+      "pattern": "tabbed native window"
+    },
+    {
+      "n": 31,
+      "id": "preview-rotate-image",
+      "app": "Preview",
+      "goal": "In Preview, rotate the open image once clockwise and save it.",
+      "split": "held-out",
+      "held_out": true,
+      "checker": "png_rotated",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "folder": "preview-rotate",
+      "filename": "rotation-seed.png",
+      "toolkit": "Cocoa/AppKit",
+      "pattern": "bitmap canvas with toolbar command"
+    },
+    {
+      "n": 32,
+      "id": "preview-markup-text",
+      "app": "Preview",
+      "goal": "In Preview, use the markup tools to add the exact visible text Vessel 7 to the open image, large enough to read, and save the image.",
+      "split": "held-out",
+      "held_out": true,
+      "checker": "png_ocr_text",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "folder": "preview-markup",
+      "filename": "annotation-target.png",
+      "text": "Vessel 7",
+      "toolkit": "Cocoa/AppKit",
+      "pattern": "non-AX canvas requiring visual/OCR verification"
+    },
+    {
+      "n": 33,
+      "id": "systemsettings-dark-mode",
+      "app": "System Settings",
+      "goal": "In System Settings > Appearance, switch the system appearance to Dark.",
+      "split": "held-out",
+      "held_out": true,
+      "checker": "dark_mode_enabled",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "toolkit": "SwiftUI",
+      "pattern": "preferences window segmented control"
+    },
+    {
+      "n": 34,
+      "id": "shortcuts-create-empty",
+      "app": "Shortcuts",
+      "goal": "In Shortcuts, create a new empty shortcut named Nebula Dust Ledger.",
+      "split": "dev",
+      "held_out": false,
+      "checker": "shortcut_created",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "shortcut": "Nebula Dust Ledger",
+      "toolkit": "SwiftUI/AppKit",
+      "pattern": "modular editor shell and rename/commit UI"
+    },
+    {
+      "n": 35,
+      "id": "stickies-create-note",
+      "app": "Stickies",
+      "goal": "In Stickies, create a sticky note whose entire content is exactly Marble comets nap behind the blue shed.",
+      "split": "held-out",
+      "held_out": true,
+      "checker": "stickies_note_exact",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "text": "Marble comets nap behind the blue shed.",
+      "toolkit": "Cocoa/AppKit",
+      "pattern": "floating utility windows and rich text editing"
+    },
+    {
+      "n": 36,
+      "id": "textedit-open-panel",
+      "app": "TextEdit",
+      "goal": "Using TextEdit's graphical Open panel, open harbor-open.rtf from the bench scratch folder, append exactly A moth counts the remaining candles. on a new line, and save it.",
+      "split": "held-out",
+      "held_out": true,
+      "checker": "rtf_open_append",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "folder": "textedit-open",
+      "filename": "harbor-open.rtf",
+      "seed_text": "The northern window is already latched.",
+      "appended": "A moth counts the remaining candles.",
+      "toolkit": "Cocoa/AppKit",
+      "pattern": "file-open panel plus document save"
+    },
+    {
+      "n": 37,
+      "id": "libreoffice-calc-csv",
+      "app": "LibreOffice",
+      "goal": "In the open LibreOffice spreadsheet, fill the first two columns with the rows aurora/5, nebula/3, and zenith/8, then export or save it as comet-inventory.csv in the bench scratch folder.",
+      "split": "held-out",
+      "held_out": true,
+      "checker": "csv_rows",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "folder": "libreoffice-calc",
+      "spreadsheet": "objects-blank.ods",
+      "filename": "comet-inventory.csv",
+      "rows": [
+        [
+          "aurora",
+          "5"
+        ],
+        [
+          "nebula",
+          "3"
+        ],
+        [
+          "zenith",
+          "8"
+        ]
+      ],
+      "toolkit": "LibreOffice VCL",
+      "pattern": "spreadsheet table and export/save-as panel",
+      "install": "Installed LibreOffice 25.8.7.3 (aarch64) from the official libreoffice.org dmg into ~/Applications; dmg sha256 e7556aa61e282f89578ebaf35afdb09c94dcf9d6ee7c137004377bee81a6e900; installed app is signed by The Document Foundation (7P5S3ZLCN7)"
+    },
+    {
+      "n": 38,
+      "id": "vlc-open-audio",
+      "app": "VLC",
+      "goal": "In VLC, use the graphical Open File panel to open nebula-tone.wav from the bench scratch folder and start playback.",
+      "split": "held-out",
+      "held_out": true,
+      "checker": "vlc_media_opened",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "folder": "vlc-open",
+      "filename": "nebula-tone.wav",
+      "toolkit": "VLC native macOS/libvlc",
+      "pattern": "third-party media UI and file-open panel",
+      "install": "Installed VLC 3.0.21 (arm64) from the official videolan.org dmg into ~/Applications; dmg sha256 15dd65bf6489da9ec6a67f5585c74c40a58993acff41a82958a916dd74178044; installed app is signed by VideoLAN (75GAHG3SZQ)"
     }
   ]
 }

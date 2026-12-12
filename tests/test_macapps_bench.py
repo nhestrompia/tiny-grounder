@@ -18,13 +18,19 @@ from grounder_tool.server.mcp_app import parse_args
 
 def test_task_loading_split_and_unavailable() -> None:
     tasks = load_tasks()
-    assert len(tasks) == 18
-    assert [task.n for task in tasks] == list(range(1, 19))
-    assert all(not task.held_out and task.split == "dev" for task in tasks[:12])
-    assert all(task.held_out and task.split == "held-out" for task in tasks[12:])
-    unavailable = {task.n for task in tasks if not task.available}
-    assert unavailable == {12, 13, 14}
-    assert all(tasks[n - 1].skip_reason for n in unavailable)
+    assert len(tasks) == 38
+    assert [task.n for task in tasks] == list(range(1, 39))
+    assert sum(task.split == "dev" for task in tasks) == 22
+    assert sum(task.split == "held-out" for task in tasks) == 16
+    new_tasks = tasks[18:]
+    assert len(new_tasks) == 20
+    assert sum(task.split == "dev" for task in new_tasks) == 10
+    assert sum(task.split == "held-out" for task in new_tasks) == 10
+    assert all(task.raw.get("toolkit") and task.raw.get("pattern") for task in tasks)
+    assert [task.id for task in tasks if not task.available] == ["numbers-table-csv"]
+    assert tasks[11].skip_reason
+    assert {task.id for task in tasks[12:14]} == {"electron-command-palette", "vscode-settings-ui"}
+    assert all(tasks[n - 1].split == "dev" for n in range(19, 24))
     assert "/Users/" not in json.dumps([task.raw for task in tasks])
 
 
@@ -275,3 +281,25 @@ def test_visible_mark_note_and_italic_helpers(tmp_path) -> None:
     table_only = sample.replace("\\f1\\fs24 text", "\\f0\\fs24 text")
     assert remote.rtf_uses_nondefault_font(sample)[0]
     assert not remote.rtf_uses_nondefault_font(table_only)[0]
+
+
+def test_expanded_checker_file_helpers(tmp_path) -> None:
+    odt = tmp_path / "blank.odt"
+    remote.odf_write_blank(odt, "application/vnd.oasis.opendocument.text")
+    assert odt.read_bytes().startswith(b"PK") and remote.odf_text(odt) == ""
+    csv_path = tmp_path / "rows.csv"
+    csv_path.write_text("aurora,5\nnebula,3\nzenith,8\n", encoding="utf-8")
+    assert remote.csv_contains_rows(csv_path, [["aurora", "5"], ["zenith", "8"]])
+    assert not remote.csv_contains_rows(csv_path, [["aurora", "6"]])
+    wav = tmp_path / "tone.wav"
+    remote.write_wav_tone(wav, seconds=0.01)
+    assert wav.read_bytes()[:4] == b"RIFF"
+
+
+def test_app_pids_prefers_real_foreground_app(monkeypatch) -> None:
+    sample = """11) \"Shortcuts\" ASN:0x0-0x1: \n    bundleID=\"com.apple.WorkflowKit.ShortcutsViewService\"\n    pid = 1254 type=\"UIElement\" flavor=3\n12) \"Shortcuts\" ASN:0x0-0x2: (in front) \n    bundleID=\"com.apple.shortcuts\"\n    pid = 20017 type=\"Foreground\" flavor=3\n13) \"Other\" ASN:0x0-0x3: \n    pid = 7 type=\"Foreground\" flavor=3\n"""
+    class Proc:
+        returncode = 0
+        stdout = sample
+    monkeypatch.setattr(remote, "run", lambda *args, **kwargs: Proc())
+    assert remote.app_pids("Shortcuts") == [20017]

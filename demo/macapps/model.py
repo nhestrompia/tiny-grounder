@@ -22,6 +22,8 @@ class MacTask:
     max_calls: int
     available: bool
     skip_reason: str
+    toolkit: str
+    pattern: str
     raw: dict[str, Any]
 
 
@@ -30,7 +32,8 @@ def _task(raw: dict[str, Any]) -> MacTask:
         n=int(raw["n"]), id=str(raw["id"]), app=str(raw["app"]), goal=str(raw["goal"]),
         split=str(raw["split"]), held_out=bool(raw["held_out"]), checker=str(raw["checker"]),
         timeout_seconds=int(raw.get("timeout_seconds", 300)), max_calls=int(raw.get("max_calls", 50)),
-        available=bool(raw.get("available", True)), skip_reason=str(raw.get("skip_reason", "")), raw=dict(raw),
+        available=bool(raw.get("available", True)), skip_reason=str(raw.get("skip_reason", "")),
+        toolkit=str(raw.get("toolkit", "")), pattern=str(raw.get("pattern", "")), raw=dict(raw),
     )
 
 
@@ -50,12 +53,17 @@ def validate_tasks(tasks: list[MacTask], data: dict[str, Any] | None = None) -> 
     if sorted(task.n for task in tasks) != list(range(1, len(tasks) + 1)):
         raise ValueError("task numbers must be contiguous starting at 1")
     for task in tasks:
-        if task.held_out != (task.n > 12):
-            raise ValueError(f"{task.id}: held_out does not match the frozen 1-12/13-18 split")
-        if task.split != ("held-out" if task.n > 12 else "dev"):
-            raise ValueError(f"{task.id}: wrong split label")
+        if task.n <= 12 and task.held_out:
+            raise ValueError(f"{task.id}: original dev tasks may not move to held-out")
+        if 13 <= task.n <= 18 and not task.held_out:
+            raise ValueError(f"{task.id}: original held-out tasks may not move to dev")
+        expected_split = "held-out" if task.held_out else "dev"
+        if task.split != expected_split:
+            raise ValueError(f"{task.id}: split label does not match held_out")
         if task.timeout_seconds < 30 or task.max_calls < 5:
             raise ValueError(f"{task.id}: timeout/call budget is unreasonably small")
+        if not str(task.raw.get("toolkit", "")).strip() or not str(task.raw.get("pattern", "")).strip():
+            raise ValueError(f"{task.id}: toolkit and pattern metadata are required")
         if not task.available and not task.skip_reason:
             raise ValueError(f"{task.id}: unavailable tasks need a skip reason")
         if "/Users/" in json.dumps(task.raw) or (data and "/Users/" in json.dumps(data)):
