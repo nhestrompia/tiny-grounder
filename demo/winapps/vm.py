@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 from contextlib import contextmanager
 import io
 import json
@@ -189,7 +190,8 @@ def write_job_files(vm: VMConfig, job: str, spec: dict[str, Any]) -> str:
 
 
 def schedule_job(vm: VMConfig, job: str, jobdir: str) -> None:
-    task = "tg-winbench-" + safe_job_name(job)[:40]
+    digest = hashlib.sha1(job.encode("utf-8")).hexdigest()[:8]
+    task = "tg-winbench-" + safe_job_name(job)[:31].rstrip("-.") + "-" + digest
     command = jobdir + r"\job.cmd"
     script = (
         f"& schtasks.exe /create /tn {ps_quote(task)} /tr {ps_quote(command)} /sc once /st 23:59 /it /f | Out-Null; "
@@ -302,12 +304,12 @@ $all = New-Object System.Collections.Generic.List[int]
 $queue = New-Object System.Collections.Generic.Queue[int]
 foreach ($root in $roots) {{ $queue.Enqueue([int]$root) }}
 while ($queue.Count -gt 0) {{
-  $pid = $queue.Dequeue()
-  if ($all.Contains($pid)) {{ continue }}
-  $all.Add($pid)
-  Get-CimInstance Win32_Process -Filter "ParentProcessId=$pid" -ErrorAction SilentlyContinue | ForEach-Object {{ $queue.Enqueue([int]$_.ProcessId) }}
+  $procId = $queue.Dequeue()
+  if ($all.Contains($procId)) {{ continue }}
+  $all.Add($procId)
+  Get-CimInstance Win32_Process -Filter "ParentProcessId=$procId" -ErrorAction SilentlyContinue | ForEach-Object {{ $queue.Enqueue([int]$_.ProcessId) }}
 }}
-foreach ($pid in ($all | Sort-Object -Descending)) {{ Stop-Process -Id $pid -Force -ErrorAction SilentlyContinue }}
+foreach ($procId in ($all | Sort-Object -Descending)) {{ Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue }}
 """
     remote_ps(vm, script, 15)
 
