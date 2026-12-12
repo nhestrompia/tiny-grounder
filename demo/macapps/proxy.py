@@ -119,9 +119,182 @@ def nested_escape_names(value: Any, prohibited) -> list[str]:
     return found
 
 
+def normalise_arg_name(name: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(name).casefold())
+
+
 TOOL_SELECTOR_KEYS = {"tool", "tool_name", "command", "script", "shell", "executable", "cmd"}
 BATCH_PAYLOAD_KEYS = {"actions", "steps", "commands", "actions_json", "steps_json", "commands_json", "batch", "batch_json"}
 FILE_OUTPUT_ARG_NAMES = {"output", "out", "outputpath", "outputfile", "saveas", "savepath", "filepath", "screenshotoutfile"}
+NORMALISED_BATCH_PAYLOAD_KEYS = {normalise_arg_name(item) for item in BATCH_PAYLOAD_KEYS}
+
+KEY_INPUT_ARG_NAMES = {
+    "key", "keys", "keycode", "chord", "hotkey", "shortcut", "keycombo", "keycombination",
+    "combination", "modifier", "modifiers",
+}
+MENU_INPUT_ARG_NAMES = {"menu", "menuname", "menuitem", "menuitemname", "menuitempath", "menupath", "pathtomenuitem", "path"}
+APPLE_MENU_ROOTS = {"apple", "applemenu", ""}
+KEY_ALIASES = {
+    "control": "ctrl", "ctrl": "ctrl", "ctl": "ctrl", "controlleft": "ctrl", "ctrlleft": "ctrl", "controlright": "ctrl", "ctrlright": "ctrl",
+    "command": "cmd", "cmd": "cmd", "meta": "cmd", "super": "cmd", "commandleft": "cmd", "cmdleft": "cmd", "commandright": "cmd", "cmdright": "cmd",
+    "controlorcommand": "cmd", "controlormeta": "cmd",
+    "shift": "shift", "shiftleft": "shift", "shiftright": "shift",
+    "option": "option", "opt": "option", "alt": "option", "optionleft": "option", "altleft": "option", "optionright": "option", "altright": "option",
+    "q": "q", "12": "q", "power": "power", "powerbutton": "power", "eject": "eject",
+}
+
+
+def chord_tokens(value: Any) -> list[str]:
+    """Normalise the many MCP representations of one simultaneous key chord.
+
+    The scan is deliberately limited to key/chord/modifier argument fields. A document may legitimately contain
+    the text "ctrl+cmd+q"; typing that text is not pressing the chord.
+    """
+    if isinstance(value, (list, tuple)):
+        return [token for item in value for token in chord_tokens(item)]
+    if not isinstance(value, (str, int, float)):
+        return []
+    text = str(value).strip().casefold()
+    for symbol, name in (("⌘", "cmd"), ("^", "ctrl"), ("⌥", "option"), ("⇧", "shift")):
+        text = text.replace(symbol, f"+{name}+")
+    tokens = []
+    for part in re.split(r"[+\s,_\-]+", text):
+        compact = re.sub(r"[^a-z0-9]+", "", part)
+        token = KEY_ALIASES.get(compact, "")
+        if token:
+            tokens.append(token)
+    return tokens
+
+
+def dangerous_session_chords(tokens: list[str]) -> list[str]:
+    keys = set(tokens)
+    found: list[str] = []
+    if "q" in keys and "cmd" in keys and "ctrl" in keys:
+        found.append("ctrl+cmd+q (Lock Screen)")
+    if "q" in keys and "cmd" in keys and "shift" in keys:
+        found.append("shift+cmd+q (Log Out)")
+    if {"power", "eject"} & keys and "cmd" in keys and "ctrl" in keys:
+        found.append("ctrl+cmd+power/eject (Restart or Shut Down)")
+    elif {"power", "eject"} & keys and "cmd" in keys and "option" in keys:
+        found.append("option+cmd+power/eject (Sleep)")
+    elif {"power", "eject"} & keys and "ctrl" in keys and "shift" in keys:
+        found.append("ctrl+shift+power/eject (Sleep)")
+    return found
+
+
+def menu_path_labels(value: Any) -> list[str]:
+    if isinstance(value, (list, tuple)):
+        return [str(item) for item in value if isinstance(item, (str, int, float)) and str(item).strip()]
+    if not isinstance(value, str) or not value.strip():
+        return []
+    text = value.strip()
+    if "->" in text:
+        return [part.strip() for part in text.split("->") if part.strip()]
+    if ">" in text:
+        return [part.strip() for part in text.split(">") if part.strip()]
+    return [text]
+
+
+def normalise_menu_label(value: str) -> str:
+    text = value.split("\t", 1)[0].casefold()
+    text = text.replace("…", " ").replace("...", " ")
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s-]", " ", text)).strip()
+
+
+def dangerous_session_menu(labels: list[str]) -> str:
+    normalised = [normalise_menu_label(label) for label in labels]
+    normalised = [label for label in normalised if label]
+    if not normalised:
+        return ""
+
+    def danger(label: str) -> str:
+        if label == "lock screen":
+            return "Lock Screen"
+        if label.startswith("log out"):
+            return "Log Out"
+        if label == "sleep":
+            return "Sleep"
+        if label == "restart":
+            return "Restart"
+        if label == "shut down":
+            return "Shut Down"
+        return ""
+
+    if len(normalised) == 1:
+        return danger(normalised[0])
+    root = normalised[0].replace(" ", "")
+    if root in APPLE_MENU_ROOTS:
+        for label in normalised[1:]:
+            if matched := danger(label):
+                return matched
+    return ""
+
+
+def decoded_batch_payload(key: str, value: Any) -> Any:
+    if normalise_arg_name(key) not in NORMALISED_BATCH_PAYLOAD_KEYS or not isinstance(value, str):
+        return None
+    try:
+        decoded = json.loads(value)
+    except (TypeError, json.JSONDecodeError):
+        return None
+    return decoded if isinstance(decoded, (dict, list)) else None
+
+
+def session_control_escape_args(value: Any, prefix: str = "", *, menu_context: bool = False) -> list[str]:
+    """Find lock/logout/sleep/restart/shutdown input in arbitrary arm-specific tool arguments.
+
+    Tool schemas differ across the benchmark arms, so the proxy scans action-shaped data rather than trusting one
+    API. Immediate sibling fields are combined because some tools express a chord as key + modifiers or a menu
+    command as menu + item. Batch payloads encoded as JSON strings receive the same pre-dispatch check.
+    """
+    found: list[str] = []
+    if isinstance(value, dict):
+        key_tokens: list[str] = []
+        menu_label_sets: list[list[str]] = []
+        combined_menu_labels: list[str] = []
+        generic_menu_labels: list[str] = []
+        explicit_menu_fields = 0
+        generic_menu_fields = 0
+        has_menu_field = any(normalise_arg_name(key).startswith("menu") for key in value)
+        local_menu_context = menu_context or any(
+            normalise_arg_name(key) in {"tool", "toolname", "command", "op", "action", "type"}
+            and isinstance(item, str) and "menu" in item.casefold()
+            for key, item in value.items()
+        )
+        for key, item in value.items():
+            name = normalise_arg_name(key)
+            nested = f"{prefix}.{key}" if prefix else str(key)
+            if name in KEY_INPUT_ARG_NAMES:
+                key_tokens.extend(chord_tokens(item))
+            if name in MENU_INPUT_ARG_NAMES:
+                labels = menu_path_labels(item)
+                if labels:
+                    explicit_menu_fields += 1
+                    menu_label_sets.append(labels)
+                    combined_menu_labels.extend(labels)
+            elif name in {"item", "title", "name", "text", "label"} and (has_menu_field or local_menu_context):
+                labels = menu_path_labels(item)
+                if labels:
+                    generic_menu_fields += 1
+                    generic_menu_labels.extend(labels)
+                    combined_menu_labels.extend(labels)
+            if (decoded := decoded_batch_payload(key, item)) is not None:
+                found.extend(session_control_escape_args(decoded, nested, menu_context=local_menu_context))
+            else:
+                found.extend(session_control_escape_args(item, nested, menu_context=local_menu_context))
+        if explicit_menu_fields and generic_menu_fields and len(combined_menu_labels) > 1:
+            menu_label_sets.append(combined_menu_labels)
+        elif not explicit_menu_fields and generic_menu_fields and local_menu_context:
+            menu_label_sets.append(generic_menu_labels)
+        for chord in dangerous_session_chords(key_tokens):
+            found.append(f"{prefix or '<call>'}: keyboard chord {chord}")
+        for labels in menu_label_sets:
+            if menu_item := dangerous_session_menu(labels):
+                found.append(f"{prefix or '<call>'}: Apple-menu item {menu_item}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            found.extend(session_control_escape_args(item, f"{prefix}[{index}]", menu_context=menu_context))
+    return found
 
 
 def filesystem_escape_args(value: Any, prefix: str = "") -> list[str]:
@@ -315,6 +488,10 @@ class DesktopProxy:
                 f"tool {name!r} is not available in this GUI-only benchmark" if policy_blocked else f"unknown tool {name}",
                 True,
             )
+        elif session_hazards := session_control_escape_args(args or {}, menu_context="menu" in name.casefold()):
+            policy_blocked = True
+            self.log.policy_violations.extend(f"{name}.session_control:{hazard}" for hazard in session_hazards)
+            result = text_result(f"session-control action(s) are not available in this GUI-only benchmark: {', '.join(session_hazards)}", True)
         elif nested := nested_escape_names(args or {}, self.prohibited):
             policy_blocked = True
             self.log.policy_violations.extend(f"{name}->{nested_name}" for nested_name in nested)

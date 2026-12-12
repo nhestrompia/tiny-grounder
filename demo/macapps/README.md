@@ -4,6 +4,8 @@ This benchmark compares GUI control only. Every arm runs behind the same MCP pro
 
 Nested batch payloads are checked as data and as JSON-encoded strings. A batch remains usable; the call is refused only when a nested entry names a forbidden tool or executable script. Advertised enum schemas are pruned where the upstream schema exposes one.
 
+The proxy also refuses session-control input before dispatch in every arm: Lock Screen, Log Out, Sleep, Restart, and Shut Down chords such as Ctrl+Cmd+Q or Shift+Cmd+Q, power/eject equivalents, and the matching Apple-menu items. This protects the shared VM console session; an agent must finish with `done` rather than locking, logging out, sleeping, or powering the machine.
+
 ## tiny-grounder
 
 Launch:

@@ -1,6 +1,7 @@
 """Offline tests for the macOS app benchmark harness; no SSH, VM or agent CLI is used."""
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 
@@ -259,6 +260,57 @@ def test_proxy_counts_primitive_steps_inside_batches() -> None:
     assert DesktopProxy.actionish("act", {"actions": [{"op": "click"}, {"op": "type"}]}) == 2
     assert DesktopProxy.actionish("run_steps", {"steps": [{"tool": "click"}]}) == 1
     assert DesktopProxy.actionish("snapshot", {}) == 0
+
+
+def test_session_control_inputs_are_detected_recursively_without_blocking_typed_text() -> None:
+    from demo.macapps.proxy import session_control_escape_args
+
+    assert any("Lock Screen" in item for item in session_control_escape_args({"action": {"op": "key", "chord": "CTRL+CMD+Q"}}))
+    assert any("Lock Screen" in item for item in session_control_escape_args({"key": "q", "modifiers": ["control", "command"]}))
+    assert any("Log Out" in item for item in session_control_escape_args({"keys": ["shift", "cmd", "q"]}))
+    assert any("Lock Screen" in item for item in session_control_escape_args({"hotkey": "^⌘Q"}))
+    assert any("Sleep" in item for item in session_control_escape_args({"action": {"op": "menu", "path": ["Apple", "Sleep"]}}))
+    assert any("Restart" in item for item in session_control_escape_args({"menu_path": ["", "Restart…"]}))
+    assert any("Log Out" in item for item in session_control_escape_args({"menu": "Apple", "item": "Log Out testtt…"}))
+    assert any("Shut Down" in item for item in session_control_escape_args({"menuitempath": "Apple > Shut Down…"}))
+    encoded = {"steps": json.dumps([{"tool": "hotkey", "args": {"keys": "ctrl+cmd+q"}}])}
+    assert any("Lock Screen" in item for item in session_control_escape_args(encoded))
+    nested_menu = {"steps": [{"tool": "select_menu_item", "args": {"name": "Sleep"}}]}
+    assert any("Sleep" in item for item in session_control_escape_args(nested_menu))
+    assert session_control_escape_args({"command": "type_text", "args": {"text": "Sleep"}}) == []
+    assert session_control_escape_args({"text": "ctrl+cmd+q"}) == []
+    assert session_control_escape_args({"action": {"op": "type", "text": "Shut Down…"}}) == []
+    assert session_control_escape_args({"action": {"op": "menu", "path": ["File", "Save As…"]}}) == []
+
+
+def test_proxy_refuses_session_control_before_dispatch(tmp_path) -> None:
+    from demo.macapps.proxy import BenchLog, DesktopProxy, text_result
+
+    class Child:
+        def __init__(self) -> None:
+            self.calls = []
+
+        async def call_tool(self, name, args):
+            self.calls.append((name, args))
+            return text_result("ok")
+
+    async def run_proxy():
+        child = Child()
+        log = BenchLog(tmp_path / "proxy.jsonl", "task", "goal", "arm", 10)
+        proxy = DesktopProxy(child, log, [])
+        proxy.allowed = {"act"}
+        try:
+            refused = await proxy.call("act", {"action": {"op": "key", "chord": "ctrl+cmd+q"}})
+            safe = await proxy.call("act", {"action": {"op": "type", "text": "ctrl+cmd+q"}})
+            return refused, safe, child.calls, list(log.policy_violations)
+        finally:
+            log.finish("test")
+
+    refused, safe, calls, violations = asyncio.run(run_proxy())
+    assert refused.isError and "session-control" in refused.content[0].text
+    assert not safe.isError
+    assert len(calls) == 1 and calls[0][1]["action"]["op"] == "type"
+    assert any("session_control" in item and "Lock Screen" in item for item in violations)
 
 
 def test_visible_mark_note_and_italic_helpers(tmp_path) -> None:
