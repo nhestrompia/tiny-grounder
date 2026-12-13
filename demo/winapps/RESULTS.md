@@ -3,7 +3,7 @@
 Date: 2026-12-13 (round 3, heldout v2)
 Branch: `t3/windows-app-benchmark`
 
-> **Round-3 status: the v2 matrix run (300 attempts) is in progress; v2 data sections are placeholders until it completes. The v1 results below are final and labelled iteration-used.**
+> **Round-3 status: complete. The v2 matrix (300 attempts) is the current headline; v1 is retained as iteration-used. Round 4 (heldout v3) is in preparation; v2 results are kept as reported with no re-runs.**
 
 ## Method
 
@@ -41,6 +41,64 @@ Round-3 protocol:
 
 Before the freeze, tiny-grounder gained generic virtualized-list traversal: UIA collections exposing a vertical Scroll pattern now publish a scroll pager with percent/viewsize evidence, and `read_rows` with `scope="traverse"` walks the list one viewport at a time so every row realizes, deduplicating overlaps and reporting incomplete coverage honestly when the time budget or page bound intervenes. Continuation cursors resume where a scan stopped. Validated live against a 300-file Explorer folder: two continued reads merged all 300 rows with complete coverage. The change is application-agnostic; web fixtures and receipts are unchanged (full offline suite green).
 
+
+## Heldout v2 results (round 3) — CLEAN HEADLINE BASELINE
+
+All 300 attempts completed (20 tasks x 5 arms x 3 repeats, rotated arm order). Two earlier partial passes were voided before any arm benefited, both for harness defects uniform across arms and both fixed before restart: probe Explorer windows of mine polluted the desktop in the first pass (cleanup now closes all Explorer folder windows through Shell.Application), and the count-write-note prepare never opened its promised Explorer window in the second pass (prepare delivery fixed; goals/checkers/answers unchanged from the freeze). Neither voided pass contributes numbers below.
+
+| Arm | Pass | Median wall | Median calls | Median input | Median cost | Wall IQR |
+|---|---:|---:|---:|---:|---:|---:|
+| cua-driver | 40/60 | 35.0s | 26 | 872k | $0.0182 | 23-52s |
+| tiny-grounder | 35/60 | 48.6s | 24 | 351k | $0.0117 | 26-75s |
+| windows-mcp | 34/60 | 48.2s | 29 | 277k | $0.0100 | 24-68s |
+| terminator | 23/60 | 93.0s | 39 | 1724k | $0.0311 | 56-121s |
+| agent-desktop | 17/60 | 43.5s | 28 | 750k | $0.0178 | 30-80s |
+
+**cua-driver wins the clean v2 baseline.** tiny-grounder is second on pass rate, first on input tokens among the top three, and mid-pack on wall time. Per-repeat pass rates (tiny-grounder 12/10/13, cua-driver 14/12/14, windows-mcp 11/10/13) show run variance of ±2 tasks, so the 5-attempt pass gap is meaningful but not enormous; the efficiency gap on wall time (48.6s vs 35.0s median) is the larger deficit.
+
+### v2 per-task matrix (passes out of 3)
+
+| Task | tiny-grounder | agent-desktop | cua-driver | windows-mcp | terminator |
+|---|---|---|---|---|---|
+| 7zip-extract-nested | 3 | 3 | 3 | 2 | 2 |
+| calc-to-notepad | 3 | 0 | 3 | 1 | 3 |
+| count-write-note | 2 | 0 | 3 | 2 | 1 |
+| edge-heading-folder | 3 | 0 | 2 | 2 | 0 |
+| eventviewer-event-id | 0 | 0 | 0 | 0 | 0 |
+| explorer-copy-two | 3 | 1 | 3 | 3 | 3 |
+| explorer-count-txt | 2 | 3 | 3 | 3 | 2 |
+| explorer-deep-rename | 2 | 0 | 3 | 1 | 0 |
+| explorer-largest-file | 1 | 3 | 3 | 1 | 2 |
+| explorer-move-three | 1 | 0 | 2 | 2 | 0 |
+| explorer-newest-file | 1 | 1 | 2 | 2 | 1 |
+| libreoffice-calc-sum | 0 | 0 | 0 | 0 | 0 |
+| notepad-code-rename | 3 | 0 | 3 | 3 | 0 |
+| notepad-find-replace | 3 | 3 | 3 | 3 | 3 |
+| notepad-merge-lines | 0 | 0 | 1 | 0 | 0 |
+| notepad-saveas-nested | 3 | 1 | 3 | 3 | 3 |
+| paint-resize-canvas | 0 | 0 | 0 | 0 | 0 |
+| regedit-create-value | 3 | 0 | 0 | 3 | 0 |
+| taskmgr-end-worker | 2 | 2 | 3 | 3 | 3 |
+| vlc-two-prefs | 0 | 0 | 0 | 0 | 0 |
+
+### What the v2 failures mean (classified from transcripts)
+
+Four tasks were failed by **every arm in every repeat** (eventviewer-event-id, libreoffice-calc-sum, paint-resize-canvas, vlc-two-prefs), which caps any arm at 16/20 per repeat:
+
+- **libreoffice-calc-sum** was harness contamination, not agent inability: force-killed soffice.bin leaves crash-recovery data, so Calc opened a Document Recovery dialog instead of the spreadsheet. Reset now wipes the LibreOffice profile (fixed for v3; v2 results stand as uniform).
+- **eventviewer-event-id**: tiny-grounder read rows but at 10-45s per paged read through virtualized UIA, hitting the session guard repeatedly (one attempt totaled 422s); no arm solved the filter/scan within budget.
+- **paint-resize-canvas**: agents navigate resize correctly but the Save-As dialog path entry defeats all of them.
+- **vlc-two-prefs**: deep preference discovery defeats all arms.
+
+tiny-grounder-specific deficits, root-caused and fixed generically after the matrix (validated offline, live validation pending in round 4):
+
+- **Large-list latency** — direct SysListView32 row reads (LVM window messages with cross-process buffers) replace paged UIA walking for classic Win32 lists, turning thousands of rows into one sub-second read.
+- **Coverage dishonesty** — virtualized lists reported total == realized viewport rows (e.g. seen 57/total 22 complete), so agents answered from the visible slice (explorer-count-txt answered 4 instead of 192; newest-file answered from the first screen). Totals are now honestly null until the pager is exhausted, and find reports partial coverage instead of bare absence.
+- **Modal wedge** — Task Manager attempts hit 302s of consecutive timeouts: a modal-opening Invoke marshaled into the pool worker's STA apartment poisoned every later UIA call, and the guard's cache reset could not recover. COM is now initialized multithreaded so an abandoned Invoke strands only its own disposable thread.
+- **No native sort** — largest/newest questions burned 70-290s fighting Explorer column headers with raw clicks or scanning everything. read_rows now clicks the column header, verifies the realized order against cell values, and reports a definitive ordering prefix.
+- **Continuation cursors** invalidated when agents restated presentation parameters (limit/where) on resume; cursors now validate by scan identity.
+
+Where tiny-grounder already led: multi-app value copying (calc-to-notepad 3/3 vs 1-3 elsewhere), registry navigation (3/3 vs 0 for cua-driver), Edge heading copy (3/3), Notepad editing tasks. cua-driver led on raw Explorer manipulation speed (deep-rename, move-three, largest-file) — direct manipulation through its own UI channel with fewer round trips.
 
 ## Development results (round 2)
 
