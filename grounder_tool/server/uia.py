@@ -409,6 +409,22 @@ def _perform_uia_menu(window: Any, path: list[Any]) -> dict[str, Any]:
     parts = [str(part) for part in path if str(part).strip()]
     if not parts:
         raise AdapterError("invalid_argument", "menu requires a non-empty path")
+    traversed: list[str] = []
+    for depth, part in enumerate(parts):
+        # The first level is present while closed. Popup items materialize only after the parent opens,
+        # so each later lookup waits briefly for the provider to realize them.
+        item = _find_menu_item(window, part, timeout=0.15 if depth == 0 else 0.8)
+        if item is None:
+            raise AdapterError("not_found", f"menu path item {part!r} was not found after {'->'.join(traversed)!r}")
+        if depth == len(parts) - 1:
+            outcome = _invoke_control(window, item)
+            return {"method": "UIA menuitem Invoke" if outcome["method"] == "Invoke" else outcome["method"]}
+        try:
+            _open_menu_item(item)
+        except Exception as exc:
+            raise AdapterError("not_found", f"menu path item {part!r} could not be opened: {exc}") from exc
+        traversed.append(part)
+    raise AdapterError("invalid_argument", "menu requires a non-empty path")
 
 
 def _menu_owner_windows(window: Any) -> list[Any]:
@@ -517,22 +533,6 @@ def _perform_uia_context_menu(window: Any, control: Any, path: list[Any]) -> dic
             pass
         raise
     raise AdapterError("invalid_argument", "context_menu requires a non-empty item path")
-    traversed: list[str] = []
-    for depth, part in enumerate(parts):
-        # The first level is present while closed. Popup items materialize only after the parent opens,
-        # so each later lookup waits briefly for the provider to realize them.
-        item = _find_menu_item(window, part, timeout=0.15 if depth == 0 else 0.8)
-        if item is None:
-            raise AdapterError("not_found", f"menu path item {part!r} was not found after {'->'.join(traversed)!r}")
-        if depth == len(parts) - 1:
-            outcome = _invoke_control(window, item)
-            return {"method": "UIA menuitem Invoke" if outcome["method"] == "Invoke" else outcome["method"]}
-        try:
-            _open_menu_item(item)
-        except Exception as exc:
-            raise AdapterError("not_found", f"menu path item {part!r} could not be opened: {exc}") from exc
-        traversed.append(part)
-    raise AdapterError("invalid_argument", "menu requires a non-empty path")
 
 
 def _scrollable_candidates(control: Any | None, window: Any) -> list[Any]:
