@@ -682,6 +682,30 @@ def desktop_created_row_batch(state: SurfaceState, page: Page, record_diff: dict
     return {"actions": [{"op": "type", "ref": ref_for_element(state, element), "text": "<new item name>", "replace": True, "submit": True}]}
 
 
+DESKTOP_DATETIME_TEXT = re.compile(r"\b\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2}\b")
+
+
+def desktop_datetime_editor_open(page: Page) -> bool:
+    """A native date/time editor is still visible after field submission."""
+    for element in page.elements:
+        if element.role not in {"textbox", "combobox", "spinbutton"}:
+            continue
+        if DESKTOP_DATETIME_TEXT.search(str(element.value or element.text or "")):
+            return True
+    return False
+
+
+def desktop_datetime_editor_commit_batch(page: Page, changes: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Commit a native date/time editor after a value edit while its fields remain visible."""
+    if not desktop_datetime_editor_open(page):
+        return None
+    for item in changes:
+        value_changes = item.get("changes") if isinstance(item, dict) else None
+        if isinstance(value_changes, dict) and DESKTOP_DATETIME_TEXT.search(json.dumps(value_changes, default=str)):
+            return {"actions": [{"op": "key", "chord": "Escape"}], "reason": "a date/time value changed but the editor is still open; press Escape to commit it"}
+    return None
+
+
 def desktop_uncommitted_submit_batch(data: dict[str, Any], page: Page) -> dict[str, Any] | None:
     """One extra commit when a requested submit leaves the same small native field focused."""
     normalized = data.get("normalized_action") or {}
@@ -696,6 +720,8 @@ def desktop_uncommitted_submit_batch(data: dict[str, Any], page: Page) -> dict[s
     )
     if not typed_submit:
         return None
+    if desktop_datetime_editor_open(page):
+        return {"actions": [{"op": "key", "chord": "Escape"}], "reason": "requested submit updated a date/time editor that is still open; press Escape to commit it"}
     focused = next((element for element in page.elements if element.focused and element.role in {"textbox", "searchbox", "combobox", "spinbutton"}), None)
     if focused is None or focused.collection_row or focused.value in (None, ""):
         return None
@@ -793,6 +819,8 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
         detail_actions = desktop_inline_detail_actions(state, page, focused_editor, goal)
     if inline_batch is None:
         inline_batch = desktop_inline_commit_batch(page)
+    if inline_batch is None:
+        inline_batch = desktop_datetime_editor_commit_batch(page, changes)
     if inline_batch is None:
         inline_batch = desktop_uncommitted_submit_batch(data, page)
     if inline_batch:
@@ -908,7 +936,8 @@ def compact_desktop_batch_receipt(data: dict[str, Any], state: SurfaceState, pag
     if handles:
         out["handles"] = handles
     apply_desktop_view_state(out)
-    inline_batch = desktop_inline_creation_batch(state, page) or desktop_inline_commit_batch(page) or desktop_uncommitted_submit_batch(data, page)
+    inline_batch = (desktop_inline_creation_batch(state, page) or desktop_inline_commit_batch(page)
+                    or desktop_datetime_editor_commit_batch(page, changes) or desktop_uncommitted_submit_batch(data, page))
     if inline_batch:
         out["next_call"] = inline_batch
     out["hint"] = DESKTOP_ACT_HINT

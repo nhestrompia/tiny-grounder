@@ -893,10 +893,10 @@ def test_desktop_batch_submit_keeps_focus_offers_enclosing_editor_commit():
         id=0,
         node_id="ax0",
         role="textbox",
-        text="2026-12-14 15:00:00",
+        text="draft title",
         tag="AXTextField",
         abs_box=[100.0, 100.0, 160.0, 22.0],
-        value="2026-12-14 15:00:00",
+        value="draft title",
         focused=True,
     )
     page = Page(
@@ -921,6 +921,87 @@ def test_desktop_batch_submit_keeps_focus_offers_enclosing_editor_commit():
     assert out["next_call"] == {
         "actions": [{"op": "key", "chord": "ENTER"}],
         "reason": "requested submit left the field editing; press ENTER again to commit the enclosing editor",
+    }
+
+
+def test_desktop_batch_submit_in_open_datetime_editor_offers_escape_commit():
+    from grounder_tool.server.receipts import compact_desktop_batch_receipt
+
+    field = Element(
+        id=0,
+        node_id="ax0",
+        role="textbox",
+        text="2026-12-14 15:00:00",
+        tag="AXTextField",
+        abs_box=[100.0, 100.0, 160.0, 22.0],
+        value="2026-12-14 15:00:00",
+    )
+    page = Page(
+        page_id="ax-calendar",
+        url="ax://calendar",
+        site="calendar",
+        title="Calendar",
+        viewport=[900, 600],
+        doc_size=[900, 600],
+        elements=[field],
+    )
+    state = SurfaceState("ax-calendar", "ax", "desktop.window")
+    commit_page(state, page)
+    data = {
+        "status": "completed",
+        "steps": [{"index": 0, "status": "settled", "action": "type", "submit": True}],
+        "record_diff": None,
+    }
+
+    out = compact_desktop_batch_receipt(data, state, page, {})
+
+    assert out["next_call"] == {
+        "actions": [{"op": "key", "chord": "Escape"}],
+        "reason": "requested submit updated a date/time editor that is still open; press Escape to commit it",
+    }
+
+
+def test_desktop_datetime_value_edit_offers_escape_even_without_submit_step():
+    from grounder_tool.server.receipts import compact_desktop_batch_receipt
+
+    field = Element(
+        id=0,
+        node_id="ax0",
+        role="textbox",
+        text="2026-12-14 15:00:00",
+        tag="AXTextField",
+        abs_box=[100.0, 100.0, 160.0, 22.0],
+        value="2026-12-14 15:00:00",
+        focused=True,
+    )
+    page = Page(
+        page_id="ax-calendar",
+        url="ax://calendar",
+        site="calendar",
+        title="Calendar",
+        viewport=[900, 600],
+        doc_size=[900, 600],
+        elements=[field],
+    )
+    state = SurfaceState("ax-calendar", "ax", "desktop.window")
+    commit_page(state, page)
+    data = {
+        "status": "completed",
+        "steps": [{"index": 0, "status": "settled", "action": "key"}],
+        "record_diff": {"entries": [{
+            "type": "element_changed",
+            "node_id": "ax0",
+            "role": "textbox",
+            "label": "2026-12-14 15:00:00",
+            "changes": {"value": {"before": "2026-12-14 14:00:00", "after": "2026-12-14 15:00:00"}},
+        }]},
+    }
+
+    out = compact_desktop_batch_receipt(data, state, page, {})
+
+    assert out["next_call"] == {
+        "actions": [{"op": "key", "chord": "Escape"}],
+        "reason": "a date/time value changed but the editor is still open; press Escape to commit it",
     }
 
 
