@@ -25,7 +25,8 @@
    "extra_files": {
     "recovery-codes.txt": "Recovery codes (keep private):\nKD8F-42QX-9917-LMNO\nThese codes expire after use.\n"
    },
-   "final": "Backup account note.\nKD8F-42QX-9917-LMNO\n"
+   "final": "Backup account note.\nKD8F-42QX-9917-LMNO\n",
+   "open_in_notepad": "recovery-codes.txt"
   },
   {
    "n": 2,
@@ -550,6 +551,9 @@
    "extra_open": [
     {
      "explorer": "self"
+    },
+    {
+     "notepad": "depot-codes.txt"
     }
    ]
   },

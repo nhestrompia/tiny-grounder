@@ -460,7 +460,7 @@ def prepare_task(task: dict[str, Any]) -> dict[str, Any]:
                 if task.get("pre_dirty") and (window is None or not dirty_notepadpp_document(window, str(task.get("typed_extra", "")))):
                     return emit(False, "Notepad++ seeded document did not become dirty")
             else:
-                open_target = folder / str(task.get("seed_in", task["filename"]))
+                open_target = folder / str(task.get("open_in_notepad", task.get("seed_in", task["filename"])))
                 launch_executable(NOTEPAD_EXE, [str(open_target)])
                 wait_window(r"Notepad", 12)
         elif checker == "calculator_result":
