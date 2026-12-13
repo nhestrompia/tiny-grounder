@@ -86,10 +86,24 @@ def app_pids(app: str) -> list[int]:
     return pids
 
 
+PROCESS_ALIASES = {
+    # LibreOffice's GUI bundle is named LibreOffice but its long-lived executable is soffice.
+    "LibreOffice": ["soffice"],
+}
+
+
+def process_pids(app: str) -> list[int]:
+    out: list[int] = []
+    for name in [app, *PROCESS_ALIASES.get(app, [])]:
+        proc = subprocess.run(["pgrep", "-x", name], capture_output=True, text=True, check=False)
+        out.extend(int(line) for line in proc.stdout.splitlines() if line.strip().isdigit())
+    return out
+
+
 def app_running(app: str) -> bool:
     if app_pids(app):
         return True
-    return subprocess.run(["pgrep", "-x", app], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False).returncode == 0
+    return bool(process_pids(app))
 
 
 def quit_app(app: str) -> None:
@@ -117,12 +131,12 @@ def quit_app(app: str) -> None:
     deadline = time.time() + 1.5
     while time.time() < deadline and app_running(app):
         time.sleep(0.1)
-    for pid in app_pids(app):
+    for pid in sorted(set(app_pids(app) + process_pids(app))):
         subprocess.run(["kill", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
     deadline = time.time() + 1.0
     while time.time() < deadline and app_running(app):
         time.sleep(0.1)
-    for pid in app_pids(app):
+    for pid in sorted(set(app_pids(app) + process_pids(app))):
         subprocess.run(["kill", "-9", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
 
