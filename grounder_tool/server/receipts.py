@@ -293,6 +293,8 @@ def desktop_element_state(state: SurfaceState, element: Element, *, include_valu
             item["example"] = {"op": "type", "ref": item.get("ref"), "text": "<text>", "replace": True}
         if element.collection_row:
             item["editing"] = True
+            if element.value in (None, ""):
+                item["input_hint"] = "new empty item editor; type the item title here"
             item["finish_example"] = {"op": "key", "chord": "ENTER"}
     operations = []
     if element.collection_row and element.role != "menuitem" and (element.selected is True or element.focused or element.active_region):

@@ -68,6 +68,10 @@ ACTION_DESCRIPTION = (
     "Run action or batch of 1-16. "
     "Example actions=[{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"type\",\"ref\":\"R\",\"text\":\"x\",\"replace\":true},{\"op\":\"key\",\"chord\":\"ENTER\"}]. Use replace=false to append/insert text. Ref-less type/key use desktop focus after a dialog/window opens. Batches stop at first failure."
 )
+DESKTOP_ACTION_DESCRIPTION = (
+    "Run action or batch of 1-16. Typing focuses its target: do not pre-click it, and replace=true already selects existing text. "
+    "Example actions=[{\"op\":\"type\",\"ref\":\"R\",\"text\":\"x\",\"replace\":true},{\"op\":\"key\",\"chord\":\"CMD+S\"}]. Batches stop at first failure."
+)
 ACTION_OPERATIONS = [
     "click", "context_menu", "adjust", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
     "key", "back", "scroll", "click_at", "drag", "hover",
@@ -217,6 +221,7 @@ def build_mcp(
     startup_open: dict[str, Any] | None = None,
     pool: ThreadPoolExecutor | None = None,
     instructions: str = INSTRUCTIONS,
+    action_description: str = ACTION_DESCRIPTION,
 ):
     from mcp.server.fastmcp import FastMCP, Image
 
@@ -476,7 +481,7 @@ def build_mcp(
             (snapshot_, "snapshot", "Capture missing/stale state after open; open/act receipts are current."),
             (open_destination, "open", "Open a URL/app/window/path; prefer visible paths over guessed URLs. Optional view applies sort/filter."),
             (find_text, "find", "Grep controls/navigation/rows; returns refs/handles and next call. Example: find(text='orders')"),
-            (act_inferred_ref, "act", ACTION_DESCRIPTION),
+            (act_inferred_ref, "act", action_description),
             (read_rows, "read_rows", "Read/filter/sort/aggregate rows or one read-only SELECT. scope='traverse' reads all pages; row_links expose detail hrefs/next_call."),
             (run_code, "run", "Run sandboxed async JS with open/snapshot/rows/fetchRows/lookupRows/checkpoint/timeLeft, fill-only act and read-only evaluate. lookupRows(parent,parentOptions,detail,{where},{budget}) scans linked detail pages within budget and reports partial coverage."),
             (done, "done", DONE_DESCRIPTION),
@@ -741,7 +746,8 @@ def main(argv: list[str] | None = None) -> int:
         startup_open["future"] = pool.submit(core.open, args.start_url)
     mcp, pool = build_mcp(core, recorder=recorder, default_done_schema=args.answer_schema, compat_v1=args.compat_v1,
                           profile=args.profile, context_enabled=args.goal_context == "on", startup_open=startup_open, pool=pool,
-                          instructions=DESKTOP_INSTRUCTIONS if args.desktop_only else INSTRUCTIONS)
+                          instructions=DESKTOP_INSTRUCTIONS if args.desktop_only else INSTRUCTIONS,
+                          action_description=DESKTOP_ACTION_DESCRIPTION if args.desktop_only else ACTION_DESCRIPTION)
     if recorder is not None:
         wait_for_startup_open(startup_open)
         recorder.ready()

@@ -1230,7 +1230,7 @@ func postKeyToPid(_ chord: String, pid: pid_t) -> Bool {
 }
 
 func keyboardTypePhysicalKeys(_ desired: String, pid: pid_t, selectExisting: Bool = true) -> Bool {
-    if selectExisting, !postKeyToPid("command+a", pid: pid) { return false }
+    if selectExisting, !postKey("command+a", to: pid) { return false }
     for character in desired {
         guard let chord = keyChordForCharacter(character), postKey(chord, to: pid) else { return false }
         Thread.sleep(forTimeInterval: 0.004)
@@ -1793,11 +1793,21 @@ func typeText(_ spec: ActionSpec, element: AXUIElement, app: AXUIElement, window
     }
     let targetFrameBeforeInput = frame(element)
     let verificationTimeout = controlTextVerificationTimeout(typedLength: plan.typed.count)
-    try keyboardTypeDesiredText(plan.typed, submit: false, pid: pid, selectExisting: plan.selectExisting)
-    let keyboardVerified = waitForControlTextWithRefresh(element, desired: plan.desired, timeout: verificationTimeout, window: window, targetFrame: targetFrameBeforeInput, pid: pid)
-    let unchangedAfterUnicode = displayedText(element) == currentValue
-    let canRetryPhysically = plan.selectExisting || unchangedAfterUnicode
-    let physicalVerified = !keyboardVerified && canRetryPhysically && keyboardTypePhysicalKeys(plan.typed, pid: pid, selectExisting: plan.selectExisting) && waitForControlTextWithRefresh(element, desired: plan.desired, timeout: verificationTimeout, window: window, targetFrame: targetFrameBeforeInput, pid: pid)
+    // Direct-to-pid Unicode events are reliable in Cocoa controls that observably own editing focus.
+    // Native toolkits may instead interpret them as menu mnemonics when focus is not exposed through AX;
+    // in that unconfirmed state use real HID keys first rather than risking destructive shortcuts.
+    let confirmedEditing = entry == .alreadyEditing
+    var keyboardVerified = false
+    var physicalVerified = false
+    if confirmedEditing {
+        try keyboardTypeDesiredText(plan.typed, submit: false, pid: pid, selectExisting: plan.selectExisting)
+        keyboardVerified = waitForControlTextWithRefresh(element, desired: plan.desired, timeout: verificationTimeout, window: window, targetFrame: targetFrameBeforeInput, pid: pid)
+        let unchangedAfterUnicode = displayedText(element) == currentValue
+        let canRetryPhysically = plan.selectExisting || unchangedAfterUnicode
+        physicalVerified = !keyboardVerified && canRetryPhysically && keyboardTypePhysicalKeys(plan.typed, pid: pid, selectExisting: plan.selectExisting) && waitForControlTextWithRefresh(element, desired: plan.desired, timeout: verificationTimeout, window: window, targetFrame: targetFrameBeforeInput, pid: pid)
+    } else {
+        physicalVerified = keyboardTypePhysicalKeys(plan.typed, pid: pid, selectExisting: plan.selectExisting) && waitForControlTextWithRefresh(element, desired: plan.desired, timeout: verificationTimeout, window: window, targetFrame: targetFrameBeforeInput, pid: pid)
+    }
     let axVerified = !keyboardVerified && !physicalVerified && setControlTextWithAX(element, desired: plan.desired)
     guard keyboardVerified || physicalVerified || axVerified else {
         throw RequestError(message: "action_failed: the typed value did not persist in a fresh read after input", code: 6)
