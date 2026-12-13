@@ -493,11 +493,26 @@ def clock_alarm_delete(title: str) -> None:
         pass
 
 
-def clock_restart_mobiletimer() -> None:
-    """Restart the per-user Clock daemon after direct database cleanup so it drops cached alarm rows."""
+def clock_clear_saved_state() -> None:
+    """Drop restored scene state so deleted alarms cannot reappear as stale rows."""
+    shutil.rmtree(HOME / "Library/Containers/com.apple.clock/Data/Library/Saved Application State", ignore_errors=True)
+
+
+def clock_stop_mobiletimer() -> None:
+    """Stop the per-user Clock daemon so direct database cleanup cannot be overwritten by cached rows."""
     uid = os.getuid()
-    run(["launchctl", "kickstart", "-k", f"gui/{uid}/com.apple.mobiletimerd"], timeout=5)
-    time.sleep(0.5)
+    proc = run(["launchctl", "kickstart", "-k", f"gui/{uid}/com.apple.mobiletimerd"], timeout=5)
+    if not proc.returncode:
+        time.sleep(0.5)
+        return
+    run(["pkill", "-x", "mobiletimerd"], timeout=3)
+    deadline = time.time() + 1.5
+    while time.time() < deadline:
+        if run(["pgrep", "-x", "mobiletimerd"], timeout=2).returncode:
+            return
+        time.sleep(0.1)
+    run(["pkill", "-9", "-x", "mobiletimerd"], timeout=3)
+    time.sleep(0.3)
 
 
 def shortcut_delete(name: str) -> None:
@@ -757,8 +772,9 @@ def prepare_expanded(task: dict) -> bool:
         defaults_write("com.apple.TextEdit", "RichText", "true", "-bool")
         open_app("TextEdit", 1.0)
     elif checker == "clock_alarm":
+        clock_stop_mobiletimer()
         clock_alarm_delete(task["title"])
-        clock_restart_mobiletimer()
+        clock_clear_saved_state()
         open_app("Clock", 1.2)
     elif checker == "fontbook_collection":
         (HOME / "Library/FontCollections" / (task["collection"] + ".collection")).unlink(missing_ok=True)

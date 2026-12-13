@@ -106,19 +106,21 @@ def test_reminders_applescript_retries_stale_connection(monkeypatch) -> None:
     assert opens == [["/usr/bin/open", "-a", "Reminders"]]
 
 
-def test_clock_reset_restarts_mobiletimer_before_opening_clock(monkeypatch) -> None:
+def test_clock_reset_stops_mobiletimer_before_deleting_cached_rows(monkeypatch) -> None:
     events = []
     monkeypatch.setattr(remote, "quit_benchmark_apps", lambda: None)
     monkeypatch.setattr(remote, "quit_app", lambda app: events.append(("quit", app)))
     monkeypatch.setattr(remote, "clock_alarm_delete", lambda title: events.append(("delete", title)))
-    monkeypatch.setattr(remote, "clock_restart_mobiletimer", lambda: events.append(("restart", "mobiletimerd")))
+    monkeypatch.setattr(remote, "clock_stop_mobiletimer", lambda: events.append(("stop", "mobiletimerd")))
+    monkeypatch.setattr(remote, "clock_clear_saved_state", lambda: events.append(("clear", "clock-state")))
     monkeypatch.setattr(remote, "open_app", lambda app, wait=0.8: events.append(("open", app)))
 
     remote.prepare({"checker": "clock_alarm", "title": "Bench alarm", "available": True})
 
     assert events == [
+        ("stop", "mobiletimerd"),
         ("delete", "Bench alarm"),
-        ("restart", "mobiletimerd"),
+        ("clear", "clock-state"),
         ("open", "Clock"),
     ]
 
