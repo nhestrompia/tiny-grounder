@@ -945,6 +945,13 @@ func parentElement(_ el: AXUIElement) -> AXUIElement? {
     axElement(el, kAXParentAttribute)
 }
 
+func compatibilityText(_ text: String) -> String {
+    // Python Element records are NFKC-normalised before they become expected labels; compatibility
+    // characters such as U+2026 therefore arrive as ASCII "...". Apply the same normal form here so
+    // strict identity validation compares semantic text rather than encoding artefacts.
+    text.precomposedStringWithCompatibilityMapping
+}
+
 func nodeIndex(_ text: String) -> Int? {
     if text.hasPrefix("ax") { return Int(text.dropFirst(2)) }
     return Int(text)
@@ -1010,7 +1017,7 @@ func validatedCachedActionElement(_ spec: ActionSpec, cache: ActionElementCache,
           let currentWindow = attributes.axElement(kAXWindowAttribute),
           CFEqual(currentWindow, snapshot.window)
     else { return nil }
-    guard snapshot.record.text == spec.expectedLabel else { return nil }
+    guard compatibilityText(snapshot.record.text) == compatibilityText(spec.expectedLabel) else { return nil }
     let secure = isSecureTextRole(attributes.string(kAXRoleAttribute), subrole: attributes.string(kAXSubroleAttribute))
     if secure { return nil }
     let freshText = pickText(
@@ -1134,7 +1141,7 @@ func resolveActionElement(_ spec: ActionSpec, walker: Walker, requireEnabled: Bo
     if !spec.expectedTag.isEmpty && axRole != spec.expectedTag {
         throw RequestError(message: "stale_ref: fresh role \(axRole) does not match expected \(spec.expectedTag)", code: 5, preDispatch: true)
     }
-    if dumped.text != spec.expectedLabel {
+    if compatibilityText(dumped.text) != compatibilityText(spec.expectedLabel) {
         throw RequestError(message: "stale_ref: fresh label does not match the referenced element", code: 5, preDispatch: true)
     }
     if !spec.expectedBounds.isEmpty {
@@ -1342,16 +1349,20 @@ func treeDisplaysText(_ element: AXUIElement, desired: String, depth: Int = 0) -
     return children(element).contains { treeDisplaysText($0, desired: desired, depth: depth + 1) }
 }
 
-func persistedInlineTextVisible(_ target: AXUIElement, container: AXUIElement?, desired: String) -> Bool {
+func persistedInlineTextVisible(_ target: AXUIElement, container: AXUIElement?, desired: String, root: AXUIElement? = nil) -> Bool {
     if displayedText(target) == desired { return true }
-    return container.map { treeDisplaysText($0, desired: desired) } ?? false
+    if container.map({ treeDisplaysText($0, desired: desired) }) == true { return true }
+    // A committed rename can reorder the row and invalidate the pre-edit AX object immediately
+    // (alphabetical sidebars do this). The committed label anywhere in the captured window is then
+    // the only stable evidence; the pre-edit label is known to have differed, so this is not a stale read.
+    return root.map { treeDisplaysText($0, desired: desired) } ?? false
 }
 
-func waitForPersistedInlineText(_ target: AXUIElement, container: AXUIElement?, desired: String, timeout: TimeInterval = 1.2) -> Bool {
+func waitForPersistedInlineText(_ target: AXUIElement, container: AXUIElement?, desired: String, root: AXUIElement? = nil, timeout: TimeInterval = 1.2) -> Bool {
     let deadline = Date().addingTimeInterval(timeout)
     var firstMatch: Date?
     while Date() < deadline {
-        if persistedInlineTextVisible(target, container: container, desired: desired) {
+        if persistedInlineTextVisible(target, container: container, desired: desired, root: root) {
             if let firstMatch, Date().timeIntervalSince(firstMatch) >= 0.15 { return true }
             if firstMatch == nil { firstMatch = Date() }
         } else {
@@ -1482,6 +1493,18 @@ func typeInlineCollectionText(_ spec: ActionSpec, element: AXUIElement, containe
         }
         editor = waitForInlineEditor(app: app, target: element, targetFrame: targetFrame, initialValue: initialValue)
     }
+    if editor == nil, let clickFrame = frame(element) ?? frame(container) {
+        // A second, deliberately slow click on an already-selected label is the safe inline-edit gesture
+        // in Finder-style collections. Sidebar apps such as Font Book require a true double-click, so that
+        // broader fallback runs only after the slow click did not create an editor.
+        _ = try? clickElementCenterValidated(element: element, elementFrame: clickFrame, app: app, window: window, windowRect: windowRect, pid: pid)
+        Thread.sleep(forTimeInterval: 0.2)
+        editor = waitForInlineEditor(app: app, target: element, targetFrame: targetFrame, initialValue: initialValue, timeout: 0.45)
+        if editor == nil {
+            _ = try? doubleClickElementCenterValidated(element: element, elementFrame: clickFrame, app: app, window: window, windowRect: windowRect, pid: pid)
+            editor = waitForInlineEditor(app: app, target: element, targetFrame: targetFrame, initialValue: initialValue)
+        }
+    }
     guard let editor else {
         throw RequestError(message: "not_actionable: the row edit gesture did not create an editable text session", code: 6)
     }
@@ -1490,7 +1513,7 @@ func typeInlineCollectionText(_ spec: ActionSpec, element: AXUIElement, containe
     try keyboardTypeDesiredText(desired, submit: spec.submit, pid: pid)
     if spec.submit {
         let exited = waitForEditingSessionExit(editor, app: app)
-        guard exited, waitForPersistedInlineText(element, container: container, desired: desired) else {
+        guard exited, waitForPersistedInlineText(element, container: container, desired: desired, root: window) else {
             throw RequestError(message: "action_failed: the typed value did not persist after the edit session committed", code: 6)
         }
         return "inline-keyboard+return+verified"
@@ -1542,6 +1565,19 @@ func typeFocusedText(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, 
             }
         }
         if selectedMatches.count == 1 { focused = selectedMatches[0] }
+    }
+    if focused == nil || !textInputRoles.contains(string(focused!, kAXRoleAttribute) ?? "") {
+        // Document-centric native apps often expose a large body text area without reporting AX focus
+        // until the first caret click. When exactly one such body exists in this captured window, it is
+        // the unambiguous referent of ref-less typing; small form fields never qualify.
+        var documentMatches: [AXUIElement] = []
+        for (key, index) in walker.elementIDs {
+            guard index >= 0, index < walker.elements.count else { continue }
+            let record = walker.elements[index]
+            guard record.enabled, record.inViewport, textInputRoles.contains(record.tag), documentLikeTextElement(key.element) else { continue }
+            documentMatches.append(key.element)
+        }
+        if documentMatches.count == 1 { focused = documentMatches[0] }
     }
     guard let focused else {
         throw RequestError(message: "invalid_argument: ref-less type needs a focused input element", code: 4, preDispatch: true)
@@ -2324,6 +2360,31 @@ func clickElementCenterValidated(element: AXUIElement, elementFrame: [Double], a
     return "CGEvent ref click"
 }
 
+func doubleClickElementCenterValidated(element: AXUIElement, elementFrame: [Double], app: AXUIElement, window: AXUIElement, windowRect: [Double], pid: pid_t) throws -> String {
+    let point = try validatedElementInteractionPoint(element: element, elementFrame: elementFrame, app: app, window: window, windowRect: windowRect, pid: pid)
+    let source = CGEventSource(stateID: .hidSystemState)
+    func event(_ type: CGEventType, clickState: Int64) -> CGEvent? {
+        let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
+        event?.setIntegerValueField(.mouseEventClickState, value: clickState)
+        return event
+    }
+    guard let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left),
+          let down1 = event(.leftMouseDown, clickState: 1), let up1 = event(.leftMouseUp, clickState: 1),
+          let down2 = event(.leftMouseDown, clickState: 2), let up2 = event(.leftMouseUp, clickState: 2) else {
+        throw RequestError(message: "action_failed: could not create the double-click event", code: 6)
+    }
+    move.post(tap: .cghidEventTap)
+    usleep(30_000)
+    down1.post(tap: .cghidEventTap)
+    usleep(35_000)
+    up1.post(tap: .cghidEventTap)
+    usleep(65_000)
+    down2.post(tap: .cghidEventTap)
+    usleep(35_000)
+    up2.post(tap: .cghidEventTap)
+    return "CGEvent ref double-click"
+}
+
 func rightClickElementCenterValidated(element: AXUIElement, elementFrame: [Double], app: AXUIElement, window: AXUIElement, windowRect: [Double], pid: pid_t) throws -> String {
     let point = try validatedElementInteractionPoint(element: element, elementFrame: elementFrame, app: app, window: window, windowRect: windowRect, pid: pid)
     let source = CGEventSource(stateID: .hidSystemState)
@@ -2505,8 +2566,15 @@ func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIEl
         return ("CGEvent scroll", element != nil)
     case "key":
         _ = try focusTarget(window: window, element: element, pid: pid)
-        guard postKey(spec.text, to: pid) else { throw RequestError(message: "invalid_argument: unsupported key chord \(spec.text)", code: 4) }
-        return ("CGEvent key", element != nil)
+        guard spec.amount >= 0, spec.amount <= 100 else {
+            throw RequestError(message: "invalid_argument: key amount must be between 1 and 100", code: 4)
+        }
+        let repetitions = max(1, spec.amount)
+        for index in 0..<repetitions {
+            guard postKey(spec.text, to: pid) else { throw RequestError(message: "invalid_argument: unsupported key chord \(spec.text)", code: 4) }
+            if index + 1 < repetitions { Thread.sleep(forTimeInterval: 0.025) }
+        }
+        return (repetitions == 1 ? "CGEvent key" : "CGEvent key x\(repetitions)", element != nil)
     case "click-at":
         return (try clickAtPoint(spec, app: app, window: window, windowRect: windowRect, pid: pid), false)
     case "drag":
