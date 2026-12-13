@@ -163,7 +163,7 @@ def test_desktop_fallback_form_requires_a_submit_affordance():
 def test_desktop_fallback_form_keeps_field_and_native_submit():
     elements = [
         Element(0, "textbox", "Save As", node_id="n1", tag="AXTextField", value=""),
-        Element(1, "button", "Save", node_id="n2", tag="AXButton"),
+        Element(1, "button", "Save", node_id="n2", tag="AXButton", active_region=True),
         Element(2, "button", "Cancel", node_id="n3", tag="AXButton"),
     ]
     page = Page("p", "ax://x/", "test", "Save", [800, 600], [800, 600], elements)
@@ -176,7 +176,7 @@ def test_desktop_form_budget_preserves_native_submit_over_trailing_fields():
     elements = [
         *(Element(index, "checkbox", f"Repeat day {index} with a long label", node_id=f"n{index}", tag="AXCheckBox") for index in range(10)),
         Element(10, "textbox", "Alarm", node_id="n10", tag="AXTextField", value=""),
-        Element(11, "button", "Save", node_id="n11", tag="AXButton"),
+        Element(11, "button", "Save", node_id="n11", tag="AXButton", active_region=True),
     ]
     page = Page("p", "ax://x/", "test", "Alarm", [800, 600], [800, 600], list(elements))
     state = SurfaceState("ax-1", "ax", "desktop.window")
@@ -203,7 +203,7 @@ def test_desktop_form_keeps_disambiguating_positional_context():
                 context="Calendar · Starts: start-datepicker · Ends:"),
         Element(2, "textbox", "2026-12-14 06:00:00", node_id="n2", tag="AXDateTimeArea", value="2026-12-14 06:00:00",
                 context="Calendar · Starts: start-timepicker · Ends:"),
-        Element(3, "button", "Show", node_id="n3", tag="AXButton"),
+        Element(3, "button", "Show", node_id="n3", tag="AXButton", active_region=True),
     ]
     page = Page("p", "ax://x/", "test", "Calendar", [800, 600], [800, 600], elements)
     state = SurfaceState("ax-1", "ax", "desktop.window")

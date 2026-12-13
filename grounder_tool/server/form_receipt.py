@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from grounder.records import Element, Page
+from grounder.records import Page
 from grounder_tool.server.refs import SurfaceState, ref_for_element
 
 FORM_CONTROL_LIMIT = 12
@@ -99,6 +99,14 @@ def receipt_form_controls(state: SurfaceState, page: Page) -> list[dict[str, Any
             return []
     if not any(item.get("kind") == "field" for item in candidates.values()):
         return []
+    if desktop:
+        elements_by_id = {element.id: element for element in page.elements}
+        submit_active = any(
+            item.get("kind") == "submit" and element_id in elements_by_id and elements_by_id[element_id].active_region
+            for element_id, item in candidates.items()
+        )
+        if not submit_active:
+            return []
 
     controls: list[dict[str, Any]] = []
     for element in page.elements:

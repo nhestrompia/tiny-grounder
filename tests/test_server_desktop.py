@@ -531,7 +531,7 @@ def _receipt_page_raw(*, typed: bool) -> dict:
             {
                 "id": 1, "role": "button", "text": "Run", "context": "Receipt Fixture", "tag": "AXButton",
                 "box": [0.1, 0.2, 0.5, 0.04], "abs_box": [80.0, 120.0, 400.0, 24.0],
-                "in_viewport": True, "enabled": True,
+                "in_viewport": True, "enabled": True, "active_region": True,
             },
         ],
     }
