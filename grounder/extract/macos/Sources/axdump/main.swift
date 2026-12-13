@@ -1119,9 +1119,9 @@ func postKey(_ chord: String, to pid: pid_t) -> Bool {
           let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else { return false }
     down.flags = flags
     up.flags = flags
-    down.postToPid(pid)
+    down.post(tap: .cghidEventTap)
     Thread.sleep(forTimeInterval: 0.01)
-    up.postToPid(pid)
+    up.post(tap: .cghidEventTap)
     return true
 }
 
@@ -1283,6 +1283,12 @@ func waitForInlineEditor(app: AXUIElement, target: AXUIElement, targetFrame: [Do
     return matchingInlineEditor(app: app, target: target, targetFrame: targetFrame, initialValue: initialValue)
 }
 
+func setControlTextWithAX(_ element: AXUIElement, desired: String) -> Bool {
+    guard isSettable(element, kAXValueAttribute),
+          setAttribute(element, kAXValueAttribute, desired as CFString) else { return false }
+    return waitForControlText(element, desired: desired, timeout: 0.5)
+}
+
 func desiredText(for spec: ActionSpec, currentValue: String?) -> String {
     spec.replace ? spec.text : (currentValue ?? "") + spec.text
 }
@@ -1343,14 +1349,17 @@ func typeFocusedText(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, 
     }
     let desired = desiredText(for: spec, currentValue: valueString(focused, kAXValueAttribute))
     try keyboardTypeDesiredText(desired, submit: false, pid: pid)
-    guard waitForControlText(focused, desired: desired, timeout: 0.8) else {
+    let keyboardVerified = waitForControlText(focused, desired: desired, timeout: 0.8)
+    let axVerified = !keyboardVerified && setControlTextWithAX(focused, desired: desired)
+    guard keyboardVerified || axVerified else {
         throw RequestError(message: "action_failed: the typed value could not be confirmed by a fresh read after input", code: 6)
     }
+    let method = axVerified ? "focused-keyboard+axvalue+verified" : "focused-keyboard+verified"
     if spec.submit {
         try postSubmitReturn(pid: pid)
-        return "focused-keyboard+preverified+return"
+        return method + "+return"
     }
-    return "focused-keyboard+verified"
+    return method
 }
 
 func typeText(_ spec: ActionSpec, element: AXUIElement, app: AXUIElement, window: AXUIElement, windowRect: [Double], pid: pid_t) throws -> String {
@@ -1406,14 +1415,17 @@ func typeText(_ spec: ActionSpec, element: AXUIElement, app: AXUIElement, window
     }
     let desired = desiredText(for: spec, currentValue: valueString(element, kAXValueAttribute))
     try keyboardTypeDesiredText(desired, submit: false, pid: pid)
-    guard waitForControlText(element, desired: desired, timeout: 0.8) else {
+    let keyboardVerified = waitForControlText(element, desired: desired, timeout: 0.8)
+    let axVerified = !keyboardVerified && setControlTextWithAX(element, desired: desired)
+    guard keyboardVerified || axVerified else {
         throw RequestError(message: "action_failed: the typed value did not persist in a fresh read after input", code: 6)
     }
+    let method = axVerified ? "keyboard+axvalue+verified" : "keyboard+verified"
     if spec.submit {
         try postSubmitReturn(pid: pid)
-        return "keyboard+preverified+return"
+        return method + "+return"
     }
-    return "keyboard+verified"
+    return method
 }
 
 func normalisedOptionTitle(_ text: String) -> String {
