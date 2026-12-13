@@ -864,7 +864,7 @@ def test_desktop_menuitems_are_executable_compact_handles():
     from grounder_tool.server.receipts import desktop_handles
     handles = desktop_handles(state, {"controls": compact_controls}, control_limit=4)
     assert len(handles["controls"]) == 9
-    assert "select_option" in handles["controls"][0]["operations"]
+    assert handles["controls"][0]["operations"] == ["select_option"]
 
 
 def test_unfocused_collection_row_editors_are_not_primary_controls():

@@ -308,7 +308,10 @@ def _desktop_control_with_state(state: SurfaceState, control: dict[str, Any]) ->
     item.pop("example", None)
     element = state.refs.get(str(control.get("ref") or ""))
     if element is not None:
-        edit_ops = [op for op in semantic_operations(element) if op in {"type", "select_option", "set_checked", "select", "expand", "adjust"}]
+        if element.role == "menuitem":
+            edit_ops = ["select_option"] if element.submenu else ["click"]
+        else:
+            edit_ops = [op for op in semantic_operations(element) if op in {"type", "select_option", "set_checked", "select", "expand", "adjust"}]
         if element.collection_row and (element.selected is True or element.focused or element.active_region):
             edit_ops.append("context_menu")
         if edit_ops:
@@ -347,12 +350,10 @@ def desktop_handles(
     for control in post.get("controls", []):
         if str(control.get("ref") or "") in form_refs:
             continue
-        element = state.refs.get(str(control.get("ref") or ""))
-        controls.append((0 if element is not None and (element.focused or element.active_region) else 1, len(controls), control))
-    controls.sort()
-    if any((control.get("role") or "") == "menuitem" for _priority, _index, control in controls):
+        controls.append(control)
+    if any((control.get("role") or "") == "menuitem" for control in controls):
         control_limit = max(control_limit, 12)
-    slim_controls = [_desktop_control_with_state(state, control) for _priority, _index, control in controls[:control_limit]]
+    slim_controls = [_desktop_control_with_state(state, control) for control in controls[:control_limit]]
     return _drop_empty({
         "collections": [
             item for collection in post.get("collections", [])[:3]
