@@ -103,3 +103,31 @@ def test_traverse_scrolls_virtualized_list_to_completion():
     coverage = data.get("coverage") or {}
     assert coverage.get("complete") is True, f"coverage incomplete: {coverage}"
     assert coverage.get("stop_reason") == "no_next"
+
+
+class DirectCompleteAdapter(ScrollingAdapter):
+    """A 500-row list fully realized in one extraction (direct Win32 read), still exposing a scroll pager."""
+
+    TOTAL = 500
+
+    def extract(self, surface):
+        rows = [make_row(i) for i in range(self.TOTAL)]
+        page = scroll_page(rows, self.TOTAL, 0.0, 5.0)
+        collection = page.collections[0]
+        object.__setattr__(collection, "coverage", {"seen": self.TOTAL, "total": self.TOTAL, "complete": True, "source": "direct"})
+        return page
+
+
+def test_traverse_does_not_scroll_when_population_arrives_complete():
+    from grounder_tool.server.core import GrounderCore
+
+    adapter = DirectCompleteAdapter()
+    core = GrounderCore([adapter])
+    result = core.read_rows("Items", surface="uia-1", scope="traverse", detail="full")
+    data = result.get("data", {})
+    rows = data.get("rows") or []
+    assert adapter.scrolls == 0, f"a complete single-extraction population must not scroll, got {adapter.scrolls}"
+    assert len(rows) == 500, f"expected all 500 rows, got {len(rows)}"
+    coverage = data.get("coverage") or {}
+    assert coverage.get("complete") is True, f"coverage incomplete: {coverage}"
+    assert coverage.get("stop_reason") == "no_next"

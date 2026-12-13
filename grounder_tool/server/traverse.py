@@ -560,6 +560,22 @@ def _scan_population(
         if not _merge_collection_page(page, collection, progress, cursor_state, fingerprint_page):
             break
         next_ref = pager_next(collection)
+        coverage = dict(collection.coverage or {})
+        coverage_total = coverage.get("total")
+        if (
+            next_ref is not None
+            and coverage.get("complete") is True
+            and isinstance(coverage_total, int)
+            and not isinstance(coverage_total, bool)
+            and len(progress.rows_by_key) >= coverage_total
+        ):
+            # A fully-realized population never needs the pager: direct Win32 list reads and
+            # small in-viewport lists arrive complete in one extraction, and scrolling further
+            # can only rediscover the same rows. Finishing here is what makes a 500-row direct
+            # read cost one extraction instead of a wasteful repeated_cursor scroll cycle.
+            progress.stop_reason = "no_next"
+            progress.end_evidence = "the collection reported its full population in a single extraction"
+            break
         if matched_stop is not None and next_ref is not None and matched_stop(list(progress.rows_by_key.values())):
             progress.stop_reason = "matched_row_bound"
             progress.end_evidence = "stopped after the requested matching rows were found with a next control still present"
