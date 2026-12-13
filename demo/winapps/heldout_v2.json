@@ -96,7 +96,7 @@
    },
    "extra_open": [
     {
-     "notepad": "census-note.txt"
+     "explorer": "self"
     }
    ]
   },
@@ -147,9 +147,6 @@
    "extra_open": [
     {
      "edge": "beacon.html"
-    },
-    {
-     "explorer": "self"
     }
    ],
    "extra_files": {
