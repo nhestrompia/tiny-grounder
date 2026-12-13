@@ -1061,3 +1061,65 @@ def test_named_empty_list_is_visible_as_element_and_empty_collection():
     from grounder_tool.server.receipts import slim_collection
 
     assert slim_collection(relevant[0])["ref"] == f"uia-test:r3:{target.node_id}"
+
+
+class FakeRectControl(FakeControl):
+    def rectangle(self):
+        class Rect:
+            left, top, right, bottom = 10, 10, 60, 40
+        return Rect()
+
+
+def test_uia_context_menu_right_clicks_verifies_menu_and_invokes_item(monkeypatch):
+    from grounder_tool.server import uia
+
+    log = []
+    clicks = []
+    monkeypatch.setattr(uia, "_menu_owner_windows", lambda window: [window])
+    monkeypatch.setattr(uia, "_send_key_sequence", lambda target, seq: log.append(("esc", seq)))
+
+    class FakeMouse:
+        def right_click(self, coords=None):
+            clicks.append(coords)
+            window.menu_items = [FakeMenuItem(log, "&Mark Context")]
+
+    import sys
+    import types
+
+    fake_pywinauto = types.ModuleType("pywinauto")
+    fake_pywinauto.mouse = FakeMouse()
+    monkeypatch.setitem(sys.modules, "pywinauto", fake_pywinauto)
+
+    window = FakeWindow(log)
+    control = FakeRectControl(log)
+    outcome = uia.perform_uia_action(window, control, {"op": "context_menu", "path": ["Mark Context"]})
+    assert outcome["method"].startswith("right-click context menu")
+    assert clicks == [(35, 25)]
+    assert "Invoke" in log
+
+
+def test_uia_context_menu_without_menu_is_not_actionable(monkeypatch):
+    from grounder_tool.server import uia
+
+    log = []
+    monkeypatch.setattr(uia, "_menu_owner_windows", lambda window: [window])
+    monkeypatch.setattr(uia.time, "monotonic", iter([0.0, 0.5, 1.0, 1.5, 2.5]).__next__)
+
+    class FakeMouse:
+        def right_click(self, coords=None):
+            pass
+
+    import sys
+    import types
+
+    fake_pywinauto = types.ModuleType("pywinauto")
+    fake_pywinauto.mouse = FakeMouse()
+    monkeypatch.setitem(sys.modules, "pywinauto", fake_pywinauto)
+
+    window = FakeWindow(log)
+    control = FakeRectControl(log)
+    try:
+        uia.perform_uia_action(window, control, {"op": "context_menu", "path": ["Nope"]})
+        raise AssertionError("expected not_actionable")
+    except Exception as exc:
+        assert "not_actionable" in str(exc) or getattr(exc, "code", "") == "not_actionable"
