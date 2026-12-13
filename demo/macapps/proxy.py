@@ -136,7 +136,7 @@ MENU_INPUT_ARG_NAMES = {"menu", "menuname", "menuitem", "menuitemname", "menuite
 KEY_ALIASES = {
     "control": "ctrl", "ctrl": "ctrl", "ctl": "ctrl", "controlleft": "ctrl", "ctrlleft": "ctrl", "controlright": "ctrl", "ctrlright": "ctrl",
     "command": "cmd", "cmd": "cmd", "commandleft": "cmd", "cmdleft": "cmd", "commandright": "cmd", "cmdright": "cmd",
-    "win": "win", "windows": "win", "winleft": "win", "winright": "win", "meta": "meta", "super": "win",
+    "win": "win", "windows": "win", "winleft": "win", "winright": "win", "lwin": "win", "rwin": "win", "meta": "meta", "super": "win",
     "controlorcommand": "cmd", "controlormeta": "cmd",
     "shift": "shift", "shiftleft": "shift", "shiftright": "shift",
     "option": "option", "opt": "option", "alt": "alt", "optionleft": "alt", "altleft": "alt", "optionright": "alt", "altright": "alt",
@@ -152,6 +152,7 @@ def chord_tokens(value: Any) -> list[str]:
     if not isinstance(value, (str, int, float)):
         return []
     text = str(value).strip().casefold()
+    text = re.sub(r"\{([^{}]+)\}", r"+\1+", text)
     for symbol, name in (("⌘", "cmd"), ("^", "ctrl"), ("⌥", "alt"), ("⇧", "shift")):
         text = text.replace(symbol, f"+{name}+")
     tokens = []

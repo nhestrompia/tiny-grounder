@@ -87,6 +87,8 @@ def test_prompt_is_arm_neutral_and_forbids_session_control() -> None:
 def test_windows_session_control_input_is_detected() -> None:
     assert session_control_escape_args({"keys": ["win", "l"]})
     assert session_control_escape_args({"key": "ctrl+alt+delete"})
+    assert session_control_escape_args({"key": "{Ctrl}{Alt}{Delete}"})
+    assert session_control_escape_args({"key": "{Win}l"})
     assert session_control_escape_args({"path": "Start>Power>Restart"}, menu_context=True)
     assert session_control_escape_args({"menu": "Start", "item": "Sign out"}, menu_context=True)
     assert session_control_escape_args({"actions": [{"op": "press", "keys": ["win", "l"]}]})
