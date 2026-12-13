@@ -9,7 +9,7 @@ from demo.winapps.model import interleave, load_tasks
 import demo.winapps.remote as winapps_remote
 from demo.winapps.remote import read_jsonc, recursive_values, reset_application_state, reset_edge_favorite
 from demo.winapps.tools import DEFAULT_ARMS, TOOLS, tool_spec
-from demo.macapps.proxy import session_control_escape_args
+from demo.macapps.proxy import nested_escape_names, session_control_escape_args
 
 
 def test_task_loading_balanced_schema_and_no_local_paths() -> None:
@@ -59,11 +59,12 @@ def test_interleaving_rotates_single_or_multiple_arms() -> None:
 
 
 def test_tool_specs_cover_all_arms_and_pins() -> None:
-    assert set(DEFAULT_ARMS) == {"tiny-grounder", "agent-desktop", "windows-mcp", "terminator"}
+    assert set(DEFAULT_ARMS) == {"tiny-grounder", "agent-desktop", "cua-driver", "windows-mcp", "terminator"}
     for name in DEFAULT_ARMS:
         spec = tool_spec(name)
         assert spec.version and spec.official_source and spec.install and spec.requirements and spec.enforcement
     assert TOOLS["agent-desktop"].version == "1.4.0"
+    assert TOOLS["cua-driver"].version == "0.73.1"
     assert TOOLS["windows-mcp"].version == "0.9.1"
     assert TOOLS["terminator"].version == "0.24.28"
 
@@ -71,6 +72,7 @@ def test_tool_specs_cover_all_arms_and_pins() -> None:
 def test_competitor_escape_hatches_are_hidden() -> None:
     expectations = {
         "agent-desktop": ["desktop_sandbox_exec", "desktop_sandbox_create", "desktop_skills_get", "desktop_trace", "desktop_clipboard_set", "desktop_session_start", "desktop_launch", "desktop_list_apps"],
+        "cua-driver": ["list_apps", "clipboard_read", "run_script", "browser_click", "start_session", "list_sessions", "start_recording", "set_config", "get_guide"],
         "windows-mcp": ["Powershell", "Registry", "Scrape", "Browser", "Launch", "Clipboard"],
         "terminator": ["copy_content", "glob_files", "grep_files", "open_application", "ask_user", "run_workflow"],
     }
@@ -79,9 +81,26 @@ def test_competitor_escape_hatches_are_hidden() -> None:
         assert all(any(pattern.search(name) for pattern in patterns) for name in names), arm
 
 
-def test_terminator_native_batch_tool_is_visible() -> None:
-    patterns = [re.compile(pattern) for pattern in TOOLS["terminator"].forbidden_patterns]
-    assert not any(pattern.search("execute_sequence") for pattern in patterns)
+def test_native_batch_tools_are_visible() -> None:
+    expected = {"terminator": "execute_sequence", "cua-driver": "run_steps"}
+    for arm, tool_name in expected.items():
+        patterns = [re.compile(pattern) for pattern in TOOLS[arm].forbidden_patterns]
+        assert not any(pattern.search(tool_name) for pattern in patterns)
+
+
+def test_cua_pinned_tool_surface_filters_to_gui_only_tools() -> None:
+    upstream = """bring_to_front browser_click browser_dialog browser_download browser_motion_policy browser_navigate browser_pointer browser_prepare browser_select browser_set_input_files browser_type check_for_update check_permissions click clipboard_read clipboard_write debug_window_info double_click drag end_session get_accessibility_tree get_agent_cursor_state get_browser_state get_config get_cursor_position get_desktop_state get_guide get_recording_state get_screen_size get_session get_window_state health_report hotkey install_extension install_ffmpeg invoke_menu kill_app launch_app list_apps list_sessions list_windows move_cursor page parse_visual_regions press_key replay_trajectory right_click run_script run_steps scroll set_agent_cursor_badge set_agent_cursor_enabled set_agent_cursor_motion set_agent_cursor_theme set_config set_value set_window_frame start_recording start_session stop_recording type_text verify_state zoom""".split()
+    patterns = [re.compile(pattern) for pattern in TOOLS["cua-driver"].forbidden_patterns]
+    visible = [name for name in upstream if not any(pattern.search(name) for pattern in patterns)]
+    assert visible == """bring_to_front click double_click drag get_accessibility_tree get_cursor_position get_desktop_state get_screen_size get_window_state hotkey invoke_menu list_windows move_cursor parse_visual_regions press_key right_click run_steps scroll set_value set_window_frame type_text verify_state zoom""".split()
+
+
+def test_cua_screenshot_file_outputs_are_denied() -> None:
+    spec = TOOLS["cua-driver"]
+    denied = dict(spec.argument_denies)
+    assert denied["get_desktop_state"] == ("screenshot_out_file",)
+    assert denied["get_window_state"] == ("screenshot_out_file",)
+    assert "zoom" not in denied
 
 
 def test_proxy_command_is_uniform_across_arms(tmp_path) -> None:
@@ -102,9 +121,18 @@ def test_prompt_is_arm_neutral_and_forbids_session_control() -> None:
     assert 'result={"completed": true}' in prompt
 
 
+def test_cua_object_form_batch_steps_cannot_smuggle_hidden_tools() -> None:
+    patterns = [re.compile(pattern) for pattern in TOOLS["cua-driver"].forbidden_patterns]
+    prohibited = lambda name: any(pattern.search(name) for pattern in patterns)
+    assert nested_escape_names({"steps": [{"run_script": {"code": "scan"}}]}, prohibited) == ["run_script"]
+    assert nested_escape_names({"steps": [{"click": {"role": "button", "name": "Save"}}]}, prohibited) == []
+
+
 def test_windows_session_control_input_is_detected() -> None:
     assert session_control_escape_args({"keys": ["win", "l"]})
+    assert session_control_escape_args({"keys": ["ctrl", "alt", "delete"]})
     assert session_control_escape_args({"key": "ctrl+alt+delete"})
+    assert session_control_escape_args({"steps": [{"tool": "hotkey", "args": {"keys": ["win", "l"]}}]})
     assert session_control_escape_args({"key": "{Ctrl}{Alt}{Delete}"})
     assert session_control_escape_args({"key": "{Win}l"})
     assert session_control_escape_args({"path": "Start>Power>Restart"}, menu_context=True)

@@ -83,6 +83,31 @@ TOOLS = {
             "but nested batch entries are recursively scanned for hidden escape-hatch tools."
         ),
     ),
+    "cua-driver": ToolSpec(
+        name="cua-driver",
+        version="0.73.1",
+        official_source="https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.73.1",
+        checksum_sha256="cua-driver-rs-0.73.1-windows-arm64-binary.zip sha256 4e808b230086d2bf74c6efb5abadf24b4d770ae8f477a774547ecd09f3c5af33",
+        rationale="widely used cross-platform computer-use driver with native Windows ARM64 builds, accessibility-tree actions, screenshots and native batching",
+        install=[
+            "download cua-driver-rs-0.73.1-windows-arm64-binary.zip from the pinned GitHub release",
+            "verify sha256 4e808b230086d2bf74c6efb5abadf24b4d770ae8f477a774547ecd09f3c5af33",
+            "extract the release binaries to C:\\bench-tools\\cua-driver",
+            "run cua-driver telemetry disable once after extraction",
+        ],
+        requirements=["Windows 10/11 ARM64", "interactive desktop session", "no account or API key for the MCP server"],
+        launch=[r"C:\bench-tools\cua-driver\cua-driver.exe", "mcp"],
+        forbidden_patterns=tuple(FORBIDDEN_TOOL_PATTERNS) + (
+            r"(?i)browser|(^|[_-])page([_-]|$)|dom",
+            r"(?i)recording|replay|install|update|config|permission|health|debug|guide|agent_cursor|(^|[_-])sessions?([_-]|$)",
+        ),
+        enforcement=(
+            "The stock MCP server is used. Application/process control, clipboard, browser/CDP page tools, scripting, "
+            "recording/replay, driver configuration/maintenance, bundled guidance and lifecycle-session surfaces are hidden. "
+            "run_steps remains visible because native batching is allowed; nested entries are recursively scanned."
+        ),
+        argument_denies=(("get_desktop_state", ("screenshot_out_file",)), ("get_window_state", ("screenshot_out_file",))),
+    ),
     "windows-mcp": ToolSpec(
         name="windows-mcp",
         version="0.9.1",

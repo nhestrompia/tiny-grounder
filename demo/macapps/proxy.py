@@ -89,7 +89,7 @@ def answer_from_result(result: Any) -> str:
         return str(value or "")
 
 
-def nested_escape_names(value: Any, prohibited) -> list[str]:
+def nested_escape_names(value: Any, prohibited, *, inspect_step_keys: bool = False) -> list[str]:
     """Forbidden tool names nested inside batch/step arguments (for example run_steps steps[].tool).
 
     Only tool-selector or executable-code argument keys are inspected. Ordinary strings such as menu titles
@@ -104,18 +104,25 @@ def nested_escape_names(value: Any, prohibited) -> list[str]:
             if key_name in TOOL_SELECTOR_KEYS and isinstance(item, str) and prohibited(item):
                 found.append(item)
                 continue
-            if key_name in BATCH_PAYLOAD_KEYS and isinstance(item, str):
-                try:
-                    decoded = json.loads(item)
-                except (TypeError, json.JSONDecodeError):
-                    decoded = None
-                if isinstance(decoded, (dict, list)):
-                    found.extend(nested_escape_names(decoded, prohibited))
+            if inspect_step_keys and prohibited(str(key)):
+                found.append(str(key))
+                continue
+            if key_name in BATCH_PAYLOAD_KEYS:
+                if isinstance(item, str):
+                    try:
+                        decoded = json.loads(item)
+                    except (TypeError, json.JSONDecodeError):
+                        decoded = None
+                    if isinstance(decoded, (dict, list)):
+                        found.extend(nested_escape_names(decoded, prohibited, inspect_step_keys=True))
+                        continue
+                elif isinstance(item, (dict, list)):
+                    found.extend(nested_escape_names(item, prohibited, inspect_step_keys=True))
                     continue
             found.extend(nested_escape_names(item, prohibited))
     elif isinstance(value, list):
         for item in value:
-            found.extend(nested_escape_names(item, prohibited))
+            found.extend(nested_escape_names(item, prohibited, inspect_step_keys=inspect_step_keys))
     return found
 
 
