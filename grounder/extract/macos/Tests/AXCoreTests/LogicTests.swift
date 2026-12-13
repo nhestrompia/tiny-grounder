@@ -13,6 +13,13 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(keyCode(for: "-"), 27)
         XCTAssertEqual(keyCode(for: "return"), 36)
         XCTAssertNil(keyCode(for: "ctrl+alt"))
+        XCTAssertEqual(keyChordForCharacter("a"), "a")
+        XCTAssertEqual(keyChordForCharacter("A"), "shift+a")
+        XCTAssertEqual(keyChordForCharacter("."), ".")
+        XCTAssertEqual(keyChordForCharacter(" "), "space")
+        XCTAssertEqual(keyChordForCharacter("!"), "shift+1")
+        XCTAssertEqual(keyChordForCharacter("\n"), "return")
+        XCTAssertNil(keyChordForCharacter("é"))
     }
 
     func testRoleMap() {

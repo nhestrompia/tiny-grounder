@@ -31,3 +31,27 @@ public func keyCode(for token: String) -> CGKeyCode? {
     guard let character = folded.first, folded.count == 1 else { return nil }
     return letters[character] ?? digits[character] ?? punctuation[character]
 }
+
+/// Hardware-key spelling for one printable character, including the Shift modifier where needed.
+/// Unicode input remains the primary path; this vocabulary is the compatibility fallback for native
+/// apps that ignore synthetic Unicode key events.
+public func keyChordForCharacter(_ character: Character) -> String? {
+    let text = String(character)
+    if text == " " { return "space" }
+    if text == "\n" || text == "\r" { return "return" }
+    if text == "\t" { return "tab" }
+    if text.count == 1, text.lowercased() != text, text.rangeOfCharacter(from: .letters) != nil, keyCode(for: text.lowercased()) != nil {
+        return "shift+" + text.lowercased()
+    }
+    let shifted: [Character: String] = [
+        "!": "shift+1", "@": "shift+2", "#": "shift+3", "$": "shift+4", "%": "shift+5",
+        "^": "shift+6", "&": "shift+7", "*": "shift+8", "(": "shift+9", ")": "shift+0",
+        "_": "shift+-", "+": "shift+=", ":": "shift+;", "\"": "shift+'", "<": "shift+,",
+        ">": "shift+.", "?": "shift+/", "|": "shift+\\", "~": "shift+`",
+        "{": "shift+[", "}": "shift+]",
+    ]
+    if let chord = shifted[character] { return chord }
+    guard keyCode(for: text) != nil else { return nil }
+    return text
+}
+

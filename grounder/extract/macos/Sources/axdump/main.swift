@@ -596,9 +596,31 @@ func isAttachedSheet(_ candidate: AXUIElement, of window: AXUIElement) -> Bool {
     attachedSheets(window).contains { CFEqual($0, candidate) }
 }
 
+func sameWindowIdentity(_ lhs: AXUIElement, _ rhs: AXUIElement) -> Bool {
+    // Cross-toolkit applications can reuse element tokens for the same role in sibling document windows.
+    // Equality is evidence only when the visible window frame/title agrees too.
+    let leftFrame = frame(lhs), rightFrame = frame(rhs)
+    if let leftFrame, let rightFrame, !boundsMatch(leftFrame, rightFrame, tolerance: 2.0) { return false }
+    let leftTitle = string(lhs, kAXTitleAttribute), rightTitle = string(rhs, kAXTitleAttribute)
+    if let leftTitle, let rightTitle, leftTitle != rightTitle { return false }
+    return CFEqual(lhs, rhs)
+}
+
 func focusedOnWindowOrAttachedSheet(app: AXUIElement, window: AXUIElement) -> Bool {
     guard let focused = axElement(app, kAXFocusedWindowAttribute) else { return false }
-    return CFEqual(focused, window) || isAttachedSheet(focused, of: window)
+    return sameWindowIdentity(focused, window) || isAttachedSheet(focused, of: window)
+}
+
+func raiseWindowForInput(app: AXUIElement, window: AXUIElement, timeout: TimeInterval = 0.6) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        _ = performAXAction(window, "AXRaise")
+        if isSettable(window, kAXMainAttribute) { _ = setAttribute(window, kAXMainAttribute, true as CFBoolean) }
+        if isSettable(window, kAXFocusedAttribute) { _ = setAttribute(window, kAXFocusedAttribute, true as CFBoolean) }
+        if focusedOnWindowOrAttachedSheet(app: app, window: window) { return true }
+        Thread.sleep(forTimeInterval: 0.05)
+    }
+    return focusedOnWindowOrAttachedSheet(app: app, window: window)
 }
 
 struct Walker {
@@ -1101,9 +1123,9 @@ func focusElement(_ el: AXUIElement) -> Bool {
     return bool(el, kAXFocusedAttribute) == true
 }
 
-func postKey(_ chord: String, to pid: pid_t) -> Bool {
+func keyEvents(for chord: String) -> (down: CGEvent, up: CGEvent)? {
     let parts = chord.split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-    guard let keyToken = parts.last, let code = keyCode(for: keyToken) else { return false }
+    guard let keyToken = parts.last, let code = keyCode(for: keyToken) else { return nil }
     var flags = CGEventFlags()
     for token in parts.dropLast() {
         switch token.lowercased() {
@@ -1116,12 +1138,34 @@ func postKey(_ chord: String, to pid: pid_t) -> Bool {
     }
     let source = CGEventSource(stateID: .hidSystemState)
     guard let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
-          let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else { return false }
+          let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else { return nil }
     down.flags = flags
     up.flags = flags
-    down.post(tap: .cghidEventTap)
+    return (down, up)
+}
+
+func postKey(_ chord: String, to pid: pid_t) -> Bool {
+    guard let events = keyEvents(for: chord) else { return false }
+    events.down.post(tap: .cghidEventTap)
     Thread.sleep(forTimeInterval: 0.01)
-    up.post(tap: .cghidEventTap)
+    events.up.post(tap: .cghidEventTap)
+    return true
+}
+
+func postKeyToPid(_ chord: String, pid: pid_t) -> Bool {
+    guard let events = keyEvents(for: chord) else { return false }
+    events.down.postToPid(pid)
+    Thread.sleep(forTimeInterval: 0.01)
+    events.up.postToPid(pid)
+    return true
+}
+
+func keyboardTypePhysicalKeys(_ desired: String, pid: pid_t) -> Bool {
+    guard postKeyToPid("command+a", pid: pid) else { return false }
+    for character in desired {
+        guard let chord = keyChordForCharacter(character), postKey(chord, to: pid) else { return false }
+        Thread.sleep(forTimeInterval: 0.004)
+    }
     return true
 }
 
@@ -1189,7 +1233,7 @@ func displayedText(_ element: AXUIElement) -> String? {
 }
 
 func keyboardTypeDesiredText(_ desired: String, submit: Bool, pid: pid_t) throws {
-    guard postKey("command+a", to: pid) else {
+    guard postKeyToPid("command+a", pid: pid) else {
         throw RequestError(message: "action_failed: could not select existing text for replacement", code: 6)
     }
     postUnicodeText(desired, to: pid)
@@ -1350,11 +1394,12 @@ func typeFocusedText(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, 
     let desired = desiredText(for: spec, currentValue: valueString(focused, kAXValueAttribute))
     try keyboardTypeDesiredText(desired, submit: false, pid: pid)
     let keyboardVerified = waitForControlText(focused, desired: desired, timeout: 0.8)
-    let axVerified = !keyboardVerified && setControlTextWithAX(focused, desired: desired)
-    guard keyboardVerified || axVerified else {
+    let physicalVerified = !keyboardVerified && keyboardTypePhysicalKeys(desired, pid: pid) && waitForControlText(focused, desired: desired, timeout: 0.8)
+    let axVerified = !keyboardVerified && !physicalVerified && setControlTextWithAX(focused, desired: desired)
+    guard keyboardVerified || physicalVerified || axVerified else {
         throw RequestError(message: "action_failed: the typed value could not be confirmed by a fresh read after input", code: 6)
     }
-    let method = axVerified ? "focused-keyboard+axvalue+verified" : "focused-keyboard+verified"
+    let method = axVerified ? "focused-keyboard+axvalue+verified" : (physicalVerified ? "focused-keyboard+physical+verified" : "focused-keyboard+verified")
     if spec.submit {
         try postSubmitReturn(pid: pid)
         return method + "+return"
@@ -1416,11 +1461,12 @@ func typeText(_ spec: ActionSpec, element: AXUIElement, app: AXUIElement, window
     let desired = desiredText(for: spec, currentValue: valueString(element, kAXValueAttribute))
     try keyboardTypeDesiredText(desired, submit: false, pid: pid)
     let keyboardVerified = waitForControlText(element, desired: desired, timeout: 0.8)
-    let axVerified = !keyboardVerified && setControlTextWithAX(element, desired: desired)
-    guard keyboardVerified || axVerified else {
+    let physicalVerified = !keyboardVerified && keyboardTypePhysicalKeys(desired, pid: pid) && waitForControlText(element, desired: desired, timeout: 0.8)
+    let axVerified = !keyboardVerified && !physicalVerified && setControlTextWithAX(element, desired: desired)
+    guard keyboardVerified || physicalVerified || axVerified else {
         throw RequestError(message: "action_failed: the typed value did not persist in a fresh read after input", code: 6)
     }
-    let method = axVerified ? "keyboard+axvalue+verified" : "keyboard+verified"
+    let method = axVerified ? "keyboard+axvalue+verified" : (physicalVerified ? "keyboard+physical+verified" : "keyboard+verified")
     if spec.submit {
         try postSubmitReturn(pid: pid)
         return method + "+return"
@@ -1907,10 +1953,7 @@ func validatedElementInteractionPoint(element: AXUIElement, elementFrame: [Doubl
     guard activateAndWait(pid: pid) else {
         throw RequestError(message: "unavailable: the referenced window's application could not be activated", code: 3)
     }
-    _ = performAXAction(window, "AXRaise")
-    if isSettable(window, kAXMainAttribute) { _ = setAttribute(window, kAXMainAttribute, true as CFBoolean) }
-    if isSettable(window, kAXFocusedAttribute) { _ = setAttribute(window, kAXFocusedAttribute, true as CFBoolean) }
-    guard focusedOnWindowOrAttachedSheet(app: app, window: window) else {
+    guard raiseWindowForInput(app: app, window: window) else {
         throw RequestError(message: "unavailable: the referenced window could not be activated", code: 3)
     }
     if !hitTestValidatesElement(element, at: point, pid: pid) {
