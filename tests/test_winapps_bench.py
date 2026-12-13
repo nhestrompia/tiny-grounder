@@ -14,9 +14,9 @@ from demo.macapps.proxy import nested_escape_names, session_control_escape_args
 
 def test_task_loading_balanced_schema_and_no_local_paths() -> None:
     tasks = load_tasks()
-    assert len(tasks) == 31
-    assert [task.n for task in tasks] == list(range(1, 32))
-    assert sum(task.split == "dev" for task in tasks) == 16
+    assert len(tasks) == 33
+    assert [task.n for task in tasks] == list(range(1, 34))
+    assert sum(task.split == "dev" for task in tasks) == 18
     assert sum(task.split == "heldout" for task in tasks) == 15
     assert all(task.patterns for task in tasks)
     assert all(task.available for task in tasks)

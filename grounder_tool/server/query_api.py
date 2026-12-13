@@ -338,6 +338,17 @@ class QueryOperationsMixin:
             raise ServerError("navigation_refused", f"pager navigates to disallowed scheme {scheme!r}")
         state.image_revision = None
         state.image_frame = None
+        pager = collection.pager or {}
+        if str(pager.get("kind") or "") == "scroll":
+            # Desktop virtualized lists advance by scrolling, not clicking: the pager ref is a row of the
+            # collection and the adapter walks from it to the nearest scrollable owner. Forward steps move
+            # one viewport so every row realizes; backward rewind jumps many viewports because intermediate
+            # rows do not need to realize and scrolling clamps at the boundary.
+            op = {"op": "scroll", "direction": "down" if direction == "next" else "up"}
+            if direction == "prev":
+                op["pages"] = 10
+            adapter.dispatch(state.id, op, element.node_id)
+            return
         adapter.dispatch(state.id, {"op": "click"}, element.node_id)
 
     def _click_collection_next(self, state: SurfaceState, page: Page, collection: Collection) -> None:

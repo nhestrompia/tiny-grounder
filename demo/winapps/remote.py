@@ -49,6 +49,25 @@ def reset_folder(task: dict[str, Any]) -> Path:
     return folder
 
 
+def seed_fillers(folder: Path, task: dict[str, Any]) -> None:
+    """Seed a deterministic mixed large folder so list virtualization is exercised end to end."""
+    spec = task.get("fillers")
+    if not isinstance(spec, dict):
+        return
+    import random
+
+    rng = random.Random(int(spec.get("seed", 11)))
+    count = int(spec.get("count", 0))
+    prefix = str(spec.get("prefix", "entry"))
+    extensions = [str(ext) for ext in spec.get("extensions", [".txt"])]
+    sizes = spec.get("sizes") if isinstance(spec.get("sizes"), list) else None
+    for index in range(count):
+        ext = extensions[rng.randrange(len(extensions))]
+        size = int(sizes[index % len(sizes)]) if sizes else rng.randrange(40, 4000)
+        body = (f"{prefix} {index:04d} payload\n" * (1 + size // 24))[:size]
+        write_text(folder / f"{prefix}-{index:04d}{ext}", body)
+
+
 def run_hidden(command: list[str], timeout: float = 5.0) -> None:
     try:
         subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout, check=False)
@@ -162,6 +181,7 @@ def cleanup_task(task: dict[str, Any]) -> dict[str, Any]:
 def prepare_file_task(task: dict[str, Any]) -> dict[str, Any]:
     folder = reset_folder(task)
     checker = task["checker"]
+    seed_fillers(folder, task)
     if checker == "file_rename":
         write_text(folder / str(task["original"]), str(task.get("seed_text", "")))
     elif checker in {"file_exact", "file_unchanged"}:
@@ -169,9 +189,10 @@ def prepare_file_task(task: dict[str, Any]) -> dict[str, Any]:
     elif checker == "dir_exists":
         write_text(folder / "seed-readme.txt", "Bench scratch folder for orbital inventory.\n")
     elif checker == "answer_exact":
-        for index in range(1, int(task.get("seed_count", 0)) + 1):
-            write_text(folder / f"inventory-{index}.txt", f"Inventory card {index}\n")
-        write_text(folder / "ignore.md", "not a text file\n")
+        if not isinstance(task.get("fillers"), dict):
+            for index in range(1, int(task.get("seed_count", 0)) + 1):
+                write_text(folder / f"inventory-{index}.txt", f"Inventory card {index}\n")
+            write_text(folder / "ignore.md", "not a text file\n")
     elif checker in {"zip_contains", "zip_extracted"}:
         if checker == "zip_contains":
             for name in task.get("files", []):

@@ -393,6 +393,62 @@ def _collection_rows(
     return rows
 
 
+def _scroll_state(node: dict[str, Any]) -> tuple[float | None, float | None, bool]:
+    """Vertical scroll facts for one serialized node: percent, viewsize, vertically-scrollable."""
+    patterns = node.get("patterns") or {}
+    scroll = patterns.get("Scroll") or patterns.get("scroll") or {}
+    if not isinstance(scroll, dict):
+        return None, None, False
+
+    def number(value: Any) -> float | None:
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    return (
+        number(scroll.get("vertical_percent")),
+        number(scroll.get("vertical_viewsize")),
+        bool(scroll.get("vertical")),
+    )
+
+
+def _scroll_pager(node: dict[str, Any], rows: list[Row], object_to_element: dict[int, int]) -> dict[str, Any]:
+    """Pager metadata for a virtualized scrollable collection.
+
+    Desktop lists do not page with buttons: they virtualize rows outside the viewport and advance by
+    scrolling. When the scroll position shows more content in a direction, the pager points at the first
+    row's element — rows are always actionable elements and the scroll dispatch walks from any row to the
+    nearest scrollable owner. `kind` tells the dispatch layer this is scroll advancement, not a click.
+    """
+    percent, viewsize, scrollable = _scroll_state(node)
+    if not scrollable or percent is None or percent < 0 or not rows:
+        return {}
+    row_node = None
+
+    def first_row_node(candidate: dict[str, Any]) -> dict[str, Any] | None:
+        for child in _children(candidate):
+            if _ctype(child) in ROW_TYPES:
+                return child
+        return None
+
+    row_node = first_row_node(node)
+    if row_node is None:
+        return {}
+    element_index = object_to_element.get(id(row_node))
+    if element_index is None:
+        return {}
+    pager: dict[str, Any] = {"kind": "scroll"}
+    size = viewsize if viewsize is not None and viewsize > 0 else 0.0
+    # UIA reports percent within the scrollable range: 0 is the top and 100 the bottom. Some providers
+    # never reach exactly 100, so leave a small epsilon; viewsize of 100 means no scrolling at all.
+    if percent > 0.5:
+        pager["prev_ref"] = element_index
+    if size < 99.5 and percent < 99.5:
+        pager["next_ref"] = element_index
+    return pager
+
+
 def _collections(root: dict[str, Any], object_to_element: dict[int, int]) -> list[Collection]:
     out: list[Collection] = []
 
@@ -424,6 +480,10 @@ def _collections(root: dict[str, Any], object_to_element: dict[int, int]) -> lis
                 coverage = {"seen": seen, "total": seen + sum(r.unvisited or 0 for r in rows), "complete": complete, **({"collapsed_rows": collapsed_rows} if collapsed_rows else {})}
                 if not rows:
                     coverage["state"] = "empty"
+                pager = _scroll_pager(node, rows, object_to_element)
+                if pager.get("next_ref") is not None or pager.get("prev_ref") is not None:
+                    complete = False
+                    coverage["complete"] = False
                 out.append(Collection(
                     id=f"{COLLECTION_TYPES[ctype]}-{len(out) + 1}",
                     kind=COLLECTION_TYPES[ctype],
@@ -431,6 +491,7 @@ def _collections(root: dict[str, Any], object_to_element: dict[int, int]) -> lis
                     columns=columns,
                     rows=rows,
                     coverage=coverage,
+                    pager=pager or None,
                 ))
         for child in _children(node):
             visit(child)
@@ -523,6 +584,10 @@ def _live_uia_patterns(info: Any) -> dict[str, dict[str, Any]]:
         patterns["Scroll"] = {
             "vertical": bool(current(scroll, "CurrentVerticallyScrollable")),
             "horizontal": bool(current(scroll, "CurrentHorizontallyScrollable")),
+            "vertical_percent": current(scroll, "CurrentVerticalScrollPercent"),
+            "vertical_viewsize": current(scroll, "CurrentVerticalViewSize"),
+            "horizontal_percent": current(scroll, "CurrentHorizontalScrollPercent"),
+            "horizontal_viewsize": current(scroll, "CurrentHorizontalViewSize"),
         }
     if (window := interface("Window")) is not None:
         patterns["Window"] = {"modal": bool(current(window, "CurrentIsModal"))}
@@ -557,6 +622,10 @@ UIA_CACHE_PROPERTY_NAMES = (
     "UIA_IsScrollPatternAvailablePropertyId",
     "UIA_ScrollVerticallyScrollablePropertyId",
     "UIA_ScrollHorizontallyScrollablePropertyId",
+    "UIA_ScrollVerticalScrollPercentPropertyId",
+    "UIA_ScrollVerticalViewSizePropertyId",
+    "UIA_ScrollHorizontalScrollPercentPropertyId",
+    "UIA_ScrollHorizontalViewSizePropertyId",
     "UIA_IsWindowPatternAvailablePropertyId",
     "UIA_WindowIsModalPropertyId",
 )
@@ -637,6 +706,10 @@ def _cached_uia_patterns(element: Any, dll: Any) -> dict[str, dict[str, Any]]:
         patterns["Scroll"] = {
             "vertical": bool(prop("UIA_ScrollVerticallyScrollablePropertyId", False)),
             "horizontal": bool(prop("UIA_ScrollHorizontallyScrollablePropertyId", False)),
+            "vertical_percent": prop("UIA_ScrollVerticalScrollPercentPropertyId"),
+            "vertical_viewsize": prop("UIA_ScrollVerticalViewSizePropertyId"),
+            "horizontal_percent": prop("UIA_ScrollHorizontalScrollPercentPropertyId"),
+            "horizontal_viewsize": prop("UIA_ScrollHorizontalViewSizePropertyId"),
         }
     if bool(prop("UIA_IsWindowPatternAvailablePropertyId", False)):
         patterns["Window"] = {"modal": bool(prop("UIA_WindowIsModalPropertyId", False))}

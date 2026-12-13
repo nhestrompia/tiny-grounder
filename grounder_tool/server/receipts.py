@@ -211,7 +211,7 @@ def _act_changes(data: dict[str, Any]) -> list[str]:
     return changes or [data.get("change_hint") or "no visible change observed"]
 
 
-def compact_act_receipt(data: dict[str, Any]) -> dict[str, Any]:
+def compact_act_receipt(data: dict[str, Any], desktop: bool = False) -> dict[str, Any]:
     """Keep action outcome, change summary and handles needed for the next step."""
     target = data.get("target") or {}
     verification = data.get("verification")
@@ -241,6 +241,12 @@ def compact_act_receipt(data: dict[str, Any]) -> dict[str, Any]:
     post = data.get("post_state") or {}
     if post:
         reported = {str(item.get("handle") or item.get("id")) for item in data.get("collections", [])[:3]}
+        if desktop:
+            # Form controls already carry ref+label+value; repeating them in handles.controls is pure resubmission cost.
+            form_refs = {str(item.get("ref")) for item in data.get("form") or [] if isinstance(item, dict)}
+            controls = [item for item in post.get("controls", []) if str(item.get("ref")) not in form_refs][:4]
+        else:
+            controls = post.get("controls", [])[:4]
         out["handles"] = _drop_empty({
             "collections": [
                 slimmed for item in post.get("collections", [])
@@ -249,7 +255,7 @@ def compact_act_receipt(data: dict[str, Any]) -> dict[str, Any]:
                 if slimmed
             ][:3],
             "navigation": post.get("navigation", [])[:4],
-            "controls": post.get("controls", [])[:4],
+            "controls": controls,
         })
         view = dict(post.get("view_state") or {})
         if post.get("active_filters") or post.get("active_sort"):

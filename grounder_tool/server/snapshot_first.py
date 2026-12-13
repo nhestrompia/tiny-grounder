@@ -833,7 +833,9 @@ class SnapshotOperationsMixin:
         if notes:
             out["data"]["interpreted_as"] = [*notes, *out["data"].get("interpreted_as", [])]
         if detail_value == "compact":
-            out["data"] = compact_act_receipt(out["data"])
+            surface_state = self.states.get(str(out.get("surface") or ""))
+            desktop = surface_state is not None and surface_state.adapter in {"ax", "uia"}
+            out["data"] = compact_act_receipt(out["data"], desktop=desktop)
         return out
 
     def _sibling_tool_action(self, action: dict[str, Any]) -> dict[str, Any] | None:
