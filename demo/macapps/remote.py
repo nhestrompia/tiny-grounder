@@ -311,6 +311,27 @@ tell application "Calendar"
 end tell''', timeout=10)
 
 
+def calendar_delete_event_title(title: str) -> None:
+    """Remove exact benchmark event-title contamination wherever a previous attempt put it."""
+    if not title:
+        return
+    osascript(f"""
+tell application \"Calendar\"
+ repeat with benchCalendar in calendars
+  repeat 100 times
+   try
+    set matchingEvents to (every event of benchCalendar whose summary is {quote_script(title)})
+   on error
+    set matchingEvents to {{}}
+   end try
+   if (count of matchingEvents) is 0 then exit repeat
+   delete item 1 of matchingEvents
+  end repeat
+ end repeat
+ save
+end tell""", timeout=12)
+
+
 def calendar_ensure(calendar_name: str) -> None:
     osascript(f'''
 tell application "Calendar"
@@ -860,6 +881,7 @@ def prepare_expanded(task: dict) -> bool:
     elif checker == "calendar_event_location":
         calendar_ensure(task["calendar"])
         calendar_delete_events(task["calendar"])
+        calendar_delete_event_title(str(task.get("event", "")))
         calendar_set_default(task["calendar"])
         quit_app("Calendar")
         open_app("Calendar", 1.2)
@@ -1155,6 +1177,7 @@ def prepare(task: dict) -> None:
     elif checker == "calendar_event":
         calendar_ensure(task["calendar"])
         calendar_delete_events(task["calendar"])
+        calendar_delete_event_title(str(task.get("event", "")))
         calendar_set_default(task["calendar"])
         quit_app("Calendar")
         open_app("Calendar", 1.2)
