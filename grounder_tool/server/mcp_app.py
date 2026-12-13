@@ -215,8 +215,21 @@ def build_mcp(
     from mcp.server.fastmcp import FastMCP, Image
 
     mcp = FastMCP("tiny-grounder", instructions=INSTRUCTIONS)
+    def com_initializer() -> None:
+        # Replacement workers must look exactly like the original one for COM-backed desktop adapters:
+        # pythoncom apartments are per-thread, and an uninitialized fresh worker cannot talk to UIA.
+        try:
+            import pythoncom
+
+            pythoncom.CoInitialize()
+        except Exception:
+            pass
+
+    def new_worker() -> ThreadPoolExecutor:
+        return ThreadPoolExecutor(max_workers=1, initializer=com_initializer)
+
     if pool is None:
-        pool = ThreadPoolExecutor(max_workers=1)
+        pool = new_worker()
     worker_pool = {"executor": pool}
 
     def timeout_payload(timeout: float) -> str:
@@ -246,7 +259,7 @@ def build_mcp(
         except FutureTimeoutError:
             future.cancel()
             stale = worker_pool["executor"]
-            worker_pool["executor"] = ThreadPoolExecutor(max_workers=1)
+            worker_pool["executor"] = new_worker()
             try:
                 stale.shutdown(wait=False)
             except Exception:
