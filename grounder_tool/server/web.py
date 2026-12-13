@@ -212,6 +212,10 @@ CAPABILITY_NOTES: dict[str, str] = {
 }
 
 
+# How long an action may wait for the page it opened. `open` allows 45 s; a tool call should end well before 60 s.
+NAVIGATION_WAIT_SECONDS = 20.0
+
+
 class WebAdapter:
     """Browser-tab adapter used by the platform-neutral core."""
 
@@ -532,11 +536,13 @@ class WebAdapter:
                 remaining_ms = max(1, round((deadline - time.monotonic()) * 1000))
                 page.wait_for_timeout(min(4, remaining_ms))
         if navigation is not None and navigation.get("requested") and not navigation.get("committed"):
-            deadline = time.monotonic() + 3.0
-            while not navigation.get("committed") and time.monotonic() < deadline:
+            deadline = time.monotonic() + NAVIGATION_WAIT_SECONDS
+            while not navigation.get("committed") and not navigation.get("ended") and time.monotonic() < deadline:
                 page.wait_for_timeout(10)
+        # A slow page that has committed is still blank, so giving up early would report an empty page as the result.
+        load_seconds = NAVIGATION_WAIT_SECONDS if navigation is not None and navigation.get("committed") else 3.0
         try:
-            page.wait_for_load_state("domcontentloaded", timeout=3_000)
+            page.wait_for_load_state("domcontentloaded", timeout=load_seconds * 1000)
         except PlaywrightError:
             pass
         if self.settle_ms:
@@ -1053,12 +1059,28 @@ class WebAdapter:
             )
         except PlaywrightError:
             pass
-        navigation = {"requested": False, "committed": False}
+        # "ended" marks a navigation that will never commit, such as a download, a 204 or an aborted request.
+        navigation = {"requested": False, "committed": False, "ended": False}
 
         def navigation_request(request) -> None:
             try:
                 if request.is_navigation_request() and request.frame == page.main_frame:
                     navigation["requested"] = True
+                    navigation["ended"] = False
+            except PlaywrightError:
+                pass
+
+        def navigation_failed(request) -> None:
+            try:
+                if request.is_navigation_request() and request.frame == page.main_frame:
+                    navigation["ended"] = True
+            except PlaywrightError:
+                pass
+
+        def navigation_response(response) -> None:
+            try:
+                if response.status in {204, 205}:
+                    navigation_failed(response.request)
             except PlaywrightError:
                 pass
 
@@ -1067,6 +1089,8 @@ class WebAdapter:
                 navigation["committed"] = True
 
         page.on("request", navigation_request)
+        page.on("requestfailed", navigation_failed)
+        page.on("response", navigation_response)
         page.on("framenavigated", frame_navigated)
         try:
             try:
@@ -1088,6 +1112,8 @@ class WebAdapter:
             )
         finally:
             page.remove_listener("request", navigation_request)
+            page.remove_listener("requestfailed", navigation_failed)
+            page.remove_listener("response", navigation_response)
             page.remove_listener("framenavigated", frame_navigated)
         try:
             after = self.meta(surface)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Clicking a link or submitting a form on a slow site now waits up to 20 seconds for the new page instead of returning a blank or old one after 3.
+
 ## 0.1.0b2 - 2026-12-11
 
 - Chromium downloads itself on first use, so adding the MCP server is the only install step. A slow download returns a retryable `browser_downloading` error; `TINY_GROUNDER_SKIP_BROWSER_DOWNLOAD=1` turns it off.
