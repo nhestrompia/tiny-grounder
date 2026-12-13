@@ -613,7 +613,23 @@ def apply_desktop_view_state(out: dict[str, Any]) -> None:
         out.pop("view_state", None)
 
 
-def desktop_inline_detail_actions(state: SurfaceState, page: Page, focused: Element) -> list[dict[str, Any]]:
+def _goal_mentions_detail(label: str, goal: str) -> bool:
+    if not goal:
+        return True
+    label_text = canonical_label(label)
+    goal_text = canonical_label(goal)
+    if label_text and label_text in goal_text:
+        return True
+    synonyms = {
+        "date": ("due", "day", "tomorrow", "today", "weekday"),
+        "time": ("at ", "starting", "start", "am", "pm", "o clock"),
+        "notes": ("note", "notes field", "comment"),
+        "location": ("location", "place", "where"),
+    }
+    return any(word in goal_text for word in synonyms.get(label_text, ()))
+
+
+def desktop_inline_detail_actions(state: SurfaceState, page: Page, focused: Element, goal: str = "") -> list[dict[str, Any]]:
     actions = []
     for element in page.elements:
         if element is focused or not element.collection_row or element.role not in {"textbox", "searchbox", "combobox"}:
@@ -621,17 +637,19 @@ def desktop_inline_detail_actions(state: SurfaceState, page: Page, focused: Elem
         if element.value not in (None, "") or not element.enabled:
             continue
         label = re.sub(r"^add\s+", "", element.text.strip(), flags=re.IGNORECASE) or "detail"
+        if not _goal_mentions_detail(label, goal):
+            continue
         actions.append({"op": "type", "ref": ref_for_element(state, element), "text": f"<{label.lower()}>", "replace": True})
     return actions
 
 
-def desktop_inline_creation_batch(state: SurfaceState, page: Page) -> dict[str, Any] | None:
+def desktop_inline_creation_batch(state: SurfaceState, page: Page, goal: str = "") -> dict[str, Any] | None:
     """Copyable multi-field example when a native row creation leaves a blank inline editor focused."""
     focused = next((element for element in page.elements if element.focused and element.collection_row and element.role in {"textbox", "searchbox"}), None)
     if focused is None or focused.value not in (None, ""):
         return None
     actions = [{"op": "type", "ref": ref_for_element(state, focused), "text": "<new item title>", "replace": True}]
-    actions.extend(desktop_inline_detail_actions(state, page, focused))
+    actions.extend(desktop_inline_detail_actions(state, page, focused, goal))
     if len(actions) > 1:
         actions.append({"op": "key", "chord": "ENTER"})
     out: dict[str, Any] = {"actions": actions}
@@ -692,7 +710,7 @@ def enrich_desktop_open_receipt(out: dict[str, Any], data: dict[str, Any], state
     return _drop_empty(out)
 
 
-def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state: SurfaceState, page: Page) -> dict[str, Any]:
+def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state: SurfaceState, page: Page, goal: str = "") -> dict[str, Any]:
     """Add the state evidence desktop agents need, without changing the compact web receipt shape."""
     post = data.get("post_state") or {}
     _copy_desktop_document(out, post)
@@ -740,13 +758,13 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
         out.pop("target_ref", None)
     out.pop("dispatched", None)
     out.pop("detail", None)
-    inline_batch = desktop_inline_creation_batch(state, page)
+    inline_batch = desktop_inline_creation_batch(state, page, goal)
     if inline_batch is None and data.get("creation_command") is True:
         inline_batch = desktop_created_row_batch(state, page, data.get("record_diff"))
     detail_actions = []
     focused_editor = next((element for element in page.elements if element.focused and element.collection_row and element.role in {"textbox", "searchbox"}), None)
     if inline_batch is None and focused_editor is not None:
-        detail_actions = desktop_inline_detail_actions(state, page, focused_editor)
+        detail_actions = desktop_inline_detail_actions(state, page, focused_editor, goal)
     if inline_batch is None:
         inline_batch = desktop_inline_commit_batch(page)
     if inline_batch:

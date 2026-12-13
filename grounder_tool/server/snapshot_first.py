@@ -858,7 +858,7 @@ class SnapshotOperationsMixin:
             compact = compact_act_receipt(full_data)
             state = self.states.get(str(out.get("surface") or ""))
             if state is not None and state.page is not None and isinstance(self._adapter(state), DesktopAdapter):
-                compact = enrich_desktop_act_receipt(compact, full_data, state, state.page)
+                compact = enrich_desktop_act_receipt(compact, full_data, state, state.page, self.session_context.goal)
             out["data"] = compact
         return out
 

@@ -944,6 +944,9 @@ def test_desktop_creation_receipt_suggests_multi_field_inline_batch():
     assert batch["actions"][-1] == {"op": "key", "chord": "ENTER"}
     assert "Quickly find" not in str(batch)
 
+    due_batch = desktop_inline_creation_batch(state, page, "add a reminder named Water herbs with a due date tomorrow")
+    assert [action["op"] for action in due_batch["actions"]] == ["type", "type", "key"]
+    assert [action.get("text") for action in due_batch["actions"][:-1]] == ["<new item title>", "<date>"]
 
     from grounder_tool.server.receipts import desktop_inline_commit_batch
     page.elements[0] = Element(0, "textbox", "", node_id="ax10", collection_row=True, value="Polish the silver astrolabe")
