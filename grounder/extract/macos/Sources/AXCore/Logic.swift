@@ -113,6 +113,12 @@ public func isVolatileStatusChrome(axRole: String, identifier: String?) -> Bool 
     axRole == "AXStaticText" && identifier == "statusBarText"
 }
 
+/// System window controls are genuine buttons, but they are window management chrome rather than
+/// application task controls. Extraction marks them so projections can rank them behind content.
+public func isWindowChrome(axRole: String, subrole: String?) -> Bool {
+    axRole == "AXButton" && ["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton"].contains(subrole)
+}
+
 public func collapse(_ s: String, limit: Int) -> String {
     let flat = s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     return String(flat.prefix(limit))

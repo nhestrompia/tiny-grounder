@@ -56,10 +56,12 @@ public struct DumpElement: Codable, Equatable {
     public var group: String = ""
     public var focused: Bool?
     public var activeRegion: Bool?
+    public var chrome: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id, role, text, context, tag, box, conf, source, href, enabled, checked, selected, value, expanded, group
         case focused
+        case chrome
         case activeRegion = "active_region"
         case absBox = "abs_box"
         case inViewport = "in_viewport"
@@ -70,12 +72,12 @@ public struct DumpElement: Codable, Equatable {
     public init(id: Int, role: String, text: String, context: String, tag: String, box: [Double],
                 absBox: [Double], inViewport: Bool, enabled: Bool, visibleText: String = "", nonvisualText: String = "",
                 checked: JSONValue? = nil, selected: Bool? = nil, value: String? = nil, expanded: Bool? = nil,
-                group: String = "", focused: Bool? = nil, activeRegion: Bool? = nil) {
+                group: String = "", focused: Bool? = nil, activeRegion: Bool? = nil, chrome: Bool? = nil) {
         self.id = id; self.role = role; self.text = text; self.context = context; self.tag = tag
         self.box = box; self.absBox = absBox; self.inViewport = inViewport; self.enabled = enabled
         self.visibleText = visibleText; self.nonvisualText = nonvisualText
         self.checked = checked; self.selected = selected; self.value = value; self.expanded = expanded; self.group = group
-        self.focused = focused; self.activeRegion = activeRegion
+        self.focused = focused; self.activeRegion = activeRegion; self.chrome = chrome
     }
 }
 

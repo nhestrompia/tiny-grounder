@@ -38,6 +38,12 @@ from grounder_tool.server.serialization import jsonable
 from grounder_tool.views import TOKEN_CHARS, est_tokens
 
 DEFAULT_SNAPSHOT_BUDGET = 500
+# Window chrome remains visible when budget allows, but never crowds task controls out of a desktop projection.
+CHROME_ORDER_PENALTY = 100_000
+
+
+def _desktop_projection(state: SurfaceState) -> bool:
+    return state.adapter in {"ax", "uia"} or state.kind.startswith("desktop")
 
 
 def _field_specs(collection: Collection) -> list[ColumnSpec]:
@@ -263,6 +269,7 @@ def compact_post_state(
     *,
     max_collections: int = 3,
     include_row_previews: bool = False,
+    max_controls: int = 4,
 ) -> dict[str, Any]:
     """Bounded post-action/open state designed to remove most follow-up snapshots."""
     edges = navigation_edges(page, state)
@@ -308,7 +315,7 @@ def compact_post_state(
         "breadcrumb": infer_breadcrumb(page, edges),
         "selected": [edge.label for edge in edges if edge.selected is True][:4],
         "navigation": [{"label": edge.label, "ref": edge.ref, "kind": edge.kind} for edge in edges[:6] if edge.ref],
-        "controls": _slim_controls(state, page),
+        "controls": _slim_controls(state, page, max_controls),
         "active_filters": active_filters[:5],
         "active_sort": active_sort[:5],
         "view_state": view_state,
@@ -582,6 +589,8 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     def node_key(element: Any) -> tuple[str, str]:
         return ('node', element.node_id or f'id:{element.id}')
 
+    desktop_projection = _desktop_projection(state)
+
     # Navigation is never capped; ranking only decides what survives a small budget.
     for edge_index, edge in enumerate(edges):
         backing = by_id.get(edge.element_id)
@@ -589,10 +598,15 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         score = element_scores.get(edge.element_id, Relevance()) if backing is not None and backing.text == edge.label else edge_score_by_index.get(edge_index, Relevance())
         attention = _attention(backing)
         current = _current_signal(backing, edge.kind)
+        if backing is not None and getattr(backing, "chrome", False):
+            order += CHROME_ORDER_PENALTY
+        payload = _compact_navigation_payload(edge_public(edge))
+        if desktop_projection and payload.get("parent") == page.title:
+            payload.pop("parent", None)
         candidate = _Candidate(
             _priority(score.tier, score.bm25, attention, 1, current, order, 1),
             'navigation',
-            _compact_navigation_payload(edge_public(edge)),
+            payload,
             boosted=bool(oracle and (oracle.edge(edge) or (backing is not None and oracle.element(backing)))),
         )
         if backing is not None:
@@ -612,6 +626,10 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
             },
             element,
         )
+        if desktop_projection and payload.get("parent") == page.title:
+            payload.pop("parent", None)
+        if getattr(element, "chrome", False):
+            order += CHROME_ORDER_PENALTY
         candidate = _Candidate(
             _priority(score.tier, score.bm25, _attention(element), int(bool(element.enabled)), _current_signal(element), order, 2),
             'other_controls',

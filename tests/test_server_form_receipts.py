@@ -147,3 +147,26 @@ def test_fallback_form_is_bounded_and_excludes_row_controls():
     assert [item["label"] for item in form] == ["Keyword", "Run report"]
     assert len(form) <= 12
     assert len(json.dumps(form, separators=(",", ":"))) <= 900
+
+
+def test_desktop_fallback_form_requires_a_submit_affordance():
+    elements = [
+        Element(0, "textbox", "Document body", node_id="n1", tag="AXTextArea", value="hello"),
+        Element(1, "slider", "Line weight", node_id="n2", tag="AXSlider", value="1"),
+    ]
+    page = Page("p", "ax://x/", "test", "Editor", [800, 600], [800, 600], elements)
+    state = SurfaceState("ax-1", "ax", "desktop.window")
+    commit_page(state, page)
+    assert receipt_form_controls(state, page) == []
+
+
+def test_desktop_fallback_form_keeps_field_and_native_submit():
+    elements = [
+        Element(0, "textbox", "Save As", node_id="n1", tag="AXTextField", value=""),
+        Element(1, "button", "Save", node_id="n2", tag="AXButton"),
+        Element(2, "button", "Cancel", node_id="n3", tag="AXButton"),
+    ]
+    page = Page("p", "ax://x/", "test", "Save", [800, 600], [800, 600], elements)
+    state = SurfaceState("ax-1", "ax", "desktop.window")
+    commit_page(state, page)
+    assert [item["label"] for item in receipt_form_controls(state, page)] == ["Save As", "Save"]

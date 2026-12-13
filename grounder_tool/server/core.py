@@ -25,7 +25,7 @@ from grounder_tool.server.snapshot import collection_row_previews, compact_post_
 from grounder_tool.server.snapshot_first import SnapshotOperationsMixin
 from grounder_tool.server.population_cache import StaticPopulationCache
 from grounder_tool.server.query_api import QueryOperationsMixin
-from grounder_tool.server.receipts import receipt_headers
+from grounder_tool.server.receipts import compact_desktop_batch_receipt, receipt_headers
 from grounder_tool.server.semantic import navigation_edges, semantic_collection_names
 from grounder_tool.server.diff import diff_pages
 from grounder_tool.server.done_check import (
@@ -933,6 +933,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             data["verification"] = outcome["verification"]
         if outcome.get("field_receipts") is not None:
             data["field_receipts"] = outcome["field_receipts"]
+        for key in ("window_open", "window_changed"):
+            if outcome.get(key) is not None:
+                data[key] = outcome[key]
         if node:
             data["target"] = {"ref": spec.get("ref"), "node_id": node, **({"re_resolved": True} if spec.get("re_resolved") else {})}
 
@@ -1277,15 +1280,29 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             data["diff_complete"] = False
         if final_extraction_error is not None:
             data["final_extraction_error"] = final_extraction_error
+        detail_value, detail_note = self._detail_value(detail)
+        if detail_note is not None:
+            data["interpreted_as"] = [detail_note]
         if state is not None and last_committed is not None:
             form_controls = receipt_form_controls(state, last_committed)
             if form_controls:
                 data["form"] = form_controls
-        if str(detail or "full").casefold() not in {"compact", "full"}:
-            data["interpreted_as"] = [{
-                "field": "detail", "given": detail, "interpreted_as": "compact",
-                "reason": "unrecognized detail value",
-            }]
+            adapter = self._adapter(state)
+            last_node = next(
+                (
+                    str((step.get("target") or {}).get("node_id"))
+                    for step in reversed(steps)
+                    if isinstance(step.get("target"), dict) and (step.get("target") or {}).get("node_id")
+                ),
+                None,
+            )
+            if last_node:
+                readback = self._action_readback(adapter, state, last_node, last_committed, False)
+                if readback:
+                    data["readback"] = readback
+            if detail_value == "compact" and isinstance(adapter, DesktopAdapter):
+                post = compact_post_state(state, last_committed, base_page)
+                data = compact_desktop_batch_receipt(data, state, last_committed, post)
         return self._envelope(
             pinned_surface or "",
             state.revision if state is not None else 0,

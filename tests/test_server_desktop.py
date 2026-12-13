@@ -499,3 +499,157 @@ def test_ax_adapter_exposes_native_select_option_and_capture_bounds_use_sheet_un
 def test_ax_context_menu_capability():
     from grounder_tool.server.ax import AXAdapter
     assert AXAdapter.capabilities["context_menu"] is True
+
+
+def _receipt_page_raw(*, typed: bool) -> dict:
+    return {
+        "viewport": [800, 600], "doc_size": [800, 600], "title": "Receipt Fixture", "app": "FixtureApp",
+        "origin": [0.0, 0.0], "collections": [],
+        "elements": [
+            {
+                "id": 0, "role": "textbox", "text": "Name", "context": "Receipt Fixture", "tag": "AXTextField",
+                "box": [0.1, 0.1, 0.5, 0.04], "abs_box": [80.0, 60.0, 400.0, 24.0],
+                "in_viewport": True, "enabled": True, "value": "typed" if typed else "",
+                "focused": typed,
+            },
+            {
+                "id": 1, "role": "button", "text": "Run", "context": "Receipt Fixture", "tag": "AXButton",
+                "box": [0.1, 0.2, 0.5, 0.04], "abs_box": [80.0, 120.0, 400.0, 24.0],
+                "in_viewport": True, "enabled": True,
+            },
+        ],
+    }
+
+
+def _mutable_receipt_core():
+    dumps = {"count": 0}
+
+    def fake_dump(**kwargs):
+        dumps["count"] += 1
+        return page_from_dump(_receipt_page_raw(typed=dumps["count"] > 2), "ax-receipt", "fixture")
+
+    adapter = AXAdapter(
+        opener=lambda app: None,
+        dumper=fake_dump,
+        action_runner=lambda **kwargs: {"ok": True, "method": "AXPress", "window_changed": False, "cache_hit": True},
+        open_timeout=0.1,
+    )
+    surface = adapter.open_target("app", "FixtureApp")
+    adapter.snapshot(surface)
+    adapter._surfaces[surface]["cache_walk"] = "walk-test"
+    adapter._active_walk = "walk-test"
+    core = GrounderCore(adapter)
+    core._sync_surfaces()
+    state = core.states[surface]
+    from grounder_tool.server.refs import commit_page
+    commit_page(state, adapter._last_pages[surface])
+    return core, surface, state
+
+
+def test_desktop_compact_act_receipt_carries_value_focus_changes_and_deduped_handles():
+    core, surface, state = _mutable_receipt_core()
+    ref = f"{surface}:r{state.revision}:ax0"
+
+    out = core.act({"op": "click", "ref": ref}, detail="compact")
+
+    assert "error" not in out, out
+    data = out["data"]
+    assert data["readback"] == {"value": "typed"}
+    assert data["target_fresh_ref"] == f"{surface}:r{out['revision']}:ax0"
+    assert data["focus"]["ref"] == f"{surface}:r{out['revision']}:ax0"
+    assert data["focus"]["value"] == "typed"
+    change = next(item for item in data["state_changes"] if item.get("label") == "Name")
+    assert change["changes"]["value"] == {"after": "typed"}
+    form_refs = {item["ref"] for item in data["form"]}
+    assert f"{surface}:r{out['revision']}:ax0" in form_refs
+    for control in data.get("handles", {}).get("controls", []):
+        assert control["ref"] not in form_refs
+    assert data["hint"]
+    assert "window_changed" not in data  # false is the ordinary case and stays out of the compact receipt
+    core.close()
+
+
+def test_desktop_compact_batch_receipt_is_small_current_and_actionable():
+    core, surface, state = _mutable_receipt_core()
+    ref = f"{surface}:r{state.revision}:ax0"
+
+    out = core.act([{"op": "click", "ref": ref}, {"op": "key", "chord": "ENTER"}], detail="compact")
+
+    assert "error" not in out, out
+    data = out["data"]
+    assert data["status"] == "completed"
+    assert [step["status"] for step in data["steps"]] == ["settled", "settled"]
+    assert all("valid_options" not in json.dumps(step) for step in data["steps"])
+    assert all("readback_deferred" not in step for step in data["steps"])
+    assert data["record_diff"]["changed"] is True
+    assert data["record_diff"]["counts"]["elements_changed"] >= 1
+    assert any(item.get("label") == "Name" for item in data["state_changes"])
+    assert data["focus"]["value"] == "typed"
+    assert data["fresh_refs"][ref] == f"{surface}:r{out['revision']}:ax0"
+    assert data["hint"]
+    assert len(json.dumps(out, separators=(",", ":"))) < 2400
+    core.close()
+
+
+def test_desktop_snapshot_default_budget_is_larger_and_explicit_budget_wins():
+    core, adapter, surface, state, dumps, calls = _cached_ax_core()
+
+    assert core.snapshot(surface)["data"]["budget"]["requested"] == 1200
+    assert core.snapshot(surface, budget=300)["data"]["budget"]["requested"] == 300
+    core.close()
+
+
+def test_desktop_open_receipt_carries_enough_controls_for_immediate_batching():
+    raw = _receipt_page_raw(typed=False)
+    raw["elements"].extend(
+        {
+            "id": index, "role": "button", "text": f"B{index}", "context": "Receipt Fixture", "tag": "AXButton",
+            "box": [0.1, 0.2 + index * 0.01, 0.2, 0.02], "abs_box": [80.0, 120.0 + index * 8, 160.0, 12.0],
+            "in_viewport": True, "enabled": True,
+        }
+        for index in range(2, 25)
+    )
+
+    def fake_dump(**kwargs):
+        return page_from_dump(raw, "ax-many-controls", "fixture")
+
+    adapter = AXAdapter(opener=lambda app: None, dumper=fake_dump, action_runner=lambda **kwargs: {"ok": True}, open_timeout=0.1)
+    core = GrounderCore(adapter)
+    out = core.open("FixtureApp", detail="compact")
+    assert "error" not in out, out
+    controls = out["data"]["handles"]["controls"]
+    form = out["data"]["form"]
+    assert len(controls) == 18  # the two form controls are represented once, in form
+    assert len({item["ref"] for item in controls + form}) == 20
+    assert controls[0]["label"] == "B2"
+    assert {item["label"] for item in form} == {"Name", "Run"}
+    assert any(item["label"] == "B24" for item in controls) is False
+    assert out["data"]["hint"]
+    core.close()
+
+
+def test_desktop_open_receipt_does_not_repeat_primary_collection_or_first_row():
+    adapter = AXAdapter(opener=lambda app: None, dumper=lambda **kwargs: fixture_page(), action_runner=lambda **kwargs: {"ok": True}, open_timeout=0.1)
+    core = GrounderCore(adapter)
+    out = core.open("Finder", detail="compact")
+    assert "error" not in out, out
+    data = out["data"]
+    assert data["collection"]["first_rows"]
+    assert "collections" not in data.get("handles", {})
+    assert "first_relevant_row" not in data
+    core.close()
+
+
+def test_desktop_compact_act_error_drops_duplicate_static_valid_options():
+    core, surface, state = _mutable_receipt_core()
+    stale = f"{surface}:r999:ax0"
+
+    out = core.act({"op": "click", "ref": stale}, detail="compact")
+
+    assert "error" in out
+    error = out["error"]
+    assert error["code"] == "stale_revision"
+    assert "valid_options" not in json.dumps(error)
+    assert error["recovery"]["dispatched"] is False
+    assert len(json.dumps(error, separators=(",", ":"))) < 500
+    core.close()

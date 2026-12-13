@@ -16,6 +16,7 @@ SUBMIT_LABELS = {
     "generate", "generate report", "view", "view report", "show", "show results",
 }
 EXCLUDED_WORDS = ("newsletter", "subscribe", "sign in", "signin", "log in", "login", "password")
+DESKTOP_SUBMIT_LABELS = SUBMIT_LABELS | {"save", "ok", "done", "create", "add"}
 
 
 def primary_collection_empty_or_absent(page: Page) -> bool:
@@ -45,11 +46,12 @@ def _row_control_ids(page: Page) -> set[int]:
     return ids
 
 
-def _fallback_candidates(page: Page) -> dict[int, dict[str, Any]]:
+def _fallback_candidates(page: Page, *, desktop: bool = False) -> dict[int, dict[str, Any]]:
     """Best-effort form grouping for non-DOM adapters and unit fixtures without extractor metadata."""
     row_ids = _row_control_ids(page)
     fields: dict[int, dict[str, Any]] = {}
     buttons: dict[int, dict[str, Any]] = {}
+    submit_labels = DESKTOP_SUBMIT_LABELS if desktop else SUBMIT_LABELS
     for element in page.elements:
         if element.id in row_ids or element.enabled is False or not element.node_id:
             continue
@@ -60,7 +62,7 @@ def _fallback_candidates(page: Page) -> dict[int, dict[str, Any]]:
             if element.role == "searchbox" and "search" in element.text.casefold() and not element.context:
                 continue
             fields[element.id] = {"element": element.id, "kind": "field"}
-        elif element.role == "button" and element.text.casefold() in SUBMIT_LABELS:
+        elif element.role == "button" and element.text.casefold() in submit_labels:
             buttons[element.id] = {"element": element.id, "kind": "submit"}
     if not fields:
         return {}
@@ -78,6 +80,7 @@ def receipt_form_controls(state: SurfaceState, page: Page) -> list[dict[str, Any
     if not primary_collection_empty_or_absent(page):
         return []
     raw_items = getattr(page, "form_controls", None)
+    desktop = state.adapter in {"ax", "uia"} or state.kind.startswith("desktop")
     if isinstance(raw_items, list):
         candidates = {
             int(item["element"]): dict(item)
@@ -85,7 +88,11 @@ def receipt_form_controls(state: SurfaceState, page: Page) -> list[dict[str, Any
             if isinstance(item, dict) and isinstance(item.get("element"), int)
         }
     else:
-        candidates = _fallback_candidates(page)
+        candidates = _fallback_candidates(page, desktop=desktop)
+        # Native applications rarely expose a real form boundary. Without a visible submit affordance,
+        # ordinary editors and toolbar controls are just controls, not a form worth repeating in receipts.
+        if desktop and not any(item.get("kind") == "submit" for item in candidates.values()):
+            return []
     if not any(item.get("kind") == "field" for item in candidates.values()):
         return []
 

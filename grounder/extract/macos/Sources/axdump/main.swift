@@ -736,7 +736,8 @@ struct Walker {
                 expanded: expandedState(attrs, axRole: axRole),
                 group: axRole == "AXRadioButton" ? radioGroup : "",
                 focused: focusedElement == key ? true : nil,
-                activeRegion: inActiveRegion ? true : nil))
+                activeRegion: inActiveRegion ? true : nil,
+                chrome: isWindowChrome(axRole: axRole, subrole: axSubrole) ? true : nil))
             elementIDs[key] = id
             if opts.action == nil, let snapshotWindow = windowElement ?? (depth == 0 ? el : nil) {
                 let inCollectionContext = inCollection || card || collectionRow || ["AXRow", "AXCell"].contains(axRole)

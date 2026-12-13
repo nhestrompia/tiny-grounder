@@ -43,14 +43,14 @@ from grounder_tool.server.web import WebAdapter
 from grounder_tool.server.visual import ImageToolResult
 
 INSTRUCTIONS = (
-    "Start with snapshot. Prefer visible links over guessed URLs. "
+    "Open first when no surface exists. Prefer visible links over guessed URLs. "
     "Use view={'sort':{'field':'Price','direction':'desc'},'filters':[...]} for view state; if no control fits, edit a filter URL on the page, never invent one. "
-    "Receipts are current: use first_rows, refs, fields, view state and next; re-snapshot only for stale refs/missing data. "
-    "find(text) greps controls, navigation and rows; prefer next_call. act accepts one or up to 16 batched actions. "
-    "Use read_rows for rows or one read-only SELECT. If all rows are needed and coverage is incomplete, rerun with scope='traverse'. "
+    "Receipts are current: use first_rows, refs, fields, view state and next; re-snapshot only stale/missing data. "
+    "find(text) greps controls, navigation and rows; prefer next_call. act accepts one op or 1-16 batched; batch dependent steps. "
+    "Use read_rows for rows or one read-only SELECT. Need all rows and coverage incomplete? Rerun scope='traverse'. "
     "Ranked retrieval: sort='-price' plus limit; ranked/limited reads use native site sort, else traverse. Plain reads stay visible. "
-    "Operations omit default actions. read_rows detail=\"full\" adds diagnostics. "
-    "Asked to show/open/view a page, report or list? Displaying it IS the result: finish as a navigation outcome with no data. Asked for values? Return them. Add no unrequested sort or filter. "
+    "Operations omit default actions. read_rows detail=\"full\" adds diagnostics. Screenshot only for visual need. "
+    "Asked to show/open/view a page, report or list? Displaying it IS the result: finish with no data. Asked for values? Return them. Add no unrequested sort or filter. "
     "Finish with the done tool (the host may prefix its name) using result={\"answered\": value}; tags completed, blocked, not_found; navigation outcomes pass check=true."
 )
 
@@ -58,8 +58,8 @@ _OMITTED = object()
 DONE_DESCRIPTION = "Finish with result tagged exactly once: {'answered': value}, {'completed': true}, {'blocked': reason}, or {'not_found': reason}. Set check=true to self-check once."
 DONE_COMPAT_DESCRIPTION = "Finish with tagged result. Legacy answer/schema are accepted only for compatibility; non-null answer and result must not conflict."
 ACTION_DESCRIPTION = (
-    "Run action as one op object or actions as a batch of 1-16; batches stop at the first failure or target change. "
-    "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]."
+    "Run action or batch of 1-16; prefer batch for dependent steps. "
+    "Example actions=[{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"type\",\"ref\":\"R\",\"text\":\"x\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]. Batches stop at first failure."
 )
 ACTION_OPERATIONS = [
     "click", "context_menu", "adjust", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
@@ -475,7 +475,7 @@ def build_mcp(
 
     desktop_adapters = [adapter for adapter in core.adapters.values() if isinstance(adapter, DesktopAdapter)]
     if any(getattr(adapter, "capabilities", {}).get("screenshot") for adapter in core.adapters.values()):
-        tools.append((screenshot, "screenshot", "Capture a web viewport or desktop window as an image; ref crops one element. Example: screenshot(ref='web-1:r2:n5')"))
+        tools.append((screenshot, "screenshot", "Capture image for visual layout/errors; act receipts carry state. ref crops one element."))
     if any(adapter.capabilities.get("ocr") for adapter in desktop_adapters):
         tools.append((ocr, "ocr", "Read desktop text lines with native OCR. Boxes/centers use click_at screen-point coordinates; full-window reads carry the same policy-gated coordinate authority. Example: ocr(ref='ax-app:r2:n5')"))
     if context_enabled:

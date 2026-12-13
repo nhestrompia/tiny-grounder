@@ -51,6 +51,16 @@ final class LogicTests: XCTestCase {
         XCTAssertFalse(isVolatileStatusChrome(axRole: "AXStaticText", identifier: nil))
     }
 
+    func testWindowChromeSubroles() {
+        XCTAssertTrue(isWindowChrome(axRole: "AXButton", subrole: "AXCloseButton"))
+        XCTAssertTrue(isWindowChrome(axRole: "AXButton", subrole: "AXMinimizeButton"))
+        XCTAssertTrue(isWindowChrome(axRole: "AXButton", subrole: "AXZoomButton"))
+        XCTAssertTrue(isWindowChrome(axRole: "AXButton", subrole: "AXFullScreenButton"))
+        XCTAssertFalse(isWindowChrome(axRole: "AXButton", subrole: "AXToolbarButton"))
+        XCTAssertFalse(isWindowChrome(axRole: "AXButton", subrole: nil))
+        XCTAssertFalse(isWindowChrome(axRole: "AXMenuButton", subrole: "AXCloseButton"))
+    }
+
     func testTextPriorityAndSecureFields() {
         XCTAssertEqual(pickText(title: "", description: " Save  file ", value: "v", help: "h", placeholder: "p", isSecure: false), "Save file")
         XCTAssertEqual(pickText(title: nil, description: nil, value: "typed", help: "h", placeholder: nil, isSecure: false), "typed")

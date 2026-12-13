@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
-from grounder.records import Collection
+from grounder.records import Collection, Element, Page
+from grounder_tool.server.refs import SurfaceState, ref_for_element
 from grounder_tool.server.semantic import canonical_label
 
 
@@ -257,4 +258,370 @@ def compact_act_receipt(data: dict[str, Any]) -> dict[str, Any]:
             out["view_state"] = view
         if post.get("canonical"):
             out["canonical"] = post["canonical"]
+    return _drop_empty(out)
+
+
+DESKTOP_ACT_HINT = "use fresh refs; batch dependent steps; screenshot only for visual need"
+
+
+def _clip_state_text(value: Any, limit: int = 80) -> Any:
+    if not isinstance(value, str):
+        return value
+    return receipt_label(value, limit)
+
+
+def desktop_element_state(state: SurfaceState, element: Element, *, include_value: bool = True) -> dict[str, Any]:
+    """Small executable description of one desktop element in the committed revision."""
+    item = {
+        "ref": ref_for_element(state, element),
+        "role": element.role,
+        "label": receipt_label(element.text, 72),
+    }
+    if include_value and element.value not in (None, ""):
+        item["value"] = receipt_label(str(element.value), 100)
+    for key in ("checked", "selected", "expanded"):
+        value = getattr(element, key)
+        if value is not None:
+            item[key] = value
+    return _drop_empty(item)
+
+
+def _desktop_control_with_state(state: SurfaceState, control: dict[str, Any]) -> dict[str, Any]:
+    item = dict(control)
+    element = state.refs.get(str(control.get("ref") or ""))
+    if element is not None:
+        for key in ("value", "checked", "selected", "expanded"):
+            value = getattr(element, key)
+            if value not in (None, ""):
+                item[key] = receipt_label(str(value), 100) if key == "value" else value
+    return _drop_empty(item)
+
+
+def desktop_handles(
+    state: SurfaceState,
+    post: dict[str, Any],
+    form: list[dict[str, Any]] | None = None,
+    *,
+    control_limit: int = 4,
+    exclude_handles: set[str] | None = None,
+) -> dict[str, Any]:
+    """Executable next-step handles with already-reported collections and form duplication removed."""
+    form_refs = {str(item.get("ref") or "") for item in form or []}
+    excluded = exclude_handles or set()
+    controls = []
+    for control in post.get("controls", []):
+        if str(control.get("ref") or "") in form_refs:
+            continue
+        element = state.refs.get(str(control.get("ref") or ""))
+        controls.append((0 if element is not None and (element.focused or element.active_region) else 1, len(controls), control))
+    controls.sort()
+    slim_controls = [_desktop_control_with_state(state, control) for _priority, _index, control in controls[:control_limit]]
+    return _drop_empty({
+        "collections": [
+            item for collection in post.get("collections", [])[:3]
+            if str(collection.get("handle") or collection.get("id")) not in excluded
+            for item in [slim_collection(collection)]
+            if item
+        ],
+        "navigation": post.get("navigation", [])[:4],
+        "controls": slim_controls,
+    })
+
+
+def desktop_focus_and_selection(state: SurfaceState, page: Page) -> dict[str, Any]:
+    focused = next((element for element in page.elements if element.focused), None)
+    selected = [element for element in page.elements if element.selected is True][:3]
+    return _drop_empty({
+        "focus": desktop_element_state(state, focused) if focused is not None else None,
+        "selected": [desktop_element_state(state, element, include_value=False) for element in selected],
+    })
+
+
+def _desktop_element_change(state: SurfaceState, page: Page, entry: dict[str, Any]) -> dict[str, Any]:
+    node_id = str(entry.get("node_id") or "")
+    element = next((item for item in page.elements if (item.node_id or str(item.id)) == node_id), None)
+    item = {
+        "ref": ref_for_element(state, element) if element is not None else "",
+        "role": entry.get("role"),
+        "label": receipt_label(str(entry.get("label") or ""), 72),
+    }
+    changes: dict[str, Any] = {}
+    for field in ("value", "checked", "selected", "expanded", "enabled", "text"):
+        change = (entry.get("changes") or {}).get(field)
+        if not isinstance(change, dict):
+            continue
+        changes[field] = _drop_empty({
+            "before": _clip_state_text(change.get("before")),
+            "after": _clip_state_text(change.get("after")),
+        })
+    if changes:
+        item["changes"] = changes
+    return _drop_empty(item)
+
+
+def _desktop_collection_change(entry: dict[str, Any]) -> dict[str, Any]:
+    row_count = entry.get("row_count")
+    item = {
+        "collection": entry.get("collection"),
+        "type": entry.get("type"),
+        "row_count": row_count if isinstance(row_count, int) else row_count,
+    }
+    if isinstance(row_count, dict):
+        item["row_count"] = _drop_empty({"before": row_count.get("before"), "after": row_count.get("after")})
+    for key, source in (("added_rows", "added_rows"), ("removed_rows", "removed_rows"), ("changed_rows", "changed_rows")):
+        rows = entry.get(source)
+        if isinstance(rows, list) and rows:
+            item[key] = len(rows)
+    for key in ("filter", "sort"):
+        if entry.get(key) is not None:
+            item[key] = entry[key]
+    return _drop_empty(item)
+
+
+def desktop_state_changes(state: SurfaceState, page: Page, record_diff: dict[str, Any] | None, limit: int = 4) -> list[dict[str, Any]]:
+    """High-signal state transitions the agent otherwise rediscoveres with a screenshot."""
+    if not isinstance(record_diff, dict):
+        return []
+    def element_priority(entry: dict[str, Any]) -> int:
+        if entry.get("type") != "element_changed":
+            return 4
+        changes = entry.get("changes") or {}
+        if any(field in changes for field in ("value", "checked", "selected", "expanded")):
+            return 5
+        text_change = changes.get("text") if isinstance(changes.get("text"), dict) else {}
+        before, after = str(text_change.get("before") or ""), str(text_change.get("after") or "")
+        if before and after:
+            return 3
+        if before or after:
+            return 2
+        return 0
+
+    indexed_entries = list(enumerate(record_diff.get("entries") or []))
+    indexed_entries.sort(key=lambda pair: (-element_priority(pair[1]), pair[0]))
+    out: list[dict[str, Any]] = []
+    for _order, entry in indexed_entries:
+        if len(out) >= limit:
+            break
+        kind = entry.get("type")
+        if kind == "element_changed":
+            if element_priority(entry) == 0:
+                continue
+            item = _desktop_element_change(state, page, entry)
+        elif kind in {"added", "removed", "changed"} and entry.get("collection"):
+            item = _desktop_collection_change(entry)
+        elif kind in {"dialog_changed", "alert_added", "page_replaced", "page_title_changed", "page_url_changed"}:
+            item = {key: entry.get(key) for key in ("type", "before", "after", "text", "title", "url") if entry.get(key) not in (None, "", {}, [])}
+        else:
+            continue
+        if item:
+            out.append(item)
+    return out
+
+
+def _element_by_node(page: Page) -> dict[str, Element]:
+    return {element.node_id or str(element.id): element for element in page.elements}
+
+
+def desktop_fresh_ref(state: SurfaceState, page: Page, node_id: str, old_ref: str) -> str:
+    element = _element_by_node(page).get(str(node_id or ""))
+    if element is None:
+        return ""
+    fresh = ref_for_element(state, element)
+    return fresh if fresh != old_ref else ""
+
+
+def desktop_batch_fresh_refs(state: SurfaceState, page: Page, steps: list[dict[str, Any]], limit: int = 8) -> dict[str, str]:
+    """Fresh equivalents for refs the caller just used, so dependent batches need no re-observation."""
+    elements = _element_by_node(page)
+    out: dict[str, str] = {}
+    for step in steps:
+        target = step.get("target") if isinstance(step.get("target"), dict) else {}
+        old_ref = str(target.get("ref") or "")
+        node_id = str(target.get("node_id") or "")
+        if not old_ref or not node_id or old_ref in out:
+            continue
+        element = elements.get(node_id)
+        if element is None:
+            continue
+        fresh = ref_for_element(state, element)
+        if fresh != old_ref:
+            out[old_ref] = fresh
+        if len(out) >= limit:
+            break
+    return out
+
+
+def compact_record_diff(record_diff: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(record_diff, dict):
+        return record_diff
+    counts = record_diff.get("counts")
+    if isinstance(counts, dict) and record_diff.get("changed") is not True:
+        counts = None
+    elif isinstance(counts, dict):
+        counts = {key: value for key, value in counts.items() if value or key == "total"}
+    return _drop_empty({
+        "changed": record_diff.get("changed"),
+        "counts": counts,
+        "truncated": record_diff.get("truncated") if record_diff.get("truncated") is True else None,
+        "page_replaced": record_diff.get("page_replaced") if record_diff.get("page_replaced") is True else None,
+    })
+
+
+def compact_desktop_readback(readback: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(readback, dict):
+        return {}
+    return {key: value for key, value in readback.items() if value not in (None, "") and not (key == "enabled" and value is True)}
+
+
+def enrich_desktop_open_receipt(out: dict[str, Any], data: dict[str, Any], state: SurfaceState, page: Page) -> dict[str, Any]:
+    """Make a desktop open receipt sufficient for immediate deterministic action in ordinary windows."""
+    post = data.get("post_state") or {}
+    form = data.get("form") if isinstance(data.get("form"), list) else []
+    collection = data.get("collection") if isinstance(data.get("collection"), dict) else {}
+    handles = desktop_handles(
+        state, post, form, control_limit=20,
+        exclude_handles={str(collection.get("handle") or collection.get("id") or "")},
+    )
+    if handles:
+        out["handles"] = handles
+    elif post:
+        out.pop("handles", None)
+    first = out.get("first_relevant_row") if isinstance(out.get("first_relevant_row"), dict) else {}
+    collection_rows = ((out.get("collection") or {}).get("first_rows") or []) if isinstance(out.get("collection"), dict) else []
+    if first and collection_rows and first.get("key") == collection_rows[0].get("key"):
+        out.pop("first_relevant_row", None)
+    out.update(desktop_focus_and_selection(state, page))
+    out["hint"] = DESKTOP_ACT_HINT
+    return _drop_empty(out)
+
+
+def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state: SurfaceState, page: Page) -> dict[str, Any]:
+    """Add the state evidence desktop agents need, without changing the compact web receipt shape."""
+    post = data.get("post_state") or {}
+    form = data.get("form") if isinstance(data.get("form"), list) else []
+    readback = compact_desktop_readback(data.get("readback"))
+    if readback:
+        out["readback"] = readback
+    target = data.get("target") if isinstance(data.get("target"), dict) else {}
+    fresh_target = desktop_fresh_ref(state, page, str(target.get("node_id") or ""), str(target.get("ref") or ""))
+    if fresh_target:
+        out["target_fresh_ref"] = fresh_target
+    if data.get("surface_closed") is True:
+        out["surface_closed"] = True
+    if data.get("window_open") is False:
+        out["window_open"] = False
+    if data.get("window_changed") is True:
+        out["window_changed"] = True
+    if data.get("dialog"):
+        dialog = data["dialog"]
+        out["dialog"] = _drop_empty({"count": dialog.get("count"), "text": receipt_label(str(dialog.get("text") or ""), 100)})
+    if data.get("new_alerts"):
+        out["new_alerts"] = [receipt_label(str(text), 100) for text in data["new_alerts"][:3]]
+    out.update(desktop_focus_and_selection(state, page))
+    changes = desktop_state_changes(state, page, data.get("record_diff"))
+    if changes:
+        out["state_changes"] = changes
+    reported = {str(item.get("handle") or item.get("id")) for item in data.get("collections", [])[:3]}
+    handles = desktop_handles(state, post, form, exclude_handles=reported)
+    if handles:
+        out["handles"] = handles
+    elif post:
+        out.pop("handles", None)
+    out["hint"] = DESKTOP_ACT_HINT
+    return _drop_empty(out)
+
+
+def _slim_recovery_control(item: Any) -> dict[str, Any]:
+    if not isinstance(item, dict):
+        return {}
+    return _drop_empty({
+        "ref": item.get("ref"),
+        "role": item.get("role"),
+        "label": receipt_label(str(item.get("label") or item.get("text") or ""), 72),
+        "parent": receipt_label(str(item.get("parent") or ""), 72),
+        "value": receipt_label(str(item.get("value") or ""), 80),
+        "kind": item.get("kind"),
+    })
+
+
+def compact_desktop_error(error: dict[str, Any]) -> dict[str, Any]:
+    """One actionable desktop error copy; static operation schemas and duplicate reasons stay out."""
+    out = {
+        "code": error.get("code"),
+        "detail": receipt_label(str(error.get("detail") or ""), 240),
+    }
+    if error.get("reason") not in (None, "", out["detail"]):
+        out["reason"] = receipt_label(str(error.get("reason")), 160)
+    recovery = error.get("recovery") if isinstance(error.get("recovery"), dict) else {}
+    slim_recovery = _drop_empty({
+        "action": recovery.get("action"),
+        "dispatched": recovery.get("dispatched"),
+        "pre_dispatch": recovery.get("pre_dispatch"),
+        "outcome": recovery.get("outcome"),
+        "repeated_failure": recovery.get("repeated_failure"),
+        "failure_count": recovery.get("failure_count"),
+    })
+    for source_key in ("alternatives", "candidates"):
+        items = recovery.get(source_key) or error.get(source_key)
+        if isinstance(items, list) and items:
+            slim_items = [item for item in (_slim_recovery_control(item) for item in items[:3]) if item]
+            if slim_items:
+                slim_recovery[source_key] = slim_items
+    if slim_recovery:
+        out["recovery"] = slim_recovery
+    corrected = error.get("corrected_call") or recovery.get("corrected_call")
+    if corrected:
+        out["corrected_call"] = corrected
+    if error.get("next_call"):
+        out["next_call"] = error["next_call"]
+    return _drop_empty(out)
+
+
+def _compact_desktop_batch_step(step: dict[str, Any]) -> dict[str, Any]:
+    target = step.get("target") if isinstance(step.get("target"), dict) else {}
+    out = {
+        "index": step.get("index"),
+        "status": step.get("status"),
+        "action": step.get("action"),
+        "target_ref": target.get("ref"),
+        "surface_closed": step.get("surface_closed") if step.get("surface_closed") is True else None,
+    }
+    readback = compact_desktop_readback(step.get("readback"))
+    if readback:
+        out["readback"] = readback
+    error = step.get("error")
+    if isinstance(error, dict):
+        out["error"] = compact_desktop_error(error)
+    return _drop_empty(out)
+
+
+def compact_desktop_batch_receipt(data: dict[str, Any], state: SurfaceState, page: Page, post: dict[str, Any]) -> dict[str, Any]:
+    """Compact native batch outcome while preserving every fact needed to continue without re-observation."""
+    form = data.get("form") if isinstance(data.get("form"), list) else []
+    record_diff = data.get("record_diff")
+    out: dict[str, Any] = {
+        "status": data.get("status"),
+        "steps": [_compact_desktop_batch_step(step) for step in data.get("steps", [])],
+        "record_diff": compact_record_diff(record_diff),
+    }
+    for key in ("stopped_at", "diff_complete", "final_extraction_error", "form", "interpreted_as"):
+        if data.get(key) not in (None, "", [], {}):
+            out[key] = data[key]
+    readback = compact_desktop_readback(data.get("readback"))
+    if readback:
+        out["readback"] = readback
+    if any(step.get("surface_closed") is True for step in data.get("steps", [])):
+        out["surface_closed"] = True
+    fresh_refs = desktop_batch_fresh_refs(state, page, data.get("steps", []))
+    if fresh_refs:
+        out["fresh_refs"] = fresh_refs
+    out.update(desktop_focus_and_selection(state, page))
+    changes = desktop_state_changes(state, page, record_diff)
+    if changes:
+        out["state_changes"] = changes
+    reported = {str(item.get("handle") or item.get("id")) for item in data.get("collections", [])[:3]}
+    handles = desktop_handles(state, post, form, exclude_handles=reported)
+    if handles:
+        out["handles"] = handles
+    out["hint"] = DESKTOP_ACT_HINT
     return _drop_empty(out)

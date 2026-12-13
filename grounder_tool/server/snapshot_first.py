@@ -20,7 +20,16 @@ from grounder_tool.server.navigation import DestinationNavigator, NavigationResu
 from grounder_tool.server.navigation_model import Arrival, Destination, classify_menu_path, parse_destination, parse_view
 from grounder_tool.server.recovery import enrich_error_payload
 from grounder_tool.server.form_receipt import receipt_form_controls
-from grounder_tool.server.receipts import bounded_receipt_labels, compact_act_receipt, compact_open_receipt, receipt_headers, receipt_label
+from grounder_tool.server.receipts import (
+    bounded_receipt_labels,
+    compact_act_receipt,
+    compact_open_receipt,
+    compact_desktop_error,
+    enrich_desktop_act_receipt,
+    enrich_desktop_open_receipt,
+    receipt_headers,
+    receipt_label,
+)
 from grounder_tool.server.refs import SurfaceState, fingerprint_page, parse_ref
 from grounder_tool.server.row_actions import action_needs_row_resolution, resolve_row_scoped_action
 from grounder_tool.server.semantic import (
@@ -34,6 +43,10 @@ from grounder_tool.server.semantic import (
     semantic_collection_names,
 )
 from grounder_tool.server.snapshot import DEFAULT_SNAPSHOT_BUDGET, collection_row_previews, collection_snapshot, compact_post_state, snapshot_data
+
+# Native windows pack more actionable controls into one screen than a web page fold. The budget is a cap,
+# not a target: sparse windows stay small while dense windows avoid losing ordinary controls behind truncation.
+DEFAULT_DESKTOP_SNAPSHOT_BUDGET = 1200
 from grounder_tool.server.sql_collection import resolve_sql_collection
 from grounder_tool.server.sql_translate import needs_sql_translation, translate_plan_to_sql
 from grounder_tool.server.static_population import DEFAULT_POPULATION_TIME_BUDGET_SECONDS
@@ -171,7 +184,11 @@ class SnapshotOperationsMixin:
         def impl():
             state = self._resolve_surface(surface)
             page = self._extract(state)
-            data = snapshot_data(state, page, text=text, root=root, budget=budget, view_service=self.views, capabilities=self._adapter(state).capabilities, redact=self.safety.redact)
+            adapter = self._adapter(state)
+            effective_budget = budget
+            if budget == DEFAULT_SNAPSHOT_BUDGET and isinstance(adapter, DesktopAdapter):
+                effective_budget = DEFAULT_DESKTOP_SNAPSHOT_BUDGET
+            data = snapshot_data(state, page, text=text, root=root, budget=effective_budget, view_service=self.views, capabilities=adapter.capabilities, redact=self.safety.redact)
             return self._envelope(state.id, state.revision, "snapshot", data)
 
         probe = surface if isinstance(surface, str) and surface not in {"current", "active"} and not urlparse(surface).scheme else ""
@@ -544,7 +561,10 @@ class SnapshotOperationsMixin:
                     predicate["satisfied"] = False
                     predicate["error"] = f"HTTP {response_status}"
         _add_open_recovery(data, result, view_request, destination, status)
-        data["post_state"] = compact_post_state(state, page, include_row_previews=True)
+        data["post_state"] = compact_post_state(
+            state, page, include_row_previews=True,
+            max_controls=20 if isinstance(self._adapter(state), DesktopAdapter) else 4,
+        )
         return data
 
     @staticmethod
@@ -567,7 +587,10 @@ class SnapshotOperationsMixin:
     def _open_envelope(self, state: Any, data: dict[str, Any], receipt_detail: str) -> dict[str, Any]:
         next_call = data.get("next_call")
         if receipt_detail == "compact":
-            data = compact_open_receipt(data)
+            full_data = data
+            data = compact_open_receipt(full_data)
+            if getattr(state, "page", None) is not None and isinstance(self._adapter(state), DesktopAdapter):
+                data = enrich_desktop_open_receipt(data, full_data, state, state.page)
         return self._envelope(state.id, state.revision, "open", data, next_call)
 
     @staticmethod
@@ -812,6 +835,14 @@ class SnapshotOperationsMixin:
 
     def _finish_act_receipt(self, out: dict[str, Any], clean: dict[str, Any], notes: list[dict[str, Any]], detail: str) -> dict[str, Any]:
         if "error" in out:
+            state = self.states.get(str(out.get("surface") or ""))
+            detail_value, _detail_note = self._detail_value(detail)
+            if (
+                detail_value == "compact" and state is not None
+                and isinstance(self._adapter(state), DesktopAdapter)
+                and isinstance(out.get("error"), dict)
+            ):
+                out["error"] = compact_desktop_error(out["error"])
             return out
         normalized = dict(clean)
         target = out["data"].get("target") if isinstance(out["data"].get("target"), dict) else {}
@@ -823,7 +854,12 @@ class SnapshotOperationsMixin:
         if notes:
             out["data"]["interpreted_as"] = [*notes, *out["data"].get("interpreted_as", [])]
         if detail_value == "compact":
-            out["data"] = compact_act_receipt(out["data"])
+            full_data = out["data"]
+            compact = compact_act_receipt(full_data)
+            state = self.states.get(str(out.get("surface") or ""))
+            if state is not None and state.page is not None and isinstance(self._adapter(state), DesktopAdapter):
+                compact = enrich_desktop_act_receipt(compact, full_data, state, state.page)
+            out["data"] = compact
         return out
 
     def _sibling_tool_action(self, action: dict[str, Any]) -> dict[str, Any] | None:

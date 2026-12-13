@@ -420,3 +420,39 @@ def test_incremental_rebuild_restores_accepted_collection_fields_and_sample_rows
     packed = incremental["collections"][0]
     assert packed["fields"]
     assert packed["sample_row"] is not None
+
+
+def test_window_chrome_controls_sort_behind_task_controls() -> None:
+    elements = [
+        _element(0, "button", "Minimize Calculator", chrome=True),
+        _element(1, "button", "Maximize Calculator", chrome=True),
+        _element(2, "button", "Close Calculator", chrome=True),
+        *(_element(index, "button", f"Digit {index}") for index in range(3, 15)),
+    ]
+    page = Page(
+        page_id="ax-1", url="ax://Calculator", site="Calculator", title="Calculator",
+        viewport=[400, 600], doc_size=[400, 600], elements=elements,
+    )
+    state = SurfaceState("ax-1", "ax", "desktop.window")
+    commit_page(state, page)
+    data = snapshot_data(state, page, budget=500)
+    labels = [control.get("label") for control in data.get("other_controls", [])]
+    assert labels[0] == "Digit 3"
+    assert labels[-3:] == ["Minimize Calculator", "Maximize Calculator", "Close Calculator"]
+
+
+def test_desktop_projection_drops_only_window_title_duplicate_parent() -> None:
+    elements = [
+        _element(0, "button", "Digit 1", context="Calculator"),
+        _element(1, "button", "Equals", context="Calculator · Edit field"),
+    ]
+    page = Page(
+        page_id="ax-1", url="ax://Calculator", site="Calculator", title="Calculator",
+        viewport=[400, 600], doc_size=[400, 600], elements=elements,
+    )
+    state = SurfaceState("ax-1", "ax", "desktop.window")
+    commit_page(state, page)
+    data = snapshot_data(state, page, budget=500)
+    by_label = {control.get("label"): control for control in data.get("other_controls", [])}
+    assert "parent" not in by_label["Digit 1"]
+    assert by_label["Equals"]["parent"] == "Calculator · Edit field"
