@@ -202,7 +202,7 @@ def test_static_filtered_partial_coverage_reports_match_density_per_page():
     assert "error" not in result, result
     coverage = result["data"]["coverage"]
     assert coverage["complete"] is False
-    assert coverage["match_pages"] == [[1, 1], [1, 1], [0, 1]]
+    assert "match_pages" not in coverage
     assert coverage["matched"] == 2
     assert "no matches on the last scanned page" in result["data"]["coverage_guidance"]["action"]
 
@@ -215,7 +215,7 @@ def test_static_filtered_partial_coverage_reports_match_density_per_page():
         cursor=result["next"],
     )
     assert "error" not in resumed, resumed
-    assert resumed["data"]["coverage"]["match_pages"] == [[1, 1], [1, 1], [0, 1], [0, 1], [0, 1], [0, 1]]
+    assert "no matches in the last" in resumed["data"]["coverage_guidance"]["action"]
     assert adapter.fetch_calls[-1] == ["https://shop.test/cat?p=4", "https://shop.test/cat?p=5", "https://shop.test/cat?p=6"]
     core.close()
 

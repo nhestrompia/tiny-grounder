@@ -558,7 +558,7 @@ def test_dynamic_filtered_partial_coverage_reports_match_density_per_page():
     core.close()
 
 
-def test_dense_filtered_partial_coverage_guidance_says_the_list_is_incomplete():
+def test_dense_filtered_partial_coverage_guidance_does_not_push_more_scanning():
     first = grid_page("", [row("r1", "Alice", 10)], total=3)
     second = grid_page("", [row("r2", "Alice", 20)], total=3)
     adapter = ScriptedAdapter([first, second])
@@ -567,11 +567,10 @@ def test_dense_filtered_partial_coverage_guidance_says_the_list_is_incomplete():
         "s-1", "grid-1", columns=["customer"], where=[("customer", "eq", "Alice")], scope="traverse", max_pages=2,
     )
     assert "error" not in result, result
-    assert result["data"]["coverage"]["match_pages"] == [[1, 1], [1, 1]]
     action = result["data"]["coverage_guidance"]["action"]
-    assert "filtered list is incomplete" in action
-    assert "matches are still dense" in action
-    assert "narrow the query or filter" in action
+    # Dense matches on a partial filtered read do not push extra scanning; relevance-ranked
+    # searches are dense by construction and the extra reads cost tokens without changing answers.
+    assert "matches are still dense" not in action
     call = result["data"]["coverage_guidance"]["next_call"]
     assert call["tool"] == "read_rows"
     assert call["arguments"]["cursor"] == result["next"]

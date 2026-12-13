@@ -19,7 +19,6 @@ from grounder_tool.server.errors import ServerError
 from grounder_tool.server.collection_identity import unique_collection_source
 from grounder_tool.server.inputs import normalize_read_rows_plan
 from grounder_tool.server.linked_reads import LINKED_TIME_BUDGET_SECONDS, _retriable_error_outcome, attach_linked_results, collection_linked_read_hint, select_row_link
-from grounder_tool.server.match_density import dense_match_tail
 from grounder_tool.server.refs import SurfaceState, fingerprint_page, ref_for_element
 from grounder_tool.server.semantic import canonical_label
 from grounder_tool.server.serialization import jsonable
@@ -152,7 +151,7 @@ def _duplicate_row_groups(rows: list[Any], *, max_groups: int = 5) -> list[list[
     return groups[:max_groups]
 
 MAX_RESULT_LINKS = 50
-COMPACT_COVERAGE_KEYS = ("seen", "total", "complete", "pages", "pages_expected", "state", "stop_reason", "scan_stop_reason", "population_scope", "query_sufficient", "best_first_definitive", "definitive_for", "native_sort", "match_pages", "match_pages_offset")
+COMPACT_COVERAGE_KEYS = ("seen", "total", "complete", "pages", "pages_expected", "state", "stop_reason", "scan_stop_reason", "population_scope", "query_sufficient", "best_first_definitive", "definitive_for", "native_sort")
 
 
 def _present(value: Any) -> bool:
@@ -1673,7 +1672,6 @@ class QueryOperationsMixin:
         if zero_tail:
             match_note += "no matches on the last scanned page; " if zero_tail == 1 else f"no matches in the last {zero_tail} scanned pages; "
         linked_unchecked = int(linked_coverage.get("unchecked") or 0)
-        dense_tail = bool(request.where) and dense_match_tail(match_pages)
         if linked_unchecked:
             resolved = int((linked_scan or {}).get("resolved_this_read") or 0)
             if resolved:
@@ -1683,11 +1681,6 @@ class QueryOperationsMixin:
             action = (
                 f"{linked_unchecked} remaining linked rows{estimate}; "
                 "continue this cursor to check them; skipped or errored rows are not verified"
-            )
-        elif dense_tail:
-            action = (
-                "the filtered list is incomplete and matches are still dense on the last scanned pages; "
-                "continue this cursor for more rows, or narrow the query or filter before answering"
             )
         elif broad:
             action = (
