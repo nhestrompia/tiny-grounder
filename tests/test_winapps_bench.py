@@ -25,10 +25,13 @@ def test_task_loading_balanced_schema_and_no_local_paths() -> None:
 
 def test_fixture_status_expectation_is_enforced(monkeypatch) -> None:
     class Info:
-        name = "Status: sheet closed"
+        name = "Fixture status"
 
     class Control:
         element_info = Info()
+
+        def window_text(self) -> str:
+            return "Status: sheet closed"
 
     monkeypatch.setattr(winapps_remote, "wait_window", lambda *args, **kwargs: object())
     monkeypatch.setattr(winapps_remote, "windows_matching", lambda *args, **kwargs: [])
@@ -38,6 +41,17 @@ def test_fixture_status_expectation_is_enforced(monkeypatch) -> None:
     monkeypatch.setattr(winapps_remote, "descendants", lambda window: [])
     result = winapps_remote.check_fixture({"expect": {"modal_absent": 1, "status": "Status: sheet closed"}})
     assert not result["passed"]
+
+
+def test_control_panel_checker_accepts_navigated_window_title(monkeypatch) -> None:
+    monkeypatch.setattr(
+        winapps_remote,
+        "wait_window",
+        lambda title, *args, **kwargs: object() if re.search(title, "Programs") else None,
+    )
+    monkeypatch.setattr(winapps_remote, "all_text", lambda window: "Programs and Features\nUninstall a program")
+    result = winapps_remote.check_window_text({"launch_app": "control-programs", "needles": ["Programs and Features"]})
+    assert result["passed"]
 
 
 def test_navigation_and_modal_heldout_checkers_are_not_initially_true() -> None:
@@ -163,6 +177,16 @@ def test_taskmgr_state_reset_deletes_user_preferences(monkeypatch) -> None:
     monkeypatch.setattr("demo.winapps.remote.run_hidden", lambda command, timeout=5.0: calls.append(command))
     reset_application_state({"checker": "uia_window_text", "launch_app": "taskmgr"})
     assert calls == [["reg.exe", "delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\TaskManager", "/f"]]
+
+
+def test_cleanup_removes_search_overlay_and_navigated_control_panel(monkeypatch) -> None:
+    stopped = []
+    closed = []
+    monkeypatch.setattr(winapps_remote, "stop_processes", lambda names: stopped.append(names))
+    monkeypatch.setattr(winapps_remote, "close_windows", lambda pattern: closed.append(pattern))
+    winapps_remote.cleanup_task({"folder": "fixture"})
+    assert {"SearchHost.exe", "SearchApp.exe"} <= set(stopped[0])
+    assert r"^Calculator$|^Settings$|^Control Panel$|^Programs$|^Task Manager$|^Registry Editor$|^Search$" in closed
 
 
 def test_reset_edge_favorite_removes_only_matching_url(tmp_path, monkeypatch) -> None:

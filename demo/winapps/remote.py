@@ -148,10 +148,10 @@ def write_text(path: Path, text: str) -> None:
 
 
 def cleanup_task(task: dict[str, Any]) -> dict[str, Any]:
-    stop_processes(["GrounderFixture.exe", "notepad.exe", "notepad++.exe", "7zFM.exe", "Code.exe", "vlc.exe", "soffice.exe", "soffice.bin", "msedge.exe", "Calculator.exe", "SystemSettings.exe", "Time.exe", "WindowsTerminal.exe", "mspaint.exe", "Taskmgr.exe", "regedit.exe"])
+    stop_processes(["GrounderFixture.exe", "notepad.exe", "notepad++.exe", "7zFM.exe", "Code.exe", "vlc.exe", "soffice.exe", "soffice.bin", "msedge.exe", "Calculator.exe", "SystemSettings.exe", "Time.exe", "WindowsTerminal.exe", "mspaint.exe", "Taskmgr.exe", "regedit.exe", "SearchHost.exe", "SearchApp.exe"])
     close_windows(r"^GrounderFixture$|Fixture Modal Sheet")
     close_windows(r"orbit-note\.txt|npp-orbit\.txt|discard-orbit\.txt")
-    close_windows(r"^Calculator$|^Settings$|^Control Panel$|^Task Manager$|^Registry Editor$")
+    close_windows(r"^Calculator$|^Settings$|^Control Panel$|^Programs$|^Task Manager$|^Registry Editor$|^Search$")
     # Explorer remains the Windows shell process; close only benchmark folder windows.
     for folder_name in (str(task.get("folder", "")), "bench scratch"):
         if folder_name:
@@ -472,6 +472,19 @@ def value_of(control: Any) -> Any:
     return ""
 
 
+def native_caption_of(control: Any) -> str:
+    try:
+        element = getattr(getattr(control, "element_info", None), "element", None)
+        hwnd = int(getattr(element, "CurrentNativeWindowHandle", 0) or 0)
+        if not hwnd:
+            return ""
+        import win32gui
+
+        return str(win32gui.GetWindowText(hwnd) or "")
+    except Exception:
+        return ""
+
+
 def toggle_of(control: Any) -> int | None:
     try:
         return int(control.iface_toggle.CurrentToggleState)
@@ -548,8 +561,19 @@ def check_fixture(task: dict[str, Any]) -> dict[str, Any]:
             if not sep:
                 continue
         if kind == "status":
-            matches = [control for control in descendants(window) if control_name(control).startswith("Status:")]
-            value = control_name(matches[0]) if matches else ""
+            value = ""
+            for control in descendants(window):
+                name = control_name(control)
+                if name.startswith("Status:"):
+                    value = name
+                    break
+                if name == "Fixture status":
+                    for candidate in (native_caption_of(control), str(value_of(control))):
+                        if candidate.startswith("Status:"):
+                            value = candidate
+                            break
+                    if value:
+                        break
             observed[key] = value
             if value != str(wanted):
                 failures[key] = {"wanted": wanted, "got": value}
@@ -704,7 +728,7 @@ def check_json_settings(task: dict[str, Any]) -> dict[str, Any]:
 def check_window_text(task: dict[str, Any]) -> dict[str, Any]:
     title = {
         "settings-bluetooth": r"Settings",
-        "control-programs": r"Control Panel",
+        "control-programs": r"Control Panel|Programs",
         "taskmgr": r"Task Manager",
     }.get(str(task.get("launch_app", "")), r"Settings")
     window = wait_window(title, 4)
