@@ -465,7 +465,12 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         adapter = self._adapter(state)
         if not adapter.capabilities.get(capability):
             raise ServerError("unsupported", f"adapter {adapter.name} does not implement {capability}")
-        self._extract(state)
+        if node is not None or ref:
+            # A cropped capture must resolve its element against the live tree. A full-window capture
+            # needs no extraction at all: the coordinate frame comes from the capture itself, and every
+            # action already re-extracts for its own validation, so skipping here is what keeps a
+            # screenshot after an action priced as a screenshot rather than as a full tree walk.
+            self._extract(state)
         if ref:
             if ref_revision != state.revision or str(ref) not in state.refs:
                 raise ServerError(
