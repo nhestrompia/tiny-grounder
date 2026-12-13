@@ -706,6 +706,38 @@ def desktop_datetime_editor_commit_batch(page: Page, changes: list[dict[str, Any
     return None
 
 
+def desktop_datetime_editor_commit_evidence(data: dict[str, Any], page: Page) -> dict[str, Any] | None:
+    """Commit evidence when the recommended Escape closes a native date/time editor."""
+    if desktop_datetime_editor_open(page):
+        return None
+    normalized = data.get("normalized_action") or {}
+    raw_actions = normalized.get("actions") if isinstance(normalized.get("actions"), list) else [normalized]
+    escape = any(
+        isinstance(action, dict) and action.get("op") == "key" and str(action.get("chord", "")).lower() in {"escape", "esc"}
+        for action in raw_actions
+    ) or any(
+        isinstance(step, dict) and step.get("action") == "key" and str(step.get("chord", "")).lower() in {"escape", "esc"}
+        for step in data.get("steps", [])
+    )
+    if not escape:
+        return None
+    values = []
+    for entry in ((data.get("record_diff") or {}).get("entries") or []):
+        if entry.get("type") != "element_removed":
+            continue
+        label = str(entry.get("label") or "")
+        if DESKTOP_DATETIME_TEXT.search(label):
+            values.append(receipt_label(label, 80))
+    if not values:
+        return None
+    return {
+        "status": "committed",
+        "method": "Escape",
+        "values": values[:3],
+        "note": "the date/time editor closed after the commit key; do not reopen it just to verify",
+    }
+
+
 def desktop_uncommitted_submit_batch(data: dict[str, Any], page: Page) -> dict[str, Any] | None:
     """One extra commit when a requested submit leaves the same small native field focused."""
     normalized = data.get("normalized_action") or {}
@@ -796,6 +828,9 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
     changes = desktop_state_changes(state, page, data.get("record_diff"))
     if changes:
         out["state_changes"] = changes
+    commit_evidence = desktop_datetime_editor_commit_evidence(data, page)
+    if commit_evidence:
+        out["editor_commit"] = commit_evidence
     reported = {str(item.get("handle") or item.get("id")) for item in data.get("collections", [])[:3]}
     handles = desktop_handles(state, post, form, exclude_handles=reported)
     if handles:
@@ -823,6 +858,11 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
         inline_batch = desktop_datetime_editor_commit_batch(page, changes)
     if inline_batch is None:
         inline_batch = desktop_uncommitted_submit_batch(data, page)
+    if detail_actions and inline_batch and inline_batch.get("actions") == [{"op": "key", "chord": "ENTER"}]:
+        inline_batch = {"actions": [*detail_actions, {"op": "key", "chord": "ENTER"}]}
+        if len(detail_actions) > 1:
+            inline_batch["omit_unneeded_type_steps"] = "remove type actions for details the goal does not mention"
+        detail_actions = []
     if inline_batch:
         # Inline creation/editing receipts are decision points: the focused editor and copyable next batch
         # are the evidence. Row-count and sidebar-selection repetition only buries that batch and invites
@@ -931,6 +971,9 @@ def compact_desktop_batch_receipt(data: dict[str, Any], state: SurfaceState, pag
     if changes:
         out["state_changes"] = changes
         out.pop("record_diff", None)
+    commit_evidence = desktop_datetime_editor_commit_evidence(data, page)
+    if commit_evidence:
+        out["editor_commit"] = commit_evidence
     reported = {str(item.get("handle") or item.get("id")) for item in data.get("collections", [])[:3]}
     handles = desktop_handles(state, post, form, exclude_handles=reported)
     if handles:

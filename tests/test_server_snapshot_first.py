@@ -1005,6 +1005,41 @@ def test_desktop_datetime_value_edit_offers_escape_even_without_submit_step():
     }
 
 
+def test_desktop_escape_closing_datetime_editor_reports_commit_evidence():
+    from grounder_tool.server.receipts import compact_desktop_batch_receipt
+
+    page = Page(
+        page_id="ax-calendar",
+        url="ax://calendar",
+        site="calendar",
+        title="Calendar",
+        viewport=[900, 600],
+        doc_size=[900, 600],
+        elements=[],
+    )
+    state = SurfaceState("ax-calendar", "ax", "desktop.window")
+    commit_page(state, page)
+    data = {
+        "status": "completed",
+        "steps": [{"index": 0, "status": "settled", "action": "key", "chord": "Escape"}],
+        "record_diff": {"entries": [{
+            "type": "element_removed",
+            "node_id": "ax0",
+            "role": "textbox",
+            "label": "2026-12-14 15:00:00",
+        }]},
+    }
+
+    out = compact_desktop_batch_receipt(data, state, page, {})
+
+    assert out["editor_commit"] == {
+        "status": "committed",
+        "method": "Escape",
+        "values": ["2026-12-14 15:00:00"],
+        "note": "the date/time editor closed after the commit key; do not reopen it just to verify",
+    }
+
+
 def test_uia_fixture_json_exposes_tree_navigation_and_semantic_collections_to_snapshot_model():
     raw = json.loads(Path("tests/fixtures/uia/tree_view.json").read_text())
     page = page_from_tree(raw, page_id="uia-tree", site="fixture")

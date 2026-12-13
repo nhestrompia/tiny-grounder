@@ -956,6 +956,37 @@ def test_desktop_creation_receipt_suggests_multi_field_inline_batch():
     assert desktop_inline_commit_batch(page) == {"actions": [{"op": "key", "chord": "ENTER"}]}
 
 
+def test_desktop_inline_finish_batch_includes_goal_relevant_details_before_enter():
+    from grounder.records import Element, Page
+    from grounder_tool.server.receipts import enrich_desktop_act_receipt
+    from grounder_tool.server.refs import SurfaceState, commit_page
+
+    state = SurfaceState("ax-test", "ax", "desktop.window")
+    page = Page(
+        "p", "ax://test", "test", "Test", [800, 600], [800, 600],
+        [
+            Element(0, "textbox", "Water herbs", node_id="ax10", collection_row=True, focused=True, value="Water herbs"),
+            Element(1, "textbox", "Notes", node_id="ax12", collection_row=True, value=""),
+            Element(2, "textbox", "Add Date", node_id="ax13", collection_row=True, value=""),
+        ],
+    )
+    commit_page(state, page)
+
+    out = enrich_desktop_act_receipt(
+        {},
+        {"status": "settled", "normalized_action": {"op": "type"}, "record_diff": None},
+        state,
+        page,
+        "add a reminder named Water herbs with a due date tomorrow",
+    )
+
+    assert out["next_call"]["actions"] == [
+        {"op": "type", "ref": out["next_call"]["actions"][0]["ref"], "text": "<date>", "replace": True},
+        {"op": "key", "chord": "ENTER"},
+    ]
+    assert "optional_detail_steps" not in out
+
+
 def test_desktop_strict_editable_ref_survives_its_own_value_change():
     from grounder.records import Element, Page
     from grounder_tool.server.refs import SurfaceState, commit_page, ref_for_element, validate_ref

@@ -1169,6 +1169,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             }
             if spec["op"] in {"type", "fill"} and spec.get("submit") is True:
                 data["submit"] = True
+            if spec["op"] == "key" and spec.get("chord"):
+                data["chord"] = spec.get("chord")
             if step.get("deferred_extract"):
                 # No post-action extraction happened for this step, so there is no committed page to
                 # read back; reporting pre-action state here would masquerade as a live readback.
