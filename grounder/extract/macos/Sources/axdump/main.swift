@@ -1600,16 +1600,27 @@ func typeInlineCollectionText(_ spec: ActionSpec, element: AXUIElement, containe
     }
     let currentValue = valueString(editor, kAXValueAttribute)
     let desired = desiredText(for: spec, currentValue: currentValue, element: editor)
-    try keyboardTypeDesiredText(desired, submit: spec.submit, pid: pid)
+    let verificationTimeout = controlTextVerificationTimeout(typedLength: desired.count)
+    try keyboardTypeDesiredText(desired, submit: false, pid: pid)
+    var keyboardVerified = waitForControlText(editor, desired: desired, timeout: verificationTimeout)
+    if !keyboardVerified {
+        // Inline rename editors in Finder-style collections often reject direct-to-pid Unicode text even
+        // though ordinary physical typing is accepted. Verify before submitting so a failed Unicode write
+        // cannot commit the old name; physical keys are the same user input channel and are safe here
+        // because replacement starts by selecting the existing editor text.
+        keyboardVerified = keyboardTypePhysicalKeys(desired, pid: pid, selectExisting: true)
+            && waitForControlText(editor, desired: desired, timeout: verificationTimeout)
+    }
+    guard keyboardVerified else {
+        throw RequestError(message: "action_failed: the typed value was not present in the active editor", code: 6)
+    }
     if spec.submit {
+        try postSubmitReturn(pid: pid)
         let exited = waitForEditingSessionExit(editor, app: app)
         guard exited, waitForPersistedInlineText(element, container: container, desired: desired, root: window) else {
             throw RequestError(message: "action_failed: the typed value did not persist after the edit session committed", code: 6)
         }
         return "inline-keyboard+return+verified"
-    }
-    guard waitForControlText(editor, desired: desired, timeout: controlTextVerificationTimeout(typedLength: desired.count)) else {
-        throw RequestError(message: "action_failed: the typed value was not present in the active editor", code: 6)
     }
     return "inline-keyboard+verified"
 }
