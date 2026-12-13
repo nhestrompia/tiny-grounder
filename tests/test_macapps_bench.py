@@ -517,10 +517,12 @@ def test_ui_ready_retries_slow_native_window_creation(monkeypatch) -> None:
 def test_calendar_default_preference_restarts_calendar_before_open(monkeypatch) -> None:
     events = []
     monkeypatch.setattr(remote, "quit_benchmark_apps", lambda: events.append("quit-all"))
+    monkeypatch.setattr(remote, "calendar_dismiss_editor", lambda: events.append("dismiss"))
     monkeypatch.setattr(remote, "calendar_ensure", lambda name: events.append("ensure"))
     monkeypatch.setattr(remote, "calendar_delete_events", lambda name: events.append("delete"))
+    monkeypatch.setattr(remote, "calendar_delete_event_title", lambda title: events.append("delete-title"))
     monkeypatch.setattr(remote, "calendar_set_default", lambda name: events.append("default"))
     monkeypatch.setattr(remote, "quit_app", lambda name: events.append(f"quit:{name}"))
     monkeypatch.setattr(remote, "open_app", lambda name, wait=0.8: events.append(f"open:{name}"))
     remote.prepare({"checker": "calendar_event", "calendar": "Bench Orbit Calendar", "available": True})
-    assert events == ["quit-all", "ensure", "delete", "default", "quit:Calendar", "open:Calendar"]
+    assert events == ["quit-all", "dismiss", "ensure", "delete", "delete-title", "default", "quit:Calendar", "open:Calendar"]

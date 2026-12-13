@@ -311,6 +311,20 @@ tell application "Calendar"
 end tell''', timeout=10)
 
 
+def calendar_dismiss_editor() -> None:
+    """Close any restored or leftover event editor before store cleanup.
+
+    Calendar treats Escape in the event editor as commit. That is safe here because preparation deletes
+    exact benchmark titles immediately afterwards; the important invariant is that no invisible draft
+    survives deletion and reappears as false evidence in the next attempt.
+    """
+    if not app_running("Calendar"):
+        open_app("Calendar", 0.6)
+    subprocess.run([str(AXDUMP), "--app", "Calendar", "--act", "key", "--text", "escape"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=6, check=False)
+    time.sleep(0.3)
+
+
 def calendar_delete_event_title(title: str) -> None:
     """Remove exact benchmark event-title contamination wherever a previous attempt put it."""
     if not title:
@@ -329,7 +343,7 @@ tell application \"Calendar\"
   end repeat
  end repeat
  save
-end tell""", timeout=12)
+end tell""", timeout=12, check=True)
 
 
 def calendar_ensure(calendar_name: str) -> None:
@@ -879,6 +893,7 @@ def prepare_expanded(task: dict) -> bool:
         reminders_osascript(f'tell application "Reminders" to show list {quote_script(task["list"])}', timeout=6)
         time.sleep(0.5)
     elif checker == "calendar_event_location":
+        calendar_dismiss_editor()
         calendar_ensure(task["calendar"])
         calendar_delete_events(task["calendar"])
         calendar_delete_event_title(str(task.get("event", "")))
@@ -1175,6 +1190,7 @@ def prepare(task: dict) -> None:
         reminders_osascript(f'tell application "Reminders" to show list {quote_script(task["list"])}', timeout=6)
         time.sleep(0.5)
     elif checker == "calendar_event":
+        calendar_dismiss_editor()
         calendar_ensure(task["calendar"])
         calendar_delete_events(task["calendar"])
         calendar_delete_event_title(str(task.get("event", "")))
