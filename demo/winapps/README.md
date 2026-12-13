@@ -87,7 +87,9 @@ The built-in Windows applications are Notepad, File Explorer, Settings, Control 
 
 ## Split discipline
 
-Tasks 1-15 and 31 are `dev`; tasks 16-30 are `heldout`. Generic tiny-grounder fixes may be motivated only by dev-task failures. Heldout is run once after the dev pass is frozen and is reported without tool changes motivated by it.
+Tasks 1-15 and 31 are `dev`; tasks 16-30 are `heldout` (v1). Generic tiny-grounder fixes may be motivated only by dev-task failures. Heldout is run once after the dev pass is frozen and is reported without tool changes motivated by it.
+
+Round 3 added `heldout_v2.json`: twenty harder realistic tasks (multi-app value copying, virtualized large lists, system tools, nested dialogs, multi-select, spreadsheet) frozen in commit `3272cca` before any v2 run. v1 is retained for comparison but is labelled iteration-used because round-2 fixes were partially motivated by v1 failures. v2 runs use `--tasks-file demo/winapps/heldout_v2.json --repeats 3` with all five arms; arm order rotates per task and repeat. Every v2 task was validated positive (simulated end state passes the checker) and negative (untouched state fails) on the VM before the freeze, and count/size/date answers were verified against independent filesystem reads.
 
 ## Operation
 
