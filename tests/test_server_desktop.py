@@ -888,6 +888,32 @@ def test_unfocused_collection_row_editors_are_not_primary_controls():
     assert labels == ["New item", "Add Reminder"]
 
 
+def test_desktop_creation_receipt_suggests_multi_field_inline_batch():
+    from grounder.records import Element, Page
+    from grounder_tool.server.receipts import desktop_inline_creation_batch
+    from grounder_tool.server.refs import SurfaceState, commit_page
+
+    state = SurfaceState("ax-test", "ax", "desktop.window")
+    page = Page(
+        "p", "ax://test", "test", "Test", [800, 600], [800, 600],
+        [
+            Element(0, "textbox", "", node_id="ax10", collection_row=True, focused=True, value=""),
+            Element(1, "textbox", "Notes", node_id="ax12", collection_row=True, value=""),
+            Element(2, "textbox", "Add Date", node_id="ax13", collection_row=True, value=""),
+            Element(3, "textbox", "Quickly find reminders", node_id="ax20", value=""),
+        ],
+    )
+    commit_page(state, page)
+
+    batch = desktop_inline_creation_batch(state, page)
+
+    assert batch is not None
+    assert [action["op"] for action in batch["actions"]] == ["type", "type", "type"]
+    assert batch["actions"][0]["text"] == "<new item title>"
+    assert batch["actions"][1]["text"] == "<notes>"
+    assert "Quickly find" not in str(batch)
+
+
 def test_desktop_strict_editable_ref_survives_its_own_value_change():
     from grounder.records import Element, Page
     from grounder_tool.server.refs import SurfaceState, commit_page, ref_for_element, validate_ref

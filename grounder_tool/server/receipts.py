@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Iterable
 
 from grounder.records import Collection, Element, Page
@@ -596,6 +597,27 @@ def apply_desktop_view_state(out: dict[str, Any]) -> None:
         out.pop("view_state", None)
 
 
+def desktop_inline_creation_batch(state: SurfaceState, page: Page) -> dict[str, Any] | None:
+    """Copyable multi-field example when a native row creation leaves several inline editors visible."""
+    focused = next((element for element in page.elements if element.focused and element.collection_row and element.role in {"textbox", "searchbox"}), None)
+    if focused is None or focused.value not in (None, ""):
+        return None
+    editable = []
+    for element in page.elements:
+        if element is focused or not element.collection_row or element.role not in {"textbox", "searchbox", "combobox"}:
+            continue
+        if element.value not in (None, "") or not element.enabled:
+            continue
+        editable.append(element)
+    if not editable:
+        return None
+    actions = [{"op": "type", "ref": ref_for_element(state, focused), "text": "<new item title>", "replace": True}]
+    for element in editable[:3]:
+        label = re.sub(r"^add\s+", "", element.text.strip(), flags=re.IGNORECASE) or "detail"
+        actions.append({"op": "type", "ref": ref_for_element(state, element), "text": f"<{label.lower()}>", "replace": True})
+    return {"actions": actions}
+
+
 def enrich_desktop_open_receipt(out: dict[str, Any], data: dict[str, Any], state: SurfaceState, page: Page) -> dict[str, Any]:
     """Make a desktop open receipt sufficient for immediate deterministic action in ordinary windows."""
     post = data.get("post_state") or {}
@@ -668,6 +690,9 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
         out.pop("target_ref", None)
     out.pop("dispatched", None)
     out.pop("detail", None)
+    inline_batch = desktop_inline_creation_batch(state, page)
+    if inline_batch:
+        out["next_call"] = inline_batch
     out["hint"] = DESKTOP_ACT_HINT
     return _drop_empty(out)
 
@@ -764,5 +789,8 @@ def compact_desktop_batch_receipt(data: dict[str, Any], state: SurfaceState, pag
     if handles:
         out["handles"] = handles
     apply_desktop_view_state(out)
+    inline_batch = desktop_inline_creation_batch(state, page)
+    if inline_batch:
+        out["next_call"] = inline_batch
     out["hint"] = DESKTOP_ACT_HINT
     return _drop_empty(out)
