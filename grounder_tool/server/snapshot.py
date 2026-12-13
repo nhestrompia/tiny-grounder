@@ -312,6 +312,7 @@ def compact_post_state(
     return {
         "title": page.title,
         "url": page.url,
+        **({"document": page.document} if getattr(page, "document", "") else {}),
         **({"canonical": canonical} if canonical else {}),
         "breadcrumb": infer_breadcrumb(page, edges),
         "selected": [edge.label for edge in edges if edge.selected is True][:4],
@@ -822,6 +823,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
                 'kind': state.kind,
                 'title': page.title,
                 'url': page.url,
+                **({"document": page.document} if getattr(page, "document", "") else {}),
             },
         }
         canonical = canonical_navigation_hint(scoped, state)

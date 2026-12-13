@@ -6,7 +6,7 @@ from typing import Any, Iterable
 
 from grounder.records import Element
 
-_OPERATION_ORDER = ("type", "fill", "select_option", "set_checked", "select", "expand", "click", "hover", "focus", "key")
+_OPERATION_ORDER = ("type", "fill", "select_option", "set_checked", "select", "expand", "adjust", "click", "hover", "focus", "key")
 
 
 def semantic_operations(element: Element) -> list[str]:
@@ -14,8 +14,10 @@ def semantic_operations(element: Element) -> list[str]:
     role = element.role
     tag = element.tag.casefold()
     ops: list[str] = []
-    if tag in {"input", "textarea"} and role in {"textbox", "searchbox"}:
+    if role in {"textbox", "searchbox"}:
         ops.append("type")
+    if role == "slider":
+        ops.append("adjust")
     if tag == "select" or role == "combobox":
         ops.append("select_option")
     if role in {"checkbox", "radio", "switch"} or element.checked is not None:
@@ -44,6 +46,8 @@ def operation_example(op: str, ref: str, element: Element | None = None) -> dict
         return {"op": "type", "ref": ref, "text": "text", "replace": True}
     if op == "fill":
         return {"op": "fill", "fields": [{"ref": ref, "text": "text"}]}
+    if op == "adjust":
+        return {"op": "adjust", "ref": ref, "amount": 1}
     if op == "select_option":
         value = (element.value if element and element.value else "value")
         return {"op": "select_option", "ref": ref, "values": [value]}

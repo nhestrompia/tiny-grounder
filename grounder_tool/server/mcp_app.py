@@ -55,11 +55,17 @@ INSTRUCTIONS = (
 )
 
 _OMITTED = object()
+DESKTOP_INSTRUCTIONS = (
+    "Open the named native app first. Receipts are current and readback.value is authoritative; never snapshot, screenshot or OCR just to confirm returned state. "
+    "Batch dependent act steps (1-16). Use refs from the latest receipt; replace=false appends/inserts in document text areas. "
+    "document=backing file; ordinary save is enough. If a native editor or dialog remains open after Enter, commit it with Enter or its commit control before done. Screenshot only for visual layout/errors. Finish with done."
+)
+
 DONE_DESCRIPTION = "Finish with result tagged exactly once: {'answered': value}, {'completed': true}, {'blocked': reason}, or {'not_found': reason}. Set check=true to self-check once."
 DONE_COMPAT_DESCRIPTION = "Finish with tagged result. Legacy answer/schema are accepted only for compatibility; non-null answer and result must not conflict."
 ACTION_DESCRIPTION = (
-    "Run action or batch of 1-16; prefer batch for dependent steps. "
-    "Example actions=[{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"type\",\"ref\":\"R\",\"text\":\"x\",\"replace\":true},{\"op\":\"key\",\"chord\":\"ENTER\"}]. Use replace=false to append/insert text. After a desktop dialog/window opens, ref-less type/key use its focus. Batches stop at first failure."
+    "Run action or batch of 1-16. "
+    "Example actions=[{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"type\",\"ref\":\"R\",\"text\":\"x\",\"replace\":true},{\"op\":\"key\",\"chord\":\"ENTER\"}]. Use replace=false to append/insert text. Ref-less type/key use desktop focus after a dialog/window opens. Batches stop at first failure."
 )
 ACTION_OPERATIONS = [
     "click", "context_menu", "adjust", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
@@ -207,10 +213,11 @@ def build_mcp(
     context_enabled: bool = False,
     startup_open: dict[str, Any] | None = None,
     pool: ThreadPoolExecutor | None = None,
+    instructions: str = INSTRUCTIONS,
 ):
     from mcp.server.fastmcp import FastMCP, Image
 
-    mcp = FastMCP("tiny-grounder", instructions=INSTRUCTIONS)
+    mcp = FastMCP("tiny-grounder", instructions=instructions)
     if pool is None:
         pool = ThreadPoolExecutor(max_workers=1)
 
@@ -730,7 +737,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.start_url:
         startup_open["future"] = pool.submit(core.open, args.start_url)
     mcp, pool = build_mcp(core, recorder=recorder, default_done_schema=args.answer_schema, compat_v1=args.compat_v1,
-                          profile=args.profile, context_enabled=args.goal_context == "on", startup_open=startup_open, pool=pool)
+                          profile=args.profile, context_enabled=args.goal_context == "on", startup_open=startup_open, pool=pool,
+                          instructions=DESKTOP_INSTRUCTIONS if args.desktop_only else INSTRUCTIONS)
     if recorder is not None:
         wait_for_startup_open(startup_open)
         recorder.ready()

@@ -237,6 +237,8 @@ struct AXAttributes {
         if let value = raw as? String { return value }
         if let value = raw as? NSAttributedString { return value.string }
         if let value = raw as? NSNumber { return value.stringValue }
+        if let value = raw as? Date { return dateValueDisplayString(value) }
+        if CFGetTypeID(raw) == CFDateGetTypeID() { return dateValueDisplayString((raw as! CFDate) as Date) }
         if CFGetTypeID(raw) == AXUIElementGetTypeID() {
             let object = raw as! AXUIElement
             return attribute(object, kAXTitleAttribute) as? String ?? attribute(object, kAXValueAttribute) as? String
@@ -277,6 +279,8 @@ func valueString(_ el: AXUIElement, _ name: String) -> String? {
     if let value = raw as? String { return value }
     if let value = raw as? NSAttributedString { return value.string }
     if let value = raw as? NSNumber { return value.stringValue }
+    if let value = raw as? Date { return dateValueDisplayString(value) }
+    if CFGetTypeID(raw) == CFDateGetTypeID() { return dateValueDisplayString((raw as! CFDate) as Date) }
     if CFGetTypeID(raw) == AXUIElementGetTypeID() {
         let object = raw as! AXUIElement
         return string(object, kAXTitleAttribute) ?? string(object, kAXValueAttribute)
@@ -419,7 +423,7 @@ func popupSelectedTitle(_ el: AXUIElement, depth: Int = 0) -> String? {
 /// Editable text and popup values exposed separately from the label. Secure text values are never read into the record.
 func elementStateValue(_ el: AXUIElement, axRole: String, secure: Bool) -> String? {
     guard !secure else { return nil }
-    if ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(axRole) {
+    if ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXDateTimeArea"].contains(axRole) {
         return cappedValue(valueString(el, kAXValueAttribute))
     }
     if axRole == "AXPopUpButton" {
@@ -573,13 +577,40 @@ func expandedState(_ attrs: AXAttributes, axRole: String) -> Bool? {
     return nil
 }
 
+func dateValueDisplayString(_ date: Date) -> String {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+    return formatter.string(from: date)
+}
+
+func dateAttribute(_ element: AXUIElement, _ name: String = kAXValueAttribute) -> Date? {
+    guard let raw = attribute(element, name) else { return nil }
+    if let value = raw as? Date { return value }
+    if CFGetTypeID(raw) == CFDateGetTypeID() { return (raw as! CFDate) as Date }
+    return nil
+}
+
 func elementStateValue(_ attrs: AXAttributes, element el: AXUIElement, axRole: String, secure: Bool) -> String? {
     guard !secure else { return nil }
-    if ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(axRole) {
+    if ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXDateTimeArea"].contains(axRole) {
         return cappedValue(attrs.valueString(kAXValueAttribute))
     }
     if axRole == "AXPopUpButton" {
         return cappedValue(popupSelectedTitle(el) ?? attrs.valueString(kAXValueAttribute))
+    }
+    return nil
+}
+
+
+func documentLocation(_ element: AXUIElement) -> String? {
+    var value: AnyObject?
+    guard AXUIElementCopyAttributeValue(element, "AXDocument" as CFString, &value) == .success,
+          let raw = value else { return nil }
+    if let text = raw as? String, !text.isEmpty { return text }
+    if let url = raw as? URL { return url.absoluteString }
+    if CFGetTypeID(raw) == CFURLGetTypeID() {
+        return (raw as! CFURL as URL).absoluteString
     }
     return nil
 }
@@ -1160,8 +1191,8 @@ func postKeyToPid(_ chord: String, pid: pid_t) -> Bool {
     return true
 }
 
-func keyboardTypePhysicalKeys(_ desired: String, pid: pid_t) -> Bool {
-    guard postKeyToPid("command+a", pid: pid) else { return false }
+func keyboardTypePhysicalKeys(_ desired: String, pid: pid_t, selectExisting: Bool = true) -> Bool {
+    if selectExisting, !postKeyToPid("command+a", pid: pid) { return false }
     for character in desired {
         guard let chord = keyChordForCharacter(character), postKey(chord, to: pid) else { return false }
         Thread.sleep(forTimeInterval: 0.004)
@@ -1232,8 +1263,8 @@ func displayedText(_ element: AXUIElement) -> String? {
     valueString(element, kAXValueAttribute) ?? string(element, kAXTitleAttribute)
 }
 
-func keyboardTypeDesiredText(_ desired: String, submit: Bool, pid: pid_t) throws {
-    guard postKeyToPid("command+a", pid: pid) else {
+func keyboardTypeDesiredText(_ desired: String, submit: Bool, pid: pid_t, selectExisting: Bool = true) throws {
+    if selectExisting, !postKeyToPid("command+a", pid: pid) {
         throw RequestError(message: "action_failed: could not select existing text for replacement", code: 6)
     }
     postUnicodeText(desired, to: pid)
@@ -1340,11 +1371,40 @@ func documentLikeTextElement(_ element: AXUIElement) -> Bool {
     return (valueString(element, kAXValueAttribute) ?? "").contains("\n")
 }
 
-func desiredText(for spec: ActionSpec, currentValue: String?, element: AXUIElement) -> String {
+struct TextInputPlan {
+    let desired: String
+    let typed: String
+    let selectExisting: Bool
+}
+
+func selectedTextRange(_ element: AXUIElement) -> CFRange? {
+    var value: AnyObject?
+    guard AXUIElementCopyAttributeValue(element, "AXSelectedTextRange" as CFString, &value) == .success,
+          let raw = value, CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+    var range = CFRange()
+    guard AXValueGetValue(raw as! AXValue, .cfRange, &range) else { return nil }
+    return range
+}
+
+func textInputPlan(for spec: ActionSpec, currentValue: String?, element: AXUIElement) -> TextInputPlan {
     // Replacement is explicit. In document-sized text areas an unqualified type means ordinary insertion
-    // at the caret; in one-line controls it keeps the established form-filling replacement behavior.
+    // at the caret/selection; in one-line controls it keeps the form-filling replacement behavior.
     let replace = spec.replace ?? !documentLikeTextElement(element)
-    return replace ? spec.text : (currentValue ?? "") + spec.text
+    if replace { return TextInputPlan(desired: spec.text, typed: spec.text, selectExisting: true) }
+    let current = currentValue ?? ""
+    if let range = selectedTextRange(element) {
+        let foundation = current as NSString
+        if range.location >= 0, range.location <= foundation.length {
+            let length = max(0, min(range.length, foundation.length - range.location))
+            let desired = foundation.replacingCharacters(in: NSMakeRange(range.location, length), with: spec.text)
+            return TextInputPlan(desired: desired, typed: spec.text, selectExisting: false)
+        }
+    }
+    return TextInputPlan(desired: current + spec.text, typed: spec.text, selectExisting: false)
+}
+
+func desiredText(for spec: ActionSpec, currentValue: String?, element: AXUIElement) -> String {
+    textInputPlan(for: spec, currentValue: currentValue, element: element).desired
 }
 
 func typeInlineCollectionText(_ spec: ActionSpec, element: AXUIElement, container: AXUIElement, app: AXUIElement, pid: pid_t) throws -> String {
@@ -1379,6 +1439,35 @@ func typeInlineCollectionText(_ spec: ActionSpec, element: AXUIElement, containe
     return "inline-keyboard+verified"
 }
 
+func waitForDateControlValue(_ element: AXUIElement, desired: Date, timeout: TimeInterval = 0.8) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        if let actual = dateAttribute(element), abs(actual.timeIntervalSince(desired)) <= 1.0 { return true }
+        Thread.sleep(forTimeInterval: 0.04)
+    }
+    if let actual = dateAttribute(element) { return abs(actual.timeIntervalSince(desired)) <= 1.0 }
+    return false
+}
+
+func typeDateTimeText(_ spec: ActionSpec, element: AXUIElement) throws -> String {
+    guard let current = dateAttribute(element) else {
+        throw RequestError(message: "unsupported: the date/time control does not expose its current value", code: 4, preDispatch: true)
+    }
+    guard let desired = parseTimeOnlyText(spec.text, relativeTo: current) else {
+        throw RequestError(message: "invalid_argument: date/time text must be a time such as '6:42 AM' or '18:42'", code: 4, preDispatch: true)
+    }
+    guard isSettable(element, kAXValueAttribute) else {
+        throw RequestError(message: "not_actionable: the date/time control value is not settable", code: 6)
+    }
+    guard setAttribute(element, kAXValueAttribute, desired as NSDate) else {
+        throw RequestError(message: "action_failed: the date/time control rejected the requested value", code: 6)
+    }
+    guard waitForDateControlValue(element, desired: desired) else {
+        throw RequestError(message: "action_failed: the date/time value did not persist in a fresh read after input", code: 6)
+    }
+    return "axvalue-datetime+verified"
+}
+
 func typeFocusedText(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, windowRect: [Double], pid: pid_t) throws -> String {
     guard let focused = focusedElement(app: app) else {
         throw RequestError(message: "invalid_argument: ref-less type needs a focused input element", code: 4, preDispatch: true)
@@ -1387,6 +1476,9 @@ func typeFocusedText(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, 
         throw RequestError(message: "password_refused: secure text fields are never written through this adapter", code: 6, preDispatch: true)
     }
     let focusedRole = string(focused, kAXRoleAttribute) ?? ""
+    if focusedRole == "AXDateTimeArea" {
+        return try typeDateTimeText(spec, element: focused)
+    }
     guard textInputRoles.contains(focusedRole) else {
         throw RequestError(message: "invalid_argument: ref-less type needs a focused editable text element", code: 4, preDispatch: true)
     }
@@ -1401,15 +1493,19 @@ func typeFocusedText(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, 
         if waitForActiveTextEditing(focused, app: app) { break }
         Thread.sleep(forTimeInterval: 0.12)
     }
-    let desired = desiredText(for: spec, currentValue: valueString(focused, kAXValueAttribute), element: focused)
-    try keyboardTypeDesiredText(desired, submit: false, pid: pid)
-    let keyboardVerified = waitForControlText(focused, desired: desired, timeout: 0.8)
-    let physicalVerified = !keyboardVerified && keyboardTypePhysicalKeys(desired, pid: pid) && waitForControlText(focused, desired: desired, timeout: 0.8)
-    let axVerified = !keyboardVerified && !physicalVerified && setControlTextWithAX(focused, desired: desired)
+    let currentValue = valueString(focused, kAXValueAttribute)
+    let plan = textInputPlan(for: spec, currentValue: currentValue, element: focused)
+    try keyboardTypeDesiredText(plan.typed, submit: false, pid: pid, selectExisting: plan.selectExisting)
+    let keyboardVerified = waitForControlText(focused, desired: plan.desired, timeout: 0.8)
+    let unchangedAfterUnicode = displayedText(focused) == currentValue
+    let canRetryPhysically = plan.selectExisting || unchangedAfterUnicode
+    let physicalVerified = !keyboardVerified && canRetryPhysically && keyboardTypePhysicalKeys(plan.typed, pid: pid, selectExisting: plan.selectExisting) && waitForControlText(focused, desired: plan.desired, timeout: 0.8)
+    let axVerified = !keyboardVerified && !physicalVerified && setControlTextWithAX(focused, desired: plan.desired)
     guard keyboardVerified || physicalVerified || axVerified else {
         throw RequestError(message: "action_failed: the typed value could not be confirmed by a fresh read after input", code: 6)
     }
-    let method = axVerified ? "focused-keyboard+axvalue+verified" : (physicalVerified ? "focused-keyboard+physical+verified" : "focused-keyboard+verified")
+    let inputMethod = plan.selectExisting ? "focused-keyboard" : "focused-keyboard-insert"
+    let method = axVerified ? "focused-keyboard+axvalue+verified" : (physicalVerified ? "\(inputMethod)+physical+verified" : "\(inputMethod)+verified")
     if spec.submit {
         try postSubmitReturn(pid: pid)
         return method + "+return"
@@ -1422,6 +1518,9 @@ func typeText(_ spec: ActionSpec, element: AXUIElement, app: AXUIElement, window
         throw RequestError(message: "password_refused: secure text fields are never written through this adapter", code: 6)
     }
     let role = string(element, kAXRoleAttribute) ?? ""
+    if role == "AXDateTimeArea" {
+        return try typeDateTimeText(spec, element: element)
+    }
     guard textInputRoles.contains(role) else {
         throw RequestError(message: "unsupported: type on AX targets a text field, text area, search field or combo box", code: 4, preDispatch: true)
     }
@@ -1468,15 +1567,19 @@ func typeText(_ spec: ActionSpec, element: AXUIElement, app: AXUIElement, window
     if entry == .inlineCollectionEditor, let container = containerInfo.rowOrCell {
         return try typeInlineCollectionText(spec, element: element, container: container, app: app, pid: pid)
     }
-    let desired = desiredText(for: spec, currentValue: valueString(element, kAXValueAttribute), element: element)
-    try keyboardTypeDesiredText(desired, submit: false, pid: pid)
-    let keyboardVerified = waitForControlText(element, desired: desired, timeout: 0.8)
-    let physicalVerified = !keyboardVerified && keyboardTypePhysicalKeys(desired, pid: pid) && waitForControlText(element, desired: desired, timeout: 0.8)
-    let axVerified = !keyboardVerified && !physicalVerified && setControlTextWithAX(element, desired: desired)
+    let currentValue = valueString(element, kAXValueAttribute)
+    let plan = textInputPlan(for: spec, currentValue: currentValue, element: element)
+    try keyboardTypeDesiredText(plan.typed, submit: false, pid: pid, selectExisting: plan.selectExisting)
+    let keyboardVerified = waitForControlText(element, desired: plan.desired, timeout: 0.8)
+    let unchangedAfterUnicode = displayedText(element) == currentValue
+    let canRetryPhysically = plan.selectExisting || unchangedAfterUnicode
+    let physicalVerified = !keyboardVerified && canRetryPhysically && keyboardTypePhysicalKeys(plan.typed, pid: pid, selectExisting: plan.selectExisting) && waitForControlText(element, desired: plan.desired, timeout: 0.8)
+    let axVerified = !keyboardVerified && !physicalVerified && setControlTextWithAX(element, desired: plan.desired)
     guard keyboardVerified || physicalVerified || axVerified else {
         throw RequestError(message: "action_failed: the typed value did not persist in a fresh read after input", code: 6)
     }
-    let method = axVerified ? "keyboard+axvalue+verified" : (physicalVerified ? "keyboard+physical+verified" : "keyboard+verified")
+    let inputMethod = plan.selectExisting ? "keyboard" : "keyboard-insert"
+    let method = axVerified ? "keyboard+axvalue+verified" : (physicalVerified ? "\(inputMethod)+physical+verified" : "\(inputMethod)+verified")
     if spec.submit {
         try postSubmitReturn(pid: pid)
         return method + "+return"
@@ -1963,18 +2066,23 @@ func validatedElementInteractionPoint(element: AXUIElement, elementFrame: [Doubl
     guard activateAndWait(pid: pid) else {
         throw RequestError(message: "unavailable: the referenced window's application could not be activated", code: 3)
     }
-    guard raiseWindowForInput(app: app, window: window) else {
-        throw RequestError(message: "unavailable: the referenced window could not be activated", code: 3)
-    }
+    // Native editing popovers/panels can be key windows separate from the captured owner window.
+    // If the exact control already hit-tests at its own point, that direct evidence is stronger than
+    // owner-window focus and raising the owner would incorrectly fail or dismiss the editor.
     if !hitTestValidatesElement(element, at: point, pid: pid) {
-        let windowId = try cgWindowID(forPID: pid, axBounds: windowRect)
-        let covering = onScreenWindows().filter {
-            $0.layer >= 0 && $0.rect.contains(point) && !isTransparentFullScreenSystemOverlay($0)
+        guard raiseWindowForInput(app: app, window: window) else {
+            throw RequestError(message: "unavailable: the referenced window could not be activated", code: 3)
         }
-        var allowedWindowIDs = attachedSheetWindowIDs(forPID: pid, sheets: sheets)
-        allowedWindowIDs.insert(windowId)
-        guard let coveringId = covering.first?.id, allowedWindowIDs.contains(coveringId) else {
-            throw RequestError(message: "invalid_bounds: the referenced element is covered by another window", code: 5)
+        if !hitTestValidatesElement(element, at: point, pid: pid) {
+            let windowId = try cgWindowID(forPID: pid, axBounds: windowRect)
+            let covering = onScreenWindows().filter {
+                $0.layer >= 0 && $0.rect.contains(point) && !isTransparentFullScreenSystemOverlay($0)
+            }
+            var allowedWindowIDs = attachedSheetWindowIDs(forPID: pid, sheets: sheets)
+            allowedWindowIDs.insert(windowId)
+            guard let coveringId = covering.first?.id, allowedWindowIDs.contains(coveringId) else {
+                throw RequestError(message: "invalid_bounds: the referenced element is covered by another window", code: 5)
+            }
         }
     }
     return point
@@ -2362,7 +2470,7 @@ func runRequest(_ args: [String], cache: ActionElementCache) throws -> RequestOu
         }
     }
     let size = [Int(windowFrame[2]), Int(windowFrame[3])]
-    let dump = Dump(viewport: size, docSize: size, title: title, app: appName,
+    let dump = Dump(viewport: size, docSize: size, title: title, app: appName, document: documentLocation(window),
                     origin: [windowFrame[0], windowFrame[1]], elements: walker.elements, collections: collections)
     var output = RequestOutput(data: try encoder.encode(dump))
     output.cacheWalk = cache.store(

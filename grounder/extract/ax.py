@@ -47,6 +47,7 @@ def page_from_dump(raw: dict[str, Any], page_id: str, site: str) -> Page:
         viewport=[int(v) for v in raw["viewport"]], doc_size=[int(v) for v in raw["doc_size"]],
         elements=elements,
         collections=[Collection.from_dict(c) for c in raw.get("collections", [])],
+        document=str(raw.get("document") or ""),
     )
 
 

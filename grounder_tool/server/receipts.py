@@ -261,7 +261,7 @@ def compact_act_receipt(data: dict[str, Any]) -> dict[str, Any]:
     return _drop_empty(out)
 
 
-DESKTOP_ACT_HINT = "receipt is current; do not re-observe just to confirm; batch dependent steps"
+DESKTOP_ACT_HINT = "receipt is current and readback.value is authoritative; do not snapshot/screenshot/OCR just to confirm; batch dependent steps"
 
 
 def _clip_state_text(value: Any, limit: int = 80) -> Any:

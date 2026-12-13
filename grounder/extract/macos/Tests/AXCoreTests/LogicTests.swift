@@ -28,8 +28,34 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(mapRole("AXIncrementor", parentRole: nil, actions: []), "slider")
         XCTAssertEqual(mapRole("AXDisclosureTriangle", parentRole: nil, actions: []), "button")
         XCTAssertEqual(mapRole("AXSearchField", parentRole: nil, actions: []), "searchbox")
+        XCTAssertEqual(mapRole("AXDateTimeArea", parentRole: nil, actions: ["AXIncrement"]), "textbox")
         XCTAssertEqual(mapRole("AXRadioButton", parentRole: "AXTabGroup", actions: []), "tab")
         XCTAssertEqual(mapRole("AXRadioButton", parentRole: "AXGroup", actions: []), "radio")
+    }
+
+
+    func testTimeOnlyParserPreservesDateAndAppliesMeridiem() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let base = calendar.date(from: DateComponents(year: 2026, month: 12, day: 13, hour: 15, minute: 20, second: 30))!
+        func parts(_ text: String) -> DateComponents? {
+            parseTimeOnlyText(text, relativeTo: base, calendar: calendar).map {
+                calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: $0)
+            }
+        }
+        XCTAssertEqual(parts("6:42 AM")?.hour, 6)
+        XCTAssertEqual(parts("6:42 AM")?.minute, 42)
+        XCTAssertEqual(parts("6:42 PM")?.hour, 18)
+        XCTAssertEqual(parts("18:42")?.hour, 18)
+        XCTAssertEqual(parts("642")?.hour, 6)
+        XCTAssertEqual(parts("12:05 am")?.hour, 0)
+        XCTAssertEqual(parts("12:05 pm")?.hour, 12)
+        XCTAssertEqual(parts("6:42 AM")?.day, 13)
+        XCTAssertEqual(parts("6:42 AM")?.second, 0)
+        XCTAssertNil(parts("25:00"))
+        XCTAssertNil(parts("6:99"))
+        XCTAssertNil(parts("abc"))
+        XCTAssertNil(parts("6:42abc"))
     }
 
     func testContainersNeedAnAction() {

@@ -323,6 +323,8 @@ class Page:
     lang: str = ""
     collections: list[Collection] = field(default_factory=list)
     detail_summary: str = ""
+    # Native document windows may expose the file/URL backing the window (empty when not attributable).
+    document: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -334,5 +336,6 @@ class Page:
             viewport=list(d["viewport"]), doc_size=list(d["doc_size"]),
             elements=[validate_element(e) for e in d["elements"]], lang=clean_text(d.get("lang"), MAX_LANG_CHARS),
             detail_summary=clean_text(d.get("detail_summary"), 500),
+            document=clean_text(d.get("document"), 500),
             collections=[Collection.from_dict(c) for c in d.get("collections", [])],
         )

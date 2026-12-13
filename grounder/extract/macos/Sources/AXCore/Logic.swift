@@ -6,7 +6,7 @@ public let maxValueChars = 200
 
 /// Actions that make an accessibility element worth keeping.
 public let actionableActions: Set<String> = [
-    "AXPress", "AXConfirm", "AXPick", "AXShowMenu", "AXIncrement", "AXShowDefaultUI", "AXShowAlternateUI",
+    "AXPress", "AXConfirm", "AXPick", "AXShowMenu", "AXIncrement", "AXDecrement", "AXShowDefaultUI", "AXShowAlternateUI",
 ]
 /// Roles that take input and are kept even without an action.
 public let editableRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSlider"]
@@ -54,7 +54,7 @@ private let roleMap: [String: String] = [
     "AXButton": "button", "AXLink": "link", "AXTextField": "textbox", "AXTextArea": "textbox",
     "AXSearchField": "searchbox", "AXCheckBox": "checkbox", "AXRadioButton": "radio",
     "AXPopUpButton": "combobox", "AXComboBox": "combobox", "AXMenuItem": "menuitem",
-    "AXMenuButton": "button", "AXSlider": "slider", "AXIncrementor": "slider",
+    "AXMenuButton": "button", "AXSlider": "slider", "AXIncrementor": "slider", "AXDateTimeArea": "textbox",
     "AXDisclosureTriangle": "button", "AXStaticText": "text", "AXImage": "image",
 ]
 /// Container roles that only count when something can be done with them.
@@ -75,6 +75,60 @@ public func mapRole(_ axRole: String, parentRole: String?, actions: [String]) ->
     }
     if let role = roleMap[axRole] { return role }
     return isActionable(actions) ? "other" : nil
+}
+
+
+/// Parse a time-only edit for a native date/time control, preserving the control's existing date.
+/// Supports 24-hour `HH:mm`, 12-hour `h:mm AM/PM`, and compact digits such as `642` for 6:42.
+public func parseTimeOnlyText(_ text: String, relativeTo base: Date, calendar: Calendar = Calendar.current) -> Date? {
+    var body = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        .replacingOccurrences(of: ".", with: "")
+        .replacingOccurrences(of: " ", with: "")
+    var meridiem: String? = nil
+    if body.hasSuffix("am") || body.hasSuffix("pm") {
+        meridiem = String(body.suffix(2))
+        body = String(body.dropLast(2))
+    }
+    var hour: Int? = nil
+    var minute: Int? = nil
+    if body.contains(":") {
+        let parts = body.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 2, let parsedHour = Int(parts[0]) else { return nil }
+        let minuteText = parts[1]
+        guard minuteText.allSatisfy({ $0.isNumber }), let parsedMinute = Int(minuteText) else { return nil }
+        hour = parsedHour
+        minute = parsedMinute
+    } else {
+        guard !body.isEmpty, body.allSatisfy({ $0.isNumber }) else { return nil }
+        let digits = body
+        if digits.count <= 2 {
+            hour = Int(digits)
+            minute = 0
+        } else if digits.count <= 4 {
+            let split = digits.index(digits.endIndex, offsetBy: -2)
+            hour = Int(digits[..<split])
+            minute = Int(digits[split...])
+        } else {
+            return nil
+        }
+    }
+    guard var finalHour = hour, let finalMinute = minute, (0..<60).contains(finalMinute) else { return nil }
+    if let meridiem {
+        guard (1...12).contains(finalHour) else { return nil }
+        if meridiem == "am" {
+            if finalHour == 12 { finalHour = 0 }
+        } else if finalHour != 12 {
+            finalHour += 12
+        }
+    } else {
+        guard (0..<24).contains(finalHour) else { return nil }
+    }
+    var components = calendar.dateComponents([.year, .month, .day], from: base)
+    components.hour = finalHour
+    components.minute = finalMinute
+    components.second = 0
+    components.nanosecond = 0
+    return calendar.date(from: components)
 }
 
 /// Roles that hold a collection of items (cards, rows, tiles).
