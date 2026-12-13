@@ -1917,10 +1917,29 @@ func firstDisclosureTriangle(in element: AXUIElement, depth: Int = 0) -> AXUIEle
     return nil
 }
 
-func setExpanded(_ spec: ActionSpec, element: AXUIElement) throws -> String {
+func waitForVisibleSubmenu(_ item: AXUIElement, timeout: TimeInterval = 0.55) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        if !directMenuItems(of: item).isEmpty { return true }
+        Thread.sleep(forTimeInterval: 0.04)
+    }
+    return !directMenuItems(of: item).isEmpty
+}
+
+func setExpanded(_ spec: ActionSpec, element: AXUIElement, pid: pid_t) throws -> String {
     guard let desired = spec.expanded else { throw RequestError(message: "invalid_argument: expand requires a boolean expanded value", code: 4) }
     let role = string(element, kAXRoleAttribute) ?? ""
     if expandedState(element, axRole: role) == desired { return "already-set" }
+    if isMenuItem(element) {
+        guard desired else { throw RequestError(message: "unsupported: a native submenu cannot be collapsed directly", code: 4) }
+        if waitForVisibleSubmenu(element, timeout: 0.05) { return "already-set" }
+        if let itemFrame = frame(element), itemFrame.count == 4 {
+            postMouseMove(centre(of: itemFrame))
+            if waitForVisibleSubmenu(element) { return "CGEvent submenu hover" }
+        }
+        if postKey("right", to: pid), waitForVisibleSubmenu(element) { return "CGEvent submenu right" }
+        throw RequestError(message: "not_actionable: the menu item did not expose its submenu", code: 6)
+    }
     if isSettable(element, "AXExpanded"), setAttribute(element, "AXExpanded", desired as CFBoolean) {
         return "AXExpanded"
     }
@@ -2551,7 +2570,7 @@ func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIEl
         return (try setChecked(spec, element: element, app: app, window: window, windowRect: windowRect, pid: pid), true)
     case "expand":
         guard let element else { throw RequestError(message: "invalid_argument: expand requires --node", code: 4) }
-        return (try setExpanded(spec, element: element), true)
+        return (try setExpanded(spec, element: element, pid: pid), true)
     case "menu":
         _ = try focusTarget(window: window, element: nil, pid: pid)
         return (try pickMenuItem(app: app, path: spec.path), false)
