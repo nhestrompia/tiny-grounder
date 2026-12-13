@@ -2725,12 +2725,13 @@ func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIEl
         throw RequestError(message: "action_failed: the contextual click did not open a menu", code: 6)
     case "adjust":
         guard let element else { throw RequestError(message: "invalid_argument: adjust requires --node", code: 4) }
-        guard spec.amount != 0, abs(spec.amount) <= 50 else {
-            throw RequestError(message: "invalid_argument: adjust amount must be a non-zero integer with absolute value at most 50", code: 4)
+        guard spec.amount != 0 else {
+            throw RequestError(message: "invalid_argument: adjust amount must be a non-zero integer", code: 4)
         }
+        let requestedAmount = min(abs(spec.amount), 50)
         let actionName = spec.amount > 0 ? "AXIncrement" : "AXDecrement"
         var performed = 0
-        for _ in 0..<abs(spec.amount) {
+        for _ in 0..<requestedAmount {
             guard performAXAction(element, actionName) else { break }
             performed += 1
             usleep(20_000)
