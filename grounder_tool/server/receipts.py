@@ -618,6 +618,14 @@ def desktop_inline_creation_batch(state: SurfaceState, page: Page) -> dict[str, 
     return {"actions": actions}
 
 
+def desktop_inline_commit_batch(page: Page) -> dict[str, Any] | None:
+    """Committing the focused row editor is the safest next step once it contains text."""
+    focused = next((element for element in page.elements if element.focused and element.collection_row and element.role in {"textbox", "searchbox"}), None)
+    if focused is not None and focused.value not in (None, ""):
+        return {"actions": [{"op": "key", "chord": "ENTER"}]}
+    return None
+
+
 def enrich_desktop_open_receipt(out: dict[str, Any], data: dict[str, Any], state: SurfaceState, page: Page) -> dict[str, Any]:
     """Make a desktop open receipt sufficient for immediate deterministic action in ordinary windows."""
     post = data.get("post_state") or {}
@@ -690,7 +698,7 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
         out.pop("target_ref", None)
     out.pop("dispatched", None)
     out.pop("detail", None)
-    inline_batch = desktop_inline_creation_batch(state, page)
+    inline_batch = desktop_inline_creation_batch(state, page) or desktop_inline_commit_batch(page)
     if inline_batch:
         out["next_call"] = inline_batch
     out["hint"] = DESKTOP_ACT_HINT
@@ -789,7 +797,7 @@ def compact_desktop_batch_receipt(data: dict[str, Any], state: SurfaceState, pag
     if handles:
         out["handles"] = handles
     apply_desktop_view_state(out)
-    inline_batch = desktop_inline_creation_batch(state, page)
+    inline_batch = desktop_inline_creation_batch(state, page) or desktop_inline_commit_batch(page)
     if inline_batch:
         out["next_call"] = inline_batch
     out["hint"] = DESKTOP_ACT_HINT

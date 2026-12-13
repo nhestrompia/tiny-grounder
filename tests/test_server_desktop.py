@@ -914,6 +914,13 @@ def test_desktop_creation_receipt_suggests_multi_field_inline_batch():
     assert "Quickly find" not in str(batch)
 
 
+    from grounder_tool.server.receipts import desktop_inline_commit_batch
+    page.elements[0] = Element(0, "textbox", "", node_id="ax10", collection_row=True, value="Polish the silver astrolabe")
+    page.elements[1] = Element(1, "textbox", "Notes", node_id="ax12", collection_row=True, focused=True, value="Use the blue cloth.")
+    commit_page(state, page)
+    assert desktop_inline_commit_batch(page) == {"actions": [{"op": "key", "chord": "ENTER"}]}
+
+
 def test_desktop_strict_editable_ref_survives_its_own_value_change():
     from grounder.records import Element, Page
     from grounder_tool.server.refs import SurfaceState, commit_page, ref_for_element, validate_ref
