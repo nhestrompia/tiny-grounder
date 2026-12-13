@@ -20,7 +20,7 @@ import os
 import signal
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from typing import Annotated, Any
 
 from pydantic import Field
@@ -62,7 +62,7 @@ ACTION_DESCRIPTION = (
     "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]."
 )
 ACTION_OPERATIONS = [
-    "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
+    "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "context_menu", "focus",
     "key", "back", "scroll", "click_at", "hover", "drag",
 ]
 ACTION_PROPERTIES = {
@@ -97,7 +97,7 @@ ACTION_PROPERTIES = {
 ACTION_OPERATION_PROPERTIES = {
     "click": {"ref"}, "type": {"ref", "text", "replace", "submit"}, "fill": {"fields"},
     "select_option": {"ref", "values"}, "set_checked": {"ref", "checked"}, "select": {"ref"},
-    "expand": {"ref", "expanded"}, "menu": {"path"}, "focus": {"ref"}, "key": {"ref", "chord"},
+    "expand": {"ref", "expanded"}, "menu": {"path"}, "context_menu": {"ref", "path"}, "focus": {"ref"}, "key": {"ref", "chord"},
     "back": set(), "scroll": {"ref", "direction", "pages"}, "click_at": {"x", "y"}, "hover": {"ref"}, "drag": {"ref", "to_ref", "x", "y"},
 }
 
@@ -145,6 +145,10 @@ def act_shape_error(detail: str) -> ServerError:
 
 
 MAX_READ_SECONDS = 20.0
+# A blocking UIA/COM provider call cannot be killed once running; this cap keeps one stuck call from
+# hanging the whole session. Ordinary extractions/actions finish in well under a second, read_rows caps
+# itself at MAX_READ_SECONDS, and even a full 16-action batch should stay far below this budget.
+TOOL_CALL_TIMEOUT_SECONDS = 45.0
 
 CHECK_KEYS = ("url_contains", "url_regex", "text_contains", "text_not_contains", "text_regex")
 
@@ -213,6 +217,41 @@ def build_mcp(
     mcp = FastMCP("tiny-grounder", instructions=INSTRUCTIONS)
     if pool is None:
         pool = ThreadPoolExecutor(max_workers=1)
+    worker_pool = {"executor": pool}
+
+    def timeout_payload(timeout: float) -> str:
+        return dumps({
+            "surface": "",
+            "revision": 0,
+            "error": {
+                "code": "timeout",
+                "detail": (
+                    f"the tool call exceeded {timeout:.0f}s and was abandoned; it may or may not have been "
+                    "applied, so snapshot fresh state before retrying anything"
+                ),
+            },
+        })
+
+    def submit_guarded(execute, *, timeout: float | None = None):
+        """Run one call on the single worker with a hard session-safety cap.
+
+        The worker thread cannot be killed when a provider call blocks, so an expired call is abandoned
+        and the pool replaced: later calls run on a fresh worker instead of queueing behind the stuck one.
+        """
+        if timeout is None:
+            timeout = TOOL_CALL_TIMEOUT_SECONDS
+        future = worker_pool["executor"].submit(execute)
+        try:
+            return future.result(timeout=timeout)
+        except FutureTimeoutError:
+            future.cancel()
+            stale = worker_pool["executor"]
+            worker_pool["executor"] = ThreadPoolExecutor(max_workers=1)
+            try:
+                stale.shutdown(wait=False)
+            except Exception:
+                pass
+            return timeout_payload(timeout)
 
     surface_tool_names = {"surfaces", "open", "snapshot", "find", "act", "read_rows", "run", "observe", "query", "wait_for", "ocr"}
 
@@ -244,7 +283,7 @@ def build_mcp(
                 return dumps(payload)
             return text
 
-        return pool.submit(execute).result()
+        return submit_guarded(execute)
 
     def invoke(name: str, fn, args: dict[str, Any], *fn_args, **fn_kwargs) -> str:
         operation = lambda: run(fn, *fn_args, _tool_name=name, **fn_kwargs)
@@ -304,7 +343,10 @@ def build_mcp(
                 return ImageToolResult(dumps(envelope), image, mime_type)
             return dumps(out)
 
-        operation = lambda: pool.submit(capture).result()
+        def capture_guarded():
+            return submit_guarded(capture)
+
+        operation = capture_guarded
         result = operation() if recorder is None else recorder.invoke("screenshot", operation, args)
         if isinstance(result, ImageToolResult):
             return (result.text, Image(data=result.data, format=result.mime_type.removeprefix("image/")))
