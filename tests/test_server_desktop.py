@@ -594,15 +594,12 @@ def test_desktop_compact_batch_receipt_is_small_current_and_actionable():
     assert "error" not in out, out
     data = out["data"]
     assert data["status"] == "completed"
-    assert [step["status"] for step in data["steps"]] == ["settled", "settled"]
-    assert all("valid_options" not in json.dumps(step) for step in data["steps"])
-    assert all("readback_deferred" not in step for step in data["steps"])
-    assert data["record_diff"]["changed"] is True
-    assert data["record_diff"]["counts"]["elements_changed"] >= 1
+    assert data["steps_completed"] == 2
+    assert "steps" not in data
+    assert "record_diff" not in data
     assert any(item.get("label") == "Name" for item in data["state_changes"])
     assert data["focus"]["value"] == "typed"
     assert "fresh_refs" not in data
-    assert all("target_ref" not in step for step in data["steps"])
     assert data["hint"]
     assert len(json.dumps(out, separators=(",", ":"))) < 1500
     core.close()
@@ -710,7 +707,7 @@ def test_desktop_batch_allows_focus_dependent_steps_after_window_change():
     ], detail="compact")
 
     assert "error" not in out, out
-    assert [step["status"] for step in out["data"]["steps"]] == ["settled", "settled"]
+    assert out["data"]["steps_completed"] == 2
     core.close()
 
 

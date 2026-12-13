@@ -573,6 +573,13 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
         out["handles"] = handles
     elif post:
         out.pop("handles", None)
+    action = out.get("action")
+    if isinstance(action, dict):
+        out["action"] = action.get("op")
+    if fresh_target:
+        out.pop("target_ref", None)
+    out.pop("dispatched", None)
+    out.pop("detail", None)
     out["hint"] = DESKTOP_ACT_HINT
     return _drop_empty(out)
 
@@ -643,11 +650,14 @@ def compact_desktop_batch_receipt(data: dict[str, Any], state: SurfaceState, pag
     """Compact native batch outcome while preserving every fact needed to continue without re-observation."""
     form = data.get("form") if isinstance(data.get("form"), list) else []
     record_diff = data.get("record_diff")
-    out: dict[str, Any] = {
-        "status": data.get("status"),
-        "steps": [_compact_desktop_batch_step(step) for step in data.get("steps", [])],
-        "record_diff": compact_record_diff(record_diff),
-    }
+    compact_steps = [_compact_desktop_batch_step(step) for step in data.get("steps", [])]
+    simple_steps = all(set(step) <= {"index", "status", "action"} and step.get("status") == "settled" for step in compact_steps)
+    out: dict[str, Any] = {"status": data.get("status")}
+    if compact_steps and simple_steps:
+        out["steps_completed"] = len(compact_steps)
+    else:
+        out["steps"] = compact_steps
+    out["record_diff"] = compact_record_diff(record_diff)
     for key in ("stopped_at", "diff_complete", "final_extraction_error", "form", "interpreted_as"):
         if data.get(key) not in (None, "", [], {}):
             out[key] = data[key]
@@ -660,6 +670,7 @@ def compact_desktop_batch_receipt(data: dict[str, Any], state: SurfaceState, pag
     changes = desktop_state_changes(state, page, record_diff)
     if changes:
         out["state_changes"] = changes
+        out.pop("record_diff", None)
     reported = {str(item.get("handle") or item.get("id")) for item in data.get("collections", [])[:3]}
     handles = desktop_handles(state, post, form, exclude_handles=reported)
     if handles:

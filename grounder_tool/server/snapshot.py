@@ -314,6 +314,38 @@ def compact_post_state(
     active_filters, active_sort = active_view_state(page)
     view_state = view_control_state(page, state)
     canonical = canonical_navigation_hint(page, state)
+    navigation = [{key: value for key, value in {"label": edge.label, "ref": edge.ref, "kind": edge.kind, "selected": edge.selected if edge.selected is True else None}.items() if value not in (None, "", [], {})} for edge in edges[:6] if edge.ref]
+    controls = _slim_controls(state, page, max_controls)
+    if before is not None and (state.adapter in {"ax", "uia"} or state.kind.startswith("desktop")):
+        # Desktop refs remain rebindable across revisions when their visible identity is unchanged.
+        # Repeating every unchanged toolbar/control in each action receipt is pure token cost; keep only
+        # controls/new navigation whose identity or exposed state actually changed. Web receipts are unchanged.
+        before_controls = [
+            element for element in before.elements
+            if element.role in CONTROL_ROLES or element.role == "menuitem"
+        ]
+        kept_controls = []
+        for control in controls:
+            element = state.refs.get(str(control.get("ref") or ""))
+            if element is None:
+                kept_controls.append(control)
+                continue
+            unchanged = any(
+                (prior.role, prior.text, prior.tag, prior.href, prior.group) == (element.role, element.text, element.tag, element.href, element.group)
+                and (prior.value, prior.checked, prior.selected, prior.expanded, prior.enabled) == (element.value, element.checked, element.selected, element.expanded, element.enabled)
+                for prior in before_controls
+            )
+            if not unchanged:
+                kept_controls.append(control)
+        controls = kept_controls
+        before_navigation = navigation_edges(before, state)
+        navigation = [
+            edge for edge in navigation
+            if not any(
+                (prior.label, prior.kind, prior.selected is True) == (edge.get("label"), edge.get("kind"), edge.get("selected") is True)
+                for prior in before_navigation
+            )
+        ]
     return {
         "title": page.title,
         "url": page.url,
@@ -321,8 +353,8 @@ def compact_post_state(
         **({"canonical": canonical} if canonical else {}),
         "breadcrumb": infer_breadcrumb(page, edges),
         "selected": [edge.label for edge in edges if edge.selected is True][:4],
-        "navigation": [{"label": edge.label, "ref": edge.ref, "kind": edge.kind} for edge in edges[:6] if edge.ref],
-        "controls": _slim_controls(state, page, max_controls),
+        "navigation": navigation,
+        "controls": controls,
         "active_filters": active_filters[:5],
         "active_sort": active_sort[:5],
         "view_state": view_state,

@@ -58,7 +58,7 @@ _OMITTED = object()
 DESKTOP_INSTRUCTIONS = (
     "Open the named native app first. Receipts are current and readback.value is authoritative; never snapshot, screenshot or OCR just to confirm returned state. "
     "Batch dependent act steps (1-16). Use refs from the latest receipt; replace=false appends/inserts in document text areas. "
-    "Type on a file/collection item ref attempts inline rename/edit; submit=true commits it. "
+    "Type directly on a file/collection item ref to start inline rename/edit; do not press Enter first. submit=true commits it. "
     "document=backing file; ordinary save is enough. If a native editor or dialog remains open after Enter, commit it with Enter or its commit control before done. For canvas/file movement use standalone drag={x,y,to_x,to_y} immediately after a fresh full-window screenshot. Screenshot only for visual layout/errors. Finish with done."
 )
 
@@ -66,7 +66,7 @@ DONE_DESCRIPTION = "Finish with result tagged exactly once: {'answered': value},
 DONE_COMPAT_DESCRIPTION = "Finish with tagged result. Legacy answer/schema are accepted only for compatibility; non-null answer and result must not conflict."
 ACTION_DESCRIPTION = (
     "Run action or batch of 1-16. "
-    "Example actions=[{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"type\",\"ref\":\"R\",\"text\":\"x\",\"replace\":true},{\"op\":\"key\",\"chord\":\"ENTER\"}]. Use replace=false to append/insert text. Ref-less type/key use desktop focus after a dialog/window opens. Batches stop at first failure."
+    "Example actions=[{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"type\",\"ref\":\"R\",\"text\":\"x\",\"replace\":true},{\"op\":\"key\",\"chord\":\"ENTER\"}]. Use replace=false to append/insert text. Ref-less type/key use desktop focus after a dialog/window opens. For inline rename use one type step on the item ref with submit=true, not click/Enter first. Batches stop at first failure."
 )
 ACTION_OPERATIONS = [
     "click", "context_menu", "adjust", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
