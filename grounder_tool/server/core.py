@@ -1289,7 +1289,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if base_page is not None and last_committed is not None:
             adapter_for_diff = self._adapter(state) if state is not None else None
             final_diff = diff_pages(
-                base_page, last_committed, cap=8,
+                base_page, last_committed,
                 before_meta=first_before_meta, after_meta=last_after_meta,
                 semantic_elements=getattr(adapter_for_diff, "name", "") == "ax",
             )

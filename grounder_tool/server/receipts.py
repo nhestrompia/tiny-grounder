@@ -415,7 +415,7 @@ def desktop_state_changes(state: SurfaceState, page: Page, record_diff: dict[str
     def element_priority(entry: dict[str, Any]) -> int:
         kind = entry.get("type")
         if kind == "element_added":
-            return 5 if entry.get("role") in {"textbox", "searchbox", "combobox", "button", "checkbox", "radio", "tab", "menuitem"} else 4
+            return 6 if entry.get("role") in {"textbox", "searchbox", "combobox", "button", "checkbox", "radio", "tab", "menuitem"} else 5
         if kind == "element_removed":
             return 2
         if kind in {"added", "removed", "changed"} and entry.get("collection"):
