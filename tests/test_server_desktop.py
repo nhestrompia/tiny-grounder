@@ -937,11 +937,11 @@ def test_desktop_creation_receipt_suggests_multi_field_inline_batch():
     batch = desktop_inline_creation_batch(state, page)
 
     assert batch is not None
-    assert [action["op"] for action in batch["actions"]] == ["type", "type", "type"]
+    assert [action["op"] for action in batch["actions"]] == ["type", "type", "type", "key"]
     assert batch["actions"][0]["text"] == "<new item title>"
     assert batch["actions"][1]["text"] == "<notes>"
-    assert batch["omit_unneeded_detail_steps"] is True
-    assert batch["then"] == {"actions": [{"op": "key", "chord": "ENTER"}]}
+    assert batch["omit_unneeded_type_steps"] is True
+    assert batch["actions"][-1] == {"op": "key", "chord": "ENTER"}
     assert "Quickly find" not in str(batch)
 
 

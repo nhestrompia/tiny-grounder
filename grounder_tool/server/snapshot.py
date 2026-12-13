@@ -196,11 +196,20 @@ def _sample_row(
     return out
 
 
-def collection_row_previews(state: SurfaceState, page: Page, collection: Collection, count: int = 2) -> list[dict[str, Any]]:
-    """First rows in the collection's already-extracted order, with executable refs."""
+def collection_row_previews(
+    state: SurfaceState,
+    page: Page,
+    collection: Collection,
+    count: int = 2,
+    indexes: list[int] | None = None,
+) -> list[dict[str, Any]]:
+    """Rows in the collection's already-extracted order, with executable refs."""
     fields = _field_specs(collection)
     rows = []
-    for index in range(min(count, len(collection.rows))):
+    row_indexes = indexes if indexes is not None else list(range(min(count, len(collection.rows))))
+    for index in row_indexes:
+        if index < 0 or index >= len(collection.rows):
+            continue
         row = _sample_row(state, page, collection, fields, index, preserve_display_text=True)
         if row is not None:
             rows.append(row)

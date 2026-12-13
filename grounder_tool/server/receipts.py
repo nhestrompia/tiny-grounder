@@ -296,10 +296,17 @@ def desktop_element_state(state: SurfaceState, element: Element, *, include_valu
             item["editing"] = True
             if element.value in (None, ""):
                 item["input_hint"] = "new empty item editor; type the item title here"
+            else:
+                item["example"] = {"op": "type", "ref": item.get("ref"), "text": "<replacement title>", "replace": True}
+                item["input_hint"] = "replace this inline item title directly; finish with ENTER"
             item["finish_example"] = {"op": "key", "chord": "ENTER"}
     operations = []
     if element.collection_row and element.role != "menuitem" and (element.selected is True or element.focused or element.active_region):
         operations = [op for op in semantic_operations(element) if op in {"type", "click"}]
+        # Native list/tree labels often become inline editors when type is directed at the selected row;
+        # the adapter implements that rename gesture even when AX reports the label as static/other.
+        if element.text and "type" not in operations:
+            operations.insert(0, "type")
         operations.append("context_menu")
     if operations:
         item["operations"] = list(dict.fromkeys(operations))
@@ -321,10 +328,13 @@ def _desktop_control_with_state(state: SurfaceState, control: dict[str, Any]) ->
         if element.role == "menuitem":
             edit_ops = ["select_option"] if element.submenu else ["click"]
             if element.submenu:
-                item["example"] = {"op": "select_option", "ref": item.get("ref"), "values": ["<option>"]}
+                item["example"] = {"op": "select_option", "ref": item.get("ref"), "values": ["<exact option>"]}
+                item["input_hint"] = "select_option opens this submenu directly; do not click or expand first"
         else:
             edit_ops = [op for op in semantic_operations(element) if op in {"type", "select_option", "set_checked", "select", "expand", "adjust"}]
         if element.collection_row and element.role != "menuitem" and (element.selected is True or element.focused or element.active_region):
+            if element.text and "type" not in edit_ops:
+                edit_ops.insert(0, "type")
             edit_ops.append("context_menu")
         if edit_ops:
             item["operations"] = list(dict.fromkeys(edit_ops))
@@ -620,10 +630,11 @@ def desktop_inline_creation_batch(state: SurfaceState, page: Page) -> dict[str, 
         actions.append({"op": "type", "ref": ref_for_element(state, element), "text": f"<{label.lower()}>", "replace": True})
     if not actions:
         return None
-    out: dict[str, Any] = {"actions": actions}
     if len(actions) > 1:
-        out["omit_unneeded_detail_steps"] = True
-    out["then"] = {"actions": [{"op": "key", "chord": "ENTER"}]}
+        actions.append({"op": "key", "chord": "ENTER"})
+    out: dict[str, Any] = {"actions": actions}
+    if len(actions) > 2:
+        out["omit_unneeded_type_steps"] = True
     return out
 
 

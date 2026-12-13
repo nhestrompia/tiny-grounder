@@ -815,7 +815,18 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     if column.get("label") or column.get("id")
                 ],
             }
-            first_rows = collection_row_previews(state, page, collection, 2)
+            row_indexes = list(range(min(2, len(collection.rows))))
+            grew = any(
+                str(entry.get("collection")) == collection.id
+                and isinstance(entry.get("row_count"), dict)
+                and int(entry["row_count"].get("after") or 0) > int(entry["row_count"].get("before") or 0)
+                for entry in record_diff.get("entries", [])
+            )
+            if grew and len(collection.rows) > len(row_indexes):
+                # Creation commands usually append the new row. Keep the stable first-row context and
+                # expose the newly appended tail row instead of forcing a read_rows/screenshot turn.
+                row_indexes.extend(range(max(len(row_indexes), len(collection.rows) - 2), len(collection.rows)))
+            first_rows = collection_row_previews(state, page, collection, 2, indexes=row_indexes)
             if first_rows:
                 item["first_rows"] = first_rows
             relevant.append(item)
@@ -890,9 +901,16 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             menu_item_command = op in {"click", "select", "select_option"} and target is not None and target.role == "menuitem"
             menu_command = op == "menu" or menu_item_command
             desktop = state.adapter in {"ax", "uia"} or state.kind.startswith("desktop")
+            creation_label = target.text.strip().casefold() if target is not None else ""
+            menu_leaf = ""
+            if op == "menu":
+                path = (spec or {}).get("path") or []
+                if isinstance(path, list) and path:
+                    menu_leaf = str(path[-1]).strip().casefold().rstrip(".…")
             creation_command = (
-                op == "click" and target is not None and target.role == "button"
-                and (target.text.strip().casefold() in {"add", "new", "create", "+"} or target.text.strip().casefold().startswith(("add ", "new ", "create ")))
+                (op == "click" and target is not None and target.role == "button"
+                 and (creation_label in {"add", "new", "create", "+"} or creation_label.startswith(("add ", "new ", "create "))))
+                or (op == "menu" and (menu_leaf in {"add", "new", "create", "+"} or menu_leaf.startswith(("add ", "new ", "create "))))
             )
             asynchronous_command = menu_command or creation_command
             before_fingerprint = state.fingerprint
@@ -906,11 +924,20 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 # (Font Book collection creation is the common native case). Menu-item commands likewise
                 # keep polling while the transient menu is still open so the receipt observes the mutation
                 # after dismissal; visible settled changes and failures return immediately.
-                deadline = time.monotonic() + 0.7
+                before_selected = {(element.role, element.text) for element in before_page.elements if element.selected is True}
+                before_rows = {collection.id: len(collection.rows) for collection in before_page.collections}
+                deadline = time.monotonic() + (1.1 if creation_command else 0.7)
                 while time.monotonic() < deadline:
-                    unchanged = state.fingerprint == before_fingerprint
+                    unchanged = fingerprint_page(page) == before_fingerprint
                     menu_still_open = menu_item_command and any(element.role == "menuitem" for element in page.elements)
-                    if not unchanged and not menu_still_open:
+                    creation_ready = creation_command and (
+                        any(element.focused and element.role in {"textbox", "searchbox"} for element in page.elements)
+                        or any((element.role, element.text) not in before_selected for element in page.elements if element.selected is True)
+                    )
+                    # A newly appended row often appears one event-loop turn before the app selects it or
+                    # opens its inline rename editor. Keep polling for that ready state; row count alone is
+                    # evidence of progress, not a settled creation receipt.
+                    if not unchanged and not menu_still_open and (not creation_command or creation_ready):
                         break
                     time.sleep(0.1)
                     page = self._extract(state)
