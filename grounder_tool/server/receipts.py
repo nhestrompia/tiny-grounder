@@ -293,6 +293,7 @@ def desktop_element_state(state: SurfaceState, element: Element, *, include_valu
             item["example"] = {"op": "type", "ref": item.get("ref"), "text": "<text>", "replace": True}
         if element.collection_row:
             item["editing"] = True
+            item["finish_example"] = {"op": "key", "chord": "ENTER"}
     operations = []
     if element.collection_row and element.role != "menuitem" and (element.selected is True or element.focused or element.active_region):
         operations = [op for op in semantic_operations(element) if op in {"type", "click"}]
@@ -326,11 +327,13 @@ def _desktop_control_with_state(state: SurfaceState, control: dict[str, Any]) ->
             item["operations"] = list(dict.fromkeys(edit_ops))
         if element.tag == "AXDateTimeArea":
             item["input_hint"] = "type the full date/time directly on this ref; do not click first"
+        elif element.tag == "AXTextArea" and element.context:
+            item["input_hint"] = "type directly on this document text area ref; do not use coordinates"
         if element.tag in {"AXTextArea", "AXTextField"} and any(separator in str(element.value or "") for separator in ("\n", "\u2028", "\u2029")):
             item["shortcut_hint"] = "macOS line ends: CMD+LEFT/RIGHT, add SHIFT to select; HOME/END are document ends"
-        if element.value not in (None, "") and element.text == str(element.value) and element.context:
-            # A value-labelled native input (Calendar's date/time fields are the canonical case) is
-            # ambiguous without its surrounding form labels. Include the compact context only for those.
+        if element.context and (element.tag == "AXTextArea" or (element.value not in (None, "") and element.text == str(element.value))):
+            # Large native document areas and value-labelled inputs are ambiguous without their
+            # surrounding window/form labels. Include the compact context only for those.
             item["parent"] = receipt_label(element.context, 72)
         for key in ("value", "checked", "selected", "expanded"):
             value = getattr(element, key)
