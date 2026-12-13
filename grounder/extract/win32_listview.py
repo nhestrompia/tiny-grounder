@@ -72,7 +72,12 @@ def decode_wide(raw: bytes) -> str:
 
 
 def is_listview_class(class_name: str) -> bool:
-    return class_name in {"SysListView32", "MMCListView"} or class_name.startswith("SysListView32")
+    if class_name in {"SysListView32", "MMCListView"} or class_name.startswith("SysListView32"):
+        return True
+    # WinForms ListView wraps the same common control under a versioned class name
+    # (WindowsForms10.SysListView32.app.0.<hash>); MMC's managed consoles and most .NET
+    # tools host their lists this way. It answers the same LVM window messages.
+    return "syslistview32" in class_name.casefold()
 
 
 def read_listview_rows(hwnd: int, *, max_rows: int = 5000, per_message_ms: int = 150) -> dict[str, Any] | None:
