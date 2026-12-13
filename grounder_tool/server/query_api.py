@@ -799,6 +799,14 @@ class QueryOperationsMixin:
         if getattr(adapter, "name", "") == "web" or not hasattr(adapter, "dispatch"):
             return None
         spec = self._native_sort_spec(request)
+        if spec is None and request.scope != "traverse" and len(request.sort or []) == 1 and not request.where and not request.group_by and not request.measures:
+            item = (request.sort or [])[0]
+            if isinstance(item, dict):
+                column = str(item.get("column") or item.get("key") or "")
+                direction = str(item.get("direction") or "").casefold()
+                limit = request.limit
+                if column and direction in {"asc", "desc"} and isinstance(limit, int) and not isinstance(limit, bool) and limit >= 1:
+                    spec = (column, direction, limit + 1, limit, "sort", False, limit)
         if spec is None:
             return None
         column, direction, desired_rows, required_rows, _reason, filtered, _explicit = spec

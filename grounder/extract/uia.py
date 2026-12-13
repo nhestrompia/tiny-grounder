@@ -34,6 +34,7 @@ CONTROL_ROLES = {
     "text": "text",
     "image": "image",
     "document": "textbox",
+    "headeritem": "button",
     "list": "other",
     "table": "other",
     "grid": "other",
@@ -42,6 +43,7 @@ CONTROL_ROLES = {
 ACTIONABLE_TYPES = {
     "button", "splitbutton", "hyperlink", "edit", "search", "searchbox", "checkbox", "radiobutton",
     "combobox", "listitem", "treeitem", "dataitem", "slider", "spinner", "tabitem", "menuitem", "document",
+    "headeritem",
 }
 COLLECTION_TYPES = {"table": "table", "grid": "grid", "list": "list", "tree": "list"}
 ROW_TYPES = {"dataitem", "listitem", "treeitem"}
