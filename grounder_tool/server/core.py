@@ -67,6 +67,19 @@ PRE_DISPATCH_FAILURE_CODES = {"stale_ref", "invalid_bounds", "disabled"}
 # Operations whose effect is a structural tree change; batch deferral is disabled for them.
 BATCH_STRUCTURE_MUTATING_OPS = {"expand", "menu", "select", "select_option", "context_menu"}
 
+
+def creation_action(spec: dict[str, Any], target: Element | None) -> bool:
+    """Whether this command is phrased as creating a new native object."""
+    if spec.get("op") == "click" and target is not None and target.role == "button":
+        label = target.text.strip().casefold()
+        return label in {"add", "new", "create", "+"} or label.startswith(("add ", "new ", "create "))
+    if spec.get("op") == "menu":
+        path = spec.get("path") or []
+        if isinstance(path, list) and path:
+            leaf = str(path[-1]).strip().casefold().rstrip(".…")
+            return leaf in {"add", "new", "create", "+"} or leaf.startswith(("add ", "new ", "create "))
+    return False
+
 class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     """Orchestrate adapter surfaces, revisions, actions, typed queries and terminal results."""
 
@@ -1067,6 +1080,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if collections:
             data["collections"] = collections
             data["collection"] = collections[0]
+        target = next((element for element in before_page.elements if element.node_id == node), None) if node else None
+        if creation_action(spec, target):
+            data["creation_command"] = True
         form_controls = receipt_form_controls(state, page)
         if form_controls:
             data["form"] = form_controls
@@ -1121,10 +1137,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         # Structure-mutating operations (opening menus, expanding disclosures, selecting rows) change the
         # tree later steps validate against, so they keep strict per-step extraction.
         target = next((element for element in before_page.elements if element.node_id == node), None) if node else None
-        creation_command = (
-            spec["op"] == "click" and target is not None and target.role == "button"
-            and (target.text.strip().casefold() in {"add", "new", "create", "+"} or target.text.strip().casefold().startswith(("add ", "new ", "create ")))
-        )
+        creation_command = creation_action(spec, target)
         non_submitting_text_input = spec["op"] in {"type", "fill"} and not spec.get("submit")
         defer_extract = (
             step is not None

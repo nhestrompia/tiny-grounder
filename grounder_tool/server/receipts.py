@@ -613,14 +613,8 @@ def apply_desktop_view_state(out: dict[str, Any]) -> None:
         out.pop("view_state", None)
 
 
-def desktop_inline_creation_batch(state: SurfaceState, page: Page) -> dict[str, Any] | None:
-    """Copyable multi-field example when a native row creation leaves inline editors visible."""
-    focused = next((element for element in page.elements if element.focused and element.collection_row and element.role in {"textbox", "searchbox"}), None)
-    if focused is None:
-        return None
+def desktop_inline_detail_actions(state: SurfaceState, page: Page, focused: Element) -> list[dict[str, Any]]:
     actions = []
-    if focused.value in (None, ""):
-        actions.append({"op": "type", "ref": ref_for_element(state, focused), "text": "<new item title>", "replace": True})
     for element in page.elements:
         if element is focused or not element.collection_row or element.role not in {"textbox", "searchbox", "combobox"}:
             continue
@@ -628,14 +622,42 @@ def desktop_inline_creation_batch(state: SurfaceState, page: Page) -> dict[str, 
             continue
         label = re.sub(r"^add\s+", "", element.text.strip(), flags=re.IGNORECASE) or "detail"
         actions.append({"op": "type", "ref": ref_for_element(state, element), "text": f"<{label.lower()}>", "replace": True})
-    if not actions:
+    return actions
+
+
+def desktop_inline_creation_batch(state: SurfaceState, page: Page) -> dict[str, Any] | None:
+    """Copyable multi-field example when a native row creation leaves a blank inline editor focused."""
+    focused = next((element for element in page.elements if element.focused and element.collection_row and element.role in {"textbox", "searchbox"}), None)
+    if focused is None or focused.value not in (None, ""):
         return None
+    actions = [{"op": "type", "ref": ref_for_element(state, focused), "text": "<new item title>", "replace": True}]
+    actions.extend(desktop_inline_detail_actions(state, page, focused))
     if len(actions) > 1:
         actions.append({"op": "key", "chord": "ENTER"})
     out: dict[str, Any] = {"actions": actions}
     if len(actions) > 2:
         out["omit_unneeded_type_steps"] = "remove type actions for details the goal does not mention; keep ENTER last"
     return out
+
+
+def desktop_created_row_batch(state: SurfaceState, page: Page, record_diff: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Direct rename example when a creation command selects a new native collection row."""
+    grew = any(
+        isinstance(entry.get("row_count"), dict) and int(entry["row_count"].get("after") or 0) > int(entry["row_count"].get("before") or 0)
+        for entry in ((record_diff or {}).get("entries") or [])
+    )
+    if not grew:
+        return None
+    candidates = [
+        element for element in page.elements
+        if element.selected is True and element.collection_row and element.text and element.role != "menuitem"
+    ]
+    if not candidates:
+        return None
+    # Containers and their static text children are both often selected. The first is normally the row/cell;
+    # the desktop adapter accepts either and performs the inline rename gesture.
+    element = candidates[0]
+    return {"actions": [{"op": "type", "ref": ref_for_element(state, element), "text": "<new item name>", "replace": True, "submit": True}]}
 
 
 def desktop_inline_commit_batch(page: Page) -> dict[str, Any] | None:
@@ -718,7 +740,15 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
         out.pop("target_ref", None)
     out.pop("dispatched", None)
     out.pop("detail", None)
-    inline_batch = desktop_inline_creation_batch(state, page) or desktop_inline_commit_batch(page)
+    inline_batch = desktop_inline_creation_batch(state, page)
+    if inline_batch is None and data.get("creation_command") is True:
+        inline_batch = desktop_created_row_batch(state, page, data.get("record_diff"))
+    detail_actions = []
+    focused_editor = next((element for element in page.elements if element.focused and element.collection_row and element.role in {"textbox", "searchbox"}), None)
+    if inline_batch is None and focused_editor is not None:
+        detail_actions = desktop_inline_detail_actions(state, page, focused_editor)
+    if inline_batch is None:
+        inline_batch = desktop_inline_commit_batch(page)
     if inline_batch:
         # Inline creation/editing receipts are decision points: the focused editor and copyable next batch
         # are the evidence. Row-count and sidebar-selection repetition only buries that batch and invites
@@ -734,6 +764,8 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
             if not out["state_changes"]:
                 out.pop("state_changes", None)
         out["next_call"] = inline_batch
+        if detail_actions:
+            out["optional_detail_steps"] = {"actions": detail_actions, "before_final_enter": True}
     out["hint"] = DESKTOP_ACT_HINT
     return _drop_empty(out)
 
