@@ -112,6 +112,13 @@ def test_clock_alarm_state_reset_removes_packaged_local_state(tmp_path, monkeypa
     assert not state.exists()
 
 
+def test_taskmgr_state_reset_deletes_user_preferences(monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr("demo.winapps.remote.run_hidden", lambda command, timeout=5.0: calls.append(command))
+    reset_application_state({"checker": "uia_window_text", "launch_app": "taskmgr"})
+    assert calls == [["reg.exe", "delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\TaskManager", "/f"]]
+
+
 def test_reset_edge_favorite_removes_only_matching_url(tmp_path, monkeypatch) -> None:
     profile = tmp_path / "Microsoft" / "Edge" / "User Data" / "Default"
     profile.mkdir(parents=True)

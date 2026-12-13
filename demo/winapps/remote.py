@@ -244,6 +244,8 @@ def reset_application_state(task: dict[str, Any]) -> None:
         remove_tree_or_file(Path(os.environ.get("APPDATA", "")) / "vlc" / "vlcrc")
     elif checker == "clock_alarm":
         remove_tree_or_file(Path(os.environ.get("LOCALAPPDATA", "")) / "Packages" / "Microsoft.WindowsAlarms_8wekyb3d8bbwe" / "LocalState")
+    elif checker == "uia_window_text" and str(task.get("launch_app", "")) == "taskmgr":
+        run_hidden(["reg.exe", "delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\TaskManager", "/f"])
 
 
 def edge_bookmark_paths() -> list[Path]:
