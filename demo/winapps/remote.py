@@ -190,11 +190,20 @@ def cleanup_task(task: dict[str, Any]) -> dict[str, Any]:
     close_windows(r"^GrounderFixture$|Fixture Modal Sheet")
     close_windows(r"orbit-note\.txt|npp-orbit\.txt|discard-orbit\.txt")
     close_windows(r"^Calculator$|^Settings$|^Control Panel$|^Programs$|^Task Manager$|^Registry Editor$|^Search$|^ms-settings:$|^Event Viewer$")
-    # Explorer remains the Windows shell process; close only benchmark folder windows.
-    for folder_name in (str(task.get("folder", "")), "bench scratch"):
-        if folder_name:
-            close_windows(re.escape(folder_name))
+    # Explorer remains the Windows shell process, but folder windows are cheap to close and any
+    # stray folder window is a wrong-window trap for every later explorer task.
+    close_all_explorer_folder_windows()
     return emit(True, "cleanup requested")
+
+
+def close_all_explorer_folder_windows() -> None:
+    """Close every File Explorer folder window through the shell COM object model."""
+    script = (
+        "(New-Object -ComObject Shell.Application).Windows() "
+        "| Where-Object { $_.Name -match 'Explorer' } "
+        "| ForEach-Object { try { $_.Quit() } catch {} }"
+    )
+    run_hidden(["powershell", "-NoProfile", "-Command", script], timeout=10)
 
 
 def prepare_file_task(task: dict[str, Any]) -> dict[str, Any]:
