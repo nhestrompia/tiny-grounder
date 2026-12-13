@@ -307,6 +307,11 @@ def reset_application_state(task: dict[str, Any]) -> None:
         pass
     elif checker == "uia_window_text" and str(task.get("launch_app", "")) == "taskmgr":
         run_hidden(["reg.exe", "delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\TaskManager", "/f"])
+    elif checker == "ods_contains":
+        # soffice.bin is force-killed between attempts, which leaves crash-recovery data behind; the
+        # next launch then opens a Document Recovery dialog instead of the spreadsheet, and no arm
+        # can reach the document. The VM is disposable, so the whole user profile is reset.
+        remove_tree_or_file(Path(os.environ.get("APPDATA", "")) / "LibreOffice")
 
 
 def edge_bookmark_paths() -> list[Path]:
