@@ -367,6 +367,12 @@ def desktop_handles(
         controls.append(control)
     if any((control.get("role") or "") == "menuitem" for control in controls):
         control_limit = max(control_limit, 12)
+    editable_count = sum(1 for control in controls if control.get("role") in {"textbox", "searchbox", "combobox", "spinbutton"})
+    if editable_count >= 3:
+        # Native event/detail popovers often have title/location/start/end/calendar fields. Truncating
+        # those active form controls to four makes agents screenshot or retype values that were already
+        # verified, while the extra refs are small compared with one image turn.
+        control_limit = max(control_limit, 8)
     slim_controls = [_desktop_control_with_state(state, control) for control in controls[:control_limit]]
     return _drop_empty({
         "collections": [
