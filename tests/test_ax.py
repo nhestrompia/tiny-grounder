@@ -134,3 +134,9 @@ def test_drag_action_arguments_pass_endpoints_and_window_identity():
         "--expected-window-bounds": "100.000,100.000,800.000,600.000",
     }.items():
         assert args[args.index(flag) + 1] == value
+
+
+def test_key_action_arguments_propagate_repeat_amount():
+    args = ax.ax_action_arguments("Notes", {"op": "key", "chord": "LEFT", "amount": 27})
+    assert args[args.index("--act") + 1] == "key"
+    assert args[args.index("--amount") + 1] == "27"

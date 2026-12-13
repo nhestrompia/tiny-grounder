@@ -158,6 +158,8 @@ def ax_action_arguments(
         args.extend(["--direction", str(action.get("direction", "down")), "--pages", str(action.get("pages", 1))])
     elif op == "key":
         args.extend(["--text", str(action.get("chord", ""))])
+        if "amount" in action:
+            args.extend(["--amount", str(int(action.get("amount", 1)))])
     elif op in {"click_at", "drag"}:
         frame = action.get("_coordinate_frame") or {}
         args.extend(["--x", str(float(action.get("x", 0.0))), "--y", str(float(action.get("y", 0.0)))])

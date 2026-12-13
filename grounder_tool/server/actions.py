@@ -39,7 +39,7 @@ ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
 ACTION_OPTIONAL_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "type": {"replace": (bool,), "submit": (bool,)},
     "focus": {"ref": (str,)},
-    "key": {"ref": (str,)},
+    "key": {"ref": (str,), "amount": (int,)},
     "scroll": {"ref": (str,), "direction": (str,), "pages": (int, float)},
     "click_at": {},
 }
@@ -62,7 +62,7 @@ ACTION_EXAMPLES = {
     "expand": '{"type":"expand","ref":"<ref>","expanded":true}',
     "menu": '{"type":"menu","path":["File","Save"]}',
     "focus": '{"type":"focus","ref":"<ref>"} or {"type":"focus"}',
-    "key": '{"type":"key","chord":"ENTER"} or {"type":"key","ref":"<ref>","chord":"ENTER"}',
+    "key": '{"type":"key","chord":"ENTER"} or {"type":"key","chord":"LEFT","amount":27}',
     "back": '{"type":"back"}',
     "scroll": '{"type":"scroll","direction":"down","pages":1} or {"type":"scroll","ref":"<ref>","direction":"down","pages":1}',
     "click_at": '{"type":"click_at","x":100,"y":200}',
@@ -277,6 +277,8 @@ def _validate_semantics(out: dict[str, Any], allow_focused_type: bool = False) -
             raise _invalid(f"field action.ref must be a non-empty reference for {op}", op)
     if op in {"focus", "key"} and "ref" in out and not str(out.get("ref") or "").strip():
         raise _invalid("field action.ref must be a non-empty reference", op)
+    if op == "key" and "amount" in out and (not isinstance(out.get("amount"), int) or isinstance(out.get("amount"), bool) or not 1 <= out["amount"] <= 100):
+        raise _invalid("field action.amount must be an integer between 1 and 100", op)
     if op == "select_option":
         values = out.get("values")
         if not values or not all(isinstance(item, str) and item for item in values):
