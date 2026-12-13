@@ -1123,3 +1123,62 @@ def test_uia_context_menu_without_menu_is_not_actionable(monkeypatch):
         raise AssertionError("expected not_actionable")
     except Exception as exc:
         assert "not_actionable" in str(exc) or getattr(exc, "code", "") == "not_actionable"
+
+
+def test_uia_menu_leaf_prefers_input_click_over_blocking_invoke(monkeypatch):
+    """A modal-opening menu Invoke wedges the worker's COM apartment; the leaf must use input instead."""
+    from grounder_tool.server import uia
+
+    log = []
+    clicks = []
+
+    class RectItem(FakeMenuItem):
+        def rectangle(self):
+            class Rect:
+                left, top, right, bottom = 10, 10, 50, 30
+            return Rect()
+
+    class FakeMouse:
+        def click(self, coords=None, button="left"):
+            clicks.append(coords)
+
+    import sys
+    import types
+
+    fake_pywinauto = types.ModuleType("pywinauto")
+    fake_pywinauto.mouse = FakeMouse()
+    monkeypatch.setitem(sys.modules, "pywinauto", fake_pywinauto)
+
+    window = FakeWindow(log)
+    item = RectItem(log, "Open Fixture Sheet")
+    outcome = uia._activate_leaf_menu_item(window, item)
+    assert outcome["method"] == "SendInput menuitem click"
+    assert clicks == [(30, 20)]
+    assert "Invoke" not in log
+
+
+def test_uia_menu_leaf_falls_back_to_invoke_without_rectangle(monkeypatch):
+    from grounder_tool.server import uia
+
+    log = []
+    window = FakeWindow(log)
+    item = FakeMenuItem(log, "Open Fixture Sheet")
+    outcome = uia._activate_leaf_menu_item(window, item)
+    assert "Invoke" in outcome["method"]
+    assert "Invoke" in log
+
+
+def test_uia_reset_thread_state_drops_com_caches_but_keeps_surfaces():
+    from grounder_tool.server.uia import UIAutomationAdapter
+
+    adapter = object.__new__(UIAutomationAdapter)
+    adapter._window_wrappers = {1: object()}
+    adapter._last_uia_elements = {"uia-1": {"x": (object(), {})}}
+    adapter._surfaces = {"uia-1": {"hwnd": 1, "title": "fixture"}}
+    adapter._last_pages = {"uia-1": object()}
+    adapter.reset_thread_state()
+    assert adapter._window_wrappers == {}
+    assert adapter._last_uia_elements == {}
+    # Surface registrations are plain metadata: references must stay valid after a reset.
+    assert adapter._surfaces == {"uia-1": {"hwnd": 1, "title": "fixture"}}
+    assert "uia-1" in adapter._last_pages

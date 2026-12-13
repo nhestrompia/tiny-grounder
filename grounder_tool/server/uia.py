@@ -393,6 +393,28 @@ def _find_menu_item(window: Any, label: str, timeout: float = 0.8) -> Any | None
         time.sleep(0.04)
 
 
+def _activate_leaf_menu_item(window: Any, item: Any) -> dict[str, Any]:
+    """Activate the final menu item without letting a modal-opening handler wedge the automation thread.
+
+    A synchronous UIA Invoke on a menu item whose handler opens a modal dialog does not return until the
+    dialog closes, and because the Invoke is marshalled into the worker's COM apartment every later use of
+    those cached proxies blocks behind it. Menus are topmost while open, so a physical click at the item's
+    own frame is not occlusion-sensitive here and returns to the message loop immediately; Invoke remains
+    only as the fallback for items without a usable frame.
+    """
+    try:
+        rect = item.rectangle()
+        if int(rect.right) > int(rect.left) and int(rect.bottom) > int(rect.top):
+            from pywinauto import mouse
+
+            mouse.click(coords=(int((int(rect.left) + int(rect.right)) / 2), int((int(rect.top) + int(rect.bottom)) / 2)))
+            return {"method": "SendInput menuitem click"}
+    except Exception:
+        pass
+    outcome = _invoke_control(window, item)
+    return {"method": "UIA menuitem Invoke" if outcome["method"] == "Invoke" else outcome["method"]}
+
+
 def _open_menu_item(item: Any) -> None:
     """Open one menu item using the strongest pattern it exposes, with input only as a fallback."""
     try:
@@ -423,8 +445,7 @@ def _perform_uia_menu(window: Any, path: list[Any]) -> dict[str, Any]:
         if item is None:
             raise AdapterError("not_found", f"menu path item {part!r} was not found after {'->'.join(traversed)!r}")
         if depth == len(parts) - 1:
-            outcome = _invoke_control(window, item)
-            return {"method": "UIA menuitem Invoke" if outcome["method"] == "Invoke" else outcome["method"]}
+            return _activate_leaf_menu_item(window, item)
         try:
             _open_menu_item(item)
         except Exception as exc:
@@ -515,7 +536,9 @@ def _perform_uia_context_menu(window: Any, control: Any, path: list[Any]) -> dic
     try:
         for depth, part in enumerate(parts):
             item = None
-            item_deadline = time.monotonic() + (0.3 if depth == 0 else 1.0)
+            # Depth-zero items realize asynchronously while the menu animates in; slow modern menus
+            # (Explorer) can take most of a second before UIA exposes their items at all.
+            item_deadline = time.monotonic() + (1.2 if depth == 0 else 1.0)
             while time.monotonic() < item_deadline:
                 item = _menu_item_in(owners, part)
                 if item is not None:
@@ -524,7 +547,7 @@ def _perform_uia_context_menu(window: Any, control: Any, path: list[Any]) -> dic
             if item is None:
                 raise AdapterError("not_found", f"context-menu item {part!r} was not found after {'->'.join(traversed)!r}")
             if depth == len(parts) - 1:
-                outcome = _invoke_control(window, item)
+                outcome = _activate_leaf_menu_item(window, item)
                 return {"method": "right-click context menu " + outcome["method"]}
             try:
                 _open_menu_item(item)
@@ -768,6 +791,16 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             native = _native_button_click(control)
             if native is not None:
                 return native
+        is_menuitem = element is not None and (element.role == "menuitem" or element.tag.casefold() in {"menuitem", "menuitemradio", "menuitemcheckbox"})
+        if is_menuitem:
+            # A menu-item Invoke whose handler opens a modal dialog does not return until the dialog
+            # closes; because COM serializes incoming calls on the target's UI thread, every later UIA
+            # query into that process blocks behind it for the lifetime of the modal. Menus are topmost
+            # while open, so input at the item's own frame is occlusion-free input, not a coordinate
+            # escape hatch, and it returns to the message loop immediately.
+            input_click = _input_click_control(control)
+            if input_click is not None:
+                return {**input_click, "method": "SendInput menuitem click"}
         try:
             return _invoke_control(window, control)
         except AdapterError as exc:
@@ -1197,6 +1230,18 @@ class UIAutomationAdapter(DesktopAdapter):
         self.safety_policy = safety_policy or SafetyPolicy.default()
         self.created_documents = CreatedDocumentRegistry()
         self.capabilities = dict(self.capabilities, click_at=self.safety_policy.allow_desktop_click_at)
+
+    def reset_thread_state(self) -> None:
+        """Drop cached COM-backed objects after a wedged tool call was abandoned.
+
+        pywinauto wrappers and element caches belong to the COM apartment of the worker that created
+        them. When that worker is stuck inside a blocking provider call, any later use of those proxies
+        marshals into the dead apartment and blocks as well, so the guard's fresh worker must re-resolve
+        everything from apartment-neutral facts (window handles) instead. Surface registrations are plain
+        metadata and survive: existing references stay valid.
+        """
+        self._window_wrappers = {}
+        self._last_uia_elements = {}
 
     def _window_handles(self) -> list[int] | None:
         try:
