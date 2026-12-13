@@ -290,7 +290,7 @@ def _slim_controls(state: SurfaceState, page: Page, limit: int = 4) -> list[dict
             seen_editable_frames.append((element.role, element.text, list(element.abs_box)))
         item = {"label": element.text, "ref": ref, "role": element.role}
         label_key = element.text.strip().casefold()
-        creation_button = desktop and element.role == "button" and label_key.startswith(("add ", "new ", "create "))
+        creation_button = desktop and element.role == "button" and (label_key in {"add", "new", "create", "+"} or label_key.startswith(("add ", "new ", "create ")))
         active = 0 if element.focused else (0.25 if creation_button else (0.5 if element.active_region else 1))
         role_priority = priority.get(element.role, 2)
         if creation_button:

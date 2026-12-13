@@ -287,6 +287,12 @@ def desktop_element_state(state: SurfaceState, element: Element, *, include_valu
     }
     if include_value and element.value not in (None, ""):
         item["value"] = receipt_value_text(element.value, 100)
+    if element.focused and element.role in {"textbox", "searchbox", "combobox"}:
+        if element.value in (None, ""):
+            item["empty"] = True
+            item["example"] = {"op": "type", "ref": item.get("ref"), "text": "<text>", "replace": True}
+        if element.collection_row:
+            item["editing"] = True
     operations = []
     if element.collection_row and (element.selected is True or element.focused or element.active_region):
         operations = [op for op in semantic_operations(element) if op in {"type", "click"}]

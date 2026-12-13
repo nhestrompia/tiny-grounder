@@ -891,7 +891,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             desktop = state.adapter in {"ax", "uia"} or state.kind.startswith("desktop")
             creation_command = (
                 op == "click" and target is not None and target.role == "button"
-                and target.text.strip().casefold().startswith(("add ", "new ", "create "))
+                and (target.text.strip().casefold() in {"add", "new", "create", "+"} or target.text.strip().casefold().startswith(("add ", "new ", "create ")))
             )
             asynchronous_command = menu_command or creation_command
             before_fingerprint = state.fingerprint
@@ -1082,7 +1082,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         target = next((element for element in before_page.elements if element.node_id == node), None) if node else None
         creation_command = (
             spec["op"] == "click" and target is not None and target.role == "button"
-            and target.text.strip().casefold().startswith(("add ", "new ", "create "))
+            and (target.text.strip().casefold() in {"add", "new", "create", "+"} or target.text.strip().casefold().startswith(("add ", "new ", "create ")))
         )
         defer_extract = (
             step is not None

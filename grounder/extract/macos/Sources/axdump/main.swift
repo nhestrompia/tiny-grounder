@@ -2569,9 +2569,20 @@ func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIEl
             let clickFrame = resolvedFrame ?? frame(element) ?? []
             return (try clickElementCenterValidated(element: element, elementFrame: clickFrame, app: app, window: window, windowRect: windowRect, pid: pid), true)
         }
+        let controlLabel = (string(element, kAXTitleAttribute) ?? string(element, kAXDescriptionAttribute) ?? "").lowercased()
+        let creationButton = string(element, kAXRoleAttribute) == "AXButton"
+            && (["add", "new", "create", "+"].contains(controlLabel)
+                || controlLabel.hasPrefix("add ") || controlLabel.hasPrefix("new ") || controlLabel.hasPrefix("create "))
+        let beforeCreationWindow = creationButton ? readWindowState(app: app, window: window) : nil
         let pressError = axActionError(element, "AXPress")
         if pressError == .success {
             return (try selectionAfterPress(element, method: "AXPress", app: app, window: window, windowRect: windowRect, pid: pid), true)
+        }
+        if creationButton, let beforeCreationWindow {
+            Thread.sleep(forTimeInterval: 0.15)
+            if windowStateChanged(beforeCreationWindow, readWindowState(app: app, window: window)) {
+                return ("AXPress+window-change", true)
+            }
         }
         let confirmError = axActionError(element, "AXConfirm")
         if confirmError == .success {
