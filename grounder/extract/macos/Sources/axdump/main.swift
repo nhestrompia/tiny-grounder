@@ -1321,6 +1321,10 @@ func postSubmitReturn(pid: pid_t) throws {
     }
 }
 
+func controlTextVerificationTimeout(typedLength: Int) -> TimeInterval {
+    min(6.0, max(1.6, 1.0 + Double(typedLength) * 0.05))
+}
+
 func waitForControlText(_ element: AXUIElement, desired: String, timeout: TimeInterval = 1.6) -> Bool {
     let deadline = Date().addingTimeInterval(timeout)
     var firstMatch: Date?
@@ -1525,7 +1529,7 @@ func typeInlineCollectionText(_ spec: ActionSpec, element: AXUIElement, containe
         }
         return "inline-keyboard+return+verified"
     }
-    guard waitForControlText(editor, desired: desired) else {
+    guard waitForControlText(editor, desired: desired, timeout: controlTextVerificationTimeout(typedLength: desired.count)) else {
         throw RequestError(message: "action_failed: the typed value was not present in the active editor", code: 6)
     }
     return "inline-keyboard+verified"
@@ -1618,10 +1622,10 @@ func typeFocusedText(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, 
     let currentValue = valueString(focused, kAXValueAttribute)
     let plan = textInputPlan(for: spec, currentValue: currentValue, element: focused)
     try keyboardTypeDesiredText(plan.typed, submit: false, pid: pid, selectExisting: plan.selectExisting)
-    let keyboardVerified = waitForControlText(focused, desired: plan.desired, timeout: 1.6)
+    let keyboardVerified = waitForControlText(focused, desired: plan.desired, timeout: controlTextVerificationTimeout(typedLength: plan.typed.count))
     let unchangedAfterUnicode = displayedText(focused) == currentValue
     let canRetryPhysically = plan.selectExisting || unchangedAfterUnicode
-    let physicalVerified = !keyboardVerified && canRetryPhysically && keyboardTypePhysicalKeys(plan.typed, pid: pid, selectExisting: plan.selectExisting) && waitForControlText(focused, desired: plan.desired, timeout: 1.6)
+    let physicalVerified = !keyboardVerified && canRetryPhysically && keyboardTypePhysicalKeys(plan.typed, pid: pid, selectExisting: plan.selectExisting) && waitForControlText(focused, desired: plan.desired, timeout: controlTextVerificationTimeout(typedLength: plan.typed.count))
     let axVerified = !keyboardVerified && !physicalVerified && setControlTextWithAX(focused, desired: plan.desired)
     guard keyboardVerified || physicalVerified || axVerified else {
         throw RequestError(message: "action_failed: the typed value could not be confirmed by a fresh read after input", code: 6)
@@ -1709,10 +1713,10 @@ func typeText(_ spec: ActionSpec, element: AXUIElement, app: AXUIElement, window
         return try typeInlineCollectionText(spec, element: element, container: containerInfo.rowOrCell ?? element, app: app, window: window, windowRect: windowRect, pid: pid)
     }
     try keyboardTypeDesiredText(plan.typed, submit: false, pid: pid, selectExisting: plan.selectExisting)
-    let keyboardVerified = waitForControlText(element, desired: plan.desired, timeout: 1.6)
+    let keyboardVerified = waitForControlText(element, desired: plan.desired, timeout: controlTextVerificationTimeout(typedLength: plan.typed.count))
     let unchangedAfterUnicode = displayedText(element) == currentValue
     let canRetryPhysically = plan.selectExisting || unchangedAfterUnicode
-    let physicalVerified = !keyboardVerified && canRetryPhysically && keyboardTypePhysicalKeys(plan.typed, pid: pid, selectExisting: plan.selectExisting) && waitForControlText(element, desired: plan.desired, timeout: 1.6)
+    let physicalVerified = !keyboardVerified && canRetryPhysically && keyboardTypePhysicalKeys(plan.typed, pid: pid, selectExisting: plan.selectExisting) && waitForControlText(element, desired: plan.desired, timeout: controlTextVerificationTimeout(typedLength: plan.typed.count))
     let axVerified = !keyboardVerified && !physicalVerified && setControlTextWithAX(element, desired: plan.desired)
     guard keyboardVerified || physicalVerified || axVerified else {
         throw RequestError(message: "action_failed: the typed value did not persist in a fresh read after input", code: 6)
