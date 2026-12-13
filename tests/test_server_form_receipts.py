@@ -183,7 +183,7 @@ def test_desktop_form_budget_preserves_native_submit_over_trailing_fields():
     commit_page(state, page)
     form = receipt_form_controls(state, page)
     assert form[-1]["label"] == "Save"
-    assert len(json.dumps(form, separators=(",", ":"))) <= 900
+    assert len(json.dumps(form, separators=(",", ":"))) <= 1200
 
 
 def test_desktop_toolbar_menu_button_does_not_create_a_form():
@@ -211,3 +211,5 @@ def test_desktop_form_keeps_disambiguating_positional_context():
     form = receipt_form_controls(state, page)
     assert form[0]["context"] == "Starts: start-datepicker · Ends:"
     assert form[1]["context"] == "Starts: start-timepicker · Ends:"
+    assert "value" not in form[0]
+    assert form[0]["input_hint"] == "type full date/time directly; no initial click"

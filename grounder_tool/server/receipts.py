@@ -298,9 +298,17 @@ def _desktop_control_with_state(state: SurfaceState, control: dict[str, Any]) ->
         edit_ops = [op for op in semantic_operations(element) if op in {"type", "select_option", "set_checked", "select", "expand", "adjust"}]
         if edit_ops:
             item["operations"] = edit_ops
+        if element.tag == "AXDateTimeArea":
+            item["input_hint"] = "type the full date/time directly on this ref; do not click first"
+        if element.tag in {"AXTextArea", "AXTextField"} and any(separator in str(element.value or "") for separator in ("\n", "\u2028", "\u2029")):
+            item["shortcut_hint"] = "macOS line ends: CMD+LEFT/RIGHT, add SHIFT to select; HOME/END are document ends"
         for key in ("value", "checked", "selected", "expanded"):
             value = getattr(element, key)
             if value not in (None, ""):
+                # AX editable controls often use the current value as their visible label. Repeating the
+                # same string as label and value doubles receipt cost without adding state evidence.
+                if key == "value" and str(value) == element.text and len(str(value)) <= 72:
+                    continue
                 item[key] = receipt_label(str(value), 100) if key == "value" else value
     return _drop_empty(item)
 

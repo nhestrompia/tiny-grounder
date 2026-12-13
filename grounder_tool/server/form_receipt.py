@@ -114,18 +114,21 @@ def receipt_form_controls(state: SurfaceState, page: Page) -> list[dict[str, Any
             "role": element.role,
         }
         if desktop:
-            # Native rows often repeat one value (notably paired date/time controls). Keep only the
-            # positional/sibling part of context, not the redundant window title or the control's own label.
+            # Native rows often repeat one value (notably paired date/time controls). Keep the short
+            # positional/identifier fragments, not the redundant window title or the long sibling-label
+            # inventory repeated on every control in the same dialog.
             context_parts = [part.strip() for part in element.context.split("·")]
             useful_context = " · ".join(
                 part for part in context_parts
-                if part and part != page.title and part != element.text
+                if part and part != page.title and part != element.text and len(part) <= 48
             )
             if useful_context:
                 control["context"] = _clip(useful_context, 64)
+        if desktop and element.tag == "AXDateTimeArea":
+            control["input_hint"] = "type full date/time directly; no initial click"
         if item.get("kind") == "field":
             value = element.selected_option if element.selected_option else element.value
-            if value is not None:
+            if value is not None and str(value) != element.text:
                 control["value"] = _clip(value, 80)
             options = item.get("options")
             if isinstance(options, list) and options:
@@ -135,11 +138,15 @@ def receipt_form_controls(state: SurfaceState, page: Page) -> list[dict[str, Any
         controls.append(control)
 
     controls = controls[:FORM_CONTROL_LIMIT]
-    while controls and len(_compact_json(controls)) > FORM_RECEIPT_CHARS:
+    # Desktop dialogs often expose several paired native date/time/text controls whose refs are the only
+    # safe way to act. Their contexts are already compressed above; allowing a slightly larger bounded
+    # receipt is far cheaper than the find/screenshot retry loop caused by dropping one field.
+    receipt_chars = 1200 if desktop else FORM_RECEIPT_CHARS
+    while controls and len(_compact_json(controls)) > receipt_chars:
         # Commit buttons are the reason the form receipt exists. Drop trailing ordinary fields first;
         # otherwise a repetitive native preferences/dialog form can lose its only Save/OK control.
         field_index = next((index for index in range(len(controls) - 1, -1, -1) if controls[index].get("kind") != "submit"), None)
         controls.pop(field_index if field_index is not None else -1)
-    if controls and len(_compact_json(controls)) > FORM_RECEIPT_CHARS:
+    if controls and len(_compact_json(controls)) > receipt_chars:
         return []
     return controls

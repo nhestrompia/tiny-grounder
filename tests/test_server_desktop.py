@@ -20,6 +20,20 @@ def fixture_page(name: str = "table_headers.json"):
     return page_from_dump(raw, f"ax-{name}", "fixture")
 
 
+def test_ax_rows_use_action_label_when_cell_text_is_empty():
+    raw = {
+        "title": "Calendar", "viewport": [800, 600], "doc_size": [800, 600],
+        "elements": [{"id": 0, "role": "text", "text": "Team review. Starts Monday", "box": [0, 0, 1, 1], "abs_box": [0, 0, 1, 1], "in_viewport": True}],
+        "collections": [{
+            "id": "c1", "kind": "list", "label": "Monday", "columns": [{"id": "monday", "label": "Monday"}],
+            "rows": [{"key": "r1", "cells": [{"column": "monday", "text": ""}], "actions": [0]}],
+            "coverage": {"seen": 1, "complete": True},
+        }],
+    }
+    page = page_from_dump(raw, "ax-calendar", "calendar")
+    assert page.collections[0].rows[0].cells[0].text == "Team review. Starts Monday"
+
+
 def test_ax_adapter_opens_app_and_core_extracts_shared_records():
     opened_apps = []
     page = fixture_page()
@@ -760,6 +774,72 @@ def test_desktop_strict_ref_rebinds_exact_identity_after_positional_renumbering(
     assert element.text == "2"
     assert node == "ax5"
     assert resolution["re_resolved"] is True
+    adapter.close()
+
+
+def test_desktop_menuitems_are_executable_compact_handles():
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import SurfaceState, commit_page
+    from grounder_tool.server.snapshot import _slim_controls
+
+    state = SurfaceState("ax-test", "ax", "desktop.window")
+    page = Page(
+        "p", "ax://test", "test", "Test", [800, 600], [800, 600],
+        [Element(0, "menuitem", "Priority", node_id="m1", active_region=True)]
+        + [Element(index + 1, "menuitem", f"Command {index}", node_id=f"m{index + 1}", active_region=True) for index in range(1, 9)],
+    )
+    commit_page(state, page)
+    controls = _slim_controls(state, page, limit=8)
+    assert controls[0]["role"] == "menuitem"
+    assert controls[0]["label"] == "Priority"
+    assert controls[0]["ref"].startswith("ax-test:r")
+    compact_controls = _slim_controls(state, page, limit=4)
+    assert len(compact_controls) == 9
+    assert [item["label"] for item in compact_controls][:2] == ["Priority", "Command 1"]
+
+
+def test_desktop_strict_editable_ref_survives_its_own_value_change():
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import SurfaceState, commit_page, ref_for_element, validate_ref
+
+    def field(node: str, text: str, context: str = "Starts: start-timepicker · Info") -> Element:
+        return Element(
+            id=1, role="textbox", text=text, context=context, tag="AXDateTimeArea", value=text,
+            box=[0.0, 0.0, 1.0, 1.0], abs_box=[0.0, 0.0, 1.0, 1.0], in_viewport=True,
+            enabled=True, node_id=node,
+        )
+
+    def page(elements):
+        return Page(page_id="fixture", url="ax://fixture", site="fixture", title="Fixture", viewport=[800, 600], doc_size=[800, 600], elements=elements)
+
+    adapter = AXAdapter(opener=lambda app: None, dumper=lambda **kwargs: fixture_page(), open_timeout=0.1)
+    state = SurfaceState(id="ax-fixture", adapter="ax", kind="desktop.window")
+    before = page([field("ax8", "2026-12-14 06:00:00")])
+    commit_page(state, before)
+    old_ref = ref_for_element(state, before.elements[0])
+    after = page([field("ax9", "2026-12-14 10:00:00")])
+    commit_page(state, after)
+
+    element, resolution, node = validate_ref(state, adapter, old_ref, lambda stale: {}, strict=True)
+
+    assert element.text == "2026-12-14 10:00:00"
+    assert node == "ax9"
+    assert resolution["re_resolved"] is True
+
+    ambiguous = page([
+        field("ax9", "2026-12-14 10:00:00", context="Info"),
+        field("ax10", "2026-12-14 11:00:00", context="Info"),
+    ])
+    commit_page(state, ambiguous)
+    before_ambiguous = page([field("ax8", "2026-12-14 06:00:00", context="Info")])
+    state.ref_history[old_ref] = before_ambiguous.elements[0]
+    state.ref_identities[old_ref] = {"role": "textbox", "label": "2026-12-14 06:00:00", "context": "Info", "tag": "AXDateTimeArea"}
+    try:
+        validate_ref(state, adapter, old_ref, lambda stale: {}, strict=True)
+    except Exception as exc:
+        assert "no longer identifies" in str(exc)
+    else:
+        raise AssertionError("ambiguous editable controls must not be rebound")
     adapter.close()
 
 

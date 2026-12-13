@@ -198,14 +198,21 @@ def check_revision(state: SurfaceState, revision: int, recovery: Callable[[], di
         )
 
 
+VALUE_VISIBLE_ROLES = {"textbox", "searchbox", "combobox", "spinbutton"}
+
+
 def same_element_identity(stale: Element, current: Element) -> bool:
     """Strict visible-entity identity used before a stale ref may be rebound.
 
     Dynamic state (checked/selected/value/expanded) is deliberately excluded: it is the result of interaction.
-    Identity is the stable entity description — role, label, semantic context, tag and route. A group label is
+    Identity is the stable entity description — role, label, semantic context, tag and route. In editable
+    controls the visible text is often the value itself, so context/tag identity must survive a successful edit;
+    ambiguous same-context editables still fail closed because they produce multiple matches. A group label is
     enforced whenever either extraction exposes one, which separates same-labelled size/color/radio options.
     """
-    if (stale.role, stale.text, stale.context, stale.tag, stale.href) != (current.role, current.text, current.context, current.tag, current.href):
+    if (stale.role, stale.context, stale.tag, stale.href) != (current.role, current.context, current.tag, current.href):
+        return False
+    if stale.role not in VALUE_VISIBLE_ROLES and stale.text != current.text:
         return False
     if stale.group or current.group:
         return stale.group == current.group

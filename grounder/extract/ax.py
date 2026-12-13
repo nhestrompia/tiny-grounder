@@ -42,6 +42,17 @@ def page_from_dump(raw: dict[str, Any], page_id: str, site: str) -> Page:
     for element in elements:
         if not element.node_id:
             element.node_id = f"ax{element.id}"
+    # Native outline rows often expose their human-readable label on the row action while the cell
+    # projection stays empty. Preserve that real label in the cell so read_rows can verify row content.
+    element_labels = {element.id: element.text for element in elements}
+    for collection in raw.get("collections", []):
+        for row in collection.get("rows", []):
+            labels = [element_labels.get(action, "") for action in row.get("actions", [])]
+            fallback = next((label for label in labels if label), "")
+            if fallback:
+                for cell in row.get("cells", []):
+                    if not cell.get("text"):
+                        cell["text"] = fallback
     return Page(
         page_id=page_id, url=f"ax://{site}", site=site, title=raw.get("title", ""),
         viewport=[int(v) for v in raw["viewport"]], doc_size=[int(v) for v in raw["doc_size"]],
