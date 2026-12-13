@@ -56,17 +56,17 @@ INSTRUCTIONS = (
 
 _OMITTED = object()
 DESKTOP_INSTRUCTIONS = (
-    "Your first tool call must be open(<named native app>); open names only an application, never a file path, URL or document. Receipts are current and readback.value is authoritative; never snapshot, screenshot or OCR just to confirm returned state. If the target ref is already in a receipt, act on it directly; never screenshot merely to locate it. "
-    "Batch dependent act steps (1-16). Use refs from the latest receipt; replace=false appends/inserts in document text areas. After an Add/New click that opens a focused empty editor, a ref-less type step such as {'op':'type','text':'name'} can be batched immediately after it. For repeated arrows/keys use one key step with amount rather than many key steps. An existing item/list title field edits that object; use Add/New buttons or menu commands to create items. For item properties not exposed as controls, use context_menu on the item/row, then select_option on the submenu ref with values=[\"exact option\"]; do not expand first. "
-    "Type directly on a file/collection item ref to start inline rename/edit; do not press Enter first. submit=true commits it. After typing the final field of an inline collection editor, press Enter or use submit=true before done; never click blank space or nearby controls just to leave the editor. "
-    "document=backing file; ordinary save is enough. If a native editor or dialog remains open after Enter, commit it with Enter or its commit control before done. For canvas/file movement or drawing a shape/arrow use standalone drag={x,y,to_x,to_y} immediately after a fresh full-window screenshot; click_at only clicks. Screenshot only for visual layout/errors. Finish with done."
+    "First call open(<named native app>); open names only an application, never a file path, URL or document. Receipts are current and readback.value is authoritative: do not snapshot/screenshot/OCR to confirm state or locate a ref already returned. "
+    "Batch dependent act steps (1-16) using latest refs. replace=false appends in document text areas; replace=true already selects existing text, so do not send CMD+A first. After Add/New opens a focused empty editor, batch ref-less type {'op':'type','text':'name'} immediately. Use key amount for repeats. Existing item/list title fields edit that object; use Add/New or menu commands to create. For row properties use context_menu on the row, then select_option on the submenu ref with values=[\"exact option\"]; do not expand first. "
+    "Type directly on item refs to inline rename/edit; submit=true commits. After the final inline field press Enter/submit; never click blank space or nearby controls just to exit. document=backing file; ordinary Cmd+S is enough—do not batch extra Enter after it. If an editor/dialog remains, commit it before done. "
+    "For canvas/file movement or drawing shapes use drag={x,y,to_x,to_y} after a fresh full-window screenshot; click_at only clicks. Screenshot only for visual layout/errors. Finish with done."
 )
 
 DONE_DESCRIPTION = "Finish with result tagged exactly once: {'answered': value}, {'completed': true}, {'blocked': reason}, or {'not_found': reason}. Set check=true to self-check once."
 DONE_COMPAT_DESCRIPTION = "Finish with tagged result. Legacy answer/schema are accepted only for compatibility; non-null answer and result must not conflict."
 ACTION_DESCRIPTION = (
     "Run action or batch of 1-16. "
-    "Example actions=[{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"type\",\"ref\":\"R\",\"text\":\"x\",\"replace\":true},{\"op\":\"key\",\"chord\":\"ENTER\"}]. Use replace=false to append/insert text; do not send CMD+A before replace=true because replacement already selects existing text. Ref-less type/key use desktop focus after a dialog/window opens. Batches stop at first failure."
+    "Example actions=[{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"type\",\"ref\":\"R\",\"text\":\"x\",\"replace\":true},{\"op\":\"key\",\"chord\":\"ENTER\"}]. Use replace=false to append/insert text. Ref-less type/key use desktop focus after a dialog/window opens. Batches stop at first failure."
 )
 ACTION_OPERATIONS = [
     "click", "context_menu", "adjust", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",

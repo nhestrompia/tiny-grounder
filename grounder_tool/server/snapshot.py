@@ -290,6 +290,11 @@ def _slim_controls(state: SurfaceState, page: Page, limit: int = 4) -> list[dict
             seen_editable_frames.append((element.role, element.text, list(element.abs_box)))
         item = {"label": element.text, "ref": ref, "role": element.role}
         active = 0 if element.focused else (0.5 if element.active_region else 1)
+        if desktop and element.collection_row and element.role in {"textbox", "searchbox", "combobox"} and element.value in (None, ""):
+            # Empty per-row detail fields (Notes/Add Date/Add Location) are part of the active creation
+            # editor even when the native row itself does not expose AX focus geometry for them. They must
+            # outrank nearby completion/detail buttons, or agents commit the title before filling them.
+            active = min(active, 0.2)
         role_priority = priority.get(element.role, 2)
         if element.role in {"textbox", "searchbox", "combobox"} and not element.focused and element.text in row_editor_texts:
             role_priority += 3

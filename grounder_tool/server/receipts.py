@@ -327,11 +327,11 @@ def _desktop_control_with_state(state: SurfaceState, control: dict[str, Any]) ->
             item["operations"] = list(dict.fromkeys(edit_ops))
         if element.tag == "AXDateTimeArea":
             item["input_hint"] = "type the full date/time directly on this ref; do not click first"
-        elif element.tag == "AXTextArea" and element.context:
+        elif element.tag == "AXTextArea" and element.context and len(element.abs_box) == 4 and element.abs_box[2] >= 250:
             item["input_hint"] = "type directly on this document text area ref; do not use coordinates"
         if element.tag in {"AXTextArea", "AXTextField"} and any(separator in str(element.value or "") for separator in ("\n", "\u2028", "\u2029")):
             item["shortcut_hint"] = "macOS line ends: CMD+LEFT/RIGHT, add SHIFT to select; HOME/END are document ends"
-        if element.context and (element.tag == "AXTextArea" or (element.value not in (None, "") and element.text == str(element.value))):
+        if element.context and ((element.tag == "AXTextArea" and len(element.abs_box) == 4 and element.abs_box[2] >= 250) or (element.value not in (None, "") and element.text == str(element.value))):
             # Large native document areas and value-labelled inputs are ambiguous without their
             # surrounding window/form labels. Include the compact context only for those.
             item["parent"] = receipt_label(element.context, 72)
