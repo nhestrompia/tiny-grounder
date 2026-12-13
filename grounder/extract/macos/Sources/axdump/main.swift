@@ -1340,6 +1340,85 @@ func waitForControlText(_ element: AXUIElement, desired: String, timeout: TimeIn
     return false
 }
 
+func frameOverlapRatio(_ lhs: [Double], _ rhs: [Double]) -> Double {
+    guard lhs.count == 4, rhs.count == 4 else { return 0 }
+    let ix = max(0.0, min(lhs[0] + lhs[2], rhs[0] + rhs[2]) - max(lhs[0], rhs[0]))
+    let iy = max(0.0, min(lhs[1] + lhs[3], rhs[1] + rhs[3]) - max(lhs[1], rhs[1]))
+    let overlap = ix * iy
+    let smaller = min(lhs[2] * lhs[3], rhs[2] * rhs[3])
+    guard smaller > 0 else { return 0 }
+    return overlap / smaller
+}
+
+func findTextControlNear(_ root: AXUIElement, targetFrame: [Double], axRole: String, depth: Int = 0, visited: inout Set<AXKey>) -> AXUIElement? {
+    guard depth <= 12 else { return nil }
+    let key = AXKey(element: root)
+    guard visited.insert(key).inserted else { return nil }
+    let role = string(root, kAXRoleAttribute) ?? ""
+    if textInputRoles.contains(role), role == axRole, let candidateFrame = frame(root), frameOverlapRatio(candidateFrame, targetFrame) >= 0.55 {
+        return root
+    }
+    for child in children(root) {
+        if let match = findTextControlNear(child, targetFrame: targetFrame, axRole: axRole, depth: depth + 1, visited: &visited) {
+            return match
+        }
+    }
+    return nil
+}
+
+func findTextControlWithValue(_ root: AXUIElement, desired: String, depth: Int = 0, visited: inout Set<AXKey>) -> AXUIElement? {
+    guard depth <= 12 else { return nil }
+    let key = AXKey(element: root)
+    guard visited.insert(key).inserted else { return nil }
+    let role = string(root, kAXRoleAttribute) ?? ""
+    if textInputRoles.contains(role), displayedText(root) == desired { return root }
+    for child in children(root) {
+        if let match = findTextControlWithValue(child, desired: desired, depth: depth + 1, visited: &visited) {
+            return match
+        }
+    }
+    return nil
+}
+
+/// Verify text input even when a native document editor replaces or invalidates the pre-input AX object.
+/// LibreOffice does this after Select All + typing: the visible control keeps the same frame, but the old
+/// accessibility object can keep reading empty while keyboard delivery is still correct.
+func waitForControlTextWithRefresh(_ element: AXUIElement, desired: String, timeout: TimeInterval, window: AXUIElement, targetFrame: [Double]?, pid: pid_t) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    var firstMatch: Date?
+    var refreshedMatched = false
+    var nextRefreshSearch = Date()
+    let axRole = string(element, kAXRoleAttribute) ?? ""
+    while Date() < deadline {
+        var matched = displayedText(element) == desired || refreshedMatched
+        if !matched, Date() >= nextRefreshSearch {
+            // Reacquire the application window as well as the control: some native document editors
+            // invalidate the whole pre-edit window subtree while keeping the same visible window.
+            let freshWindow = pickWindow(AXUIElementCreateApplication(pid)) ?? window
+            var candidate: AXUIElement?
+            if let targetFrame {
+                var frameVisited = Set<AXKey>()
+                candidate = findTextControlNear(freshWindow, targetFrame: targetFrame, axRole: axRole, visited: &frameVisited)
+            }
+            if (candidate == nil || displayedText(candidate!) != desired), desired.count >= 8 {
+                var valueVisited = Set<AXKey>()
+                candidate = findTextControlWithValue(freshWindow, desired: desired, visited: &valueVisited) ?? candidate
+            }
+            refreshedMatched = candidate.flatMap { displayedText($0) } == desired
+            matched = matched || refreshedMatched
+            nextRefreshSearch = Date().addingTimeInterval(0.12)
+        }
+        if matched {
+            if let firstMatch, Date().timeIntervalSince(firstMatch) >= 0.15 { return true }
+            if firstMatch == nil { firstMatch = Date() }
+        } else {
+            firstMatch = nil
+        }
+        Thread.sleep(forTimeInterval: 0.04)
+    }
+    return false
+}
+
 func editingSessionActive(_ editor: AXUIElement, app: AXUIElement) -> Bool {
     guard let focused = focusedElement(app: app) else { return false }
     return CFEqual(focused, editor) || isElementWithin(focused, ancestor: editor)
@@ -1712,11 +1791,13 @@ func typeText(_ spec: ActionSpec, element: AXUIElement, app: AXUIElement, window
     if entry == .inlineCollectionEditor {
         return try typeInlineCollectionText(spec, element: element, container: containerInfo.rowOrCell ?? element, app: app, window: window, windowRect: windowRect, pid: pid)
     }
+    let targetFrameBeforeInput = frame(element)
+    let verificationTimeout = controlTextVerificationTimeout(typedLength: plan.typed.count)
     try keyboardTypeDesiredText(plan.typed, submit: false, pid: pid, selectExisting: plan.selectExisting)
-    let keyboardVerified = waitForControlText(element, desired: plan.desired, timeout: controlTextVerificationTimeout(typedLength: plan.typed.count))
+    let keyboardVerified = waitForControlTextWithRefresh(element, desired: plan.desired, timeout: verificationTimeout, window: window, targetFrame: targetFrameBeforeInput, pid: pid)
     let unchangedAfterUnicode = displayedText(element) == currentValue
     let canRetryPhysically = plan.selectExisting || unchangedAfterUnicode
-    let physicalVerified = !keyboardVerified && canRetryPhysically && keyboardTypePhysicalKeys(plan.typed, pid: pid, selectExisting: plan.selectExisting) && waitForControlText(element, desired: plan.desired, timeout: controlTextVerificationTimeout(typedLength: plan.typed.count))
+    let physicalVerified = !keyboardVerified && canRetryPhysically && keyboardTypePhysicalKeys(plan.typed, pid: pid, selectExisting: plan.selectExisting) && waitForControlTextWithRefresh(element, desired: plan.desired, timeout: verificationTimeout, window: window, targetFrame: targetFrameBeforeInput, pid: pid)
     let axVerified = !keyboardVerified && !physicalVerified && setControlTextWithAX(element, desired: plan.desired)
     guard keyboardVerified || physicalVerified || axVerified else {
         throw RequestError(message: "action_failed: the typed value did not persist in a fresh read after input", code: 6)
