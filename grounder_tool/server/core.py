@@ -65,7 +65,7 @@ from grounder_tool.server.waits import wait_until
 # axdump error codes thrown before the action is performed; they can never mean "outcome unknown".
 PRE_DISPATCH_FAILURE_CODES = {"stale_ref", "invalid_bounds", "disabled"}
 # Operations whose effect is a structural tree change; batch deferral is disabled for them.
-BATCH_STRUCTURE_MUTATING_OPS = {"expand", "menu", "select"}
+BATCH_STRUCTURE_MUTATING_OPS = {"expand", "menu", "select", "select_option", "context_menu"}
 
 class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     """Orchestrate adapter surfaces, revisions, actions, typed queries and terminal results."""
@@ -886,7 +886,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     ) -> tuple[Page | None, bool, dict[str, Any] | None]:
         try:
             target = next((element for element in before_page.elements if element.node_id == node), None) if node else None
-            menu_command = op == "menu" or (op == "click" and target is not None and target.role == "menuitem")
+            menu_item_command = op in {"click", "select", "select_option"} and target is not None and target.role == "menuitem"
+            menu_command = op == "menu" or menu_item_command
             desktop = state.adapter in {"ax", "uia"} or state.kind.startswith("desktop")
             creation_command = (
                 op == "click" and target is not None and target.role == "button"
@@ -901,10 +902,15 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             page = self._extract(state)
             if asynchronous_command and desktop:
                 # If that first read is byte-identical, the command's model mutation is still in flight
-                # (Font Book collection creation is the common native case). Poll briefly only in this
-                # ambiguous unchanged state; visible changes and failures return immediately.
+                # (Font Book collection creation is the common native case). Menu-item commands likewise
+                # keep polling while the transient menu is still open so the receipt observes the mutation
+                # after dismissal; visible settled changes and failures return immediately.
                 deadline = time.monotonic() + 0.7
-                while state.fingerprint == before_fingerprint and time.monotonic() < deadline:
+                while time.monotonic() < deadline:
+                    unchanged = state.fingerprint == before_fingerprint
+                    menu_still_open = menu_item_command and any(element.role == "menuitem" for element in page.elements)
+                    if not unchanged and not menu_still_open:
+                        break
                     time.sleep(0.1)
                     page = self._extract(state)
             return page, False, None
@@ -1073,11 +1079,17 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self._action_failures.pop(self._validation_failure_key(surface, revision, action), None)
         # Structure-mutating operations (opening menus, expanding disclosures, selecting rows) change the
         # tree later steps validate against, so they keep strict per-step extraction.
+        target = next((element for element in before_page.elements if element.node_id == node), None) if node else None
+        creation_command = (
+            spec["op"] == "click" and target is not None and target.role == "button"
+            and target.text.strip().casefold().startswith(("add ", "new ", "create "))
+        )
         defer_extract = (
             step is not None
             and outcome.get("window_changed") is False
             and outcome.get("window_open") is not False
             and spec["op"] not in BATCH_STRUCTURE_MUTATING_OPS
+            and not creation_command
         )
         if defer_extract:
             # Native batch dispatch has just validated the exact target and reported the bound window unchanged.
