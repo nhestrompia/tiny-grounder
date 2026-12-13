@@ -23,6 +23,12 @@ def receipt_label(label: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
 
 
+def receipt_value_text(value: Any, limit: int = 100) -> str:
+    """Bounded editable value with line boundaries intact; labels collapse whitespace, values must not."""
+    text = str(value).replace("\r\n", "\n").replace("\r", "\n").replace("\u2028", "\n").replace("\u2029", "\n")
+    return text if len(text) <= limit else text[:limit - 3].rstrip() + "..."
+
+
 def bounded_receipt_labels(labels: Iterable[str], count: int, characters: int) -> list[str]:
     out = []
     for label in labels:
@@ -279,7 +285,7 @@ def desktop_element_state(state: SurfaceState, element: Element, *, include_valu
         "label": receipt_label(element.text, 72),
     }
     if include_value and element.value not in (None, ""):
-        item["value"] = receipt_label(str(element.value), 100)
+        item["value"] = receipt_value_text(element.value, 100)
     for key in ("checked", "selected", "expanded"):
         value = getattr(element, key)
         if value is not None:
@@ -302,6 +308,10 @@ def _desktop_control_with_state(state: SurfaceState, control: dict[str, Any]) ->
             item["input_hint"] = "type the full date/time directly on this ref; do not click first"
         if element.tag in {"AXTextArea", "AXTextField"} and any(separator in str(element.value or "") for separator in ("\n", "\u2028", "\u2029")):
             item["shortcut_hint"] = "macOS line ends: CMD+LEFT/RIGHT, add SHIFT to select; HOME/END are document ends"
+        if element.value not in (None, "") and element.text == str(element.value) and element.context:
+            # A value-labelled native input (Calendar's date/time fields are the canonical case) is
+            # ambiguous without its surrounding form labels. Include the compact context only for those.
+            item["parent"] = receipt_label(element.context, 72)
         for key in ("value", "checked", "selected", "expanded"):
             value = getattr(element, key)
             if value not in (None, ""):
@@ -309,7 +319,7 @@ def _desktop_control_with_state(state: SurfaceState, control: dict[str, Any]) ->
                 # same string as label and value doubles receipt cost without adding state evidence.
                 if key == "value" and str(value) == element.text and len(str(value)) <= 72:
                     continue
-                item[key] = receipt_label(str(value), 100) if key == "value" else value
+                item[key] = receipt_value_text(value, 100) if key == "value" else value
     return _drop_empty(item)
 
 
@@ -368,9 +378,10 @@ def _desktop_element_change(state: SurfaceState, page: Page, entry: dict[str, An
         change = (entry.get("changes") or {}).get(field)
         if not isinstance(change, dict):
             continue
+        clip = (lambda item: receipt_value_text(item, 80)) if field == "value" else _clip_state_text
         changes[field] = _drop_empty({
-            "before": _clip_state_text(change.get("before")),
-            "after": _clip_state_text(change.get("after")),
+            "before": clip(change.get("before")),
+            "after": clip(change.get("after")),
         })
     if changes:
         item["changes"] = changes
@@ -517,6 +528,41 @@ def _copy_desktop_document(out: dict[str, Any], post: dict[str, Any]) -> None:
         out["document"] = document
 
 
+def desktop_slim_view_state(view: Any) -> dict[str, Any]:
+    """Keep meaningful native view controls; suppress numeric calendar-grid noise and exact duplicates."""
+    if not isinstance(view, dict):
+        return {}
+    out: dict[str, Any] = {}
+    for section in ("filters", "controls", "active_filters", "active_sort"):
+        items = view.get(section)
+        if not isinstance(items, list):
+            continue
+        kept = []
+        seen = set()
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            label = str(item.get("label") or item.get("value") or "").strip()
+            if not label or (len(label) <= 2 and label.isdigit()):
+                continue
+            key = (section, str(item.get("ref") or ""), label, str(item.get("value") or ""), item.get("active"))
+            if key in seen:
+                continue
+            seen.add(key)
+            kept.append(item)
+        if kept:
+            out[section] = kept[:5]
+    return out
+
+
+def apply_desktop_view_state(out: dict[str, Any]) -> None:
+    slim = desktop_slim_view_state(out.get("view_state"))
+    if slim:
+        out["view_state"] = slim
+    else:
+        out.pop("view_state", None)
+
+
 def enrich_desktop_open_receipt(out: dict[str, Any], data: dict[str, Any], state: SurfaceState, page: Page) -> dict[str, Any]:
     """Make a desktop open receipt sufficient for immediate deterministic action in ordinary windows."""
     post = data.get("post_state") or {}
@@ -535,6 +581,7 @@ def enrich_desktop_open_receipt(out: dict[str, Any], data: dict[str, Any], state
     collection_rows = ((out.get("collection") or {}).get("first_rows") or []) if isinstance(out.get("collection"), dict) else []
     if first and collection_rows and first.get("key") == collection_rows[0].get("key"):
         out.pop("first_relevant_row", None)
+    apply_desktop_view_state(out)
     out.update(desktop_focus_and_selection(state, page))
     out["hint"] = DESKTOP_ACT_HINT
     return _drop_empty(out)
@@ -546,9 +593,16 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
     _copy_desktop_document(out, post)
     form = data.get("form") if isinstance(data.get("form"), list) else []
     readback = compact_desktop_readback(data.get("readback"))
+    action = data.get("normalized_action") if isinstance(data.get("normalized_action"), dict) else data.get("action")
+    target = data.get("target") if isinstance(data.get("target"), dict) else {}
+    if isinstance(action, dict) and action.get("op") == "type" and not readback.get("value"):
+        target_element = next((item for item in page.elements if item.node_id == str(target.get("node_id") or "")), None)
+        if target_element is not None and target_element.value in (None, "") and target_element.text:
+            # Inline collection rename commits to the visible item label rather than an AX value. After a
+            # verified type, that label is the authoritative committed text and prevents a needless OCR pass.
+            readback["value"] = receipt_label(target_element.text, 100)
     if readback:
         out["readback"] = readback
-    target = data.get("target") if isinstance(data.get("target"), dict) else {}
     fresh_target = desktop_fresh_ref(state, page, str(target.get("node_id") or ""), str(target.get("ref") or ""))
     if fresh_target:
         out["target_fresh_ref"] = fresh_target
@@ -573,6 +627,7 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
         out["handles"] = handles
     elif post:
         out.pop("handles", None)
+    apply_desktop_view_state(out)
     action = out.get("action")
     if isinstance(action, dict):
         out["action"] = action.get("op")
@@ -675,5 +730,6 @@ def compact_desktop_batch_receipt(data: dict[str, Any], state: SurfaceState, pag
     handles = desktop_handles(state, post, form, exclude_handles=reported)
     if handles:
         out["handles"] = handles
+    apply_desktop_view_state(out)
     out["hint"] = DESKTOP_ACT_HINT
     return _drop_empty(out)

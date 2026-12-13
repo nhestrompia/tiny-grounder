@@ -995,3 +995,10 @@ def test_desktop_only_presurface_act_error_is_compact():
     assert "valid_options" not in json.dumps(error)
     assert len(json.dumps(error, separators=(",", ":"))) < 500
     core.close()
+
+
+def test_receipt_value_text_preserves_document_line_boundaries():
+    from grounder_tool.server.receipts import receipt_value_text
+
+    assert receipt_value_text("first line.\u2028second line.") == "first line.\nsecond line."
+    assert receipt_value_text("first\nsecond") == "first\nsecond"

@@ -256,12 +256,31 @@ def _slim_controls(state: SurfaceState, page: Page, limit: int = 4) -> list[dict
     if any(element.role == "menuitem" for element in page.elements):
         limit = max(limit, 12)
     candidates = []
+    seen_editable_frames = []
     for index, element in enumerate(page.elements):
         if element.role not in control_roles or element.enabled is False:
             continue
         ref = ref_for_element(state, element)
         if not ref:
             continue
+        if element.role in {"textbox", "searchbox", "combobox", "spinbutton"} and len(element.abs_box) == 4:
+            # Native date/time editors often expose both the AXDateTimeArea and its child text field as
+            # identical editable controls. They are one visible input; repeating both invites the agent
+            # to type the same value twice or misread the duplicate as a second field.
+            x, y, w, h = element.abs_box
+            duplicate = False
+            for prior_role, prior_text, prior_box in seen_editable_frames:
+                if prior_role != element.role or prior_text != element.text:
+                    continue
+                px, py, pw, ph = prior_box
+                ix, iy = max(0.0, min(x + w, px + pw) - max(x, px)), max(0.0, min(y + h, py + ph) - max(y, py))
+                overlap = ix * iy
+                if min(w * h, pw * ph) > 0 and overlap / min(w * h, pw * ph) >= 0.8:
+                    duplicate = True
+                    break
+            if duplicate:
+                continue
+            seen_editable_frames.append((element.role, element.text, list(element.abs_box)))
         item = {"label": element.text, "ref": ref, "role": element.role}
         active = 0 if element.focused or element.active_region else 1
         candidates.append((active, priority.get(element.role, 2), index, item))
@@ -281,6 +300,7 @@ def compact_post_state(
     edges = navigation_edges(page, state)
     names = semantic_collection_names(page)
     handles = {collection_id: handle for handle, collection_id in state.handles.items()}
+    desktop = state.adapter in {"ax", "uia"} or state.kind.startswith("desktop")
     before_keys = set()
     if before is not None:
         before_names = semantic_collection_names(before)
@@ -306,9 +326,10 @@ def compact_post_state(
             first_rows = collection_row_previews(state, page, collection, 2)
             if first_rows:
                 item["first_rows"] = first_rows
-        if len(collections) < max_collections:
-            collections.append(item)
         key = (collection.id, canonical_label(names.get(collection.id, collection.label)))
+        unchanged_desktop_collection = desktop and before is not None and key in before_keys
+        if len(collections) < max_collections and not unchanged_desktop_collection:
+            collections.append(item)
         if before is not None and key not in before_keys and len(newly_visible) < max_collections:
             newly_visible.append(item)
     active_filters, active_sort = active_view_state(page)
@@ -316,7 +337,7 @@ def compact_post_state(
     canonical = canonical_navigation_hint(page, state)
     navigation = [{key: value for key, value in {"label": edge.label, "ref": edge.ref, "kind": edge.kind, "selected": edge.selected if edge.selected is True else None}.items() if value not in (None, "", [], {})} for edge in edges[:6] if edge.ref]
     controls = _slim_controls(state, page, max_controls)
-    if before is not None and (state.adapter in {"ax", "uia"} or state.kind.startswith("desktop")):
+    if before is not None and desktop:
         # Desktop refs remain rebindable across revisions when their visible identity is unchanged.
         # Repeating every unchanged toolbar/control in each action receipt is pure token cost; keep only
         # controls/new navigation whose identity or exposed state actually changed. Web receipts are unchanged.
