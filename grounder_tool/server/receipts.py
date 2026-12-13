@@ -310,6 +310,8 @@ def desktop_element_state(state: SurfaceState, element: Element, *, include_valu
         operations.append("context_menu")
     if operations:
         item["operations"] = list(dict.fromkeys(operations))
+        if "type" in item["operations"] and not element.focused:
+            item["example"] = {"op": "type", "ref": item.get("ref"), "text": "<new item name>", "replace": True, "submit": True}
     for key in ("checked", "selected", "expanded"):
         value = getattr(element, key)
         if value is not None:
