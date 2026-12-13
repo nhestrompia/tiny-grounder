@@ -309,7 +309,7 @@ def build_mcp(
         effective = actions if actions is not None else action
         return invoke("act", core.act, args, effective, detail)
 
-    def screenshot(surface: str | None = None, ref: str | None = None, max_side: int = 1280):
+    def screenshot(surface: str | None = None, ref: str | None = None, max_side: int = 1024):
         args = {"surface": surface, "ref": ref, "max_side": max_side}
 
         def capture():
