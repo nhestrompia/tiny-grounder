@@ -940,7 +940,7 @@ def test_desktop_creation_receipt_suggests_multi_field_inline_batch():
     assert [action["op"] for action in batch["actions"]] == ["type", "type", "type", "key"]
     assert batch["actions"][0]["text"] == "<new item title>"
     assert batch["actions"][1]["text"] == "<notes>"
-    assert batch["omit_unneeded_type_steps"] is True
+    assert "remove type actions" in batch["omit_unneeded_type_steps"]
     assert batch["actions"][-1] == {"op": "key", "chord": "ENTER"}
     assert "Quickly find" not in str(batch)
 

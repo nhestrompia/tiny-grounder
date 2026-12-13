@@ -634,7 +634,7 @@ def desktop_inline_creation_batch(state: SurfaceState, page: Page) -> dict[str, 
         actions.append({"op": "key", "chord": "ENTER"})
     out: dict[str, Any] = {"actions": actions}
     if len(actions) > 2:
-        out["omit_unneeded_type_steps"] = True
+        out["omit_unneeded_type_steps"] = "remove type actions for details the goal does not mention; keep ENTER last"
     return out
 
 
@@ -720,6 +720,19 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
     out.pop("detail", None)
     inline_batch = desktop_inline_creation_batch(state, page) or desktop_inline_commit_batch(page)
     if inline_batch:
+        # Inline creation/editing receipts are decision points: the focused editor and copyable next batch
+        # are the evidence. Row-count and sidebar-selection repetition only buries that batch and invites
+        # confirmation screenshots.
+        out.pop("collections", None)
+        out.pop("selected", None)
+        control_refs = {str(item.get("ref") or "") for item in ((out.get("handles") or {}).get("controls") or [])}
+        if control_refs and isinstance(out.get("state_changes"), list):
+            out["state_changes"] = [
+                item for item in out["state_changes"]
+                if not (item.get("type") == "element_added" and str(item.get("ref") or "") in control_refs)
+            ]
+            if not out["state_changes"]:
+                out.pop("state_changes", None)
         out["next_call"] = inline_batch
     out["hint"] = DESKTOP_ACT_HINT
     return _drop_empty(out)
