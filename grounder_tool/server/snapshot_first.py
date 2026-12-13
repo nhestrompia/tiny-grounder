@@ -34,6 +34,9 @@ from grounder_tool.server.semantic import (
     semantic_collection_names,
 )
 from grounder_tool.server.snapshot import DEFAULT_SNAPSHOT_BUDGET, collection_row_previews, collection_snapshot, compact_post_state, snapshot_data
+
+# Larger default projection for native desktop windows; see GrounderCore.snapshot.
+DEFAULT_DESKTOP_SNAPSHOT_BUDGET = 1200
 from grounder_tool.server.sql_collection import resolve_sql_collection
 from grounder_tool.server.sql_translate import needs_sql_translation, translate_plan_to_sql
 from grounder_tool.server.static_population import DEFAULT_POPULATION_TIME_BUDGET_SECONDS
@@ -172,7 +175,13 @@ class SnapshotOperationsMixin:
             state = self._resolve_surface(surface)
             page = self._extract(state)
             adapter = self._adapter(state)
-            data = snapshot_data(state, page, text=text, root=root, budget=budget, view_service=self.views, capabilities=adapter.capabilities, redact=self.safety.redact)
+            # Desktop windows pack far more actionable controls into one screen than a web page fold;
+            # at the web-oriented default the digit pad of a calculator was truncated away entirely and
+            # agents burned extra turns fishing with find. Explicit budgets always win, web stays unchanged.
+            effective_budget = budget
+            if budget == DEFAULT_SNAPSHOT_BUDGET and isinstance(adapter, DesktopAdapter):
+                effective_budget = DEFAULT_DESKTOP_SNAPSHOT_BUDGET
+            data = snapshot_data(state, page, text=text, root=root, budget=effective_budget, view_service=self.views, capabilities=adapter.capabilities, redact=self.safety.redact)
             if adapter.capabilities.get("open_window"):
                 surfaces = self._sync_surfaces()
                 if len(surfaces) > 1:

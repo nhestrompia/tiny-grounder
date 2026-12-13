@@ -492,3 +492,41 @@ def test_uia_extraction_marks_titlebar_descendants_chrome() -> None:
     by_text = {element.text: element for element in page.elements}
     assert by_text["Close App"].chrome is True
     assert by_text["Save"].chrome is False
+
+
+def test_desktop_snapshot_default_budget_is_larger_and_explicit_budget_wins() -> None:
+    from grounder_tool.server.adapter import DesktopAdapter
+    from grounder_tool.server.core import GrounderCore
+
+    class FakeDesktop(DesktopAdapter):
+        name = "uia"
+        capabilities = {"extract": True, "surfaces": True}
+
+        def surfaces(self):
+            return [{"id": "uia-1", "title": "Calc", "adapter": "uia", "active": True}]
+
+        def list_surfaces(self):
+            return self.surfaces()
+
+        def snapshot(self, surface):
+            elements = [Element(id=i, role="button", text=f"B{i}", node_id=f"n{i}") for i in range(80)]
+            return Page(
+                page_id="uia-1", url="uia://Calc", site="Calc", title="Calc",
+                viewport=[400, 600], doc_size=[400, 600], elements=elements,
+            )
+
+        def act(self, *args, **kwargs):
+            return {}
+
+        def crop_bounds(self, *args, **kwargs):
+            return None
+
+        def open_target(self, *args, **kwargs):
+            return {}
+
+        def close(self):
+            pass
+
+    core = GrounderCore([FakeDesktop()])
+    assert core.snapshot("uia-1")["data"]["budget"]["requested"] == 1200
+    assert core.snapshot("uia-1", budget=300)["data"]["budget"]["requested"] == 300
