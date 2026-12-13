@@ -80,6 +80,58 @@ def is_listview_class(class_name: str) -> bool:
     return "syslistview32" in class_name.casefold()
 
 
+def _bind_winapi(user32: Any, kernel32: Any) -> None:
+    """Declare 64-bit-correct signatures on the Win32 calls this module uses.
+
+    ctypes defaults every undeclared argument and return value to 32-bit c_int, which truncates
+    pointers on 64-bit Windows: remote buffer addresses, process handles and message lparams all
+    silently lose their high bits. Binding once here is what makes cross-process reads work at all
+    on ARM64/x64; the declarations are idempotent because ctypes attribute assignment just replaces
+    the same slots.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    c_ulonglong_p = ctypes.POINTER(ctypes.c_size_t)
+    user32.SendMessageTimeoutW.restype = wintypes.BOOL
+    user32.SendMessageTimeoutW.argtypes = [
+        wintypes.HWND, wintypes.UINT, ctypes.c_size_t, ctypes.c_size_t, wintypes.UINT, wintypes.UINT, c_ulonglong_p,
+    ]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.VirtualAllocEx.restype = ctypes.c_void_p
+    kernel32.VirtualAllocEx.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, wintypes.DWORD, wintypes.DWORD]
+    kernel32.WriteProcessMemory.restype = wintypes.BOOL
+    kernel32.WriteProcessMemory.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+    kernel32.ReadProcessMemory.restype = wintypes.BOOL
+    kernel32.ReadProcessMemory.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+    kernel32.VirtualFreeEx.restype = wintypes.BOOL
+    kernel32.VirtualFreeEx.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, wintypes.DWORD]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+
+
+def send_message_result(user32: Any, hwnd: int, message: int, wparam: int, lparam: int, timeout_ms: int) -> int | None:
+    """SendMessageTimeoutW returning the message result, or None when the send itself failed.
+
+    The WINAPI function returns a BOOL success flag; the receiver's LRESULT answer is written to the
+    final out-parameter. Reading the BOOL as the answer is the classic misuse that makes every count
+    look like 1, so all callers go through this helper.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    result = ctypes.c_size_t(0)
+    ok = user32.SendMessageTimeoutW(
+        wintypes.HWND(hwnd), int(message), int(wparam), int(lparam), SMTO_ABORTIFHUNG, int(timeout_ms), ctypes.byref(result)
+    )
+    if not ok:
+        return None
+    return int(result.value)
+
+
 def read_listview_rows(hwnd: int, *, max_rows: int = 5000, per_message_ms: int = 150) -> dict[str, Any] | None:
     """Read every row of one SysListView32 directly. Windows-only; None on any failure.
 
@@ -92,6 +144,7 @@ def read_listview_rows(hwnd: int, *, max_rows: int = 5000, per_message_ms: int =
         return None
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
+    _bind_winapi(user32, kernel32)
     pid = wintypes.DWORD(0)
     if not user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid)):
         return None
@@ -101,10 +154,14 @@ def read_listview_rows(hwnd: int, *, max_rows: int = 5000, per_message_ms: int =
         return None
     remote = None
     try:
-        count = int(user32.SendMessageTimeoutW(wintypes.HWND(hwnd), LVM_GETITEMCOUNT, 0, 0, SMTO_ABORTIFHUNG, per_message_ms, None))
+        count_result = send_message_result(user32, hwnd, LVM_GETITEMCOUNT, 0, 0, per_message_ms)
+        if count_result is None:
+            return None
+        count = count_result
         if count <= 0 or count > max_rows:
             return None
         remote = kernel32.VirtualAllocEx(process, None, STRUCT_SIZE + TEXT_BYTES, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE)
+        remote = int(remote) if remote else 0
         if not remote:
             return None
         text_ptr = int(remote) + STRUCT_SIZE
@@ -119,10 +176,8 @@ def read_listview_rows(hwnd: int, *, max_rows: int = 5000, per_message_ms: int =
             kernel32.WriteProcessMemory(process, text_ptr, zero, len(zero), ctypes.byref(written))
             if not kernel32.WriteProcessMemory(process, int(remote), bytes(struct_buf), STRUCT_SIZE, ctypes.byref(written)):
                 return ""
-            sent = user32.SendMessageTimeoutW(
-                wintypes.HWND(hwnd), LVM_GETITEMTEXTW, item, int(remote), SMTO_ABORTIFHUNG, per_message_ms, None
-            )
-            if not sent:
+            sent = send_message_result(user32, hwnd, LVM_GETITEMTEXTW, item, int(remote), per_message_ms)
+            if sent is None:
                 return ""
             raw = ctypes.create_string_buffer(TEXT_BYTES)
             if not kernel32.ReadProcessMemory(process, text_ptr, raw, TEXT_BYTES, ctypes.byref(read_len)):
@@ -149,10 +204,13 @@ def _read_columns(user32: Any, kernel32: Any, process: Any, hwnd: int, remote: A
     from ctypes import wintypes
 
     try:
-        header = user32.SendMessageTimeoutW(wintypes.HWND(hwnd), LVM_GETHEADER, 0, 0, SMTO_ABORTIFHUNG, per_message_ms, None)
+        header = send_message_result(user32, hwnd, LVM_GETHEADER, 0, 0, per_message_ms)
         if not header:
             return []
-        count = int(user32.SendMessageTimeoutW(wintypes.HWND(header), HDM_GETITEMCOUNT, 0, 0, SMTO_ABORTIFHUNG, per_message_ms, None))
+        count_result = send_message_result(user32, header, HDM_GETITEMCOUNT, 0, 0, per_message_ms)
+        if count_result is None:
+            return []
+        count = count_result
         if count <= 0 or count > 40:
             return []
         written = ctypes.c_size_t(0)
@@ -162,10 +220,8 @@ def _read_columns(user32: Any, kernel32: Any, process: Any, hwnd: int, remote: A
             pack_hditem(struct_buf, HDITEM_TEXT, text_ptr)
             kernel32.WriteProcessMemory(process, text_ptr, b"\x00" * 4, 4, ctypes.byref(written))
             kernel32.WriteProcessMemory(process, int(remote), bytes(struct_buf), STRUCT_SIZE, ctypes.byref(written))
-            sent = user32.SendMessageTimeoutW(
-                wintypes.HWND(header), HDM_GETITEMW, index, int(remote), SMTO_ABORTIFHUNG, per_message_ms, None
-            )
-            if not sent:
+            sent = send_message_result(user32, header, HDM_GETITEMW, index, int(remote), per_message_ms)
+            if sent is None:
                 labels.append("")
                 continue
             raw = ctypes.create_string_buffer(TEXT_BYTES)
