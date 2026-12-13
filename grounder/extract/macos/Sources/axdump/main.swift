@@ -13,7 +13,7 @@ struct ActionSpec {
     var amount = 0
     var node = ""
     var text = ""
-    var replace = true
+    var replace: Bool?
     var submit = false
     var values: [String] = []
     var checked: Bool?
@@ -1333,8 +1333,18 @@ func setControlTextWithAX(_ element: AXUIElement, desired: String) -> Bool {
     return waitForControlText(element, desired: desired, timeout: 0.5)
 }
 
-func desiredText(for spec: ActionSpec, currentValue: String?) -> String {
-    spec.replace ? spec.text : (currentValue ?? "") + spec.text
+func documentLikeTextElement(_ element: AXUIElement) -> Bool {
+    let role = string(element, kAXRoleAttribute) ?? ""
+    if role == "AXTextArea" { return true }
+    if let elementFrame = frame(element), elementFrame.count == 4, elementFrame[3] >= 80 { return true }
+    return (valueString(element, kAXValueAttribute) ?? "").contains("\n")
+}
+
+func desiredText(for spec: ActionSpec, currentValue: String?, element: AXUIElement) -> String {
+    // Replacement is explicit. In document-sized text areas an unqualified type means ordinary insertion
+    // at the caret; in one-line controls it keeps the established form-filling replacement behavior.
+    let replace = spec.replace ?? !documentLikeTextElement(element)
+    return replace ? spec.text : (currentValue ?? "") + spec.text
 }
 
 func typeInlineCollectionText(_ spec: ActionSpec, element: AXUIElement, container: AXUIElement, app: AXUIElement, pid: pid_t) throws -> String {
@@ -1354,7 +1364,7 @@ func typeInlineCollectionText(_ spec: ActionSpec, element: AXUIElement, containe
         throw RequestError(message: "not_actionable: the row edit gesture did not create an editable text session", code: 6)
     }
     let currentValue = valueString(editor, kAXValueAttribute)
-    let desired = desiredText(for: spec, currentValue: currentValue)
+    let desired = desiredText(for: spec, currentValue: currentValue, element: editor)
     try keyboardTypeDesiredText(desired, submit: spec.submit, pid: pid)
     if spec.submit {
         let exited = waitForEditingSessionExit(editor, app: app)
@@ -1391,7 +1401,7 @@ func typeFocusedText(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, 
         if waitForActiveTextEditing(focused, app: app) { break }
         Thread.sleep(forTimeInterval: 0.12)
     }
-    let desired = desiredText(for: spec, currentValue: valueString(focused, kAXValueAttribute))
+    let desired = desiredText(for: spec, currentValue: valueString(focused, kAXValueAttribute), element: focused)
     try keyboardTypeDesiredText(desired, submit: false, pid: pid)
     let keyboardVerified = waitForControlText(focused, desired: desired, timeout: 0.8)
     let physicalVerified = !keyboardVerified && keyboardTypePhysicalKeys(desired, pid: pid) && waitForControlText(focused, desired: desired, timeout: 0.8)
@@ -1458,7 +1468,7 @@ func typeText(_ spec: ActionSpec, element: AXUIElement, app: AXUIElement, window
     if entry == .inlineCollectionEditor, let container = containerInfo.rowOrCell {
         return try typeInlineCollectionText(spec, element: element, container: container, app: app, pid: pid)
     }
-    let desired = desiredText(for: spec, currentValue: valueString(element, kAXValueAttribute))
+    let desired = desiredText(for: spec, currentValue: valueString(element, kAXValueAttribute), element: element)
     try keyboardTypeDesiredText(desired, submit: false, pid: pid)
     let keyboardVerified = waitForControlText(element, desired: desired, timeout: 0.8)
     let physicalVerified = !keyboardVerified && keyboardTypePhysicalKeys(desired, pid: pid) && waitForControlText(element, desired: desired, timeout: 0.8)

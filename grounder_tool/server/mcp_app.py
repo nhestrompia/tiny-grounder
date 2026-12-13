@@ -59,7 +59,7 @@ DONE_DESCRIPTION = "Finish with result tagged exactly once: {'answered': value},
 DONE_COMPAT_DESCRIPTION = "Finish with tagged result. Legacy answer/schema are accepted only for compatibility; non-null answer and result must not conflict."
 ACTION_DESCRIPTION = (
     "Run action or batch of 1-16; prefer batch for dependent steps. "
-    "Example actions=[{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"type\",\"text\":\"x\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]; ref-less type/key use desktop focus. Batches stop at first failure."
+    "Example actions=[{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"type\",\"ref\":\"R\",\"text\":\"x\",\"replace\":true},{\"op\":\"key\",\"chord\":\"ENTER\"}]. Use replace=false to append/insert text. After a desktop dialog/window opens, ref-less type/key use its focus. Batches stop at first failure."
 )
 ACTION_OPERATIONS = [
     "click", "context_menu", "adjust", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",

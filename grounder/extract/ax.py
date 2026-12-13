@@ -123,11 +123,10 @@ def ax_action_arguments(
     if isinstance(bounds, (list, tuple)) and len(bounds) == 4:
         args.extend(["--expected-bounds", ",".join(f"{float(v):.3f}" for v in bounds)])
     if op == "type":
-        args.extend([
-            "--text", str(action.get("text", "")),
-            "--replace", "true" if action.get("replace", True) else "false",
-            "--submit", "true" if action.get("submit") else "false",
-        ])
+        args.extend(["--text", str(action.get("text", ""))])
+        if "replace" in action:
+            args.extend(["--replace", "true" if action.get("replace") else "false"])
+        args.extend(["--submit", "true" if action.get("submit") else "false"])
     elif op == "adjust":
         args.extend(["--amount", str(int(action.get("amount", 0)))])
     elif op == "select_option":
