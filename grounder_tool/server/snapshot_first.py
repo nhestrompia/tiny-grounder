@@ -391,7 +391,8 @@ class SnapshotOperationsMixin:
             if data_rows is not None:
                 chosen = data_rows
         summary = collection_snapshot(state, page, chosen, names[chosen.id])
-        preview_count = 6 if (chosen.coverage or {}).get("complete") is True and len(chosen.rows) <= 6 else 2
+        desktop = state.adapter in {"ax", "uia"} or state.kind.startswith("desktop")
+        preview_count = 2 if desktop else (6 if (chosen.coverage or {}).get("complete") is True and len(chosen.rows) <= 6 else 2)
         first_rows = collection_row_previews(state, page, chosen, preview_count)
         if first_rows:
             summary["first_rows"] = first_rows

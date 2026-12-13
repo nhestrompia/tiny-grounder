@@ -294,7 +294,7 @@ def desktop_element_state(state: SurfaceState, element: Element, *, include_valu
         if element.collection_row:
             item["editing"] = True
     operations = []
-    if element.collection_row and (element.selected is True or element.focused or element.active_region):
+    if element.collection_row and element.role != "menuitem" and (element.selected is True or element.focused or element.active_region):
         operations = [op for op in semantic_operations(element) if op in {"type", "click"}]
         operations.append("context_menu")
     if operations:
@@ -318,7 +318,7 @@ def _desktop_control_with_state(state: SurfaceState, control: dict[str, Any]) ->
             edit_ops = ["select_option"] if element.submenu else ["click"]
         else:
             edit_ops = [op for op in semantic_operations(element) if op in {"type", "select_option", "set_checked", "select", "expand", "adjust"}]
-        if element.collection_row and (element.selected is True or element.focused or element.active_region):
+        if element.collection_row and element.role != "menuitem" and (element.selected is True or element.focused or element.active_region):
             edit_ops.append("context_menu")
         if edit_ops:
             item["operations"] = list(dict.fromkeys(edit_ops))
