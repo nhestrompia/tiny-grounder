@@ -87,6 +87,7 @@ UIA_CAPABILITY_NOTES: dict[str, str] = {
     "modal_ownership": "UIA modal ownership is not normalised yet",
 }
 
+UIA_PUNCTUATION_KEYS = set(",./;'[]-`=") | {"\\"}
 UIA_KEY_MODIFIERS = {
     "CTRL": "^",
     "CONTROL": "^",
@@ -146,6 +147,11 @@ def uia_key_sequence(chord: str) -> str:
             continue
         if len(token) == 1 and token.isascii() and token.isalnum():
             key_parts.append(token.lower())
+        elif len(token) == 1 and token in UIA_PUNCTUATION_KEYS:
+            # Punctuation keys (Ctrl+, or Ctrl+. are real application shortcuts, and zoom chords end in
+            # '-'/'=') type as bare literals; type_keys control characters stay unsupported because a
+            # bare '+', '^', '%', '~', '(', ')' or brace would be read as syntax instead of a keypress.
+            key_parts.append(token)
         elif token in UIA_NAMED_KEYS:
             key_parts.append(UIA_NAMED_KEYS[token])
         else:
