@@ -1125,9 +1125,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             spec["op"] == "click" and target is not None and target.role == "button"
             and (target.text.strip().casefold() in {"add", "new", "create", "+"} or target.text.strip().casefold().startswith(("add ", "new ", "create ")))
         )
+        non_submitting_text_input = spec["op"] in {"type", "fill"} and not spec.get("submit")
         defer_extract = (
             step is not None
-            and outcome.get("window_changed") is False
+            and (outcome.get("window_changed") is False or non_submitting_text_input)
             and outcome.get("window_open") is not False
             and spec["op"] not in BATCH_STRUCTURE_MUTATING_OPS
             and not creation_command
