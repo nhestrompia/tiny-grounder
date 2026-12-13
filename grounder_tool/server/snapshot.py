@@ -265,7 +265,7 @@ def _slim_controls(state: SurfaceState, page: Page, limit: int = 4) -> list[dict
     for index, element in enumerate(page.elements):
         if element.role not in control_roles or element.enabled is False:
             continue
-        if desktop and element.collection_row and element.role in {"textbox", "searchbox", "combobox"} and not element.focused:
+        if desktop and element.collection_row and element.role in {"textbox", "searchbox", "combobox"} and not element.focused and element.value not in (None, ""):
             continue
         ref = ref_for_element(state, element)
         if not ref:

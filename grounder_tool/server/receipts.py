@@ -316,6 +316,8 @@ def _desktop_control_with_state(state: SurfaceState, control: dict[str, Any]) ->
     if element is not None:
         if element.role == "menuitem":
             edit_ops = ["select_option"] if element.submenu else ["click"]
+            if element.submenu:
+                item["example"] = {"op": "select_option", "ref": item.get("ref"), "values": ["<option>"]}
         else:
             edit_ops = [op for op in semantic_operations(element) if op in {"type", "select_option", "set_checked", "select", "expand", "adjust"}]
         if element.collection_row and element.role != "menuitem" and (element.selected is True or element.focused or element.active_region):

@@ -865,6 +865,7 @@ def test_desktop_menuitems_are_executable_compact_handles():
     handles = desktop_handles(state, {"controls": compact_controls}, control_limit=4)
     assert len(handles["controls"]) == 9
     assert handles["controls"][0]["operations"] == ["select_option"]
+    assert handles["controls"][0]["example"]["op"] == "select_option"
 
 
 def test_unfocused_collection_row_editors_are_not_primary_controls():
@@ -876,7 +877,7 @@ def test_unfocused_collection_row_editors_are_not_primary_controls():
     page = Page(
         "p", "ax://test", "test", "Test", [800, 600], [800, 600],
         [
-            Element(0, "textbox", "Existing List", node_id="ax1", collection_row=True),
+            Element(0, "textbox", "Existing List", node_id="ax1", collection_row=True, value="Existing List"),
             Element(1, "button", "Add Reminder", node_id="ax2"),
             Element(2, "textbox", "New item", node_id="ax3", collection_row=True, focused=True),
         ],
