@@ -448,3 +448,47 @@ def test_desktop_tabs_survive_compact_budget_with_active_form_controls():
     data = snapshot_data(SurfaceState("uia-tabs", "uia", "desktop.window", revision=1), page, budget=500)
     labels = {item.get("label") for item in data.get("navigation", [])}
     assert {"General", "Advanced"} <= labels
+
+
+def test_window_chrome_controls_sort_behind_task_controls() -> None:
+    elements = [
+        _element(0, "button", "Minimize Calculator", chrome=True),
+        _element(1, "button", "Maximize Calculator", chrome=True),
+        _element(2, "button", "Close Calculator", chrome=True),
+        *(_element(index, "button", f"Digit {index}") for index in range(3, 15)),
+    ]
+    page = Page(
+        page_id="uia-1", url="uia://Calculator", site="Calculator", title="Calculator",
+        viewport=[400, 600], doc_size=[400, 600], elements=elements,
+    )
+    state = SurfaceState("uia-1", "", "")
+    commit_page(state, page)
+    data = snapshot_data(state, page, budget=500)
+    labels = [control.get("label") for control in data.get("other_controls", [])]
+    assert labels[0] == "Digit 3"
+    assert labels[-3:] == ["Minimize Calculator", "Maximize Calculator", "Close Calculator"]
+
+
+def test_uia_extraction_marks_titlebar_descendants_chrome() -> None:
+    tree = {
+        "window": {
+            "control_type": "window",
+            "name": "App",
+            "rect": [0, 0, 400, 600],
+            "children": [
+                {
+                    "control_type": "titlebar",
+                    "name": "",
+                    "children": [
+                        {"control_type": "button", "name": "Close App", "rect": [380, 0, 20, 20]},
+                    ],
+                },
+                {"control_type": "button", "name": "Save", "rect": [10, 100, 60, 30]},
+            ],
+        },
+        "title": "App",
+    }
+    page = page_from_tree(tree, page_id="uia-1", site="App")
+    by_text = {element.text: element for element in page.elements}
+    assert by_text["Close App"].chrome is True
+    assert by_text["Save"].chrome is False

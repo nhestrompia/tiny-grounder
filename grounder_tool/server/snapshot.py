@@ -38,6 +38,9 @@ from grounder_tool.server.serialization import jsonable
 from grounder_tool.views import TOKEN_CHARS, est_tokens
 
 DEFAULT_SNAPSHOT_BUDGET = 500
+# Sort window chrome (title-bar controls) behind every real control at equal relevance: the elements
+# remain visible when budget allows, but never crowd task content out of the projection.
+CHROME_ORDER_PENALTY = 100_000
 
 
 def _field_specs(collection: Collection) -> list[ColumnSpec]:
@@ -589,6 +592,8 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         score = element_scores.get(edge.element_id, Relevance()) if backing is not None and backing.text == edge.label else edge_score_by_index.get(edge_index, Relevance())
         attention = _attention(backing) + (2 if edge.kind == "tab" else 0)
         current = _current_signal(backing, edge.kind)
+        if backing is not None and getattr(backing, "chrome", False):
+            order += CHROME_ORDER_PENALTY
         candidate = _Candidate(
             _priority(score.tier, score.bm25, attention, 1, current, order, 1),
             'navigation',
@@ -612,6 +617,8 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
             },
             element,
         )
+        if getattr(element, "chrome", False):
+            order += CHROME_ORDER_PENALTY
         candidate = _Candidate(
             _priority(score.tier, score.bm25, _attention(element), int(bool(element.enabled)), _current_signal(element), order, 2),
             'other_controls',

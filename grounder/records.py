@@ -63,6 +63,9 @@ class Element:
     # The active region is the focus group, visible dialog, or menu containing this element.
     active_region: bool = False
     current: bool = False
+    # Window-chrome element (title-bar system menu and min/max/close buttons): real controls, but
+    # rarely task-relevant, so ranking deprioritizes them without hiding them.
+    chrome: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -122,6 +125,7 @@ def validate_element(d: dict[str, Any]) -> Element:
     el.focused = bool(el.focused)
     el.active_region = bool(el.active_region)
     el.current = bool(el.current)
+    el.chrome = bool(el.chrome)
     return el
 
 

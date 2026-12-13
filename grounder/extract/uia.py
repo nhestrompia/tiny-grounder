@@ -253,6 +253,7 @@ def _flatten_tree(root: dict[str, Any], window: list[float]) -> tuple[list[Eleme
         active = active or node is focus_region or (not offscreen and (ctype == "menu" or _is_dialog(node)))
         role = CONTROL_ROLES.get(ctype, "unknown")
         name = _name(node) or str(_value(node) or "")
+        in_titlebar = any(_ctype(ancestor) == "titlebar" for ancestor in ancestors)
         if is_included_uia_node(node):
             node_id = uia_element_node_id(node, path, used_ids)
             rect = _rect(node, [0, 0, 0, 0])
@@ -285,6 +286,7 @@ def _flatten_tree(root: dict[str, Any], window: list[float]) -> tuple[list[Eleme
                 "node_id": node_id,
                 "focused": bool(node.get("focused")),
                 "active_region": active,
+                "chrome": in_titlebar,
             })
             object_to_element[id(node)] = element.id
             elements.append(element)
