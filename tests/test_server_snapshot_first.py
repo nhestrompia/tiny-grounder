@@ -884,6 +884,46 @@ def test_desktop_batch_type_without_ref_dispatches_to_the_focused_native_element
     core.close()
 
 
+
+
+def test_desktop_batch_submit_keeps_focus_offers_enclosing_editor_commit():
+    from grounder_tool.server.receipts import compact_desktop_batch_receipt
+
+    field = Element(
+        id=0,
+        node_id="ax0",
+        role="textbox",
+        text="2026-12-14 15:00:00",
+        tag="AXTextField",
+        abs_box=[100.0, 100.0, 160.0, 22.0],
+        value="2026-12-14 15:00:00",
+        focused=True,
+    )
+    page = Page(
+        page_id="ax-calendar",
+        url="ax://calendar",
+        site="calendar",
+        title="Calendar",
+        viewport=[900, 600],
+        doc_size=[900, 600],
+        elements=[field],
+    )
+    state = SurfaceState("ax-calendar", "ax", "desktop.window")
+    commit_page(state, page)
+    data = {
+        "status": "completed",
+        "steps": [{"index": 0, "status": "settled", "action": "type", "submit": True}],
+        "record_diff": None,
+    }
+
+    out = compact_desktop_batch_receipt(data, state, page, {})
+
+    assert out["next_call"] == {
+        "actions": [{"op": "key", "chord": "ENTER"}],
+        "reason": "requested submit left the field editing; press ENTER again to commit the enclosing editor",
+    }
+
+
 def test_uia_fixture_json_exposes_tree_navigation_and_semantic_collections_to_snapshot_model():
     raw = json.loads(Path("tests/fixtures/uia/tree_view.json").read_text())
     page = page_from_tree(raw, page_id="uia-tree", site="fixture")

@@ -686,8 +686,12 @@ def desktop_uncommitted_submit_batch(data: dict[str, Any], page: Page) -> dict[s
     """One extra commit when a requested submit leaves the same small native field focused."""
     normalized = data.get("normalized_action") or {}
     raw_actions = normalized.get("actions") if isinstance(normalized.get("actions"), list) else [normalized]
+    if not any(isinstance(action, dict) and action.get("submit") is True for action in raw_actions):
+        # Compact batch steps do not carry the whole normalized payload, but they do preserve whether a
+        # text step requested submit; that is enough to detect the same uncommitted-editor state.
+        raw_actions = [*raw_actions, *(step for step in data.get("steps", []) if isinstance(step, dict))]
     typed_submit = any(
-        isinstance(action, dict) and action.get("op") in {"type", "fill"} and action.get("submit") is True
+        isinstance(action, dict) and action.get("op", action.get("action")) in {"type", "fill"} and action.get("submit") is True
         for action in raw_actions
     )
     if not typed_submit:
@@ -904,7 +908,7 @@ def compact_desktop_batch_receipt(data: dict[str, Any], state: SurfaceState, pag
     if handles:
         out["handles"] = handles
     apply_desktop_view_state(out)
-    inline_batch = desktop_inline_creation_batch(state, page) or desktop_inline_commit_batch(page)
+    inline_batch = desktop_inline_creation_batch(state, page) or desktop_inline_commit_batch(page) or desktop_uncommitted_submit_batch(data, page)
     if inline_batch:
         out["next_call"] = inline_batch
     out["hint"] = DESKTOP_ACT_HINT
