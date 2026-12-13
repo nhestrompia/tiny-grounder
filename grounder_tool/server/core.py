@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import math
+import time
 from collections.abc import Iterable
 from dataclasses import replace
 from typing import Any
@@ -881,9 +882,17 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         state: SurfaceState,
         before_page: Page,
         op: str,
+        node: str | None = None,
     ) -> tuple[Page | None, bool, dict[str, Any] | None]:
         try:
-            return self._extract(state), False, None
+            target = next((element for element in before_page.elements if element.node_id == node), None) if node else None
+            menu_command = op == "menu" or (op == "click" and target is not None and target.role == "menuitem")
+            if menu_command and (state.adapter in {"ax", "uia"} or state.kind.startswith("desktop")):
+                # Native menu commands are asynchronous even when AXPress returns successfully. Give the
+                # application one event-loop turn before the authoritative extraction, without polling.
+                time.sleep(0.18)
+            page = self._extract(state)
+            return page, False, None
         except AdapterError as exc:
             if exc.code == "unavailable":
                 page = replace(before_page, title="", elements=[], collections=[])
@@ -1063,7 +1072,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             pending = None
             step["deferred_extract"] = True
         else:
-            page, surface_closed, pending = self._post_dispatch_page(surface, state, before_page, spec["op"])
+            page, surface_closed, pending = self._post_dispatch_page(surface, state, before_page, spec["op"], node)
         if step is not None:
             step["before_meta"] = outcome.get("before", {})
             step["after_meta"] = outcome.get("after", {})

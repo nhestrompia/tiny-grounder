@@ -1002,3 +1002,19 @@ def test_receipt_value_text_preserves_document_line_boundaries():
 
     assert receipt_value_text("first line.\u2028second line.") == "first line.\nsecond line."
     assert receipt_value_text("first\nsecond") == "first\nsecond"
+
+
+def test_desktop_state_changes_coalesce_nested_native_editor_duplicates():
+    from grounder.records import Element, Page
+    from grounder_tool.server.receipts import desktop_state_changes
+    from grounder_tool.server.refs import SurfaceState
+
+    state = SurfaceState("ax-calendar", adapter="ax", kind="desktop.window")
+    element = Element(0, "textbox", "2026-12-14 15:00:00", tag="AXDateTimeArea", node_id="ax1", source="ax")
+    page = Page("p", "ax://calendar", "calendar", "Calendar", [800, 600], [800, 600], [element])
+    change = {"value": {"before": "2026-12-13 08:00:00", "after": "2026-12-14 15:00:00"}}
+    diff = {"entries": [
+        {"type": "element_changed", "node_id": "ax1", "role": "textbox", "label": "2026-12-14 15:00:00", "changes": change},
+        {"type": "element_changed", "node_id": "ax2", "role": "textbox", "label": "2026-12-14 15:00:00", "changes": change},
+    ]}
+    assert len(desktop_state_changes(state, page, diff)) == 1

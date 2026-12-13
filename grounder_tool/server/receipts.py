@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, Iterable
 
 from grounder.records import Collection, Element, Page
@@ -435,6 +436,7 @@ def desktop_state_changes(state: SurfaceState, page: Page, record_diff: dict[str
     indexed_entries = list(enumerate(record_diff.get("entries") or []))
     indexed_entries.sort(key=lambda pair: (-element_priority(pair[1]), pair[0]))
     out: list[dict[str, Any]] = []
+    seen_without_refs: set[str] = set()
     for _order, entry in indexed_entries:
         if len(out) >= limit:
             break
@@ -462,6 +464,13 @@ def desktop_state_changes(state: SurfaceState, page: Page, record_diff: dict[str
         else:
             continue
         if item:
+            # Nested native editors often emit the same value/text transition through both their container
+            # and child field. They are one visible change; keep the first, most structural report only.
+            identity = {key: value for key, value in item.items() if key != "ref"}
+            fingerprint = json.dumps(identity, sort_keys=True, separators=(",", ":"), default=str)
+            if fingerprint in seen_without_refs:
+                continue
+            seen_without_refs.add(fingerprint)
             out.append(item)
     return out
 
