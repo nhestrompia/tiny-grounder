@@ -888,6 +888,23 @@ def test_unfocused_collection_row_editors_are_not_primary_controls():
     assert labels == ["New item", "Add Reminder"]
 
 
+def test_desktop_creation_button_outranks_repetitive_source_controls():
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import SurfaceState, commit_page
+    from grounder_tool.server.snapshot import _slim_controls
+
+    state = SurfaceState("ax-test", "ax", "desktop.window")
+    page = Page(
+        "p", "ax://test", "test", "Test", [800, 600], [800, 600],
+        [Element(index, "checkbox", "1", node_id=f"ax{index}", checked=True) for index in range(8)]
+        + [Element(8, "radio", "Month", node_id="ax8"), Element(9, "button", "Add Event", node_id="ax9")],
+    )
+    commit_page(state, page)
+
+    labels = [item.get("label") for item in _slim_controls(state, page, limit=4)]
+    assert labels[0] == "Add Event"
+
+
 def test_desktop_creation_receipt_suggests_multi_field_inline_batch():
     from grounder.records import Element, Page
     from grounder_tool.server.receipts import desktop_inline_creation_batch

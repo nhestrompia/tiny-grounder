@@ -258,6 +258,12 @@ def _slim_controls(state: SurfaceState, page: Page, limit: int = 4) -> list[dict
     candidates = []
     seen_editable_frames = []
     desktop = state.adapter in {"ax", "uia"} or state.kind.startswith("desktop")
+    repeated_control_labels = {
+        (element.role, element.text.strip().casefold())
+        for element in page.elements
+        if element.role in control_roles and element.text.strip()
+        and sum(1 for other in page.elements if other.role == element.role and other.text.strip().casefold() == element.text.strip().casefold()) > 1
+    }
     row_editor_texts = {
         element.text for element in page.elements
         if element.collection_row and element.role in {"textbox", "searchbox", "combobox"} and element.text
@@ -296,6 +302,20 @@ def _slim_controls(state: SurfaceState, page: Page, limit: int = 4) -> list[dict
             # outrank nearby completion/detail buttons, or agents commit the title before filling them.
             active = min(active, 0.2)
         role_priority = priority.get(element.role, 2)
+        creation_label = element.text.strip().casefold()
+        if desktop and element.role == "button" and (
+            creation_label in {"add", "new", "create", "+"}
+            or creation_label.startswith(("add ", "new ", "create "))
+        ):
+            # Native creation buttons (Calendar Add Event, Reminders Add Reminder) are the primary
+            # route out of a browsing surface and must not be crowded out by view toggles or sources.
+            role_priority = 0
+        if desktop and (element.role, element.text.strip().casefold()) in repeated_control_labels:
+            # Repeated native source/visibility checkboxes often expose the same meaningless label.
+            # Keep them available later in the list, but never ahead of unique actionable controls.
+            role_priority += 2
+        if desktop and element.chrome:
+            role_priority += 5
         if element.role in {"textbox", "searchbox", "combobox"} and not element.focused and element.text in row_editor_texts:
             role_priority += 3
         candidates.append((active, role_priority, index, item))
