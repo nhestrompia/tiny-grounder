@@ -598,24 +598,27 @@ def apply_desktop_view_state(out: dict[str, Any]) -> None:
 
 
 def desktop_inline_creation_batch(state: SurfaceState, page: Page) -> dict[str, Any] | None:
-    """Copyable multi-field example when a native row creation leaves several inline editors visible."""
+    """Copyable multi-field example when a native row creation leaves inline editors visible."""
     focused = next((element for element in page.elements if element.focused and element.collection_row and element.role in {"textbox", "searchbox"}), None)
-    if focused is None or focused.value not in (None, ""):
+    if focused is None:
         return None
-    editable = []
+    actions = []
+    if focused.value in (None, ""):
+        actions.append({"op": "type", "ref": ref_for_element(state, focused), "text": "<new item title>", "replace": True})
     for element in page.elements:
         if element is focused or not element.collection_row or element.role not in {"textbox", "searchbox", "combobox"}:
             continue
         if element.value not in (None, "") or not element.enabled:
             continue
-        editable.append(element)
-    if not editable:
-        return None
-    actions = [{"op": "type", "ref": ref_for_element(state, focused), "text": "<new item title>", "replace": True}]
-    for element in editable[:3]:
         label = re.sub(r"^add\s+", "", element.text.strip(), flags=re.IGNORECASE) or "detail"
         actions.append({"op": "type", "ref": ref_for_element(state, element), "text": f"<{label.lower()}>", "replace": True})
-    return {"actions": actions}
+    if not actions:
+        return None
+    out: dict[str, Any] = {"actions": actions}
+    if len(actions) > 1:
+        out["omit_unneeded_detail_steps"] = True
+    out["then"] = {"actions": [{"op": "key", "chord": "ENTER"}]}
+    return out
 
 
 def desktop_inline_commit_batch(page: Page) -> dict[str, Any] | None:
