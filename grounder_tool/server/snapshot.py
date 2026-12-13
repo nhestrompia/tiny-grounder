@@ -273,6 +273,11 @@ def _slim_controls(state: SurfaceState, page: Page, limit: int = 4) -> list[dict
             continue
         if desktop and element.collection_row and element.role in {"textbox", "searchbox", "combobox"} and not element.focused and element.value not in (None, ""):
             continue
+        if desktop and element.tag == "AXTextArea" and element.value is None and element.text and not element.focused:
+            # Native sidebar/object title text areas often expose their label without an editable AX value.
+            # Presenting them as primary inputs invites stale-ref edits of the existing object; they become
+            # visible again when the row's real editing session focuses them.
+            continue
         ref = ref_for_element(state, element)
         if not ref:
             continue

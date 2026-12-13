@@ -905,6 +905,18 @@ def test_desktop_creation_button_outranks_repetitive_source_controls():
     assert labels[0] == "Add Event"
 
 
+    page = Page(
+        "p", "ax://test", "test", "Test", [800, 600], [800, 600],
+        [
+            Element(0, "textbox", "Existing List", node_id="ax0", tag="AXTextArea", value=None),
+            Element(1, "button", "Add Reminder", node_id="ax1"),
+        ],
+    )
+    commit_page(state, page)
+    labels = [item.get("label") for item in _slim_controls(state, page, limit=4)]
+    assert labels == ["Add Reminder"]
+
+
 def test_desktop_creation_receipt_suggests_multi_field_inline_batch():
     from grounder.records import Element, Page
     from grounder_tool.server.receipts import desktop_inline_creation_batch
