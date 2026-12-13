@@ -83,10 +83,11 @@ The built-in Windows applications are Notepad, File Explorer, Settings, Control 
 | 28 | `7zip-extract-archive` | 7-Zip File Manager | Win32 | archive navigation, toolbar, dialog | heldout |
 | 29 | `libreoffice-save-odt` | LibreOffice Writer | VCL | ribbon, text editing, save dialog | heldout |
 | 30 | `clock-add-alarm` | Clock | WinUI/UWP | list, time picker, toggle | heldout |
+| 31 | `explorer-context-rename` | File Explorer | Win32/XAML | context menu, list view, file operation | dev |
 
 ## Split discipline
 
-Tasks 1-15 are `dev`; tasks 16-30 are `heldout`. Generic tiny-grounder fixes may be motivated only by dev-task failures. Heldout is run once after the dev pass is frozen and is reported without tool changes motivated by it.
+Tasks 1-15 and 31 are `dev`; tasks 16-30 are `heldout`. Generic tiny-grounder fixes may be motivated only by dev-task failures. Heldout is run once after the dev pass is frozen and is reported without tool changes motivated by it.
 
 ## Operation
 
