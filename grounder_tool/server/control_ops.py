@@ -18,7 +18,7 @@ def semantic_operations(element: Element) -> list[str]:
         ops.append("type")
     if role == "slider":
         ops.append("adjust")
-    if tag == "select" or role == "combobox":
+    if tag == "select" or role == "combobox" or element.submenu:
         ops.append("select_option")
     if role in {"checkbox", "radio", "switch"} or element.checked is not None:
         ops.append("set_checked")

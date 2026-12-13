@@ -257,6 +257,11 @@ def _slim_controls(state: SurfaceState, page: Page, limit: int = 4) -> list[dict
         limit = max(limit, 12)
     candidates = []
     seen_editable_frames = []
+    desktop = state.adapter in {"ax", "uia"} or state.kind.startswith("desktop")
+    row_editor_texts = {
+        element.text for element in page.elements
+        if element.collection_row and element.role in {"textbox", "searchbox", "combobox"} and element.text
+    }
     for index, element in enumerate(page.elements):
         if element.role not in control_roles or element.enabled is False:
             continue
@@ -284,7 +289,10 @@ def _slim_controls(state: SurfaceState, page: Page, limit: int = 4) -> list[dict
         item = {"label": element.text, "ref": ref, "role": element.role}
         active = 0 if element.focused or element.active_region else 1
         role_priority = priority.get(element.role, 2)
-        if element.collection_row and element.role in {"textbox", "searchbox", "combobox"} and not element.focused:
+        label_key = element.text.strip().casefold()
+        if desktop and element.role == "button" and label_key.startswith(("add ", "new ", "create ")):
+            role_priority = -1
+        elif element.role in {"textbox", "searchbox", "combobox"} and not element.focused and element.text in row_editor_texts:
             role_priority += 3
         candidates.append((active, role_priority, index, item))
     return [item for _active, _priority, _index, item in sorted(candidates)[:limit]]

@@ -287,6 +287,12 @@ def desktop_element_state(state: SurfaceState, element: Element, *, include_valu
     }
     if include_value and element.value not in (None, ""):
         item["value"] = receipt_value_text(element.value, 100)
+    operations = []
+    if element.collection_row:
+        operations = [op for op in semantic_operations(element) if op in {"type", "click"}]
+        operations.append("context_menu")
+    if operations:
+        item["operations"] = list(dict.fromkeys(operations))
     for key in ("checked", "selected", "expanded"):
         value = getattr(element, key)
         if value is not None:
@@ -303,8 +309,10 @@ def _desktop_control_with_state(state: SurfaceState, control: dict[str, Any]) ->
     element = state.refs.get(str(control.get("ref") or ""))
     if element is not None:
         edit_ops = [op for op in semantic_operations(element) if op in {"type", "select_option", "set_checked", "select", "expand", "adjust"}]
+        if element.collection_row:
+            edit_ops.append("context_menu")
         if edit_ops:
-            item["operations"] = edit_ops
+            item["operations"] = list(dict.fromkeys(edit_ops))
         if element.tag == "AXDateTimeArea":
             item["input_hint"] = "type the full date/time directly on this ref; do not click first"
         if element.tag in {"AXTextArea", "AXTextField"} and any(separator in str(element.value or "") for separator in ("\n", "\u2028", "\u2029")):

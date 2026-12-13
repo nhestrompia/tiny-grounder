@@ -849,7 +849,7 @@ def test_desktop_menuitems_are_executable_compact_handles():
     state = SurfaceState("ax-test", "ax", "desktop.window")
     page = Page(
         "p", "ax://test", "test", "Test", [800, 600], [800, 600],
-        [Element(0, "menuitem", "Priority", node_id="m1", active_region=True)]
+        [Element(0, "menuitem", "Priority", node_id="m1", active_region=True, submenu=True)]
         + [Element(index + 1, "menuitem", f"Command {index}", node_id=f"m{index + 1}", active_region=True) for index in range(1, 9)],
     )
     commit_page(state, page)
@@ -864,6 +864,7 @@ def test_desktop_menuitems_are_executable_compact_handles():
     from grounder_tool.server.receipts import desktop_handles
     handles = desktop_handles(state, {"controls": compact_controls}, control_limit=4)
     assert len(handles["controls"]) == 9
+    assert "select_option" in handles["controls"][0]["operations"]
 
 
 def test_unfocused_collection_row_editors_rank_behind_command_buttons():

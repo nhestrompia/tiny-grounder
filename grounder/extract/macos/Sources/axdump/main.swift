@@ -815,7 +815,11 @@ struct Walker {
                 focused: focusedElement == key ? true : nil,
                 activeRegion: inActiveRegion ? true : nil,
                 chrome: isWindowChrome(axRole: axRole, subrole: axSubrole) ? true : nil,
-                collectionRow: inCollection ? true : nil))
+                collectionRow: inCollection ? true : nil,
+                submenu: isMenuItem(el) && attrs.children().contains(where: { child in
+                    let childRole = string(child, kAXRoleAttribute) ?? ""
+                    return childRole == "AXMenu" || isMenuItem(child)
+                }) ? true : nil))
             elementIDs[key] = id
             if opts.action == nil, let snapshotWindow = windowElement ?? (depth == 0 ? el : nil) {
                 let inCollectionContext = inCollection || card || collectionRow || ["AXRow", "AXCell"].contains(axRole)
@@ -1944,20 +1948,72 @@ func postMouseClick(_ point: CGPoint) -> Bool {
     return true
 }
 
+func openMenuSubmenu(_ element: AXUIElement, pid: pid_t) -> String? {
+    if waitForVisibleSubmenu(element, timeout: 0.05) { return "already-set" }
+    if let itemFrame = frame(element), itemFrame.count == 4 {
+        let point = centre(of: itemFrame)
+        postMouseMove(point)
+        if waitForVisibleSubmenu(element) { return "CGEvent submenu hover" }
+        if postMouseClick(point), waitForVisibleSubmenu(element) { return "CGEvent submenu click" }
+    }
+    if postKey("right", to: pid), waitForVisibleSubmenu(element) { return "CGEvent submenu right" }
+    return nil
+}
+
+func waitForTransientMenuDismissal(pid: pid_t, timeout: TimeInterval = 0.45) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        if transientMenuWindowIDs(pid: pid).isEmpty { return true }
+        Thread.sleep(forTimeInterval: 0.04)
+    }
+    return transientMenuWindowIDs(pid: pid).isEmpty
+}
+
+func selectMenuSubmenuOption(_ spec: ActionSpec, element: AXUIElement, pid: pid_t) throws -> String {
+    let desired = spec.values.map { collapse($0, limit: maxValueChars) }.filter { !$0.isEmpty }
+    guard !desired.isEmpty else {
+        throw RequestError(message: "invalid_argument: select_option requires at least one non-empty value", code: 4)
+    }
+    func matchingItem() -> AXUIElement? {
+        let items = directMenuItems(of: element)
+        for value in desired {
+            let wanted = normalisedOptionTitle(value)
+            if let item = items.first(where: { normalisedOptionTitle(menuTitle($0)) == wanted }) { return item }
+        }
+        return nil
+    }
+    func pick(_ item: AXUIElement) -> Bool {
+        if performAXAction(item, "AXPick") || performAXAction(item, "AXPress") { return true }
+        guard let itemFrame = frame(item), itemFrame.count == 4 else { return false }
+        return postMouseClick(centre(of: itemFrame)) && waitForTransientMenuDismissal(pid: pid)
+    }
+    if let item = matchingItem(), bool(item, kAXEnabledAttribute) != false, pick(item) {
+        return "AX submenu option"
+    }
+    guard openMenuSubmenu(element, pid: pid) != nil else {
+        throw RequestError(message: "not_actionable: the menu item did not expose its submenu", code: 6)
+    }
+    guard let item = matchingItem() else {
+        let available = directMenuItems(of: element).map { menuTitle($0) }.filter { !$0.isEmpty }.prefix(8).joined(separator: ", ")
+        let suffix = available.isEmpty ? "" : "; available options include: \(available)"
+        throw RequestError(message: "not_found: no submenu option exactly matches the requested value\(suffix)", code: 4)
+    }
+    if bool(item, kAXEnabledAttribute) == false {
+        throw RequestError(message: "disabled: the matching submenu option is disabled", code: 6)
+    }
+    guard pick(item) else {
+        throw RequestError(message: "action_failed: the submenu option did not become selected", code: 6)
+    }
+    return "AX submenu option"
+}
+
 func setExpanded(_ spec: ActionSpec, element: AXUIElement, pid: pid_t) throws -> String {
     guard let desired = spec.expanded else { throw RequestError(message: "invalid_argument: expand requires a boolean expanded value", code: 4) }
     let role = string(element, kAXRoleAttribute) ?? ""
     if expandedState(element, axRole: role) == desired { return "already-set" }
     if isMenuItem(element) {
         guard desired else { throw RequestError(message: "unsupported: a native submenu cannot be collapsed directly", code: 4) }
-        if waitForVisibleSubmenu(element, timeout: 0.05) { return "already-set" }
-        if let itemFrame = frame(element), itemFrame.count == 4 {
-            let point = centre(of: itemFrame)
-            postMouseMove(point)
-            if waitForVisibleSubmenu(element) { return "CGEvent submenu hover" }
-            if postMouseClick(point), waitForVisibleSubmenu(element) { return "CGEvent submenu click" }
-        }
-        if postKey("right", to: pid), waitForVisibleSubmenu(element) { return "CGEvent submenu right" }
+        if let method = openMenuSubmenu(element, pid: pid) { return method }
         throw RequestError(message: "not_actionable: the menu item did not expose its submenu", code: 6)
     }
     if isSettable(element, "AXExpanded"), setAttribute(element, "AXExpanded", desired as CFBoolean) {
@@ -2583,6 +2639,7 @@ func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIEl
         return (try selectElement(element), true)
     case "select-option":
         guard let element else { throw RequestError(message: "invalid_argument: select_option requires --node", code: 4) }
+        if isMenuItem(element) { return (try selectMenuSubmenuOption(spec, element: element, pid: pid), true) }
         return (try selectPopupOption(spec, element: element, pid: pid), true)
     case "set-checked":
         guard let element else { throw RequestError(message: "invalid_argument: set_checked requires --node", code: 4) }
