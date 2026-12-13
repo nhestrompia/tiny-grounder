@@ -1,7 +1,9 @@
 # Windows application-control benchmark results
 
-Date: 2026-12-13 (round 2)
+Date: 2026-12-13 (round 3, heldout v2)
 Branch: `t3/windows-app-benchmark`
+
+> **Round-3 status: the v2 matrix run (300 attempts) is in progress; v2 data sections are placeholders until it completes. The v1 results below are final and labelled iteration-used.**
 
 ## Method
 
@@ -15,6 +17,30 @@ Round-2 protocol, beyond the round-1 rules:
 - All five arms ran the same frozen 15 heldout tasks once. Competitor arms run their released versions unchanged; the numbers below are single-run measurements, so one-task differences are within noise.
 
 Competitor versions, official sources, checksums, visible/hidden tool surfaces, installed applications, and the full task matrix are documented in [README.md](README.md).
+
+## Method (round 3)
+
+Round 3 replaces the heldout set. The v1 heldout set is retained below but labelled iteration-used: round-2 fixes were partly motivated by v1 failures (the stall root cause was reproduced on dev but first observed on heldout), so v1 is no longer a clean measure for tiny-grounder.
+
+Heldout v2 is twenty new tasks in `demo/winapps/heldout_v2.json`, weighted toward what real agent users do on Windows:
+
+- Multi-app value copying: read a backup code in Notepad and rename an Explorer file with it; compute in Calculator and type the result into a note; count files in Explorer and write the count into a note; copy a line between documents; copy a web page heading into a folder name.
+- Large and virtualized lists: count/filter/report in Explorer folders of 400-460 mixed files (deterministic invented names, sizes and modification times), find-and-rename deep in a large list, end a spawned worker process in Task Manager, read a seeded event in Event Viewer, navigate a registry subtree and create a key.
+- Nested dialogs: Notepad Save-As into a nested path, 7-Zip extraction into a nested path, two VLC preferences in one pass, Notepad find-and-replace.
+- Selection and keyboard flows: create-and-move with multi-select, copy with multi-select, Paint canvas resize to exact dimensions, LibreOffice Calc data entry with a SUM formula.
+
+Round-3 protocol:
+
+- The v2 file was written, validated and frozen in commit `3272cca5c9c75c606b1298331a31cef33e6f7d6e` before any arm ran any v2 task. tiny-grounder's build for the matrix is exactly that commit plus documentation-only changes.
+- Every task was validated on the VM before the freeze: prepare succeeds deterministically, the checker fails the untouched state (negative), the checker passes a directly simulated end state (positive), and for count/size/date answers the expected values were verified against independent filesystem reads rather than the seeding logic itself.
+- All five arms ran every task with three repeats (300 attempts total), arm order rotated per task and repeat so no arm systematically benefits from warm or cold VM state. Attempts are sequential in the single interactive desktop session.
+- Same proxy policy, model (`claude:claude-haiku-5-5`), per-task timeout (300-420 s) and call budgets as round 2. Checkers inspect independent final state; answer tasks compare the exact reported value.
+- Deterministic data: filler files use seeded randomness reproduced byte-identically on every reset (same CPython Mersenne twister sequence); file sizes and modification times are deterministic; the largest and newest files are unique by construction.
+
+### Virtualized-list capability (round-3 tiny-grounder change)
+
+Before the freeze, tiny-grounder gained generic virtualized-list traversal: UIA collections exposing a vertical Scroll pattern now publish a scroll pager with percent/viewsize evidence, and `read_rows` with `scope="traverse"` walks the list one viewport at a time so every row realizes, deduplicating overlaps and reporting incomplete coverage honestly when the time budget or page bound intervenes. Continuation cursors resume where a scan stopped. Validated live against a 300-file Explorer folder: two continued reads merged all 300 rows with complete coverage. The change is application-agnostic; web fixtures and receipts are unchanged (full offline suite green).
+
 
 ## Development results (round 2)
 
@@ -39,7 +65,9 @@ Round-1 profiling showed input tokens are driven by turns x resubmitted history,
 
 Net effect per task is mixed rather than a clean win: vscode, calculator, 7zip, slider and explorer-create improved substantially, while paint — an inherently visual canvas task with 60+ individual acts and 20 verification screenshots — got worse (69 calls, 1.88M input) because larger snapshots cost more on every turn without reducing turns. The corrected medians above credit the two explorer tasks to their supplementary fixed-validation runs (13 and 6 calls); the initial round-2 dev run deployed a build that rejected `context_menu` arguments, which inflated both tasks before the validation bug was fixed.
 
-## Heldout results — all arms, same frozen tasks (round 2)
+## Heldout v1 results — ITERATION-USED, retained for continuity (round 2)
+
+**This set is no longer clean for tiny-grounder**: round-2 fixes were partly motivated by v1 failures, so treat tiny-grounder's v1 numbers as an upper-bound estimate, not a fair measurement. The clean headline is the v2 section above once the matrix completes.
 
 | Arm | Pass | Median wall (s) | Median calls | Median input tokens | Median cost |
 |---|---:|---:|---:|---:|---:|
