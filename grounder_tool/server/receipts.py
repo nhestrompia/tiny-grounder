@@ -678,6 +678,24 @@ def desktop_created_row_batch(state: SurfaceState, page: Page, record_diff: dict
     return {"actions": [{"op": "type", "ref": ref_for_element(state, element), "text": "<new item name>", "replace": True, "submit": True}]}
 
 
+def desktop_uncommitted_submit_batch(data: dict[str, Any], page: Page) -> dict[str, Any] | None:
+    """One extra commit when a requested submit leaves the same small native field focused."""
+    normalized = data.get("normalized_action") or {}
+    raw_actions = normalized.get("actions") if isinstance(normalized.get("actions"), list) else [normalized]
+    typed_submit = any(
+        isinstance(action, dict) and action.get("op") in {"type", "fill"} and action.get("submit") is True
+        for action in raw_actions
+    )
+    if not typed_submit:
+        return None
+    focused = next((element for element in page.elements if element.focused and element.role in {"textbox", "searchbox", "combobox", "spinbutton"}), None)
+    if focused is None or focused.collection_row or focused.value in (None, ""):
+        return None
+    if focused.tag == "AXTextArea" or (len(focused.abs_box) == 4 and focused.abs_box[2] >= 300 and focused.abs_box[3] >= 80):
+        return None
+    return {"actions": [{"op": "key", "chord": "ENTER"}], "reason": "requested submit left the field editing; press ENTER again to commit the enclosing editor"}
+
+
 def desktop_inline_commit_batch(page: Page) -> dict[str, Any] | None:
     """Committing the focused row editor is the safest next step once it contains text."""
     focused = next((element for element in page.elements if element.focused and element.collection_row and element.role in {"textbox", "searchbox"}), None)
@@ -767,6 +785,8 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
         detail_actions = desktop_inline_detail_actions(state, page, focused_editor, goal)
     if inline_batch is None:
         inline_batch = desktop_inline_commit_batch(page)
+    if inline_batch is None:
+        inline_batch = desktop_uncommitted_submit_batch(data, page)
     if inline_batch:
         # Inline creation/editing receipts are decision points: the focused editor and copyable next batch
         # are the evidence. Row-count and sidebar-selection repetition only buries that batch and invites
