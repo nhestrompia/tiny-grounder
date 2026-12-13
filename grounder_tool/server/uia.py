@@ -265,15 +265,16 @@ def _modal_or_transition_for_window(window: Any) -> bool:
         return bool(foreground and foreground != owner)
 
 
-def _invoke_control(window: Any, control: Any) -> dict[str, Any]:
-    """Invoke a control without letting a modal provider block the automation thread.
+def _guarded_provider_call(window: Any, control: Any, method: str, call: Any) -> dict[str, Any]:
+    """Run one synchronous UIA pattern call without letting a blocking provider wedge the session.
 
-    UIA providers commonly implement a modal-opening Invoke synchronously: the action starts, then the COM
-    call remains until the modal closes (or COM reports a timeout). The invocation itself is still dispatched,
-    so cap the synchronous wait and treat a still-running provider call as asynchronous input rather than
-    freezing every subsequent extraction and remediation step.
+    UIA providers commonly implement modal-opening or refresh-triggering actions synchronously: the
+    action starts, then the COM call remains until the modal closes or the provider settles (or COM
+    reports a timeout). The invocation itself is still dispatched, so cap the synchronous wait and
+    treat a still-running provider call as asynchronous input rather than freezing every subsequent
+    extraction and remediation step. The worker is disposable: in the multithreaded apartment its
+    COM calls execute on its own thread, so abandoning it strands nothing else.
     """
-    iface = _pattern(control, "iface_invoke")
     outcome: dict[str, Any] = {}
     finished = threading.Event()
 
@@ -285,7 +286,7 @@ def _invoke_control(window: Any, control: Any) -> dict[str, Any]:
                 pythoncom.CoInitializeEx(pythoncom.COINIT_MULTITHREADED)
             except Exception:
                 pass
-            iface.Invoke()
+            call()
             outcome["ok"] = True
         except Exception as exc:  # propagated in the controlling thread below
             outcome["error"] = exc
@@ -298,28 +299,41 @@ def _invoke_control(window: Any, control: Any) -> dict[str, Any]:
                 pass
             finished.set()
 
-    thread = threading.Thread(target=worker, name="grounder-uia-invoke", daemon=True)
+    thread = threading.Thread(target=worker, name="grounder-uia-provider-call", daemon=True)
     thread.start()
     if finished.wait(0.75):
         error = outcome.get("error")
         if error is None:
-            return {"method": "Invoke"}
+            return {"method": method}
         if _is_uia_timeout(error) and (_modal_or_transition_for_window(window) or not _control_is_alive(control)):
-            return {"method": "Invoke", "timeout_tolerated": True}
+            return {"method": method, "timeout_tolerated": True}
         raise error
-    return {"method": "Invoke", "async": True}
+    return {"method": method, "async": True}
 
 
-def _input_click_control(control: Any) -> dict[str, Any] | None:
-    """Fallback physical click for a visible element whose provider exposes no Invoke pattern.
+def _invoke_control(window: Any, control: Any) -> dict[str, Any]:
+    """Invoke a control through the guarded provider-call path (modal-proof by construction)."""
+    iface = _pattern(control, "iface_invoke")
+    return _guarded_provider_call(window, control, "Invoke", iface.Invoke)
+
+
+def _input_click_control(control: Any, window: Any = None) -> dict[str, Any] | None:
+    """Occlusion-guarded physical click for a visible element.
 
     The reference has already been re-resolved and label-safety checked by the adapter. This is not the
     free-form coordinate escape hatch: the click point is derived from that validated element's own frame.
+    Because input lands on whatever is topmost at the point, the owning window is raised first so a
+    covered control is not misclicked through another window.
     """
     try:
         rect = control.rectangle()
         if int(rect.right) <= int(rect.left) or int(rect.bottom) <= int(rect.top):
             return None
+        if window is not None:
+            try:
+                activate_uia_window(window)
+            except Exception:
+                pass
         control.click_input()
         return {"method": "SendInput element click"}
     except Exception:
@@ -829,21 +843,22 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             if native is not None:
                 return native
         is_menuitem = element is not None and (element.role == "menuitem" or element.tag.casefold() in {"menuitem", "menuitemradio", "menuitemcheckbox"})
-        if is_menuitem:
-            # A menu-item Invoke whose handler opens a modal dialog does not return until the dialog
-            # closes; because COM serializes incoming calls on the target's UI thread, every later UIA
-            # query into that process blocks behind it for the lifetime of the modal. Menus are topmost
-            # while open, so input at the item's own frame is occlusion-free input, not a coordinate
-            # escape hatch, and it returns to the message loop immediately.
-            input_click = _input_click_control(control)
-            if input_click is not None:
-                return {**input_click, "method": "SendInput menuitem click"}
+        # Input-first activation for every desktop click. Two wedge mechanisms make Invoke dangerous:
+        # a modal-opening handler never returns (client side), and a hung provider call serializes the
+        # target process's UIA queue for every later request (server side, seen in Task Manager). A
+        # physical click at the validated element's own frame is what the user does, returns to the
+        # message loop immediately, and cannot poison either side; the click point is derived from the
+        # re-resolved element, never from free-form coordinates. Invoke remains only for elements with
+        # no visible frame.
+        input_click = _input_click_control(control, window)
+        if input_click is not None:
+            return {**input_click, "method": input_click["method"] + (" menuitem" if is_menuitem else "")}
         try:
             return _invoke_control(window, control)
         except AdapterError as exc:
             if exc.code != "not_actionable":
                 raise
-            fallback = _input_click_control(control)
+            fallback = _input_click_control(control, window)
             if fallback is not None:
                 return fallback
             raise
@@ -878,13 +893,20 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
     if op == "select":
         if control is None:
             raise AdapterError("invalid_argument", "select requires a node reference")
+        # Selection is what a user click does, so prefer occlusion-checked input: a synchronous
+        # SelectionItem.Select into a churning provider (Task Manager refreshes rows continuously)
+        # can hang server-side, and a hung provider call serializes every later UIA request into
+        # that process — the session-wide wedge seen in the v2 matrix. Input returns immediately.
+        input_first = _input_click_control(control, window)
+        if input_first is not None:
+            return {**input_first, "method": input_first["method"] + " select"}
         try:
-            _pattern(control, "iface_selection_item").Select()
-            return {"method": "SelectionItem.Select"}
+            iface = _pattern(control, "iface_selection_item")
+            return _guarded_provider_call(window, control, "SelectionItem.Select", iface.Select)
         except AdapterError as exc:
             if exc.code != "not_actionable":
                 raise
-            fallback = _input_click_control(control)
+            fallback = _input_click_control(control, window)
             if fallback is not None:
                 return {**fallback, "method": fallback["method"] + " select"}
             raise
@@ -906,7 +928,9 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
         if _toggle_state(control) == int(desired):
             return {"method": "already-set"}
         for _ in range(2):
-            iface.Toggle()
+            outcome = _guarded_provider_call(window, control, "Toggle", iface.Toggle)
+            if outcome.get("async"):
+                return outcome
             if _toggle_state(control) == int(desired):
                 return {"method": "Toggle"}
         raise AdapterError("action_failed", "Toggle did not reach the requested checked state")
@@ -916,10 +940,8 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             raise AdapterError("invalid_argument", "expand requires a node reference")
         iface = _pattern(control, "iface_expand_collapse")
         if action.get("expanded"):
-            iface.Expand()
-            return {"method": "ExpandCollapse.Expand"}
-        iface.Collapse()
-        return {"method": "ExpandCollapse.Collapse"}
+            return _guarded_provider_call(window, control, "ExpandCollapse.Expand", iface.Expand)
+        return _guarded_provider_call(window, control, "ExpandCollapse.Collapse", iface.Collapse)
 
     if op == "scroll":
         return _perform_uia_scroll(window, control, action)
