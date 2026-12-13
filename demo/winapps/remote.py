@@ -541,9 +541,12 @@ def check_fixture(task: dict[str, Any]) -> dict[str, Any]:
     for key, wanted in expect.items():
         if key == "modal_absent":
             continue
-        kind, sep, name = key.partition(":")
-        if not sep:
-            continue
+        if key == "status":
+            kind, name = "status", ""
+        else:
+            kind, sep, name = key.partition(":")
+            if not sep:
+                continue
         if kind == "status":
             matches = [control for control in descendants(window) if control_name(control).startswith("Status:")]
             value = control_name(matches[0]) if matches else ""

@@ -6,6 +6,7 @@ import re
 
 from demo.winapps.bench import build_prompt, proxy_command
 from demo.winapps.model import interleave, load_tasks
+import demo.winapps.remote as winapps_remote
 from demo.winapps.remote import read_jsonc, recursive_values, reset_application_state, reset_edge_favorite
 from demo.winapps.tools import DEFAULT_ARMS, TOOLS, tool_spec
 from demo.macapps.proxy import session_control_escape_args
@@ -20,6 +21,23 @@ def test_task_loading_balanced_schema_and_no_local_paths() -> None:
     assert all(task.patterns for task in tasks)
     assert all(task.available for task in tasks)
     assert "/Users/" not in json.dumps([task.raw for task in tasks])
+
+
+def test_fixture_status_expectation_is_enforced(monkeypatch) -> None:
+    class Info:
+        name = "Status: sheet closed"
+
+    class Control:
+        element_info = Info()
+
+    monkeypatch.setattr(winapps_remote, "wait_window", lambda *args, **kwargs: object())
+    monkeypatch.setattr(winapps_remote, "windows_matching", lambda *args, **kwargs: [])
+    monkeypatch.setattr(winapps_remote, "descendants", lambda window: [Control()])
+    result = winapps_remote.check_fixture({"expect": {"modal_absent": 1, "status": "Status: sheet closed"}})
+    assert result["passed"]
+    monkeypatch.setattr(winapps_remote, "descendants", lambda window: [])
+    result = winapps_remote.check_fixture({"expect": {"modal_absent": 1, "status": "Status: sheet closed"}})
+    assert not result["passed"]
 
 
 def test_navigation_and_modal_heldout_checkers_are_not_initially_true() -> None:
