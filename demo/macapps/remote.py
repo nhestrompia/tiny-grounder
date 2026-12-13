@@ -239,18 +239,27 @@ end tell''', timeout=15)
 
 
 def reminders_osascript(script: str, timeout: float = 8.0, check: bool = False, attempts: int = 3) -> subprocess.CompletedProcess:
-    """Run a Reminders AppleScript, relaunching the app when its XPC connection is stale."""
-    proc = osascript(script, timeout=timeout, check=False)
-    for attempt in range(1, attempts):
-        if proc.returncode == 0:
+    """Run a Reminders AppleScript, relaunching the app when its XPC connection is stale or wedged."""
+    proc: subprocess.CompletedProcess | None = None
+    timed_out = False
+    for attempt in range(attempts):
+        try:
+            proc = osascript(script, timeout=timeout, check=False)
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            proc = None
+            timed_out = True
+        if proc is not None and proc.returncode == 0:
             return proc
-        detail = f"{proc.stderr}\n{proc.stdout}".lower()
-        if "connection is invalid" not in detail and "-609" not in detail:
+        detail = "" if proc is None else f"{proc.stderr}\n{proc.stdout}".lower()
+        retryable = timed_out or "connection is invalid" in detail or "-609" in detail
+        if not retryable or attempt + 1 == attempts:
             break
         quit_app("Reminders")
         run(["/usr/bin/open", "-a", "Reminders"], timeout=5)
-        time.sleep(0.4 + 0.2 * attempt)
-        proc = osascript(script, timeout=timeout, check=False)
+        time.sleep(0.4 + 0.2 * (attempt + 1))
+    if proc is None:
+        raise RuntimeError("Reminders osascript timed out repeatedly")
     if check and proc.returncode:
         raise RuntimeError(proc.stderr.strip() or "Reminders osascript failed")
     return proc
@@ -1141,6 +1150,8 @@ def prepare(task: dict) -> None:
         reminder_reset(task["list"])
         reminder_create_list(task["list"])
         open_app("Reminders", 1.2)
+        reminders_osascript(f'tell application "Reminders" to show list {quote_script(task["list"])}', timeout=6)
+        time.sleep(0.5)
     elif checker == "calendar_event":
         calendar_ensure(task["calendar"])
         calendar_delete_events(task["calendar"])
