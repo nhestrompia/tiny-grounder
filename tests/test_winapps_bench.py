@@ -163,13 +163,39 @@ def test_jsonc_and_recursive_value_helpers(tmp_path) -> None:
     assert recursive_values({"a": {"fontSize": 17}, "b": [{"fontSize": "17"}]}, "fontSize") == [17, "17"]
 
 
-def test_clock_alarm_state_reset_removes_packaged_local_state(tmp_path, monkeypatch) -> None:
-    state = tmp_path / "Packages" / "Microsoft.WindowsAlarms_8wekyb3d8bbwe" / "LocalState"
-    state.mkdir(parents=True)
-    (state / "alarms.dat").write_text("seed", encoding="utf-8")
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
-    reset_application_state({"checker": "clock_alarm"})
-    assert not state.exists()
+def test_clock_alarm_rows_are_deleted_through_the_ui(monkeypatch) -> None:
+    class Info:
+        def __init__(self, name, kind):
+            self.name = name
+            self.control_type = kind
+
+    class Control:
+        def __init__(self, name, kind):
+            self.element_info = Info(name, kind)
+            self.invoked = False
+
+        def window_text(self):
+            return ""
+
+        def click_input(self):
+            self.invoked = True
+
+    class Invoke:
+        def __init__(self, control):
+            self.control = control
+
+        def Invoke(self):
+            self.control.invoked = True
+
+    row = Control("Edit alarm, Dawn check, 7:00 AM, Only once, ", "DataItem")
+    delete = Control("Delete", "Button")
+    row.iface_invoke = Invoke(row)
+    delete.iface_invoke = Invoke(delete)
+    controls = [[row], [delete], [], []]
+    monkeypatch.setattr(winapps_remote, "descendants", lambda window: controls.pop(0) if controls else [])
+    monkeypatch.setattr(winapps_remote.time, "sleep", lambda seconds: None)
+    winapps_remote.reset_clock_alarm_rows(object(), "Dawn check")
+    assert row.invoked and delete.invoked
 
 
 def test_taskmgr_state_reset_deletes_user_preferences(monkeypatch) -> None:
@@ -186,7 +212,7 @@ def test_cleanup_removes_search_overlay_and_navigated_control_panel(monkeypatch)
     monkeypatch.setattr(winapps_remote, "close_windows", lambda pattern: closed.append(pattern))
     winapps_remote.cleanup_task({"folder": "fixture"})
     assert {"SearchHost.exe", "SearchApp.exe"} <= set(stopped[0])
-    assert r"^Calculator$|^Settings$|^Control Panel$|^Programs$|^Task Manager$|^Registry Editor$|^Search$" in closed
+    assert r"^Calculator$|^Settings$|^Control Panel$|^Programs$|^Task Manager$|^Registry Editor$|^Search$|^ms-settings:$" in closed
 
 
 def test_reset_edge_favorite_removes_only_matching_url(tmp_path, monkeypatch) -> None:

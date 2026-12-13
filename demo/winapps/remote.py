@@ -151,7 +151,7 @@ def cleanup_task(task: dict[str, Any]) -> dict[str, Any]:
     stop_processes(["GrounderFixture.exe", "notepad.exe", "notepad++.exe", "7zFM.exe", "Code.exe", "vlc.exe", "soffice.exe", "soffice.bin", "msedge.exe", "Calculator.exe", "SystemSettings.exe", "Time.exe", "WindowsTerminal.exe", "mspaint.exe", "Taskmgr.exe", "regedit.exe", "SearchHost.exe", "SearchApp.exe"])
     close_windows(r"^GrounderFixture$|Fixture Modal Sheet")
     close_windows(r"orbit-note\.txt|npp-orbit\.txt|discard-orbit\.txt")
-    close_windows(r"^Calculator$|^Settings$|^Control Panel$|^Programs$|^Task Manager$|^Registry Editor$|^Search$")
+    close_windows(r"^Calculator$|^Settings$|^Control Panel$|^Programs$|^Task Manager$|^Registry Editor$|^Search$|^ms-settings:$")
     # Explorer remains the Windows shell process; close only benchmark folder windows.
     for folder_name in (str(task.get("folder", "")), "bench scratch"):
         if folder_name:
@@ -243,7 +243,10 @@ def reset_application_state(task: dict[str, Any]) -> None:
     elif checker == "vlc_config":
         remove_tree_or_file(Path(os.environ.get("APPDATA", "")) / "vlc" / "vlcrc")
     elif checker == "clock_alarm":
-        remove_tree_or_file(Path(os.environ.get("LOCALAPPDATA", "")) / "Packages" / "Microsoft.WindowsAlarms_8wekyb3d8bbwe" / "LocalState")
+        # Windows 11 Clock stores alarms in the packaged settings hive, not LocalState (which stays
+        # empty). Deleting the hive files or resetting the package leaves the app shell empty for
+        # minutes, so the same-named alarm is deleted through the UI after launch instead.
+        pass
     elif checker == "uia_window_text" and str(task.get("launch_app", "")) == "taskmgr":
         run_hidden(["reg.exe", "delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\TaskManager", "/f"])
 
@@ -308,6 +311,53 @@ def dirty_notepadpp_document(window: Any, text: str) -> bool:
     except Exception:
         pass
     return False
+
+
+def reset_clock_alarm_rows(window: Any, alarm_name: str) -> None:
+    """Best-effort deletion of existing same-named Clock alarm rows through the app's own UI.
+
+    File and package resets do not work for Windows 11 Clock alarms, so a previous attempt's
+    leftover alarm is removed the way a user would: open the row and press Delete in edit view.
+    """
+    if not alarm_name:
+        return
+
+    def invoke_or_click(control: Any) -> bool:
+        try:
+            control.iface_invoke.Invoke()
+            return True
+        except Exception:
+            try:
+                control.click_input()
+                return True
+            except Exception:
+                return False
+
+    for _attempt in range(4):
+        row = None
+        for control in descendants(window):
+            try:
+                if alarm_name.casefold() in control_name(control).casefold() and str(control_type(control)) == "DataItem":
+                    row = control
+                    break
+            except Exception:
+                continue
+        if row is None:
+            return
+        if not invoke_or_click(row):
+            return
+        time.sleep(1.5)
+        delete = None
+        for control in descendants(window):
+            try:
+                if control_name(control) == "Delete" and str(control_type(control)) == "Button":
+                    delete = control
+                    break
+            except Exception:
+                continue
+        if delete is None or not invoke_or_click(delete):
+            return
+        time.sleep(1.5)
 
 
 def prepare_task(task: dict[str, Any]) -> dict[str, Any]:
@@ -391,12 +441,24 @@ def prepare_task(task: dict[str, Any]) -> dict[str, Any]:
             wait_window(r"LibreOffice Writer", 25)
         elif checker == "clock_alarm":
             launch_appshell("Microsoft.WindowsAlarms_8wekyb3d8bbwe!App")
-            if wait_window(r"Clock|Alarms", 20) is None:
+            clock_window = wait_window(r"Clock|Alarms", 20)
+            if clock_window is None:
                 return emit(False, "Clock window did not appear")
+            reset_clock_alarm_rows(clock_window, str(task.get("alarm", "")))
         elif app == "settings-bluetooth":
-            launch_uri("ms-settings:")
-            if wait_window(r"Settings", 15) is None:
+            # The ms-settings: URI handler raises a file-system-error dialog in this VM; the AppsFolder
+            # shell path opens the same Settings home page without it.
+            launch_appshell(r"windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel")
+            settings_window = wait_window(r"^Settings$", 15)
+            if settings_window is None:
                 return emit(False, "Settings window did not appear")
+            # Settings restores its last size, which can be small enough to collapse the navigation
+            # pane into a hamburger. Maximise for a deterministic starting layout.
+            try:
+                settings_window.maximize()
+            except Exception:
+                pass
+            time.sleep(1)
         elif app == "control-programs":
             launch_executable(r"C:\Windows\System32\control.exe")
             if wait_window(r"Control Panel", 15) is None:
@@ -727,7 +789,7 @@ def check_json_settings(task: dict[str, Any]) -> dict[str, Any]:
 
 def check_window_text(task: dict[str, Any]) -> dict[str, Any]:
     title = {
-        "settings-bluetooth": r"Settings",
+        "settings-bluetooth": r"^Settings$",
         "control-programs": r"Control Panel|Programs",
         "taskmgr": r"Task Manager",
     }.get(str(task.get("launch_app", "")), r"Settings")
