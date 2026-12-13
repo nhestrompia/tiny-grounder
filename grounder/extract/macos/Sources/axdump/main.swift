@@ -1602,7 +1602,7 @@ func typeInlineCollectionText(_ spec: ActionSpec, element: AXUIElement, containe
     let desired = desiredText(for: spec, currentValue: currentValue, element: editor)
     let verificationTimeout = controlTextVerificationTimeout(typedLength: desired.count)
     try keyboardTypeDesiredText(desired, submit: false, pid: pid)
-    var keyboardVerified = waitForControlText(editor, desired: desired, timeout: verificationTimeout)
+    var keyboardVerified = waitForControlText(editor, desired: desired, timeout: min(0.7, verificationTimeout))
     if !keyboardVerified {
         // Inline rename editors in Finder-style collections often reject direct-to-pid Unicode text even
         // though ordinary physical typing is accepted. Verify before submitting so a failed Unicode write
@@ -1812,10 +1812,16 @@ func typeText(_ spec: ActionSpec, element: AXUIElement, app: AXUIElement, window
     var physicalVerified = false
     if confirmedEditing {
         try keyboardTypeDesiredText(plan.typed, submit: false, pid: pid, selectExisting: plan.selectExisting)
-        keyboardVerified = waitForControlTextWithRefresh(element, desired: plan.desired, timeout: verificationTimeout, window: window, targetFrame: targetFrameBeforeInput, pid: pid)
+        let unicodeTimeout = min(0.7, verificationTimeout)
+        keyboardVerified = waitForControlTextWithRefresh(element, desired: plan.desired, timeout: unicodeTimeout, window: window, targetFrame: targetFrameBeforeInput, pid: pid)
         let unchangedAfterUnicode = displayedText(element) == currentValue
         let canRetryPhysically = plan.selectExisting || unchangedAfterUnicode
         physicalVerified = !keyboardVerified && canRetryPhysically && keyboardTypePhysicalKeys(plan.typed, pid: pid, selectExisting: plan.selectExisting) && waitForControlTextWithRefresh(element, desired: plan.desired, timeout: verificationTimeout, window: window, targetFrame: targetFrameBeforeInput, pid: pid)
+        if !keyboardVerified && !physicalVerified && !canRetryPhysically {
+            // Partial Unicode input may still be settling; never retype it physically (that would duplicate
+            // insertion), but give the original write the full verification window before AX fallback.
+            keyboardVerified = waitForControlTextWithRefresh(element, desired: plan.desired, timeout: verificationTimeout, window: window, targetFrame: targetFrameBeforeInput, pid: pid)
+        }
     } else {
         physicalVerified = keyboardTypePhysicalKeys(plan.typed, pid: pid, selectExisting: plan.selectExisting) && waitForControlTextWithRefresh(element, desired: plan.desired, timeout: verificationTimeout, window: window, targetFrame: targetFrameBeforeInput, pid: pid)
     }
