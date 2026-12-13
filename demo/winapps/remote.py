@@ -242,6 +242,8 @@ def reset_application_state(task: dict[str, Any]) -> None:
         reset_json_key(path, str(task.get("setting", "")))
     elif checker == "vlc_config":
         remove_tree_or_file(Path(os.environ.get("APPDATA", "")) / "vlc" / "vlcrc")
+    elif checker == "clock_alarm":
+        remove_tree_or_file(Path(os.environ.get("LOCALAPPDATA", "")) / "Packages" / "Microsoft.WindowsAlarms_8wekyb3d8bbwe" / "LocalState")
 
 
 def edge_bookmark_paths() -> list[Path]:

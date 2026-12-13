@@ -6,7 +6,7 @@ import re
 
 from demo.winapps.bench import build_prompt, proxy_command
 from demo.winapps.model import interleave, load_tasks
-from demo.winapps.remote import read_jsonc, recursive_values, reset_edge_favorite
+from demo.winapps.remote import read_jsonc, recursive_values, reset_application_state, reset_edge_favorite
 from demo.winapps.tools import DEFAULT_ARMS, TOOLS, tool_spec
 from demo.macapps.proxy import session_control_escape_args
 
@@ -101,6 +101,15 @@ def test_jsonc_and_recursive_value_helpers(tmp_path) -> None:
     path.write_text('{\n  // comment\n  "editor": {"fontSize": 17}\n}\n', encoding="utf-8")
     assert read_jsonc(path)["editor"]["fontSize"] == 17
     assert recursive_values({"a": {"fontSize": 17}, "b": [{"fontSize": "17"}]}, "fontSize") == [17, "17"]
+
+
+def test_clock_alarm_state_reset_removes_packaged_local_state(tmp_path, monkeypatch) -> None:
+    state = tmp_path / "Packages" / "Microsoft.WindowsAlarms_8wekyb3d8bbwe" / "LocalState"
+    state.mkdir(parents=True)
+    (state / "alarms.dat").write_text("seed", encoding="utf-8")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    reset_application_state({"checker": "clock_alarm"})
+    assert not state.exists()
 
 
 def test_reset_edge_favorite_removes_only_matching_url(tmp_path, monkeypatch) -> None:
