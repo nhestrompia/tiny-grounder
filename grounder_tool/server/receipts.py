@@ -552,6 +552,8 @@ def _copy_desktop_document(out: dict[str, Any], post: dict[str, Any]) -> None:
     document = str(post.get("document") or "")
     if document:
         out["document"] = document
+    if isinstance(post.get("document_edited"), bool):
+        out["document_edited"] = post["document_edited"]
 
 
 def desktop_slim_view_state(view: Any) -> dict[str, Any]:

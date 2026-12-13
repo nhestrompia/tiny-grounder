@@ -59,6 +59,7 @@ def page_from_dump(raw: dict[str, Any], page_id: str, site: str) -> Page:
         elements=elements,
         collections=[Collection.from_dict(c) for c in raw.get("collections", [])],
         document=str(raw.get("document") or ""),
+        document_edited=raw.get("document_edited") if isinstance(raw.get("document_edited"), bool) else None,
     )
 
 

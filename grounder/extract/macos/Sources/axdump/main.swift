@@ -2933,12 +2933,19 @@ func runRequest(_ args: [String], cache: ActionElementCache) throws -> RequestOu
     }
     let size = [Int(windowFrame[2]), Int(windowFrame[3])]
     let dump = Dump(viewport: size, docSize: size, title: title, app: appName, document: documentLocation(window),
-                    origin: [windowFrame[0], windowFrame[1]], elements: walker.elements, collections: collections)
+                    documentEdited: windowDocumentEdited(window), origin: [windowFrame[0], windowFrame[1]],
+                    elements: walker.elements, collections: collections)
     var output = RequestOutput(data: try encoder.encode(dump))
     output.cacheWalk = cache.store(
         pid: pid, requestedWindowTitle: opts.windowTitle, windowTitle: title,
         windowFrame: windowFrame, window: window, windowState: readWindowState(app: app, window: window), walker: walker)
     return output
+}
+
+
+func windowDocumentEdited(_ window: AXUIElement) -> Bool? {
+    guard let closeButton = axElement(window, "AXCloseButton") else { return nil }
+    return bool(closeButton, "AXEdited")
 }
 
 func errorFrame(code: Int32, message: String, preDispatch: Bool = false) -> Data {

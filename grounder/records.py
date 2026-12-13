@@ -327,9 +327,14 @@ class Page:
     detail_summary: str = ""
     # Native document windows may expose the file/URL backing the window (empty when not attributable).
     document: str = ""
+    # Native close buttons may expose whether the backing document has unsaved edits.
+    document_edited: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        out = asdict(self)
+        if out.get("document_edited") is None:
+            out.pop("document_edited", None)
+        return out
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> "Page":
@@ -339,5 +344,6 @@ class Page:
             elements=[validate_element(e) for e in d["elements"]], lang=clean_text(d.get("lang"), MAX_LANG_CHARS),
             detail_summary=clean_text(d.get("detail_summary"), 500),
             document=clean_text(d.get("document"), 500),
+            document_edited=d.get("document_edited") if isinstance(d.get("document_edited"), bool) else None,
             collections=[Collection.from_dict(c) for c in d.get("collections", [])],
         )

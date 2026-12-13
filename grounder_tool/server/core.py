@@ -883,6 +883,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         before_page: Page,
         op: str,
         node: str | None = None,
+        spec: dict[str, Any] | None = None,
     ) -> tuple[Page | None, bool, dict[str, Any] | None]:
         try:
             target = next((element for element in before_page.elements if element.node_id == node), None) if node else None
@@ -912,6 +913,19 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     if not unchanged and not menu_still_open:
                         break
                     time.sleep(0.1)
+                    page = self._extract(state)
+            chord = str((spec or {}).get("chord") or "").lower().replace(" ", "")
+            save_command = desktop and (
+                (op == "key" and chord in {"cmd+s", "command+s", "ctrl+s", "control+s"})
+                or (menu_item_command and target is not None and target.text.strip().casefold() in {"save", "save…", "save..."})
+            )
+            if save_command:
+                # Native document writes are asynchronous after Cmd+S. The close button exposes AXEdited,
+                # so wait briefly for a dirty document to become clean rather than reporting success before
+                # the backing file has actually been flushed.
+                deadline = time.monotonic() + 1.8
+                while getattr(page, "document_edited", None) is True and time.monotonic() < deadline:
+                    time.sleep(0.12)
                     page = self._extract(state)
             return page, False, None
         except AdapterError as exc:
@@ -1099,7 +1113,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             pending = None
             step["deferred_extract"] = True
         else:
-            page, surface_closed, pending = self._post_dispatch_page(surface, state, before_page, spec["op"], node)
+            page, surface_closed, pending = self._post_dispatch_page(surface, state, before_page, spec["op"], node, spec)
         if step is not None:
             step["before_meta"] = outcome.get("before", {})
             step["after_meta"] = outcome.get("after", {})

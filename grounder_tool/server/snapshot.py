@@ -385,6 +385,7 @@ def compact_post_state(
         "title": page.title,
         "url": page.url,
         **({"document": page.document} if getattr(page, "document", "") else {}),
+        **({"document_edited": page.document_edited} if getattr(page, "document_edited", None) is not None else {}),
         **({"canonical": canonical} if canonical else {}),
         "breadcrumb": infer_breadcrumb(page, edges),
         "selected": [edge.label for edge in edges if edge.selected is True][:4],
