@@ -10,12 +10,13 @@ from urllib.parse import parse_qsl, urljoin, urlparse
 
 from grounder.records import Page
 from grounder_tool.server.actions import REF_ACTION_KEYS
+from grounder_tool.server.collection_identity import unique_collection_source
 from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.destination_match import choose_path_match, discover_paths
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.find_text import find_text_data, text_matches
 from grounder_tool.server.inputs import normalize_max_pages, normalize_read_rows_plan, resolve_collection_name
-from grounder_tool.server.linked_reads import validate_linked_input
+from grounder_tool.server.linked_reads import page_linked_read_hint, validate_linked_input
 from grounder_tool.server.navigation import DestinationNavigator, NavigationResult
 from grounder_tool.server.navigation_model import Arrival, Destination, classify_menu_path, parse_destination, parse_view
 from grounder_tool.server.recovery import enrich_error_payload
@@ -172,6 +173,10 @@ class SnapshotOperationsMixin:
             state = self._resolve_surface(surface)
             page = self._extract(state)
             data = snapshot_data(state, page, text=text, root=root, budget=budget, view_service=self.views, capabilities=self._adapter(state).capabilities, redact=self.safety.redact)
+            if data.get("collections"):
+                hint = page_linked_read_hint(page, safety_policy=self.safety_policy)
+                if hint is not None:
+                    data["link_hint"] = hint
             return self._envelope(state.id, state.revision, "snapshot", data)
 
         probe = surface if isinstance(surface, str) and surface not in {"current", "active"} and not urlparse(surface).scheme else ""
@@ -486,6 +491,19 @@ class SnapshotOperationsMixin:
         label = receipt_label(heading, 80)
         return {"heading": label} if label else {}
 
+    def _linked_detail_next_call(self, state: SurfaceState, page: Page) -> dict[str, Any] | None:
+        detail_source = self._detail_navigation.repeated_detail_source(page)
+        if detail_source is None:
+            return None
+        collection_name = detail_source["collection"]
+        if unique_collection_source(state, collection_name, current_url=page.url) is None:
+            return None
+        self._detail_navigation.consume_scan_hint(page)
+        return {
+            "tool": "read_rows",
+            "arguments": {"collection": collection_name, "scope": "traverse", "linked": "<text>"},
+        }
+
     def _open_receipt(self, state: SurfaceState, result: NavigationResult, destination: Destination, view_request: Any) -> dict[str, Any]:
         page = result.page
         edges = navigation_edges(page, state)
@@ -536,6 +554,13 @@ class SnapshotOperationsMixin:
             "next_call": self._open_next_call(status, state, destination, collection, view_request),
             **({"form": form_controls} if form_controls else {}),
         }
+        hint = page_linked_read_hint(page, safety_policy=self.safety_policy)
+        if hint is not None:
+            data["link_hint"] = hint
+        self._detail_navigation.observe(page)
+        linked_next = self._linked_detail_next_call(state, page)
+        if linked_next is not None:
+            data["next_call"] = linked_next
         if http_error:
             data["http_status"] = response_status
             data["error"] = f"HTTP {response_status}"
@@ -696,6 +721,9 @@ class SnapshotOperationsMixin:
                     bindings.append({"collection": collection.id, "label": collection.label, **binding})
             if bindings:
                 data["binding"] = {"subgoal": intent, "collections": bindings}
+            hint = page_linked_read_hint(page, safety_policy=self.safety_policy)
+            if hint is not None and any(item.get("type") == "row" for item in data.get("matches") or []):
+                data["link_hint"] = hint
             return self._envelope(state.id, state.revision, "find", data)
 
         probe = surface if isinstance(surface, str) and surface not in {"current", "active"} else ""
@@ -750,6 +778,11 @@ class SnapshotOperationsMixin:
             out["data"]["interpreted_as"] = [*notes, *out["data"].get("interpreted_as", [])]
         if detail_value == "compact":
             out["data"] = compact_act_receipt(out["data"])
+        state = self.states.get(str(out.get("surface") or ""))
+        if state is not None and state.page is not None and out.get("next") is None:
+            linked_next = self._linked_detail_next_call(state, state.page)
+            if linked_next is not None:
+                out["next"] = linked_next
         return out
 
     def _sibling_tool_action(self, action: dict[str, Any]) -> dict[str, Any] | None:

@@ -138,6 +138,8 @@ def remember_collection_sources(state: SurfaceState, page: Page) -> None:
             "label": collection.label,
             "handle": handles.get(collection.id, ""),
             "columns": [str(column.get("id") or "") for column in collection.columns or []],
+            "filter": str(collection.filter or ""),
+            "sort": str(collection.sort or ""),
             "rows_total": collection.coverage.get("total"),
         }
         keys = {f"id:{collection.id}"}
