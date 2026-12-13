@@ -103,6 +103,7 @@ def ax_action_arguments(
         # click-at is the gated coordinate input carrying its screenshot-time window identity.
         "window_info": "window-info",
         "click_at": "click-at",
+        "drag": "drag",
     }
     if op not in cli_ops:
         raise ValueError(f"unsupported AX action {op!r}")
@@ -146,9 +147,11 @@ def ax_action_arguments(
         args.extend(["--direction", str(action.get("direction", "down")), "--pages", str(action.get("pages", 1))])
     elif op == "key":
         args.extend(["--text", str(action.get("chord", ""))])
-    elif op == "click_at":
+    elif op in {"click_at", "drag"}:
         frame = action.get("_coordinate_frame") or {}
         args.extend(["--x", str(float(action.get("x", 0.0))), "--y", str(float(action.get("y", 0.0)))])
+        if op == "drag":
+            args.extend(["--to-x", str(float(action.get("to_x", 0.0))), "--to-y", str(float(action.get("to_y", 0.0)))])
         if frame.get("pid") is not None:
             args.extend(["--expected-pid", str(int(frame["pid"]))])
         if frame.get("window_id") is not None:

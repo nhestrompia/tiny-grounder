@@ -809,6 +809,32 @@ def test_ax_semantic_diff_ignores_positional_renumbering_but_keeps_value_changes
     assert document_diff["counts"]["elements_removed"] == 0
 
 
+def test_mac_activation_uses_activate_not_reopen():
+    from grounder_tool.server.ax import mac_activate_command
+
+    command = mac_activate_command('LibreOffice')
+    assert command[0].endswith('osascript')
+    assert 'activate' in command[-1]
+    assert 'reopen' not in command[-1]
+    quoted = mac_activate_command('Bad " App')[-1]
+    assert 'Bad \\" App' in quoted
+
+
+def test_desktop_receipts_carry_backing_document():
+    from grounder.records import Page
+    from grounder_tool.server.receipts import enrich_desktop_act_receipt, enrich_desktop_open_receipt
+    from grounder_tool.server.refs import SurfaceState, commit_page
+
+    document = "file:///Users/testtt/bench-scratch/lantern-note.rtf"
+    page = Page(page_id="fixture", url="ax://textedit", site="textedit", title="lantern-note.rtf",
+                viewport=[800, 600], doc_size=[800, 600], elements=[], document=document)
+    state = SurfaceState(id="ax-textedit", adapter="ax", kind="desktop.window")
+    commit_page(state, page)
+    data = {"post_state": {"document": document, "controls": [], "collections": [], "navigation": []}}
+    assert enrich_desktop_open_receipt({}, data, state, page)["document"] == document
+    assert enrich_desktop_act_receipt({}, data, state, page)["document"] == document
+
+
 def test_desktop_only_presurface_act_error_is_compact():
     adapter = AXAdapter(opener=lambda app: None, dumper=lambda **kwargs: fixture_page(), open_timeout=0.1)
     core = GrounderCore(adapter)

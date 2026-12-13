@@ -52,6 +52,7 @@ AX_CAPABILITIES: dict[str, bool] = {
     "back": False,
     "scroll": True,
     "click_at": False,
+    "drag": True,
     "wait": True,
     "modal_ownership": False,
     "window_switch": True,
@@ -65,8 +66,16 @@ AX_CAPABILITY_NOTES: dict[str, str] = {
     "select_option": "native popup and combo buttons support exact-value selection",
     "modal_ownership": "axdump does not yet expose modal ownership",
     "click_at": "coordinate input is gated behind the allow_desktop_click_at safety policy",
+    "drag": "coordinate input is gated behind the allow_desktop_click_at safety policy",
 }
 
+
+def applescript_quoted(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def mac_activate_command(app: str) -> list[str]:
+    return ["/usr/bin/osascript", "-e", f"tell application {applescript_quoted(app)} to activate"]
 
 def _slug(text: str) -> str:
     out = "".join(ch.lower() if ch.isalnum() else "-" for ch in text).strip("-")
@@ -145,7 +154,7 @@ class AXAdapter(DesktopAdapter):
         self._last_pages: dict[str, Page] = {}
         self.safety_policy = safety_policy or SafetyPolicy.default()
         self.created_documents = CreatedDocumentRegistry()
-        self.capabilities = dict(self.capabilities, click_at=self.safety_policy.allow_desktop_click_at)
+        self.capabilities = dict(self.capabilities, click_at=self.safety_policy.allow_desktop_click_at, drag=self.safety_policy.allow_desktop_click_at)
 
     def _helper_run_capture(self, target: list[str], binary=AXDUMP, timeout: float = 30.0) -> dict[str, Any]:
         """Run one helper request and retain the cache side channel whose operation unwraps it."""
@@ -174,7 +183,10 @@ class AXAdapter(DesktopAdapter):
             return
         if sys.platform != "darwin":
             raise AdapterError("unsupported", "the AX adapter requires macOS")
-        proc = subprocess.run(["/usr/bin/open", "-a", app], check=False, capture_output=True, text=True, timeout=10)
+        # `open -a` sends a reopen event; document-based apps such as LibreOffice answer it by
+        # creating a blank sibling document even when the requested document is already open.
+        # AppleScript activation launches a missing app but merely foregrounds existing windows.
+        proc = subprocess.run(mac_activate_command(app), check=False, capture_output=True, text=True, timeout=10)
         if proc.returncode != 0:
             raise AdapterError("open_failed", proc.stderr.strip() or f"could not open app {app!r}")
 
@@ -375,19 +387,27 @@ class AXAdapter(DesktopAdapter):
             window_title=str(info.get("window_title") or ""),
             created_documents=self.created_documents,
         )
-        if op == "click_at":
+        if op in {"click_at", "drag"}:
             frame, x, y = coordinate_target(action)
             page = self._last_pages.get(surface) or self.snapshot(surface)
             enforce_coordinate_safety(
                 page, frame, x, y, self.safety_policy,
                 app=str(info["app"]), window_title=str(info.get("window_title") or ""),
                 created_documents=self.created_documents,
+                op=op,
             )
+            if op == "drag":
+                enforce_coordinate_safety(
+                    page, frame, float(action.get("to_x")), float(action.get("to_y")), self.safety_policy,
+                    app=str(info["app"]), window_title=str(info.get("window_title") or ""),
+                    created_documents=self.created_documents,
+                    op=op,
+                )
         target_app = resolve_declared_app(str(info["app"]), action, self.declared_apps)
         before_page = self._last_pages.get(surface)
         before = {"title": before_page.title if before_page else info.get("title", ""), "url": before_page.url if before_page else ""}
         window_title = str(info.get("window_title") or "") if target_app == str(info["app"]) else ""
-        if op == "click_at" and not window_title and before_page is not None and before_page.title:
+        if op in {"click_at", "drag"} and not window_title and before_page is not None and before_page.title:
             # The Swift side verifies pid/id/bounds/focus regardless; the exact extracted title additionally
             # prevents acting on an anonymous sibling that happens to be focused.
             window_title = str(before_page.title)

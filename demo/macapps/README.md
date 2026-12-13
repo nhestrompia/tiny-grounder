@@ -19,7 +19,7 @@ Flags, with reasons:
 - No `--profile` flag: the normal default `full` profile is used.
 - `--desktop-only`: the benchmark controls native desktop apps, so no browser is started and no web surface is exposed.
 - `--allow-actions`: the disposable VM benchmark requires otherwise-conservative GUI mutation rules to be off.
-- No `--allow-desktop-click-at`: coordinate clicking is not required for desktop-only operation and keeps the normal conservative default.
+- `--allow-desktop-click-at` is enabled for the benchmark arm because several desktop tasks require canvas drawing or file drag-and-drop. The server still makes every coordinate action one-shot, exact-revision and full-window-bound, and validates the target pixels against the captured native window identity before dispatch.
 
 Visible tools: `snapshot`, `context`, `open`, `find`, `act` (including its 1–16 item native batch), `read_rows`, `run`, `done`, `screenshot`, `ocr`.
 

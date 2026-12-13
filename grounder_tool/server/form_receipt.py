@@ -63,6 +63,10 @@ def _fallback_candidates(page: Page, *, desktop: bool = False) -> dict[int, dict
                 continue
             fields[element.id] = {"element": element.id, "kind": "field"}
         elif element.role == "button" and element.text.casefold() in submit_labels:
+            # Toolbar/menu buttons such as LibreOffice's persistent Save menu are application chrome,
+            # not the commit affordance of a primary dialog form. Real native dialogs use AXButton.
+            if desktop and element.tag and element.tag != "AXButton":
+                continue
             buttons[element.id] = {"element": element.id, "kind": "submit"}
     if not fields:
         return {}
@@ -109,6 +113,16 @@ def receipt_form_controls(state: SurfaceState, page: Page) -> list[dict[str, Any
             "label": _clip(element.text, 56),
             "role": element.role,
         }
+        if desktop:
+            # Native rows often repeat one value (notably paired date/time controls). Keep only the
+            # positional/sibling part of context, not the redundant window title or the control's own label.
+            context_parts = [part.strip() for part in element.context.split("·")]
+            useful_context = " · ".join(
+                part for part in context_parts
+                if part and part != page.title and part != element.text
+            )
+            if useful_context:
+                control["context"] = _clip(useful_context, 64)
         if item.get("kind") == "field":
             value = element.selected_option if element.selected_option else element.value
             if value is not None:
@@ -122,7 +136,10 @@ def receipt_form_controls(state: SurfaceState, page: Page) -> list[dict[str, Any
 
     controls = controls[:FORM_CONTROL_LIMIT]
     while controls and len(_compact_json(controls)) > FORM_RECEIPT_CHARS:
-        controls.pop()
+        # Commit buttons are the reason the form receipt exists. Drop trailing ordinary fields first;
+        # otherwise a repetitive native preferences/dialog form can lose its only Save/OK control.
+        field_index = next((index for index in range(len(controls) - 1, -1, -1) if controls[index].get("kind") != "submit"), None)
+        controls.pop(field_index if field_index is not None else -1)
     if controls and len(_compact_json(controls)) > FORM_RECEIPT_CHARS:
         return []
     return controls

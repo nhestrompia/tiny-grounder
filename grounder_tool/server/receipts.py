@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Iterable
 
 from grounder.records import Collection, Element, Page
+from grounder_tool.server.control_ops import semantic_operations
 from grounder_tool.server.refs import SurfaceState, identity_candidates, ref_for_element
 from grounder_tool.server.semantic import canonical_label
 
@@ -294,6 +295,9 @@ def _desktop_control_with_state(state: SurfaceState, control: dict[str, Any]) ->
     item.pop("example", None)
     element = state.refs.get(str(control.get("ref") or ""))
     if element is not None:
+        edit_ops = [op for op in semantic_operations(element) if op in {"type", "select_option", "set_checked", "select", "expand", "adjust"}]
+        if edit_ops:
+            item["operations"] = edit_ops
         for key in ("value", "checked", "selected", "expanded"):
             value = getattr(element, key)
             if value not in (None, ""):
@@ -497,9 +501,16 @@ def compact_desktop_readback(readback: dict[str, Any] | None) -> dict[str, Any]:
     return {key: value for key, value in readback.items() if value not in (None, "") and not (key == "enabled" and value is True)}
 
 
+def _copy_desktop_document(out: dict[str, Any], post: dict[str, Any]) -> None:
+    document = str(post.get("document") or "")
+    if document:
+        out["document"] = document
+
+
 def enrich_desktop_open_receipt(out: dict[str, Any], data: dict[str, Any], state: SurfaceState, page: Page) -> dict[str, Any]:
     """Make a desktop open receipt sufficient for immediate deterministic action in ordinary windows."""
     post = data.get("post_state") or {}
+    _copy_desktop_document(out, post)
     form = data.get("form") if isinstance(data.get("form"), list) else []
     collection = data.get("collection") if isinstance(data.get("collection"), dict) else {}
     handles = desktop_handles(
@@ -522,6 +533,7 @@ def enrich_desktop_open_receipt(out: dict[str, Any], data: dict[str, Any], state
 def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state: SurfaceState, page: Page) -> dict[str, Any]:
     """Add the state evidence desktop agents need, without changing the compact web receipt shape."""
     post = data.get("post_state") or {}
+    _copy_desktop_document(out, post)
     form = data.get("form") if isinstance(data.get("form"), list) else []
     readback = compact_desktop_readback(data.get("readback"))
     if readback:

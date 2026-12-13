@@ -81,7 +81,37 @@ public func mapRole(_ axRole: String, parentRole: String?, actions: [String]) ->
 /// Parse a time-only edit for a native date/time control, preserving the control's existing date.
 /// Supports 24-hour `HH:mm`, 12-hour `h:mm AM/PM`, and compact digits such as `642` for 6:42.
 public func parseTimeOnlyText(_ text: String, relativeTo base: Date, calendar: Calendar = Calendar.current) -> Date? {
-    var body = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let original = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        .replacingOccurrences(of: ",", with: "")
+    // Numeric calendar dates preserve the control's existing time. ISO order is year-first;
+    // slash dates use the month/day/year ordering of the en-US macOS benchmark/session locale.
+    if original.contains("/") || original.contains("-") {
+        let datePart = original.split(whereSeparator: { $0 == " " || $0 == "t" || $0 == "T" }).first.map(String.init) ?? original
+        let separator: Character = datePart.contains("/") ? "/" : "-"
+        let parts = datePart.split(separator: separator, omittingEmptySubsequences: false).map(String.init)
+        if parts.count == 3, let first = Int(parts[0]), let second = Int(parts[1]), let third = Int(parts[2]) {
+            var year = 0, month = 0, day = 0
+            if parts[0].count == 4 {
+                year = first; month = second; day = third
+            } else if parts[2].count == 4 {
+                month = first; day = second; year = third
+            }
+            if year > 0, (1...12).contains(month), (1...31).contains(day) {
+                var components = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: base)
+                components.year = year; components.month = month; components.day = day; components.nanosecond = 0
+                if let parsed = calendar.date(from: components) {
+                    let check = calendar.dateComponents([.year, .month, .day], from: parsed)
+                    if check.year == year, check.month == month, check.day == day {
+                        var remainder = original.dropFirst(datePart.count).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if remainder.hasPrefix("t") { remainder = String(remainder.dropFirst()) }
+                        if remainder.isEmpty { return parsed }
+                        return parseTimeOnlyText(String(remainder), relativeTo: parsed, calendar: calendar)
+                    }
+                }
+            }
+        }
+    }
+    var body = original
         .replacingOccurrences(of: ".", with: "")
         .replacingOccurrences(of: " ", with: "")
     var meridiem: String? = nil
@@ -304,12 +334,49 @@ public func pickNonvisualText(description: String?, help: String?) -> String {
     return ""
 }
 
-/// Context: window title, nearest titled ancestor group, sibling static texts; own text removed; at most 120 chars.
-public func buildContext(windowTitle: String, groupTitle: String, siblingTexts: [String], ownText: String) -> String {
-    let siblings = siblingTexts.map { collapse($0, limit: maxTextChars) }.filter { !$0.isEmpty && $0 != ownText }
-    let parts = [windowTitle, groupTitle, siblings.joined(separator: " ")]
+public struct LabelledFrame: Equatable {
+    public let text: String
+    public let frame: [Double]
+
+    public init(text: String, frame: [Double]) {
+        self.text = text
+        self.frame = frame
+    }
+}
+
+/// Nearest static label on the same horizontal row immediately to the left of a control.
+/// Native inspectors often expose several identically-labelled date/time or text controls with all row
+/// labels merely as siblings; positional labelling preserves the distinction without app-specific rules.
+public func nearestRowLabel(for rect: [Double], candidates: [LabelledFrame], maxHorizontalGap: Double = 140) -> String? {
+    guard rect.count == 4 else { return nil }
+    let controlY = rect[1] + rect[3] / 2
+    var best: (text: String, gap: Double)?
+    for candidate in candidates where candidate.frame.count == 4 {
+        let text = collapse(candidate.text, limit: maxTextChars)
+        guard !text.isEmpty else { continue }
+        let frame = candidate.frame
+        let labelY = frame[1] + frame[3] / 2
+        let verticalTolerance = max(8, min(rect[3], frame[3]) * 0.75)
+        guard abs(labelY - controlY) <= verticalTolerance else { continue }
+        let gap = rect[0] - (frame[0] + frame[2])
+        guard gap >= -4, gap <= maxHorizontalGap else { continue }
+        if best == nil || gap < best!.gap {
+            best = (text, gap)
+        }
+    }
+    return best?.text
+}
+
+/// Context: window title, nearest titled ancestor group, optional positional row label, then sibling
+/// static texts; own text and duplicate fragments are removed; at most 120 chars.
+public func buildContext(windowTitle: String, groupTitle: String, siblingTexts: [String], ownText: String, leadingText: String = "") -> String {
+    var seen = Set<String>()
+    let leading = collapse(leadingText, limit: maxTextChars)
+    let siblings = siblingTexts.map { collapse($0, limit: maxTextChars) }.filter { !$0.isEmpty && $0 != ownText && $0 != leading }
+    var parts = [windowTitle, groupTitle, leading, siblings.joined(separator: " ")]
         .map { collapse($0, limit: maxContextChars) }
         .filter { !$0.isEmpty && $0 != ownText }
+    parts = parts.filter { seen.insert($0).inserted }
     return String(parts.joined(separator: " · ").prefix(maxContextChars))
 }
 

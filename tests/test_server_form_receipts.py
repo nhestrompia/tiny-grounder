@@ -170,3 +170,44 @@ def test_desktop_fallback_form_keeps_field_and_native_submit():
     state = SurfaceState("ax-1", "ax", "desktop.window")
     commit_page(state, page)
     assert [item["label"] for item in receipt_form_controls(state, page)] == ["Save As", "Save"]
+
+
+def test_desktop_form_budget_preserves_native_submit_over_trailing_fields():
+    elements = [
+        *(Element(index, "checkbox", f"Repeat day {index} with a long label", node_id=f"n{index}", tag="AXCheckBox") for index in range(10)),
+        Element(10, "textbox", "Alarm", node_id="n10", tag="AXTextField", value=""),
+        Element(11, "button", "Save", node_id="n11", tag="AXButton"),
+    ]
+    page = Page("p", "ax://x/", "test", "Alarm", [800, 600], [800, 600], list(elements))
+    state = SurfaceState("ax-1", "ax", "desktop.window")
+    commit_page(state, page)
+    form = receipt_form_controls(state, page)
+    assert form[-1]["label"] == "Save"
+    assert len(json.dumps(form, separators=(",", ":"))) <= 900
+
+
+def test_desktop_toolbar_menu_button_does_not_create_a_form():
+    elements = [
+        Element(0, "textbox", "Document body", node_id="n0", tag="AXTextArea", value="body"),
+        Element(1, "button", "Save", node_id="n1", tag="AXMenuButton"),
+    ]
+    page = Page("p", "ax://x/", "test", "Editor", [800, 600], [800, 600], elements)
+    state = SurfaceState("ax-1", "ax", "desktop.window")
+    commit_page(state, page)
+    assert receipt_form_controls(state, page) == []
+
+def test_desktop_form_keeps_disambiguating_positional_context():
+    elements = [
+        Element(0, "text", "Starts:", node_id="l0", tag="AXStaticText"),
+        Element(1, "textbox", "2026-12-14 06:00:00", node_id="n1", tag="AXDateTimeArea", value="2026-12-14 06:00:00",
+                context="Calendar · Starts: start-datepicker · Ends:"),
+        Element(2, "textbox", "2026-12-14 06:00:00", node_id="n2", tag="AXDateTimeArea", value="2026-12-14 06:00:00",
+                context="Calendar · Starts: start-timepicker · Ends:"),
+        Element(3, "button", "Show", node_id="n3", tag="AXButton"),
+    ]
+    page = Page("p", "ax://x/", "test", "Calendar", [800, 600], [800, 600], elements)
+    state = SurfaceState("ax-1", "ax", "desktop.window")
+    commit_page(state, page)
+    form = receipt_form_controls(state, page)
+    assert form[0]["context"] == "Starts: start-datepicker · Ends:"
+    assert form[1]["context"] == "Starts: start-timepicker · Ends:"

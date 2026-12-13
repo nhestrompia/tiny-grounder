@@ -58,7 +58,7 @@ _OMITTED = object()
 DESKTOP_INSTRUCTIONS = (
     "Open the named native app first. Receipts are current and readback.value is authoritative; never snapshot, screenshot or OCR just to confirm returned state. "
     "Batch dependent act steps (1-16). Use refs from the latest receipt; replace=false appends/inserts in document text areas. "
-    "document=backing file; ordinary save is enough. If a native editor or dialog remains open after Enter, commit it with Enter or its commit control before done. Screenshot only for visual layout/errors. Finish with done."
+    "document=backing file; ordinary save is enough. If a native editor or dialog remains open after Enter, commit it with Enter or its commit control before done. For canvas/file movement use standalone drag={x,y,to_x,to_y} immediately after a fresh full-window screenshot. Screenshot only for visual layout/errors. Finish with done."
 )
 
 DONE_DESCRIPTION = "Finish with result tagged exactly once: {'answered': value}, {'completed': true}, {'blocked': reason}, or {'not_found': reason}. Set check=true to self-check once."
@@ -69,7 +69,7 @@ ACTION_DESCRIPTION = (
 )
 ACTION_OPERATIONS = [
     "click", "context_menu", "adjust", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
-    "key", "back", "scroll", "click_at", "hover",
+    "key", "back", "scroll", "click_at", "drag", "hover",
 ]
 ACTION_PROPERTIES = {
     "op": {"type": "string", "enum": ACTION_OPERATIONS},
@@ -99,12 +99,14 @@ ACTION_PROPERTIES = {
     "pages": {"type": "number"},
     "x": {"type": "number"},
     "y": {"type": "number"},
+    "to_x": {"type": "number"},
+    "to_y": {"type": "number"},
 }
 ACTION_OPERATION_PROPERTIES = {
     "click": {"ref"}, "context_menu": {"ref"}, "adjust": {"ref", "amount"}, "type": {"ref", "text", "replace", "submit"}, "fill": {"fields"},
     "select_option": {"ref", "values"}, "set_checked": {"ref", "checked"}, "select": {"ref"},
     "expand": {"ref", "expanded"}, "menu": {"path"}, "focus": {"ref"}, "key": {"ref", "chord"},
-    "back": set(), "scroll": {"ref", "direction", "pages"}, "click_at": {"x", "y"}, "hover": {"ref"},
+    "back": set(), "scroll": {"ref", "direction", "pages"}, "click_at": {"x", "y"}, "drag": {"x", "y", "to_x", "to_y"}, "hover": {"ref"},
 }
 
 
@@ -503,12 +505,12 @@ def build_mcp(
                     op for op in ACTION_OPERATIONS
                     if any(
                         getattr(adapter, "capabilities", {}).get(op)
-                        and (op != "click_at" or isinstance(adapter, DesktopAdapter))
+                        and (op not in {"click_at", "drag"} or isinstance(adapter, DesktopAdapter))
                         for adapter in core.adapters.values()
                     )
                 ]
                 if not core.safety_policy.allow_desktop_click_at:
-                    operations = [op for op in operations if op != "click_at"]
+                    operations = [op for op in operations if op not in {"click_at", "drag"}]
                 single = action_object_schema(operations)
                 properties = tool.parameters.setdefault("properties", {})
                 properties["action"] = dict(single, description="One canonical op object.")
@@ -561,7 +563,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--allow-desktop-click-at",
         action="store_true",
-        help="enable desktop coordinate click_at for fresh full-window screenshots/OCR reads (not implied by --allow-actions)",
+        help="enable desktop coordinate click_at/drag for fresh full-window screenshots/OCR reads (not implied by --allow-actions)",
     )
     parser.add_argument(
         "--no-redact-passwords",

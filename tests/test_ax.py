@@ -120,3 +120,17 @@ def test_adjust_action_arguments():
     args = ax.ax_action_arguments("Settings", {"op": "adjust", "amount": 8}, node_id="ax49")
     assert args[args.index("--act") + 1] == "adjust"
     assert args[args.index("--amount") + 1] == "8"
+
+def test_drag_action_arguments_pass_endpoints_and_window_identity():
+    frame = {"pid": 42, "window_id": 77, "window_bounds": [100.0, 100.0, 800.0, 600.0]}
+    args = ax.ax_action_arguments(
+        "Preview", {"op": "drag", "x": 12.5, "y": 20, "to_x": 300, "to_y": 250, "_coordinate_frame": frame},
+        window_title="probe.pdf", pid=42,
+    )
+    assert args[args.index("--act") + 1] == "drag"
+    for flag, value in {
+        "--x": "12.5", "--y": "20.0", "--to-x": "300.0", "--to-y": "250.0",
+        "--expected-pid": "42", "--expected-window-id": "77",
+        "--expected-window-bounds": "100.000,100.000,800.000,600.000",
+    }.items():
+        assert args[args.index(flag) + 1] == value

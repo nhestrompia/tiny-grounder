@@ -10,7 +10,7 @@ from grounder_tool.server.errors import ServerError
 # rewritten to `type` before validation. `hover` is public only where the adapter declares it.
 ACTION_KEYS = {
     "click", "context_menu", "adjust", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
-    "key", "back", "scroll", "click_at", "hover",
+    "key", "back", "scroll", "click_at", "drag", "hover",
 }
 REF_ACTION_KEYS = {"click", "context_menu", "adjust", "type", "select_option", "set_checked", "select", "expand", "hover"}
 ALIAS_OPERATION_KEYS = {"input", "press"}
@@ -32,6 +32,7 @@ ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "back": {},
     "scroll": {},
     "click_at": {"x": (int, float), "y": (int, float)},
+    "drag": {"x": (int, float), "y": (int, float), "to_x": (int, float), "to_y": (int, float)},
     "hover": {"ref": (str,)},
 }
 
@@ -65,6 +66,7 @@ ACTION_EXAMPLES = {
     "back": '{"type":"back"}',
     "scroll": '{"type":"scroll","direction":"down","pages":1} or {"type":"scroll","ref":"<ref>","direction":"down","pages":1}',
     "click_at": '{"type":"click_at","x":100,"y":200}',
+    "drag": '{"type":"drag","x":100,"y":200,"to_x":180,"to_y":260}',
     "hover": '{"type":"hover","ref":"<ref>"}',
 }
 
@@ -298,8 +300,9 @@ def _validate_semantics(out: dict[str, Any], allow_focused_type: bool = False) -
         if isinstance(pages, bool) or not isinstance(pages, (int, float)) or float(pages) <= 0:
             raise _invalid("field action.pages must be a positive number", op)
         out["direction"] = direction
-    if op == "click_at":
-        for key in ("x", "y"):
+    if op in {"click_at", "drag"}:
+        keys = ("x", "y") if op == "click_at" else ("x", "y", "to_x", "to_y")
+        for key in keys:
             if isinstance(out.get(key), bool) or not isinstance(out.get(key), (int, float)):
                 raise _invalid(f"field action.{key} must be a number", op)
 

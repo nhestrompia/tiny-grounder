@@ -483,7 +483,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             elif not full_window:
                 coordinate_use = "cropped element read; does not authorize click_at (take a full screenshot for click_at)"
             else:
-                coordinate_use = f"click_at uses {units} within coordinate_frame.viewport; divide image pixels by image.scale"
+                coordinate_use = f"click_at/drag use {units} within coordinate_frame.viewport; divide image pixels by image.scale"
             data = {
                 "view": "image",
                 "revision": state.revision,
@@ -632,18 +632,22 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             raise ServerError("invalid_bounds", "the image coordinate frame has no valid positive viewport") from exc
         if not math.isfinite(viewport_width) or not math.isfinite(viewport_height) or viewport_width <= 0 or viewport_height <= 0:
             raise ServerError("invalid_bounds", "the image coordinate frame has no valid positive viewport")
+        keys = ("x", "y") if spec.get("op") != "drag" else ("x", "y", "to_x", "to_y")
         try:
-            x, y = float(spec["x"]), float(spec["y"])
+            points = [(key, float(spec[key])) for key in keys]
         except (TypeError, ValueError, OverflowError) as exc:
-            raise ServerError("invalid_bounds", "click_at coordinates must be finite numbers") from exc
-        if not math.isfinite(x) or not math.isfinite(y):
-            raise ServerError("invalid_bounds", "click_at coordinates must be finite numbers")
-        if not (0 <= x < viewport_width and 0 <= y < viewport_height):
-            raise ServerError(
-                "invalid_bounds",
-                f"coordinates ({x:g}, {y:g}) are outside the image viewport {viewport}",
-                {"action": "capture a fresh image and choose coordinates inside its viewport"},
-            )
+            raise ServerError("invalid_bounds", f"{spec.get('op', 'click_at')} coordinates must be finite numbers") from exc
+        if any(not math.isfinite(value) for _key, value in points):
+            raise ServerError("invalid_bounds", f"{spec.get('op', 'click_at')} coordinates must be finite numbers")
+        for key, value in points:
+            horizontal = key in {"x", "to_x"}
+            inside = 0 <= value < (viewport_width if horizontal else viewport_height)
+            if not inside:
+                raise ServerError(
+                    "invalid_bounds",
+                    f"coordinates ({key}={value:g}) are outside the image viewport {viewport}",
+                    {"action": "capture a fresh image and choose coordinates inside its viewport"},
+                )
         # One coordinate attempt per full image, whether adapter validation or dispatch later fails.
         state.image_frame = None
         state.image_revision = None
@@ -651,7 +655,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     def _validate_desktop_click_at(self, state: SurfaceState, revision: int, spec: dict[str, Any]) -> None:
         """One-shot coordinate token: policy first, exact current revision, full-window frame, then geometry."""
         if not self.safety_policy.allow_desktop_click_at:
-            raise ServerError("risky_action", "desktop click_at is disabled by policy")
+            raise ServerError("risky_action", f"desktop {spec.get('op', 'click_at')} is disabled by policy")
         if state.revision != revision:
             raise ServerError(
                 "stale_revision",
@@ -666,7 +670,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 {"action": "capture a full-window screenshot and click within that revision"},
             )
         if spec.get("app") or spec.get("target_app"):
-            raise ServerError("invalid_argument", "click_at does not accept app overrides; act on the captured window's own surface")
+            raise ServerError("invalid_argument", f"{spec.get('op', 'click_at')} does not accept app overrides; act on the captured window's own surface")
         self._validate_click_at(state, revision, spec)
         spec["_coordinate_frame"] = dict(frame)
 
@@ -753,9 +757,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self._validate_committed_revision(revision, state)
         # Coordinate validation runs before the generic capability check so a policy-disabled
         # click_at reports risky_action rather than a bare unsupported.
-        desktop_click_at = spec["op"] == "click_at" and isinstance(adapter, DesktopAdapter)
-        if spec["op"] == "click_at" and not desktop_click_at:
-            raise ServerError("unsupported", "click_at is desktop-only; use a ref from snapshot/find")
+        desktop_click_at = spec["op"] in {"click_at", "drag"} and isinstance(adapter, DesktopAdapter)
+        if spec["op"] in {"click_at", "drag"} and not desktop_click_at:
+            raise ServerError("unsupported", spec["op"] + " is desktop-only; use a ref from snapshot/find")
         if desktop_click_at:
             self._validate_desktop_click_at(state, revision, spec)
         if not adapter.capabilities.get(spec["op"]):

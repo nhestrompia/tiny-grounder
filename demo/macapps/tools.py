@@ -35,7 +35,7 @@ class ToolSpec:
 
 TINY_COMMAND = (
     'cd "$HOME/tg" && .venv/bin/python -m grounder_tool.server.mcp_app '
-    '--desktop-only --allow-actions'
+    '--desktop-only --allow-actions --allow-desktop-click-at'
 )
 
 TOOLS = {

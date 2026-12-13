@@ -56,6 +56,13 @@ final class LogicTests: XCTestCase {
         XCTAssertNil(parts("6:99"))
         XCTAssertNil(parts("abc"))
         XCTAssertNil(parts("6:42abc"))
+        XCTAssertEqual(parts("2026-12-14")?.day, 14)
+        XCTAssertEqual(parts("2026-12-14")?.hour, 15)
+        XCTAssertEqual(parts("12/14/2026")?.month, 12)
+        XCTAssertEqual(parts("12/14/2026")?.day, 14)
+        XCTAssertEqual(parts("2026-12-14T06:42")?.hour, 6)
+        XCTAssertEqual(parts("2026-12-14T06:42")?.minute, 42)
+        XCTAssertNil(parts("14/12/2026"))
     }
 
     func testContainersNeedAnAction() {
@@ -117,6 +124,22 @@ final class LogicTests: XCTestCase {
                        "Settings · Network · Wi-Fi")
         XCTAssertEqual(buildContext(windowTitle: "", groupTitle: "", siblingTexts: [], ownText: "x"), "")
         XCTAssertLessThanOrEqual(buildContext(windowTitle: String(repeating: "w", count: 300), groupTitle: "g", siblingTexts: [], ownText: "").count, 120)
+    }
+
+    func testNearestRowLabelUsesHorizontalPositionAndDedupesContext() {
+        let control = [663.0, 326.0, 80.0, 25.0]
+        let candidates = [
+            LabelledFrame(text: "All Day:", frame: [603, 303, 48, 18]),
+            LabelledFrame(text: "Starts:", frame: [609, 329, 42, 18]),
+            LabelledFrame(text: "Ends:", frame: [615, 356, 36, 18]),
+        ]
+        XCTAssertEqual(nearestRowLabel(for: control, candidates: candidates), "Starts:")
+        XCTAssertEqual(nearestRowLabel(for: [663, 353, 80, 25], candidates: candidates), "Ends:")
+        XCTAssertNil(nearestRowLabel(for: [200, 326, 80, 25], candidates: candidates))
+        XCTAssertEqual(
+            buildContext(windowTitle: "Calendar", groupTitle: "", siblingTexts: ["All Day:", "Starts:", "Ends:"], ownText: "2026-12-14 06:00:00", leadingText: "Starts:"),
+            "Calendar · Starts: · All Day: Ends:"
+        )
     }
 
     func testBoxAndVisibility() {

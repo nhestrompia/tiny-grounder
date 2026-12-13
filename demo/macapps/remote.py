@@ -286,6 +286,40 @@ tell application "Calendar"
 end tell''', timeout=8, check=True)
 
 
+def calendar_db() -> Path:
+    return HOME / "Library/Group Containers/group.com.apple.calendar/Calendar.sqlitedb"
+
+
+def calendar_uuid(calendar_name: str) -> str:
+    """Persistent UUID for one exact calendar title in the VM's EventKit store."""
+    path = calendar_db()
+    if not path.is_file():
+        return ""
+    try:
+        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            row = connection.execute("select UUID from Calendar where title = ? order by rowid limit 1", (calendar_name,)).fetchone()
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        return ""
+    return str(row[0]) if row and row[0] else ""
+
+
+def calendar_set_default(calendar_name: str) -> None:
+    """Make task preparation deterministic: Calendar's 'use last selected' default follows the task calendar.
+
+    Calendar persists the new-event default in com.apple.iCal rather than exposing it through AppleScript.
+    The benchmark VM is dedicated, so pointing both persisted keys at the exact task calendar removes state
+    left behind by an earlier force-quit benchmark task.
+    """
+    uuid = calendar_uuid(calendar_name)
+    if not uuid:
+        return
+    defaults_write("com.apple.iCal", "defaultCalendarID", uuid)
+    defaults_write("com.apple.iCal", "last selected calendar list item", uuid)
+
+
 def open_vscode_scratch(folder: Path) -> None:
     user_data = folder / "user-data"
     extensions = folder / "extensions"
@@ -570,8 +604,10 @@ def libreoffice_clear_benchmark_recovery() -> None:
         text = config.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return
+    # LibreOffice treats force-quit benchmark documents as crash recovery state. The VM is dedicated
+    # to benchmark runs, so stale recovery entries are always contamination from an earlier attempt.
     pattern = re.compile(r'<item oor:path="/org\.openoffice\.Office\.Recovery/RecoveryList">.*?</item>\n?', re.DOTALL)
-    cleaned = pattern.sub(lambda match: "" if "bench-scratch/macapps" in match.group(0) else match.group(0), text)
+    cleaned = pattern.sub("", text)
     if cleaned != text:
         try:
             config.write_text(cleaned, encoding="utf-8")
@@ -792,13 +828,14 @@ def prepare_expanded(task: dict) -> bool:
     elif checker == "calendar_event_location":
         calendar_ensure(task["calendar"])
         calendar_delete_events(task["calendar"])
+        calendar_set_default(task["calendar"])
         open_app("Calendar", 1.2)
         osascript('tell application "Calendar" to view calendar at ((current date) + (1 * days))', timeout=6)
         time.sleep(0.5)
     elif checker == "odf_exact_text":
         libreoffice_clear_benchmark_recovery()
         odf_write_blank(scratch(task, folder, task["filename"]), "application/vnd.oasis.opendocument.text")
-        run(["/usr/bin/open", "-a", "LibreOffice", str(scratch(task, folder, task["filename"]))], timeout=5, check=True)
+        run(["/usr/bin/open", str(scratch(task, folder, task["filename"]))], timeout=5, check=True)
         time.sleep(1.8)
     elif checker == "key_repeat_fastest":
         defaults_write("-g", "KeyRepeat", "6", "-int", global_domain=True)
@@ -836,7 +873,7 @@ def prepare_expanded(task: dict) -> bool:
     elif checker == "csv_rows":
         libreoffice_clear_benchmark_recovery()
         odf_write_blank(scratch(task, folder, task["spreadsheet"]), "application/vnd.oasis.opendocument.spreadsheet", spreadsheet=True)
-        run(["/usr/bin/open", "-a", "LibreOffice", str(scratch(task, folder, task["spreadsheet"]))], timeout=5, check=True)
+        run(["/usr/bin/open", str(scratch(task, folder, task["spreadsheet"]))], timeout=5, check=True)
         time.sleep(1.8)
     elif checker == "vlc_media_opened":
         write_wav_tone(scratch(task, folder, task["filename"]))
@@ -1083,6 +1120,7 @@ def prepare(task: dict) -> None:
     elif checker == "calendar_event":
         calendar_ensure(task["calendar"])
         calendar_delete_events(task["calendar"])
+        calendar_set_default(task["calendar"])
         open_app("Calendar", 1.2)
     elif checker == "finder_icon_view":
         write(scratch(task, folder, task["filename"]), task["seed_text"])

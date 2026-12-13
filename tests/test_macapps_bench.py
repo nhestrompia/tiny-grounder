@@ -5,6 +5,7 @@ import asyncio
 import json
 import re
 import shutil
+import sqlite3
 import zipfile
 from types import SimpleNamespace
 
@@ -104,6 +105,28 @@ def test_reminders_applescript_retries_stale_connection(monkeypatch) -> None:
     assert len(calls) == 2
     assert quits == ["Reminders"]
     assert opens == [["/usr/bin/open", "-a", "Reminders"]]
+
+
+def test_calendar_default_reset_uses_exact_store_uuid(monkeypatch, tmp_path) -> None:
+    group = tmp_path / "Library/Group Containers/group.com.apple.calendar"
+    group.mkdir(parents=True)
+    db = group / "Calendar.sqlitedb"
+    connection = sqlite3.connect(db)
+    connection.execute("create table Calendar (UUID text, title text)")
+    connection.execute("insert into Calendar values ('flight-uuid', 'Bench Flight Ops')")
+    connection.execute("insert into Calendar values ('orbit-uuid', 'Bench Orbit Calendar')")
+    connection.commit()
+    connection.close()
+    writes = []
+    monkeypatch.setattr(remote, "HOME", tmp_path)
+    monkeypatch.setattr(remote, "defaults_write", lambda domain, key, value, kind="-string", global_domain=False: writes.append((domain, key, value)))
+
+    remote.calendar_set_default("Bench Orbit Calendar")
+
+    assert writes == [
+        ("com.apple.iCal", "defaultCalendarID", "orbit-uuid"),
+        ("com.apple.iCal", "last selected calendar list item", "orbit-uuid"),
+    ]
 
 
 def test_clock_reset_stops_mobiletimer_before_deleting_cached_rows(monkeypatch) -> None:
@@ -254,7 +277,7 @@ def test_native_batch_and_observation_tools_stay_visible_with_escape_arguments_d
     denies = dict(TOOLS["peekaboo"].argument_denies)
     assert denies["capture"] == ("input", "output_dir", "video_out")
     assert "--profile small" not in TOOLS["tiny-grounder"].launch[-1]
-    assert "--allow-desktop-click-at" not in TOOLS["tiny-grounder"].launch[-1]
+    assert "--allow-desktop-click-at" in TOOLS["tiny-grounder"].launch[-1]
     assert "--desktop-only" in TOOLS["tiny-grounder"].launch[-1]
     assert "--allow-actions" in TOOLS["tiny-grounder"].launch[-1]
 

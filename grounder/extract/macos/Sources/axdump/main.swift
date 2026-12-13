@@ -26,6 +26,8 @@ struct ActionSpec {
     var expectedBounds: [Double] = []
     var x: Double?
     var y: Double?
+    var toX: Double?
+    var toY: Double?
     var expectedPid: pid_t?
     var expectedWindowId: CGWindowID?
     var expectedWindowBounds: [Double] = []
@@ -107,6 +109,12 @@ func parseOptions(_ args: [String]) throws -> Options {
         case "--y":
             let parsed = Double(try value())
             if let parsed, parsed.isFinite { opts.action?.y = parsed }
+        case "--to-x":
+            let parsed = Double(try value())
+            if let parsed, parsed.isFinite { opts.action?.toX = parsed }
+        case "--to-y":
+            let parsed = Double(try value())
+            if let parsed, parsed.isFinite { opts.action?.toY = parsed }
         case "--expected-pid": opts.action?.expectedPid = pid_t(try value())
         case "--expected-window-id": opts.action?.expectedWindowId = CGWindowID(try value())
         case "--expected-window-bounds":
@@ -570,7 +578,7 @@ func expandedState(_ attrs: AXAttributes, axRole: String) -> Bool? {
     if let disclosing = attrs.bool("AXDisclosing") { return disclosing }
     guard axRole == "AXDisclosureTriangle" else { return nil }
     if let value = attrs.intValue(kAXValueAttribute) { return value == 1 }
-    if let value = attrs.string(kAXValueAttribute)?.lowercased() {
+    if let value = attrs.valueString(kAXValueAttribute)?.lowercased() {
         if ["1", "true", "expanded"].contains(value) { return true }
         if ["0", "false", "collapsed"].contains(value) { return false }
     }
@@ -695,12 +703,13 @@ struct Walker {
     /// Text of the static-text children of `parent`, used as sibling context. Each child's hot attribute
     /// set is fetched once here and reused when visit() reaches the child moments later, so the sibling
     /// scan is amortised into the per-node batched read the walk would have paid anyway.
-    mutating func siblingTexts(_ kids: [AXUIElement]) -> [String] {
+    mutating func siblingTexts(_ kids: [AXUIElement]) -> [LabelledFrame] {
         kids.compactMap { kid in
             let attrs = attrsFor(kid)
             guard attrs.string(kAXRoleAttribute) == "AXStaticText" else { return nil }
             let merged = valueMergedAttrs(kid, base: attrs, secure: false)
-            return merged.string(kAXValueAttribute) ?? merged.string(kAXTitleAttribute)
+            guard let text = merged.valueString(kAXValueAttribute) ?? merged.string(kAXTitleAttribute) else { return nil }
+            return LabelledFrame(text: text, frame: attrs.frame() ?? [])
         }
     }
 
@@ -719,7 +728,7 @@ struct Walker {
         if depth > 3 { return nil }
         if attrs.string(kAXRoleAttribute) == "AXStaticText" {
             let merged = valueMergedAttrs(el, base: attrs, secure: false)
-            return merged.string(kAXValueAttribute) ?? merged.string(kAXTitleAttribute)
+            return merged.valueString(kAXValueAttribute) ?? merged.string(kAXTitleAttribute)
         }
         for child in attrs.children() {
             if let text = rowStaticTextWalking(attrsFor(child), element: child, depth: depth + 1), !text.isEmpty { return text }
@@ -727,7 +736,7 @@ struct Walker {
         return nil
     }
 
-    mutating func visit(_ el: AXUIElement, parentRole: String?, groupTitle: String, siblings: [String], depth: Int,
+    mutating func visit(_ el: AXUIElement, parentRole: String?, groupTitle: String, siblings: [LabelledFrame], depth: Int,
                         inCollection: Bool = false, insideCard: Bool = false, radioGroup: String = "", activeRegion: Bool = false) {
         if done || depth > opts.maxDepth { return }
         let key = AXKey(element: el)
@@ -764,7 +773,7 @@ struct Walker {
             attrCache[key] = attrs
             let title = attrs.string(kAXTitleAttribute)
             let description = attrs.string(kAXDescriptionAttribute)
-            let value = secure ? nil : attrs.string(kAXValueAttribute)
+            let value = secure ? nil : attrs.valueString(kAXValueAttribute)
             let help = attrs.string(kAXHelpAttribute)
             let placeholder = attrs.string("AXPlaceholderValue")
             let associatedLabel = staticLabelText(attrs) ?? ((card || ["AXRow", "AXCell"].contains(axRole)) ? rowStaticTextWalking(attrs, element: el) : nil)
@@ -777,10 +786,17 @@ struct Walker {
             let visible = pickVisibleText(title: title, value: value,
                                           staticLabel: associatedLabel, isSecure: secure)
             let nonvisual = pickNonvisualText(description: description, help: help)
+            let rowLabel = ["textbox", "searchbox", "combobox", "checkbox", "radio", "slider"].contains(role)
+                ? nearestRowLabel(for: rect, candidates: siblings)
+                : nil
+            // Paired AXDateTimeArea controls expose identical full date/time values; their stable
+            // AXIdentifier is often the only machine-readable distinction between date and time parts.
+            let controlIdentifier = axRole == "AXDateTimeArea" ? collapse(attrs.string("AXIdentifier") ?? "", limit: 40) : ""
+            let leadingContext = [rowLabel ?? "", controlIdentifier].filter { !$0.isEmpty }.joined(separator: " ")
             let id = elements.count
             elements.append(DumpElement(
                 id: id, role: role, text: text,
-                context: buildContext(windowTitle: windowTitle, groupTitle: groupTitle, siblingTexts: siblings, ownText: text),
+                context: buildContext(windowTitle: windowTitle, groupTitle: groupTitle, siblingTexts: siblings.map(\.text), ownText: text, leadingText: leadingContext),
                 tag: axRole, box: normalisedBox(rect, window: window), absBox: rect,
                 inViewport: true, enabled: attrs.bool(kAXEnabledAttribute) ?? true,
                 visibleText: visible, nonvisualText: nonvisual,
@@ -992,7 +1008,7 @@ func validatedCachedActionElement(_ spec: ActionSpec, cache: ActionElementCache,
     let freshText = pickText(
         title: attributes.string(kAXTitleAttribute),
         description: attributes.string(kAXDescriptionAttribute),
-        value: secure ? nil : attributes.string(kAXValueAttribute),
+        value: secure ? nil : attributes.valueString(kAXValueAttribute),
         help: attributes.string(kAXHelpAttribute),
         placeholder: attributes.string("AXPlaceholderValue"),
         isSecure: secure)
@@ -1283,7 +1299,7 @@ func postSubmitReturn(pid: pid_t) throws {
     }
 }
 
-func waitForControlText(_ element: AXUIElement, desired: String, timeout: TimeInterval = 0.8) -> Bool {
+func waitForControlText(_ element: AXUIElement, desired: String, timeout: TimeInterval = 1.6) -> Bool {
     let deadline = Date().addingTimeInterval(timeout)
     var firstMatch: Date?
     while Date() < deadline {
@@ -1454,7 +1470,7 @@ func typeDateTimeText(_ spec: ActionSpec, element: AXUIElement) throws -> String
         throw RequestError(message: "unsupported: the date/time control does not expose its current value", code: 4, preDispatch: true)
     }
     guard let desired = parseTimeOnlyText(spec.text, relativeTo: current) else {
-        throw RequestError(message: "invalid_argument: date/time text must be a time such as '6:42 AM' or '18:42'", code: 4, preDispatch: true)
+        throw RequestError(message: "invalid_argument: date/time text must be a date or time such as '6:42 AM' or '18:42'", code: 4, preDispatch: true)
     }
     guard isSettable(element, kAXValueAttribute) else {
         throw RequestError(message: "not_actionable: the date/time control value is not settable", code: 6)
@@ -1468,8 +1484,20 @@ func typeDateTimeText(_ spec: ActionSpec, element: AXUIElement) throws -> String
     return "axvalue-datetime+verified"
 }
 
-func typeFocusedText(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, windowRect: [Double], pid: pid_t) throws -> String {
-    guard let focused = focusedElement(app: app) else {
+func typeFocusedText(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, windowRect: [Double], walker: Walker, pid: pid_t) throws -> String {
+    var focused = focusedElement(app: app)
+    if focused == nil {
+        var selectedMatches: [AXUIElement] = []
+        for (key, index) in walker.elementIDs {
+            guard index >= 0, index < walker.elements.count else { continue }
+            let record = walker.elements[index]
+            if record.selected == true, textInputRoles.contains(record.tag) {
+                selectedMatches.append(key.element)
+            }
+        }
+        if selectedMatches.count == 1 { focused = selectedMatches[0] }
+    }
+    guard let focused else {
         throw RequestError(message: "invalid_argument: ref-less type needs a focused input element", code: 4, preDispatch: true)
     }
     if isSecureText(focused) {
@@ -1485,21 +1513,26 @@ func typeFocusedText(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, 
     guard activateAndWait(pid: pid) else {
         throw RequestError(message: "action_failed: the target application did not become frontmost for keyboard input", code: 6)
     }
-    for _ in 0..<2 {
-        guard let clickFrame = frame(focused) else {
-            throw RequestError(message: "invalid_bounds: the focused text element has no clickable frame", code: 5)
+    // An already-live editing session is stronger evidence than a click. Save panels and native editing
+    // popovers can be separate window-server windows, so clicking merely to re-focus them can fail an
+    // occlusion check (or dismiss the editor) even though keyboard input is already correctly targeted.
+    if !targetHasActiveEditing(focused, app: app) {
+        for _ in 0..<2 {
+            guard let clickFrame = frame(focused) else {
+                throw RequestError(message: "invalid_bounds: the focused text element has no clickable frame", code: 5)
+            }
+            _ = try clickElementCenterValidated(element: focused, elementFrame: clickFrame, app: app, window: window, windowRect: windowRect, pid: pid)
+            if waitForActiveTextEditing(focused, app: app) { break }
+            Thread.sleep(forTimeInterval: 0.12)
         }
-        _ = try clickElementCenterValidated(element: focused, elementFrame: clickFrame, app: app, window: window, windowRect: windowRect, pid: pid)
-        if waitForActiveTextEditing(focused, app: app) { break }
-        Thread.sleep(forTimeInterval: 0.12)
     }
     let currentValue = valueString(focused, kAXValueAttribute)
     let plan = textInputPlan(for: spec, currentValue: currentValue, element: focused)
     try keyboardTypeDesiredText(plan.typed, submit: false, pid: pid, selectExisting: plan.selectExisting)
-    let keyboardVerified = waitForControlText(focused, desired: plan.desired, timeout: 0.8)
+    let keyboardVerified = waitForControlText(focused, desired: plan.desired, timeout: 1.6)
     let unchangedAfterUnicode = displayedText(focused) == currentValue
     let canRetryPhysically = plan.selectExisting || unchangedAfterUnicode
-    let physicalVerified = !keyboardVerified && canRetryPhysically && keyboardTypePhysicalKeys(plan.typed, pid: pid, selectExisting: plan.selectExisting) && waitForControlText(focused, desired: plan.desired, timeout: 0.8)
+    let physicalVerified = !keyboardVerified && canRetryPhysically && keyboardTypePhysicalKeys(plan.typed, pid: pid, selectExisting: plan.selectExisting) && waitForControlText(focused, desired: plan.desired, timeout: 1.6)
     let axVerified = !keyboardVerified && !physicalVerified && setControlTextWithAX(focused, desired: plan.desired)
     guard keyboardVerified || physicalVerified || axVerified else {
         throw RequestError(message: "action_failed: the typed value could not be confirmed by a fresh read after input", code: 6)
@@ -1570,10 +1603,10 @@ func typeText(_ spec: ActionSpec, element: AXUIElement, app: AXUIElement, window
     let currentValue = valueString(element, kAXValueAttribute)
     let plan = textInputPlan(for: spec, currentValue: currentValue, element: element)
     try keyboardTypeDesiredText(plan.typed, submit: false, pid: pid, selectExisting: plan.selectExisting)
-    let keyboardVerified = waitForControlText(element, desired: plan.desired, timeout: 0.8)
+    let keyboardVerified = waitForControlText(element, desired: plan.desired, timeout: 1.6)
     let unchangedAfterUnicode = displayedText(element) == currentValue
     let canRetryPhysically = plan.selectExisting || unchangedAfterUnicode
-    let physicalVerified = !keyboardVerified && canRetryPhysically && keyboardTypePhysicalKeys(plan.typed, pid: pid, selectExisting: plan.selectExisting) && waitForControlText(element, desired: plan.desired, timeout: 0.8)
+    let physicalVerified = !keyboardVerified && canRetryPhysically && keyboardTypePhysicalKeys(plan.typed, pid: pid, selectExisting: plan.selectExisting) && waitForControlText(element, desired: plan.desired, timeout: 1.6)
     let axVerified = !keyboardVerified && !physicalVerified && setControlTextWithAX(element, desired: plan.desired)
     guard keyboardVerified || physicalVerified || axVerified else {
         throw RequestError(message: "action_failed: the typed value did not persist in a fresh read after input", code: 6)
@@ -1976,6 +2009,96 @@ func attachedSheetWindowIDs(forPID pid: pid_t, sheets: [AXUIElement]) -> Set<CGW
     return out
 }
 
+func validateCoordinateCapture(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, windowRect: [Double], pid: pid_t, actionName: String) throws -> (surfaceBounds: [Double], allowedWindowIDs: Set<CGWindowID>) {
+    let sheets = attachedSheets(window)
+    let surfaceBounds = interactionBounds(windowFrame: windowRect, sheets: sheets)
+    guard surfaceBounds.count == 4 else {
+        throw RequestError(message: "invalid_bounds: the captured interaction surface has no frame", code: 5)
+    }
+    guard let expectedPid = spec.expectedPid, expectedPid == pid else {
+        throw RequestError(message: "stale_ref: the captured window belongs to a different process", code: 5)
+    }
+    guard spec.expectedWindowId != nil else {
+        throw RequestError(message: "invalid_argument: \(actionName) requires --expected-window-id from a fresh screenshot", code: 4)
+    }
+    guard spec.expectedWindowBounds.count == 4,
+          zip(spec.expectedWindowBounds, surfaceBounds).allSatisfy({ abs($0 - $1) <= 0.5 }) else {
+        throw RequestError(message: "invalid_bounds: the window moved or resized since the screenshot was captured", code: 5)
+    }
+    guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+        throw RequestError(message: "unavailable: the captured window's application is not frontmost", code: 3)
+    }
+    guard focusedOnWindowOrAttachedSheet(app: app, window: window) else {
+        throw RequestError(message: "unavailable: the captured window is no longer the focused window", code: 3)
+    }
+    let windowId = try cgWindowID(forPID: pid, axBounds: windowRect)
+    guard windowId == spec.expectedWindowId else {
+        throw RequestError(message: "stale_ref: the on-screen window changed since the screenshot was captured", code: 5)
+    }
+    var allowedWindowIDs = attachedSheetWindowIDs(forPID: pid, sheets: sheets)
+    allowedWindowIDs.insert(windowId)
+    return (surfaceBounds, allowedWindowIDs)
+}
+
+func validateUncoveredCoordinate(_ point: CGPoint, surfaceBounds: [Double], allowedWindowIDs: Set<CGWindowID>, pid: pid_t) throws {
+    guard Double(point.x) >= surfaceBounds[0], Double(point.x) < surfaceBounds[0] + surfaceBounds[2],
+          Double(point.y) >= surfaceBounds[1], Double(point.y) < surfaceBounds[1] + surfaceBounds[3] else {
+        throw RequestError(message: "invalid_bounds: coordinates are outside the captured window", code: 4)
+    }
+    let covering = onScreenWindows().filter {
+        $0.layer >= 0 && $0.rect.contains(point) && !isTransparentFullScreenSystemOverlay($0)
+    }
+    guard let coveringId = covering.first?.id, allowedWindowIDs.contains(coveringId) else {
+        throw RequestError(message: "invalid_bounds: the target pixel is covered by another window", code: 5)
+    }
+}
+
+/// One validated coordinate drag inside the captured window. Both endpoints are bound to the same
+/// screenshot-time window identity before any mouse button is emitted.
+func dragAtPoints(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, windowRect: [Double], pid: pid_t) throws -> String {
+    guard let x = spec.x, let y = spec.y, let toX = spec.toX, let toY = spec.toY,
+          x.isFinite, y.isFinite, toX.isFinite, toY.isFinite else {
+        throw RequestError(message: "invalid_bounds: drag requires finite --x, --y, --to-x and --to-y", code: 4)
+    }
+    let captured = try validateCoordinateCapture(spec, app: app, window: window, windowRect: windowRect, pid: pid, actionName: "drag")
+    let surfaceBounds = captured.surfaceBounds
+    for pair in [(x, y), (toX, toY)] {
+        guard pair.0 >= 0, pair.1 >= 0, pair.0 < surfaceBounds[2], pair.1 < surfaceBounds[3] else {
+            throw RequestError(message: "invalid_bounds: drag coordinates are outside the captured window", code: 4)
+        }
+    }
+    let start = CGPoint(x: surfaceBounds[0] + x, y: surfaceBounds[1] + y)
+    let end = CGPoint(x: surfaceBounds[0] + toX, y: surfaceBounds[1] + toY)
+    guard hypot(end.x - start.x, end.y - start.y) >= 3 else {
+        throw RequestError(message: "invalid_argument: drag endpoints must be at least 3 points apart", code: 4)
+    }
+    try validateUncoveredCoordinate(start, surfaceBounds: surfaceBounds, allowedWindowIDs: captured.allowedWindowIDs, pid: pid)
+    try validateUncoveredCoordinate(end, surfaceBounds: surfaceBounds, allowedWindowIDs: captured.allowedWindowIDs, pid: pid)
+
+    let source = CGEventSource(stateID: .hidSystemState)
+    guard let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: start, mouseButton: .left),
+          let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: start, mouseButton: .left),
+          let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: end, mouseButton: .left) else {
+        throw RequestError(message: "action_failed: could not create the drag events", code: 6)
+    }
+    move.post(tap: .cghidEventTap)
+    usleep(30_000)
+    down.post(tap: .cghidEventTap)
+    usleep(60_000)
+    let steps = 12
+    for step in 1...steps {
+        let fraction = Double(step) / Double(steps)
+        let point = CGPoint(x: start.x + (end.x - start.x) * fraction, y: start.y + (end.y - start.y) * fraction)
+        guard let dragged = CGEvent(mouseEventSource: source, mouseType: .leftMouseDragged, mouseCursorPosition: point, mouseButton: .left) else {
+            throw RequestError(message: "action_failed: could not create the drag motion events", code: 6)
+        }
+        dragged.post(tap: .cghidEventTap)
+        usleep(18_000)
+    }
+    up.post(tap: .cghidEventTap)
+    return "CGEvent drag"
+}
+
 /// One validated coordinate click inside the captured window. Every binding check compares against the
 /// screenshot-time identity handed back in `--expected-*`: pid, window id and window bounds within half a
 /// point. The event is posted without focusing or raising anything.
@@ -2218,7 +2341,7 @@ func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIEl
         }
         return ("\(actionName) x\(performed)", true)
     case "type":
-        guard let element else { return (try typeFocusedText(spec, app: app, window: window, windowRect: windowRect, pid: pid), false) }
+        guard let element else { return (try typeFocusedText(spec, app: app, window: window, windowRect: windowRect, walker: walker, pid: pid), false) }
         return (try typeText(spec, element: element, app: app, window: window, windowRect: windowRect, pid: pid), true)
     case "select":
         guard let element else { throw RequestError(message: "invalid_argument: select requires --node", code: 4) }
@@ -2250,6 +2373,8 @@ func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIEl
         return ("CGEvent key", element != nil)
     case "click-at":
         return (try clickAtPoint(spec, app: app, window: window, windowRect: windowRect, pid: pid), false)
+    case "drag":
+        return (try dragAtPoints(spec, app: app, window: window, windowRect: windowRect, pid: pid), false)
     default:
         throw RequestError(message: "unsupported: unknown AX action '\(spec.name)'", code: 4)
     }
@@ -2395,7 +2520,7 @@ func runRequest(_ args: [String], cache: ActionElementCache) throws -> RequestOu
     }
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
-    if let spec = opts.action, spec.name == "window-info" || spec.name == "click-at", !opts.windowTitle.isEmpty {
+    if let spec = opts.action, spec.name == "window-info" || spec.name == "click-at" || spec.name == "drag", !opts.windowTitle.isEmpty {
         // Same-title siblings make the window binding ambiguous: never capture or click whichever one
         // happened to be focused.
         let matching = axElements(app, kAXWindowsAttribute).filter { usableWindow($0) && windowMatches($0, title: opts.windowTitle) }
