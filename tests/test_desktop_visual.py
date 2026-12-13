@@ -544,10 +544,13 @@ def test_uia_key_sequence_literals_and_modifiers():
     assert uia_key_sequence("escape") == "{ESC}"
     assert uia_key_sequence("page_down".replace("_", "")) == "{PGDN}" or uia_key_sequence("pagedown") == "{PGDN}"
     assert uia_key_sequence("f12") == "{F12}"
+    assert uia_key_sequence("ctrl+,") == "^,"
+    assert uia_key_sequence("ctrl+.") == "^."
+    assert uia_key_sequence("ctrl+-") == "^-"
 
 
 def test_uia_key_sequence_refuses_invalid_and_global_chords():
-    for bad in ["", "ctrl+", "+a", "ctrl++a", "ctrl+ctrl+a", "meta+a", "win+e", "a+ctrl", "ctrl+alt+del-no-such", "ctrl+a+b"]:
+    for bad in ["", "ctrl+", "+a", "ctrl++a", "ctrl+ctrl+a", "meta+a", "win+e", "a+ctrl", "ctrl+alt+del-no-such", "ctrl+a+b", "ctrl+~", "ctrl+{"]:
         with pytest.raises(AdapterError):
             uia_key_sequence(bad)
     for global_chord in ["alt+tab", "alt+escape", "ctrl+escape", "controlormeta+esc"]:
