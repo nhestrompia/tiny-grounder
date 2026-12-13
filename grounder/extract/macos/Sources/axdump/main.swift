@@ -458,7 +458,7 @@ func focusedState(app: AXUIElement, window: AXUIElement, maxDepth: Int) -> (focu
     var node = axElement(focused, kAXParentAttribute)
     for _ in 0..<max(0, maxDepth) {
         guard let current = node, !CFEqual(current, window) else { break }
-        if ["AXGroup", "AXToolbar", "AXRadioGroup", "AXTabGroup", "AXScrollArea"].contains(string(current, kAXRoleAttribute) ?? "") {
+        if ["AXGroup", "AXToolbar", "AXRadioGroup", "AXTabGroup", "AXScrollArea", "AXPopover", "AXPanel", "AXFloatingWindow"].contains(string(current, kAXRoleAttribute) ?? "") {
             region = current
             break
         }
@@ -745,7 +745,7 @@ struct Walker {
         let axRole = attrs.string(kAXRoleAttribute) ?? ""
         let axSubrole = attrs.string(kAXSubroleAttribute)
         let secureRole = isSecureTextRole(axRole, subrole: axSubrole)
-        let inActiveRegion = activeRegion || focusRegion == key || ["AXSheet", "AXDialog", "AXMenu"].contains(axRole)
+        let inActiveRegion = activeRegion || focusRegion == key || ["AXSheet", "AXDialog", "AXMenu", "AXPopover", "AXPanel", "AXFloatingWindow"].contains(axRole)
         if isVolatileStatusChrome(axRole: axRole, identifier: attrs.string("AXIdentifier")) { return }
         // Static text and editable fields never gain a role or kept-status from their action list,
         // so the action-names read is provably unused for them.
@@ -1423,20 +1423,58 @@ func desiredText(for spec: ActionSpec, currentValue: String?, element: AXUIEleme
     textInputPlan(for: spec, currentValue: currentValue, element: element).desired
 }
 
-func typeInlineCollectionText(_ spec: ActionSpec, element: AXUIElement, container: AXUIElement, app: AXUIElement, pid: pid_t) throws -> String {
+
+func findMenuItemTitled(_ root: AXUIElement, title: String, depth: Int = 0) -> AXUIElement? {
+    if depth > 12 { return nil }
+    if isMenuItem(root), string(root, kAXTitleAttribute) == title, bool(root, kAXEnabledAttribute) != false {
+        return root
+    }
+    for child in children(root) {
+        if let match = findMenuItemTitled(child, title: title, depth: depth + 1) { return match }
+    }
+    return nil
+}
+
+func triggerStandardRenameCommand(app: AXUIElement) -> Bool {
+    guard let item = findMenuItemTitled(app, title: "Rename") else { return false }
+    return performAXAction(item, "AXPress") || performAXAction(item, "AXPick")
+}
+
+func typeInlineCollectionText(_ spec: ActionSpec, element: AXUIElement, container: AXUIElement, app: AXUIElement, window: AXUIElement, windowRect: [Double], pid: pid_t) throws -> String {
     let targetFrame = frame(element)
     let initialValue = valueString(element, kAXValueAttribute) ?? string(element, kAXTitleAttribute) ?? ""
     if bool(container, "AXSelected") != true {
-        _ = try? selectElement(container)
+        // Rename is a user editing gesture: selecting the visible item with a real click is the normal
+        // first half of it and also focuses the correct window. AX selection remains the fallback for
+        // items whose frames are not independently clickable.
+        if let clickFrame = frame(container) {
+            _ = try clickElementCenterValidated(element: container, elementFrame: clickFrame, app: app, window: window, windowRect: windowRect, pid: pid)
+        }
+        if bool(container, "AXSelected") != true {
+            _ = try? selectElement(container)
+        }
         Thread.sleep(forTimeInterval: 0.12)
     }
     if bool(container, "AXSelected") == false {
         throw RequestError(message: "not_actionable: the containing row or cell could not be selected for editing", code: 6)
     }
-    guard postKey("return", to: pid) else {
-        throw RequestError(message: "action_failed: could not post the row edit key", code: 6)
+    // Selection alone is not keyboard focus in a native collection. Finder-style icon cells expose
+    // AXFocused as settable, and their inline edit gesture is handled only when the item owns focus.
+    _ = performAXAction(window, "AXRaise")
+    if isSettable(window, kAXMainAttribute) { _ = setAttribute(window, kAXMainAttribute, true as CFBoolean) }
+    if isSettable(window, kAXFocusedAttribute) { _ = setAttribute(window, kAXFocusedAttribute, true as CFBoolean) }
+    _ = focusElement(container)
+    Thread.sleep(forTimeInterval: 0.08)
+    var editor = triggerStandardRenameCommand(app: app)
+        ? waitForInlineEditor(app: app, target: element, targetFrame: targetFrame, initialValue: initialValue)
+        : nil
+    if editor == nil {
+        guard postKey("return", to: pid) else {
+            throw RequestError(message: "action_failed: could not post the row edit key", code: 6)
+        }
+        editor = waitForInlineEditor(app: app, target: element, targetFrame: targetFrame, initialValue: initialValue)
     }
-    guard let editor = waitForInlineEditor(app: app, target: element, targetFrame: targetFrame, initialValue: initialValue) else {
+    guard let editor else {
         throw RequestError(message: "not_actionable: the row edit gesture did not create an editable text session", code: 6)
     }
     let currentValue = valueString(editor, kAXValueAttribute)
@@ -1554,14 +1592,24 @@ func typeText(_ spec: ActionSpec, element: AXUIElement, app: AXUIElement, window
     if role == "AXDateTimeArea" {
         return try typeDateTimeText(spec, element: element)
     }
+    let containerInfo = inlineTextContainer(element)
     guard textInputRoles.contains(role) else {
+        // Finder and similar native collections display filenames in image/static-text cells that become
+        // editable only after the row rename gesture. Treat type on that visible item as inline editing
+        // instead of forcing the agent to rediscover the select/Return incantation.
+        if containerInfo.insideCollection {
+            let container = containerInfo.rowOrCell ?? element
+            guard activateAndWait(pid: pid) else {
+                throw RequestError(message: "action_failed: the target application did not become frontmost for keyboard input", code: 6)
+            }
+            return try typeInlineCollectionText(spec, element: element, container: container, app: app, window: window, windowRect: windowRect, pid: pid)
+        }
         throw RequestError(message: "unsupported: type on AX targets a text field, text area, search field or combo box", code: 4, preDispatch: true)
     }
     guard activateAndWait(pid: pid) else {
         throw RequestError(message: "action_failed: the target application did not become frontmost for keyboard input", code: 6)
     }
 
-    let containerInfo = inlineTextContainer(element)
     let acceptsAXFocus = isSettable(element, kAXFocusedAttribute) || bool(element, kAXFocusedAttribute) == true
     var entry = textEditEntryPlan(
         axRole: role, focusedWithin: targetHasActiveEditing(element, app: app),
@@ -1570,6 +1618,9 @@ func typeText(_ spec: ActionSpec, element: AXUIElement, app: AXUIElement, window
     if entry == .unavailable {
         throw RequestError(message: "unsupported: type on AX targets a text field, text area, search field or combo box", code: 4, preDispatch: true)
     }
+
+    let currentValue = valueString(element, kAXValueAttribute)
+    let plan = textInputPlan(for: spec, currentValue: currentValue, element: element)
 
     if entry == .clickControlThenKeyboard {
         var clickError: RequestError?
@@ -1589,19 +1640,23 @@ func typeText(_ spec: ActionSpec, element: AXUIElement, app: AXUIElement, window
             }
             Thread.sleep(forTimeInterval: 0.12)
         }
-        if entry != .alreadyEditing, clickError == nil, containerInfo.insideCollection, containerInfo.rowOrCell != nil {
+        if entry != .alreadyEditing, clickError == nil, containerInfo.insideCollection {
             entry = .inlineCollectionEditor
         }
         if entry != .alreadyEditing, entry != .inlineCollectionEditor, let clickError {
+            // Separate native popovers/panels can fail owner-window occlusion validation even though their
+            // accessibility object is writable. Direct AX value input is the same control-channel fallback
+            // exposed by competing native tools; use it only when the safer click-to-edit path could not dispatch.
+            if !spec.submit, setControlTextWithAX(element, desired: plan.desired) {
+                return "axvalue+verified"
+            }
             throw clickError
         }
     }
 
-    if entry == .inlineCollectionEditor, let container = containerInfo.rowOrCell {
-        return try typeInlineCollectionText(spec, element: element, container: container, app: app, pid: pid)
+    if entry == .inlineCollectionEditor {
+        return try typeInlineCollectionText(spec, element: element, container: containerInfo.rowOrCell ?? element, app: app, window: window, windowRect: windowRect, pid: pid)
     }
-    let currentValue = valueString(element, kAXValueAttribute)
-    let plan = textInputPlan(for: spec, currentValue: currentValue, element: element)
     try keyboardTypeDesiredText(plan.typed, submit: false, pid: pid, selectExisting: plan.selectExisting)
     let keyboardVerified = waitForControlText(element, desired: plan.desired, timeout: 1.6)
     let unchangedAfterUnicode = displayedText(element) == currentValue
@@ -1728,6 +1783,36 @@ func selectElement(_ element: AXUIElement) throws -> String {
     }
     if performAXAction(element, "AXPress") { return "AXPress" }
     throw RequestError(message: "not_actionable: the row or item does not support selection", code: 6)
+}
+
+func waitForSelectedState(_ element: AXUIElement, desired: Bool = true, timeout: TimeInterval = 0.6) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        if bool(element, "AXSelected") == desired { return true }
+        Thread.sleep(forTimeInterval: 0.03)
+    }
+    return bool(element, "AXSelected") == desired
+}
+
+func selectionAfterPress(_ element: AXUIElement, method: String, app: AXUIElement, window: AXUIElement, windowRect: [Double], pid: pid_t) throws -> String {
+    // In native collections a click on a selectable row/item is expected to select it. Some SwiftUI/AppKit
+    // objects report AXPress success without dispatching any visible effect; correct that false success through
+    // the selection channel rather than reporting a completed no-op or clicking a second time.
+    guard inlineTextContainer(element).insideCollection, attribute(element, "AXSelected") != nil else { return method }
+    guard bool(element, "AXSelected") == false else { return method }
+    if isSettable(element, "AXSelected"), setAttribute(element, "AXSelected", true as CFBoolean), waitForSelectedState(element) {
+        return method + "+AXSelected"
+    }
+    var ancestor = parentElement(element)
+    for _ in 0..<5 {
+        guard let container = ancestor else { break }
+        if isSettable(container, "AXSelectedRows"), setAttribute(container, "AXSelectedRows", [element] as CFArray), waitForSelectedState(element) {
+            return method + "+AXSelectedRows"
+        }
+        ancestor = parentElement(container)
+    }
+    if waitForSelectedState(element, timeout: 0.15) { return method }
+    throw RequestError(message: "action_failed: the selectable item did not become selected", code: 6)
 }
 
 func waitForCheckedState(_ element: AXUIElement, desired: Bool, timeout: TimeInterval = 0.9) -> Bool {
@@ -2261,6 +2346,23 @@ func contextMenuVisible(app: AXUIElement) -> Bool {
     }
 }
 
+func transientMenuWindowIDs(pid: pid_t) -> Set<CGWindowID> {
+    Set(onScreenWindows().compactMap { window in
+        window.pid == pid && window.layer >= 100 && window.rect.width >= 20 && window.rect.height >= 20 ? window.id : nil
+    })
+}
+
+func dismissTransientMenu(pid: pid_t, timeout: TimeInterval = 0.45) -> Bool {
+    guard !transientMenuWindowIDs(pid: pid).isEmpty else { return true }
+    _ = postKey("escape", to: pid)
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        if transientMenuWindowIDs(pid: pid).isEmpty { return true }
+        Thread.sleep(forTimeInterval: 0.04)
+    }
+    return transientMenuWindowIDs(pid: pid).isEmpty
+}
+
 func waitForContextMenu(app: AXUIElement, pid: pid_t, beforeWindowIDs: Set<CGWindowID>, hadVisibleMenu: Bool, timeout: TimeInterval = 0.9) -> Bool {
     let deadline = Date().addingTimeInterval(timeout)
     while Date() < deadline {
@@ -2268,7 +2370,11 @@ func waitForContextMenu(app: AXUIElement, pid: pid_t, beforeWindowIDs: Set<CGWin
             $0.pid == pid && $0.layer >= 0 && !beforeWindowIDs.contains($0.id)
                 && $0.rect.width >= 20 && $0.rect.height >= 20
         }
-        if newWindow || (!hadVisibleMenu && contextMenuVisible(app: app)) { return true }
+        if newWindow || (!hadVisibleMenu && contextMenuVisible(app: app)) {
+            // Native menu item titles/submenu state often materialise a beat after the menu window exists.
+            Thread.sleep(forTimeInterval: 0.12)
+            return true
+        }
         Thread.sleep(forTimeInterval: 0.04)
     }
     return false
@@ -2287,20 +2393,24 @@ func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIEl
     switch spec.name {
     case "press":
         guard let element else { throw RequestError(message: "invalid_argument: press requires --node", code: 4) }
+        // Editable native controls often report AXPress success without focusing either their window or the
+        // control. A semantic click on one means "put the caret here", so use real pointer input first.
+        if editableRoles.contains(string(element, kAXRoleAttribute) ?? "") {
+            let clickFrame = resolvedFrame ?? frame(element) ?? []
+            return (try clickElementCenterValidated(element: element, elementFrame: clickFrame, app: app, window: window, windowRect: windowRect, pid: pid), true)
+        }
         let pressError = axActionError(element, "AXPress")
-        if pressError == .success { return ("AXPress", true) }
+        if pressError == .success {
+            return (try selectionAfterPress(element, method: "AXPress", app: app, window: window, windowRect: windowRect, pid: pid), true)
+        }
         let confirmError = axActionError(element, "AXConfirm")
-        if confirmError == .success { return ("AXConfirm", true) }
+        if confirmError == .success {
+            return (try selectionAfterPress(element, method: "AXConfirm", app: app, window: window, windowRect: windowRect, pid: pid), true)
+        }
         var pickError: AXError? = nil
         if string(element, kAXRoleAttribute) == "AXMenuItem" {
             pickError = axActionError(element, "AXPick")
             if pickError == .success { return ("AXPick", true) }
-        }
-        // Editable native controls commonly expose focus and value mutation but no AXPress. A semantic
-        // click on one means "put the caret here", so use the same real pointer input a user would.
-        if editableRoles.contains(string(element, kAXRoleAttribute) ?? "") {
-            let clickFrame = resolvedFrame ?? frame(element) ?? []
-            return (try clickElementCenterValidated(element: element, elementFrame: clickFrame, app: app, window: window, windowRect: windowRect, pid: pid), true)
         }
         let errors = [pressError, confirmError, pickError ?? .actionUnsupported]
         let unsupported = errors.allSatisfy { $0 == .actionUnsupported || $0 == .notImplemented }
@@ -2313,12 +2423,20 @@ func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIEl
         throw RequestError(message: "not_actionable: the element does not support AXPress", code: 6)
     case "show-menu":
         guard let element else { throw RequestError(message: "invalid_argument: context_menu requires --node", code: 4) }
-        if performAXAction(element, "AXShowMenu") { return ("AXShowMenu", true) }
         guard let clickFrame = resolvedFrame ?? frame(element) else {
             throw RequestError(message: "invalid_bounds: the element has no clickable frame for a contextual click", code: 5)
         }
+        // A native popup menu can survive an earlier failed/cancelled interaction even though it is not
+        // exposed in the owner window's AX children. Right-clicking while it is open toggles it closed,
+        // which looks exactly like a failed contextual click. Dismiss that stale transient first, then
+        // capture the baseline immediately before the real click.
+        _ = dismissTransientMenu(pid: pid)
         let beforeWindowIDs = Set(onScreenWindows().filter { $0.pid == pid && $0.layer >= 0 }.map(\.id))
         let hadVisibleMenu = contextMenuVisible(app: app)
+        if performAXAction(element, "AXShowMenu"),
+           waitForContextMenu(app: app, pid: pid, beforeWindowIDs: beforeWindowIDs, hadVisibleMenu: hadVisibleMenu) {
+            return ("AXShowMenu+verified", true)
+        }
         _ = try rightClickElementCenterValidated(element: element, elementFrame: clickFrame, app: app, window: window, windowRect: windowRect, pid: pid)
         guard waitForContextMenu(app: app, pid: pid, beforeWindowIDs: beforeWindowIDs, hadVisibleMenu: hadVisibleMenu) else {
             throw RequestError(message: "action_failed: the contextual click did not open a menu", code: 6)

@@ -228,6 +228,9 @@ final class LogicTests: XCTestCase {
                                                     initialValue: "comet-draft.txt", editorValue: "comet-draft.txt"))
         XCTAssertTrue(inlineEditorCandidateMatches(targetFrame: target, editorFrame: editor,
                                                    initialValue: "", editorValue: ""))
+        XCTAssertTrue(inlineEditorCandidateMatches(targetFrame: [409.0, 173.0, 64.0, 64.0],
+                                                    editorFrame: [397.0, 244.0, 89.0, 15.0],
+                                                    initialValue: "comet-draft.txt", editorValue: "comet-draft.txt"))
     }
 
     func testSecureTextRoleOrSubrole() {

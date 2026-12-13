@@ -41,8 +41,9 @@ public func inlineEditorCandidateMatches(
     if !initialValue.isEmpty && editorValue != initialValue { return false }
     let centreX = editorFrame[0] + editorFrame[2] / 2
     let centreY = editorFrame[1] + editorFrame[3] / 2
+    let verticalTolerance = max(tolerance, 20)
     return centreX >= targetFrame[0] - tolerance && centreX <= targetFrame[0] + targetFrame[2] + tolerance
-        && centreY >= targetFrame[1] - tolerance && centreY <= targetFrame[1] + targetFrame[3] + tolerance
+        && centreY >= targetFrame[1] - verticalTolerance && centreY <= targetFrame[1] + targetFrame[3] + verticalTolerance
 }
 /// Control roles are kept even when an app fails to advertise their actions; several macOS template pickers do this.
 private let controlRoles: Set<String> = [
