@@ -449,7 +449,30 @@ def _scroll_pager(node: dict[str, Any], rows: list[Row], object_to_element: dict
     return pager
 
 
-def _collections(root: dict[str, Any], object_to_element: dict[int, int]) -> list[Collection]:
+def _direct_rows(provided: dict[str, Any], columns: list[dict[str, str]]) -> list[Row]:
+    """Build Row records from direct-read cell text (for example the SysListView32 fast path).
+
+    Keys are positional because the native control exposes no stable per-row identity; content
+    fingerprints still protect merge logic downstream. Values keep the number/unit parsing the
+    UIA path applies so sort and compare semantics are unchanged.
+    """
+    labels = [c["id"] for c in columns]
+    rows: list[Row] = []
+    for index, texts in enumerate(provided.get("rows") or []):
+        if not labels:
+            width = max(1, len(texts))
+            labels = [f"c{i + 1}" for i in range(width)]
+            for ident in labels:
+                columns.append({"id": ident, "label": ident.upper()})
+        cells: list[Cell] = []
+        for pos, text in enumerate(texts[: len(labels)]):
+            value, unit = _parse_number_unit(str(text))
+            cells.append(Cell(column=labels[pos], text=str(text), value=value, unit=unit, state={}, ref=None))
+        rows.append(Row(key=f"row-{index}", key_quality="position", cells=cells, actions=[]))
+    return rows
+
+
+def _collections(root: dict[str, Any], object_to_element: dict[int, int], row_provider: Any = None) -> list[Collection]:
     out: list[Collection] = []
 
     def headers_for(node: dict[str, Any]) -> list[dict[str, str]]:
@@ -472,6 +495,27 @@ def _collections(root: dict[str, Any], object_to_element: dict[int, int]) -> lis
         ctype = _ctype(node)
         if ctype in COLLECTION_TYPES:
             columns = headers_for(node)
+            provided = row_provider(node) if row_provider is not None else None
+            if provided is not None:
+                wanted = [c for c in (provided.get("columns") or []) if str(c).strip()]
+                if wanted:
+                    columns = [
+                        {"id": re.sub(r"[^a-z0-9]+", "-", str(label).casefold()).strip("-") or f"c{i + 1}", "label": str(label)}
+                        for i, label in enumerate(wanted)
+                    ]
+                rows = _direct_rows(provided, columns)
+                out.append(Collection(
+                    id=f"{COLLECTION_TYPES[ctype]}-{len(out) + 1}",
+                    kind=COLLECTION_TYPES[ctype],
+                    label=_name(node),
+                    columns=columns,
+                    rows=rows,
+                    coverage={"seen": len(rows), "total": int(provided.get("count") or len(rows)), "complete": True, "state": "loaded", "source": "direct"},
+                    pager=None,
+                ))
+                for child in _children(node):
+                    visit(child)
+                return
             rows = _collection_rows(node, COLLECTION_TYPES[ctype], columns, object_to_element)
             if rows or _name(node):
                 seen = len(rows)
@@ -500,7 +544,7 @@ def _collections(root: dict[str, Any], object_to_element: dict[int, int]) -> lis
     return out
 
 
-def page_from_tree(raw: dict[str, Any], page_id: str = "uia", site: str = "windows") -> Page:
+def page_from_tree(raw: dict[str, Any], page_id: str = "uia", site: str = "windows", row_provider: Any = None) -> Page:
     """Convert one serialized UIA tree into a validated records.Page.
 
     Accepted input is either a root node object or `{"window": node}`. Node fields use snake_case or
@@ -522,7 +566,7 @@ def page_from_tree(raw: dict[str, Any], page_id: str = "uia", site: str = "windo
         viewport=[width, height],
         doc_size=[width, height],
         elements=elements,
-        collections=_collections(root, object_to_element),
+        collections=_collections(root, object_to_element, row_provider=row_provider),
     )
 
 

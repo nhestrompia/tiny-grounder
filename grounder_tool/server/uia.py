@@ -607,6 +607,43 @@ def _scroll_center(control: Any) -> tuple[int, int] | None:
         return None
 
 
+def _win32_direct_row_provider() -> Any:
+    """Row provider for page_from_tree: direct SysListView32 reads for classic Win32 list views.
+
+    Returns None off Windows or when the node is not a direct-readable list view, so extraction
+    silently falls back to the UIA path. Only list/table nodes with a real window handle are
+    probed, keeping the class lookup cost bounded.
+    """
+    try:
+        import win32gui  # type: ignore
+    except Exception:
+        return None
+
+    def provide(node: dict[str, Any]) -> dict[str, Any] | None:
+        ctype = str(node.get("control_type") or "").casefold()
+        if ctype not in {"list", "table", "datagrid"}:
+            return None
+        try:
+            hwnd = int(node.get("native_window_handle") or 0)
+        except (TypeError, ValueError):
+            return None
+        if not hwnd:
+            return None
+        try:
+            class_name = str(win32gui.GetClassName(hwnd) or "")
+        except Exception:
+            return None
+        try:
+            from grounder.extract.win32_listview import is_listview_class, read_listview_rows
+        except Exception:
+            return None
+        if not is_listview_class(class_name):
+            return None
+        return read_listview_rows(hwnd)
+
+    return provide
+
+
 def _perform_uia_scroll(window: Any, control: Any | None, action: dict[str, Any]) -> dict[str, Any]:
     """Scroll through the nearest usable owner, then ScrollItem, then wheel input over the target."""
     direction = str(action.get("direction", "down")).casefold()
@@ -1690,7 +1727,7 @@ class UIAutomationAdapter(DesktopAdapter):
             populate_win32_visible_text_tree(rawnode)
             augment_explorer_shell_item_names(rawnode, explorer_shell_items(window))
             raw = {"window": rawnode, "title": window.window_text()}
-            page = page_from_tree(raw, page_id=canonical, site=window.window_text() or "windows")
+            page = page_from_tree(raw, page_id=canonical, site=window.window_text() or "windows", row_provider=_win32_direct_row_provider())
             self._last_uia_elements[canonical] = (
                 live_uia_elements_by_node_id(rawnode, elements_by_path) if elements_by_path else {}
             )
