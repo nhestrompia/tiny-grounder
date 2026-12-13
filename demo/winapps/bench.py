@@ -215,6 +215,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--agent", default="claude:claude-haiku-5-5")
     parser.add_argument("--tools", nargs="+", choices=DEFAULT_ARMS, default=["tiny-grounder"])
     parser.add_argument("--tasks", nargs="+")
+    parser.add_argument("--tasks-file", default="")
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--timeout", type=int, default=None)
     parser.add_argument("--include-unavailable", action="store_true")
@@ -230,7 +231,7 @@ def main(argv: list[str] | None = None) -> int:
         print(install_table())
         return 0
 
-    all_tasks = load_tasks()
+    all_tasks = load_tasks(args.tasks_file) if getattr(args, "tasks_file", "") else load_tasks()
     if args.smoke:
         args.tools = ["tiny-grounder"]
         args.repeats = 1

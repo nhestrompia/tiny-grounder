@@ -55,8 +55,9 @@ def validate_tasks(tasks: list[WinTask], data: dict[str, Any] | None = None) -> 
     dev = sum(task.split == "dev" for task in tasks)
     held = sum(task.split == "heldout" for task in tasks)
     # The v1 heldout set is frozen and iteration-used; v2 lives in its own file. Dev tasks keep
-    # growing for capability work, so only the heldout side stays bounded here.
-    if held > dev + 1:
+    # growing for capability work, so only the heldout side stays bounded here. A pure-heldout
+    # file such as heldout_v2.json is fine on its own.
+    if dev and held > dev + 1:
         raise ValueError(f"heldout must not outnumber dev, got {dev}/{held}")
     for task in tasks:
         if task.held_out != (task.split == "heldout"):
