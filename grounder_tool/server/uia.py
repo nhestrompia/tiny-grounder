@@ -59,6 +59,7 @@ UIA_CAPABILITIES: dict[str, bool] = {
     "select": True,
     "expand": True,
     "menu": True,
+    "context_menu": True,
     "focus": True,
     "key": True,
     "back": False,
@@ -408,6 +409,114 @@ def _perform_uia_menu(window: Any, path: list[Any]) -> dict[str, Any]:
     parts = [str(part) for part in path if str(part).strip()]
     if not parts:
         raise AdapterError("invalid_argument", "menu requires a non-empty path")
+
+
+def _menu_owner_windows(window: Any) -> list[Any]:
+    """Windows that can host a context menu owned by the target window's process.
+
+    Win32 applications render context menus as popup windows inside the owning process while WinForms/XAML
+    hosts often expose the items as descendants of the main window, so the owning window comes first and
+    same-process popups follow. Menu items of other applications must never match, so the desktop is not
+    searched beyond the owning process.
+    """
+    windows = [window]
+    try:
+        pid = int(window.element_info.element.CurrentProcessId)
+    except Exception:
+        try:
+            pid = int(window.process_id())
+        except Exception:
+            pid = 0
+    if not pid:
+        return windows
+    try:
+        from pywinauto import Desktop
+
+        for candidate in Desktop(backend="uia").windows():
+            try:
+                if candidate is window:
+                    continue
+                handle = getattr(getattr(candidate, "element_info", None), "handle", None)
+                if handle is not None and handle == getattr(getattr(window, "element_info", None), "handle", None):
+                    continue
+                if int(candidate.process_id()) == pid:
+                    windows.append(candidate)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return windows
+
+
+def _menu_item_in(windows: list[Any], label: str) -> Any | None:
+    wanted = _menu_label(label)
+    for owner in windows:
+        for item in _menu_items(owner):
+            try:
+                if _menu_label(item.window_text() or getattr(item.element_info, "name", "")) == wanted:
+                    return item
+            except Exception:
+                continue
+    return None
+
+
+def _perform_uia_context_menu(window: Any, control: Any, path: list[Any]) -> dict[str, Any]:
+    """Open the target's context menu with a real right-click, prove a menu appeared, then traverse it.
+
+    UIA exposes no context-menu invocation pattern, so physical input opens the menu the way a user does.
+    A right-click that produces no menu is reported instead of silently guessing at keyboard shortcuts,
+    and every later path level is verified against the realized menu items before activation.
+    """
+    parts = [str(part) for part in path if str(part).strip()]
+    if not parts:
+        raise AdapterError("invalid_argument", "context_menu requires a non-empty item path")
+    center = _control_center(control)
+    if center is None:
+        raise AdapterError("invalid_bounds", "the context-menu target did not produce a visible frame")
+    try:
+        from pywinauto import mouse
+
+        mouse.right_click(coords=center)
+    except Exception as exc:
+        raise AdapterError("action_failed", str(exc)) from exc
+    owners = _menu_owner_windows(window)
+    deadline = time.monotonic() + 2.0
+    menu_seen = False
+    while time.monotonic() < deadline:
+        if any(_menu_items(owner) for owner in owners):
+            menu_seen = True
+            break
+        time.sleep(0.1)
+    if not menu_seen:
+        raise AdapterError("not_actionable", "right-click did not open a context menu")
+    traversed: list[str] = []
+    try:
+        for depth, part in enumerate(parts):
+            item = None
+            item_deadline = time.monotonic() + (0.3 if depth == 0 else 1.0)
+            while time.monotonic() < item_deadline:
+                item = _menu_item_in(owners, part)
+                if item is not None:
+                    break
+                time.sleep(0.05)
+            if item is None:
+                raise AdapterError("not_found", f"context-menu item {part!r} was not found after {'->'.join(traversed)!r}")
+            if depth == len(parts) - 1:
+                outcome = _invoke_control(window, item)
+                return {"method": "right-click context menu " + outcome["method"]}
+            try:
+                _open_menu_item(item)
+            except Exception as exc:
+                raise AdapterError("not_found", f"context-menu item {part!r} could not be opened: {exc}") from exc
+            traversed.append(part)
+    except Exception:
+        # Best-effort cleanup: a stranded open menu would swallow the next attempt's input.
+        try:
+            _send_key_sequence(window, "{ESC}")
+        except Exception:
+            pass
+        raise
+    raise AdapterError("invalid_argument", "context_menu requires a non-empty item path")
     traversed: list[str] = []
     for depth, part in enumerate(parts):
         # The first level is present while closed. Popup items materialize only after the parent opens,
@@ -744,6 +853,14 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
         if not isinstance(path, list) or not path:
             raise AdapterError("invalid_argument", "menu requires a non-empty path")
         return _perform_uia_menu(window, path)
+
+    if op == "context_menu":
+        if control is None:
+            raise AdapterError("invalid_argument", "context_menu requires a node reference")
+        path = action.get("path") or []
+        if not isinstance(path, list) or not path:
+            raise AdapterError("invalid_argument", "context_menu requires a non-empty item path")
+        return _perform_uia_context_menu(window, control, path)
 
     if op == "focus":
         activated = activate_uia_window(window)

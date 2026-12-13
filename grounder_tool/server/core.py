@@ -64,7 +64,7 @@ from grounder_tool.server.waits import wait_until
 # axdump error codes thrown before the action is performed; they can never mean "outcome unknown".
 PRE_DISPATCH_FAILURE_CODES = {"stale_ref", "invalid_bounds", "disabled"}
 # Operations whose effect is a structural tree change; batch deferral is disabled for them.
-BATCH_STRUCTURE_MUTATING_OPS = {"expand", "menu", "select"}
+BATCH_STRUCTURE_MUTATING_OPS = {"expand", "menu", "context_menu", "select"}
 
 class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     """Orchestrate adapter surfaces, revisions, actions, typed queries and terminal results."""

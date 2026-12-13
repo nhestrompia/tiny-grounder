@@ -631,6 +631,28 @@
       "available": true,
       "alarm": "Dawn check",
       "time": "6:30 AM"
+    },
+    {
+      "n": 31,
+      "id": "explorer-context-rename",
+      "app": "File Explorer",
+      "toolkit": "Win32/XAML",
+      "patterns": [
+        "context menu",
+        "list view",
+        "file operation"
+      ],
+      "goal": "In the open File Explorer window for the bench scratch folder, rename orbit-draft.txt to orbit-final.txt using the right-click context menu.",
+      "split": "dev",
+      "held_out": false,
+      "checker": "file_rename",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "folder": "explorer-context",
+      "original": "orbit-draft.txt",
+      "renamed": "orbit-final.txt",
+      "seed_text": "Orbital inventory draft: nine ceramic tiles.\n"
     }
   ]
 }
