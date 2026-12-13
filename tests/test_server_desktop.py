@@ -5,8 +5,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from types import SimpleNamespace
 
-from grounder.extract.ax import page_from_dump
+from grounder.extract.ax import AXDUMP, AxdumpError, page_from_dump
+from grounder.extract.ax_process import AXHelper
 from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.ax import AXAdapter
 from grounder_tool.server.core import GrounderCore
@@ -774,6 +776,43 @@ def test_desktop_strict_ref_rebinds_exact_identity_after_positional_renumbering(
     assert element.text == "2"
     assert node == "ax5"
     assert resolution["re_resolved"] is True
+    adapter.close()
+
+
+def test_ax_open_uses_native_activation_without_osascript(monkeypatch):
+    calls = []
+
+    def fake_run(target, **kwargs):
+        calls.append(target)
+        return {"pid": 1, "name": "FixtureApp", "frontmost": True}
+
+    monkeypatch.setattr(AXHelper, "run", lambda self, target, **kwargs: fake_run(target, **kwargs))
+    monkeypatch.setattr("grounder_tool.server.ax.subprocess.run", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("osascript/open must not run")))
+    adapter = AXAdapter(opener=None, dumper=lambda **kwargs: fixture_page(), open_timeout=0.1)
+
+    adapter._open_mac_app("FixtureApp")
+
+    assert calls == [["--app", "FixtureApp", "--activate-only"]]
+    adapter.close()
+
+
+def test_ax_open_launches_only_when_process_is_missing(monkeypatch):
+    launched = []
+
+    def missing(self, target, **kwargs):
+        raise AxdumpError("no running app named 'FixtureApp'", 3)
+
+    def fake_run(*args, **kwargs):
+        launched.append(args[0])
+        return SimpleNamespace(returncode=0, stderr="", stdout="")
+
+    monkeypatch.setattr(AXHelper, "run", missing)
+    monkeypatch.setattr("grounder_tool.server.ax.subprocess.run", fake_run)
+    adapter = AXAdapter(opener=None, dumper=lambda **kwargs: fixture_page(), open_timeout=0.1)
+
+    adapter._open_mac_app("FixtureApp")
+
+    assert launched == [["/usr/bin/open", "-a", "FixtureApp"]]
     adapter.close()
 
 

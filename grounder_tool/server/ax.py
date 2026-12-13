@@ -77,6 +77,7 @@ def applescript_quoted(text: str) -> str:
 def mac_activate_command(app: str) -> list[str]:
     return ["/usr/bin/osascript", "-e", f"tell application {applescript_quoted(app)} to activate"]
 
+
 def _slug(text: str) -> str:
     out = "".join(ch.lower() if ch.isalnum() else "-" for ch in text).strip("-")
     while "--" in out:
@@ -183,12 +184,23 @@ class AXAdapter(DesktopAdapter):
             return
         if sys.platform != "darwin":
             raise AdapterError("unsupported", "the AX adapter requires macOS")
-        # `open -a` sends a reopen event; document-based apps such as LibreOffice answer it by
-        # creating a blank sibling document even when the requested document is already open.
-        # AppleScript activation launches a missing app but merely foregrounds existing windows.
-        proc = subprocess.run(mac_activate_command(app), check=False, capture_output=True, text=True, timeout=10)
+        # Activate through the native helper instead of AppleScript: application-targeted osascript
+        # activation can hang for Finder even while the process is healthy. `open -a` remains only for
+        # genuinely missing apps because document apps may answer its reopen event with a blank document.
+        try:
+            self._helper.run(["--app", app, "--activate-only"], binary=self.axdump_binary, timeout=2.0)
+            return
+        except AxdumpError as exc:
+            detail = str(exc).strip()
+            if "no running app" not in detail:
+                raise AdapterError("open_failed", detail or f"could not activate app {app!r}") from exc
+        try:
+            proc = subprocess.run(["/usr/bin/open", "-a", app], check=False, capture_output=True, text=True, timeout=5)
+        except subprocess.TimeoutExpired as exc:
+            raise AdapterError("open_failed", "open -a timed out after 5s") from exc
         if proc.returncode != 0:
             raise AdapterError("open_failed", proc.stderr.strip() or f"could not open app {app!r}")
+
 
     def surfaces(self) -> list[dict[str, Any]]:
         return [dict(info, supported_operations=self.supported_operations()) for info in self._surfaces.values()]

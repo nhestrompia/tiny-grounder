@@ -95,7 +95,16 @@ def app_running(app: str) -> bool:
 def quit_app(app: str) -> None:
     if app == "Finder":
         try:
-            osascript('tell application "Finder" to close every window', timeout=3)
+            osascript('tell application "Finder" to close every Finder window', timeout=3)
+        except (subprocess.TimeoutExpired, RuntimeError):
+            pass
+        # A stuck inline rename/menu makes every Finder AppleScript return "Finder is busy". The VM is
+        # disposable, so restart Finder and close any windows restored by macOS before the next task opens
+        # its own scratch folder; otherwise the restored previous task window remains the front AX window.
+        subprocess.run(["killall", "Finder"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        time.sleep(0.8)
+        try:
+            osascript('tell application "Finder" to close every Finder window', timeout=3)
         except (subprocess.TimeoutExpired, RuntimeError):
             pass
         return

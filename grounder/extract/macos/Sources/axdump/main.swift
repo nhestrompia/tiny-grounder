@@ -43,7 +43,14 @@ struct Options {
     var timeout = 10.0
     var windowTitle = ""
     var manualAccessibility = true
+    var activateOnly = false
     var action: ActionSpec?
+}
+
+struct ActivationResult: Codable {
+    let pid: pid_t
+    let name: String
+    let frontmost: Bool
 }
 
 struct RequestError: Error {
@@ -82,6 +89,7 @@ func parseOptions(_ args: [String]) throws -> Options {
             if parsed.isFinite, parsed > 0 { opts.timeout = parsed }
         case "--window-title": opts.windowTitle = try value()
         case "--manual-accessibility": opts.manualAccessibility = true
+        case "--activate-only": opts.activateOnly = true
         case "--act":
             var action = opts.action ?? ActionSpec()
             action.name = try value()
@@ -2583,6 +2591,27 @@ func runRequest(_ args: [String], cache: ActionElementCache) throws -> RequestOu
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 1.0)
     cache.applyManualAccessibilityOnce(app, pid: pid, enabled: opts.manualAccessibility)
+
+    if opts.activateOnly {
+        guard let running = NSRunningApplication(processIdentifier: pid) else {
+            throw RequestError(message: "no running app process for pid \(pid)", code: 3)
+        }
+        running.activate(options: [.activateIgnoringOtherApps])
+        var frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+        if !frontmost {
+            let deadline = Date().addingTimeInterval(0.8)
+            while Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.05)
+                if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid {
+                    frontmost = true
+                    break
+                }
+            }
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return RequestOutput(data: try encoder.encode(ActivationResult(pid: pid, name: appName, frontmost: frontmost)))
+    }
 
     var window: AXUIElement?
     var windowFrame: [Double]?
