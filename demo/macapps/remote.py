@@ -829,6 +829,7 @@ def prepare_expanded(task: dict) -> bool:
         calendar_ensure(task["calendar"])
         calendar_delete_events(task["calendar"])
         calendar_set_default(task["calendar"])
+        quit_app("Calendar")
         open_app("Calendar", 1.2)
         osascript('tell application "Calendar" to view calendar at ((current date) + (1 * days))', timeout=6)
         time.sleep(0.5)
@@ -1121,6 +1122,7 @@ def prepare(task: dict) -> None:
         calendar_ensure(task["calendar"])
         calendar_delete_events(task["calendar"])
         calendar_set_default(task["calendar"])
+        quit_app("Calendar")
         open_app("Calendar", 1.2)
     elif checker == "finder_icon_view":
         write(scratch(task, folder, task["filename"]), task["seed_text"])
@@ -1169,14 +1171,21 @@ def ui_ready(task: dict) -> tuple[bool, str]:
     if not app or app in {"Electron app", "Visual Studio Code"}:
         return True, "not checked"
     for name in apps:
-        try:
-            osascript(f'tell application {quote_script(name)} to activate', timeout=2)
-        except (subprocess.TimeoutExpired, RuntimeError):
-            pass
-        try:
-            axdump(name)
-        except Exception as exc:
-            return False, f"{name} is not accessible in the GUI session: {exc}"
+        error: Exception | None = None
+        for _attempt in range(6):
+            try:
+                osascript(f'tell application {quote_script(name)} to activate', timeout=2)
+            except (subprocess.TimeoutExpired, RuntimeError):
+                pass
+            try:
+                axdump(name)
+                error = None
+                break
+            except Exception as exc:
+                error = exc
+                time.sleep(0.5)
+        if error is not None:
+            return False, f"{name} is not accessible in the GUI session: {error}"
     return True, "accessible"
 
 

@@ -496,3 +496,31 @@ def test_app_pids_prefers_real_foreground_app(monkeypatch) -> None:
         stdout = sample
     monkeypatch.setattr(remote, "run", lambda *args, **kwargs: Proc())
     assert remote.app_pids("Shortcuts") == [20017]
+
+
+def test_ui_ready_retries_slow_native_window_creation(monkeypatch) -> None:
+    calls = []
+
+    def flaky_axdump(app: str):
+        calls.append(app)
+        if len(calls) < 3:
+            raise RuntimeError("pid 1 has no accessible window")
+        return {"elements": []}
+
+    monkeypatch.setattr(remote, "osascript", lambda *args, **kwargs: SimpleNamespace(stdout="", stderr="", returncode=0))
+    monkeypatch.setattr(remote, "axdump", flaky_axdump)
+    monkeypatch.setattr(remote.time, "sleep", lambda _seconds: None)
+    assert remote.ui_ready({"app": "System Settings"}) == (True, "accessible")
+    assert calls == ["System Settings"] * 3
+
+
+def test_calendar_default_preference_restarts_calendar_before_open(monkeypatch) -> None:
+    events = []
+    monkeypatch.setattr(remote, "quit_benchmark_apps", lambda: events.append("quit-all"))
+    monkeypatch.setattr(remote, "calendar_ensure", lambda name: events.append("ensure"))
+    monkeypatch.setattr(remote, "calendar_delete_events", lambda name: events.append("delete"))
+    monkeypatch.setattr(remote, "calendar_set_default", lambda name: events.append("default"))
+    monkeypatch.setattr(remote, "quit_app", lambda name: events.append(f"quit:{name}"))
+    monkeypatch.setattr(remote, "open_app", lambda name, wait=0.8: events.append(f"open:{name}"))
+    remote.prepare({"checker": "calendar_event", "calendar": "Bench Orbit Calendar", "available": True})
+    assert events == ["quit-all", "ensure", "delete", "default", "quit:Calendar", "open:Calendar"]
