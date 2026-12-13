@@ -93,7 +93,7 @@ def slim_row_preview(row: dict[str, Any]) -> dict[str, Any]:
     out = {key: value for key, value in {"key": row.get("key"), "cells": cells}.items() if value not in (None, "", {}, [])}
     actions = row.get("actions") or []
     if actions:
-        out["actions"] = [{key: item.get(key) for key in ("ref", "label") if item.get(key)} for item in actions[:2]]
+        out["actions"] = [{key: item.get(key) for key in ("ref", "label", "operations") if item.get(key)} for item in actions[:2]]
     return out
 
 

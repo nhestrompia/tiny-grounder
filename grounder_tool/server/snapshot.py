@@ -152,11 +152,15 @@ def _sample_row(
     labels = {spec["id"]: spec["label"] for spec in fields}
     by_id = {element.id: element for element in page.elements}
     actions = []
+    desktop = state.adapter in {"ax", "uia"} or state.kind.startswith("desktop")
     for element_id in row.actions:
         element = by_id.get(element_id)
         ref = ref_for_element(state, element)
         if ref:
-            actions.append({"ref": ref, "role": element.role, "label": element.text})
+            action = {"ref": ref, "role": element.role, "label": element.text}
+            if desktop and element.collection_row and element.role != "menuitem" and element.text:
+                action["operations"] = ["type", "click", "context_menu"]
+            actions.append(action)
     cells: dict[str, Any] = {}
     abbreviated = False
     ordered_cells = []
