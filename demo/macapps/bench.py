@@ -197,6 +197,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--agent", default="claude:claude-haiku-5-5")
     parser.add_argument("--tools", nargs="+", choices=DEFAULT_ARMS, default=["tiny-grounder"])
     parser.add_argument("--tasks", nargs="+")
+    parser.add_argument("--split", choices=["all", "dev", "held-out"], default="all", help="restrict tasks selected implicitly or by --tasks to one benchmark split")
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--timeout", type=int, default=None)
     parser.add_argument("--include-unavailable", action="store_true")
@@ -220,6 +221,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         requested = args.tasks
     tasks = select_tasks(all_tasks, requested, args.include_unavailable)
+    if args.split != "all":
+        want_held = args.split == "held-out"
+        tasks = [task for task in tasks if task.held_out == want_held]
     if not tasks:
         raise ValueError("no tasks selected")
     agent = parse_agent(args.agent)
