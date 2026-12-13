@@ -585,9 +585,10 @@ def test_desktop_compact_batch_receipt_is_small_current_and_actionable():
     assert data["record_diff"]["counts"]["elements_changed"] >= 1
     assert any(item.get("label") == "Name" for item in data["state_changes"])
     assert data["focus"]["value"] == "typed"
-    assert data["fresh_refs"][ref] == f"{surface}:r{out['revision']}:ax0"
+    assert "fresh_refs" not in data
+    assert all("target_ref" not in step for step in data["steps"])
     assert data["hint"]
-    assert len(json.dumps(out, separators=(",", ":"))) < 2400
+    assert len(json.dumps(out, separators=(",", ":"))) < 1500
     core.close()
 
 
@@ -651,5 +652,126 @@ def test_desktop_compact_act_error_drops_duplicate_static_valid_options():
     assert error["code"] == "stale_revision"
     assert "valid_options" not in json.dumps(error)
     assert error["recovery"]["dispatched"] is False
+    assert len(json.dumps(error, separators=(",", ":"))) < 500
+    core.close()
+
+
+def test_desktop_batch_allows_focus_dependent_steps_after_window_change():
+    from grounder.records import Page
+
+    changed = {"value": False}
+
+    def dynamic_page():
+        page = fixture_page()
+        if changed["value"]:
+            return Page(
+                page_id=page.page_id, url=page.url, site=page.site, title="Event editor",
+                viewport=page.viewport, doc_size=page.doc_size, elements=page.elements,
+                collections=page.collections,
+            )
+        return page
+
+    def fake_action(**kwargs):
+        action = kwargs["action"]
+        if action["op"] == "click":
+            changed["value"] = True
+            return {"ok": True, "method": "AXPress", "window_changed": True, "window_open": True}
+        return {"ok": True, "method": "CGEvent key", "window_changed": False, "window_open": True}
+
+    adapter = AXAdapter(
+        opener=lambda app: None,
+        dumper=lambda **kwargs: dynamic_page(),
+        action_runner=fake_action,
+        open_timeout=0.1,
+    )
+    core = GrounderCore(adapter)
+    opened = core.open({"app": "Finder"}, detail="compact")
+    surface = opened["surface"]
+
+    out = core.act([
+        {"op": "click", "ref": f"{surface}:r{opened['revision']}:ax1"},
+        {"op": "key", "chord": "ENTER"},
+    ], detail="compact")
+
+    assert "error" not in out, out
+    assert [step["status"] for step in out["data"]["steps"]] == ["settled", "settled"]
+    core.close()
+
+
+def test_desktop_fresh_ref_uses_unique_label_when_ax_context_changes():
+    from grounder.records import Element, Page
+    from grounder_tool.server.receipts import desktop_fresh_ref
+    from grounder_tool.server.refs import SurfaceState, commit_page, ref_for_element
+
+    def button(index: int, label: str, context: str) -> Element:
+        return Element(
+            id=index, role="button", text=label, context=context, tag="AXButton", box=[0.0, 0.0, 1.0, 1.0],
+            abs_box=[0.0, 0.0, 1.0, 1.0], in_viewport=True, enabled=True, node_id=f"ax{index}",
+        )
+
+    def text(index: int, value: str) -> Element:
+        return Element(
+            id=index, role="text", text=value, context="", tag="AXStaticText", box=[0.0, 0.0, 1.0, 1.0],
+            abs_box=[0.0, 0.0, 1.0, 1.0], in_viewport=True, enabled=True, node_id=f"ax{index}",
+        )
+
+    def page(elements):
+        return Page(page_id="fixture", url="ax://fixture", site="fixture", title="Fixture", viewport=[800, 600], doc_size=[800, 600], elements=elements)
+
+    state = SurfaceState(id="ax-fixture", adapter="ax", kind="desktop.window")
+    before = page([text(0, "0"), button(1, "2", "0")])
+    commit_page(state, before)
+    old_ref = ref_for_element(state, before.elements[1])
+    after = page([text(0, "1+1"), text(1, "2"), button(2, "2", "1+1 2")])
+    commit_page(state, after)
+
+    assert desktop_fresh_ref(state, after, "ax1", old_ref) == f"ax-fixture:r{state.revision}:ax2"
+
+
+def test_ax_semantic_diff_ignores_positional_renumbering_but_keeps_value_changes():
+    from grounder.records import Element, Page
+    from grounder_tool.server.diff import diff_pages
+
+    def el(index: int, role: str, text: str, value: str = "") -> Element:
+        return Element(
+            id=index, role=role, text=text, context="Fixture", tag="AXStaticText" if role == "text" else "AXTextField",
+            box=[0.0, 0.0, 1.0, 1.0], abs_box=[0.0, 0.0, 1.0, 1.0], in_viewport=True, enabled=True,
+            value=value, node_id=f"ax{index}",
+        )
+
+    def page(elements):
+        return Page(page_id="fixture", url="ax://fixture", site="fixture", title="Fixture", viewport=[800, 600], doc_size=[800, 600], elements=elements)
+
+    before = page([el(0, "text", "0"), el(1, "textbox", "Name", "old"), el(2, "textbox", "Other")])
+    after = page([el(0, "text", "128+256"), el(1, "text", "384"), el(2, "textbox", "Name", "new"), el(3, "textbox", "Other")])
+    positional = diff_pages(before, after)
+    semantic = diff_pages(before, after, semantic_elements=True)
+
+    assert positional["counts"]["elements_changed"] > 1
+    assert semantic["counts"]["elements_added"] == 2  # the two new display texts
+    assert semantic["counts"]["elements_removed"] == 1  # the old display text
+    assert semantic["counts"]["elements_changed"] == 1  # only the real editable value change
+    change = next(item for item in semantic["entries"] if item.get("type") == "element_changed")
+    assert change["label"] == "Name"
+    assert change["changes"]["value"] == {"before": "old", "after": "new"}
+
+    document_before = page([el(0, "textbox", "", "")])
+    document_after = page([el(0, "textbox", "typed sentence", "typed sentence")])
+    document_diff = diff_pages(document_before, document_after, semantic_elements=True)
+    assert document_diff["counts"]["elements_changed"] == 1
+    assert document_diff["counts"]["elements_added"] == 0
+    assert document_diff["counts"]["elements_removed"] == 0
+
+
+def test_desktop_only_presurface_act_error_is_compact():
+    adapter = AXAdapter(opener=lambda app: None, dumper=lambda **kwargs: fixture_page(), open_timeout=0.1)
+    core = GrounderCore(adapter)
+
+    out = core.act([{"op": "context_menu"}], detail="compact")
+
+    assert "error" not in out  # the batch envelope carries per-step errors rather than a top-level error
+    error = out["data"]["steps"][0]["error"]
+    assert error["code"] == "invalid_argument"
+    assert "valid_options" not in json.dumps(error)
     assert len(json.dumps(error, separators=(",", ":"))) < 500
     core.close()

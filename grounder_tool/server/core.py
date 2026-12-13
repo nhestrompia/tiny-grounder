@@ -25,7 +25,7 @@ from grounder_tool.server.snapshot import collection_row_previews, compact_post_
 from grounder_tool.server.snapshot_first import SnapshotOperationsMixin
 from grounder_tool.server.population_cache import StaticPopulationCache
 from grounder_tool.server.query_api import QueryOperationsMixin
-from grounder_tool.server.receipts import compact_desktop_batch_receipt, receipt_headers
+from grounder_tool.server.receipts import compact_desktop_batch_receipt, compact_desktop_error, receipt_headers
 from grounder_tool.server.semantic import navigation_edges, semantic_collection_names
 from grounder_tool.server.diff import diff_pages
 from grounder_tool.server.done_check import (
@@ -738,7 +738,13 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             before_page = state.page
         else:
             before_page = self._refresh_action_page(state, adapter)
-        if window_identity is not None and (before_page.url, before_page.title) != window_identity:
+        window_changed = window_identity is not None and (before_page.url, before_page.title) != window_identity
+        focus_dependent = (
+            isinstance(adapter, DesktopAdapter)
+            and spec["op"] in {"key", "type"}
+            and not spec.get("ref")
+        )
+        if window_changed and not focus_dependent:
             raise ServerError(
                 "stale_ref",
                 "the surface window changed since the batch started",
@@ -978,7 +984,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         surface_closed: bool,
     ) -> dict[str, Any]:
         before_meta, after_meta = outcome.get("before", {}), outcome.get("after", {})
-        record_diff = diff_pages(before_page, page, before_meta=before_meta, after_meta=after_meta)
+        record_diff = diff_pages(before_page, page, before_meta=before_meta, after_meta=after_meta, semantic_elements=adapter.name == "ax")
         data = self._base_action_receipt(state, adapter, spec, node, page, record_diff, surface_closed)
         self._add_outcome_receipts(data, outcome, spec, node)
         self._add_change_receipts(data, before_page, page, before_meta, after_meta, record_diff)
@@ -1265,9 +1271,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         base_page = first_before if first_before is not None else initial_page
         final_diff = None
         if base_page is not None and last_committed is not None:
+            adapter_for_diff = self._adapter(state) if state is not None else None
             final_diff = diff_pages(
                 base_page, last_committed, cap=8,
                 before_meta=first_before_meta, after_meta=last_after_meta,
+                semantic_elements=getattr(adapter_for_diff, "name", "") == "ax",
             )
         data: dict[str, Any] = {
             "status": "stopped" if stopped_at is not None else "completed",
@@ -1303,6 +1311,12 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             if detail_value == "compact" and isinstance(adapter, DesktopAdapter):
                 post = compact_post_state(state, last_committed, base_page)
                 data = compact_desktop_batch_receipt(data, state, last_committed, post)
+        elif detail_value == "compact" and self.adapters and all(isinstance(item, DesktopAdapter) for item in self.adapters.values()):
+            # Validation can fail before the first step routes to a surface. Desktop-only batches still owe
+            # the agent a small actionable error rather than the static operation schema.
+            for step in data.get("steps", []):
+                if isinstance(step, dict) and isinstance(step.get("error"), dict):
+                    step["error"] = compact_desktop_error(step["error"])
         return self._envelope(
             pinned_surface or "",
             state.revision if state is not None else 0,

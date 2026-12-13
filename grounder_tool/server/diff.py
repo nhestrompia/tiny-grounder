@@ -50,6 +50,28 @@ def _changed_element_fields(before: Element, after: Element) -> dict[str, Any]:
     return changes
 
 
+def _semantic_element_keys(elements: list[Element]) -> dict[str, Element]:
+    """Identity keys for positional native dumps whose numeric node ids shift after insertion.
+
+    The key uses the visible entity, not dynamic state or traversal position. Exact duplicate siblings keep
+    their relative occurrence order; such duplicates are inherently ambiguous, but unrelated insertions do
+    not renumber every other control the way positional AX ids do.
+    """
+    occurrences: dict[tuple[str, str, str, str, str], int] = {}
+    out: dict[str, Element] = {}
+    for element in elements:
+        # Editable AX controls often mirror their mutable value into `text`; using that mirrored value
+        # as identity would turn every successful edit into a remove+add pair. When text differs from
+        # value it is usually the stable accessible label and remains useful identity.
+        mutable_mirror = element.role in {"textbox", "searchbox", "combobox", "spinbutton"} and element.text == str(element.value or "")
+        identity_text = "" if mutable_mirror else element.text
+        base = (element.role, identity_text, element.tag, element.href, element.group)
+        occurrences[base] = occurrences.get(base, 0) + 1
+        key = json.dumps([*base, occurrences[base]], separators=(",", ":"))
+        out[key] = element
+    return out
+
+
 def _collection_diff(before_collections: dict[str, Collection], after_collections: dict[str, Collection]) -> list[dict[str, Any]]:
     collection_changes = []
     for cid in sorted(set(before_collections) | set(after_collections)):
@@ -179,6 +201,7 @@ def diff_pages(
     *,
     before_meta: dict[str, Any] | None = None,
     after_meta: dict[str, Any] | None = None,
+    semantic_elements: bool = False,
 ) -> dict[str, Any]:
     """Return exact field-level changes with high-signal entries ordered before payload churn.
 
@@ -189,8 +212,12 @@ def diff_pages(
     """
     before_meta = before_meta or {}
     after_meta = after_meta or {}
-    before_elements = {element_key(e): e for e in before.elements}
-    after_elements = {element_key(e): e for e in after.elements}
+    if semantic_elements:
+        before_elements = _semantic_element_keys(before.elements)
+        after_elements = _semantic_element_keys(after.elements)
+    else:
+        before_elements = {element_key(e): e for e in before.elements}
+        after_elements = {element_key(e): e for e in after.elements}
     added_keys = sorted(set(after_elements) - set(before_elements))
     removed_keys = sorted(set(before_elements) - set(after_elements))
     changed = []

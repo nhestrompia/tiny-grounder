@@ -837,11 +837,10 @@ class SnapshotOperationsMixin:
         if "error" in out:
             state = self.states.get(str(out.get("surface") or ""))
             detail_value, _detail_note = self._detail_value(detail)
-            if (
-                detail_value == "compact" and state is not None
-                and isinstance(self._adapter(state), DesktopAdapter)
-                and isinstance(out.get("error"), dict)
-            ):
+            desktop_error = state is not None and isinstance(self._adapter(state), DesktopAdapter)
+            if state is None and self.adapters:
+                desktop_error = all(isinstance(adapter, DesktopAdapter) for adapter in self.adapters.values())
+            if detail_value == "compact" and desktop_error and isinstance(out.get("error"), dict):
                 out["error"] = compact_desktop_error(out["error"])
             return out
         normalized = dict(clean)

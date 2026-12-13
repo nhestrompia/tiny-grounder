@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Iterable
 
 from grounder.records import Collection, Element, Page
-from grounder_tool.server.refs import SurfaceState, ref_for_element
+from grounder_tool.server.refs import SurfaceState, identity_candidates, ref_for_element
 from grounder_tool.server.semantic import canonical_label
 
 
@@ -261,7 +261,7 @@ def compact_act_receipt(data: dict[str, Any]) -> dict[str, Any]:
     return _drop_empty(out)
 
 
-DESKTOP_ACT_HINT = "use fresh refs; batch dependent steps; screenshot only for visual need"
+DESKTOP_ACT_HINT = "receipt is current; do not re-observe just to confirm; batch dependent steps"
 
 
 def _clip_state_text(value: Any, limit: int = 80) -> Any:
@@ -288,6 +288,10 @@ def desktop_element_state(state: SurfaceState, element: Element, *, include_valu
 
 def _desktop_control_with_state(state: SurfaceState, control: dict[str, Any]) -> dict[str, Any]:
     item = dict(control)
+    # The operation schema already says how act is spelled. Repeating an operations list and a full
+    # example payload on every desktop control costs more input tokens than the guidance is worth.
+    item.pop("operations", None)
+    item.pop("example", None)
     element = state.refs.get(str(control.get("ref") or ""))
     if element is not None:
         for key in ("value", "checked", "selected", "expanded"):
@@ -409,6 +413,15 @@ def desktop_state_changes(state: SurfaceState, page: Page, record_diff: dict[str
             item = _desktop_element_change(state, page, entry)
         elif kind in {"added", "removed", "changed"} and entry.get("collection"):
             item = _desktop_collection_change(entry)
+        elif kind in {"element_added", "element_removed"}:
+            node_id = str(entry.get("node_id") or "")
+            element = next((item for item in page.elements if (item.node_id or str(item.id)) == node_id), None)
+            item = _drop_empty({
+                "type": kind,
+                "ref": ref_for_element(state, element) if element is not None else "",
+                "role": entry.get("role"),
+                "label": receipt_label(str(entry.get("label") or ""), 72),
+            })
         elif kind in {"dialog_changed", "alert_added", "page_replaced", "page_title_changed", "page_url_changed"}:
             item = {key: entry.get(key) for key in ("type", "before", "after", "text", "title", "url") if entry.get(key) not in (None, "", {}, [])}
         else:
@@ -422,33 +435,34 @@ def _element_by_node(page: Page) -> dict[str, Element]:
     return {element.node_id or str(element.id): element for element in page.elements}
 
 
+def _fresh_identity_element(state: SurfaceState, page: Page, node_id: str, old_ref: str) -> Element | None:
+    """Resolve an old ref's logical target in the new page, never just the same positional AX index."""
+    old = state.ref_history.get(old_ref)
+    if old is not None:
+        matches = identity_candidates(page, old)
+        if len(matches) == 1:
+            return matches[0]
+        # AX sibling context can contain live display/readout text, so exact context is sometimes
+        # brittle even when the visible control itself is unchanged. A unique role+label+tag match is
+        # still strong identity; duplicates remain ambiguous and fail closed.
+        relaxed = [
+            element for element in (page.elements if page is not None else [])
+            if element.node_id and element.role == old.role and element.text == old.text and element.tag == old.tag
+            and (not (old.group or element.group) or element.group == old.group)
+        ]
+        unique = {element.node_id: element for element in relaxed}
+        if len(unique) == 1:
+            return next(iter(unique.values()))
+        return None
+    return _element_by_node(page).get(str(node_id or ""))
+
+
 def desktop_fresh_ref(state: SurfaceState, page: Page, node_id: str, old_ref: str) -> str:
-    element = _element_by_node(page).get(str(node_id or ""))
+    element = _fresh_identity_element(state, page, node_id, old_ref)
     if element is None:
         return ""
     fresh = ref_for_element(state, element)
     return fresh if fresh != old_ref else ""
-
-
-def desktop_batch_fresh_refs(state: SurfaceState, page: Page, steps: list[dict[str, Any]], limit: int = 8) -> dict[str, str]:
-    """Fresh equivalents for refs the caller just used, so dependent batches need no re-observation."""
-    elements = _element_by_node(page)
-    out: dict[str, str] = {}
-    for step in steps:
-        target = step.get("target") if isinstance(step.get("target"), dict) else {}
-        old_ref = str(target.get("ref") or "")
-        node_id = str(target.get("node_id") or "")
-        if not old_ref or not node_id or old_ref in out:
-            continue
-        element = elements.get(node_id)
-        if element is None:
-            continue
-        fresh = ref_for_element(state, element)
-        if fresh != old_ref:
-            out[old_ref] = fresh
-        if len(out) >= limit:
-            break
-    return out
 
 
 def compact_record_diff(record_diff: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -578,12 +592,10 @@ def compact_desktop_error(error: dict[str, Any]) -> dict[str, Any]:
 
 
 def _compact_desktop_batch_step(step: dict[str, Any]) -> dict[str, Any]:
-    target = step.get("target") if isinstance(step.get("target"), dict) else {}
     out = {
         "index": step.get("index"),
         "status": step.get("status"),
         "action": step.get("action"),
-        "target_ref": target.get("ref"),
         "surface_closed": step.get("surface_closed") if step.get("surface_closed") is True else None,
     }
     readback = compact_desktop_readback(step.get("readback"))
@@ -612,9 +624,6 @@ def compact_desktop_batch_receipt(data: dict[str, Any], state: SurfaceState, pag
         out["readback"] = readback
     if any(step.get("surface_closed") is True for step in data.get("steps", [])):
         out["surface_closed"] = True
-    fresh_refs = desktop_batch_fresh_refs(state, page, data.get("steps", []))
-    if fresh_refs:
-        out["fresh_refs"] = fresh_refs
     out.update(desktop_focus_and_selection(state, page))
     changes = desktop_state_changes(state, page, record_diff)
     if changes:

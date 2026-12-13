@@ -59,7 +59,7 @@ DONE_DESCRIPTION = "Finish with result tagged exactly once: {'answered': value},
 DONE_COMPAT_DESCRIPTION = "Finish with tagged result. Legacy answer/schema are accepted only for compatibility; non-null answer and result must not conflict."
 ACTION_DESCRIPTION = (
     "Run action or batch of 1-16; prefer batch for dependent steps. "
-    "Example actions=[{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"type\",\"ref\":\"R\",\"text\":\"x\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]. Batches stop at first failure."
+    "Example actions=[{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"type\",\"text\":\"x\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]; ref-less type/key use desktop focus. Batches stop at first failure."
 )
 ACTION_OPERATIONS = [
     "click", "context_menu", "adjust", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
@@ -463,7 +463,7 @@ def build_mcp(
         ]
     else:
         tools = [
-            (snapshot_, "snapshot", "Capture initial/stale/missing state; open/act receipts are current."),
+            (snapshot_, "snapshot", "Capture missing/stale state after open; open/act receipts are current."),
             (open_destination, "open", "Open a URL/app/window/path; prefer visible paths over guessed URLs. Optional view applies sort/filter."),
             (find_text, "find", "Grep controls/navigation/rows; returns refs/handles and next call. Example: find(text='orders')"),
             (act_inferred_ref, "act", ACTION_DESCRIPTION),
