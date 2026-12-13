@@ -191,11 +191,17 @@ class CursorStore:
         self._items[token] = dict(state, expires_at=self.clock() + self.ttl_seconds)
         return token
 
-    def get(self, token: str, *, canonical: str, surface: str) -> dict[str, Any]:
+    def get(self, token: str, *, canonical: str, surface: str, population_key: str | None = None) -> dict[str, Any]:
         self._prune_expired()
         state = self._items.get(token)
-        if state is None or state.get("canonical") != canonical or state.get("surface") != surface:
+        if state is None or state.get("surface") != surface:
             raise ServerError("invalid_cursor", "the cursor is unknown, expired or bound to a different query/surface")
+        if state.get("canonical") != canonical:
+            # Row filters, limits, column selections and SQL presentation do not change what the
+            # underlying population scan walks, so a continuation stays valid when the scan identity
+            # matches even if the agent restated the presentation differently on resume.
+            if not population_key or state.get("population_key") != population_key:
+                raise ServerError("invalid_cursor", "the cursor is unknown, expired or bound to a different query/surface")
         return state
 
     def discard(self, token: str | None) -> None:

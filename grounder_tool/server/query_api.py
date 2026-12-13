@@ -55,6 +55,23 @@ _NUMBER_OR_UNIT_RE = re.compile(
 )
 
 
+def _population_cursor_key(request: "QueryRequest") -> str:
+    """Scan identity for continuation validation: what the walk covers, independent of presentation.
+
+    Row filters, limits and column selections only decide which already-scanned rows are shown,
+    so restating them differently on resume keeps the continuation valid. SQL text and requested
+    ordering change what the answer means rather than just how rows are displayed, so they stay
+    part of the identity and a mismatch is still invalid_cursor.
+    """
+    return json.dumps({
+        "surface": request.surface,
+        "collection": str(request.collection),
+        "scope": request.scope,
+        "sql": str(request.sql) if request.sql is not None else None,
+        "sort": jsonable(list(request.sort or [])),
+    }, sort_keys=True, separators=(",", ":"))
+
+
 def _unit_sort_class(unit: str) -> str:
     value = unit.strip().casefold().rstrip(".")
     value = {"inch": "in", "inches": "in", "foot": "ft", "feet": "ft", "lbs": "lb"}.get(value, value)
@@ -461,7 +478,10 @@ class QueryOperationsMixin:
             request.collection, request.columns, request.where, request.group_by,
             request.measures, request.sort, request.limit, request.scope, request.sql,
         )
-        cursor_state = self.cursors.get(request.cursor, canonical=canonical, surface=request.surface) if request.cursor else None
+        cursor_state = self.cursors.get(
+            request.cursor, canonical=canonical, surface=request.surface,
+            population_key=_population_cursor_key(request),
+        ) if request.cursor else None
         initial_page = self._extract(state)
         initial_collection = find_collection(initial_page, request.collection)
         # Reject malformed plans and unknown headers before any pager control is dispatched.
@@ -759,6 +779,124 @@ class QueryOperationsMixin:
         if verified is None:
             return None
         return navigated_state, page, collection, verified
+
+    def _desktop_native_sorted_read(
+        self,
+        state: SurfaceState,
+        request: QueryRequest,
+        initial_page: Page,
+        initial_collection: Collection,
+    ) -> tuple[Page, Collection, dict[str, Any]] | None:
+        """Answer sort-prefix reads from the desktop list's own column ordering.
+
+        For largest/newest-style questions on virtualized desktop lists, clicking the column
+        header and reading the realized top rows is orders of magnitude cheaper than traversing
+        the whole population, and the extremal rows are exactly as definitive. The read is used
+        only when the ordering verifies against visible row values; any doubt falls back to the
+        ordinary traversal path so a wrong answer is never produced silently.
+        """
+        adapter = self._adapter(state)
+        if getattr(adapter, "name", "") == "web" or not hasattr(adapter, "dispatch"):
+            return None
+        spec = self._native_sort_spec(request)
+        if spec is None:
+            return None
+        column, direction, desired_rows, required_rows, _reason, filtered, _explicit = spec
+        if filtered or required_rows < 1:
+            return None
+        if bool(initial_collection.coverage.get("complete")) and len(initial_collection.rows) >= desired_rows:
+            return None
+        wanted = str(column).casefold()
+        colspec = next(
+            (c for c in initial_collection.columns if str(c.get("id") or "").casefold() == wanted or str(c.get("label") or "").casefold() == wanted),
+            None,
+        )
+        if colspec is None or colspec.get("ref") is None:
+            return None
+        element = next((item for item in initial_page.elements if item.id == colspec.get("ref")), None)
+        if element is None or not element.node_id:
+            return None
+        column_id = str(colspec.get("id") or column)
+
+        def ordered_enough(rows: list[Any], want: str) -> str | None:
+            """Direction the visible row prefix is sorted in, or None when unordered/undecidable."""
+            values: list[tuple[float | None, str]] = []
+            for row in rows[:4]:
+                cell = next((c for c in row.cells if str(c.column) == column_id), None)
+                if cell is None:
+                    return None
+                numeric = _numeric_sort_parts(cell.text, cell.unit) or _numeric_sort_parts(cell.value, cell.unit)
+                values.append((float(numeric[0]) if numeric else None, str(cell.text).casefold()))
+            if len(values) < 2:
+                return None
+
+            def key(item: tuple[float | None, str]) -> Any:
+                return item[0] if item[0] is not None else item[1]
+
+            keys = [key(v) for v in values]
+            ascending = all(keys[i] <= keys[i + 1] for i in range(len(keys) - 1))
+            descending = all(keys[i] >= keys[i + 1] for i in range(len(keys) - 1))
+            if ascending and descending:
+                return "asc"  # constant prefix: either direction click is a no-op, accept as-is
+            if ascending:
+                return "asc"
+            if descending:
+                return "desc"
+            return None
+
+        page, collection = initial_page, initial_collection
+        clicks = 0
+        observed = ordered_enough(collection.rows, direction)
+        for _attempt in range(2):
+            if observed == direction:
+                break
+            if clicks >= 2:
+                return None
+            try:
+                state.image_revision = None
+                state.image_frame = None
+                adapter.dispatch(state.id, {"op": "click"}, element.node_id)
+            except Exception:
+                return None
+            clicks += 1
+            deadline = time.monotonic() + 4.0
+            page = self._extract(state)
+            collection = find_collection(page, request.collection)
+            while ordered_enough(collection.rows, direction) is None and time.monotonic() < deadline:
+                time.sleep(0.2)
+                page = self._extract(state)
+                collection = find_collection(page, request.collection)
+            observed = ordered_enough(collection.rows, direction)
+        if observed != direction:
+            return None
+        if len(collection.rows) < required_rows:
+            return None
+        rows_reported = min(len(collection.rows), desired_rows)
+        coverage = {
+            "seen": len(collection.rows),
+            "total": collection.coverage.get("total"),
+            "complete": False,
+            "pages": 1,
+            "state": collection.coverage.get("state", "loaded"),
+            "native_sort": {"column": column_id, "direction": direction, "verified": True, "clicks": clicks},
+        }
+        traversal = {
+            "seen": len(collection.rows),
+            "total": collection.coverage.get("total"),
+            "complete": False,
+            "pages": 1,
+            "state": collection.coverage.get("state", "loaded"),
+            "stop_reason": "native_sorted_prefix",
+            "population_scope": request.scope,
+            "native_sort": {"column": column_id, "direction": direction, "verified": True},
+            "end_evidence": (
+                f"the list's own column sort by {colspec.get('label') or column_id} ({direction}) was clicked and verified "
+                f"against visible row values; the {rows_reported} realized rows are the definitive top of that ordering "
+                "but the population was not fully scanned"
+            ),
+            "cache_reused": False,
+        }
+        return page, collection, traversal
 
     def _native_sorted_population(
         self,
@@ -1241,6 +1379,10 @@ class QueryOperationsMixin:
                 return native
             if native_static_cursor:
                 raise ServerError("invalid_cursor", "the native sorted population cursor cannot be resumed; restart the read")
+            if cursor_state is None:
+                desktop_native = self._desktop_native_sorted_read(state, request, initial_page, initial_collection)
+                if desktop_native is not None:
+                    return desktop_native
             adapter = self._adapter(state)
             static_cursor = cursor_state is not None and cursor_state.get("static_index") is not None
             if request.use_static_index and (cursor_state is None or static_cursor) and getattr(adapter, "name", "") == "web" and hasattr(adapter, "fetch_static_collections"):
@@ -1503,6 +1645,7 @@ class QueryOperationsMixin:
             cursor = self.cursors.put({
                 "canonical": canonical,
                 "surface": request.surface,
+                "population_key": _population_cursor_key(request),
                 "rows": [row.to_dict() for row in merged.rows],
                 "last_page_fingerprint": traversal.get("_last_page_fingerprint"),
                 "last_page_content_fingerprint": traversal.get("_last_page_content_fingerprint"),

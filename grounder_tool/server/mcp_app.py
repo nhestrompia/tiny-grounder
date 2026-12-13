@@ -218,10 +218,15 @@ def build_mcp(
     def com_initializer() -> None:
         # Replacement workers must look exactly like the original one for COM-backed desktop adapters:
         # pythoncom apartments are per-thread, and an uninitialized fresh worker cannot talk to UIA.
+        # The apartment must be multithreaded: in an STA every COM object is bound to its creating
+        # thread, so one abandoned modal-opening Invoke marshaled into that thread wedges every later
+        # UIA call process-wide — including the recovery worker. In the MTA, cross-thread use of the
+        # same objects executes on the calling thread instead of marshaling, so a blocked call only
+        # strands its own disposable thread.
         try:
             import pythoncom
 
-            pythoncom.CoInitialize()
+            pythoncom.CoInitializeEx(pythoncom.COINIT_MULTITHREADED)
         except Exception:
             pass
 

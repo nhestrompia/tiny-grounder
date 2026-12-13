@@ -236,6 +236,7 @@ class Collection:
                     "id": str(c.get("id", "")),
                     "label": str(c.get("label", "")),
                     **({"unnamed": True} if c.get("unnamed") is True else {}),
+                    **({"ref": c.get("ref")} if c.get("ref") is not None else {}),
                 }
                 for c in d.get("columns", [])
                 if isinstance(c, dict)

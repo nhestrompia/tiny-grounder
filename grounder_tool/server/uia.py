@@ -282,7 +282,7 @@ def _invoke_control(window: Any, control: Any) -> dict[str, Any]:
             try:
                 import pythoncom
 
-                pythoncom.CoInitialize()
+                pythoncom.CoInitializeEx(pythoncom.COINIT_MULTITHREADED)
             except Exception:
                 pass
             iface.Invoke()

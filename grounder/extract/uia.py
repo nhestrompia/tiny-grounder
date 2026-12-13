@@ -484,11 +484,19 @@ def _collections(root: dict[str, Any], object_to_element: dict[int, int], row_pr
             ]
         header = next((c for c in _children(node) if _ctype(c) in {"header", "headerrow"}), None)
         if header:
-            labels = [_name(c) for c in _children(header) if _name(c)]
-            return [
-                {"id": re.sub(r"[^a-z0-9]+", "-", label.casefold()).strip("-") or f"c{i + 1}", "label": label}
-                for i, label in enumerate(labels)
-            ]
+            out: list[dict[str, str]] = []
+            index = 0
+            for child in _children(header):
+                label = _name(child)
+                if not label:
+                    continue
+                index += 1
+                entry: dict[str, Any] = {"id": re.sub(r"[^a-z0-9]+", "-", label.casefold()).strip("-") or f"c{index}", "label": label}
+                ref = object_to_element.get(id(child))
+                if ref is not None:
+                    entry["ref"] = ref
+                out.append(entry)
+            return out
         return []
 
     def visit(node: dict[str, Any]) -> None:
@@ -521,13 +529,21 @@ def _collections(root: dict[str, Any], object_to_element: dict[int, int], row_pr
                 seen = len(rows)
                 collapsed_rows = sum(1 for row in rows if row.unvisited)
                 complete = not collapsed_rows
-                coverage = {"seen": seen, "total": seen + sum(r.unvisited or 0 for r in rows), "complete": complete, **({"collapsed_rows": collapsed_rows} if collapsed_rows else {})}
+                unvisited_total = sum(r.unvisited or 0 for r in rows)
+                coverage = {"seen": seen, "total": seen + unvisited_total, "complete": complete, **({"collapsed_rows": collapsed_rows} if collapsed_rows else {})}
                 if not rows:
                     coverage["state"] = "empty"
                 pager = _scroll_pager(node, rows, object_to_element)
                 if pager.get("next_ref") is not None or pager.get("prev_ref") is not None:
                     complete = False
                     coverage["complete"] = False
+                    if unvisited_total == 0:
+                        # With a live pager but no collapsed-row accounting, the realized row count is
+                        # a viewport artifact, not a population fact (a virtualized list realizes only
+                        # the visible slice). Reporting total==seen there reads as "the list has exactly
+                        # this many rows", which is false and inconsistent across scroll positions, so
+                        # the honest total is unknown until the pager is exhausted.
+                        coverage["total"] = None
                 out.append(Collection(
                     id=f"{COLLECTION_TYPES[ctype]}-{len(out) + 1}",
                     kind=COLLECTION_TYPES[ctype],

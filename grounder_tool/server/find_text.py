@@ -392,4 +392,37 @@ def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[s
         data["range_filter"] = range_filter
     if strong_matches:
         data["next_call"] = strong_matches[0]["call"]
+    if status != "ok":
+        # Virtualized and paged collections only realize a slice of their rows, so a text miss
+        # over the realized slice is not evidence of absence. Report the gap honestly and hand
+        # back the scan call that settles it instead of a bare "absent".
+        partial = []
+        for collection in page.collections:
+            coverage = collection.coverage or {}
+            if coverage.get("complete") is False or coverage.get("state") == "partial":
+                pager = collection.pager or {}
+                if pager.get("next_ref") is not None or coverage.get("total") is None or (
+                    isinstance(coverage.get("total"), int) and int(coverage.get("seen") or 0) < int(coverage["total"])
+                ):
+                    partial.append({
+                        "collection": collection.label or collection.id,
+                        "seen": coverage.get("seen"),
+                        "total": coverage.get("total"),
+                    })
+        if partial:
+            data["coverage"] = {
+                "partial": True,
+                "collections": partial,
+                "detail": (
+                    "the search covered only the realized rows of "
+                    + ", ".join(str(item["collection"]) for item in partial)
+                    + "; off-screen rows were not searched, so absence is not definitive"
+                ),
+            }
+            first = partial[0]
+            data["next_call"] = {
+                "tool": "read_rows",
+                "args": {"collection": first["collection"], "scope": "traverse"},
+                "note": "scan the full population to search rows that are not realized on screen",
+            }
     return data
