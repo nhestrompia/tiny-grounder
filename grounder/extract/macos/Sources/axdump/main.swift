@@ -814,7 +814,8 @@ struct Walker {
                 group: axRole == "AXRadioButton" ? radioGroup : "",
                 focused: focusedElement == key ? true : nil,
                 activeRegion: inActiveRegion ? true : nil,
-                chrome: isWindowChrome(axRole: axRole, subrole: axSubrole) ? true : nil))
+                chrome: isWindowChrome(axRole: axRole, subrole: axSubrole) ? true : nil,
+                collectionRow: inCollection ? true : nil))
             elementIDs[key] = id
             if opts.action == nil, let snapshotWindow = windowElement ?? (depth == 0 ? el : nil) {
                 let inCollectionContext = inCollection || card || collectionRow || ["AXRow", "AXCell"].contains(axRole)
@@ -1917,13 +1918,30 @@ func firstDisclosureTriangle(in element: AXUIElement, depth: Int = 0) -> AXUIEle
     return nil
 }
 
+func visibleDirectMenuItems(of item: AXUIElement) -> [AXUIElement] {
+    directMenuItems(of: item).filter { child in
+        guard let childFrame = frame(child), childFrame.count == 4 else { return false }
+        return childFrame[2] >= 8 && childFrame[3] >= 8
+    }
+}
+
 func waitForVisibleSubmenu(_ item: AXUIElement, timeout: TimeInterval = 0.55) -> Bool {
     let deadline = Date().addingTimeInterval(timeout)
     while Date() < deadline {
-        if !directMenuItems(of: item).isEmpty { return true }
+        if !visibleDirectMenuItems(of: item).isEmpty { return true }
         Thread.sleep(forTimeInterval: 0.04)
     }
-    return !directMenuItems(of: item).isEmpty
+    return !visibleDirectMenuItems(of: item).isEmpty
+}
+
+func postMouseClick(_ point: CGPoint) -> Bool {
+    let source = CGEventSource(stateID: .hidSystemState)
+    guard let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
+          let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) else { return false }
+    down.post(tap: .cghidEventTap)
+    usleep(35_000)
+    up.post(tap: .cghidEventTap)
+    return true
 }
 
 func setExpanded(_ spec: ActionSpec, element: AXUIElement, pid: pid_t) throws -> String {
@@ -1934,8 +1952,10 @@ func setExpanded(_ spec: ActionSpec, element: AXUIElement, pid: pid_t) throws ->
         guard desired else { throw RequestError(message: "unsupported: a native submenu cannot be collapsed directly", code: 4) }
         if waitForVisibleSubmenu(element, timeout: 0.05) { return "already-set" }
         if let itemFrame = frame(element), itemFrame.count == 4 {
-            postMouseMove(centre(of: itemFrame))
+            let point = centre(of: itemFrame)
+            postMouseMove(point)
             if waitForVisibleSubmenu(element) { return "CGEvent submenu hover" }
+            if postMouseClick(point), waitForVisibleSubmenu(element) { return "CGEvent submenu click" }
         }
         if postKey("right", to: pid), waitForVisibleSubmenu(element) { return "CGEvent submenu right" }
         throw RequestError(message: "not_actionable: the menu item did not expose its submenu", code: 6)
@@ -2506,9 +2526,8 @@ func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIEl
         }
         let errors = [pressError, confirmError, pickError ?? .actionUnsupported]
         let unsupported = errors.allSatisfy { $0 == .actionUnsupported || $0 == .notImplemented }
-        let failedButtonPress = (string(element, kAXRoleAttribute) ?? "") == "AXButton"
-            && errors.allSatisfy { $0 == .actionUnsupported || $0 == .notImplemented || $0 == .cannotComplete }
-        if unsupported || failedButtonPress {
+        let clickableButton = (string(element, kAXRoleAttribute) ?? "") == "AXButton"
+        if unsupported || clickableButton {
             let clickFrame = resolvedFrame ?? frame(element) ?? []
             return (try clickElementCenterValidated(element: element, elementFrame: clickFrame, app: app, window: window, windowRect: windowRect, pid: pid), true)
         }

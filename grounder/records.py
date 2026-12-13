@@ -65,6 +65,7 @@ class Element:
     current: bool = False
     # Window-chrome element (system close/minimize/zoom controls): real, but rarely task-relevant.
     chrome: bool = False
+    collection_row: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

@@ -283,7 +283,10 @@ def _slim_controls(state: SurfaceState, page: Page, limit: int = 4) -> list[dict
             seen_editable_frames.append((element.role, element.text, list(element.abs_box)))
         item = {"label": element.text, "ref": ref, "role": element.role}
         active = 0 if element.focused or element.active_region else 1
-        candidates.append((active, priority.get(element.role, 2), index, item))
+        role_priority = priority.get(element.role, 2)
+        if element.collection_row and element.role in {"textbox", "searchbox", "combobox"} and not element.focused:
+            role_priority += 3
+        candidates.append((active, role_priority, index, item))
     return [item for _active, _priority, _index, item in sorted(candidates)[:limit]]
 
 

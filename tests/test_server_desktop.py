@@ -866,6 +866,26 @@ def test_desktop_menuitems_are_executable_compact_handles():
     assert len(handles["controls"]) == 9
 
 
+def test_unfocused_collection_row_editors_rank_behind_command_buttons():
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import SurfaceState, commit_page
+    from grounder_tool.server.snapshot import _slim_controls
+
+    state = SurfaceState("ax-test", "ax", "desktop.window")
+    page = Page(
+        "p", "ax://test", "test", "Test", [800, 600], [800, 600],
+        [
+            Element(0, "textbox", "Existing List", node_id="ax1", collection_row=True),
+            Element(1, "button", "Add Reminder", node_id="ax2"),
+            Element(2, "textbox", "New item", node_id="ax3", collection_row=True, focused=True),
+        ],
+    )
+    commit_page(state, page)
+
+    labels = [item["label"] for item in _slim_controls(state, page, limit=3)]
+    assert labels == ["New item", "Add Reminder", "Existing List"]
+
+
 def test_desktop_strict_editable_ref_survives_its_own_value_change():
     from grounder.records import Element, Page
     from grounder_tool.server.refs import SurfaceState, commit_page, ref_for_element, validate_ref
