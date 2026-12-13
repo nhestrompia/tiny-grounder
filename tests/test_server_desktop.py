@@ -777,6 +777,34 @@ def test_desktop_strict_ref_rebinds_exact_identity_after_positional_renumbering(
     adapter.close()
 
 
+def test_desktop_strict_ref_survives_dynamic_sibling_context_at_same_node():
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import SurfaceState, commit_page, ref_for_element, validate_ref
+
+    def button(context: str) -> Element:
+        return Element(
+            id=1, role="button", text="2", context=context, tag="AXButton",
+            box=[0.0, 0.0, 1.0, 1.0], abs_box=[0.0, 0.0, 1.0, 1.0], in_viewport=True,
+            enabled=True, node_id="ax14",
+        )
+
+    def page(context: str):
+        return Page(page_id="fixture", url="ax://fixture", site="fixture", title="Fixture", viewport=[800, 600], doc_size=[800, 600], elements=[button(context)])
+
+    adapter = AXAdapter(opener=lambda app: None, dumper=lambda **kwargs: fixture_page(), open_timeout=0.1)
+    state = SurfaceState(id="ax-fixture", adapter="ax", kind="desktop.window")
+    commit_page(state, page("Calculator · 0"))
+    old_ref = ref_for_element(state, state.page.elements[0])
+    commit_page(state, page("Calculator · 12"))
+
+    element, resolution, node = validate_ref(state, adapter, old_ref, lambda stale: {}, strict=True)
+
+    assert element.text == "2"
+    assert node == "ax14"
+    assert resolution["re_resolved"] is True
+    adapter.close()
+
+
 def test_desktop_menuitems_are_executable_compact_handles():
     from grounder.records import Element, Page
     from grounder_tool.server.refs import SurfaceState, commit_page
@@ -796,6 +824,10 @@ def test_desktop_menuitems_are_executable_compact_handles():
     compact_controls = _slim_controls(state, page, limit=4)
     assert len(compact_controls) == 9
     assert [item["label"] for item in compact_controls][:2] == ["Priority", "Command 1"]
+
+    from grounder_tool.server.receipts import desktop_handles
+    handles = desktop_handles(state, {"controls": compact_controls}, control_limit=4)
+    assert len(handles["controls"]) == 9
 
 
 def test_desktop_strict_editable_ref_survives_its_own_value_change():

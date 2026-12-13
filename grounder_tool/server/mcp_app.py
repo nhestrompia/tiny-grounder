@@ -58,6 +58,7 @@ _OMITTED = object()
 DESKTOP_INSTRUCTIONS = (
     "Open the named native app first. Receipts are current and readback.value is authoritative; never snapshot, screenshot or OCR just to confirm returned state. "
     "Batch dependent act steps (1-16). Use refs from the latest receipt; replace=false appends/inserts in document text areas. "
+    "Type on a file/collection item ref attempts inline rename/edit; submit=true commits it. "
     "document=backing file; ordinary save is enough. If a native editor or dialog remains open after Enter, commit it with Enter or its commit control before done. For canvas/file movement use standalone drag={x,y,to_x,to_y} immediately after a fresh full-window screenshot. Screenshot only for visual layout/errors. Finish with done."
 )
 

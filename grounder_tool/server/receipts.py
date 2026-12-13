@@ -331,6 +331,8 @@ def desktop_handles(
         element = state.refs.get(str(control.get("ref") or ""))
         controls.append((0 if element is not None and (element.focused or element.active_region) else 1, len(controls), control))
     controls.sort()
+    if any((control.get("role") or "") == "menuitem" for _priority, _index, control in controls):
+        control_limit = max(control_limit, 12)
     slim_controls = [_desktop_control_with_state(state, control) for _priority, _index, control in controls[:control_limit]]
     return _drop_empty({
         "collections": [

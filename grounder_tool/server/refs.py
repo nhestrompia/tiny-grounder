@@ -358,6 +358,17 @@ def validate_ref(
         # Batch steps must never rebind to a lookalike: exactly one identity match at the original node id,
         # with stable row membership when the control belongs to a collection row.
         matches = identity_candidates(state.page, stale)
+        if len(matches) != 1 and isinstance(adapter, DesktopAdapter) and state.page is not None:
+            # Native sibling/context text often includes the very display value that the previous click
+            # changed (Calculator is the clearest case). The same traversal node with the same role,
+            # label, tag and group is still one visible control; do not force a screenshot/re-snapshot
+            # merely because surrounding state text updated.
+            matches = [
+                element for element in state.page.elements
+                if element.node_id == node
+                and (element.role, element.text, element.tag, element.href) == (stale.role, stale.text, stale.tag, stale.href)
+                and not ((stale.group or element.group) and stale.group != element.group)
+            ]
         if len(matches) == 1:
             fresh_metadata = identity_metadata(state.page, matches[0])
             # Native AX node ids are traversal positions and commonly shift when one display row is

@@ -253,7 +253,7 @@ def _slim_controls(state: SurfaceState, page: Page, limit: int = 4) -> list[dict
     control_roles = CONTROL_ROLES | ({"menuitem"} if state.adapter in {"ax", "uia"} or state.kind.startswith("desktop") else set())
     # A transient native menu is itself the active control surface. Keep enough of it for the agent to
     # choose commands such as Rename/Duplicate directly instead of spending another find/screenshot call.
-    if any(element.role == "menuitem" and element.active_region for element in page.elements):
+    if any(element.role == "menuitem" for element in page.elements):
         limit = max(limit, 12)
     candidates = []
     for index, element in enumerate(page.elements):

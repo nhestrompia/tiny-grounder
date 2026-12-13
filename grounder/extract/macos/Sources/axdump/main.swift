@@ -1812,6 +1812,10 @@ func selectionAfterPress(_ element: AXUIElement, method: String, app: AXUIElemen
         ancestor = parentElement(container)
     }
     if waitForSelectedState(element, timeout: 0.15) { return method }
+    if let clickFrame = frame(element) {
+        let clickMethod = try clickElementCenterValidated(element: element, elementFrame: clickFrame, app: app, window: window, windowRect: windowRect, pid: pid)
+        if waitForSelectedState(element) { return method + "+" + clickMethod }
+    }
     throw RequestError(message: "action_failed: the selectable item did not become selected", code: 6)
 }
 
@@ -2433,15 +2437,21 @@ func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIEl
         _ = dismissTransientMenu(pid: pid)
         let beforeWindowIDs = Set(onScreenWindows().filter { $0.pid == pid && $0.layer >= 0 }.map(\.id))
         let hadVisibleMenu = contextMenuVisible(app: app)
+        var clickError: RequestError?
+        do {
+            _ = try rightClickElementCenterValidated(element: element, elementFrame: clickFrame, app: app, window: window, windowRect: windowRect, pid: pid)
+            if waitForContextMenu(app: app, pid: pid, beforeWindowIDs: beforeWindowIDs, hadVisibleMenu: hadVisibleMenu) {
+                return ("CGEvent contextual click+menu", true)
+            }
+        } catch let error as RequestError {
+            clickError = error
+        }
         if performAXAction(element, "AXShowMenu"),
            waitForContextMenu(app: app, pid: pid, beforeWindowIDs: beforeWindowIDs, hadVisibleMenu: hadVisibleMenu) {
             return ("AXShowMenu+verified", true)
         }
-        _ = try rightClickElementCenterValidated(element: element, elementFrame: clickFrame, app: app, window: window, windowRect: windowRect, pid: pid)
-        guard waitForContextMenu(app: app, pid: pid, beforeWindowIDs: beforeWindowIDs, hadVisibleMenu: hadVisibleMenu) else {
-            throw RequestError(message: "action_failed: the contextual click did not open a menu", code: 6)
-        }
-        return ("CGEvent contextual click+menu", true)
+        if let clickError { throw clickError }
+        throw RequestError(message: "action_failed: the contextual click did not open a menu", code: 6)
     case "adjust":
         guard let element else { throw RequestError(message: "invalid_argument: adjust requires --node", code: 4) }
         guard spec.amount != 0, abs(spec.amount) <= 50 else {
