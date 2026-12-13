@@ -443,6 +443,13 @@ def prepare_task(task: dict[str, Any]) -> dict[str, Any]:
         if checker in {"file_rename", "dir_exists", "answer_exact", "answer_value", "files_present"} and str(task.get("launch_app", "explorer")) == "explorer":
             subprocess.Popen(["explorer.exe", str(folder)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             wait_window(re.escape(str(folder.name)), 8)
+        elif checker == "answer_value" and str(task.get("launch_app", "")) == "fixture":
+            stop_processes(["GrounderFixture.exe"])
+            if not FIXTURE.exists():
+                return emit(False, f"fixture missing: {FIXTURE}")
+            launch_executable(str(FIXTURE))
+            if wait_window(r"^GrounderFixture$", 20) is None:
+                return emit(False, "GrounderFixture window did not appear")
         elif checker == "file_exact" or checker == "file_unchanged":
             target = folder / str(task["filename"])
             if app == "notepadpp":

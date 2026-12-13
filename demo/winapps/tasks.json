@@ -718,6 +718,131 @@
     ],
     "seed": 23
    }
+  },
+  {
+   "n": 34,
+   "id": "fixture-biglist-largest",
+   "app": "GrounderFixture",
+   "toolkit": "WinForms",
+   "patterns": [
+    "large list",
+    "virtualized list",
+    "column sort",
+    "read-only"
+   ],
+   "goal": "In GrounderFixture, open the Big List tab. Among the 500 artifact rows, find the row with the largest Size value and report its exact Name.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "answer_value",
+   "timeout_seconds": 300,
+   "max_calls": 40,
+   "available": true,
+   "folder": "fixture-biglist",
+   "launch_app": "fixture",
+   "expected": "artifact-257.dat"
+  },
+  {
+   "n": 35,
+   "id": "fixture-biglist-count",
+   "app": "GrounderFixture",
+   "toolkit": "WinForms",
+   "patterns": [
+    "large list",
+    "virtualized list",
+    "count",
+    "read-only"
+   ],
+   "goal": "In GrounderFixture, open the Big List tab. Count exactly how many of the 500 artifact rows have a Size value greater than 9000 and report the number.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "answer_value",
+   "timeout_seconds": 300,
+   "max_calls": 40,
+   "available": true,
+   "folder": "fixture-biglist",
+   "launch_app": "fixture",
+   "expected": "33"
+  },
+  {
+   "n": 36,
+   "id": "fixture-biglist-lookup",
+   "app": "GrounderFixture",
+   "toolkit": "WinForms",
+   "patterns": [
+    "large list",
+    "virtualized list",
+    "find row",
+    "read-only"
+   ],
+   "goal": "In GrounderFixture, open the Big List tab. Find the row named artifact-383.dat and report its exact Size value.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "answer_value",
+   "timeout_seconds": 300,
+   "max_calls": 40,
+   "available": true,
+   "folder": "fixture-biglist",
+   "launch_app": "fixture",
+   "expected": "9017"
+  },
+  {
+   "n": 37,
+   "id": "explorer-largest-large",
+   "app": "File Explorer",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "list view",
+    "virtualized list",
+    "column sort",
+    "read-only"
+   ],
+   "goal": "In the open File Explorer window for the bench scratch folder, find the largest file by size among the several hundred files and report its exact file name.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "answer_value",
+   "timeout_seconds": 300,
+   "max_calls": 40,
+   "available": true,
+   "folder": "explorer-largest-large",
+   "expected": "ledger-0417.txt",
+   "fillers": {
+    "count": 300,
+    "prefix": "ledger",
+    "extensions": [
+     ".txt",
+     ".csv",
+     ".txt",
+     ".md"
+    ],
+    "seed": 7,
+    "spot": [
+     {
+      "name": "ledger-0417.txt",
+      "size": 9000
+     }
+    ]
+   }
+  },
+  {
+   "n": 38,
+   "id": "taskmgr-end-devworker",
+   "app": "Task Manager",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "process list",
+    "large list",
+    "system tool",
+    "modal dialog"
+   ],
+   "goal": "Task Manager is open and an application process named bench-worker is running. Use Task Manager to end the bench-worker process.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "process_absent",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "folder": "taskmgr-dev",
+   "process": "bench-worker.exe"
   }
  ]
 }

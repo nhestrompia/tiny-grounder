@@ -158,8 +158,56 @@ internal sealed class MainForm : Form
         };
         var generalTab = new TabPage("General");
         var advancedTab = new TabPage("Advanced");
+        var bigListTab = new TabPage("Big List");
         tabs.TabPages.Add(generalTab);
         tabs.TabPages.Add(advancedTab);
+        tabs.TabPages.Add(bigListTab);
+
+        var bigList = new ListView
+        {
+            AccessibleName = "Fixture big rows",
+            View = View.Details,
+            FullRowSelect = true,
+            MultiSelect = false,
+            GridLines = true,
+            Dock = DockStyle.Fill,
+        };
+        bigList.Columns.Add("Name", 180);
+        bigList.Columns.Add("Size", 90);
+        bigList.Columns.Add("Modified", 130);
+        var sortKeys = new List<(string Name, int Size, string Modified)>();
+        for (var index = 1; index <= 500; index++)
+        {
+            // Arithmetic hashing instead of Random: the values look scattered but are exactly
+            // reproducible outside the fixture, which keeps benchmark ground truth computable.
+            var size = 40 + (index * 7919) % 9600;
+            var month = 1 + (index * 5) % 12;
+            var day = 1 + (index * 11) % 28;
+            var hour = 8 + (index * 3) % 10;
+            var minute = (index * 17) % 60;
+            var modified = new DateTime(2026, month, day, hour, minute, 0);
+            sortKeys.Add(($"artifact-{index:D3}.dat", size, modified.ToString("yyyy-MM-dd HH:mm")));
+        }
+        foreach (var entry in sortKeys)
+        {
+            var item = new ListViewItem(entry.Name);
+            item.SubItems.Add(entry.Size.ToString());
+            item.SubItems.Add(entry.Modified);
+            item.Tag = entry;
+            bigList.Items.Add(item);
+        }
+        var sortAscending = true;
+        var sortColumn = -1;
+        bigList.ColumnClick += (sender, args) =>
+        {
+            // Mirror Explorer semantics: clicking a column header sorts the rows in place, and a
+            // repeated click on the same column flips direction.
+            sortAscending = args.Column == sortColumn ? !sortAscending : true;
+            sortColumn = args.Column;
+            bigList.ListViewItemSorter = new BigListComparer(args.Column, sortAscending);
+            bigList.Sort();
+        };
+        bigListTab.Controls.Add(bigList);
 
         var generalPanel = new FlowLayoutPanel
         {
@@ -333,5 +381,39 @@ internal sealed class MainForm : Form
     {
         statusLabel.Text = "Status: closing";
         base.OnClosing(e);
+    }
+}
+
+internal sealed class BigListComparer : System.Collections.IComparer
+{
+    private readonly int column;
+    private readonly bool ascending;
+
+    public BigListComparer(int column, bool ascending)
+    {
+        this.column = column;
+        this.ascending = ascending;
+    }
+
+    public int Compare(object? left, object? right)
+    {
+        if (left is not ListViewItem a || right is not ListViewItem b)
+        {
+            return 0;
+        }
+        var result = 0;
+        if (column == 1 && int.TryParse(a.SubItems[1].Text, out var sizeA) && int.TryParse(b.SubItems[1].Text, out var sizeB))
+        {
+            result = sizeA.CompareTo(sizeB);
+        }
+        else if (column == 2 && DateTime.TryParse(a.SubItems[2].Text, out var dateA) && DateTime.TryParse(b.SubItems[2].Text, out var dateB))
+        {
+            result = dateA.CompareTo(dateB);
+        }
+        else
+        {
+            result = string.CompareOrdinal(a.SubItems[column].Text, b.SubItems[column].Text);
+        }
+        return ascending ? result : -result;
     }
 }
