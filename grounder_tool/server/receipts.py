@@ -382,12 +382,19 @@ def _desktop_collection_change(entry: dict[str, Any]) -> dict[str, Any]:
     return _drop_empty(item)
 
 
-def desktop_state_changes(state: SurfaceState, page: Page, record_diff: dict[str, Any] | None, limit: int = 4) -> list[dict[str, Any]]:
+def desktop_state_changes(state: SurfaceState, page: Page, record_diff: dict[str, Any] | None, limit: int = 6) -> list[dict[str, Any]]:
     """High-signal state transitions the agent otherwise rediscoveres with a screenshot."""
     if not isinstance(record_diff, dict):
         return []
     def element_priority(entry: dict[str, Any]) -> int:
-        if entry.get("type") != "element_changed":
+        kind = entry.get("type")
+        if kind == "element_added":
+            return 5 if entry.get("role") in {"textbox", "searchbox", "combobox", "button", "checkbox", "radio", "tab", "menuitem"} else 4
+        if kind == "element_removed":
+            return 2
+        if kind in {"added", "removed", "changed"} and entry.get("collection"):
+            return 3
+        if kind != "element_changed":
             return 4
         changes = entry.get("changes") or {}
         if any(field in changes for field in ("value", "checked", "selected", "expanded")):
@@ -416,9 +423,12 @@ def desktop_state_changes(state: SurfaceState, page: Page, record_diff: dict[str
         elif kind in {"element_added", "element_removed"}:
             node_id = str(entry.get("node_id") or "")
             element = next((item for item in page.elements if (item.node_id or str(item.id)) == node_id), None)
+            # Native node ids are positional. A semantic removal means that identity is absent from the
+            # new page, so the same node id there belongs to an unrelated replacement and must not be reified.
+            fresh_ref = ref_for_element(state, element) if kind == "element_added" and element is not None else ""
             item = _drop_empty({
                 "type": kind,
-                "ref": ref_for_element(state, element) if element is not None else "",
+                "ref": fresh_ref,
                 "role": entry.get("role"),
                 "label": receipt_label(str(entry.get("label") or ""), 72),
             })

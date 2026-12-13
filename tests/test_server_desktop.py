@@ -728,9 +728,47 @@ def test_desktop_fresh_ref_uses_unique_label_when_ax_context_changes():
     assert desktop_fresh_ref(state, after, "ax1", old_ref) == f"ax-fixture:r{state.revision}:ax2"
 
 
+def test_desktop_strict_ref_rebinds_exact_identity_after_positional_renumbering():
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import SurfaceState, commit_page, ref_for_element, validate_ref
+
+    def button(node: str) -> Element:
+        return Element(
+            id=1, role="button", text="2", context="Calculator", tag="AXButton",
+            box=[0.0, 0.0, 1.0, 1.0], abs_box=[0.0, 0.0, 1.0, 1.0], in_viewport=True,
+            enabled=True, node_id=node,
+        )
+
+    def page(elements):
+        return Page(page_id="fixture", url="ax://fixture", site="fixture", title="Fixture", viewport=[800, 600], doc_size=[800, 600], elements=elements)
+
+    adapter = AXAdapter(opener=lambda app: None, dumper=lambda **kwargs: fixture_page(), open_timeout=0.1)
+    state = SurfaceState(id="ax-fixture", adapter="ax", kind="desktop.window")
+    before = page([button("ax1")])
+    commit_page(state, before)
+    old_ref = ref_for_element(state, before.elements[0])
+    inserted = Element(
+        id=0, role="text", text="result", context="Calculator", tag="AXStaticText",
+        box=[0.0, 0.0, 1.0, 1.0], abs_box=[0.0, 0.0, 1.0, 1.0], in_viewport=True,
+        enabled=True, node_id="ax0",
+    )
+    after = page([inserted, button("ax5")])
+    commit_page(state, after)
+
+    element, resolution, node = validate_ref(state, adapter, old_ref, lambda stale: {}, strict=True)
+
+    assert element.text == "2"
+    assert node == "ax5"
+    assert resolution["re_resolved"] is True
+    adapter.close()
+
+
+
 def test_ax_semantic_diff_ignores_positional_renumbering_but_keeps_value_changes():
     from grounder.records import Element, Page
     from grounder_tool.server.diff import diff_pages
+    from grounder_tool.server.receipts import desktop_state_changes
+    from grounder_tool.server.refs import SurfaceState, commit_page
 
     def el(index: int, role: str, text: str, value: str = "") -> Element:
         return Element(
@@ -754,6 +792,14 @@ def test_ax_semantic_diff_ignores_positional_renumbering_but_keeps_value_changes
     change = next(item for item in semantic["entries"] if item.get("type") == "element_changed")
     assert change["label"] == "Name"
     assert change["changes"]["value"] == {"before": "old", "after": "new"}
+
+    state = SurfaceState(id="ax-fixture", adapter="ax", kind="desktop.window")
+    commit_page(state, after)
+    changes = desktop_state_changes(state, after, semantic, limit=6)
+    removed = next(item for item in changes if item.get("type") == "element_removed" and item["label"] == "0")
+    added = next(item for item in changes if item.get("type") == "element_added" and item["label"] == "128+256")
+    assert not removed.get("ref")
+    assert added.get("ref", "").endswith(":ax0")
 
     document_before = page([el(0, "textbox", "", "")])
     document_after = page([el(0, "textbox", "typed sentence", "typed sentence")])

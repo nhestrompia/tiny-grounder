@@ -995,7 +995,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         form_controls = receipt_form_controls(state, page)
         if form_controls:
             data["form"] = form_controls
-        data["post_state"] = compact_post_state(state, page, before_page)
+        data["post_state"] = compact_post_state(
+            state, page, before_page,
+            max_controls=8 if isinstance(adapter, DesktopAdapter) else 4,
+        )
         return data
 
     def _execute_action(

@@ -258,8 +258,9 @@ def _slim_controls(state: SurfaceState, page: Page, limit: int = 4) -> list[dict
         if not ref:
             continue
         item = {"label": element.text, "ref": ref, "role": element.role}
-        candidates.append((priority.get(element.role, 2), index, item))
-    return [item for _priority, _index, item in sorted(candidates)[:limit]]
+        active = 0 if element.focused or element.active_region else 1
+        candidates.append((active, priority.get(element.role, 2), index, item))
+    return [item for _active, _priority, _index, item in sorted(candidates)[:limit]]
 
 
 def compact_post_state(

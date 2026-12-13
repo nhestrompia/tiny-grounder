@@ -353,7 +353,11 @@ def validate_ref(
         matches = identity_candidates(state.page, stale)
         if len(matches) == 1:
             fresh_metadata = identity_metadata(state.page, matches[0])
-            strict_ok = matches[0].node_id == node and _strict_row_identity_match(metadata.get("row"), fresh_metadata.get("row"))
+            # Native AX node ids are traversal positions and commonly shift when one display row is
+            # inserted. Exact unique visible identity is stronger than that positional shell on desktop;
+            # DOM/web refs keep the stricter original-node requirement.
+            node_matches = matches[0].node_id == node or isinstance(adapter, DesktopAdapter)
+            strict_ok = node_matches and _strict_row_identity_match(metadata.get("row"), fresh_metadata.get("row"))
         else:
             strict_ok = False
         if not strict_ok:
