@@ -264,6 +264,18 @@ def build_mcp(
                 stale.shutdown(wait=False)
             except Exception:
                 pass
+            # The abandoned worker may stay blocked inside a COM provider call forever, and every proxy
+            # it created belongs to its apartment. Adapters must drop those cached objects or the fresh
+            # worker would marshal into the dead apartment and block on the very next call.
+            adapters = getattr(core, "adapters", None) or {}
+            for adapter in adapters.values() if isinstance(adapters, dict) else ():
+                reset = getattr(adapter, "reset_thread_state", None)
+                if reset is None:
+                    continue
+                try:
+                    reset()
+                except Exception:
+                    pass
             return timeout_payload(timeout)
 
     surface_tool_names = {"surfaces", "open", "snapshot", "find", "act", "read_rows", "run", "observe", "query", "wait_for", "ocr"}
