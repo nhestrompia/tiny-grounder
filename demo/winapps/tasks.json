@@ -409,7 +409,7 @@
         "keypad",
         "readout"
       ],
-      "goal": "In Calculator, compute 47 \u00d7 19 using the graphical keypad and leave the result on the display.",
+      "goal": "In Calculator, compute 47 × 19 using the graphical keypad and leave the result on the display.",
       "split": "heldout",
       "held_out": true,
       "checker": "calculator_result",
@@ -629,7 +629,8 @@
       "timeout_seconds": 420,
       "max_calls": 65,
       "available": true,
-      "alarm": "Dawn check"
+      "alarm": "Dawn check",
+      "time": "6:30 AM"
     }
   ]
 }

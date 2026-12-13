@@ -163,6 +163,50 @@ def test_jsonc_and_recursive_value_helpers(tmp_path) -> None:
     assert recursive_values({"a": {"fontSize": 17}, "b": [{"fontSize": "17"}]}, "fontSize") == [17, "17"]
 
 
+def test_clock_checker_requires_time_and_enabled_state(monkeypatch) -> None:
+    class Info:
+        def __init__(self, name, kind):
+            self.name = name
+            self.control_type = kind
+
+    class Rect:
+        def __init__(self, top, bottom):
+            self.top = top
+            self.bottom = bottom
+
+    class Toggle:
+        def __init__(self, state):
+            self.CurrentToggleState = state
+
+    class Control:
+        def __init__(self, name, kind, rect=None, toggle_state=0):
+            self.element_info = Info(name, kind)
+            self._rect = rect or Rect(0, 10)
+            self.iface_toggle = Toggle(toggle_state)
+
+        def window_text(self):
+            return ""
+
+        def rectangle(self):
+            return self._rect
+
+    row = Control("Edit alarm, Dawn check, 6\u200e:\u200e30\u200eAM, Only once, ", "DataItem", Rect(100, 140))
+    wrong_time = Control("Edit alarm, Dawn check, 7\u200e:\u200e00\u200eAM, Only once, ", "DataItem", Rect(100, 140))
+    toggle_on = Control("Alarm On Off", "Button", Rect(110, 130), toggle_state=1)
+    toggle_off = Control("Alarm On Off", "Button", Rect(110, 130), toggle_state=0)
+    task = {"alarm": "Dawn check", "time": "6:30 AM"}
+
+    monkeypatch.setattr(winapps_remote, "windows_matching", lambda *args, **kwargs: [object()])
+    monkeypatch.setattr(winapps_remote, "descendants", lambda window: [row, toggle_on])
+    assert winapps_remote.check_clock(task)["passed"]
+
+    monkeypatch.setattr(winapps_remote, "descendants", lambda window: [wrong_time, toggle_on])
+    assert not winapps_remote.check_clock(task)["passed"]
+
+    monkeypatch.setattr(winapps_remote, "descendants", lambda window: [row, toggle_off])
+    assert not winapps_remote.check_clock(task)["passed"]
+
+
 def test_clock_alarm_rows_are_deleted_through_the_ui(monkeypatch) -> None:
     class Info:
         def __init__(self, name, kind):

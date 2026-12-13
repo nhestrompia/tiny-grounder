@@ -914,13 +914,66 @@ def check_odt(task: dict[str, Any]) -> dict[str, Any]:
     return emit(wanted in content, "ODT text matched" if wanted in content else "ODT text missing")
 
 
+def _clock_time_regex(value: str) -> re.Pattern[str]:
+    """Match a 12-hour clock time inside UIA row text, tolerating control-direction marks and spacing."""
+    match = re.match(r"^\s*(\d{1,2})\s*:\s*(\d{2})\s*([AaPp])[Mm]?\s*$", str(value))
+    if not match:
+        return re.compile(r"a^")
+    hour, minute, meridiem = match.group(1), match.group(2), match.group(3).casefold()
+    return re.compile(rf"\b{int(hour)}\s*:\s*{minute}\s*{meridiem}", re.I)
+
+
 def check_clock(task: dict[str, Any]) -> dict[str, Any]:
     windows = windows_matching(r"Clock|Alarms")
     if not windows:
         return emit(False, "Clock window not found")
-    text = "\n".join(all_text(window) for window in windows)
-    wanted = str(task["alarm"])
-    return emit(wanted.lower() in text.lower(), "alarm visible" if wanted.lower() in text.lower() else "alarm not visible")
+    wanted = str(task["alarm"]).casefold()
+    time_pattern = _clock_time_regex(str(task.get("time", "")))
+    rows: list[dict[str, Any]] = []
+    toggles: list[Any] = []
+    for window in windows:
+        for control in descendants(window):
+            try:
+                name = control_name(control)
+                ctype = str(control_type(control))
+                if ctype == "DataItem" and name.startswith("Edit alarm"):
+                    rows.append({"control": control, "name": name})
+                elif ctype == "Button" and name == "Alarm On Off":
+                    toggles.append(control)
+            except Exception:
+                continue
+
+    def normalized(text: str) -> str:
+        return re.sub(r"[\u200e\u200f\u202a-\u202e]", "", text)
+
+    details: dict[str, Any] = {"rows": [normalized(row["name"]) for row in rows]}
+    for row in rows:
+        text = normalized(row["name"]).casefold()
+        if wanted not in text:
+            continue
+        if not time_pattern.search(normalized(row["name"])):
+            details["name_match"] = normalized(row["name"])
+            continue
+        # The enabled toggle is a sibling button in the same visual row; associate by vertical overlap.
+        try:
+            row_rect = row["control"].rectangle()
+        except Exception:
+            row_rect = None
+        enabled = False
+        for toggle in toggles:
+            try:
+                if row_rect is not None:
+                    rect = toggle.rectangle()
+                    overlap = min(row_rect.bottom, rect.bottom) - max(row_rect.top, rect.top)
+                    if overlap <= 0:
+                        continue
+                enabled = enabled or int(toggle.iface_toggle.CurrentToggleState) == 1
+            except Exception:
+                continue
+        if enabled:
+            return emit(True, "alarm matched", **details)
+        details["disabled_match"] = normalized(row["name"])
+    return emit(False, "matching enabled alarm not visible", **details)
 
 
 def check_task(task: dict[str, Any], answer: str) -> dict[str, Any]:
