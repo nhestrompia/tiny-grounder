@@ -288,7 +288,7 @@ def desktop_element_state(state: SurfaceState, element: Element, *, include_valu
     if include_value and element.value not in (None, ""):
         item["value"] = receipt_value_text(element.value, 100)
     operations = []
-    if element.collection_row:
+    if element.collection_row and (element.selected is True or element.focused or element.active_region):
         operations = [op for op in semantic_operations(element) if op in {"type", "click"}]
         operations.append("context_menu")
     if operations:
@@ -309,7 +309,7 @@ def _desktop_control_with_state(state: SurfaceState, control: dict[str, Any]) ->
     element = state.refs.get(str(control.get("ref") or ""))
     if element is not None:
         edit_ops = [op for op in semantic_operations(element) if op in {"type", "select_option", "set_checked", "select", "expand", "adjust"}]
-        if element.collection_row:
+        if element.collection_row and (element.selected is True or element.focused or element.active_region):
             edit_ops.append("context_menu")
         if edit_ops:
             item["operations"] = list(dict.fromkeys(edit_ops))

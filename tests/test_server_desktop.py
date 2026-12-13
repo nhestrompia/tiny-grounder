@@ -867,7 +867,7 @@ def test_desktop_menuitems_are_executable_compact_handles():
     assert "select_option" in handles["controls"][0]["operations"]
 
 
-def test_unfocused_collection_row_editors_rank_behind_command_buttons():
+def test_unfocused_collection_row_editors_are_not_primary_controls():
     from grounder.records import Element, Page
     from grounder_tool.server.refs import SurfaceState, commit_page
     from grounder_tool.server.snapshot import _slim_controls
@@ -884,7 +884,7 @@ def test_unfocused_collection_row_editors_rank_behind_command_buttons():
     commit_page(state, page)
 
     labels = [item["label"] for item in _slim_controls(state, page, limit=3)]
-    assert labels == ["New item", "Add Reminder", "Existing List"]
+    assert labels == ["New item", "Add Reminder"]
 
 
 def test_desktop_strict_editable_ref_survives_its_own_value_change():

@@ -40,6 +40,7 @@ struct Options {
     var frontmost = false
     var maxDepth = 40
     var maxElements = 2000
+    var maxRows = 120
     var timeout = 10.0
     var windowTitle = ""
     var manualAccessibility = true
@@ -84,6 +85,7 @@ func parseOptions(_ args: [String]) throws -> Options {
         case "--frontmost": opts.frontmost = true
         case "--max-depth": opts.maxDepth = Int(try value()) ?? opts.maxDepth
         case "--max-elements": opts.maxElements = Int(try value()) ?? opts.maxElements
+        case "--max-rows": opts.maxRows = Int(try value()) ?? opts.maxRows
         case "--timeout":
             let parsed = Double(try value()) ?? opts.timeout
             if parsed.isFinite, parsed > 0 { opts.timeout = parsed }
@@ -2898,7 +2900,7 @@ func runRequest(_ args: [String], cache: ActionElementCache) throws -> RequestOu
     let provider = LiveAXProvider()
     let elementIDs = walker.elementIDs
     let extractor = CollectionExtractor(provider: provider, deadline: walker.deadline,
-                                        rowLimit: max(1, opts.maxElements),
+                                        rowLimit: max(1, opts.maxRows),
                                         flatID: { node in
                                             elementIDs[AXKey(element: node as! AXUIElement)]
                                         })

@@ -888,13 +888,18 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             target = next((element for element in before_page.elements if element.node_id == node), None) if node else None
             menu_command = op == "menu" or (op == "click" and target is not None and target.role == "menuitem")
             desktop = state.adapter in {"ax", "uia"} or state.kind.startswith("desktop")
+            creation_command = (
+                op == "click" and target is not None and target.role == "button"
+                and target.text.strip().casefold().startswith(("add ", "new ", "create "))
+            )
+            asynchronous_command = menu_command or creation_command
             before_fingerprint = state.fingerprint
-            if menu_command and desktop:
-                # Native menu commands are asynchronous even when AXPress returns successfully. Give the
-                # application one event-loop turn before the authoritative extraction.
+            if asynchronous_command and desktop:
+                # Native menu and creation commands are asynchronous even when AXPress returns successfully.
+                # Give the application one event-loop turn before the authoritative extraction.
                 time.sleep(0.12)
             page = self._extract(state)
-            if menu_command and desktop:
+            if asynchronous_command and desktop:
                 # If that first read is byte-identical, the command's model mutation is still in flight
                 # (Font Book collection creation is the common native case). Poll briefly only in this
                 # ambiguous unchanged state; visible changes and failures return immediately.
