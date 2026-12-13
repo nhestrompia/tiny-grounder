@@ -22,6 +22,14 @@ def test_task_loading_balanced_schema_and_no_local_paths() -> None:
     assert "/Users/" not in json.dumps([task.raw for task in tasks])
 
 
+def test_navigation_and_modal_heldout_checkers_are_not_initially_true() -> None:
+    tasks = {task.id: task for task in load_tasks()}
+    assert tasks["fixture-modal-close"].raw["expect"]["status"] == "Status: sheet closed"
+    assert tasks["settings-bluetooth-page"].raw["needles"] == ["Add device"]
+    assert tasks["control-panel-programs"].raw["needles"] == ["Programs and Features"]
+    assert tasks["taskmgr-memory-page"].raw["needles"] == ["Committed", "Paged pool"]
+
+
 def test_interleaving_rotates_single_or_multiple_arms() -> None:
     assert interleave(["t1", "t2"], ["tiny-grounder"], 2) == [
         ("t1", "tiny-grounder", 0), ("t2", "tiny-grounder", 0),

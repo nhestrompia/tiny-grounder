@@ -356,7 +356,8 @@
       "max_calls": 50,
       "available": true,
       "expect": {
-        "modal_absent": 1
+        "modal_absent": 1,
+        "status": "Status: sheet closed"
       }
     },
     {
@@ -436,8 +437,7 @@
       "available": true,
       "launch_app": "settings-bluetooth",
       "needles": [
-        "Bluetooth",
-        "devices"
+        "Add device"
       ]
     },
     {
@@ -459,7 +459,7 @@
       "available": true,
       "launch_app": "control-programs",
       "needles": [
-        "Programs"
+        "Programs and Features"
       ]
     },
     {
@@ -481,7 +481,8 @@
       "available": true,
       "launch_app": "taskmgr",
       "needles": [
-        "Memory"
+        "Committed",
+        "Paged pool"
       ]
     },
     {

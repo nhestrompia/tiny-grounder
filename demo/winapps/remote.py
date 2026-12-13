@@ -390,7 +390,7 @@ def prepare_task(task: dict[str, Any]) -> dict[str, Any]:
             if wait_window(r"Clock|Alarms", 20) is None:
                 return emit(False, "Clock window did not appear")
         elif app == "settings-bluetooth":
-            launch_uri("ms-settings:bluetooth")
+            launch_uri("ms-settings:")
             if wait_window(r"Settings", 15) is None:
                 return emit(False, "Settings window did not appear")
         elif app == "control-programs":

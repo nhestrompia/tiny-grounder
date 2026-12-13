@@ -326,6 +326,7 @@ internal sealed class MainForm : Form
         dialog.Controls.Add(close);
         dialog.AcceptButton = close;
         dialog.ShowDialog(this);
+        statusLabel.Text = "Status: sheet closed";
     }
 
     protected override void OnClosing(CancelEventArgs e)
