@@ -9,7 +9,7 @@ from grounder_tool.server.errors import ServerError
 # Canonical public operations. `fill` is the batch form operation; a single-field fill/input alias is
 # rewritten to `type` before validation. `hover` is public only where the adapter declares it.
 ACTION_KEYS = {
-    "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
+    "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "context_menu", "focus",
     "key", "back", "scroll", "click_at", "hover", "drag",
 }
 REF_ACTION_KEYS = {"click", "type", "select_option", "set_checked", "select", "expand", "hover", "drag"}
@@ -25,6 +25,7 @@ ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "select": {"ref": (str,)},
     "expand": {"ref": (str,), "expanded": (bool,)},
     "menu": {"path": (list,)},
+    "context_menu": {"ref": (str,), "path": (list,)},
     "focus": {},
     "key": {"chord": (str,)},
     "back": {},
@@ -58,6 +59,7 @@ ACTION_EXAMPLES = {
     "select": '{"type":"select","ref":"<ref>"}',
     "expand": '{"type":"expand","ref":"<ref>","expanded":true}',
     "menu": '{"type":"menu","path":["File","Save"]}',
+    "context_menu": '{"type":"context_menu","ref":"<ref>","path":["Rename"]}',
     "focus": '{"type":"focus","ref":"<ref>"} or {"type":"focus"}',
     "key": '{"type":"key","chord":"ENTER"} or {"type":"key","ref":"<ref>","chord":"ENTER"}',
     "back": '{"type":"back"}',
@@ -211,7 +213,7 @@ def _normalise_aliases(out: dict[str, Any]) -> dict[str, Any]:
             out.pop("ref", None)
         out.setdefault("direction", "down")
         out.setdefault("pages", 1)
-    if op == "menu":
+    if op in {"menu", "context_menu"}:
         path = out.get("path") or out.get("menu")
         if isinstance(path, str):
             path = [part.strip() for part in path.replace("->", ">").split(">") if part.strip()]
