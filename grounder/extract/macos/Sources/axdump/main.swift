@@ -844,8 +844,17 @@ struct Walker {
         }
         var kids = attrs.children()
         if collectionRoles.contains(axRole) {
-            for row in axElements(el, "AXRows") where !kids.contains(where: { CFEqual($0, row) }) {
+            let explicitRows = axElements(el, "AXRows")
+            for row in explicitRows where !kids.contains(where: { CFEqual($0, row) }) {
                 kids.append(row)
+            }
+            if explicitRows.count > opts.maxRows {
+                let rowKeys = Set(explicitRows.map { AXKey(element: $0) })
+                let keptRows = Set(explicitRows.prefix(max(1, opts.maxRows)).map { AXKey(element: $0) })
+                kids = kids.filter { child in
+                    let childKey = AXKey(element: child)
+                    return !rowKeys.contains(childKey) || keptRows.contains(childKey)
+                }
             }
         }
         if axRole == "AXBrowser" {
