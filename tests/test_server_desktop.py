@@ -937,16 +937,17 @@ def test_desktop_creation_receipt_suggests_multi_field_inline_batch():
     batch = desktop_inline_creation_batch(state, page)
 
     assert batch is not None
-    assert [action["op"] for action in batch["actions"]] == ["type", "type", "type", "key"]
+    assert [action["op"] for action in batch["actions"]] == ["type", "type", "type"]
     assert batch["actions"][0]["text"] == "<new item title>"
     assert batch["actions"][1]["text"] == "<notes>"
     assert "remove type actions" in batch["omit_unneeded_type_steps"]
-    assert batch["actions"][-1] == {"op": "key", "chord": "ENTER"}
+    assert batch["actions"][-1]["submit"] is True
     assert "Quickly find" not in str(batch)
 
     due_batch = desktop_inline_creation_batch(state, page, "add a reminder named Water herbs with a due date tomorrow")
-    assert [action["op"] for action in due_batch["actions"]] == ["type", "type", "key"]
-    assert [action.get("text") for action in due_batch["actions"][:-1]] == ["<new item title>", "<date>"]
+    assert [action["op"] for action in due_batch["actions"]] == ["type", "type"]
+    assert [action.get("text") for action in due_batch["actions"]] == ["<new item title>", "<date>"]
+    assert due_batch["actions"][-1]["submit"] is True
 
     from grounder_tool.server.receipts import desktop_inline_commit_batch
     page.elements[0] = Element(0, "textbox", "", node_id="ax10", collection_row=True, value="Polish the silver astrolabe")

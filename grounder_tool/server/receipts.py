@@ -649,12 +649,14 @@ def desktop_inline_creation_batch(state: SurfaceState, page: Page, goal: str = "
     if focused is None or focused.value not in (None, ""):
         return None
     actions = [{"op": "type", "ref": ref_for_element(state, focused), "text": "<new item title>", "replace": True}]
-    actions.extend(desktop_inline_detail_actions(state, page, focused, goal))
-    if len(actions) > 1:
-        actions.append({"op": "key", "chord": "ENTER"})
+    details = desktop_inline_detail_actions(state, page, focused, goal)
+    actions.extend(details)
+    # Put submit on the final required field rather than a separate Return action. Agents often copy only
+    # the type operations; this makes the copied batch self-committing while remaining ordinary GUI input.
+    actions[-1]["submit"] = True
     out: dict[str, Any] = {"actions": actions}
     if len(actions) > 2:
-        out["omit_unneeded_type_steps"] = "remove type actions for details the goal does not mention; keep ENTER last"
+        out["omit_unneeded_type_steps"] = "remove type actions for details the goal does not mention; keep submit on the final field used"
     return out
 
 
