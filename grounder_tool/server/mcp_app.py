@@ -60,7 +60,7 @@ DONE_COMPAT_DESCRIPTION = "Finish with tagged result. Legacy answer/schema are a
 ACTION_DESCRIPTION = (
     "action is one op, actions a batch of 1-16; batch stops at first failure. "
     "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]. "
-    "Desktop: read_text reads editors; replace_text rewrites exact text."
+    "Desktop: read_text reads editors; replace_text rewrites exact text, even across line breaks."
 )
 ACTION_OPERATIONS = [
     "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "context_menu", "focus",

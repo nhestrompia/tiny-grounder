@@ -90,8 +90,20 @@ def receipt_form_controls(state: SurfaceState, page: Page) -> list[dict[str, Any
     if not any(item.get("kind") == "field" for item in candidates.values()):
         return []
 
+    # Elements inside collection rows are row content, not form fields: desktop adapters like Explorer
+    # realize every visible cell as an edit control, and treating them as form inputs both floods the
+    # receipt with per-row noise and misleads agents into form-filling a file list.
+    row_content = {
+        element_id
+        for collection in page.collections
+        for row in collection.rows
+        for element_id in row.actions
+    }
+
     controls: list[dict[str, Any]] = []
     for element in page.elements:
+        if element.id in row_content:
+            continue
         item = candidates.get(element.id)
         if item is None or len(controls) >= FORM_CONTROL_LIMIT:
             continue
