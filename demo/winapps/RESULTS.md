@@ -623,3 +623,27 @@ Newly identified infrastructure liabilities:
 - UWP Calculator extraction remains bimodal: content realizes only when foreground-realized; behind the dialog it intermittently walks empty even with activation retries.
 
 iter-C (deployed for dev-r10): composite select_files op (server-side ctrl+click by file name), UWP empty-tree retry with child re-resolution, cross-act stuck-surface escalation, Pick-an-app cleanup hygiene.
+
+## dev-r10 measurement (round 11): iter-C (select_files composite, UWP retry, stuck escalation), 3 arms × 9 dev tasks × 3 reps, 81/81 valid
+
+| arm | task pass (≥2/3) | attempt pass | wall med (task) | cost med (task) | wall med (attempt) | cost med (attempt) |
+|---|---|---|---|---|---|---|
+| cua-driver | 9/9 | 26/27 | 30.4 s | $0.0122 | 30.4 s | $0.0137 |
+| tiny-grounder | 7/9 | 20/27 | 27.1 s | $0.0060 | 22.1 s | $0.0053 |
+| windows-mcp | 8/9 | 24/27 | 36.4 s | $0.0068 | 39.2 s | $0.0065 |
+
+Gate evaluation:
+
+- **pass: FAIL** — tiny 7/9 vs best 9/9. copy-create-two 0/3 and move-three 1/3 regressions dominate.
+- **wall: FAIL** — 27.1 s vs gate ≤22.8 s (11% better than best, short of 25%). Attempt-level wall (22.1 s) is strong; task-level is dragged by slow passes on the two composite tasks.
+- **cost: FAIL** — $0.0060 vs gate ≤$0.0051 (12% better, short).
+
+Root-cause analysis (the round's real yield):
+
+1. **"Pick an app" association dialogs capture windowless composite ops.** new_folder and select_files carry no ref; resolution falls to the foreground window — the stuck dialog — and they dispatch there silently. Both composite-task regressions trace here. Coordinate arms are immune because their clicks physically raise/dismiss windows.
+2. **The VM image's file associations are broadly broken.** .txt/.log carry a dangling UserChoice (versioned Store progid) plus a verb-less txtfilelegacy baseline; csv/md/dat/json have no association at all. Every agent or harness double-click on a document spawns OpenWith.exe, and cleanup never killed it.
+3. **copilotapp.exe squats foreground after cleanup** (everything else dead, so it becomes the active window) — the same capture vector in a legitimate-looking window.
+4. **CalculatorApp.exe is never killed** — cleanup targeted Calculator.exe, a process name that does not exist on Windows 11. One suspended stale UWP instance persisted across all tasks, explaining the bimodal empty-tree extraction far better than foreground timing.
+5. **no_progress warnings never reached agents at all** — compact receipt mode stripped them (and composite outcomes) because outcome keys are whitelisted twice (in core assembly and again in compaction).
+
+iter-D (deployed for dev-r11): OpenWith.exe killed in cleanup, Copilot evicted, association repair at deploy (HKCU classes + HKCR txtfilelegacy baseline + SHChangeNotify), surface-switch warnings, composite outcomes and no_progress preserved through receipts, CalculatorApp.exe kill, select_files paging for virtualized rows.
