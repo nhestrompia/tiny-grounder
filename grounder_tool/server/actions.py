@@ -10,7 +10,7 @@ from grounder_tool.server.errors import ServerError
 # rewritten to `type` before validation. `hover` is public only where the adapter declares it.
 ACTION_KEYS = {
     "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "context_menu", "focus",
-    "key", "back", "scroll", "click_at", "hover", "drag", "replace_text", "read_text", "new_folder", "select_files",
+    "key", "back", "scroll", "click_at", "hover", "drag", "replace_text", "read_text", "new_folder", "select_files", "move_files", "copy_files",
 }
 REF_ACTION_KEYS = {"click", "type", "select_option", "set_checked", "select", "expand", "hover", "drag", "replace_text"}
 ALIAS_OPERATION_KEYS = {"input", "press"}
@@ -37,6 +37,8 @@ ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "read_text": {},
     "new_folder": {"name": (str,)},
     "select_files": {"names": (list,)},
+    "move_files": {"names": (list,), "destination": (str,)},
+    "copy_files": {"names": (list,), "destination": (str,)},
 }
 
 ACTION_OPTIONAL_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
@@ -79,6 +81,8 @@ ACTION_EXAMPLES = {
     "read_text": '{"type":"read_text"} for the main editor, or {"type":"read_text","ref":"<edit ref>"}',
     "new_folder": '{"type":"new_folder","name":"folder name"} in a File Explorer window: composite of the standard new-folder chord, name typing and confirmation',
     "select_files": '{"type":"select_files","names":["a.txt","b.txt"]} in a File Explorer window: ctrl+clicks the named file rows into one multi-selection in a single step; rows outside the viewport report as missing so you can scroll and repeat',
+    "move_files": '{"type":"move_files","names":["a.txt","b.txt"],"destination":"subfolder"} in a File Explorer window: selects the named files, cuts them, enters the named subfolder and pastes — the whole move in one op; the receipt reports what arrived',
+    "copy_files": '{"type":"copy_files","names":["a.txt","b.txt"],"destination":"subfolder"} in a File Explorer window: like move_files but copies instead of cutting',
 }
 
 

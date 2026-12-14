@@ -1422,7 +1422,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             slim["status"] = step["status"]
         if step.get("error") is not None:
             slim["error"] = step["error"]
-        for key in ("verification", "field_receipts", "text", "readback", "clipboard"):
+        for key in ("verification", "field_receipts", "text", "readback", "clipboard", "selected", "missing", "verified", "unverified", "transferred", "destination", "no_progress", "surface_switch", "stuck"):
             value = step.get(key)
             if value:
                 slim[key] = value

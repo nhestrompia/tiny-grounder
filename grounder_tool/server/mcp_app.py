@@ -84,11 +84,13 @@ DESKTOP_ACTION_DESCRIPTION = (
     "read_text reads editors; replace_text rewrites exact text incl. line breaks. "
     "Batched row clicks multi-select (ctrl+click); move files with CTRL+X then CTRL+V at the destination. "
     "new_folder creates and names a folder in one op. "
-    "select_files multi-selects named files in one op — prefer it over per-row clicks when copying or moving several files."
+    "select_files multi-selects named files in one op — prefer it over per-row clicks when copying or moving several files. "
+    "move_files/copy_files do the whole transfer in one op: select the named files, cut/copy, enter the named destination subfolder, paste; the receipt reports what arrived."
 )
 ACTION_OPERATIONS = [
     "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "context_menu", "focus",
     "key", "back", "scroll", "click_at", "hover", "drag", "replace_text", "read_text", "new_folder", "select_files",
+    "move_files", "copy_files",
 ]
 ACTION_PROPERTIES = {
     "op": {"type": "string", "enum": ACTION_OPERATIONS},
@@ -115,6 +117,7 @@ ACTION_PROPERTIES = {
     "chord": {"type": "string"},
     "name": {"type": "string"},
     "names": {"type": "array", "items": {"type": "string"}},
+    "destination": {"type": "string"},
     "find": {"type": "string"},
     "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
     "pages": {"type": "number"},
@@ -131,6 +134,8 @@ ACTION_OPERATION_PROPERTIES = {
     "read_text": {"ref"},
     "new_folder": {"name"},
     "select_files": {"names"},
+    "move_files": {"names", "destination"},
+    "copy_files": {"names", "destination"},
 }
 
 

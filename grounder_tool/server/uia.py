@@ -70,6 +70,8 @@ UIA_CAPABILITIES: dict[str, bool] = {
     "read_text": True,
     "new_folder": True,
     "select_files": True,
+    "move_files": True,
+    "copy_files": True,
     "wait": True,
     "modal_ownership": False,
     "window_switch": True,
@@ -2740,14 +2742,20 @@ class UIAutomationAdapter(DesktopAdapter):
             target_control = locate_uia_control(window, target_node_id, cached_elements=getattr(self, "_last_uia_elements", {}).get(canonical)).control
         elif op == "drag":
             coordinate_drag = True
-        if op == "select_files":
-            # Bulk multi-select by file name: one deterministic server-side pass replaces the
-            # find-then-ctrl+click-per-row dance, which is where Explorer copy/move batches bleed
-            # turns. Rows are ctrl+clicked in the order given, exactly as a user would.
+        if op in ("select_files", "move_files", "copy_files"):
+            # Bulk multi-select/transfer by file name: one deterministic server-side pass replaces
+            # the find-then-ctrl+click-per-row dance, which is where Explorer copy/move batches
+            # bleed turns. Rows are ctrl+clicked in the order given, exactly as a user would.
             names = action.get("names")
             if not isinstance(names, list) or not names or not all(isinstance(n, str) and n.strip() for n in names):
-                raise AdapterError("invalid_argument", "select_files requires names: a non-empty list of file names")
-            result = self._select_files_by_name(window, canonical, [str(n).strip() for n in names])
+                raise AdapterError("invalid_argument", f"{op} requires names: a non-empty list of file names")
+            if op == "select_files":
+                result = self._select_files_by_name(window, canonical, [str(n).strip() for n in names])
+            else:
+                destination = str(action.get("destination") or "").strip()
+                if not destination:
+                    raise AdapterError("invalid_argument", f"{op} requires destination: the target subfolder name")
+                result = self._transfer_files_to_folder(window, canonical, [str(n).strip() for n in names], destination, move=(op == "move_files"))
             before_page0 = self._last_pages.get(canonical)
             before0 = {"title": before_page0.title if before_page0 else window.window_text(), "url": before_page0.url if before_page0 else ""}
             receipt0 = {"before": before0, "after": dict(before0), "dispatched_at": time.time(), **result}
@@ -2899,6 +2907,146 @@ class UIAutomationAdapter(DesktopAdapter):
                 break
         missing = pending
         return {"method": "ctrl+click by name", "selected": selected, "missing": missing, "structure_mutating": False}
+
+    def _find_row_with_paging(self, window: Any, canonical: str, query: str) -> tuple[str, Any] | None:
+        """Scan Explorer rows for one exact name match, paging down for virtualized rows."""
+        def norm(text: Any) -> str:
+            return " ".join(str(text or "").casefold().split())
+
+        q = norm(query)
+        qstem = norm(query.rsplit(".", 1)[0]) if "." in query else ""
+
+        def scan() -> tuple[list[tuple[str, dict[str, Any]]], Any]:
+            cached = getattr(self, "_last_uia_elements", {}).get(canonical) or {}
+            found: list[tuple[str, dict[str, Any]]] = []
+            for node_id, pair in cached.items():
+                try:
+                    _, node = pair
+                except Exception:
+                    continue
+                if str(node.get("control_type", "")).casefold() in {"listitem", "dataitem", "treeitem"}:
+                    found.append((node_id, node))
+            return found, cached
+
+        for page_num in range(9):
+            rows, cached = scan()
+            for node_id, node in rows:
+                for key in ("name", "semantic_name", "visible_text"):
+                    candidate = norm(node.get(key))
+                    if candidate and (candidate == q or (qstem and candidate == qstem)):
+                        return node_id, cached
+            if page_num == 8:
+                break
+            before_keys = sorted(nid for nid, _ in rows)
+            try:
+                _send_key_sequence(window, "{PGDN}")
+            except Exception:
+                break
+            time.sleep(0.45)
+            try:
+                self.snapshot(canonical)
+            except Exception:
+                break
+            rows_after, _ = scan()
+            if sorted(nid for nid, _ in rows_after) == before_keys:
+                break
+        return None
+
+    def _transfer_files_to_folder(self, window: Any, canonical: str, names: list[str], destination: str, move: bool) -> dict[str, Any]:
+        """Composite file transfer: select `names`, cut/copy, enter `destination` subfolder, paste.
+
+        Replaces the 30-50 call select-cut-navigate-paste-verify dance that dominates Explorer
+        multi-file task cost. Anything not verifiable is reported in the receipt rather than
+        silently dropped: files absent from the source folder abort before the clipboard is
+        touched; paste verification reads the destination listing after pasting."""
+        def norm(text: Any) -> str:
+            return " ".join(str(text or "").casefold().split())
+
+        sel = self._select_files_by_name(window, canonical, names)
+        if sel["missing"]:
+            raise AdapterError(
+                "action_failed",
+                "these files are not in the current folder view: " + ", ".join(sel["missing"]),
+            )
+        if not sel["selected"]:
+            raise AdapterError("action_failed", "none of the named files could be selected")
+        handle = _window_handle(window)
+        if handle is None or foreground_window_handle() != handle:
+            try:
+                activate_uia_window(window)
+            except Exception:
+                pass
+        _send_key_sequence(window, "^x" if move else "^c")
+        time.sleep(0.3)
+        found = self._find_row_with_paging(window, canonical, destination)
+        if found is None:
+            raise AdapterError(
+                "action_failed",
+                f"the destination folder '{destination}' is not in the current folder view; the files are cut to the clipboard but not moved",
+            )
+        node_id, cached = found
+        located = locate_uia_control(window, node_id, cached_elements=cached)
+        clicked = _input_click_control(located.control, window)
+        if clicked is None:
+            raise AdapterError("action_failed", "could not click the destination folder row")
+        time.sleep(0.25)
+        _send_key_sequence(window, "{ENTER}")
+        # Navigation into the folder repopulates the listing; wait for the row set to change.
+        deadline = time.monotonic() + 4.0
+        while time.monotonic() < deadline:
+            time.sleep(0.4)
+            try:
+                page = self.snapshot(canonical)
+            except Exception:
+                continue
+            titles = page.title or ""
+            if norm(destination) in norm(titles):
+                break
+        else:
+            raise AdapterError("action_failed", f"the window did not navigate into '{destination}'")
+        time.sleep(0.3)
+        _send_key_sequence(window, "^v")
+        # Paste of small files is fast but not synchronous; poll the destination listing for the
+        # names so the receipt reports verification rather than hope.
+        verified: list[str] = []
+        deadline = time.monotonic() + 6.0
+        while time.monotonic() < deadline:
+            time.sleep(0.5)
+            try:
+                self.snapshot(canonical)
+            except Exception:
+                continue
+            present: set[str] = set()
+            cached = getattr(self, "_last_uia_elements", {}).get(canonical) or {}
+            for pair in cached.values():
+                try:
+                    _, node = pair
+                except Exception:
+                    continue
+                if str(node.get("control_type", "")).casefold() not in {"listitem", "dataitem", "treeitem"}:
+                    continue
+                for key in ("name", "semantic_name", "visible_text"):
+                    candidate = norm(node.get(key))
+                    if candidate:
+                        present.add(candidate)
+            def present_in_listing(name: str) -> bool:
+                n = norm(name)
+                stem = n.rsplit(".", 1)[0] if "." in n else ""
+                return n in present or (stem and stem in present)
+            verified = [name for name in names if present_in_listing(name)]
+            if len(verified) == len(names):
+                break
+        unverified = [name for name in names if name not in verified]
+        out = {
+            "method": "select, " + ("cut" if move else "copy") + ", navigate, paste",
+            "transferred": sel["selected"],
+            "destination": destination,
+            "verified": verified,
+            "structure_mutating": True,
+        }
+        if unverified:
+            out["unverified"] = unverified
+        return out
 
     def crop_bounds(self, surface: str, node_id: str) -> list[float] | None:
         page = self._last_pages.get(surface) or self.snapshot(surface)

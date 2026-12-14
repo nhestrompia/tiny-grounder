@@ -513,3 +513,36 @@ def test_desktop_mru_surface_resolution_avoids_ambiguity():
     followup = core.snapshot()
     assert "error" not in followup, followup
     assert followup["surface"] == "s-1"
+
+
+def test_transfer_files_actions_validate_and_normalise() -> None:
+    for op in ("move_files", "copy_files"):
+        action = normalise_action({"op": op, "names": ["a.txt"], "destination": "out"})
+        assert action["op"] == op
+        assert action["destination"] == "out"
+        for bad in ({}, {"names": ["a.txt"]}, {"destination": "out"}, {"names": "a.txt", "destination": "out"}):
+            try:
+                normalise_action({"op": op, **bad})
+            except ServerError as exc:
+                assert exc.code == "invalid_argument"
+            else:
+                raise AssertionError(f"bad {op} payload {bad} must fail validation")
+
+
+def test_slim_batch_step_preserves_transfer_outcomes() -> None:
+    from grounder_tool.server.core import GrounderCore
+
+    step = {
+        "index": 0,
+        "action": "move_files",
+        "status": "settled",
+        "selected": ["a.txt", "b.txt"],
+        "transferred": ["a.txt", "b.txt"],
+        "verified": ["a.txt", "b.txt"],
+        "destination": "out",
+    }
+    slim = GrounderCore._slim_batch_step(step)
+    assert slim["transferred"] == ["a.txt", "b.txt"]
+    assert slim["verified"] == ["a.txt", "b.txt"]
+    assert slim["destination"] == "out"
+    assert slim["selected"] == ["a.txt", "b.txt"]
