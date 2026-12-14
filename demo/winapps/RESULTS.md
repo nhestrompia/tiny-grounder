@@ -566,3 +566,33 @@ nothing above — the numbers count it as the universal failure it was.
   does not dominate, and the 25% gate is not close on wall or cost. The remaining gap is model
   strategy quality per dollar, not tooling: per-turn mass, receipt quality, corruption resistance
   and window targeting are all at or beyond competitor parity now.
+
+## dev-r8 measurement (round 9): iter-A (ref hashing, new_folder composite, no-progress warnings), 3 arms × 9 dev tasks × 3 reps, 81/81 valid
+
+New dev task added this round: `v2-explorer-copy-create-two` — create folder + copy two non-adjacent scattered files (60 fillers sorting between the targets), differing from v5's copy-three in count, names and filler layout.
+
+| arm | task pass (≥2/3) | attempt pass | wall med (task) | cost med (task) | wall med (attempt) | cost med (attempt) |
+|---|---|---|---|---|---|---|
+| cua-driver | 9/9 | 25/27 | 31.4 s | $0.0166 | 31.4 s | $0.0166 |
+| tiny-grounder | 8/9 | 23/27 | 27.0 s | $0.0057 | 26.2 s | $0.0057 |
+| windows-mcp | 9/9 | 25/27 | 41.9 s | $0.0076 | 40.2 s | $0.0067 |
+
+Gate evaluation:
+
+- **pass: FAIL (structural)** — both competitors saturate the dev set at 9/9; no margin can exist. tiny 8/9, losing only copy-create-two (1/3 vs wmcp 3/3).
+- **wall: FAIL but tiny is the fastest arm** — 27.0 s vs gate ≤23.5 s (best competitor cua 31.4 s). tiny beats every competitor per-task median yet the 25%-better gate demands more.
+- **cost: MET** — tiny $0.0057 vs gate ≤$0.0057 (best competitor wmcp $0.0076). First time the cost gate is reached, from ref hashing plus the round 6-8 receipt slimming.
+
+What worked:
+
+- `new_folder` composite: move-three now passes 3/3 at ~29 s/$0.0070 consistently (was 0-1/3 with 46+-turn flailing in v5). Folder creation reliability is solved.
+- copy-create-two rep 0 passed (56.7 s) on a task cua-driver failed outright — scattered non-adjacent multi-select is reachable.
+- Simple-task costs dropped well below both competitors: count-txt $0.0037-0.0045, copy-two $0.0042-0.0062, deep-rename $0.0037-0.0061.
+
+Residual failure modes (all model strategy, not tooling):
+
+- copy-create-two rep 1: folder created fine, then CTRL+HOME destroyed the built multi-selection before copying; address-bar path typing flailed into a not-found dialog. 52 calls, no files copied.
+- merge-lines rep 0: 53 calls fighting the Notepad file-open dialog; never started editing. File-dialog navigation is the hardest remaining surface family.
+- invalid_argument errors still average ~3/transcript (wrong key names, schema friction) — iter-B forgiveness targets exactly these.
+
+iter-B (deployed for dev-r9): MRU desktop surface resolution (eliminates ambiguous_surface round-trips), schema forgiveness (replace_text whole-document, duplicate action/actions), error-payload dedup, collection column names in snapshots at collection priority, answer_format example slimming.
