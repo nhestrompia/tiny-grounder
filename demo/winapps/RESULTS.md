@@ -17,6 +17,32 @@ The shared benchmark agent prompt in bench.py is unchanged and identical for eve
 - **Snapshot row-cell suppression**: Explorer Details rows emitted four cell textbox elements per file
   row duplicating the rows channel; unfocused cell backings no longer serialize as controls. Focused
   cells survive so rename/edit mode stays reachable.
+- **Paste-based text input (desktop)**: per-keystroke SendInput corrupts a measurable fraction of long
+  typings at any pacing (dropped/reordered characters), and every corrupted write cost a multi-turn
+  verify-and-repair loop. Literal text now pastes atomically through the clipboard in both type and
+  replace_text — still a genuine edit operation, so dirty/save state stays truthful — with the control
+  readback verification unchanged.
+- **Readback evidence in receipts**: compact act receipts forward the verification flag, a short
+  evidence excerpt, and an explicit "content verified by control readback; no verification screenshot
+  needed" line. read_text results previously vanished in compaction entirely — the operation returned
+  nothing — which pushed agents back onto screenshot-and-clipboard gymnastics.
+- **Sticky keystroke routing**: focus-follows routing stranded refless chords on the desktop shell
+  whenever the target window lost foreground (CTRL+S landing on Program Manager saves nothing). Refless
+  key/type/scroll/focus ops now fall back to the surface of the most recent ref-carrying action when
+  focus resolves to a shell pseudo-window; desktop adapters only.
+- **Lenient action validation**: semantically inert unknown keys (agents annotate actions with detail/
+  targeting noise) drop out with disclosure in the step receipt instead of failing the whole action;
+  missing required fields still fail closed.
+- **Sandboxed run tool omitted on desktop**: it exists for page.evaluate against web surfaces; on
+  desktop-only deployments agents repeatedly escaped into it and burned its 100 second timeout.
+  Web-only and mixed deployments are unaffected.
+- **replace_text whole-document mode and desktop act description**: find is now optional (omitting it
+  rewrites the whole document — the shape agents naturally attempt), and the desktop-branched act
+  description documents batched row-click multi-select and the CTRL+X/CTRL+V move idiom. The web act
+  description is byte-identical to before.
+- **Snapshot noise reduction**: scrollbar repeat-buttons no longer serialize as controls, navigation
+  entries drop the parent chain that duplicates the openable path, and error payloads no longer
+  serialize valid_options/corrected_call twice.
 
 Date: 2026-12-13 (round 3, heldout v2)
 Branch: `t3/windows-app-benchmark`
