@@ -1128,10 +1128,10 @@ def vscode_editor_font_size(path: Path) -> object:
     return settings.get("editor.fontSize")
 
 
-def vscode_editor_font_size_after_write(path: Path, timeout: float = 5.0) -> object:
+def vscode_editor_font_size_after_write(path: Path, timeout: float = 5.0, expected: object = None) -> object:
     deadline = time.time() + timeout
     value = vscode_editor_font_size(path)
-    while value is None and time.time() < deadline:
+    while value != expected and time.time() < deadline:
         time.sleep(0.25)
         value = vscode_editor_font_size(path)
     return value
@@ -1826,7 +1826,7 @@ end tell''', timeout=15)
         return ok, "Keyboard Shortcuts UI is open" if ok else "Keyboard Shortcuts UI is not open", details
     if checker == "vscode_setting":
         path = scratch(task, folder, "user-data", "User", "settings.json")
-        size = vscode_editor_font_size_after_write(path)
+        size = vscode_editor_font_size_after_write(path, expected=18)
         details["settings_exists"] = path.exists()
         details["editor_font_size"] = size
         ok = size == 18
