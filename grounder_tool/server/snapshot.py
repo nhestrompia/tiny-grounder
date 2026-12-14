@@ -715,12 +715,23 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         tail = context.rsplit(" · ", 1)[-1].strip().casefold()
         return bool(tail) and tail in row_labels
 
+    scrollbar_labels = {"line up", "line down", "page up", "page down"}
+
+    def is_scrollbar_chrome(element: Any) -> bool:
+        # Scrollbar repeat-buttons serialize as ordinary controls (parent "<pane> · Vertical/Horizontal")
+        # and are never a ref-click target — scroll handles scrolling — yet every Explorer snapshot paid
+        # several hundred noise tokens for them.
+        if str(getattr(element, "text", "") or "").strip().casefold() not in scrollbar_labels:
+            return False
+        context = str(getattr(element, "context", "") or "").casefold()
+        return context.endswith(" · vertical") or context.endswith(" · horizontal") or "scrollbar" in context
+
     # Ordinary controls are every non-navigation, non-static element. Disabled controls remain visible but
     # receive no interactive weight.
     for order, element in enumerate(elements):
         if not element.node_id or element.node_id in edge_nodes or element.role in static_roles:
             continue
-        if is_row_cell_chrome(element):
+        if is_row_cell_chrome(element) or is_scrollbar_chrome(element):
             continue
         score = element_scores.get(element.id, Relevance())
         payload = _compact_control_payload(
