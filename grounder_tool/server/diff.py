@@ -50,6 +50,22 @@ def _changed_element_fields(before: Element, after: Element) -> dict[str, Any]:
     return changes
 
 
+def _slim_cell_value(value: tuple[Any, ...] | None) -> Any:
+    if value is None:
+        return None
+    text, number, unit, state = value
+    out: dict[str, Any] = {"text": text}
+    if number is not None:
+        out["value"] = number
+    if unit:
+        out["unit"] = unit
+    if state:
+        out["state"] = state
+    if len(out) == 1:
+        return text
+    return out
+
+
 def _collection_diff(before_collections: dict[str, Collection], after_collections: dict[str, Collection]) -> list[dict[str, Any]]:
     collection_changes = []
     for cid in sorted(set(before_collections) | set(after_collections)):
@@ -90,7 +106,10 @@ def _collection_diff(before_collections: dict[str, Collection], after_collection
                 old_value = None if old_cell is None else (old_cell.text, old_cell.value, old_cell.unit, old_cell.state)
                 new_value = None if new_cell is None else (new_cell.text, new_cell.value, new_cell.unit, new_cell.state)
                 if old_value != new_value:
-                    cell_changes[column] = {"before": old_value, "after": new_value}
+                    # Receipts repeat every diff in every later model turn, so cell evidence is
+                    # serialized as just the values that carry information instead of the raw
+                    # (text, value, unit, state) tuple padded with nulls and empty objects.
+                    cell_changes[column] = {"before": _slim_cell_value(old_value), "after": _slim_cell_value(new_value)}
             if cell_changes:
                 fields["cells"] = cell_changes
             if fields:
