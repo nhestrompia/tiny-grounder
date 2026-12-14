@@ -596,3 +596,30 @@ Residual failure modes (all model strategy, not tooling):
 - invalid_argument errors still average ~3/transcript (wrong key names, schema friction) — iter-B forgiveness targets exactly these.
 
 iter-B (deployed for dev-r9): MRU desktop surface resolution (eliminates ambiguous_surface round-trips), schema forgiveness (replace_text whole-document, duplicate action/actions), error-payload dedup, collection column names in snapshots at collection priority, answer_format example slimming.
+
+## dev-r9 measurement (round 10): iter-B complete (z-order read resolution, error dedup, schema forgiveness), 3 arms × 9 dev tasks × 3 reps, 81/81 valid
+
+| arm | task pass (≥2/3) | attempt pass | wall med (task) | cost med (task) | wall med (attempt) | cost med (attempt) |
+|---|---|---|---|---|---|---|
+| cua-driver | 9/9 | 25/27 | 36.0 s | $0.0143 | 36.0 s | $0.0156 |
+| tiny-grounder | 8/9 | 22/27 | 23.8 s | $0.0059 | 23.5 s | $0.0058 |
+| windows-mcp | 8/9 | 24/27 | 37.3 s | $0.0078 | 35.0 s | $0.0067 |
+
+Gate evaluation:
+
+- **pass: FAIL (structural)** — tiny 8/9 vs best 9/9; dev saturation persists. Losses: calc-to-notepad (2/3, UWP extraction flake), copy-create-two (2/3), move-three (2/3), merge-lines (1/3 — keystroke-surgery strategy variance, passes and fails with identical call shape).
+- **wall: MET** — tiny 23.8 s vs gate ≤27.0 s (best competitor cua 36.0 s). tiny is 34% faster than the best competitor; per-task it is fastest or tied-fastest almost everywhere (deep-rename 15 s, copy-two 20-26 s).
+- **cost: FAIL by $0.0001** — tiny $0.0059 vs gate ≤$0.0058 (best competitor wmcp $0.0078). Effectively at the gate; the multi-file Explorer tasks are the remaining fat tail.
+
+What worked:
+
+- z-order read resolution eliminated ambiguous_surface discovery round-trips entirely (zero occurrences vs 1.4/attempt in v5).
+- Error-payload dedup and schema forgiveness: fewer corrective turns, smaller error mass.
+- merge-lines fixed in early signals (2 passing reps fast) but regressed to 1/3 on final tally — same keystroke-surgery strategy passes or fails by luck.
+
+Newly identified infrastructure liabilities:
+
+- "Pick an app" file-association dialogs squat foreground across tasks (cleanup never closed them pre-r10; present in nearly every first snapshot). They capture no-surface reads via z-order and can capture input routing.
+- UWP Calculator extraction remains bimodal: content realizes only when foreground-realized; behind the dialog it intermittently walks empty even with activation retries.
+
+iter-C (deployed for dev-r10): composite select_files op (server-side ctrl+click by file name), UWP empty-tree retry with child re-resolution, cross-act stuck-surface escalation, Pick-an-app cleanup hygiene.
