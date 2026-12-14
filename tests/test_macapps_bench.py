@@ -662,23 +662,38 @@ def test_prepare_clears_window_state_for_all_task_apps(tmp_path, monkeypatch) ->
 
 def test_vscode_keyboard_shortcuts_checker_uses_editor_content_not_window_title(monkeypatch) -> None:
     task = {"available": True, "checker": "electron_command_palette"}
-    monkeypatch.setattr(remote, "axdump", lambda app: {
-        "title": "Welcome — workspace",
-        "elements": [
-            {"text": "Keyboard Shortcuts [⌘K ⌘S]", "tag": "AXMenuItem"},
-            {"text": "Type to search in keybindings", "tag": "AXTextField"},
-        ],
-    })
+    monkeypatch.setattr(remote, "vscode_keyboard_shortcuts_markers_after_open", lambda: ({"search_placeholder": True, "json_button": False, "keybindings_status": False}, ""))
     ok, message, details = remote.check(task)
     assert ok
     assert details["markers"]["search_placeholder"] is True
 
-    monkeypatch.setattr(remote, "axdump", lambda app: {
-        "title": "Welcome — workspace",
-        "elements": [{"text": "Keyboard Shortcuts [⌘K ⌘S]", "tag": "AXMenuItem"}],
-    })
+    monkeypatch.setattr(remote, "vscode_keyboard_shortcuts_markers_after_open", lambda: ({"search_placeholder": False, "json_button": False, "keybindings_status": False}, ""))
     ok, message, details = remote.check(task)
     assert not ok
+
+
+def test_vscode_keyboard_shortcuts_marker_polls_rendered_editor_content(monkeypatch) -> None:
+    pages = iter([
+        {"elements": []},
+        {"elements": [{"text": "Type to search in keybindings"}]},
+    ])
+
+    class FakeTime:
+        now = 0.0
+
+        @classmethod
+        def time(cls) -> float:
+            return cls.now
+
+        @classmethod
+        def sleep(cls, seconds: float) -> None:
+            cls.now += seconds
+
+    monkeypatch.setattr(remote, "time", FakeTime)
+    monkeypatch.setattr(remote, "axdump", lambda app: next(pages))
+    markers, error = remote.vscode_keyboard_shortcuts_markers_after_open(timeout=1.0)
+    assert markers["search_placeholder"] is True
+    assert error == ""
 
 
 def test_freeform_clear_saved_boards_removes_cross_attempt_state(tmp_path, monkeypatch) -> None:

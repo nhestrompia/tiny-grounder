@@ -1149,6 +1149,37 @@ def ocrlines_text(path: Path) -> str:
     return str(payload)
 
 
+def vscode_keyboard_shortcuts_markers_after_open(timeout: float = 4.0) -> tuple[dict, str]:
+    """Poll VS Code's asynchronously rendered Keyboard Shortcuts editor for content markers."""
+    deadline = time.time() + timeout
+    last_error = ""
+    markers = {"search_placeholder": False, "json_button": False, "keybindings_status": False}
+    while time.time() < deadline:
+        try:
+            page = axdump(ax_app_name("Visual Studio Code"))
+        except Exception as exc:
+            last_error = str(exc)
+            time.sleep(0.25)
+            continue
+        elements = page.get("elements", [])
+        blobs = [
+            " ".join(
+                str(element.get(key, ""))
+                for key in ("text", "context", "visible_text", "nonvisual_text", "value")
+            ).casefold()
+            for element in elements
+        ]
+        markers = {
+            "search_placeholder": any("type to search in keybindings" in blob for blob in blobs),
+            "json_button": any("open keyboard shortcuts (json)" in blob for blob in blobs),
+            "keybindings_status": any("keybindings in alphabetical order" in blob for blob in blobs),
+        }
+        if any(markers.values()):
+            return markers, ""
+        time.sleep(0.25)
+    return markers, last_error
+
+
 def vscode_editor_font_size(path: Path) -> object:
     try:
         settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
@@ -1829,27 +1860,10 @@ end tell''', timeout=15)
         ok = ["comet", "4"] in rows and ["asteroid", "7"] in rows and ["meteor", "2"] in rows
         return ok, "CSV contains the invented table" if ok else "CSV table missing", details
     if checker == "electron_command_palette":
-        try:
-            page = axdump(ax_app_name("Visual Studio Code"))
-        except Exception as exc:
-            details["ax_error"] = str(exc)
-            return False, "Visual Studio Code window is not inspectable", details
-        title = str(page.get("title", ""))
-        elements = page.get("elements", [])
-        blobs = [
-            " ".join(
-                str(element.get(key, ""))
-                for key in ("text", "context", "visible_text", "nonvisual_text", "value")
-            ).casefold()
-            for element in elements
-        ]
-        markers = {
-            "search_placeholder": any("type to search in keybindings" in blob for blob in blobs),
-            "json_button": any("open keyboard shortcuts (json)" in blob for blob in blobs),
-            "keybindings_status": any("keybindings in alphabetical order" in blob for blob in blobs),
-        }
-        details["window_title"] = title
+        markers, ax_error = vscode_keyboard_shortcuts_markers_after_open()
         details["markers"] = markers
+        if ax_error:
+            details["ax_error"] = ax_error
         ok = any(markers.values())
         return ok, "Keyboard Shortcuts UI is open" if ok else "Keyboard Shortcuts UI is not open", details
     if checker == "vscode_setting":
