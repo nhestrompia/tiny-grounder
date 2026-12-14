@@ -72,6 +72,11 @@ ACTION_DESCRIPTION = (
     "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]. "
     "Desktop: read_text reads editors; replace_text rewrites exact text incl. line breaks."
 )
+DESKTOP_READ_ROWS_DESCRIPTION = (
+    "Read/filter/sort/aggregate rows or one read-only SELECT. For counts/sums/any aggregate question go straight "
+    "to sql or measures+where - a full row listing costs hundreds of tokens per hundred rows and is never needed "
+    "to count. scope='traverse' reads all pages."
+)
 DESKTOP_ACTION_DESCRIPTION = (
     "action is one op, actions a batch of 1-16; batch stops at failure. "
     "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]. "
@@ -560,13 +565,16 @@ def build_mcp(
             (open_destination, "open", "Open a URL/app/window/path; prefer visible paths over guessed URLs. Optional view applies sort/filter."),
             (find_text, "find", "Grep controls/navigation/rows; returns refs/handles and next call. Example: find(text='orders')"),
             (act_inferred_ref, "act", DESKTOP_ACTION_DESCRIPTION if all_desktop else ACTION_DESCRIPTION),
-            (read_rows, "read_rows", "Read/filter/sort/aggregate rows or one read-only SELECT. scope='traverse' reads all pages; row_links expose detail hrefs/next_call."),
+            (read_rows, "read_rows", DESKTOP_READ_ROWS_DESCRIPTION if all_desktop else "Read/filter/sort/aggregate rows or one read-only SELECT. scope='traverse' reads all pages; row_links expose detail hrefs/next_call."),
             (run_code, "run", "Run sandboxed async JS with open/snapshot/rows/fetchRows/lookupRows/checkpoint/timeLeft, fill-only act and read-only evaluate. lookupRows(parent,parentOptions,detail,{where},{budget}) scans linked detail pages within budget and reports partial coverage."),
             (done, "done", DONE_DESCRIPTION),
         ]
     desktop_adapters = [adapter for adapter in core.adapters.values() if isinstance(adapter, DesktopAdapter)]
     if any(getattr(adapter, "capabilities", {}).get("screenshot") for adapter in core.adapters.values()):
-        tools.append((screenshot, "screenshot", "Capture a window as an image; ref crops one element. Images stay in context: use for pixel layout before click_at, never to verify an action."))
+        screenshot_description = "Capture a window as an image; ref crops one element. Images stay in context: use for pixel layout before click_at, never to verify an action."
+        if all_desktop:
+            screenshot_description += " Keep max_side small: 400-500 px is enough for layout orientation and costs a fraction of full resolution."
+        tools.append((screenshot, "screenshot", screenshot_description))
     if any(adapter.capabilities.get("ocr") for adapter in desktop_adapters):
         tools.append((ocr, "ocr", "Read desktop text lines with native OCR. Boxes/centers use click_at screen-point coordinates; full-window reads carry the same policy-gated coordinate authority. Example: ocr(ref='ax-app:r2:n5')"))
     if context_enabled:

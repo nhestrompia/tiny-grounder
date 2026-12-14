@@ -886,6 +886,43 @@ def _type_keys_literal(text: str) -> str:
     return "".join(out)
 
 
+def _clipboard_text_exact() -> str | None:
+    """Full clipboard text without the receipt truncation limit; None when no text is present."""
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+        user32.OpenClipboard.restype = ctypes.c_bool
+        user32.GetClipboardData.argtypes = [ctypes.c_uint]
+        user32.GetClipboardData.restype = ctypes.c_void_p
+        kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalSize.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalSize.restype = ctypes.c_size_t
+        if not user32.OpenClipboard(None):
+            return None
+        try:
+            if not user32.IsClipboardFormatAvailable(13):  # CF_UNICODETEXT
+                return None
+            handle = user32.GetClipboardData(13)
+            if not handle:
+                return None
+            locked = kernel32.GlobalLock(handle)
+            if not locked:
+                return None
+            try:
+                return ctypes.wstring_at(locked)
+            finally:
+                kernel32.GlobalUnlock(handle)
+        finally:
+            user32.CloseClipboard()
+    except Exception:
+        return None
+
+
 def _write_clipboard_text(text: str) -> bool:
     """Place Unicode text on the clipboard; ownership of the allocation transfers to the clipboard.
 
@@ -937,6 +974,39 @@ def _write_clipboard_text(text: str) -> bool:
         return False
 
 
+def _paste_text_preserving_clipboard(target: Any, text: str) -> bool:
+    """Paste text atomically while preserving whatever text the user had on the clipboard.
+
+    Pasting clobbers the clipboard by construction; automation that silently destroys a user's copied
+    content is unacceptable for a shipped surface. The prior text is read first and written back after
+    a settling delay sized so the target application has consumed the paste. Non-text clipboard formats
+    (files, images) cannot be preserved through the text round-trip and are documented as a limitation.
+    """
+    prior = _clipboard_text_exact()
+    if not _write_clipboard_text(text):
+        return False
+    _send_key_sequence(target, "^v")
+    # The paste keystroke is queued, not synchronous: the control reads the clipboard when it processes
+    # the input, so restoring immediately can race the paste itself. The readback wait that follows in
+    # the caller overlaps this settling window for long text.
+    time.sleep(min(0.6, 0.05 + 0.004 * len(text)))
+    try:
+        if prior is None:
+            import ctypes
+
+            user32 = ctypes.windll.user32
+            if user32.OpenClipboard(None):
+                try:
+                    user32.EmptyClipboard()
+                finally:
+                    user32.CloseClipboard()
+        else:
+            _write_clipboard_text(prior)
+    except Exception:
+        pass
+    return True
+
+
 def _type_text_with_input(window: Any, control: Any | None, text: str, replace: bool, submit: bool) -> dict[str, Any]:
     """Type through the keyboard so applications observe real edit input rather than a UIA value write.
 
@@ -969,10 +1039,8 @@ def _type_text_with_input(window: Any, control: Any | None, text: str, replace: 
             # measurable fraction of long typings at any pacing (the SCV-for-CSV corruption class), and
             # every corrupted write costs the agent a verification-and-repair loop of turns. Paste is a
             # real edit operation — dirty/save state stays truthful — and cannot dysorder characters.
-            pasted = bool(text) and _write_clipboard_text(text)
-            if pasted:
-                _send_key_sequence(target, "^v")
-            else:
+            pasted = bool(text) and _paste_text_preserving_clipboard(target, text)
+            if not pasted:
                 _send_key_sequence(target, sequence)
         if submit:
             _send_key_sequence(target, "{ENTER}")
@@ -1177,9 +1245,7 @@ def _replace_text_in_control(window: Any, control: Any, find: str, text: str) ->
         if handle is None or foreground_window_handle() != handle:
             raise AdapterError("unavailable", "the target window did not receive foreground focus; text input is refused")
         if sequence:
-            if text and _write_clipboard_text(text):
-                _send_key_sequence(target, "^v")
-            else:
+            if not (text and _paste_text_preserving_clipboard(target, text)):
                 _send_key_sequence(target, sequence)
     except AdapterError:
         raise
