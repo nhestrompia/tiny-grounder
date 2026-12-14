@@ -327,6 +327,7 @@ windows-mcp 6/8 pass, 38.8 s, $0.0067, 27 calls.
 | iter6 | 7/8 | 30.1 s | $0.0086 | 15 |
 | iter7 | 6/8 | 21.1 s | $0.0081 | 12 |
 | iter8 | 7/8 | 24.1 s | $0.0077 | 14 |
+| iter9 | 7/8 | 25.0 s | $0.0100 | 15 |
 
 Targets: wall ≤ 24.3 s (cua 32.4 − 25%), cost ≤ $0.0050 (windows-mcp 0.0067 − 25%), pass above 87.5%.
 
@@ -364,8 +365,11 @@ Targets: wall ≤ 24.3 s (cua 32.4 − 25%), cost ≤ $0.0050 (windows-mcp 0.006
 
 ### Remaining failure class
 
-`v2-notepad-merge-lines` fails persistently (and failed for all three arms in BEFORE): the agent must
-open a second file through Notepad's common file dialog, whose initial directory is not reliably the
-document's folder; without knowing absolute paths agents browse aimlessly and burn the call budget.
-A partial mitigation (disclosing filesystem paths of shell-hosted windows) is designed but not yet
-landed. This is the only task class where tooling, not model variance, is still the binding constraint.
+`v2-notepad-merge-lines` was the persistent failure class (all three arms failed it in BEFORE): the
+agent must open a second file through Notepad's common file dialog without knowing absolute paths.
+Disclosing filesystem paths of shell-hosted windows landed in iter9 and the task passed for the first
+time (34.0 s / 27 calls). The remaining failures are model-variance fat tails: each iteration has 1-2
+tasks where the agent picks a chaotic strategy (coordinate-clicking Calculator buttons that carry
+perfectly good refs, typing into the wrong window after ALT+TAB) despite the tooling exposing clean
+paths. iter9 evidence in the other direction: move-three dropped to 27.0 s / 16 calls (BEFORE: 78 s /
+32+), the first time multi-select accumulation, row refs and window disclosure all composed.

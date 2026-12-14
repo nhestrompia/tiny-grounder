@@ -58,9 +58,9 @@ _OMITTED = object()
 DONE_DESCRIPTION = "Finish with result tagged exactly once: {'answered': value}, {'completed': true}, {'blocked': reason}, or {'not_found': reason}. Set check=true to self-check once."
 DONE_COMPAT_DESCRIPTION = "Finish with tagged result. Legacy answer/schema are accepted only for compatibility; non-null answer and result must not conflict."
 ACTION_DESCRIPTION = (
-    "action is one op, actions a batch of 1-16; batch stops at first failure. "
+    "action is one op, actions a batch of 1-16; batch stops at failure. "
     "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]. "
-    "Desktop: read_text reads editors; replace_text rewrites exact text, even across line breaks."
+    "Desktop: read_text reads editors; replace_text rewrites exact text incl. line breaks."
 )
 ACTION_OPERATIONS = [
     "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "context_menu", "focus",
@@ -599,7 +599,7 @@ def build_mcp(
             elif fn is screenshot:
                 properties = tool.parameters.setdefault("properties", {})
                 if isinstance(properties.get("max_side"), dict):
-                    properties["max_side"]["description"] = "longest delivered image side in pixels"
+                    properties["max_side"]["description"] = "longest image side in pixels"
     return mcp, pool
 
 

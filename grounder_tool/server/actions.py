@@ -72,7 +72,7 @@ ACTION_EXAMPLES = {
     "hover": '{"type":"hover","ref":"<ref>"}',
     "drag": '{"type":"drag","ref":"<source ref>","to_ref":"<target ref>"} or {"type":"drag","ref":"<source ref>","x":100,"y":200}',
     "replace_text": '{"type":"replace_text","ref":"<edit ref>","find":"exact text to replace","text":"replacement"}',
-    "read_text": '{"type":"read_text"} for the surface main editor, or {"type":"read_text","ref":"<edit ref>"}',
+    "read_text": '{"type":"read_text"} for the main editor, or {"type":"read_text","ref":"<edit ref>"}',
 }
 
 
