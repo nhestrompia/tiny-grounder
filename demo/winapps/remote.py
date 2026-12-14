@@ -1300,6 +1300,16 @@ def fix_associations() -> dict[str, Any]:
         setval(winreg.HKEY_CLASSES_ROOT, r"txtfilelegacy\shell\open\command", "", command)
     except Exception as exc:
         errors.append(f"hkcr txtfilelegacy: {exc}")
+    # Foreground lock: the stock image enforces the default 200 s lockout, so the bench server —
+    # a process that never receives raw input — can almost never SetForegroundWindow, and every
+    # keystroke sent afterward lands in the wrong window. Zero the lockout so activation is
+    # permission-based only. Explorer reads this at startup; restart the shell to apply.
+    try:
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop") as key:
+            winreg.SetValueEx(key, "ForegroundLockTimeout", 0, winreg.REG_DWORD, 0)
+        fixed.append("foregroundlock")
+    except Exception as exc:
+        errors.append(f"foregroundlock: {exc}")
     try:
         ctypes.windll.shell32.SHChangeNotify(0x08000000, 0, None, None)  # SHCNE_ASSOCCHANGED
     except Exception:

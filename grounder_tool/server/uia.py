@@ -1935,7 +1935,50 @@ def activate_uia_window(window: Any) -> bool:
         else:
             win32gui.ShowWindow(handle, 5)  # SW_SHOW
         win32gui.BringWindowToTop(handle)
-        win32gui.SetForegroundWindow(handle)
+        # Windows' foreground lock rejects SetForegroundWindow from processes that never received
+        # input — exactly the bench server's situation, and the root cause of "key input refused"
+        # failures and paging that never reaches the window. Two layered bypasses:
+        # 1. Zero the lock timeout at runtime (immediate, unlike the registry value which the
+        #    shell caches at startup).
+        # 2. Inject a benign F24 keystroke so this process becomes the most recent input sender,
+        #    which the lock always permits to take foreground.
+        try:
+            import ctypes
+
+            ctypes.windll.user32.SystemParametersInfoW(0x2001, 0, None, 3)  # SPI_SETFOREGROUNDLOCKTIMEOUT, UPDATEINIFILE|SENDCHANGE
+        except Exception:
+            pass
+        try:
+            import ctypes
+
+            VK_F24 = 0x87
+            ctypes.windll.user32.keybd_event(VK_F24, 0, 0, 0)
+            ctypes.windll.user32.keybd_event(VK_F24, 0, 2, 0)  # KEYEVENTF_KEYUP
+            time.sleep(0.03)
+        except Exception:
+            pass
+        grabbed = False
+        try:
+            import win32process
+            import win32api
+
+            foreground = win32gui.GetForegroundWindow()
+            fore_thread = win32process.GetWindowThreadProcessId(foreground)[0] if foreground else 0
+            cur_thread = win32api.GetCurrentThreadId()
+            if fore_thread and fore_thread != cur_thread:
+                try:
+                    win32process.AttachThreadInput(cur_thread, fore_thread, True)
+                    win32gui.SetForegroundWindow(handle)
+                    grabbed = win32gui.GetForegroundWindow() == handle
+                finally:
+                    win32process.AttachThreadInput(cur_thread, fore_thread, False)
+        except Exception:
+            grabbed = False
+        if not grabbed:
+            try:
+                win32gui.SetForegroundWindow(handle)
+            except Exception:
+                pass
         return bool(win32gui.GetForegroundWindow() == handle)
     except Exception:
         return False
@@ -2829,7 +2872,7 @@ class UIAutomationAdapter(DesktopAdapter):
             except Exception:
                 continue
             ctype = str(node.get("control_type", "")).casefold()
-            if ctype in {"listitem", "dataitem", "treeitem"}:
+            if ctype in {"listitem", "dataitem"}:
                 rows.append((node_id, node))
 
         def norm(text: Any) -> str:
@@ -2848,20 +2891,54 @@ class UIAutomationAdapter(DesktopAdapter):
         missing: list[str] = []
         clicked_any = False
 
+        # Modifier forwarding through pywinauto's click wrappers is unreliable across versions:
+        # when it is silently dropped each click replaces the selection and only the last-clicked
+        # row survives — the exact failure observed in live transfer verification. Hold CTRL at
+        # the hardware level across every additive click instead; it does not depend on wrapper
+        # internals at all.
+        ctrl_state = {"held": False}
+
+        def ctrl_hold() -> None:
+            if ctrl_state["held"]:
+                return
+            try:
+                import ctypes
+
+                ctypes.windll.user32.keybd_event(0xA2, 0, 0, 0)  # VK_LCONTROL down
+                ctrl_state["held"] = True
+            except Exception:
+                pass
+
+        def ctrl_release() -> None:
+            if not ctrl_state["held"]:
+                return
+            try:
+                import ctypes
+
+                ctypes.windll.user32.keybd_event(0xA2, 0, 2, 0)  # VK_LCONTROL up
+            except Exception:
+                pass
+            ctrl_state["held"] = False
+
         def click_row(node_id: str, cached_elements: Any) -> None:
             nonlocal clicked_any
             located = locate_uia_control(window, node_id, cached_elements=cached_elements)
-            clicked = _input_click_control(located.control, window, additive=clicked_any)
+            if clicked_any:
+                ctrl_hold()
+            clicked = _input_click_control(located.control, window)
             if clicked is None:
+                ctrl_release()
                 raise AdapterError("action_failed", "could not ctrl+click the row")
             clicked_any = True
-            time.sleep(0.12)
+            time.sleep(0.15)
 
         pending = list(names)
         # Explorer virtualizes rows: anything below the fold simply does not exist in UIA. Scanning
         # one viewport only would report every lower file missing, so page down and re-extract —
         # the same scan a user performs — until the row set stops changing (the bottom) or the
         # page budget runs out. Selection survives scrolling, so already-clicked rows stay put.
+        # Normalize to the top first: scans begun mid-list would miss everything above.
+        self._scroll_list_to_top(window, canonical)
         for page_num in range(9):
             rows = []
             cached = getattr(self, "_last_uia_elements", {}).get(canonical) or {}
@@ -2871,7 +2948,7 @@ class UIAutomationAdapter(DesktopAdapter):
                 except Exception:
                     continue
                 ctype = str(node.get("control_type", "")).casefold()
-                if ctype in {"listitem", "dataitem", "treeitem"}:
+                if ctype in {"listitem", "dataitem"}:
                     rows.append((node_id, node))
             still_missing: list[str] = []
             for name in pending:
@@ -2888,7 +2965,15 @@ class UIAutomationAdapter(DesktopAdapter):
                 break
             row_key_before = sorted(nid for nid, _ in rows)
             try:
-                _send_key_sequence(window, "{PGDN}")
+                # Keyboard paging depends on list focus, which composite callers cannot guarantee;
+                # the scroll op drives the scroll pattern or wheel input directly at the control.
+                anchor = None
+                if rows:
+                    try:
+                        anchor = locate_uia_control(window, rows[0][0], cached_elements=cached).control
+                    except Exception:
+                        anchor = None
+                _perform_uia_scroll(window, anchor, {"op": "scroll", "direction": "down", "pages": 1})
             except Exception:
                 break
             time.sleep(0.45)
@@ -2900,13 +2985,51 @@ class UIAutomationAdapter(DesktopAdapter):
             row_key_after = sorted(
                 nid for nid, pair in cached_after.items()
                 if isinstance(pair, (list, tuple)) and len(pair) == 2
-                and str((pair[1] or {}).get("control_type", "")).casefold() in {"listitem", "dataitem", "treeitem"}
+                and str((pair[1] or {}).get("control_type", "")).casefold() in {"listitem", "dataitem"}
             )
             if row_key_after == row_key_before:
                 # The list did not move: this is the bottom, so the remaining names are not here.
                 break
+        ctrl_release()
         missing = pending
         return {"method": "ctrl+click by name", "selected": selected, "missing": missing, "structure_mutating": False}
+
+    def _scroll_list_to_top(self, window: Any, canonical: str) -> None:
+        """Normalize a virtualized Explorer listing to its first page.
+
+        Composite scans page downward only, but Explorer sorts folders before files, so a scan
+        begun mid-list never sees rows above the current viewport. Scrolling up until the row
+        set stops changing costs at most a few hundred milliseconds per extra page."""
+        for _ in range(8):
+            cached = getattr(self, "_last_uia_elements", {}).get(canonical) or {}
+            rows_before = sorted(
+                nid for nid, pair in cached.items()
+                if isinstance(pair, (list, tuple)) and len(pair) == 2
+                and str((pair[1] or {}).get("control_type", "")).casefold() in {"listitem", "dataitem"}
+            )
+            try:
+                anchor = None
+                if rows_before:
+                    try:
+                        anchor = locate_uia_control(window, rows_before[0], cached_elements=cached).control
+                    except Exception:
+                        anchor = None
+                _perform_uia_scroll(window, anchor, {"op": "scroll", "direction": "up", "pages": 2})
+            except Exception:
+                break
+            time.sleep(0.4)
+            try:
+                self.snapshot(canonical)
+            except Exception:
+                break
+            cached = getattr(self, "_last_uia_elements", {}).get(canonical) or {}
+            rows_after = sorted(
+                nid for nid, pair in cached.items()
+                if isinstance(pair, (list, tuple)) and len(pair) == 2
+                and str((pair[1] or {}).get("control_type", "")).casefold() in {"listitem", "dataitem"}
+            )
+            if rows_after == rows_before:
+                break
 
     def _find_row_with_paging(self, window: Any, canonical: str, query: str) -> tuple[str, Any] | None:
         """Scan Explorer rows for one exact name match, paging down for virtualized rows."""
@@ -2924,10 +3047,11 @@ class UIAutomationAdapter(DesktopAdapter):
                     _, node = pair
                 except Exception:
                     continue
-                if str(node.get("control_type", "")).casefold() in {"listitem", "dataitem", "treeitem"}:
+                if str(node.get("control_type", "")).casefold() in {"listitem", "dataitem"}:
                     found.append((node_id, node))
             return found, cached
 
+        self._scroll_list_to_top(window, canonical)
         for page_num in range(9):
             rows, cached = scan()
             for node_id, node in rows:
@@ -2939,7 +3063,13 @@ class UIAutomationAdapter(DesktopAdapter):
                 break
             before_keys = sorted(nid for nid, _ in rows)
             try:
-                _send_key_sequence(window, "{PGDN}")
+                anchor = None
+                if rows:
+                    try:
+                        anchor = locate_uia_control(window, rows[0][0], cached_elements=cached).control
+                    except Exception:
+                        anchor = None
+                _perform_uia_scroll(window, anchor, {"op": "scroll", "direction": "down", "pages": 1})
             except Exception:
                 break
             time.sleep(0.45)
@@ -3023,7 +3153,7 @@ class UIAutomationAdapter(DesktopAdapter):
                     _, node = pair
                 except Exception:
                     continue
-                if str(node.get("control_type", "")).casefold() not in {"listitem", "dataitem", "treeitem"}:
+                if str(node.get("control_type", "")).casefold() not in {"listitem", "dataitem"}:
                     continue
                 for key in ("name", "semantic_name", "visible_text"):
                     candidate = norm(node.get(key))
