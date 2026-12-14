@@ -966,37 +966,36 @@ def vlc_prepare_first_run() -> None:
     defaults_write("org.videolan.vlc", "SUHasLaunchedBefore", "true", "-bool")
 
 
-def vlc_playback_state() -> dict:
-    state = {"playing": False, "current_item_path": "", "current_time": 0.0, "state_error": ""}
+def vlc_time_seconds(value: str) -> float:
+    parts = value.strip().split(":")
+    if len(parts) not in (2, 3) or any(not part.isdigit() for part in parts):
+        return 0.0
+    numbers = [int(part) for part in parts]
+    if len(numbers) == 2:
+        return float(numbers[0] * 60 + numbers[1])
+    return float(numbers[0] * 3600 + numbers[1] * 60 + numbers[2])
+
+
+def vlc_playback_state(page: dict | None = None) -> dict:
+    state = {"playing": False, "current_time": 0.0, "state_error": "", "title": "", "page": {"elements": []}}
     if not app_running("VLC"):
         state["state_error"] = "not-running"
         return state
     try:
-        proc = osascript("""
-tell application "VLC"
- set isPlaying to playing
- set itemPath to ""
- try
-  set itemPath to path of current item
- end try
- set position to current time
- return (isPlaying as text) & "\n" & itemPath & "\n" & (position as text)
-end tell""", timeout=6)
-    except (OSError, subprocess.TimeoutExpired, RuntimeError) as exc:
+        page = axdump("VLC") if page is None else page
+    except Exception as exc:
         state["state_error"] = str(exc)
         return state
-    if proc.returncode:
-        state["state_error"] = proc.stderr.strip() or f"osascript exited {proc.returncode}"
-        return state
-    lines = proc.stdout.splitlines()
-    state["playing"] = bool(lines) and lines[0].strip() == "true"
-    if len(lines) > 1:
-        state["current_item_path"] = lines[1].strip()
-    if len(lines) > 2:
-        try:
-            state["current_time"] = float(lines[2].strip())
-        except ValueError:
-            pass
+    state["title"] = str(page.get("title", ""))
+    state["page"] = page
+    for element in page.get("elements", []):
+        labels = {str(element.get(key, "")) for key in ("text", "visible_text")}
+        if element.get("tag") == "AXButton" and "Pause" in labels:
+            state["playing"] = True
+        if str(element.get("text", "")) == "Playback time":
+            current = vlc_time_seconds(str(element.get("visible_text", "")))
+            if current:
+                state["current_time"] = current
     return state
 
 
@@ -1009,32 +1008,31 @@ def vlc_open_file_evidence(path: Path) -> dict:
     window title and/or the process' open file handle, plus VLC's own playing state.
     """
     target = path.resolve()
-    title = ""
-    ax_error = ""
-    try:
-        title = str(axdump("VLC").get("title", ""))
-    except Exception as exc:
-        ax_error = str(exc)
+    playback = vlc_playback_state()
+    title = str(playback.get("title", ""))
+    ax_error = str(playback.get("state_error", ""))
     open_pids = []
     for pid in sorted(set(process_pids("VLC") + app_pids("VLC"))):
         proc = run(["lsof", "-p", str(pid)], timeout=5)
         if str(target) in proc.stdout:
             open_pids.append(pid)
-    playback = vlc_playback_state()
-    current_item_path = str(playback.get("current_item_path", ""))
-    current_item_match = bool(current_item_path) and current_item_path.casefold() == str(target).casefold()
+    playlist_item_match = False
+    for element in playback.get("page", {}).get("elements", []):
+        values = [element.get("text"), element.get("value"), element.get("visible_text")]
+        if any(str(value).casefold() == target.name.casefold() for value in values if value is not None):
+            playlist_item_match = True
+            break
     title_match = target.name.casefold() in title.casefold()
     return {
         "title": title,
         "title_match": title_match,
+        "playlist_item_match": playlist_item_match,
         "open_pids": open_pids,
         "ax_error": ax_error,
-        "current_item_path": current_item_path,
-        "current_item_match": current_item_match,
         "current_time": playback.get("current_time", 0.0),
         "state_error": playback.get("state_error", ""),
         "playing": bool(playback.get("playing")),
-        "opened": title_match or bool(open_pids) or current_item_match,
+        "opened": title_match or playlist_item_match or bool(open_pids),
     }
 
 

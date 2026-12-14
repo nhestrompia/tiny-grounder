@@ -728,25 +728,41 @@ def test_freeform_prepare_clears_saved_boards_before_open(tmp_path, monkeypatch)
     assert events == ["quit-all", "appearance-reset", "clear-freeform", "open:Freeform"]
 
 
-def test_vlc_open_evidence_uses_window_title_or_open_handle(tmp_path, monkeypatch) -> None:
+def vlc_playing_page(filename: str = "nebula-tone.wav") -> dict:
+    return {
+        "title": filename,
+        "elements": [
+            {"tag": "AXTextField", "text": filename, "value": filename, "visible_text": filename},
+            {"tag": "AXButton", "text": "Pause", "visible_text": "Pause"},
+            {"tag": "AXStaticText", "text": "Playback time", "visible_text": "01:20"},
+        ],
+    }
+
+
+def test_vlc_open_evidence_uses_accessibility_playback_state(tmp_path, monkeypatch) -> None:
     target = tmp_path / "nebula-tone.wav"
     target.write_bytes(b"wav")
 
-    monkeypatch.setattr(remote, "axdump", lambda app: {"title": "nebula-tone.wav"})
+    monkeypatch.setattr(remote, "app_running", lambda app: True)
+    monkeypatch.setattr(remote, "axdump", lambda app: vlc_playing_page(target.name))
     monkeypatch.setattr(remote, "process_pids", lambda app: [])
     monkeypatch.setattr(remote, "app_pids", lambda app: [])
-    assert remote.vlc_open_file_evidence(target)["opened"]
+    evidence = remote.vlc_open_file_evidence(target)
+    assert evidence["opened"] and evidence["playing"]
+    assert evidence["playlist_item_match"] and evidence["current_time"] == 80.0
 
-    monkeypatch.setattr(remote, "axdump", lambda app: {"title": "VLC media player"})
+    paused = vlc_playing_page(target.name)
+    paused["elements"][1]["text"] = "Play"
+    paused["elements"][1]["visible_text"] = "Play"
+    monkeypatch.setattr(remote, "axdump", lambda app: paused)
+    assert not remote.vlc_open_file_evidence(target)["playing"]
+
+    monkeypatch.setattr(remote, "axdump", lambda app: {"title": "VLC media player", "elements": []})
     monkeypatch.setattr(remote, "process_pids", lambda app: [123])
-    monkeypatch.setattr(remote, "app_pids", lambda app: [])
-    monkeypatch.setattr(remote, "osascript", lambda *args, **kwargs: SimpleNamespace(stdout=f"true\n{target}\n2.5\n", stderr="", returncode=0))
     monkeypatch.setattr(remote, "run", lambda argv, **kwargs: SimpleNamespace(stdout=f"VLC 123 testtt 10r REG {target}\n", returncode=0))
     evidence = remote.vlc_open_file_evidence(target)
     assert evidence["opened"] and evidence["open_pids"] == [123]
-    assert evidence["playing"] and evidence["current_item_match"]
 
-    monkeypatch.setattr(remote, "osascript", lambda *args, **kwargs: SimpleNamespace(stdout="false\n\n0.0\n", stderr="", returncode=0))
     monkeypatch.setattr(remote, "run", lambda argv, **kwargs: SimpleNamespace(stdout="", returncode=0))
     assert not remote.vlc_open_file_evidence(target)["opened"]
 
