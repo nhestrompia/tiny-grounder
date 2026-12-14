@@ -1839,6 +1839,32 @@ class UIAutomationAdapter(DesktopAdapter):
         except Exception as exc:
             raise AdapterError("extract_failed", str(exc)) from exc
 
+    def _content_child_handle(self, hwnd: int) -> int | None:
+        """A UWP ApplicationFrameWindow is an empty shell: the content lives in a child
+        Windows.UI.Core.CoreWindow that is not itself a top-level window, so neither surface
+        enumeration nor the frame's own walk ever reaches it. Descend when the frame proves empty."""
+        try:
+            import win32gui
+        except Exception:
+            return None
+        found: list[int] = []
+
+        def visit(child: int, _extra: Any) -> bool:
+            try:
+                cls = str(win32gui.GetClassName(child) or "").casefold()
+                if cls in UWP_CORE_CLASS_NAMES and win32gui.IsWindowVisible(child):
+                    found.append(int(child))
+                    return False
+            except Exception:
+                pass
+            return True
+
+        try:
+            win32gui.EnumChildWindows(int(hwnd), visit, None)
+        except Exception:
+            return None
+        return found[0] if found else None
+
     def _wrap_window_handle(self, hwnd: int) -> Any:
         wrappers = getattr(self, "_window_wrappers", None)
         if wrappers is None:
@@ -2283,6 +2309,18 @@ class UIAutomationAdapter(DesktopAdapter):
 
             rawnode, elements_by_path, raw = walk()
             page = page_from_tree(raw, page_id=canonical, site=window.window_text() or "windows", row_provider=_win32_direct_row_provider(_window_handle(window) or 0))
+            if len(page.elements) < 5:
+                # UWP frames are empty shells: the content lives in a child core window neither the
+                # frame walk nor top-level enumeration reaches. Rebind the walk to that child.
+                handle = _window_handle(window)
+                child = self._content_child_handle(handle) if handle else None
+                if child:
+                    try:
+                        window = self._wrap_window_handle(child)
+                        rawnode, elements_by_path, raw = walk()
+                        page = page_from_tree(raw, page_id=canonical, site=window.window_text() or "windows", row_provider=_win32_direct_row_provider(handle or 0))
+                    except Exception:
+                        pass
             if len(page.elements) < 5:
                 # A minimized or never-realized window (XAML apps above all) walks to an empty tree:
                 # the content simply does not exist in UIA until the window is shown. A user cannot
