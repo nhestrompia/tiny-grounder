@@ -1554,7 +1554,8 @@ def verify_clean(task: dict) -> tuple[bool, str]:
             path = scratch(task, folder, task["filename"])
             ok = path.is_file() and png_red_pixels(path) == 0
         elif checker == "png_exported":
-            ok = not scratch(task, folder, task["filename"]).exists()
+            png = scratch(task, folder, task["filename"])
+            ok = not png.exists() and not png.with_suffix(".pdf").exists()
         elif checker == "music_playlist":
             ok = not music_playlist_exists(task["playlist"])
         elif checker == "finder_moved":
@@ -1696,12 +1697,15 @@ end tell''', timeout=15)
         return ok, "new note exactly matches first line" if ok else "exact note not found", details
     if checker == "png_exported":
         path = scratch(task, folder, task["filename"])
+        pdf = path.with_suffix(".pdf")
+        pdf_ok = pdf.is_file() and pdf.stat().st_size > 100 and pdf.read_bytes()[:5] == b"%PDF-"
         dims = png_dimensions(path) if path.exists() else None
         dark = png_dark_pixels(path) if path.exists() else 0
         details["dimensions"] = dims
         details["dark_pixels"] = dark
-        ok = dims is not None and dims[0] > 20 and dims[1] > 20 and dark >= 5
-        return ok, f"exported PNG dimensions: {dims}, visible-mark pixels: {dark}", details
+        details["intermediate_pdf"] = pdf_ok
+        ok = pdf_ok and dims is not None and dims[0] > 20 and dims[1] > 20 and dark >= 5
+        return ok, f"exported PDF present: {pdf_ok}; PNG dimensions: {dims}, visible-mark pixels: {dark}", details
     if checker == "music_playlist":
         proc = osascript(f'''
 tell application "Music"

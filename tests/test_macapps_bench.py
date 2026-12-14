@@ -752,6 +752,28 @@ def test_stickies_clear_all_notes_removes_default_and_attempt_state(tmp_path, mo
     assert plistlib.loads((root / ".SavedStickiesState").read_bytes()) == []
 
 
+def test_freeform_export_checker_requires_intermediate_pdf_and_visible_png(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(remote, "scratch_root", lambda: tmp_path)
+    task = {"available": True, "checker": "png_exported", "folder": "bench", "filename": "board.png"}
+    folder = tmp_path / "bench"
+    folder.mkdir()
+    remote.write_png(folder / "board.png", width=80, height=60)
+
+    ok, message, details = remote.check(task)
+    assert not ok
+    assert details["intermediate_pdf"] is False
+
+    (folder / "board.pdf").write_bytes(b"%PDF-1.4\n" + b"0" * 200)
+    ok, message, details = remote.check(task)
+    # The plain seeded PNG is light, so the PDF requirement is met but a visible dark mark is still required.
+    assert not ok
+    assert details["intermediate_pdf"] is True
+
+    remote.write_png_pixels(folder / "board.png", 80, 60, lambda x, y: (0, 0, 0))
+    ok, message, details = remote.check(task)
+    assert ok
+
+
 def test_gui_session_ready_checks_the_ssh_users_gui_domain(monkeypatch, tmp_path) -> None:
     calls = []
 
