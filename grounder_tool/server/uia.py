@@ -2267,18 +2267,34 @@ class UIAutomationAdapter(DesktopAdapter):
         else:
             window = self._window_for(surface)
             canonical = self.canonical_surface(surface)
-            try:
-                rawnode, elements_by_path = serialize_uia_element_cached(
-                    window.element_info.element,
-                    handle=_window_handle(window),
-                )
-            except Exception:
-                rawnode = serialize_uia_element(window.element_info)
-                elements_by_path = {}
-            populate_win32_visible_text_tree(rawnode)
-            augment_explorer_shell_item_names(rawnode, explorer_shell_items(window))
-            raw = {"window": rawnode, "title": window.window_text()}
+
+            def walk() -> tuple[Any, dict[str, Any], Any]:
+                try:
+                    node, by_path = serialize_uia_element_cached(
+                        window.element_info.element,
+                        handle=_window_handle(window),
+                    )
+                except Exception:
+                    node = serialize_uia_element(window.element_info)
+                    by_path = {}
+                populate_win32_visible_text_tree(node)
+                augment_explorer_shell_item_names(node, explorer_shell_items(window))
+                return node, by_path, {"window": node, "title": window.window_text()}
+
+            rawnode, elements_by_path, raw = walk()
             page = page_from_tree(raw, page_id=canonical, site=window.window_text() or "windows", row_provider=_win32_direct_row_provider(_window_handle(window) or 0))
+            if len(page.elements) < 5:
+                # A minimized or never-realized window (XAML apps above all) walks to an empty tree:
+                # the content simply does not exist in UIA until the window is shown. A user cannot
+                # read such a window either — restore/foreground it once and walk again, which is what
+                # the read would have meant all along.
+                try:
+                    activate_uia_window(window)
+                    time.sleep(0.4)
+                    rawnode, elements_by_path, raw = walk()
+                    page = page_from_tree(raw, page_id=canonical, site=window.window_text() or "windows", row_provider=_win32_direct_row_provider(_window_handle(window) or 0))
+                except Exception:
+                    pass
             self._last_uia_elements[canonical] = (
                 live_uia_elements_by_node_id(rawnode, elements_by_path) if elements_by_path else {}
             )

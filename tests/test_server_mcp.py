@@ -662,8 +662,9 @@ def test_ax_mcp_end_to_end_actions_with_fake_adapter():
             "action": {"type": {"ref": f"ax-fixture:r{revision}:ax1", "text": "invented", "replace": True}},
         })
         assert typed["data"]["readback"]["value"] == "invented"
-        entries = typed["data"]["record_diff"]["entries"]
-        assert any(entry.get("type") == "element_changed" and entry.get("node_id") == "ax1" for entry in entries)
+        # Desktop receipts carry diff counts, not node entries: verification facts live in readback
+        # and post_state, while node-level churn was noise that dominated real receipts.
+        assert typed["data"]["record_diff"]["counts"]["elements_changed"] >= 1
 
         revision = typed["revision"]
         checked = call(client, "act", {
@@ -684,7 +685,6 @@ def test_ax_mcp_end_to_end_actions_with_fake_adapter():
             "action": {"menu": {"path": ["Fixture", "Choose"]}},
         })
         assert menu["data"]["action"] == "menu"
-        entries = menu["data"]["record_diff"]["entries"]
-        assert any(entry.get("type") == "element_added" and entry.get("node_id") == "ax5" for entry in entries)
+        assert menu["data"]["record_diff"]["counts"]["elements_added"] >= 1
     finally:
         client.close()
