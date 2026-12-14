@@ -189,6 +189,9 @@ def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
         }),
         "detail": "compact",
     }
+    windows = data.get("desktop_windows") if isinstance(data.get("desktop_windows"), list) else []
+    if len(windows) > 1 or any(isinstance(item, dict) and (item.get("modal") or item.get("kind") == "dialog") for item in windows):
+        out["windows"] = [dict(item) for item in windows if isinstance(item, dict)][:8]
     first = data.get("first_relevant_row")
     if first:
         out["first_relevant_row"] = _slim_first_row(first)

@@ -109,6 +109,43 @@ def capture_bounds(window_info: dict[str, Any]) -> list[float]:
     return [float(v) for v in (source or [])]
 
 
+def public_window_descriptors(app: str, raw: dict[str, Any]) -> list[dict[str, Any]]:
+    """Compact, agent-actionable descriptions of the app's titled AX windows.
+
+    Minimized windows are omitted because activating their exact target would change window state merely to
+    discover it. Duplicate titles are still shown, but marked ambiguous rather than pretending an exact
+    `App::title` target can distinguish them.
+    """
+    rows = raw.get("windows") if isinstance(raw, dict) else None
+    if not isinstance(rows, list):
+        return []
+    entries: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("minimized") is True:
+            continue
+        title = str(row.get("title") or "").strip()
+        if not title:
+            continue
+        subrole = str(row.get("subrole") or "")
+        entry: dict[str, Any] = {"title": title, "target": f"{app}::{title}"}
+        if row.get("focused") is True:
+            entry["focused"] = True
+        if row.get("main") is True:
+            entry["main"] = True
+        if row.get("modal") is True:
+            entry["modal"] = True
+        if subrole and subrole != "AXStandardWindow":
+            entry["kind"] = subrole.removeprefix("AX").lower()
+        entries.append(entry)
+    counts: dict[str, int] = {}
+    for entry in entries:
+        counts[entry["title"]] = counts.get(entry["title"], 0) + 1
+    for entry in entries:
+        if counts.get(entry["title"], 0) > 1:
+            entry["ambiguous"] = True
+    return entries[:8]
+
+
 class AXAdapter(DesktopAdapter):
     """Live macOS adapter for application windows extracted through axdump.
 
@@ -127,6 +164,7 @@ class AXAdapter(DesktopAdapter):
         opener: Callable[[str], None] | None = None,
         dumper: Callable[..., Page] | None = None,
         action_runner: Callable[..., dict[str, Any]] | None = None,
+        window_lister: Callable[..., dict[str, Any]] | None = None,
         axdump_binary: Path = AXDUMP,
         manual_accessibility: bool = True,
         declared_apps: Iterable[str] = (),
@@ -148,6 +186,10 @@ class AXAdapter(DesktopAdapter):
             manual_accessibility=manual_accessibility,
         )
         self.action_runner = action_runner
+        self.window_lister = window_lister
+        # A custom dumper belongs to an offline fixture/test double. Never use the real helper behind its
+        # back to inspect host windows; production uses the default dumper and may list windows explicitly.
+        self._window_listing_enabled = window_lister is not None or dumper is None
         self.declared_apps = {str(app) for app in declared_apps if str(app).strip()}
         self.open_timeout = open_timeout
         self._surfaces: dict[str, dict[str, Any]] = {}
@@ -256,6 +298,32 @@ class AXAdapter(DesktopAdapter):
             raise AdapterError("open_failed", "no frontmost application is observable")
         return self._register(app, pid=pid)
 
+    def list_windows(self, app: str, pid: int | None = None) -> list[dict[str, Any]]:
+        """Read the app's current titled windows without disturbing focus or invalidating action caches."""
+        if not self._window_listing_enabled:
+            return []
+        target = (["--pid", str(pid)] if pid is not None else ["--app", app]) + ["--list-windows"]
+        try:
+            if self.window_lister is not None:
+                raw = self.window_lister(app=app, pid=pid)
+            else:
+                raw = self._helper.run(target, binary=self.axdump_binary, timeout=3.0)
+        except (AxdumpError, OSError, RuntimeError):
+            return []
+        return public_window_descriptors(app, raw)
+
+    def _refresh_window_descriptors(self, info: dict[str, Any]) -> None:
+        if not self._window_listing_enabled:
+            return
+        app = str(info.get("app") or "")
+        if not app:
+            return
+        windows = self.list_windows(app, int(info["pid"]) if info.get("pid") else None)
+        if windows:
+            info["windows"] = windows
+        else:
+            info.pop("windows", None)
+
     def open_target(self, kind: str, target: str, disposition: str = "current") -> str:
         if kind == "surface":
             if target not in self._surfaces:
@@ -341,6 +409,7 @@ class AXAdapter(DesktopAdapter):
             info.pop("cache_walk", None)
             self._active_walk = ""
         info["title"] = page.title or str(info.get("window_title") or info["app"])
+        self._refresh_window_descriptors(info)
         # The Swift schema predates live references. Extraction order is deterministic, so expose stable
         # per-snapshot node ids rather than silently dropping refs in the platform-neutral core.
         for element in page.elements:

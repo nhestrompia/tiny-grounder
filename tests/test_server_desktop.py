@@ -681,6 +681,34 @@ def test_desktop_open_receipt_does_not_repeat_primary_collection_or_first_row():
     core.close()
 
 
+def test_desktop_open_receipt_exposes_actionable_multiwindow_targets():
+    def fake_windows(**kwargs):
+        assert kwargs == {"app": "Finder", "pid": None}
+        return {"windows": [
+            {"title": "origin-hold", "subrole": "AXStandardWindow", "focused": True, "main": True},
+            {"title": "distant-hold", "subrole": "AXStandardWindow"},
+            {"title": "minimized", "subrole": "AXStandardWindow", "minimized": True},
+        ]}
+
+    adapter = AXAdapter(
+        opener=lambda app: None,
+        dumper=lambda **kwargs: fixture_page(),
+        action_runner=lambda **kwargs: {"ok": True},
+        window_lister=fake_windows,
+        open_timeout=0.1,
+    )
+    core = GrounderCore(adapter)
+    out = core.open("Finder", detail="compact")
+    assert "error" not in out, out
+    assert out["data"]["windows"] == [
+        {"title": "origin-hold", "target": "Finder::origin-hold", "focused": True, "main": True},
+        {"title": "distant-hold", "target": "Finder::distant-hold"},
+    ]
+    surfaces = core.surfaces()["data"]["surfaces"]
+    assert surfaces[0]["windows"][1]["target"] == "Finder::distant-hold"
+    core.close()
+
+
 def test_desktop_compact_act_error_drops_duplicate_static_valid_options():
     core, surface, state = _mutable_receipt_core()
     stale = f"{surface}:r999:ax0"

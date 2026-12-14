@@ -544,9 +544,11 @@ class SnapshotOperationsMixin:
             if item.get("type") == "filter"
         ]
         form_controls = receipt_form_controls(state, page)
+        surface_info = next((item for item in self._sync_surfaces() if item.get("id") == state.id), {})
         data = {
             "status": status,
             "identity": self._surface_identity(state, page),
+            "desktop_windows": surface_info.get("windows"),
             "breadcrumb": [], **self._arrival_location(state, page, edges),
             "selected_tab": next((edge.label for edge in edges if edge.kind == "tab" and edge.selected is True), None),
             "normalized_destination": {"path": list(destination.path), "kind": destination.kind},
