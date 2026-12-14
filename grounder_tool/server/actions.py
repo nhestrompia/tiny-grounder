@@ -47,6 +47,7 @@ ACTION_OPTIONAL_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "click_at": {},
     "drag": {"to_ref": (str,), "x": (int, float), "y": (int, float)},
     "read_text": {"ref": (str,)},
+    "replace_text": {"find": (str,)},
 }
 HOST_SAFETY_KEYS: dict[str, tuple[type, ...]] = {
     "target_app": (str,),
@@ -72,7 +73,7 @@ ACTION_EXAMPLES = {
     "click_at": '{"type":"click_at","x":100,"y":200}',
     "hover": '{"type":"hover","ref":"<ref>"}',
     "drag": '{"type":"drag","ref":"<source ref>","to_ref":"<target ref>"} or {"type":"drag","ref":"<source ref>","x":100,"y":200}',
-    "replace_text": '{"type":"replace_text","ref":"<edit ref>","find":"exact text to replace","text":"replacement"}',
+    "replace_text": '{"type":"replace_text","ref":"<edit ref>","text":"replacement","find":"exact text to replace (omit for whole document)"}',
     "read_text": '{"type":"read_text"} for the main editor, or {"type":"read_text","ref":"<edit ref>"}',
 }
 

@@ -1090,6 +1090,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             data["text"] = outcome["text"]
         if outcome.get("clipboard") is not None:
             data["clipboard"] = outcome["clipboard"]
+        if outcome.get("verified") is not None:
+            data["verified"] = outcome["verified"]
+        if outcome.get("context") is not None:
+            data["context"] = outcome["context"]
         if node:
             data["target"] = {"ref": spec.get("ref"), "node_id": node, **({"re_resolved": True} if spec.get("re_resolved") else {})}
 
@@ -1480,6 +1484,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
             data = out["data"]
             steps.append({"index": index, "revision": out.get("revision", 0), **data})
+            if data.get("verified") is not None:
+                steps[-1]["verified"] = data["verified"]
             ignored = routing.pop("dropped_keys", None)
             if ignored:
                 steps[-1]["ignored_keys"] = ignored

@@ -1135,7 +1135,12 @@ def _replace_text_in_control(window: Any, control: Any, find: str, text: str) ->
     document = _text_pattern_document_range(control)
     if document is None:
         raise AdapterError("not_actionable", "the target exposes no UIA text pattern; use find-and-replace or manual selection")
-    found = _text_range_find(document, find)
+    if not find:
+        # Whole-document rewrite: agents reach for replace_text with only the new content when the
+        # intent is replacing everything, and refusing costs them a recoverable-turn detour.
+        found = document
+    else:
+        found = _text_range_find(document, find)
     if found is None and "\n" in find:
         # Windows edit controls terminate lines with a bare carriage return; callers naturally write
         # the LF they see in files, so an exact LF-only needle never matches a CR-delimited document.
@@ -1172,7 +1177,10 @@ def _replace_text_in_control(window: Any, control: Any, find: str, text: str) ->
         if handle is None or foreground_window_handle() != handle:
             raise AdapterError("unavailable", "the target window did not receive foreground focus; text input is refused")
         if sequence:
-            _send_key_sequence(target, sequence)
+            if text and _write_clipboard_text(text):
+                _send_key_sequence(target, "^v")
+            else:
+                _send_key_sequence(target, sequence)
     except AdapterError:
         raise
     except Exception as exc:

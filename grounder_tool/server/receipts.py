@@ -229,6 +229,12 @@ def compact_act_receipt(data: dict[str, Any], desktop: bool = False) -> dict[str
     for key in ("interpreted_as", "resolution", "form"):
         if data.get(key) not in (None, "", [], {}):
             out[key] = data[key]
+    if data.get("verified") is not None:
+        out["verified"] = data["verified"]
+        if data.get("context"):
+            out["evidence"] = data["context"]
+        if data["verified"]:
+            out["readback"] = "content verified by control readback; no verification screenshot needed"
     if verification:
         out["verification"] = {
             key: verification.get(key) for key in ("ok", "status", "reason", "observed") if verification.get(key) not in (None, "", {}, [])
