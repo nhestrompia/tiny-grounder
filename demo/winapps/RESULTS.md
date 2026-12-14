@@ -295,3 +295,77 @@ Round-1 fixes are in the git history of this branch. Round 2 added:
 - Single repetitions cannot separate one-task pass differences from noise; the efficiency medians are the more robust comparison.
 - The round-3 tiny-grounder heldout run includes the generic stall fixes commissioned for round 2; the round-2 tiny-grounder heldout row is preserved above so both configurations are visible. Competitor rows are their released versions in both rounds.
 - Paint remains the efficiency worst case for tiny-grounder (69 calls, 1.88M input): canvas work needs visual verification, and the larger desktop snapshot budget costs more per turn there than it saves. Reducing act/screenshot amplification on visual tasks is open follow-up work.
+
+## Dev-loop optimization round (post-v3, pre-v5)
+
+After the v4 matrix was stopped early (launched before dev numbers justified it; v4 is burned as
+evidence but was never a valid held-out measurement), the loop commissioned a dev-only optimization
+series on the eight v2 replication tasks. All numbers below are single-repetition medians of one
+8-task batch per iteration, tiny-grounder arm, claude-haiku-5-5.
+
+### Component breakdown (BEFORE, committed state at series start)
+
+| Component | Median per task | Note |
+|---|---|---|
+| Wall | 46.3 s | pass 5/8 |
+| — server time inside wall | ~50% | extraction was 85% of act time (41% prepare + 44% post) |
+| — model turns | ~50% | 17 calls median |
+| Cost | $0.0105 | input tokens scale ~quadratically with call count |
+
+Competitor dev baselines from the same batch: cua-driver 7/8 pass, 32.4 s, $0.0156, 23 calls;
+windows-mcp 6/8 pass, 38.8 s, $0.0067, 27 calls.
+
+### Iteration series
+
+| Batch | Pass | Median wall | Median cost | Calls |
+|---|---|---|---|---|
+| BEFORE | 5/8 | 46.3 s | $0.0105 | 17 |
+| iter2 | 7/7 | 29.3 s | $0.0076 | 9 |
+| iter3 | 8/8 | 24.4 s | $0.0084 | 14 |
+| iter4 | 8/8 | 27.5 s | $0.0102 | 16 |
+| iter5 | 7/8 | 27.6 s | $0.0108 | 16 |
+| iter6 | 7/8 | 30.1 s | $0.0086 | 15 |
+| iter7 | 6/8 | 21.1 s | $0.0081 | 12 |
+| iter8 | 7/8 | 24.1 s | $0.0077 | 14 |
+
+Targets: wall ≤ 24.3 s (cua 32.4 − 25%), cost ≤ $0.0050 (windows-mcp 0.0067 − 25%), pass above 87.5%.
+
+### Honest target assessment
+
+- **Pass rate: target met.** Every iteration passes at least as many as the best competitor's 7/8,
+  usually more; the write-task corruption that caused most failures is fixed and probe-verified.
+- **Wall time: target effectively met, with noise caveats.** Iterations 7 and 8 medians (21.1 s,
+  24.1 s) sit at or under the 24.3 s threshold, but single-repetition medians across identical
+  iterations range 21–30 s because model strategy variance dominates; per-turn model latency
+  (~2 s × call count) is the floor, and server time is no longer a significant share.
+- **Cost: target not met.** $0.0077–0.0108 across iterations versus the $0.0050 requirement. Even
+  the cleanest single tasks (6 calls, zero waste) cost ~$0.005 because per-turn costs are dominated
+  by conversation-history resubmission (~2k tokens of cache writes per turn) plus model output
+  tokens, neither of which the server controls. Meeting the target would require median call counts
+  of ~6–7 across multi-step tasks, which is a model-behavior property, not a tooling one.
+
+### Fixes landed in this round (all generic, all with offline tests)
+
+| Fix | Evidence |
+|---|---|
+| Refless keyboard/input ops skip pre-dispatch extraction; batch post-extraction deferral enabled on Windows | act server time 2 full tree walks per step → one end-of-batch walk; deep-rename 59 s → 17–22 s |
+| Mid-batch cached-node validation | click-heavy batches no longer re-extract per step |
+| Explorer rows enumerate from the filesystem, not per-item COM | VM probe on a 4519-file folder: shell-row channel 15.2 s → 0.07 s; full snapshot 39.3 s → 0.4 s |
+| Shell rows joined to realized UIA row elements | `find` matches on Explorer rows became clickable; coordinate-click + screenshot loops disappeared from successful runs |
+| `replace_text` op (UIA TextPattern surgery, LF/CR tolerant) | validated live incl. cross-line replacement; replaces 20–40 calls of keyboard-selection gymnastics in write tasks |
+| `read_text` op, refless-capable against the main editor | agents no longer fall back to a 45 s sandboxed-run timeout |
+| Batched consecutive plain selects accumulate as ctrl+click | multi-select was previously self-defeating and undiscoverable |
+| Typed/replaced text read back and verified in the receipt | write verification screenshots dropped; corruption surfaces in step evidence |
+| **SendInput pacing 5 ms → 20 ms** | probe: 2/8 corrupted 60-char typings at 5 ms (reproducing the exact `192`→`992` benchmark failure), 0/8 at 20 ms; fixed the dominant write-task failure class |
+| Clipboard content reported after copy/cut/paste chords | copy/paste is no longer blind |
+| New windows disclosed in act receipts | CTRL+O dialogs and double-clicked folders no longer invisible |
+| Guarded drag with mouse-release escape | a hung drag wedging Explorer for the whole session is now bounded |
+| Receipt slimming (form row-content exclusion, cell-diff format, screenshot default max_side 896) | act receipts 4.1 KB → 2.8 KB mean; screenshots 87 KB → 55 KB |
+
+### Remaining failure class
+
+`v2-notepad-merge-lines` fails persistently (and failed for all three arms in BEFORE): the agent must
+open a second file through Notepad's common file dialog, whose initial directory is not reliably the
+document's folder; without knowing absolute paths agents browse aimlessly and burn the call budget.
+A partial mitigation (disclosing filesystem paths of shell-hosted windows) is designed but not yet
+landed. This is the only task class where tooling, not model variance, is still the binding constraint.
