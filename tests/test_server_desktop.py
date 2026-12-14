@@ -1053,6 +1053,41 @@ def test_desktop_inline_submit_is_deferred_while_goal_detail_fields_remain():
     core.close()
 
 
+def test_reminders_inline_notes_commit_uses_command_return_and_then_row_context_menu():
+    from grounder.records import Element, Page
+    from grounder_tool.server.receipts import desktop_focus_and_selection, desktop_inline_commit_batch, enrich_desktop_act_receipt
+    from grounder_tool.server.refs import SurfaceState, commit_page
+
+    editing = Page(
+        "p", "ax://test", "test", "Reminders", [800, 600], [800, 600],
+        [
+            Element(0, "textbox", "Polish the silver astrolabe", node_id="ax10", collection_row=True, value="Polish the silver astrolabe"),
+            Element(1, "textbox", "Use the blue cloth", node_id="ax11", tag="AXTextField", collection_row=True, focused=True, value="Use the blue cloth"),
+        ],
+    )
+    assert desktop_inline_commit_batch(editing) == {"actions": [{"op": "key", "chord": "CMD+ENTER"}]}
+
+    state = SurfaceState("ax-test", "ax", "desktop.window")
+    commit_page(state, editing)
+    focus = desktop_focus_and_selection(state, editing)["focus"]
+    assert focus["finish_example"] == {"op": "key", "chord": "CMD+ENTER"}
+    assert "finish with CMD+ENTER" in focus["input_hint"]
+
+    committed = Page(
+        "p", "ax://test", "test", "Reminders", [800, 600], [800, 600],
+        [Element(0, "other", "Incomplete, Polish the silver astrolabe", node_id="ax20", collection_row=True, selected=True)],
+    )
+    commit_page(state, committed)
+    out = enrich_desktop_act_receipt(
+        {},
+        {"status": "settled", "normalized_action": {"op": "key"}, "record_diff": None},
+        state,
+        committed,
+        "create a reminder with high priority and notes",
+    )
+    assert out["next_call"]["actions"] == [{"op": "context_menu", "ref": "ax-test:r2:ax20"}]
+
+
 def test_desktop_row_property_goal_commits_open_inline_editor_before_context_menu():
     from grounder.records import Element, Page
     from grounder_tool.server.receipts import enrich_desktop_act_receipt

@@ -1323,13 +1323,15 @@ func keyboardTypeDesiredText(_ desired: String, submit: Bool, pid: pid_t, select
     }
 }
 
-func submitUsesCommandReturn(_ element: AXUIElement, insideCollection: Bool) -> Bool {
-    insideCollection && (string(element, kAXRoleAttribute) ?? "") == "AXTextArea"
+func submitUsesCommandReturn(_ element: AXUIElement, insideCollection: Bool, pid: pid_t) -> Bool {
+    guard insideCollection else { return false }
+    if (string(element, kAXRoleAttribute) ?? "") == "AXTextArea" { return true }
+    return NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.reminders"
 }
 
 func postSubmitKey(for element: AXUIElement, insideCollection: Bool, pid: pid_t) throws -> String {
     Thread.sleep(forTimeInterval: 0.03)
-    let chord = submitUsesCommandReturn(element, insideCollection: insideCollection) ? "command+return" : "return"
+    let chord = submitUsesCommandReturn(element, insideCollection: insideCollection, pid: pid) ? "command+return" : "return"
     guard postKey(chord, to: pid) else {
         throw RequestError(message: "action_failed: could not post the submit key after typing", code: 6)
     }
@@ -1630,7 +1632,7 @@ func typeInlineCollectionText(_ spec: ActionSpec, element: AXUIElement, containe
         throw RequestError(message: "action_failed: the typed value was not present in the active editor", code: 6)
     }
     if spec.submit {
-        let commandReturn = submitUsesCommandReturn(editor, insideCollection: true)
+        let commandReturn = submitUsesCommandReturn(editor, insideCollection: true, pid: pid)
         let suffix = try postSubmitKey(for: editor, insideCollection: true, pid: pid)
         let exited = waitForEditingSessionExit(editor, app: app)
         let persisted = commandReturn || waitForPersistedInlineText(element, container: container, desired: desired, root: window)

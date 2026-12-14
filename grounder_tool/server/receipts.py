@@ -279,7 +279,7 @@ def _clip_state_text(value: Any, limit: int = 80) -> Any:
     return receipt_label(value, limit)
 
 
-def desktop_element_state(state: SurfaceState, element: Element, *, include_value: bool = True) -> dict[str, Any]:
+def desktop_element_state(state: SurfaceState, element: Element, *, include_value: bool = True, page: Page | None = None) -> dict[str, Any]:
     """Small executable description of one desktop element in the committed revision."""
     item = {
         "ref": ref_for_element(state, element),
@@ -297,9 +297,10 @@ def desktop_element_state(state: SurfaceState, element: Element, *, include_valu
             if element.value in (None, ""):
                 item["input_hint"] = "new empty item editor; type the item title here"
             else:
+                chord = desktop_inline_commit_chord(element, page)
                 item["example"] = {"op": "type", "ref": item.get("ref"), "text": "<replacement title>", "replace": True}
-                item["input_hint"] = "replace this inline item title directly; finish with ENTER"
-            item["finish_example"] = {"op": "key", "chord": desktop_inline_commit_chord(element)}
+                item["input_hint"] = f"replace this inline row field directly; finish with {chord}"
+            item["finish_example"] = {"op": "key", "chord": desktop_inline_commit_chord(element, page)}
     operations = []
     if element.collection_row and element.role != "menuitem" and (element.selected is True or element.focused or element.active_region):
         operations = [op for op in semantic_operations(element) if op in {"type", "click"}]
@@ -402,7 +403,7 @@ def desktop_focus_and_selection(state: SurfaceState, page: Page) -> dict[str, An
     focused = next((element for element in page.elements if element.focused), None)
     selected = [element for element in page.elements if element.selected is True][:3]
     return _drop_empty({
-        "focus": desktop_element_state(state, focused) if focused is not None else None,
+        "focus": desktop_element_state(state, focused, page=page) if focused is not None else None,
         "selected": [desktop_element_state(state, element, include_value=False) for element in selected],
     })
 
@@ -855,15 +856,19 @@ def desktop_calendar_event_editor_commit_batch(page: Page, goal: str = "") -> di
     }
 
 
-def desktop_inline_commit_chord(element: Element) -> str:
-    return "CMD+ENTER" if element.tag == "AXTextArea" else "ENTER"
+def desktop_inline_commit_chord(element: Element, page: Page | None = None) -> str:
+    if element.tag == "AXTextArea":
+        return "CMD+ENTER"
+    if page is not None and page.title.strip().casefold() == "reminders" and element.collection_row:
+        return "CMD+ENTER"
+    return "ENTER"
 
 
 def desktop_inline_commit_batch(page: Page) -> dict[str, Any] | None:
     """Committing the focused row editor is the safest next step once it contains text."""
     focused = next((element for element in page.elements if element.focused and element.collection_row and element.role in {"textbox", "searchbox"}), None)
     if focused is not None and focused.value not in (None, ""):
-        return {"actions": [{"op": "key", "chord": desktop_inline_commit_chord(focused)}]}
+        return {"actions": [{"op": "key", "chord": desktop_inline_commit_chord(focused, page)}]}
     return None
 
 
@@ -951,6 +956,8 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
         detail_actions = desktop_inline_detail_actions(state, page, focused_editor, goal)
         if not detail_actions:
             inline_batch = desktop_inline_commit_batch(page) or desktop_row_property_batch(state, page, goal)
+    if inline_batch is None:
+        inline_batch = desktop_row_property_batch(state, page, goal)
     if inline_batch is None:
         inline_batch = desktop_calendar_apply_batch(state, page)
     if inline_batch is None:
