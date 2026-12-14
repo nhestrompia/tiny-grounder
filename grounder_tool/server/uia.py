@@ -915,7 +915,24 @@ def _type_text_with_input(window: Any, control: Any | None, text: str, replace: 
         raise
     except Exception as exc:
         raise AdapterError("action_failed", str(exc)) from exc
-    return {"method": "SendInput keyboard text"}
+    receipt: dict[str, Any] = {"method": "SendInput keyboard text"}
+    # Typed input is otherwise blind: agents paid a verification screenshot after writes because the
+    # receipt proved nothing. Reading the control back costs milliseconds and makes dropped input
+    # visible in the step evidence instead of the final checker.
+    if control is not None and text:
+        time.sleep(min(1.0, 0.1 + 0.01 * len(text)))
+        try:
+            content = _control_text_content(control)
+            tail = text[-80:] if len(text) > 80 else text
+            receipt["verified"] = tail in content
+            if tail in content:
+                at = content.index(tail)
+                receipt["context"] = content[max(0, at - 30): at + len(tail) + 30]
+            else:
+                receipt["content_tail"] = content[-120:]
+        except Exception:
+            pass
+    return receipt
 
 
 def _text_pattern_document_range(control: Any) -> Any | None:
@@ -1069,7 +1086,25 @@ def _replace_text_in_control(window: Any, control: Any, find: str, text: str) ->
         raise
     except Exception as exc:
         raise AdapterError("action_failed", str(exc)) from exc
-    return {"method": "UIA TextPattern select + SendInput replacement", "structure_mutating": False}
+    # Blind typing earns no trust: agents were burning a verification screenshot after every
+    # replacement (and screenshots dominate token cost). Read the control back and report exactly
+    # what landed; a dropped-character mismatch surfaces here instead of in a later checker failure.
+    # Keystrokes are queued atomically but the editor applies them asynchronously; scale the
+    # readback wait with payload length so long replacements do not verify against partial text.
+    time.sleep(min(1.0, 0.1 + 0.01 * len(text)))
+    evidence: dict[str, Any] = {}
+    try:
+        content = _control_text_content(control)
+        evidence["verified"] = text in content if text else find not in content
+        anchor = text if text else ""
+        if anchor and anchor in content:
+            at = content.index(anchor)
+            evidence["context"] = content[max(0, at - 40): at + len(anchor) + 40]
+        elif not evidence["verified"]:
+            evidence["content_head"] = content[:200]
+    except Exception:
+        pass
+    return {"method": "UIA TextPattern select + SendInput replacement", "structure_mutating": False, **evidence}
 
 
 def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any], element: Element | None = None, target_control: Any | None = None, target_point: tuple[int, int] | None = None) -> dict[str, Any]:
