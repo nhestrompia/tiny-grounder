@@ -316,7 +316,7 @@ def test_uia_focused_type_uses_keyboard_input(monkeypatch):
     log = []
     result = perform_uia_action(FakeWindow(log), None, {"op": "type", "text": "a+b\n"})
     assert result["method"] == "SendInput keyboard text"
-    assert ("window type_keys", "a{+}b{ENTER}", 0.005, True, True) in log
+    assert ("window type_keys", "a{+}b{ENTER}", 0.02, True, True) in log
     assert "window focus" not in log
 
 
@@ -327,7 +327,7 @@ def test_uia_focusless_key_preserves_the_currently_focused_control(monkeypatch):
     log = []
     result = perform_uia_action(FakeWindow(log), None, {"op": "key", "chord": "ENTER"})
     assert result["method"] == "SendInput"
-    assert ("window type_keys", "{ENTER}", 0.005, True, True) in log
+    assert ("window type_keys", "{ENTER}", 0.02, True, True) in log
     assert "window focus" not in log
 
 

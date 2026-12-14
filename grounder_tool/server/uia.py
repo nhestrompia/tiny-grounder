@@ -742,13 +742,18 @@ def _control_center(control: Any) -> tuple[int, int] | None:
         return None
 
 
-def _send_key_sequence(target: Any, sequence: str, *, pause: float = 0.005, vk_packet: bool = True) -> None:
+def _send_key_sequence(target: Any, sequence: str, *, pause: float = 0.02, vk_packet: bool = True) -> None:
     """Send pywinauto key actions through SendInput for both Unicode text and virtual keys.
 
     pywinauto's VirtualKeyAction uses the legacy keybd_event path. Several modern Windows hosts accept
     SendInput Unicode/scan-code input but ignore those legacy events, so parse the same keystroke language
     and dispatch the INPUT structs through SendInput ourselves. Offline tests without pywinauto fall back
     to the wrapper method, which is also the compatibility path for non-Windows test doubles.
+
+    The inter-key pause is load-bearing: at 5ms the VM's input pipeline intermittently drops or transposes
+    characters (probe: 2/8 corrupted typings of a 60-char sentence, reproducing benchmark failures like
+    "192" landing as "992"); at 20ms zero corruption in the same probe. The cost is ~1s per 60 characters,
+    negligible against multi-second model turns.
     """
     try:
         import ctypes
