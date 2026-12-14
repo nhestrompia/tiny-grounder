@@ -60,6 +60,7 @@ DESKTOP_INSTRUCTIONS = (
     "Act receipts are the verified end-state: rows, selection, clipboard, focus, opened windows — never re-snapshot or screenshot to verify. "
     "Multi-select rows: batch one select per row in a single act; they accumulate. "
     "read_text reads editor content; replace_text rewrites exact text incl. line breaks. "
+    "For counts/aggregates use read_rows aggregate or SELECT, never full row reads. "
     "Finish with the done tool using result={\"answered\": value} or {\"completed\": true}; tags blocked, not_found."
 )
 

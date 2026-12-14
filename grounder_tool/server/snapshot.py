@@ -272,6 +272,15 @@ def desktop_post_state(state: SurfaceState, page: Page, *, max_rows: int = 15) -
     names = semantic_collection_names(page)
     elements_by_id = {el.id: el for el in page.elements}
 
+    def backing_ref(row: Any) -> str | None:
+        for element_id in row.actions:
+            el = elements_by_id.get(element_id)
+            if el is not None:
+                ref = ref_for_element(state, el)
+                if ref:
+                    return ref
+        return None
+
     def backing_selected(row: Any) -> bool | None:
         # Shell-channel rows are fabricated from the filesystem listing and carry no selection state of
         # their own; the joined UIA row element does. Read it through the row's backing elements.
@@ -290,6 +299,7 @@ def desktop_post_state(state: SurfaceState, page: Page, *, max_rows: int = 15) -
             continue
         labels = []
         selected = []
+        refs = []
         for row in collection.rows[:max_rows]:
             label = ""
             if row.cells:
@@ -300,6 +310,7 @@ def desktop_post_state(state: SurfaceState, page: Page, *, max_rows: int = 15) -
             labels.append(label)
             if backing_selected(row):
                 selected.append(label)
+            refs.append(backing_ref(row))
         # Dedupe collections reporting the same rows (Explorer shell rows surface on both the items
         # list and the folder pane), and drop pure navigation chrome: neither is post-action evidence.
         key = tuple(sorted(labels))
@@ -310,9 +321,14 @@ def desktop_post_state(state: SurfaceState, page: Page, *, max_rows: int = 15) -
         if "navigation" in name.casefold():
             continue
         remaining = len(collection.rows) - max_rows
+        # Rows pair labels with actionable refs when backing elements resolve: with both in the
+        # receipt, acting on what the action just changed never requires a re-snapshot.
+        rows_out: list[Any] = []
+        for label, ref in zip(labels, refs):
+            rows_out.append({"label": label, "ref": ref} if ref else label)
         item: dict[str, Any] = {
             "name": name,
-            "rows": labels,
+            "rows": rows_out,
         }
         if remaining > 0:
             item["more"] = remaining
