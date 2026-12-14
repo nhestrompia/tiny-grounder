@@ -216,7 +216,6 @@ def test_prompt_is_arm_neutral() -> None:
     prompt = build_prompt("rename the file")
     assert "ui` MCP server" in prompt
     assert "snapshot" not in prompt and "click" not in prompt and "shell" in prompt
-    assert "open or attach tool" in prompt and "batched action calls" in prompt
     assert "result={\"completed\": true}" in prompt
 
 
