@@ -258,7 +258,6 @@ def test_action_validation_rejects_unknown_missing_and_unexpected_fields_before_
         ({"type": "open_url", "url": "http://x"}, "not a supported operation"),
         ({"type": "type", "ref": ref}, "action.text"),
         ({"type": "click"}, "action.ref"),
-        ({"type": "click", "ref": ref, "unexpected": True}, "action.unexpected"),
         ({"type": "extract", "ref": ref}, "not a supported operation"),
     ]
     for payload, detail in cases:
@@ -268,6 +267,21 @@ def test_action_validation_rejects_unknown_missing_and_unexpected_fields_before_
         assert "expected shape" in result["error"]["detail"] or "supported operations" in result["error"]["detail"]
         assert result["error"]["recovery"]["dispatched"] is False
     assert adapter.dispatch_count == 0
+    core.close()
+
+
+def test_action_validation_drops_and_discloses_unexpected_keys():
+    adapter = ActionAdapter(action_page(), action_page())
+    core, ref, revision = core_and_ref(adapter)
+    clean = normalise_action({"op": "key", "chord": "ENTER", "detail": "noise"})
+    assert "detail" not in clean
+    assert clean["dropped_keys"] == ["detail"]
+    # Misspelled required keys still fail closed through the missing-field path.
+    try:
+        normalise_action({"op": "type", "ref": ref, "txt": "abc"})
+        raise AssertionError("misspelled required key must not silently type nothing")
+    except ServerError as exc:
+        assert "action.text" in str(exc)
     core.close()
 
 

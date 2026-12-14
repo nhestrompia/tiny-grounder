@@ -1449,6 +1449,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             def run_step(raw=raw, index=index, details=details, routing=routing):
                 surface_id, revision, clean = self._batch_step_route(raw, pinned_surface, index)
                 routing["surface"] = surface_id
+                if clean.get("dropped_keys"):
+                    routing["dropped_keys"] = clean["dropped_keys"]
                 if index == 0:
                     state = self.states.get(surface_id)
                     routing["initial_page"] = state.page if state is not None else None
@@ -1478,6 +1480,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
             data = out["data"]
             steps.append({"index": index, "revision": out.get("revision", 0), **data})
+            ignored = routing.pop("dropped_keys", None)
+            if ignored:
+                steps[-1]["ignored_keys"] = ignored
             if details.get("row_click"):
                 steps[-1]["row_click"] = True
             if first_before is None and details.get("before") is not None:

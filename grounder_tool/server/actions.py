@@ -345,6 +345,19 @@ def normalise_action(action: dict[str, Any], *, allow_focused_type: bool = False
     if not isinstance(action, dict):
         raise ServerError("invalid_argument", "action must be a tagged object")
     out = _normalise_aliases(_compatibility_normalise(action))
+    # Agents routinely annotate actions with keys from other operations or free-text detail/targeting
+    # noise. Refusing the whole action over a semantically inert key costs a full retry roundtrip, so
+    # unknown keys drop out before validation and the step receipt discloses what was ignored. Missing
+    # required fields still fail closed: a misspelled required key surfaces as the same error either way.
+    dropped_keys: list[str] = []
+    op_name = out.get("op")
+    if isinstance(op_name, str) and op_name in ACTION_SCHEMA:
+        allowed = set(ACTION_SCHEMA[op_name]) | set(ACTION_OPTIONAL_SCHEMA.get(op_name, {})) | set(HOST_SAFETY_KEYS) | {"op"}
+        dropped_keys = sorted(key for key in out if key not in allowed)
+        for key in dropped_keys:
+            out.pop(key, None)
     _validate_typed_fields(out, allow_focused_type=allow_focused_type)
     _validate_semantics(out, allow_focused_type=allow_focused_type)
+    if dropped_keys:
+        out["dropped_keys"] = dropped_keys
     return out

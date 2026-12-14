@@ -72,6 +72,12 @@ ACTION_DESCRIPTION = (
     "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]. "
     "Desktop: read_text reads editors; replace_text rewrites exact text incl. line breaks."
 )
+DESKTOP_ACTION_DESCRIPTION = (
+    "action is one op, actions a batch of 1-16; batch stops at failure. "
+    "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]. "
+    "read_text reads editors; replace_text rewrites exact text incl. line breaks. "
+    "Batched row clicks multi-select (ctrl+click); move files with CTRL+X then CTRL+V at the destination."
+)
 ACTION_OPERATIONS = [
     "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "context_menu", "focus",
     "key", "back", "scroll", "click_at", "hover", "drag", "replace_text", "read_text",
@@ -553,7 +559,7 @@ def build_mcp(
             (snapshot_, "snapshot", "Capture initial/stale/missing state; open/act receipts are current."),
             (open_destination, "open", "Open a URL/app/window/path; prefer visible paths over guessed URLs. Optional view applies sort/filter."),
             (find_text, "find", "Grep controls/navigation/rows; returns refs/handles and next call. Example: find(text='orders')"),
-            (act_inferred_ref, "act", ACTION_DESCRIPTION),
+            (act_inferred_ref, "act", DESKTOP_ACTION_DESCRIPTION if all_desktop else ACTION_DESCRIPTION),
             (read_rows, "read_rows", "Read/filter/sort/aggregate rows or one read-only SELECT. scope='traverse' reads all pages; row_links expose detail hrefs/next_call."),
             (run_code, "run", "Run sandboxed async JS with open/snapshot/rows/fetchRows/lookupRows/checkpoint/timeLeft, fill-only act and read-only evaluate. lookupRows(parent,parentOptions,detail,{where},{budget}) scans linked detail pages within budget and reports partial coverage."),
             (done, "done", DONE_DESCRIPTION),
