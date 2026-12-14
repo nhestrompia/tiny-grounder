@@ -924,6 +924,32 @@ def test_desktop_batch_submit_keeps_focus_offers_enclosing_editor_commit():
     }
 
 
+def test_desktop_snapshot_goal_ranking_keeps_matching_creation_control_in_budget():
+    from grounder_tool.server.snapshot import snapshot_data
+
+    elements = [
+        Element(i, "button", f"Pane {i} miscellaneous configuration", node_id=f"ax{i}", context="Settings")
+        for i in range(12)
+    ]
+    elements.append(Element(20, "button", "Add Reminder", node_id="ax20", context="Reminders"))
+    page = Page("ax-reminders", "ax://reminders", "reminders", "Reminders", [800, 600], [800, 600], elements)
+    state = SurfaceState("ax-reminders", "ax", "desktop.window")
+    commit_page(state, page)
+
+    plain = snapshot_data(state, page, budget=250)
+    ranked = snapshot_data(
+        state, page, budget=250,
+        ranking_text="In the open Reminders list, add a reminder named Polish the silver astrolabe.",
+    )
+
+    plain_labels = [item.get("label") for item in plain.get("other_controls", [])]
+    ranked_labels = [item.get("label") for item in ranked.get("other_controls", [])]
+    assert "Add Reminder" not in plain_labels
+    assert "Add Reminder" in ranked_labels
+    assert next(item for item in ranked["other_controls"] if item.get("label") == "Add Reminder")["goal_match"] is True
+    assert "find" not in ranked
+
+
 def test_desktop_batch_submit_in_open_datetime_editor_offers_escape_commit():
     from grounder_tool.server.receipts import compact_desktop_batch_receipt
 

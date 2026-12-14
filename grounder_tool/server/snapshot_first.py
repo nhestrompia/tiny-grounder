@@ -193,7 +193,11 @@ class SnapshotOperationsMixin:
             effective_budget = budget
             if budget == DEFAULT_SNAPSHOT_BUDGET and isinstance(adapter, DesktopAdapter):
                 effective_budget = DEFAULT_DESKTOP_SNAPSHOT_BUDGET
-            data = snapshot_data(state, page, text=text, root=root, budget=effective_budget, view_service=self.views, capabilities=adapter.capabilities, redact=self.safety.redact)
+            data = snapshot_data(
+                state, page, text=text, root=root, budget=effective_budget, view_service=self.views,
+                capabilities=adapter.capabilities, redact=self.safety.redact,
+                ranking_text=self.session_context.goal if isinstance(adapter, DesktopAdapter) else "",
+            )
             return self._envelope(state.id, state.revision, "snapshot", data)
 
         probe = surface if isinstance(surface, str) and surface not in {"current", "active"} and not urlparse(surface).scheme else ""

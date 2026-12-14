@@ -660,7 +660,7 @@ def _row_snippet(row_text: str, best_cell: str) -> str:
     return row_text[:240]
 
 
-def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, root: str | None = None, budget: int = DEFAULT_SNAPSHOT_BUDGET, view_service: Any = None, capabilities: dict[str, bool] | None = None, redact: Callable[[Any], Any] | None = None, _legacy_budgeting: bool = False) -> dict[str, Any]:
+def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, root: str | None = None, budget: int = DEFAULT_SNAPSHOT_BUDGET, view_service: Any = None, capabilities: dict[str, bool] | None = None, redact: Callable[[Any], Any] | None = None, ranking_text: str = "", _legacy_budgeting: bool = False) -> dict[str, Any]:
     """Build relevance-ordered observation data and fit the complete compact envelope into budget."""
     if isinstance(budget, bool) or not isinstance(budget, int) or budget <= 0:
         raise ServerError("invalid_argument", "budget must be a positive integer")
@@ -677,7 +677,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     full_collections = [collection_snapshot(state, scoped, collection, names[collection.id]) for collection in scoped.collections]
     elements = list(scoped.elements)
     by_id = {element.id: element for element in elements}
-    query = RelevanceQuery(text or '')
+    query = RelevanceQuery(text or ranking_text or '')
     row_inputs = [
         (ci, ri, collection, row, ' '.join(cell.text for cell in row.cells if cell.text))
         for ci, collection in enumerate(scoped.collections) for ri, row in enumerate(collection.rows)
@@ -742,6 +742,8 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         )
         if desktop_projection and payload.get("parent") == page.title:
             payload.pop("parent", None)
+        if ranking_text and not text and score.tier:
+            payload["goal_match"] = True
         if getattr(element, "chrome", False):
             order += CHROME_ORDER_PENALTY
         candidate = _Candidate(
@@ -756,7 +758,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     # Concise find projections share the element/control ordering inputs so an exact compact match is
     # always tried before the detailed descriptor for the same node.
     emitted_node_text: set[tuple[str, str]] = set()
-    if query.words:
+    if query.words and text:
         for order, element in enumerate(elements):
             score = element_scores.get(element.id, Relevance())
             if not (score.tier or score.hits):
