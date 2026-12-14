@@ -207,7 +207,7 @@ def test_act_missing_and_conflicting_inputs_include_retry_recovery() -> None:
     mcp, pool = build_mcp(core, profile="full")
     try:
         missing_result = asyncio.run(mcp.call_tool("act", {}))
-        both_result = asyncio.run(mcp.call_tool("act", {"action": {"op": "back"}, "actions": [{"op": "back"}]}))
+        both_result = asyncio.run(mcp.call_tool("act", {"action": {"op": "back"}, "actions": [{"op": "back"}, {"op": "scroll"}]}))
     finally:
         pool.shutdown()
 
