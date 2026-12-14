@@ -403,6 +403,16 @@ func windowMatches(_ window: AXUIElement, title target: String) -> Bool {
     return title.caseInsensitiveCompare(target) == .orderedSame
 }
 
+func owningWindow(_ element: AXUIElement) -> AXUIElement? {
+    var current: AXUIElement? = element
+    for _ in 0..<20 {
+        guard let node = current else { return nil }
+        if usableWindow(node) { return node }
+        current = axElement(node, kAXParentAttribute)
+    }
+    return nil
+}
+
 func windowListEntries(app: AXUIElement) -> [WindowListEntry] {
     let focused = axElement(app, kAXFocusedWindowAttribute)
     let main = axElement(app, kAXMainWindowAttribute)
@@ -424,12 +434,12 @@ func windowListEntries(app: AXUIElement) -> [WindowListEntry] {
 func pickWindow(_ app: AXUIElement, title target: String = "") -> AXUIElement? {
     let windows = axElements(app, kAXWindowsAttribute).filter(usableWindow)
     if !target.isEmpty {
-        if let focused = axElement(app, kAXFocusedWindowAttribute), usableWindow(focused), windowMatches(focused, title: target) { return focused }
-        if let main = axElement(app, kAXMainWindowAttribute), usableWindow(main), windowMatches(main, title: target) { return main }
+        if let focused = axElement(app, kAXFocusedWindowAttribute), let owner = owningWindow(focused), windowMatches(owner, title: target) { return owner }
+        if let main = axElement(app, kAXMainWindowAttribute), let owner = owningWindow(main), windowMatches(owner, title: target) { return owner }
         return windows.first { windowMatches($0, title: target) }
     }
-    if let focused = axElement(app, kAXFocusedWindowAttribute), usableWindow(focused) { return focused }
-    if let main = axElement(app, kAXMainWindowAttribute), usableWindow(main) { return main }
+    if let focused = axElement(app, kAXFocusedWindowAttribute), let owner = owningWindow(focused) { return owner }
+    if let main = axElement(app, kAXMainWindowAttribute), let owner = owningWindow(main) { return owner }
     return windows.first
 }
 
