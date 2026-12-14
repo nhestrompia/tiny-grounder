@@ -812,14 +812,32 @@ def test_dark_mode_reset_and_checker_use_live_appearance(monkeypatch) -> None:
     remote.reset_light_appearance()
     assert scripts and "set dark mode to false" in scripts[0]
 
-    monkeypatch.setattr(remote, "defaults_read", lambda *args, **kwargs: "Dark")
-    monkeypatch.setattr(remote, "appearance_dark_mode", lambda: False)
+    monkeypatch.setattr(remote, "dark_mode_evidence_after_change", lambda: ("Dark", False))
     ok, message, details = remote.check({"available": True, "checker": "dark_mode_enabled"})
     assert not ok
     assert details["appearance_dark_mode"] is False
-    monkeypatch.setattr(remote, "appearance_dark_mode", lambda: True)
+    monkeypatch.setattr(remote, "dark_mode_evidence_after_change", lambda: ("Dark", True))
     ok, message, details = remote.check({"available": True, "checker": "dark_mode_enabled"})
     assert ok
+
+
+def test_dark_mode_evidence_polls_until_defaults_and_live_state_agree(monkeypatch) -> None:
+    class FakeTime:
+        now = 0.0
+
+        @classmethod
+        def time(cls) -> float:
+            return cls.now
+
+        @classmethod
+        def sleep(cls, seconds: float) -> None:
+            cls.now += seconds
+
+    dark_reads = iter([False, False, True])
+    monkeypatch.setattr(remote, "time", FakeTime)
+    monkeypatch.setattr(remote, "defaults_read", lambda *args, **kwargs: "Dark")
+    monkeypatch.setattr(remote, "appearance_dark_mode", lambda: next(dark_reads))
+    assert remote.dark_mode_evidence_after_change(timeout=1.0) == ("Dark", True)
 
 
 def test_vscode_font_size_waits_for_settings_file(tmp_path) -> None:

@@ -324,6 +324,18 @@ def reset_light_appearance() -> None:
     appearance_set_dark_mode(False)
 
 
+def dark_mode_evidence_after_change(timeout: float = 4.0) -> tuple[str | None, bool | None]:
+    """Read dark-mode state briefly after the GUI change because cfprefsd/System Events can lag."""
+    deadline = time.time() + timeout
+    value = defaults_read("-g", "AppleInterfaceStyle", global_domain=True)
+    actual = appearance_dark_mode()
+    while (value != "Dark" or actual is not True) and time.time() < deadline:
+        time.sleep(0.25)
+        value = defaults_read("-g", "AppleInterfaceStyle", global_domain=True)
+        actual = appearance_dark_mode()
+    return value, actual
+
+
 def note_delete_recently_deleted(name: str) -> None:
     """Permanently remove only the invented benchmark note from Recently Deleted."""
     osascript(f'''
@@ -1443,8 +1455,7 @@ end tell''', timeout=15)
         ok = path.is_file() and task["text"] in text
         return ok, "OCR finds the annotation text in the PNG" if ok else "annotation text missing from PNG OCR", details
     if checker == "dark_mode_enabled":
-        value = defaults_read("-g", "AppleInterfaceStyle", global_domain=True)
-        actual = appearance_dark_mode()
+        value, actual = dark_mode_evidence_after_change()
         details["AppleInterfaceStyle"] = value
         details["appearance_dark_mode"] = actual
         ok = value == "Dark" and actual is True
