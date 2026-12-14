@@ -1652,7 +1652,7 @@ func waitForDateControlValue(_ element: AXUIElement, desired: Date, timeout: Tim
     return false
 }
 
-func typeDateTimeText(_ spec: ActionSpec, element: AXUIElement) throws -> String {
+func typeDateTimeText(_ spec: ActionSpec, element: AXUIElement, pid: pid_t) throws -> String {
     guard let current = dateAttribute(element) else {
         throw RequestError(message: "unsupported: the date/time control does not expose its current value", code: 4, preDispatch: true)
     }
@@ -1667,6 +1667,10 @@ func typeDateTimeText(_ spec: ActionSpec, element: AXUIElement) throws -> String
     }
     guard waitForDateControlValue(element, desired: desired) else {
         throw RequestError(message: "action_failed: the date/time value did not persist in a fresh read after input", code: 6)
+    }
+    if spec.submit {
+        let suffix = try postSubmitKey(for: element, insideCollection: false, pid: pid)
+        return "axvalue-datetime+verified" + suffix
     }
     return "axvalue-datetime+verified"
 }
@@ -1705,7 +1709,7 @@ func typeFocusedText(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, 
     }
     let focusedRole = string(focused, kAXRoleAttribute) ?? ""
     if focusedRole == "AXDateTimeArea" {
-        return try typeDateTimeText(spec, element: focused)
+        return try typeDateTimeText(spec, element: focused, pid: pid)
     }
     guard textInputRoles.contains(focusedRole) else {
         throw RequestError(message: "invalid_argument: ref-less type needs a focused editable text element", code: 4, preDispatch: true)
@@ -1752,7 +1756,7 @@ func typeText(_ spec: ActionSpec, element: AXUIElement, app: AXUIElement, window
     }
     let role = string(element, kAXRoleAttribute) ?? ""
     if role == "AXDateTimeArea" {
-        return try typeDateTimeText(spec, element: element)
+        return try typeDateTimeText(spec, element: element, pid: pid)
     }
     let containerInfo = inlineTextContainer(element)
     guard textInputRoles.contains(role) else {
