@@ -269,6 +269,7 @@ def _compact_collection_error(out: dict[str, Any]) -> None:
     recovery.pop("corrected_call", None)
     if corrected is not None:
         out["corrected_call"] = corrected
+        recovery.setdefault("corrected_call", corrected)
     elif "next_call" not in out:
         out["next_call"] = {"tool": "snapshot", "arguments": {}}
     if valid_options:
@@ -292,8 +293,12 @@ def _compact_collection_error(out: dict[str, Any]) -> None:
         valid_options.pop("collections", None)
         if not valid_options:
             out.pop("valid_options", None)
-    if chars() > 1200 and "corrected_call" in out:
+    if chars() > 1200 and ("corrected_call" in out or "corrected_call" in (out.get("recovery") or {})):
         out.pop("corrected_call", None)
+        if isinstance(out.get("recovery"), dict):
+            out["recovery"].pop("corrected_call", None)
+            if not out["recovery"]:
+                out.pop("recovery", None)
         out.setdefault("next_call", {"tool": "snapshot", "arguments": {}})
     if chars() > 1200:
         for key in ("detail", "reason"):
@@ -328,18 +333,18 @@ def enrich_error_payload(error: dict[str, Any], *, tool: str = "", arguments: di
         valid.update(options)
     if corrected is not None:
         out["corrected_call"] = corrected
+        recovery.setdefault("corrected_call", corrected)
     if valid:
         out["valid_options"] = valid
     for key in ("candidates", "alternatives", "available_collections", "available_columns", "field_errors"):
         if key in recovery and key not in out:
             out[key] = recovery[key]
-    # valid_options/corrected_call historically serialized twice — once at the top level and again inside
-    # recovery — doubling the cost of exactly the turns that already went wrong. The top-level fields are
-    # the contract; recovery keeps only entries the top level does not carry.
+    # valid_options historically serialized twice — once at the top level and again inside recovery —
+    # doubling the cost of exactly the turns that already went wrong. The top level is the contract every
+    # consumer reads; recovery keeps the entry only when it carries something different. corrected_call
+    # stays in both locations: round5e/round6 consumers read different spots.
     if recovery.get("valid_options") == out.get("valid_options"):
         recovery.pop("valid_options", None)
-    if recovery.get("corrected_call") == out.get("corrected_call"):
-        recovery.pop("corrected_call", None)
     if recovery:
         out["recovery"] = recovery
     else:
