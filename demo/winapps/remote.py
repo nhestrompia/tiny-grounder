@@ -540,7 +540,7 @@ def prepare_task(task: dict[str, Any]) -> dict[str, Any]:
             if wait_window(r"Registry Editor", 15) is None:
                 return emit(False, "Registry Editor window did not appear")
         elif checker == "eventviewer_answer":
-            run_hidden(["eventcreate", "/t", "INFORMATION", "/id", str(task.get("event_id", 921)), "/so", str(task.get("event_source", "BenchOrbit")), "/d", str(task.get("event_message", "bench event"))], timeout=8)
+            run_hidden(["eventcreate", "/l", "APPLICATION", "/t", "INFORMATION", "/id", str(task.get("event_id", 921)), "/so", str(task.get("event_source", "BenchOrbit")), "/d", str(task.get("event_message", "bench event"))], timeout=8)
             launch_executable(r"C:\Windows\System32\eventvwr.exe")
             if wait_window(r"Event Viewer", 20) is None:
                 return emit(False, "Event Viewer window did not appear")

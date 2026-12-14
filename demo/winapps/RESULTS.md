@@ -476,3 +476,93 @@ Per the agreed decision tree (pass or wall short → stop and report), the froze
   failures (zero content-corruption failures across all 24 tiny-grounder attempts; both remaining
   failures are strategy fat tails: one move-three coordinate-click loop, one merge-lines keyboard
   gymnastics attempt).
+
+## v5 held-out matrix (round 8): 5 arms × 20 fresh tasks × 3 reps, 300/300 valid attempts
+
+The dev set saturated on pass in round 7 (cua-driver 8/8), so the frozen v5 suite — 20 fresh tasks
+mirroring v4's competency spread with new content, committed before any run — measured all five arms
+at identical conditions (`heldout-v5-matrix`, 6.7 hours wall, zero invalid records).
+
+### Per-arm results
+
+| arm | task pass (≥2/3 reps) | task pass (any rep) | attempt pass | wall median (task) | cost median (task) | calls median | wall median (attempt) | cost median (attempt) |
+|---|---|---|---|---|---|---|---|---|
+| agent-desktop | 5/20 | 6/20 | 16/60 | 23.1 s* | $0.0066* | 14 | 20.8 s* | $0.0062* |
+| cua-driver | 14/20 | 15/20 | 43/60 | 25.6 s | $0.0124 | 19 | 25.6 s | $0.0131 |
+| terminator | 11/20 | 11/20 | 30/60 | 47.0 s | $0.0125 | 15 | 40.4 s | $0.0136 |
+| **tiny-grounder** | **15/20** | **16/20** | **43/60** | **27.4 s** | **$0.0086** | **18** | **25.3 s** | **$0.0079** |
+| windows-mcp | **15/20** | **16/20** | **45/60** | 28.5 s | **$0.0063** | 20 | 32.4 s | $0.0062 |
+
+\* agent-desktop's speed/cost numbers are a selection artifact: it passes only the six easiest
+read-only tasks and fails everything requiring writes or multi-step GUI work.
+
+### Per-task matrix (reps passed /3)
+
+| task | agent-desktop | cua-driver | terminator | tiny-grounder | windows-mcp |
+|---|---|---|---|---|---|
+| 7zip-extract-nested | 3 | 3 | 3 | 2 | 3 |
+| calc-chain-note | 0 | 3 | 2 | 3 | 3 |
+| count-write-note | 0 | 3 | 2 | 3 | 1 |
+| edge-heading-folder | 0 | 3 | 0 | 1 | 3 |
+| eventviewer-event-id | 0 | 0 | 0 | 0 | 0 |
+| explorer-copy-three | 0 | 3 | 0 | 0 | 3 |
+| explorer-count-log | 3 | 3 | 3 | 3 | 3 |
+| explorer-deep-rename | 1 | 3 | 0 | 3 | 3 |
+| explorer-largest-file | 3 | 3 | 3 | 3 | 3 |
+| explorer-move-batch | 0 | 3 | 0 | 3 | 3 |
+| explorer-newest-file | 3 | 3 | 3 | 3 | 3 |
+| explorer-oldest-file | 3 | 3 | 3 | 3 | 3 |
+| libreoffice-writer-note | 0 | 0 | 0 | 0 | 0 |
+| notepad-copy-token | 0 | 0 | 0 | **2** | 0 |
+| notepad-find-replace | 0 | 3 | 3 | 3 | 3 |
+| notepad-merge-lines | 0 | 1 | 2 | 3 | 3 |
+| notepad-saveas-nested | 0 | 3 | 3 | 3 | 3 |
+| regedit-create-value | 0 | 0 | 0 | 2 | 2 |
+| taskmgr-end-worker | 0 | 3 | 3 | 3 | 3 |
+| vlc-two-prefs | 0 | 0 | 0 | 0 | 0 |
+
+### 25% gate (vs best competitor per metric, task-level medians)
+
+| metric | best competitor | gate | tiny-grounder | verdict |
+|---|---|---|---|---|
+| pass | 15/20 (windows-mcp) | ≥ 18.75/20 | 15/20 | **FAIL** — tied for best, no arm dominates |
+| wall | 23.1 s (agent-desktop, artifact) / 25.6 s (cua, honest) | ≤ 17.3 / 19.2 s | 27.4 s | **FAIL** — mid-pack, roughly at cua parity |
+| cost | $0.0063 (windows-mcp) | ≤ $0.0047 | $0.0086 | **FAIL** — 36% more expensive than the best, though half of cua/terminator |
+
+**The 25%-better target is not met on any metric on the fresh held-out suite.**
+
+### Known measurement defect (symmetric across arms)
+
+`v5-eventviewer-event-id` is impossible as seeded: the prepare step's `eventcreate` invocation lacks
+`/l APPLICATION`, and Windows refuses to register a new event source without it, so the event the
+task asks about never exists. Discovered mid-run; left untouched because any fix would have deployed
+asymmetrically across reps. All 15 attempts failing is consistent with the defect, not with arm
+capability. Fixed in the harness after the run for any future suite. This task is excluded from
+nothing above — the numbers count it as the universal failure it was.
+
+### Honest analysis
+
+- **Pass is a genuine tie at the top.** tiny-grounder and windows-mcp both pass 15/20 tasks at
+  ≥2/3 reps (16/20 at any-rep). The suite discriminates well: attempt-level spread runs 16/60
+  (agent-desktop) to 45/60 (windows-mcp). tiny-grounder is the *only* arm that ever passed
+  notepad-copy-token (2/3 — the common-file-dialog task every other arm zeroed) and one of two arms
+  passing regedit-create-value.
+- **tiny-grounder's unique win comes from exactly the surface work of rounds 6-7**: read_text,
+  replace_text with readback verification, and paste-based typing make the Notepad editing family a
+  strength (merge-lines 3/3, saveas-nested 3/3, find-replace 3/3 — cua-driver manages 1/3 on
+  merge-lines, agent-desktop zeroes the entire family).
+- **The residual weaknesses are Explorer multi-file manipulation** (copy-three 0/3 while cua/wmcp
+  pass 3/3 — the new-folder-plus-copy flow) and occasional strategy fat tails (7zip 2/3, edge 1/3).
+- **Cost tracks turns, not receipts.** windows-mcp's cost advantage is real on this harder suite:
+  its median successful attempt spends 18-20 calls like tiny-grounder, but its per-turn mass is
+  smaller on read-heavy explorer tasks. The gap is $0.0023 median — small in absolute terms, but
+  the 25% gate wants it in the other direction.
+- **Three tasks are hard-zero for everyone** (libreoffice-writer-note, vlc-two-prefs, plus the
+  defective eventviewer): deep application-preferences GUI work and ODT authoring defeat every
+  current harness. These compress the pass ceiling to 17/20 and make a 25% pass-margin
+  mathematically harder; they are honest difficulty signal, not noise.
+- **The headline**: tiny-grounder went from clearly-behind (round 3-4 matrices) to tied-best pass
+  on a fresh hard suite, at half the cost of the structural-leader-turned-mid-pack cua-driver. It
+  does not dominate, and the 25% gate is not close on wall or cost. The remaining gap is model
+  strategy quality per dollar, not tooling: per-turn mass, receipt quality, corruption resistance
+  and window targeting are all at or beyond competitor parity now.
