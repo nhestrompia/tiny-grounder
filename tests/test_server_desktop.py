@@ -494,3 +494,16 @@ def test_ax_adapter_exposes_native_select_option_and_capture_bounds_use_sheet_un
     assert capture_bounds({"bounds": [100, 100, 400, 300], "surface_bounds": [50, 100, 600, 390]}) == [50.0, 100.0, 600.0, 390.0]
     assert capture_bounds({"bounds": [100, 100, 400, 300]}) == [100.0, 100.0, 400.0, 300.0]
     adapter.close()
+
+
+def test_desktop_only_server_omits_sandboxed_run_tool():
+    pytest.importorskip("mcp")
+    from grounder_tool.server.mcp_app import build_mcp
+    from grounder_tool.server.core import GrounderCore
+
+    core = GrounderCore([AXAdapter(opener=lambda app: None, dumper=lambda *, app: fixture_page(), open_timeout=0.1)])
+    mcp, _pool = build_mcp(core)
+    names = set(mcp._tool_manager._tools.keys())
+    assert "run" not in names
+    assert {"act", "snapshot", "find", "read_rows", "done"} <= names
+    core.close()

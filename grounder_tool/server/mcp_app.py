@@ -570,6 +570,11 @@ def build_mcp(
         tools = [item for item in tools if item[1] != "run"]
     elif profile != "full":
         raise ValueError("profile must be full or small")
+    if all_desktop and not compat_v1:
+        # The sandbox exists for page.evaluate against web surfaces; on desktop-only deployments it
+        # degenerates into an expensive alias for snapshot/fetch with a 100 second timeout, and agents
+        # repeatedly burn that timeout escaping into it. Direct tools do everything it can, faster.
+        tools = [item for item in tools if item[1] != "run"]
     unstructured = {"structured_output": False} if "structured_output" in inspect.signature(FastMCP.add_tool).parameters else {}
     for fn, name, description in tools:
         mcp.add_tool(fn, name=name, description=description, **unstructured)

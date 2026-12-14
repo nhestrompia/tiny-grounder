@@ -886,6 +886,41 @@ def _type_keys_literal(text: str) -> str:
     return "".join(out)
 
 
+def _write_clipboard_text(text: str) -> bool:
+    """Place Unicode text on the clipboard; ownership of the allocation transfers to the clipboard."""
+    if not text:
+        return False
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        if not user32.OpenClipboard(None):
+            return False
+        try:
+            user32.EmptyClipboard()
+            payload = (text + "\x00").encode("utf-16-le")
+            handle = kernel32.GlobalAlloc(0x0042, len(payload))  # GMEM_MOVEABLE | GMEM_ZEROINIT
+            if not handle:
+                return False
+            locked = kernel32.GlobalLock(handle)
+            if not locked:
+                kernel32.GlobalFree(handle)
+                return False
+            try:
+                ctypes.memmove(locked, payload, len(payload))
+            finally:
+                kernel32.GlobalUnlock(handle)
+            if not user32.SetClipboardData(13, handle):  # CF_UNICODETEXT
+                kernel32.GlobalFree(handle)
+                return False
+            return True
+        finally:
+            user32.CloseClipboard()
+    except Exception:
+        return False
+
+
 def _type_text_with_input(window: Any, control: Any | None, text: str, replace: bool, submit: bool) -> dict[str, Any]:
     """Type through the keyboard so applications observe real edit input rather than a UIA value write.
 
@@ -912,15 +947,24 @@ def _type_text_with_input(window: Any, control: Any | None, text: str, replace: 
             _send_key_sequence(target, "^a")
         elif control is not None:
             _send_key_sequence(target, "^{END}")
+        pasted = False
         if sequence:
-            _send_key_sequence(target, sequence)
+            # Literal text pastes atomically: per-keystroke SendInput drops or reorders characters in a
+            # measurable fraction of long typings at any pacing (the SCV-for-CSV corruption class), and
+            # every corrupted write costs the agent a verification-and-repair loop of turns. Paste is a
+            # real edit operation — dirty/save state stays truthful — and cannot dysorder characters.
+            pasted = bool(text) and _write_clipboard_text(text)
+            if pasted:
+                _send_key_sequence(target, "^v")
+            else:
+                _send_key_sequence(target, sequence)
         if submit:
             _send_key_sequence(target, "{ENTER}")
     except AdapterError:
         raise
     except Exception as exc:
         raise AdapterError("action_failed", str(exc)) from exc
-    receipt: dict[str, Any] = {"method": "SendInput keyboard text"}
+    receipt: dict[str, Any] = {"method": "clipboard paste text" if pasted else "SendInput keyboard text"}
     # Typed input is otherwise blind: agents paid a verification screenshot after writes because the
     # receipt proved nothing. Reading the control back costs milliseconds and makes dropped input
     # visible in the step evidence instead of the final checker.
