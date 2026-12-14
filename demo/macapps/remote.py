@@ -891,13 +891,47 @@ def vlc_prepare_first_run() -> None:
     defaults_write("org.videolan.vlc", "SUHasLaunchedBefore", "true", "-bool")
 
 
+def vlc_playback_state() -> dict:
+    state = {"playing": False, "current_item_path": "", "current_time": 0.0, "state_error": ""}
+    if not app_running("VLC"):
+        state["state_error"] = "not-running"
+        return state
+    try:
+        proc = osascript("""
+tell application "VLC"
+ set isPlaying to playing
+ set itemPath to ""
+ try
+  set itemPath to path of current item
+ end try
+ set position to current time
+ return (isPlaying as text) & "\n" & itemPath & "\n" & (position as text)
+end tell""", timeout=6)
+    except (OSError, subprocess.TimeoutExpired, RuntimeError) as exc:
+        state["state_error"] = str(exc)
+        return state
+    if proc.returncode:
+        state["state_error"] = proc.stderr.strip() or f"osascript exited {proc.returncode}"
+        return state
+    lines = proc.stdout.splitlines()
+    state["playing"] = bool(lines) and lines[0].strip() == "true"
+    if len(lines) > 1:
+        state["current_item_path"] = lines[1].strip()
+    if len(lines) > 2:
+        try:
+            state["current_time"] = float(lines[2].strip())
+        except ValueError:
+            pass
+    return state
+
+
 def vlc_open_file_evidence(path: Path) -> dict:
-    """Live evidence that VLC has `path` loaded.
+    """Live evidence that VLC has `path` loaded and playing.
 
     VLC's recentlyPlayedMediaList is playback-continuity state, not an open/recent-document
     list: upstream writes it only for long media after enough playback has elapsed. It is
-    therefore not a valid checker source for this task's short fixture. The durable evidence
-    is the player window title and/or the process' open file handle.
+    therefore not a valid checker source for this task. The durable evidence is the player
+    window title and/or the process' open file handle, plus VLC's own playing state.
     """
     target = path.resolve()
     title = ""
@@ -911,13 +945,21 @@ def vlc_open_file_evidence(path: Path) -> dict:
         proc = run(["lsof", "-p", str(pid)], timeout=5)
         if str(target) in proc.stdout:
             open_pids.append(pid)
+    playback = vlc_playback_state()
+    current_item_path = str(playback.get("current_item_path", ""))
+    current_item_match = bool(current_item_path) and current_item_path.casefold() == str(target).casefold()
     title_match = target.name.casefold() in title.casefold()
     return {
         "title": title,
         "title_match": title_match,
         "open_pids": open_pids,
         "ax_error": ax_error,
-        "opened": title_match or bool(open_pids),
+        "current_item_path": current_item_path,
+        "current_item_match": current_item_match,
+        "current_time": playback.get("current_time", 0.0),
+        "state_error": playback.get("state_error", ""),
+        "playing": bool(playback.get("playing")),
+        "opened": title_match or bool(open_pids) or current_item_match,
     }
 
 
@@ -1103,7 +1145,7 @@ def prepare_expanded(task: dict) -> bool:
         run(["/usr/bin/open", str(scratch(task, folder, task["spreadsheet"]))], timeout=5, check=True)
         time.sleep(1.8)
     elif checker == "vlc_media_opened":
-        write_wav_tone(scratch(task, folder, task["filename"]), seconds=300.0)
+        write_wav_tone(scratch(task, folder, task["filename"]), seconds=600.0)
         vlc_prepare_first_run()
         vlc_clear_recent_media()
         run(["/usr/bin/open", str(HOME / "Applications/VLC.app")], timeout=5, check=True)
@@ -1320,8 +1362,8 @@ end tell''', timeout=15)
     if checker == "vlc_media_opened":
         evidence = vlc_open_file_evidence(scratch(task, folder, task["filename"]))
         details.update(evidence)
-        ok = bool(evidence["opened"])
-        return ok, "VLC has the seeded audio file loaded" if ok else "seeded audio file is not loaded in VLC", details
+        ok = bool(evidence["opened"] and evidence["playing"])
+        return ok, "VLC has the seeded audio file loaded and playing" if ok else "seeded audio file is not loaded and playing in VLC", details
     return None
 
 

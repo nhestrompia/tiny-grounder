@@ -680,12 +680,22 @@ def test_vlc_open_evidence_uses_window_title_or_open_handle(tmp_path, monkeypatc
     monkeypatch.setattr(remote, "axdump", lambda app: {"title": "VLC media player"})
     monkeypatch.setattr(remote, "process_pids", lambda app: [123])
     monkeypatch.setattr(remote, "app_pids", lambda app: [])
+    monkeypatch.setattr(remote, "osascript", lambda *args, **kwargs: SimpleNamespace(stdout=f"true\n{target}\n2.5\n", stderr="", returncode=0))
     monkeypatch.setattr(remote, "run", lambda argv, **kwargs: SimpleNamespace(stdout=f"VLC 123 testtt 10r REG {target}\n", returncode=0))
     evidence = remote.vlc_open_file_evidence(target)
     assert evidence["opened"] and evidence["open_pids"] == [123]
+    assert evidence["playing"] and evidence["current_item_match"]
 
+    monkeypatch.setattr(remote, "osascript", lambda *args, **kwargs: SimpleNamespace(stdout="false\n\n0.0\n", stderr="", returncode=0))
     monkeypatch.setattr(remote, "run", lambda argv, **kwargs: SimpleNamespace(stdout="", returncode=0))
     assert not remote.vlc_open_file_evidence(target)["opened"]
+
+
+def test_vlc_checker_requires_playback_not_only_a_loaded_file(monkeypatch) -> None:
+    monkeypatch.setattr(remote, "vlc_open_file_evidence", lambda path: {"opened": True, "playing": False})
+    ok, message, _details = remote.check_expanded({"checker": "vlc_media_opened", "folder": "vlc-open", "filename": "nebula-tone.wav"})
+    assert not ok
+    assert "loaded and playing" in message
 
 
 def test_note_delete_also_purges_only_named_recently_deleted_note(monkeypatch) -> None:
