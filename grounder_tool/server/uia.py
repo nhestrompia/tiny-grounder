@@ -633,7 +633,7 @@ def _scroll_center(control: Any) -> tuple[int, int] | None:
         return None
 
 
-def _win32_direct_row_provider() -> Any:
+def _win32_direct_row_provider(window_hwnd: int = 0) -> Any:
     """Row provider for page_from_tree: direct SysListView32 reads for classic Win32 list views.
 
     Returns None off Windows or when the node is not a direct-readable list view, so extraction
@@ -654,6 +654,15 @@ def _win32_direct_row_provider() -> Any:
         except (TypeError, ValueError):
             return None
         if not hwnd:
+            # Windowless DirectUI items views carry no handle of their own; the owning window
+            # still identifies an Explorer folder whose rows the shell channel can serve.
+            if window_hwnd:
+                try:
+                    root_class = str(win32gui.GetClassName(int(window_hwnd)) or "")
+                except Exception:
+                    root_class = ""
+                if root_class in {"CabinetWClass", "ExploreWClass"} and ctype in {"list", "table", "datagrid"}:
+                    return explorer_shell_rows(int(window_hwnd), realized_names=_node_row_names(node))
             return None
         try:
             class_name = str(win32gui.GetClassName(hwnd) or "")
@@ -663,9 +672,18 @@ def _win32_direct_row_provider() -> Any:
             from grounder.extract.win32_listview import is_listview_class, read_listview_rows
         except Exception:
             return None
-        if not is_listview_class(class_name):
-            return None
-        return read_listview_rows(hwnd)
+        if is_listview_class(class_name):
+            return read_listview_rows(hwnd)
+        # Explorer's virtualized DirectUI items view: the root window class decides whether the
+        # shell folder channel can answer for this list.
+        try:
+            root = int(win32gui.GetAncestor(hwnd, 2) or 0)  # GA_ROOT
+            root_class = str(win32gui.GetClassName(root) or "") if root else ""
+        except Exception:
+            root, root_class = 0, ""
+        if root and root_class in {"CabinetWClass", "ExploreWClass"}:
+            return explorer_shell_rows(root, realized_names=_node_row_names(node))
+        return None
 
     return provide
 
@@ -1120,6 +1138,81 @@ def explorer_shell_items(window: Any) -> list[tuple[str, str, str]]:
     except Exception:
         pass
     return []
+
+
+def _node_row_names(node: dict[str, Any], limit: int = 12) -> list[str]:
+    """Names of the rows a serialized collection node currently realizes; used to prove that a
+    windowless DirectUI list is the folder items view before trusting shell-channel rows for it."""
+    names: list[str] = []
+    for child in node.get("children") or []:
+        if not isinstance(child, dict):
+            continue
+        ctype = str(child.get("control_type") or "").casefold()
+        if ctype in {"listitem", "dataitem", "treeitem"}:
+            label = str(child.get("semantic_name") or child.get("name") or "").strip()
+            if label:
+                names.append(label.casefold())
+        if len(names) >= limit:
+            break
+    return names
+
+
+def explorer_shell_rows(root_hwnd: int, *, realized_names: list[str] | None = None) -> dict[str, Any] | None:
+    """Full details rows for one File Explorer window through the Shell Automation object.
+
+    Explorer's items view is a virtualized DirectUI surface: UIA only realizes the visible slice, so
+    counting or sorting a few hundred rows through the tree means dozens of scroll-plus-extraction
+    cycles at multiple seconds each. The Shell Folder object behind the same window already
+    enumerates every displayed item in milliseconds — the same fidelity contract as the direct
+    SysListView32 reader, through the object model Explorer itself serves. Returns None off Windows
+    or for non-Explorer windows so callers fall back to UIA traversal.
+    """
+    try:
+        import pythoncom
+        import win32com.client
+    except Exception:
+        return None
+    try:
+        pythoncom.CoInitialize()
+        shell = win32com.client.Dispatch("Shell.Application")
+        for shell_window in shell.Windows():
+            try:
+                if int(shell_window.HWND) != int(root_hwnd):
+                    continue
+                folder = shell_window.Document.Folder
+                if folder is None:
+                    return None
+                rows: list[list[str]] = []
+                for item in folder.Items():
+                    name = ntpath.basename(str(item.Path or "")) or str(item.Name or "")
+                    try:
+                        size = item.ExtendedProperty("System.Size")
+                        size_text = "" if size is None else str(int(size))
+                    except Exception:
+                        size_text = ""
+                    try:
+                        modified = item.ExtendedProperty("System.DateModified")
+                        modified_text = "" if modified is None else str(modified)
+                    except Exception:
+                        modified_text = ""
+                    rows.append([name, size_text, modified_text])
+                if realized_names and rows:
+                    shell_names = {row[0].casefold() for row in rows}
+                    # Explorer display names hide extensions for known types while rows carry
+                    # filesystem-real names, so compare on either the full name or its stem.
+                    shell_stems = {name.rsplit(".", 1)[0] for name in shell_names}
+                    overlap = any(
+                        realized in shell_names or realized.rsplit(".", 1)[0] in shell_stems
+                        for realized in realized_names
+                    )
+                    if not overlap:
+                        return None
+                return {"columns": ["Name", "Size", "Modified"], "rows": rows, "count": len(rows)}
+            except Exception:
+                continue
+    except Exception:
+        return None
+    return None
 
 
 def validate_live_node(node: dict[str, Any], element: Element) -> None:
@@ -1762,7 +1855,7 @@ class UIAutomationAdapter(DesktopAdapter):
             populate_win32_visible_text_tree(rawnode)
             augment_explorer_shell_item_names(rawnode, explorer_shell_items(window))
             raw = {"window": rawnode, "title": window.window_text()}
-            page = page_from_tree(raw, page_id=canonical, site=window.window_text() or "windows", row_provider=_win32_direct_row_provider())
+            page = page_from_tree(raw, page_id=canonical, site=window.window_text() or "windows", row_provider=_win32_direct_row_provider(_window_handle(window) or 0))
             self._last_uia_elements[canonical] = (
                 live_uia_elements_by_node_id(rawnode, elements_by_path) if elements_by_path else {}
             )
