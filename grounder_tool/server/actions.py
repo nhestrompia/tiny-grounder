@@ -12,7 +12,7 @@ ACTION_KEYS = {
     "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "context_menu", "focus",
     "key", "back", "scroll", "click_at", "hover", "drag", "replace_text", "read_text",
 }
-REF_ACTION_KEYS = {"click", "type", "select_option", "set_checked", "select", "expand", "hover", "drag", "replace_text", "read_text"}
+REF_ACTION_KEYS = {"click", "type", "select_option", "set_checked", "select", "expand", "hover", "drag", "replace_text"}
 ALIAS_OPERATION_KEYS = {"input", "press"}
 
 # The public discriminated union. Host-only safety modifiers are explicit rather than invisible pass-throughs.
@@ -34,7 +34,7 @@ ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "hover": {"ref": (str,)},
     "drag": {"ref": (str,)},
     "replace_text": {"ref": (str,), "find": (str,), "text": (str,)},
-    "read_text": {"ref": (str,)},
+    "read_text": {},
 }
 
 ACTION_OPTIONAL_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
@@ -45,6 +45,7 @@ ACTION_OPTIONAL_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "scroll": {"ref": (str,), "direction": (str,), "pages": (int, float)},
     "click_at": {},
     "drag": {"to_ref": (str,), "x": (int, float), "y": (int, float)},
+    "read_text": {"ref": (str,)},
 }
 HOST_SAFETY_KEYS: dict[str, tuple[type, ...]] = {
     "target_app": (str,),
@@ -71,7 +72,7 @@ ACTION_EXAMPLES = {
     "hover": '{"type":"hover","ref":"<ref>"}',
     "drag": '{"type":"drag","ref":"<source ref>","to_ref":"<target ref>"} or {"type":"drag","ref":"<source ref>","x":100,"y":200}',
     "replace_text": '{"type":"replace_text","ref":"<edit ref>","find":"exact text to replace","text":"replacement"}',
-    "read_text": '{"type":"read_text","ref":"<edit ref>"}',
+    "read_text": '{"type":"read_text"} for the surface main editor, or {"type":"read_text","ref":"<edit ref>"}',
 }
 
 

@@ -989,6 +989,33 @@ def _control_text_content(control: Any, limit: int = 4000) -> str:
     raise AdapterError("not_actionable", "the target exposes no readable text")
 
 
+def _surface_document_control(window: Any) -> Any | None:
+    """The main text-bearing control of a surface — what a user means by 'the document'.
+
+    Refless read_text targets the largest Edit/Document descendant exposing a text pattern; surfaces
+    without one (Explorer, dialogs) legitimately report no target rather than guessing at panes.
+    """
+    best = None
+    best_area = 0
+    for control_type in ("Document", "Edit"):
+        try:
+            wrappers = window.descendants(control_type=control_type)
+        except Exception:
+            continue
+        for wrapper in wrappers:
+            try:
+                if _text_pattern_document_range(wrapper) is None:
+                    continue
+                rect = wrapper.rectangle()
+                area = max(0, int(rect.width())) * max(0, int(rect.height()))
+                if area > best_area:
+                    best = wrapper
+                    best_area = area
+            except Exception:
+                continue
+    return best
+
+
 def _replace_text_in_control(window: Any, control: Any, find: str, text: str) -> dict[str, Any]:
     """Select exactly one substring through the UIA text pattern and replace it with real keyboard input.
 
@@ -1137,7 +1164,9 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
 
     if op == "read_text":
         if control is None:
-            raise AdapterError("invalid_argument", "read_text requires a node reference")
+            control = _surface_document_control(window)
+        if control is None:
+            raise AdapterError("not_actionable", "the surface exposes no readable text control; pass an explicit ref")
         return {"method": "UIA text read", "text": _control_text_content(control), "structure_mutating": False}
 
     if op == "replace_text":
