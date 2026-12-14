@@ -44,8 +44,8 @@ from grounder_tool.server.visual import ImageToolResult
 
 INSTRUCTIONS = (
     "Start with snapshot. Prefer visible links over guessed URLs. "
-    "Use view={'sort':{'field':'Price','direction':'desc'},'filters':[...]} for view state; if no control fits, edit a filter URL on the page, never invent one. "
-    "Receipts are current: use first_rows, refs, fields, view state and next; re-snapshot only for stale refs/missing data; never screenshot to verify an action. "
+    "Use view={'sort':{'field':'Price','direction':'desc'},'filters':[...]} for view state; if no control fits, edit a filter URL, never invent one. "
+    "Receipts are current: use first_rows, refs, fields, view state and next; re-snapshot only if stale/missing data; never verify by screenshot. "
     "find(text) greps controls, navigation and rows; prefer next_call. act accepts one or up to 16 batched actions. "
     "Use read_rows for rows or one read-only SELECT. If all rows are needed and coverage is incomplete, rerun with scope='traverse'. "
     "Ranked retrieval: sort='-price' plus limit; ranked/limited reads use native site sort, else traverse. Plain reads stay visible. "
