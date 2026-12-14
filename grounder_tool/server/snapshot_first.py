@@ -12,6 +12,7 @@ from grounder.records import Page
 from grounder_tool.server.actions import REF_ACTION_KEYS
 from grounder_tool.server.adapter import AdapterError, DesktopAdapter
 from grounder_tool.server.destination_match import choose_path_match, discover_paths
+from grounder_tool.server.desktop_file_panel import file_panel_next_call
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.find_text import find_text_data, text_matches
 from grounder_tool.server.inputs import normalize_max_pages, normalize_read_rows_plan, resolve_collection_name
@@ -786,6 +787,10 @@ class SnapshotOperationsMixin:
             page = self._extract(state)
             self.views.remember_handles(state, page, text)
             data = find_text_data(state, page, text, k)
+            if isinstance(self._adapter(state), DesktopAdapter):
+                panel_batch = file_panel_next_call(page, self.session_context.goal)
+                if panel_batch is not None and (data.get("next_call") or {}).get("tool") == "read_rows":
+                    data["next_call"] = panel_batch
             if data["status"] != "ok":
                 # Controls and rows are not the whole page: never call text absent while a person can read it.
                 passages = text_matches(self._adapter(state).body_text(state.id), str(text).strip())

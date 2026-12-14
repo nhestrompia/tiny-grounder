@@ -8,6 +8,7 @@ from typing import Any, Iterable
 
 from grounder.records import Collection, Element, Page
 from grounder_tool.server.control_ops import semantic_operations
+from grounder_tool.server.desktop_file_panel import file_panel_next_call
 from grounder_tool.server.refs import SurfaceState, identity_candidates, ref_for_element
 from grounder_tool.server.semantic import canonical_label
 
@@ -974,6 +975,11 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
         inline_batch = desktop_datetime_editor_commit_batch(state, page, changes)
     if inline_batch is None:
         inline_batch = desktop_uncommitted_submit_batch(data, page)
+    file_panel_batch = file_panel_next_call(page, goal)
+    if file_panel_batch is not None:
+        out["next_call"] = file_panel_batch
+        out["hint"] = DESKTOP_ACT_HINT
+        return _drop_empty(out)
     if detail_actions and inline_batch and inline_batch.get("actions") and all(
         isinstance(action, dict) and action.get("op") == "key" and str(action.get("chord", "")).upper() in {"ENTER", "CMD+ENTER"}
         for action in inline_batch["actions"]

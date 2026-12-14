@@ -1368,3 +1368,63 @@ def test_calendar_apply_button_is_recommended_before_escape_for_datetime_edits()
 
     assert out["next_call"]["actions"] == [{"op": "click", "ref": "ax-calendar:r1:ax2"}]
     assert "Escape can revert" in out["next_call"]["reason"]
+
+
+def test_native_file_panel_goal_path_batch_and_selection_suppression():
+    from grounder.records import Cell, Collection, Element, Page, Row
+    from grounder_tool.server.desktop_file_panel import file_panel_next_call, goal_file_path, is_native_file_panel
+
+    goal = "In VLC, use the graphical Open File panel to open copper-signal.wav from the nested folder ~/bench-scratch/macapps/vlc-open-pause/incoming, let playback start, and then pause it."
+    assert goal_file_path(goal) == "~/bench-scratch/macapps/vlc-open-pause/incoming/copper-signal.wav"
+    assert goal_file_path("open ~/bench-scratch/orbit-facts.txt in TextEdit.") == "~/bench-scratch/orbit-facts.txt"
+    page = Page(
+        "p", "ax://vlc", "vlc", "Open Source", [880, 448], [880, 448],
+        [
+            Element(0, "button", "Open", node_id="ax100", source="ax", enabled=False),
+            Element(1, "button", "Cancel", node_id="ax101", source="ax"),
+        ],
+        collections=[
+            Collection("mac-1", "list", label="sidebar"),
+            Collection("mac-2", "list", rows=[Row("copper-signal.wav@1", cells=[Cell("items", "copper-signal.wav")])]),
+        ],
+    )
+    assert is_native_file_panel(page)
+    batch = file_panel_next_call(page, goal)
+    assert batch is not None
+    assert batch["actions"] == [
+        {"op": "key", "chord": "CMD+SHIFT+G"},
+        {"op": "type", "text": "~/bench-scratch/macapps/vlc-open-pause/incoming/copper-signal.wav", "replace": True, "submit": True},
+    ]
+    assert "ref" not in batch["actions"][1]
+
+    page.collections[1].rows[0].selected = True
+    assert file_panel_next_call(page, goal) is None
+
+
+def test_desktop_file_panel_receipt_overrides_unactionable_row_readback():
+    from grounder.records import Cell, Collection, Element, Page, Row
+    from grounder_tool.server.receipts import enrich_desktop_act_receipt
+    from grounder_tool.server.refs import SurfaceState, commit_page
+
+    state = SurfaceState("ax-vlc", adapter="ax", kind="desktop.window")
+    page = Page(
+        "p", "ax://vlc", "vlc", "Open Source", [880, 448], [880, 448],
+        [
+            Element(0, "button", "Open", node_id="ax100", source="ax", enabled=False),
+            Element(1, "button", "Cancel", node_id="ax101", source="ax"),
+        ],
+        collections=[
+            Collection("mac-1", "list", label="sidebar"),
+            Collection("mac-2", "list", rows=[Row("copper-signal.wav@1", cells=[Cell("items", "copper-signal.wav")])]),
+        ],
+    )
+    commit_page(state, page)
+    out = enrich_desktop_act_receipt(
+        {},
+        {"status": "settled", "normalized_action": {"op": "click"}, "record_diff": None},
+        state,
+        page,
+        "open copper-signal.wav from ~/bench-scratch/macapps/vlc-open-pause/incoming",
+    )
+    assert out["next_call"]["actions"][0] == {"op": "key", "chord": "CMD+SHIFT+G"}
+    assert out["next_call"]["actions"][1]["text"] == "~/bench-scratch/macapps/vlc-open-pause/incoming/copper-signal.wav"
