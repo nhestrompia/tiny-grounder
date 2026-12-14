@@ -193,7 +193,30 @@ def cleanup_task(task: dict[str, Any]) -> dict[str, Any]:
     # Explorer remains the Windows shell process, but folder windows are cheap to close and any
     # stray folder window is a wrong-window trap for every later explorer task.
     close_all_explorer_folder_windows()
+    reap_stale_job_processes()
     return emit(True, "cleanup requested")
+
+
+def reap_stale_job_processes(max_age_seconds: float = 900.0) -> None:
+    """Kill pythonw/python processes running job_entry.py older than max_age_seconds.
+
+    Interactive jobs are timeout-bounded (helpers < 90 s, servers one attempt); any job process
+    older than 15 minutes is a zombie whose window-less pythonw instance still consumes session
+    desktop heap and GDI handles. Accumulation of these across a long matrix run correlates with
+    the interactive session silently refusing new processes (observed in dev-r11)."""
+    if os.name != "nt":
+        return
+    ps = (
+        "$procs = Get-CimInstance Win32_Process -Filter \"Name='pythonw.exe' or Name='python.exe'\" -ErrorAction SilentlyContinue; "
+        "foreach ($p in $procs) { "
+        "  if ($p.CommandLine -match 'job_entry\\.py' -and $p.ProcessId -ne $PID) { "
+        "    try { $created = [Management.ManagementDateTimeConverter]::ToDateTime($p.CreationDate); "
+        f"      if ($created -lt (Get-Date).AddSeconds(-{int(max_age_seconds)})) {{ Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }} "
+        "    } catch {} "
+        "  } "
+        "}"
+    )
+    run_hidden(["powershell", "-NoProfile", "-Command", ps], timeout=15)
 
 
 def close_windows_by_class(class_name: str) -> None:
