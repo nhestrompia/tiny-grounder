@@ -807,6 +807,19 @@ def test_vscode_font_size_waits_for_settings_file(tmp_path) -> None:
     assert remote.vscode_editor_font_size_after_write(path, 18, timeout=0.05) == 18
 
 
+def test_stickies_clean_verification_ignores_only_blank_autocreated_notes(tmp_path, monkeypatch) -> None:
+    root = tmp_path / "Library/Containers/com.apple.Stickies/Data/Library/Stickies"
+    blank = root / "blank.rtfd"
+    blank.mkdir(parents=True)
+    (blank / "TXT.rtf").write_text(remote.rtf_document(""), encoding="utf-8")
+    monkeypatch.setattr(remote, "HOME", tmp_path)
+
+    assert not remote.stickies_nonempty_files()
+
+    (blank / "TXT.rtf").write_text(remote.rtf_document("leftover"), encoding="utf-8")
+    assert remote.stickies_nonempty_files() == [blank / "TXT.rtf"]
+
+
 def test_gui_session_ready_checks_the_ssh_users_gui_domain(monkeypatch, tmp_path) -> None:
     calls = []
 

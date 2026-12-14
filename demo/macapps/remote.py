@@ -1066,18 +1066,25 @@ def rtf_file_plaintext(path: Path) -> str:
     return proc.stdout.replace("\u2028", "\n").replace("\u2029", "\n").rstrip("\r\n")
 
 
-def stickies_exact_files(text: str) -> list[Path]:
+def stickies_plaintext_files() -> list[tuple[Path, str]]:
     root = stickies_dir()
     if not root.exists():
         return []
-    matches = []
+    out = []
     for rtf in root.glob("*.rtfd/TXT.rtf"):
         try:
-            if rtf_file_plaintext(rtf) == text:
-                matches.append(rtf)
+            out.append((rtf, rtf_file_plaintext(rtf)))
         except OSError:
             continue
-    return matches
+    return out
+
+
+def stickies_exact_files(text: str) -> list[Path]:
+    return [rtf for rtf, plaintext in stickies_plaintext_files() if plaintext == text]
+
+
+def stickies_nonempty_files() -> list[Path]:
+    return [rtf for rtf, plaintext in stickies_plaintext_files() if plaintext.strip()]
 
 
 def stickies_exact_files_after_autosave(text: str, timeout: float = 8.0) -> list[Path]:
@@ -1304,7 +1311,7 @@ def verify_clean_expanded(task: dict) -> bool | None:
     if checker == "shortcut_created":
         return task["shortcut"] not in shortcuts_list()
     if checker == "stickies_note_exact":
-        return not any(stickies_dir().glob("*.rtfd"))
+        return not stickies_nonempty_files()
     if checker == "rtf_open_append":
         path = scratch(task, folder, task["filename"])
         text = path.read_text(encoding="utf-8", errors="ignore") if path.exists() else ""
