@@ -774,6 +774,15 @@ def test_freeform_export_checker_requires_intermediate_pdf_and_visible_png(tmp_p
     assert ok
 
 
+def test_music_reset_clears_every_user_playlist(monkeypatch) -> None:
+    scripts = []
+    monkeypatch.setattr(remote, "osascript", lambda script, **kwargs: scripts.append(script) or SimpleNamespace(returncode=0, stdout="", stderr=""))
+    remote.music_delete_all_user_playlists()
+    assert len(scripts) == 1
+    assert "count of user playlists" in scripts[0]
+    assert "delete user playlist 1" in scripts[0]
+
+
 def test_gui_session_ready_checks_the_ssh_users_gui_domain(monkeypatch, tmp_path) -> None:
     calls = []
 

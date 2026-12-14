@@ -520,6 +520,25 @@ tell application "Music"
 end tell''', timeout=12)
 
 
+def music_delete_all_user_playlists() -> None:
+    osascript('''
+tell application "Music"
+ repeat 30 times
+  if (count of user playlists) is 0 then exit repeat
+  delete user playlist 1
+ end repeat
+ if (count of user playlists) is not 0 then error "user playlists could not be cleared"
+end tell''', timeout=20)
+
+
+def music_user_playlist_count() -> int:
+    proc = osascript('tell application "Music" to return count of user playlists', timeout=10)
+    try:
+        return int(proc.stdout.strip())
+    except ValueError:
+        return -1
+
+
 def reminder_count(list_name: str) -> int:
     proc = reminders_osascript(f'''
 tell application "Reminders"
@@ -1463,7 +1482,7 @@ def prepare(task: dict) -> None:
         freeform_clear_saved_boards()
         open_app("Freeform", 1.5)
     elif checker == "music_playlist":
-        music_delete_playlist(task["playlist"])
+        music_delete_all_user_playlists()
         open_music()
     elif checker == "finder_moved":
         write(scratch(task, folder, task["filename"]), task["seed_text"])
@@ -1557,7 +1576,7 @@ def verify_clean(task: dict) -> tuple[bool, str]:
             png = scratch(task, folder, task["filename"])
             ok = not png.exists() and not png.with_suffix(".pdf").exists()
         elif checker == "music_playlist":
-            ok = not music_playlist_exists(task["playlist"])
+            ok = music_user_playlist_count() == 0
         elif checker == "finder_moved":
             ok = scratch(task, folder, task["filename"]).is_file() and not scratch(task, folder, task["subfolder"], task["filename"]).exists()
         elif checker == "csv_table":
