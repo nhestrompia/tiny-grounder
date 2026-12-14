@@ -1000,6 +1000,14 @@ def stickies_remove_text(text: str) -> None:
         shutil.rmtree(rtf.parent, ignore_errors=True)
 
 
+def stickies_clear_all_notes() -> None:
+    root = stickies_dir()
+    root.mkdir(parents=True, exist_ok=True)
+    for rtfd in root.glob("*.rtfd"):
+        shutil.rmtree(rtfd, ignore_errors=True)
+    (root / ".SavedStickiesState").write_bytes(plistlib.dumps([]))
+
+
 def rtf_file_plaintext(path: Path) -> str:
     proc = run(["textutil", "-convert", "txt", "-stdout", str(path)], timeout=6)
     if proc.returncode:
@@ -1149,7 +1157,7 @@ def prepare_expanded(task: dict) -> bool:
         shortcut_delete(task["shortcut"])
         open_app("Shortcuts", 1.4)
     elif checker == "stickies_note_exact":
-        stickies_remove_text(task["text"])
+        stickies_clear_all_notes()
         open_app("Stickies", 1.2)
     elif checker == "rtf_open_append":
         write(scratch(task, folder, task["filename"]), rtf_document(task["seed_text"]))
@@ -1217,7 +1225,7 @@ def verify_clean_expanded(task: dict) -> bool | None:
     if checker == "shortcut_created":
         return task["shortcut"] not in shortcuts_list()
     if checker == "stickies_note_exact":
-        return not stickies_matching_files(task["text"])
+        return not any(stickies_dir().glob("*.rtfd"))
     if checker == "rtf_open_append":
         path = scratch(task, folder, task["filename"])
         text = path.read_text(encoding="utf-8", errors="ignore") if path.exists() else ""

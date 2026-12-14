@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import plistlib
 import re
 import shutil
 import sqlite3
@@ -736,6 +737,19 @@ def test_note_folder_delete_also_purges_recently_deleted_folder(monkeypatch) -> 
     assert len(scripts) == 1
     assert 'folder "Recently Deleted"' in scripts[0]
     assert "Orbit Ledger" in scripts[0]
+
+
+def test_stickies_clear_all_notes_removes_default_and_attempt_state(tmp_path, monkeypatch) -> None:
+    root = tmp_path / "Library/Containers/com.apple.Stickies/Data/Library/Stickies"
+    for name in ("one.rtfd", "two.rtfd"):
+        (root / name).mkdir(parents=True)
+        (root / name / "TXT.rtf").write_text("note", encoding="utf-8")
+    monkeypatch.setattr(remote, "HOME", tmp_path)
+
+    remote.stickies_clear_all_notes()
+
+    assert list(root.glob("*.rtfd")) == []
+    assert plistlib.loads((root / ".SavedStickiesState").read_bytes()) == []
 
 
 def test_gui_session_ready_checks_the_ssh_users_gui_domain(monkeypatch, tmp_path) -> None:
