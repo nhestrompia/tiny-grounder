@@ -3,7 +3,7 @@
 Date: 2026-12-13 (round 3, heldout v2)
 Branch: `t3/windows-app-benchmark`
 
-> **Round-5 status: v4 matrix running. v3 results are complete and retained as iteration-used; the v4 matrix (300 attempts, frozen tasks, no prior runs) will become the headline when complete. v1/v2 results are kept as reported with no re-runs.**
+> **Round-5 status: v4 BURNED — the matrix was launched before dev validation showed the target, so the partial v4 run (48 records, preserved in runs/windows/heldout-v4-matrix/results.jsonl) is iteration evidence, not a measurement. v4 tasks must not be reused as a future held-out set. v3 results are complete and retained as iteration-used; the v4 matrix (300 attempts, frozen tasks, no prior runs) will become the headline when complete. v1/v2 results are kept as reported with no re-runs.**
 
 ## Method
 
@@ -152,6 +152,10 @@ tiny-grounder-specific deficits, root-caused after the matrix and fixed generica
 - **Event Viewer cost disclosure**: MMC materializes pathologically large trees (every UIA call costs 5-30s); snapshots now report `surface_performance` so agents can price interaction honestly instead of grinding the whole attempt budget.
 
 Contamination note, reported honestly: 31 of 60 tiny-grounder v3 logs contained stale `check-v2-*` Explorer windows left over from pre-matrix validation, causing ambiguous-surface errors that cost extra calls. The contamination biased *against* tiny-grounder (other arms do not surface-enumerate), so v3 numbers understate tiny-grounder if anything; cleanup now sweeps CabinetWClass/ExploreWClass with WM_CLOSE after the COM quit, and v4 runs clean.
+
+## Heldout v4 — burned, no measurement
+
+The v4 task set (20 fresh tasks, frozen at `0c1fe87`, all validated positive/negative pre-freeze) was correctly constructed but the matrix was launched too early: round-4 fixes had only partial dev validation, and the first 48 records confirmed the wall-time and cost gap remained (tiny-grounder 9/10 pass but 50.0s median wall and $0.0133 median cost vs cua-driver 23.4s/$0.0105 and windows-mcp 30.5s/$0.0064 in the same window). The run was stopped by decision, the partial records are preserved as iteration evidence, and v4 is burned as a held-out set: any future measurement uses a fresh v5. The early records did confirm the round-4 fixes work as designed — simple reads reached parity (count-csv 16.1s/6 calls, newest-file 16.9s vs cua-driver ~11-15s) — isolating the remaining gap in multi-step manipulation and cross-app writes.
 
 ## Development results (round 2)
 
