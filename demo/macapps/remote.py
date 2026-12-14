@@ -1128,7 +1128,7 @@ def vscode_editor_font_size(path: Path) -> object:
     return settings.get("editor.fontSize")
 
 
-def vscode_editor_font_size_after_write(path: Path, timeout: float = 5.0, expected: object = None) -> object:
+def vscode_editor_font_size_after_write(path: Path, expected: object, timeout: float = 5.0) -> object:
     deadline = time.time() + timeout
     value = vscode_editor_font_size(path)
     while value != expected and time.time() < deadline:
