@@ -17,6 +17,7 @@ from pathlib import Path
 import sys
 import tempfile
 import time
+import shlex
 from typing import Any
 
 from demo.cli_bench import Agent, FOREIGN_NOTE, claude_command, foreign, new_launch_id, parse_agent, parse_claude, read_server_log, run_agent, server_ready_at, slug
@@ -56,7 +57,10 @@ def mcp_config(proxy_argv: list[str], vm: VMConfig) -> dict[str, Any]:
 
 def proxy_command(arm: str, task: Any, server_log: Path, vm: VMConfig) -> list[str]:
     spec = tool_spec(arm)
-    child = [str(VMSSH), "exec", *spec.launch]
+    launch = list(spec.launch)
+    if arm == "tiny-grounder" and len(launch) >= 3 and launch[:2] == ["sh", "-c"]:
+        launch[2] = launch[2] + " --goal " + shlex.quote(task.goal)
+    child = [str(VMSSH), "exec", *launch]
     argv = [
         "-m", "demo.macapps.proxy", "--log", str(server_log), "--task-id", task.id, "--goal", task.goal,
         "--arm", arm, "--max-calls", str(task.max_calls),

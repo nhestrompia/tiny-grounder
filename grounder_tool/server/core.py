@@ -26,7 +26,7 @@ from grounder_tool.server.snapshot import collection_row_previews, compact_post_
 from grounder_tool.server.snapshot_first import SnapshotOperationsMixin
 from grounder_tool.server.population_cache import StaticPopulationCache
 from grounder_tool.server.query_api import QueryOperationsMixin
-from grounder_tool.server.receipts import compact_desktop_batch_receipt, compact_desktop_error, receipt_headers
+from grounder_tool.server.receipts import compact_desktop_batch_receipt, compact_desktop_error, desktop_inline_detail_actions, receipt_headers
 from grounder_tool.server.semantic import navigation_edges, semantic_collection_names
 from grounder_tool.server.diff import diff_pages
 from grounder_tool.server.done_check import (
@@ -779,6 +779,17 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if not adapter.capabilities.get(spec["op"]):
             raise ServerError("unsupported", f"adapter {adapter.name} does not implement {spec['op']}")
         spec, node, resolution = self._resolve_action_target(state, adapter, before_page, spec, strict_refs=strict_refs)
+        if isinstance(adapter, DesktopAdapter) and spec["op"] == "type" and spec.get("submit") is True:
+            target = next((element for element in before_page.elements if element.node_id == node), None) if node else None
+            if target is None:
+                target = next((element for element in before_page.elements if element.focused and element.collection_row), None)
+            if target is not None and target.collection_row and target.role in {"textbox", "searchbox"}:
+                remaining_details = desktop_inline_detail_actions(state, before_page, target, self.session_context.goal)
+                if remaining_details:
+                    spec = dict(spec)
+                    spec["submit"] = False
+                    resolution = dict(resolution or {})
+                    resolution["submit_deferred"] = "goal-relevant inline detail fields are still empty; fill them before committing the row"
         self._validate_action_target(spec, resolution)
         self._remember_action_secrets(state, adapter, spec, resolution)
         return state, spec, before_page, adapter, node, resolution, cached_node is not None
@@ -1169,6 +1180,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             }
             if spec["op"] in {"type", "fill"} and spec.get("submit") is True:
                 data["submit"] = True
+            if resolution and resolution.get("submit_deferred"):
+                data["submit_deferred"] = resolution["submit_deferred"]
             if spec["op"] == "key" and spec.get("chord"):
                 data["chord"] = spec.get("chord")
             if step.get("deferred_extract"):
@@ -1180,6 +1193,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             self._add_outcome_receipts(data, outcome, spec, node)
             return self._envelope(surface, state.revision, "act", data)
         data = self._act_receipt(state, adapter, spec, node, before_page, page, outcome, surface_closed)
+        if resolution and resolution.get("submit_deferred"):
+            data["submit_deferred"] = resolution["submit_deferred"]
         if resolution and resolution.get("re_resolved"):
             data["resolution"] = {
                 "re_resolved": True,

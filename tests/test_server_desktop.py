@@ -1014,6 +1014,42 @@ def test_desktop_inline_finish_batch_includes_goal_relevant_details_before_enter
     assert "optional_detail_steps" not in out
 
 
+def test_desktop_inline_submit_is_deferred_while_goal_detail_fields_remain():
+    from grounder.records import Element, Page
+    from grounder_tool.server.binder import GoalContext
+
+    page = Page(
+        "ax-inline", "ax://test", "test", "Test", [800, 600], [800, 600],
+        [
+            Element(0, "textbox", "", node_id="ax10", collection_row=True, focused=True, value=""),
+            Element(1, "textbox", "Add Date", node_id="ax11", collection_row=True, value=""),
+        ],
+    )
+    calls = []
+
+    def fake_action(**kwargs):
+        calls.append(kwargs)
+        return {"ok": True, "method": "keyboard"}
+
+    adapter = AXAdapter(
+        opener=lambda app: None,
+        dumper=lambda **kwargs: page,
+        action_runner=fake_action,
+        open_timeout=0.1,
+    )
+    core = GrounderCore(adapter, session_context=GoalContext(goal="add a reminder with a due date"))
+    opened = compat_v1.open_target(core, {"app": "Test"})
+    surface = opened["surface"]
+    revision = opened["revision"]
+    ref = f"{surface}:r{revision}:ax10"
+
+    out = core.act({"op": "type", "ref": ref, "text": "Water herbs", "replace": True, "submit": True})
+
+    assert calls[0]["action"].get("submit") is False
+    assert "submit_deferred" in out["data"]
+    core.close()
+
+
 def test_desktop_row_property_goal_points_to_context_menu_after_inline_details():
     from grounder.records import Element, Page
     from grounder_tool.server.receipts import enrich_desktop_act_receipt

@@ -209,7 +209,9 @@ def test_proxy_command_is_uniform_and_logs_done_budget(tmp_path) -> None:
     assert a[4:8] == b[4:8]
     assert "--" in a and "--" in b
     assert "grounder_tool.server.mcp_app" in a[-1]
+    assert " --goal " in a[-1] and task.goal in a[-1]
     assert "cua-driver" in b[-1]
+    assert "--goal" not in b[-1]
 
 
 def test_prompt_is_arm_neutral() -> None:
