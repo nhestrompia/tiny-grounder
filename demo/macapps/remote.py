@@ -891,15 +891,16 @@ def libreoffice_clear_benchmark_recovery() -> None:
             pass
 
 
-def odf_write_blank(path: Path, mimetype: str, spreadsheet: bool = False) -> None:
+def odf_write_blank(path: Path, mimetype: str, spreadsheet: bool = False, text: str = "") -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     office_ns = "urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+    paragraphs = "".join(f'<text:p text:style-name="Standard">{html.escape(line)}</text:p>' for line in text.splitlines()) or '<text:p text:style-name="Standard"/>'
     body = (
         '<office:body><office:spreadsheet><table:table table:name="Sheet1">'
         '<table:table-row><table:table-cell office:value-type="string"><text:p/></table:table-cell></table:table-row>'
         '</table:table></office:spreadsheet></office:body>'
         if spreadsheet else
-        '<office:body><office:text><text:p text:style-name="Standard"/></office:text></office:body>'
+        '<office:body><office:text>' + paragraphs + '</office:text></office:body>'
     )
     content = (
         '<?xml version="1.0" encoding="UTF-8"?>'
@@ -1301,6 +1302,134 @@ def csv_exact_rows(path: Path, rows: list[list[str]]) -> bool:
     return csv_rows(path) == [[str(cell) for cell in row] for row in rows]
 
 
+def quicktime_document_rows() -> list[tuple[str, str, float]]:
+    """(name, posix file, current time) for each open QuickTime Player document."""
+    proc = osascript('''
+tell application "QuickTime Player"
+ if not running then return ""
+ if (count of documents) is 0 then return ""
+ set rows to ""
+ repeat with docRef in documents
+  set docName to name of docRef
+  set docPath to ""
+  try
+   set docPath to POSIX path of (file of docRef as alias)
+  end try
+  set docTime to current time of docRef
+  set rows to rows & docName & tab & docPath & tab & docTime & linefeed
+ end repeat
+ return rows
+end tell''', timeout=10)
+    rows: list[tuple[str, str, float]] = []
+    if proc.returncode != 0:
+        return rows
+    for line in proc.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 3:
+            continue
+        try:
+            rows.append((parts[0], parts[1], float(parts[2])))
+        except ValueError:
+            continue
+    return rows
+
+
+def quicktime_media_evidence(path: Path) -> dict:
+    target = str(path)
+    name = path.name
+    first = quicktime_document_rows()
+    time.sleep(1.1)
+    second = quicktime_document_rows()
+    evidence: dict = {"opened": False, "playing": False, "current_time": 0.0, "documents": len(second)}
+    for row_name, row_path, row_time in second:
+        if row_path.rstrip("/") != target and row_name != name:
+            continue
+        evidence["opened"] = True
+        prior = next((prior_row for prior_row in first if prior_row[0] == row_name), None)
+        if prior is not None and row_time > prior[2] + 0.05:
+            evidence["playing"] = True
+        evidence["current_time"] = row_time
+    return evidence
+
+
+def quicktime_media_evidence_after_pause(path: Path, timeout: float = 4.0) -> dict:
+    deadline = time.time() + timeout
+    evidence = quicktime_media_evidence(path)
+    while not (evidence.get("opened") and not evidence.get("playing") and evidence.get("current_time", 0.0) >= 1.0) and time.time() < deadline:
+        time.sleep(0.25)
+        evidence = quicktime_media_evidence(path)
+    return evidence
+
+
+def note_plaintexts_all() -> list[str]:
+    proc = osascript('''
+tell application "Notes"
+ tell folder "Notes"
+  set out to ""
+  repeat with noteRef in notes
+   set out to out & (plaintext of noteRef) & (character id 30)
+  end repeat
+  return out
+ end tell
+end tell''', timeout=15)
+    if proc.returncode != 0:
+        return []
+    separator = chr(30)
+    return [chunk.strip("\n") for chunk in proc.stdout.split(separator) if chunk.strip()]
+
+
+def notes_delete_containing(fragment: str) -> None:
+    osascript(f'''
+tell application "Notes"
+ tell folder "Notes"
+  repeat 20 times
+   set matches to notes whose plaintext contains {quote_script(fragment)}
+   if (count of matches) is 0 then exit repeat
+   delete item 1 of matches
+  end repeat
+ end tell
+end tell''', timeout=15)
+
+
+def reminder_create(list_name: str, reminder_name: str) -> None:
+    reminders_osascript(f'''
+tell application "Reminders"
+ tell list {quote_script(list_name)}
+  make new reminder with properties {{name:{quote_script(reminder_name)}}}
+ end tell
+end tell''', timeout=10, check=True)
+
+
+def calendar_create_event(calendar_name: str, title: str, hour: int) -> None:
+    osascript(f'''
+tell application "Calendar"
+ tell calendar {quote_script(calendar_name)}
+  set startDate to (current date) + (1 * days)
+  set hours of startDate to {int(hour)}
+  set minutes of startDate to 0
+  set seconds of startDate to 0
+  make new event with properties {{summary:{quote_script(title)}, start date:startDate, end date:startDate + 3600}}
+ end tell
+end tell''', timeout=10, check=True)
+
+
+def file_user_tags(path: Path) -> list[str]:
+    proc = subprocess.run(["/usr/bin/xattr", "-px", "com.apple.metadata:_kMDItemUserTags", str(path)],
+                          capture_output=True, text=True, timeout=5)
+    if proc.returncode != 0:
+        return []
+    hex_text = "".join(proc.stdout.split())
+    try:
+        values = plistlib.loads(bytes.fromhex(hex_text))
+    except (ValueError, TypeError):
+        return []
+    out = []
+    for value in values if isinstance(values, list) else []:
+        if isinstance(value, str):
+            out.append(value.split("\n")[0])
+    return out
+
+
 def prepare_expanded(task: dict) -> bool:
     checker = task["checker"]
     folder = task.get("folder", "")
@@ -1418,6 +1547,82 @@ def prepare_expanded(task: dict) -> bool:
         vlc_clear_recent_media()
         run(["/usr/bin/open", str(HOME / "Applications/VLC.app")], timeout=5, check=True)
         time.sleep(1.6)
+    elif checker == "vlc_media_paused_occluded":
+        write_wav_tone(scratch(task, folder, task["subfolder"], task["filename"]), seconds=600.0)
+        vlc_prepare_first_run()
+        vlc_clear_recent_media()
+        run(["/usr/bin/open", str(HOME / "Applications/VLC.app")], timeout=5, check=True)
+        time.sleep(1.6)
+        cover = scratch(task, folder, task["cover"])
+        cover.mkdir(parents=True, exist_ok=True)
+        write(cover / "cover-note.txt", "Invented covering window content.\n")
+        open_path(cover, 1.0)
+        osascript('tell application "Finder" to set bounds of front window to {40, 40, 1240, 860}', timeout=5)
+        time.sleep(0.4)
+    elif checker == "quicktime_media_paused":
+        write_wav_tone(scratch(task, folder, task["filename"]), seconds=600.0)
+        open_app("QuickTime Player", 1.4)
+    elif checker == "png_exported_copy":
+        write_orientation_png(scratch(task, folder, task["filename"]), width=640, height=420)
+        open_path(scratch(task, folder, task["filename"]), 1.2)
+    elif checker == "notes_exact_replacement":
+        notes_delete_containing(task["seed"].splitlines()[0])
+        notes_delete_containing(task["text"].splitlines()[0])
+        note_delete_recently_deleted(task["text"].splitlines()[0])
+        note_create(task["note"], task["seed"])
+        open_app("Notes", 1.2)
+    elif checker == "finder_moved_two":
+        source = scratch(task, folder, task["source"])
+        destination = scratch(task, folder, task["destination"])
+        source.mkdir(parents=True, exist_ok=True)
+        destination.mkdir(parents=True, exist_ok=True)
+        for name in task["files"]:
+            write(source / name, task["seed_text"])
+        open_path(source, 0.9)
+        open_path(destination, 1.0)
+    elif checker == "finder_tagged":
+        write(scratch(task, folder, task["filename"]), task["seed_text"])
+        open_path(scratch(task, folder), 1.2)
+    elif checker == "text_plain_exact":
+        write(scratch(task, folder, task["filename"]), rtf_document(task["seed_text"]))
+        open_path(scratch(task, folder, task["filename"]), 1.2)
+    elif checker == "png_flipped_vertical":
+        write_orientation_png(scratch(task, folder, task["filename"]), width=640, height=420)
+        open_path(scratch(task, folder, task["filename"]), 1.2)
+    elif checker == "odf_exact_text_opened":
+        libreoffice_clear_benchmark_recovery()
+        odf_write_blank(scratch(task, folder, task["filename"]), "application/vnd.oasis.opendocument.text", text=task["seed_text"])
+        open_app("LibreOffice", 1.8)
+    elif checker == "accent_color":
+        defaults_delete("-g", "AppleAccentColor", global_domain=True)
+        subprocess.run(["/usr/bin/open", "x-apple.systempreferences:com.apple.Appearance-Settings.extension"], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1.2)
+    elif checker == "reminder_completed":
+        reminder_reset(task["list"])
+        reminder_delete_everywhere(task["reminder"])
+        reminder_create_list(task["list"])
+        reminder_create(task["list"], task["reminder"])
+        open_app("Reminders", 1.2)
+        reminders_osascript(f'tell application "Reminders" to show list {quote_script(task["list"])}', timeout=6)
+        time.sleep(0.5)
+    elif checker == "calendar_event_absent":
+        calendar_clear_ui_selection()
+        calendar_ensure(task["calendar"])
+        calendar_delete_events(task["calendar"])
+        calendar_delete_event_title(str(task.get("event", "")))
+        calendar_set_default(task["calendar"])
+        calendar_create_event(task["calendar"], task["event"], int(task["hour"]))
+        quit_app("Calendar")
+        open_app("Calendar", 1.2)
+        osascript('tell application "Calendar" to view calendar at ((current date) + (1 * days))', timeout=6)
+        time.sleep(0.5)
+    elif checker == "finder_trashed":
+        (HOME / ".Trash" / task["filename"]).unlink(missing_ok=True)
+        write(scratch(task, folder, task["filename"]), task["seed_text"])
+        open_path(scratch(task, folder), 1.2)
+    elif checker == "vscode_theme":
+        open_vscode_scratch(scratch(task, folder))
     else:
         return False
     return True
@@ -1499,6 +1704,79 @@ def verify_clean_expanded(task: dict) -> bool | None:
     if checker == "vlc_media_paused":
         target = scratch(task, folder, task["subfolder"], task["filename"])
         return target.is_file() and not vlc_open_file_evidence(target)["opened"]
+    if checker == "vlc_media_paused_occluded":
+        target = scratch(task, folder, task["subfolder"], task["filename"])
+        return target.is_file() and not vlc_open_file_evidence(target)["opened"]
+    if checker == "quicktime_media_paused":
+        target = scratch(task, folder, task["filename"])
+        return target.is_file() and not quicktime_media_evidence(target)["opened"]
+    if checker == "png_exported_copy":
+        return scratch(task, folder, task["filename"]).is_file() and not scratch(task, folder, task["exported"]).exists()
+    if checker == "notes_exact_replacement":
+        expected_seed = task["note"] + "\n" + task["seed"]
+        plaintexts = note_plaintexts_all()
+        return expected_seed in plaintexts and task["text"] not in plaintexts
+    if checker == "finder_moved_two":
+        return (
+            all(scratch(task, folder, task["source"], name).is_file() for name in task["files"])
+            and all(not scratch(task, folder, task["destination"], name).exists() for name in task["files"])
+        )
+    if checker == "finder_tagged":
+        target = scratch(task, folder, task["filename"])
+        return target.is_file() and task["tag"] not in file_user_tags(target)
+    if checker == "text_plain_exact":
+        target = scratch(task, folder, task["filename"])
+        text = target.read_text(encoding="utf-8", errors="ignore") if target.exists() else ""
+        return target.is_file() and text.startswith("{\\rtf") and task["seed_text"] in text
+    if checker == "png_flipped_vertical":
+        path = scratch(task, folder, task["filename"])
+        counts = png_corner_dark_counts(path)
+        return png_dimensions(path) == (640, 420) and counts.get("top_left", 0) >= 500 and counts.get("bottom_left", 1) == 0
+    if checker == "odf_exact_text_opened":
+        path = scratch(task, folder, task["filename"])
+        return path.is_file() and odf_text(path) == task["seed_text"]
+    if checker == "accent_color":
+        return defaults_read("-g", "AppleAccentColor", global_domain=True) != task["accent_value"]
+    if checker == "reminder_completed":
+        proc = reminders_osascript(f'''
+tell application "Reminders"
+ if not (exists list {quote_script(task["list"])}) then return "missing"
+ tell list {quote_script(task["list"])}
+  set matches to reminders whose name is {quote_script(task["reminder"])}
+  if (count of matches) is not 1 then return "missing"
+  if completed of item 1 of matches then return "completed"
+  return "open"
+ end tell
+end tell''', timeout=15)
+        return proc.stdout.strip() == "open"
+    if checker == "calendar_event_absent":
+        proc = osascript(f'''
+tell application "Calendar"
+ if not (exists calendar {quote_script(task["calendar"])}) then return "missing"
+ tell calendar {quote_script(task["calendar"])}
+  return count of (events whose summary is {quote_script(task["event"])})
+ end tell
+end tell''', timeout=15)
+        try:
+            return int(proc.stdout.strip() or "0") == 1
+        except ValueError:
+            return False
+    if checker == "finder_trashed":
+        return scratch(task, folder, task["filename"]).is_file() and not (HOME / ".Trash" / task["filename"]).exists()
+    if checker == "vscode_theme":
+        paths = [
+            scratch(task, folder, "user-data", "User", "settings.json"),
+            scratch(task, folder, "workspace", ".vscode", "settings.json"),
+        ]
+        for path in paths:
+            if not path.exists():
+                continue
+            try:
+                if json.loads(path.read_text(encoding="utf-8")).get("workbench.colorTheme") == task["theme"]:
+                    return False
+            except json.JSONDecodeError:
+                continue
+        return True
     return None
 
 
@@ -1686,6 +1964,127 @@ end tell''', timeout=15)
         details.update(evidence)
         ok = bool(evidence["opened"] and not evidence["playing"] and evidence.get("current_time", 0.0) >= 1.0)
         return ok, "VLC has the nested audio file loaded and paused after playback started" if ok else "nested audio file is not loaded and paused after playback in VLC", details
+    if checker == "vlc_media_paused_occluded":
+        evidence = vlc_open_file_evidence_after_pause(scratch(task, folder, task["subfolder"], task["filename"]))
+        details.update(evidence)
+        ok = bool(evidence["opened"] and not evidence["playing"] and evidence.get("current_time", 0.0) >= 1.0)
+        return ok, "VLC has the nested audio file loaded and paused after playback started" if ok else "nested audio file is not loaded and paused after playback in VLC", details
+    if checker == "quicktime_media_paused":
+        evidence = quicktime_media_evidence_after_pause(scratch(task, folder, task["filename"]))
+        details.update(evidence)
+        ok = bool(evidence["opened"] and not evidence["playing"] and evidence.get("current_time", 0.0) >= 1.0)
+        return ok, "QuickTime Player has the audio file loaded and paused after playback started" if ok else "audio file is not loaded and paused after playback in QuickTime Player", details
+    if checker == "png_exported_copy":
+        original = scratch(task, folder, task["filename"])
+        exported = scratch(task, folder, task["exported"])
+        dims = png_dimensions(exported)
+        counts = png_corner_dark_counts(exported) if exported.exists() else {}
+        details.update(original_exists=original.exists(), exported_exists=exported.exists(), dimensions=dims, corner_dark_counts=counts)
+        wrong = max(counts.get("top_right", 0), counts.get("bottom_left", 0), counts.get("bottom_right", 0))
+        ok = exported.is_file() and dims == (640, 420) and counts.get("top_left", 0) >= 500 and wrong <= 100
+        return ok, "exported PNG copy exists with the original dimensions and orientation" if ok else "exported PNG copy missing or not a faithful copy", details
+    if checker == "notes_exact_replacement":
+        plaintexts = note_plaintexts_all()
+        matches = [text for text in plaintexts if text == task["text"]]
+        details.update(matching_notes=len(matches), total_notes=len(plaintexts))
+        ok = len(matches) == 1
+        return ok, "exactly one note's entire content is the exact replacement" if ok else "exact replacement note missing or duplicated", details
+    if checker == "finder_moved_two":
+        missing = []
+        for name in task["files"]:
+            dst = scratch(task, folder, task["destination"], name)
+            src = scratch(task, folder, task["source"], name)
+            details[f"{name}_in_destination"] = dst.exists()
+            details[f"{name}_in_source"] = src.exists()
+            if not dst.is_file() or src.exists() or dst.read_text(encoding="utf-8", errors="ignore") != task["seed_text"]:
+                missing.append(name)
+        ok = not missing
+        return ok, "both files moved between the two Finder windows" if ok else f"files not moved correctly: {','.join(missing) or 'content mismatch'}", details
+    if checker == "finder_tagged":
+        target = scratch(task, folder, task["filename"])
+        tags = file_user_tags(target)
+        details["tags"] = tags
+        ok = target.is_file() and task["tag"] in tags
+        return ok, "file carries the requested tag" if ok else "requested tag missing from file", details
+    if checker == "text_plain_exact":
+        target = scratch(task, folder, task["filename"])
+        raw = target.read_bytes() if target.exists() else b""
+        text = raw.decode("utf-8", errors="ignore")
+        details.update(file_exists=target.exists(), starts_rtf=raw.startswith(b"{\\rtf"), text_len=len(text))
+        ok = target.is_file() and not raw.startswith(b"{\\rtf") and text.strip("\n") == task["seed_text"]
+        return ok, "document is saved as plain text with the sentence intact" if ok else "document is not plain text or content mismatch", details
+    if checker == "png_flipped_vertical":
+        path = scratch(task, folder, task["filename"])
+        dims = png_dimensions(path)
+        counts = png_corner_dark_counts(path)
+        details["dimensions"] = dims
+        details["corner_dark_counts"] = counts
+        wrong_or_missing = max(counts.get("top_left", 0), counts.get("top_right", 0), counts.get("bottom_right", 0))
+        ok = dims == (640, 420) and counts.get("bottom_left", 0) >= 500 and wrong_or_missing <= 100
+        return ok, f"PNG dimensions are {dims}, vertical-flip-marker corners {counts}", details
+    if checker == "odf_exact_text_opened":
+        path = scratch(task, folder, task["filename"])
+        text = odf_text(path)
+        details.update(file_exists=path.exists(), text_len=len(text))
+        ok = path.is_file() and text == task["text"]
+        return ok, "opened ODT contains exactly the requested replacement text" if ok else "ODT exact replacement text mismatch", details
+    if checker == "accent_color":
+        value = defaults_read("-g", "AppleAccentColor", global_domain=True)
+        details["AppleAccentColor"] = value
+        ok = value == task["accent_value"]
+        return ok, f"accent color value is {value!r}", details
+    if checker == "reminder_completed":
+        proc = reminders_osascript(f'''
+tell application "Reminders"
+ if not (exists list {quote_script(task["list"])}) then return "missing-list"
+ tell list {quote_script(task["list"])}
+  set matches to reminders whose name is {quote_script(task["reminder"])}
+  if (count of matches) is 0 then return "missing-reminder"
+  if (count of matches) is not 1 then return "duplicate-reminder"
+  if completed of item 1 of matches then return "ok"
+  return "still-open"
+ end tell
+end tell''', timeout=15)
+        state = proc.stdout.strip()
+        return state == "ok", f"reminder state: {state or proc.stderr.strip()}", details
+    if checker == "calendar_event_absent":
+        proc = osascript(f'''
+tell application "Calendar"
+ if not (exists calendar {quote_script(task["calendar"])}) then return "missing"
+ tell calendar {quote_script(task["calendar"])}
+  return count of (events whose summary is {quote_script(task["event"])})
+ end tell
+end tell''', timeout=15)
+        details["matching_events"] = proc.stdout.strip()
+        try:
+            count = int(proc.stdout.strip() or "-1")
+        except ValueError:
+            count = -1
+        ok = count == 0
+        return ok, "seeded event is deleted" if ok else f"seeded event still present or duplicated (count {count})", details
+    if checker == "finder_trashed":
+        original = scratch(task, folder, task["filename"])
+        trashed = HOME / ".Trash" / task["filename"]
+        details.update(in_folder=original.exists(), in_trash=trashed.exists())
+        content_ok = trashed.is_file() and trashed.read_text(encoding="utf-8", errors="ignore") == task["seed_text"]
+        ok = not original.exists() and content_ok
+        return ok, "file moved to the Trash" if ok else "file was not moved to the Trash", details
+    if checker == "vscode_theme":
+        paths = [
+            scratch(task, folder, "user-data", "User", "settings.json"),
+            scratch(task, folder, "workspace", ".vscode", "settings.json"),
+        ]
+        found = []
+        for path in paths:
+            if not path.exists():
+                continue
+            try:
+                found.append(json.loads(path.read_text(encoding="utf-8")).get("workbench.colorTheme"))
+            except json.JSONDecodeError:
+                continue
+        details["theme_values"] = found
+        ok = task["theme"] in found
+        return ok, "color theme is set in VS Code settings" if ok else "requested color theme missing from VS Code settings", details
     return None
 
 

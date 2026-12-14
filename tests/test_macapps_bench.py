@@ -35,14 +35,14 @@ def block_unmocked_macos_osascript(monkeypatch):
 
 def test_task_loading_split_and_unavailable() -> None:
     tasks = load_tasks()
-    assert len(tasks) == 43
-    assert [task.n for task in tasks] == list(range(1, 44))
+    assert len(tasks) == 59
+    assert [task.n for task in tasks] == list(range(1, 60))
     assert sum(task.split == "dev" for task in tasks) == 27
-    assert sum(task.split == "held-out" for task in tasks) == 16
+    assert sum(task.split == "held-out" for task in tasks) == 32
     new_tasks = tasks[18:]
-    assert len(new_tasks) == 25
+    assert len(new_tasks) == 41
     assert sum(task.split == "dev" for task in new_tasks) == 15
-    assert sum(task.split == "held-out" for task in new_tasks) == 10
+    assert sum(task.split == "held-out" for task in new_tasks) == 26
     assert all(task.raw.get("toolkit") and task.raw.get("pattern") for task in tasks)
     assert [task.id for task in tasks if not task.available] == ["numbers-table-csv"]
     assert tasks[11].skip_reason
@@ -1075,3 +1075,27 @@ def test_gui_session_ready_checks_the_ssh_users_gui_domain(monkeypatch, tmp_path
 
     monkeypatch.setattr(vm_module, "run_vm", lambda *args, **kwargs: SimpleNamespace(returncode=125))
     assert not vm_module.gui_session_ready(vm)
+
+
+def test_heldout_v2_tasks_have_harness_support() -> None:
+    tasks = load_tasks()
+    v2 = [task for task in tasks if 44 <= task.n <= 59]
+    assert len(v2) == 16
+    assert all(task.held_out for task in v2)
+    assert len({task.id for task in v2}) == 16
+    source = Path(remote.__file__).read_text(encoding="utf-8")
+    for task in v2:
+        checker = task.raw["checker"]
+        assert checker in source, f"{task.id}: checker {checker} missing from remote.py"
+    referenced_apps = {task.app for task in v2}
+    assert "QuickTime Player" in referenced_apps
+
+
+def test_heldout_v2_ids_distinct_from_dev_and_v1() -> None:
+    tasks = load_tasks()
+    dev_ids = {task.id for task in tasks if task.split == "dev"}
+    v1_ids = {task.id for task in tasks if task.held_out and task.n < 44}
+    v2_ids = {task.id for task in tasks if 44 <= task.n <= 59}
+    assert not dev_ids & v2_ids
+    assert not v1_ids & v2_ids
+    assert len(v1_ids) == 16
