@@ -777,20 +777,49 @@ def _send_key_sequence(target: Any, sequence: str, *, pause: float = 0.005, vk_p
             time.sleep(pause)
 
 
+def _emergency_mouse_release() -> None:
+    """Best-effort global left-button release for an abandoned drag worker.
+
+    A drag interrupted mid-path leaves the primary button logically pressed; every drag-aware shell
+    then sits in its modal drag loop and even read-only UIA extractions into it hang — the exact
+    serialized-wedge pattern observed live. Releasing costs nothing when the button is already up.
+    """
+    try:
+        import ctypes
+
+        class MOUSEINPUT(ctypes.Structure):
+            _fields_ = [("dx", ctypes.c_long), ("dy", ctypes.c_long), ("mouseData", ctypes.c_ulong),
+                        ("dwFlags", ctypes.c_ulong), ("time", ctypes.c_ulong), ("dwExtraInfo", ctypes.c_ulonglong)]
+
+        class INPUT(ctypes.Structure):
+            _fields_ = [("type", ctypes.c_ulong), ("mi", MOUSEINPUT)]
+
+        release = INPUT(type=0, mi=MOUSEINPUT(0, 0, 0, 0x0004, 0, 0))  # MOUSEEVENTF_LEFTUP
+        ctypes.windll.user32.SendInput(1, ctypes.byref(release), ctypes.sizeof(release))
+    except Exception:
+        pass
+
+
 def _perform_uia_drag(control: Any, target_control: Any | None = None, target_point: tuple[int, int] | None = None) -> dict[str, Any]:
-    """Drag one validated element onto a validated element or screenshot point using real mouse movement."""
+    """Drag one validated element onto a validated element or screenshot point using real mouse movement.
+
+    The drag runs through the disposable-worker guard: a provider or shell that never returns must not
+    wedge every later call on the session, and an abandoned attempt gets a global button release so the
+    desktop is not left inside a modal drag loop.
+    """
     source = _control_center(control)
     target = _control_center(target_control) if target_control is not None else target_point
     if source is None or target is None:
         raise AdapterError("invalid_bounds", "the drag source or target did not produce a visible frame")
-    try:
-        control.drag_mouse_input(dst=target, absolute=True)
-        return {"method": "SendInput element drag"}
-    except AttributeError:
-        pass
-    except Exception as exc:
-        raise AdapterError("action_failed", str(exc)) from exc
-    try:
+
+    def attempt() -> dict[str, Any]:
+        try:
+            control.drag_mouse_input(dst=target, absolute=True)
+            return {"method": "SendInput element drag"}
+        except AttributeError:
+            pass
+        except Exception as exc:
+            raise AdapterError("action_failed", str(exc)) from exc
         from pywinauto import mouse
 
         mouse.press(coords=source)
@@ -802,8 +831,35 @@ def _perform_uia_drag(control: Any, target_control: Any | None = None, target_po
             time.sleep(0.025)
         mouse.release(coords=target)
         return {"method": "SendInput element drag"}
-    except Exception as exc:
-        raise AdapterError("action_failed", str(exc)) from exc
+
+    outcome: dict[str, Any] = {}
+    finished = threading.Event()
+
+    def worker() -> None:
+        try:
+            try:
+                import pythoncom
+
+                pythoncom.CoInitializeEx(pythoncom.COINIT_MULTITHREADED)
+            except Exception:
+                pass
+            outcome["result"] = attempt()
+        except Exception as exc:
+            outcome["error"] = exc
+        finally:
+            finished.set()
+
+    thread = threading.Thread(target=worker, name="grounder-uia-drag", daemon=True)
+    thread.start()
+    if finished.wait(4.0):
+        error = outcome.get("error")
+        if error is not None:
+            if isinstance(error, AdapterError):
+                raise error
+            raise AdapterError("action_failed", str(error)) from error
+        return outcome.get("result") or {"method": "SendInput element drag"}
+    _emergency_mouse_release()
+    raise AdapterError("timeout", "the drag did not complete within 4s; the mouse button was released and the target application may not have accepted the drop")
 
 
 def _type_keys_literal(text: str) -> str:

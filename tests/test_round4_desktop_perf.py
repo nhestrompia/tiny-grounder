@@ -260,3 +260,35 @@ def test_refless_batch_defers_intermediate_extractions():
         assert adapter.extract_calls - baseline == 1, f"expected 1 extraction, saw {adapter.extract_calls - baseline}"
     finally:
         core.close()
+
+
+def test_drag_timeout_releases_mouse_and_raises():
+    import threading as _threading
+
+    from grounder_tool.server import uia as server_uia
+
+    class HangingControl:
+        def drag_mouse_input(self, dst=None, absolute=True):
+            _threading.Event().wait(30)
+
+        def element_info(self):
+            return None
+
+    control = HangingControl()
+    monkeypatch_target = server_uia._control_center
+    # source/target frames must resolve; patch center lookup
+    original = server_uia._control_center
+    server_uia._control_center = lambda c: (100, 100) if c is control else (200, 200)
+    releases = []
+    original_release = server_uia._emergency_mouse_release
+    server_uia._emergency_mouse_release = lambda: releases.append(True)
+    try:
+        import pytest as _pytest
+
+        with _pytest.raises(Exception) as excinfo:
+            server_uia._perform_uia_drag(control, target_control=object())
+        assert "timeout" in str(excinfo.value).lower() or "drag" in str(excinfo.value).lower()
+        assert releases, "the abandoned drag must release the mouse button"
+    finally:
+        server_uia._control_center = original
+        server_uia._emergency_mouse_release = original_release
