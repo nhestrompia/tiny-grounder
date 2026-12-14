@@ -155,7 +155,7 @@ class SnapshotOperationsMixin:
             for item in self._sync_surfaces()
         ]
 
-    def _resolve_surface(self, surface: str | None = None) -> SurfaceState:
+    def _resolve_surface(self, surface: str | None = None, *, attach_frontmost: bool = False) -> SurfaceState:
         surfaces = self._sync_surfaces()
         value = str(surface or "").strip()
         if value and value not in {"current", "active"}:
@@ -176,13 +176,18 @@ class SnapshotOperationsMixin:
             raise ServerError("ambiguous_surface", "multiple active surfaces are open; pass surface or use a URL", {"surfaces": self._surface_choices()})
         if surfaces:
             raise ServerError("ambiguous_surface", "the active surface is ambiguous; pass surface or use a URL", {"surfaces": self._surface_choices()})
+        if len(self.adapters) == 1:
+            adapter = next(iter(self.adapters.values()))
+            open_frontmost = getattr(adapter, "open_frontmost", None)
+            if attach_frontmost and isinstance(adapter, DesktopAdapter) and callable(open_frontmost):
+                return self._state(open_frontmost())
         raise ServerError("unknown_surface", "no surfaces are open; call open first")
 
     # ---- snapshot --------------------------------------------------------------------
 
     def snapshot(self, surface: str | None = None, text: str | None = None, root: str | None = None, budget: int = DEFAULT_SNAPSHOT_BUDGET) -> dict[str, Any]:
         def impl():
-            state = self._resolve_surface(surface)
+            state = self._resolve_surface(surface, attach_frontmost=True)
             page = self._extract(state)
             adapter = self._adapter(state)
             effective_budget = budget

@@ -60,6 +60,33 @@ def test_ax_adapter_opens_app_and_core_extracts_shared_records():
     core.close()
 
 
+def test_desktop_snapshot_attaches_to_frontmost_app_when_no_surface_exists():
+    page = fixture_page()
+
+    class Helper:
+        def run(self, target, binary=AXDUMP, timeout=30.0):
+            assert target == ["--frontmost", "--activate-only"]
+            return {"name": "Finder", "pid": 4321, "frontmost": True}
+
+        def close(self):
+            pass
+
+    def fake_dump(**kwargs):
+        assert kwargs == {"pid": 4321}
+        return page
+
+    adapter = AXAdapter(dumper=fake_dump, open_timeout=0.1)
+    adapter._helper = Helper()
+    core = GrounderCore(adapter)
+
+    snap = core.snapshot()
+
+    assert "error" not in snap, snap
+    assert snap["surface"].startswith("ax-finder")
+    assert snap["data"]["surface"]["title"] == page.title
+    core.close()
+
+
 def test_ax_adapter_dispatches_native_action_with_expected_identity():
     calls = []
 

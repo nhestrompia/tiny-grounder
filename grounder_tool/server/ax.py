@@ -247,6 +247,17 @@ class AXAdapter(DesktopAdapter):
             raise AdapterError("invalid_argument", "register_process requires a positive pid, app and exact window title")
         return self._register(app.strip(), window_title.strip(), pid)
 
+    def open_frontmost(self) -> str:
+        try:
+            result = self._helper.run(["--frontmost", "--activate-only"], binary=self.axdump_binary, timeout=2.0)
+        except AxdumpError as exc:
+            raise _error_from_axdump(exc) from exc
+        app = str(result.get("name") or "").strip()
+        pid = int(result.get("pid") or 0)
+        if not app or pid <= 0:
+            raise AdapterError("open_failed", "no frontmost application is observable")
+        return self._register(app, pid=pid)
+
     def open_target(self, kind: str, target: str, disposition: str = "current") -> str:
         if kind == "surface":
             if target not in self._surfaces:
