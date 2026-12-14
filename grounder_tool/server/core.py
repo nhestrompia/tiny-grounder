@@ -414,7 +414,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             ref_revision = None
         if surface and ref_surface and str(surface) != ref_surface:
             raise ServerError("wrong_surface", f"reference {ref!r} belongs to {ref_surface}, not {surface}")
-        state = self._resolve_surface(surface or ref_surface)
+        state = self._resolve_surface(surface or ref_surface, attach_frontmost=True)
         adapter = self._adapter(state)
         if not adapter.capabilities.get(capability):
             raise ServerError("unsupported", f"adapter {adapter.name} does not implement {capability}")
