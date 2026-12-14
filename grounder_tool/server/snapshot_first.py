@@ -199,6 +199,7 @@ class SnapshotOperationsMixin:
                             "surface": canonical,
                             "title": str(info.get("title") or ""),
                             **({"active": True} if info.get("active") else {}),
+                            **({"path": str(info["path"])} if info.get("path") else {}),
                         })
                     if len(windows) > 1:
                         data["windows"] = sorted(windows[:12], key=lambda item: (not item.get("active"), str(item.get("title") or "").casefold()))

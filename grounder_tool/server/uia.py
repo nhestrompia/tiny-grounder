@@ -1417,6 +1417,32 @@ def augment_explorer_shell_item_names(root: dict[str, Any], items: list[tuple[st
     return changed
 
 
+def shell_folder_paths_by_hwnd() -> dict[int, str]:
+    """Map every shell-hosted window (Explorer and common file dialogs) to its displayed folder path.
+
+    One COM enumeration serves all windows; virtual locations are absent from the map. Agents cannot
+    otherwise learn absolute paths from a GUI desktop — titles show leaf names only — and file
+    dialogs are navigable in one step when the target path is known.
+    """
+    out: dict[int, str] = {}
+    try:
+        import pythoncom
+        import win32com.client
+
+        pythoncom.CoInitialize()
+        shell = win32com.client.Dispatch("Shell.Application")
+        for shell_window in shell.Windows():
+            try:
+                path = str(shell_window.Document.Folder.Self.Path or "")
+                if path and os.path.isdir(path):
+                    out[int(shell_window.HWND)] = path
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return out
+
+
 def explorer_shell_items(window: Any) -> list[tuple[str, str, str]]:
     """Read the folder items for a File Explorer HWND through the supported Shell Automation object."""
     handle = _window_handle(window)
@@ -2155,6 +2181,19 @@ class UIAutomationAdapter(DesktopAdapter):
             info = self._surfaces.setdefault(sid, {"id": sid, "kind": "desktop.window", "parent": None, "adapter": self.name})
             self.declared_apps.add(process)
             info.update({"title": str(surface_info.get("title") or ""), "active": active, "handle": handle, "app": process})
+            try:
+                folder_paths = getattr(self, "_surface_folder_paths", None)
+                if folder_paths is None or time.monotonic() - getattr(self, "_surface_folder_paths_at", 0.0) > 5.0:
+                    folder_paths = shell_folder_paths_by_hwnd()
+                    self._surface_folder_paths = folder_paths
+                    self._surface_folder_paths_at = time.monotonic()
+                path = folder_paths.get(handle)
+                if path:
+                    info["path"] = path
+                else:
+                    info.pop("path", None)
+            except Exception:
+                pass
             out.append(dict(info, supported_operations=self.supported_operations()))
         for sid in list(self._surfaces):
             if sid not in seen:
