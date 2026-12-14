@@ -692,18 +692,35 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     # agents act on the row — so they are pure per-row noise in every snapshot. Focused cells survive:
     # a cell in rename/edit mode is the edit field itself and must stay reachable.
     cell_backing_ids: set[int] = set()
+    row_labels: set[str] = set()
     for collection in scoped.collections:
         for row in collection.rows:
             for cell in row.cells:
                 if cell.ref is not None:
                     cell_backing_ids.add(cell.ref)
+            if row.cells and row.cells[0].text:
+                row_labels.add(str(row.cells[0].text).strip().casefold())
+
+    def is_row_cell_chrome(element: Any) -> bool:
+        # Explorer Details rows render each cell as a separate textbox element whose context tail is
+        # the row label. The rows channel already carries the same values verbatim, so these are pure
+        # per-row noise — four elements per file row — unless one is the focused rename/edit field.
+        if element.focused or element.role not in {"textbox", "text", "static"}:
+            return False
+        if element.id in cell_backing_ids:
+            return True
+        context = str(getattr(element, "context", "") or "")
+        if " · " not in context or not row_labels:
+            return False
+        tail = context.rsplit(" · ", 1)[-1].strip().casefold()
+        return bool(tail) and tail in row_labels
 
     # Ordinary controls are every non-navigation, non-static element. Disabled controls remain visible but
     # receive no interactive weight.
     for order, element in enumerate(elements):
         if not element.node_id or element.node_id in edge_nodes or element.role in static_roles:
             continue
-        if element.id in cell_backing_ids and not element.focused:
+        if is_row_cell_chrome(element):
             continue
         score = element_scores.get(element.id, Relevance())
         payload = _compact_control_payload(
