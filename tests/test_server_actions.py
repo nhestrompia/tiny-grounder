@@ -481,15 +481,12 @@ def test_desktop_mru_surface_resolution_avoids_ambiguity():
     adapter = TwoWindowDesktopAdapter(before, before)
     core = GrounderCore(adapter)
 
-    # no resolution history yet: genuinely ambiguous
+    # no resolution history yet: the z-order fallback resolves the first (topmost) desktop window
     first = core.snapshot()
-    assert first["error"]["code"] == "ambiguous_surface"
+    assert "error" not in first, first
+    assert first["surface"] == "s-1"
 
-    # explicit resolution establishes the working window
-    explicit = core.snapshot("s-1")
-    assert "error" not in explicit, explicit
-
-    # surface-less calls now follow the working window instead of erroring
+    # surface-less calls keep resolving the z-topmost window rather than erroring ambiguous_surface
     followup = core.snapshot()
     assert "error" not in followup, followup
     assert followup["surface"] == "s-1"

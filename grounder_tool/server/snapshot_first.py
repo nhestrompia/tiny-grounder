@@ -145,7 +145,7 @@ class SnapshotOperationsMixin:
             for item in self._sync_surfaces()
         ]
 
-    def _resolve_surface(self, surface: str | None = None) -> SurfaceState:
+    def _resolve_surface(self, surface: str | None = None, *, read_only: bool = False) -> SurfaceState:
         surfaces = self._sync_surfaces()
         value = str(surface or "").strip()
         if value and value not in {"current", "active"}:
@@ -174,14 +174,19 @@ class SnapshotOperationsMixin:
         # taskbar, a transient dialog or an untracked window, no surface is "active" and every call would
         # otherwise pay a full ambiguous_surface round-trip. The surface the agent last resolved is what
         # it means by "the current window" — scoped to desktop adapters where window identity is stable.
-        last_id = getattr(self, "_last_resolved_surface_id", None)
-        if last_id and any(str(item.get("id")) == last_id for item in surfaces):
-            try:
-                state = self._state(str(last_id))
-            except Exception:
-                state = None
-            if state is not None and isinstance(self.adapters.get(state.adapter), DesktopAdapter):
-                return state
+        # Desktop surface enumeration is z-ordered (EnumWindows): the first desktop window in the list
+        # is the topmost visible one — what a user means by "the current window". The foreground query
+        # can miss the interactive session (cross-session foreground handles read as zero), and acting on
+        # a window raises it, so z-order tracks the working window through dialogs and task switches in
+        # a way a sticky most-recently-used pin cannot (it would keep resolving the pre-dialog window).
+        # Read-only calls may fall back to the z-topmost desktop window: enumeration is z-ordered
+        # (EnumWindows), acting on a window raises it, and the foreground query can miss the interactive
+        # session entirely. Misreading the wrong window costs the agent one glance at unfamiliar content;
+        # mutations deliberately never take this path — a mistargeted click or keystroke corrupts state.
+        if read_only and not active:
+            for item in surfaces:
+                if isinstance(self.adapters.get(str(item.get("adapter") or "")), DesktopAdapter):
+                    return self._state(str(item["id"]))
         if active:
             raise ServerError("ambiguous_surface", "multiple active surfaces are open; pass surface or use a URL", {"surfaces": self._surface_choices()})
         if surfaces:
@@ -192,7 +197,7 @@ class SnapshotOperationsMixin:
 
     def snapshot(self, surface: str | None = None, text: str | None = None, root: str | None = None, budget: int = DEFAULT_SNAPSHOT_BUDGET) -> dict[str, Any]:
         def impl():
-            state = self._resolve_surface(surface)
+            state = self._resolve_surface(surface, read_only=True)
             page = self._extract(state)
             adapter = self._adapter(state)
             # Desktop windows pack far more actionable controls into one screen than a web page fold;
@@ -774,7 +779,7 @@ class SnapshotOperationsMixin:
                 raise ServerError("invalid_argument", "k must be an integer between 1 and 20")
             if not str(text or "").strip():
                 raise ServerError("invalid_argument", "text must be a non-empty search string")
-            state = self._resolve_surface(surface)
+            state = self._resolve_surface(surface, read_only=True)
             page = self._extract(state)
             self.views.remember_handles(state, page, text)
             data = find_text_data(state, page, text, k)
@@ -1069,7 +1074,7 @@ class SnapshotOperationsMixin:
             detail_value, detail_note = self._detail_value(detail, default="compact")
             arguments["detail"] = detail_value
             arguments["linked"] = validate_linked_input(linked, sql=sql, group_by=group_by, measures=measures)
-            state = self._resolve_surface(surface)
+            state = self._resolve_surface(surface, read_only=True)
             page = self._extract(state)
             self.views.remember_handles(state, page, "")
             request = {key: arguments[key] for key in ("collection", "columns", "where", "group_by", "measures", "sort", "limit", "scope", "sql", "subgoal", "population_time_budget_seconds", "detail", "linked")}
