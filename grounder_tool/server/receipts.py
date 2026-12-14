@@ -784,6 +784,37 @@ def desktop_uncommitted_submit_batch(data: dict[str, Any], page: Page) -> dict[s
     return {"actions": [{"op": "key", "chord": "ENTER"}], "reason": "requested submit left the field editing; press ENTER again to commit the enclosing editor"}
 
 
+def desktop_calendar_event_editor_open(page: Page) -> bool:
+    """Whether Calendar's detailed event/reminder editor popover is open."""
+    if page.title.strip().casefold() != "calendar":
+        return False
+    event = any(element.role == "radio" and element.text.strip().casefold() == "event" for element in page.elements)
+    reminder = any(element.role == "radio" and element.text.strip().casefold() == "reminder" for element in page.elements)
+    return event and reminder
+
+
+def desktop_calendar_event_editor_commit_batch(page: Page, goal: str = "") -> dict[str, Any] | None:
+    """Commit Calendar's detailed editor with Escape once goal-mentioned empty detail inputs are filled."""
+    if not desktop_calendar_event_editor_open(page):
+        return None
+    goal_text = canonical_label(goal)
+    if any(word in goal_text for word in ("location", "place", "where")):
+        empty_location = any(
+            element.role in {"textbox", "searchbox", "combobox"}
+            and element.value in (None, "")
+            and "location" in canonical_label(element.text)
+            for element in page.elements
+        )
+        if empty_location:
+            return None
+    if "note" in goal_text and any("add notes" in canonical_label(element.text) for element in page.elements):
+        return None
+    return {
+        "actions": [{"op": "key", "chord": "Escape"}],
+        "reason": "the detailed Calendar event editor is still open; press Escape to commit it",
+    }
+
+
 def desktop_inline_commit_batch(page: Page) -> dict[str, Any] | None:
     """Committing the focused row editor is the safest next step once it contains text."""
     focused = next((element for element in page.elements if element.focused and element.collection_row and element.role in {"textbox", "searchbox"}), None)
@@ -876,6 +907,8 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
         detail_actions = desktop_inline_detail_actions(state, page, focused_editor, goal)
         if not detail_actions:
             inline_batch = desktop_row_property_batch(state, page, goal)
+    if inline_batch is None:
+        inline_batch = desktop_calendar_event_editor_commit_batch(page, goal)
     if inline_batch is None:
         inline_batch = desktop_inline_commit_batch(page)
     if inline_batch is None:
@@ -1006,7 +1039,8 @@ def compact_desktop_batch_receipt(data: dict[str, Any], state: SurfaceState, pag
     if handles:
         out["handles"] = handles
     apply_desktop_view_state(out)
-    inline_batch = (desktop_inline_creation_batch(state, page, goal) or desktop_inline_commit_batch(page)
+    inline_batch = (desktop_inline_creation_batch(state, page, goal) or desktop_calendar_event_editor_commit_batch(page, goal)
+                    or desktop_inline_commit_batch(page)
                     or desktop_datetime_editor_commit_batch(page, changes) or desktop_uncommitted_submit_batch(data, page))
     if inline_batch:
         out["next_call"] = inline_batch

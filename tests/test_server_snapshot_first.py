@@ -950,6 +950,27 @@ def test_desktop_snapshot_goal_ranking_keeps_matching_creation_control_in_budget
     assert "find" not in ranked
 
 
+def test_desktop_calendar_event_editor_recommends_escape_commit():
+    from grounder_tool.server.receipts import desktop_calendar_event_editor_commit_batch
+
+    page = Page(
+        "ax-calendar", "ax://calendar", "calendar", "Calendar", [900, 600], [900, 600],
+        [
+            Element(0, "textbox", "Asteroid mapping review", node_id="ax0", value="Asteroid mapping review", focused=True),
+            Element(1, "radio", "Event", node_id="ax1", checked=True),
+            Element(2, "radio", "Reminder", node_id="ax2", checked=False),
+        ],
+    )
+
+    assert desktop_calendar_event_editor_commit_batch(page, "create an event") == {
+        "actions": [{"op": "key", "chord": "Escape"}],
+        "reason": "the detailed Calendar event editor is still open; press Escape to commit it",
+    }
+
+    page.elements.append(Element(3, "textbox", "Add Location or Video Call", node_id="ax3", value=""))
+    assert desktop_calendar_event_editor_commit_batch(page, "create an event with a location") is None
+
+
 def test_desktop_batch_submit_in_open_datetime_editor_offers_escape_commit():
     from grounder_tool.server.receipts import compact_desktop_batch_receipt
 
