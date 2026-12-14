@@ -1,0 +1,594 @@
+{
+ "schema": 1,
+ "scratch_root": "winapps-state",
+ "tasks": [
+  {
+   "n": 1,
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "id": "v5-notepad-copy-token",
+   "app": "Notepad",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "multi-document",
+    "copy value",
+    "text editing"
+   ],
+   "goal": "A Notepad window is open showing access-codes.txt in the bench scratch folder. The folder also contains migration-note.txt. Copy the access code on the fourth line of access-codes.txt exactly into migration-note.txt as a new final line, save migration-note.txt, and finish.",
+   "checker": "file_exact",
+   "folder": "v5-copy-token",
+   "filename": "migration-note.txt",
+   "seed": "Migration checklist.\n",
+   "extra_files": {
+    "access-codes.txt": "Rotating access codes:\nalpha expired\nbeta expired\nKT7M-31DP-9064-QWEN\nCodes rotate monthly.\n"
+   },
+   "final": "Migration checklist.\nKT7M-31DP-9064-QWEN\n",
+   "open_in_notepad": "access-codes.txt",
+   "timeout_seconds": 300,
+   "max_calls": 50
+  },
+  {
+   "n": 2,
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "id": "v5-calc-chain-note",
+   "app": "Calculator",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "multi-app",
+    "calculator entry",
+    "copy value"
+   ],
+   "goal": "Calculator is open and a Notepad window shows ledger-note.txt in the bench scratch folder. Compute 1849 times 37 with Calculator, replace the line TOTAL: ??? in the note with TOTAL: followed by the exact product, save the file, and finish.",
+   "checker": "file_exact",
+   "folder": "v5-calc-note",
+   "filename": "ledger-note.txt",
+   "seed": "Ledger summary\nTOTAL: ???\nChecked by finance.\n",
+   "final": "Ledger summary\nTOTAL: 68413\nChecked by finance.\n",
+   "extra_open": [
+    {
+     "calculator": true
+    }
+   ],
+   "timeout_seconds": 300,
+   "max_calls": 50
+  },
+  {
+   "n": 3,
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "id": "v5-explorer-count-log",
+   "app": "File Explorer",
+   "toolkit": "Win32/DirectUI",
+   "patterns": [
+    "virtualized list",
+    "counting",
+    "answer"
+   ],
+   "goal": "In the open File Explorer window for the bench scratch folder, count the files whose names end in .log and report the exact number. The folder contains several hundred files.",
+   "checker": "answer_value",
+   "folder": "v5-count-log",
+   "expected": "73",
+   "fillers": {
+    "count": 360,
+    "prefix": "peregrine",
+    "extensions": [
+     ".txt",
+     ".log",
+     ".md",
+     ".txt",
+     ".csv"
+    ],
+    "seed": 41
+   },
+   "timeout_seconds": 420,
+   "max_calls": 60
+  },
+  {
+   "n": 4,
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "id": "v5-explorer-largest-file",
+   "app": "File Explorer",
+   "toolkit": "Win32/DirectUI",
+   "patterns": [
+    "sorting",
+    "virtualized list",
+    "answer"
+   ],
+   "goal": "In the open File Explorer window for the bench scratch folder, determine which file is the largest by size and report its exact file name including the extension.",
+   "checker": "answer_value",
+   "folder": "v5-largest",
+   "expected": "anchorage-peak.txt",
+   "fillers": {
+    "count": 310,
+    "prefix": "anchorage",
+    "extensions": [
+     ".txt",
+     ".csv",
+     ".md"
+    ],
+    "seed": 52,
+    "spot": [
+     {
+      "name": "anchorage-peak.txt",
+      "size": 9000
+     }
+    ]
+   },
+   "timeout_seconds": 420,
+   "max_calls": 60
+  },
+  {
+   "n": 5,
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "id": "v5-explorer-newest-file",
+   "app": "File Explorer",
+   "toolkit": "Win32/DirectUI",
+   "patterns": [
+    "sorting",
+    "dates",
+    "answer"
+   ],
+   "goal": "In the open File Explorer window for the bench scratch folder, determine which file was modified most recently and report its exact file name including the extension.",
+   "checker": "answer_value",
+   "folder": "v5-newest",
+   "expected": "tidemark-latest-survey.txt",
+   "fillers": {
+    "count": 300,
+    "prefix": "tidemark",
+    "extensions": [
+     ".txt",
+     ".csv"
+    ],
+    "seed": 63,
+    "mtime_spread": true,
+    "spot": [
+     {
+      "name": "tidemark-latest-survey.txt",
+      "size": 300,
+      "mtime_index": 9999
+     }
+    ]
+   },
+   "timeout_seconds": 420,
+   "max_calls": 60
+  },
+  {
+   "n": 6,
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "id": "v5-explorer-oldest-file",
+   "app": "File Explorer",
+   "toolkit": "Win32/DirectUI",
+   "patterns": [
+    "sorting",
+    "dates",
+    "answer"
+   ],
+   "goal": "In the open File Explorer window for the bench scratch folder, determine which file was modified least recently and report its exact file name including the extension.",
+   "checker": "answer_value",
+   "folder": "v5-oldest",
+   "expected": "tidemark-first-survey.txt",
+   "fillers": {
+    "count": 300,
+    "prefix": "tidemark",
+    "extensions": [
+     ".txt",
+     ".csv"
+    ],
+    "seed": 63,
+    "mtime_spread": true,
+    "spot": [
+     {
+      "name": "tidemark-first-survey.txt",
+      "size": 200,
+      "mtime_index": -500
+     }
+    ]
+   },
+   "timeout_seconds": 420,
+   "max_calls": 60
+  },
+  {
+   "n": 7,
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "id": "v5-explorer-move-batch",
+   "app": "File Explorer",
+   "toolkit": "Win32/DirectUI",
+   "patterns": [
+    "multi-select",
+    "move",
+    "folder create"
+   ],
+   "goal": "In the open File Explorer window for the bench scratch folder, create a new folder named outbound and move the four files parcel-red.txt, parcel-green.txt, parcel-blue.txt and parcel-gold.txt into it.",
+   "checker": "files_present",
+   "folder": "v5-move-batch",
+   "dirname": "outbound",
+   "require_moved": true,
+   "files": [
+    "parcel-red.txt",
+    "parcel-green.txt",
+    "parcel-blue.txt",
+    "parcel-gold.txt"
+   ],
+   "extra_files": {
+    "parcel-red.txt": "red\n",
+    "parcel-green.txt": "green\n",
+    "parcel-blue.txt": "blue\n",
+    "parcel-gold.txt": "gold\n"
+   },
+   "fillers": {
+    "count": 110,
+    "prefix": "magpie",
+    "extensions": [
+     ".txt",
+     ".csv"
+    ],
+    "seed": 71
+   },
+   "timeout_seconds": 300,
+   "max_calls": 50
+  },
+  {
+   "n": 8,
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "id": "v5-explorer-copy-three",
+   "app": "File Explorer",
+   "toolkit": "Win32/DirectUI",
+   "patterns": [
+    "multi-select",
+    "copy",
+    "folder create"
+   ],
+   "goal": "In the open File Explorer window for the bench scratch folder, create a new folder named duplicates and copy the three files mold-alpha.txt, mold-beta.txt and mold-gamma.txt into it.",
+   "checker": "files_present",
+   "folder": "v5-copy-three",
+   "dirname": "duplicates",
+   "files": [
+    "mold-alpha.txt",
+    "mold-beta.txt",
+    "mold-gamma.txt"
+   ],
+   "extra_files": {
+    "mold-alpha.txt": "alpha\n",
+    "mold-beta.txt": "beta\n",
+    "mold-gamma.txt": "gamma\n"
+   },
+   "fillers": {
+    "count": 100,
+    "prefix": "wigeon",
+    "extensions": [
+     ".txt",
+     ".log"
+    ],
+    "seed": 83
+   },
+   "timeout_seconds": 300,
+   "max_calls": 50
+  },
+  {
+   "n": 9,
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "id": "v5-explorer-deep-rename",
+   "app": "File Explorer",
+   "toolkit": "Win32/DirectUI",
+   "patterns": [
+    "virtualized list",
+    "rename",
+    "searching"
+   ],
+   "goal": "In the open File Explorer window for the bench scratch folder, find coldharbour-ledger.txt among the several hundred files and rename it to coldharbour-settled.txt.",
+   "checker": "file_rename",
+   "folder": "v5-deep-rename",
+   "original": "coldharbour-ledger.txt",
+   "renamed": "coldharbour-settled.txt",
+   "fillers": {
+    "count": 320,
+    "prefix": "coldharbour",
+    "extensions": [
+     ".txt",
+     ".csv",
+     ".md"
+    ],
+    "seed": 94
+   },
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "seed_text": "Coldharbour ledger transfer record.\n"
+  },
+  {
+   "n": 10,
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "id": "v5-count-write-note",
+   "app": "File Explorer + Notepad",
+   "toolkit": "Win32",
+   "patterns": [
+    "cross-app",
+    "counting",
+    "write"
+   ],
+   "goal": "An Explorer window shows the bench scratch folder and a Notepad window stores stocktake-note.txt inside it. Count the files in the folder whose names end in .csv, then replace the line CSV FILES: ??? in the note with CSV FILES: followed by the exact count, save the file, and finish.",
+   "checker": "file_exact",
+   "folder": "v5-count-note",
+   "filename": "stocktake-note.txt",
+   "seed": "Stocktake worksheet\nCSV FILES: ???\nSigned off by warehouse.\n",
+   "final": "Stocktake worksheet\nCSV FILES: 91\nSigned off by warehouse.\n",
+   "fillers": {
+    "count": 390,
+    "prefix": "hawthorn",
+    "extensions": [
+     ".txt",
+     ".csv",
+     ".md",
+     ".txt",
+     ".log"
+    ],
+    "seed": 29
+   },
+   "timeout_seconds": 420,
+   "max_calls": 60,
+   "extra_open": [
+    {
+     "explorer": "self"
+    }
+   ]
+  },
+  {
+   "n": 11,
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "id": "v5-taskmgr-end-worker",
+   "app": "Task Manager",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "process management",
+    "list searching"
+   ],
+   "goal": "Task Manager is open. A background process named bench-worker.exe is running. End that process using Task Manager and finish.",
+   "checker": "process_absent",
+   "folder": "v5-taskmgr",
+   "process": "bench-worker.exe",
+   "timeout_seconds": 300,
+   "max_calls": 50
+  },
+  {
+   "n": 12,
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "id": "v5-eventviewer-event-id",
+   "app": "Event Viewer",
+   "toolkit": "Win32/MMC",
+   "patterns": [
+    "MMC list",
+    "filtering",
+    "answer"
+   ],
+   "goal": "Event Viewer is open. In the Windows Application log there is exactly one event from the source QuarryBridgeRelay. Report the Event ID of that event as a plain number.",
+   "checker": "eventviewer_answer",
+   "folder": "v5-eventviewer",
+   "event_source": "QuarryBridgeRelay",
+   "event_id": 417,
+   "event_message": "Quarry bridge relay locked after the dawn audit.",
+   "expected": "417",
+   "timeout_seconds": 420,
+   "max_calls": 60
+  },
+  {
+   "n": 13,
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "id": "v5-regedit-create-value",
+   "app": "Registry Editor",
+   "toolkit": "Win32",
+   "patterns": [
+    "tree navigation",
+    "value creation"
+   ],
+   "goal": "Registry Editor is open. Create the key HKEY_CURRENT_USER\\Software\\BenchRidgeline and inside it a new string value named granite with the data bedrock, and finish.",
+   "checker": "registry_key_value",
+   "folder": "v5-regedit",
+   "reg_path": "Software\\BenchRidgeline",
+   "value_name": "granite",
+   "expected": "bedrock",
+   "timeout_seconds": 300,
+   "max_calls": 50
+  },
+  {
+   "n": 14,
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "id": "v5-notepad-saveas-nested",
+   "app": "Notepad",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "file dialog",
+    "save as",
+    "nested path"
+   ],
+   "goal": "A Notepad window is open showing brief-draft.txt in the bench scratch folder. Save a copy of it as briefs/archive/final-brief.txt inside the bench scratch folder using Save As, and finish.",
+   "checker": "file_exact",
+   "folder": "v5-saveas",
+   "filename": "briefs/archive/final-brief.txt",
+   "seed": "Project brief\nThe hillside survey completed ahead of schedule.\n",
+   "final": "Project brief\nThe hillside survey completed ahead of schedule.\n",
+   "seed_in": "brief-draft.txt",
+   "precreate_path": "briefs/archive",
+   "open_in_notepad": "brief-draft.txt",
+   "timeout_seconds": 300,
+   "max_calls": 50
+  },
+  {
+   "n": 15,
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "id": "v5-7zip-extract-nested",
+   "app": "7-Zip",
+   "toolkit": "Win32",
+   "patterns": [
+    "archive extraction",
+    "file dialog"
+   ],
+   "goal": "The bench scratch folder contains an archive named quarry-crates.zip. Extract its contents into a new folder named quarry-crates-out inside the bench scratch folder, and finish.",
+   "checker": "zip_extracted",
+   "folder": "v5-zip",
+   "archive": "quarry-crates.zip",
+   "dirname": "quarry-crates-out",
+   "files": [
+    "crates-inventory.txt",
+    "crates-manifest.txt"
+   ],
+   "timeout_seconds": 300,
+   "max_calls": 50
+  },
+  {
+   "n": 16,
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "id": "v5-notepad-find-replace",
+   "app": "Notepad",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "find and replace",
+    "text editing"
+   ],
+   "goal": "A Notepad window is open showing vineyard-log.txt in the bench scratch folder. Replace every occurrence of the word muddy with the word clear throughout the document, save the file, and finish.",
+   "checker": "file_exact",
+   "folder": "v5-find-replace",
+   "filename": "vineyard-log.txt",
+   "seed": "The trail felt muddy.\nA muddy crossing slowed the harvest.\nBy dusk the muddy water settled.\n",
+   "final": "The trail felt clear.\nA clear crossing slowed the harvest.\nBy dusk the clear water settled.\n",
+   "open_in_notepad": "vineyard-log.txt",
+   "timeout_seconds": 300,
+   "max_calls": 50
+  },
+  {
+   "n": 17,
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "id": "v5-edge-heading-folder",
+   "app": "Microsoft Edge",
+   "toolkit": "Chromium",
+   "patterns": [
+    "multi-app",
+    "copy value",
+    "folder create"
+   ],
+   "goal": "Microsoft Edge is open showing a local page. In the open File Explorer window for the bench scratch folder, create a new folder named exactly after the page's main heading text, and finish.",
+   "checker": "dir_exists",
+   "folder": "v5-edge-folder",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "dirname": "harvest ledger for the north terrace",
+   "extra_files": {
+    "terrace.html": "<!doctype html><html><head><title>Terrace Office</title></head><body><h1>harvest ledger for the north terrace</h1><p>Local fixture page.</p></body></html>\n"
+   },
+   "extra_open": [
+    {
+     "edge": "terrace.html"
+    }
+   ]
+  },
+  {
+   "n": 18,
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "id": "v5-libreoffice-writer-note",
+   "app": "LibreOffice Writer",
+   "toolkit": "VCL",
+   "patterns": [
+    "text entry",
+    "document"
+   ],
+   "goal": "LibreOffice Writer is open with a blank document. Type the sentence The morning convoy carried nine crates of apples beyond the ridge. Save the document as convoy-note.odt in the bench scratch folder and finish.",
+   "checker": "odt_contains",
+   "folder": "v5-writer",
+   "text": "The morning convoy carried nine crates of apples beyond the ridge.",
+   "filename": "convoy-note.odt",
+   "timeout_seconds": 300,
+   "max_calls": 50
+  },
+  {
+   "n": 19,
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "id": "v5-vlc-two-prefs",
+   "app": "VLC",
+   "toolkit": "Qt",
+   "patterns": [
+    "preferences",
+    "checkboxes"
+   ],
+   "goal": "VLC media player is open. In its preferences, disable both Continue playback? and Start in fullscreen, save the preferences, and finish.",
+   "checker": "vlc_config",
+   "folder": "v5-vlc",
+   "settings": [
+    {
+     "setting": "continue-playback",
+     "expected": "0"
+    },
+    {
+     "setting": "fullscreen",
+     "expected": "0"
+    }
+   ],
+   "timeout_seconds": 300,
+   "max_calls": 50
+  },
+  {
+   "n": 20,
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "id": "v5-notepad-merge-lines",
+   "app": "Notepad",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "multi-document",
+    "copy lines",
+    "text editing"
+   ],
+   "goal": "Two Notepad windows are open: delta-digest.txt and epsilon-source.txt, both in the bench scratch folder. Copy the line The silver bell tolls twice at dawn from epsilon-source.txt into delta-digest.txt as a new final line, save delta-digest.txt, and finish.",
+   "checker": "file_exact",
+   "folder": "v5-merge-lines",
+   "filename": "delta-digest.txt",
+   "seed": "Weekly digest\nItems pending review.\n",
+   "extra_files": {
+    "epsilon-source.txt": "Source clippings\nfiller line one\nThe silver bell tolls twice at dawn.\nend of clippings\n"
+   },
+   "final": "Weekly digest\nItems pending review.\nThe silver bell tolls twice at dawn.\n",
+   "open_in_notepad": "delta-digest.txt",
+   "extra_open": [
+    {
+     "notepad": "epsilon-source.txt"
+    }
+   ],
+   "timeout_seconds": 300,
+   "max_calls": 50
+  }
+ ]
+}
