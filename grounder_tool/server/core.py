@@ -1358,6 +1358,24 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             )
         return surface_id, revision, clean
 
+    def _row_backed_ref(self, surface_id: str, ref: str | None) -> bool:
+        """True when the ref targets an element backing a collection row (Explorer file rows and
+        kin). Such rows multi-select with ctrl+click in every desktop shell."""
+        if not ref:
+            return False
+        parts = str(ref).split(":", 2)
+        if len(parts) < 3:
+            return False
+        node_id = parts[2]
+        state = self.states.get(surface_id)
+        page = state.page if state is not None else None
+        if page is None:
+            return False
+        element = next((el for el in page.elements if el.node_id == node_id), None)
+        if element is None:
+            return False
+        return any(element.id in row.actions for collection in page.collections for row in collection.rows)
+
     @staticmethod
     def _slim_batch_step(step: dict[str, Any]) -> dict[str, Any]:
         """Strip per-step receipt noise that echoes the input or restates defaults. What survives is
@@ -1406,12 +1424,27 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             details: dict[str, Any] = {}
             routing: dict[str, Any] = {}
             raw = dict(raw)
-            if str(raw.get("op") or raw.get("type") or "") == "select" and "additive" not in raw:
-                # A batch of back-to-back plain selects is otherwise nonsensical — each would replace
-                # the selection the previous step built — so batching them can only mean ctrl+click
-                # accumulation, which is exactly what a user does to multi-select rows.
-                if any(str((steps[i].get("action") or "")) == "select" for i in range(len(steps))):
+            opname = str(raw.get("op") or raw.get("type") or "")
+            if opname in {"select", "click"} and "additive" not in raw:
+                # A batch of back-to-back plain selects or row clicks is otherwise nonsensical — each
+                # would replace the selection the previous step built — so batching them can only mean
+                # ctrl+click accumulation, which is exactly what a user does to multi-select rows.
+                prior_row_ops = sum(
+                    1 for i in range(len(steps))
+                    if str(steps[i].get("action") or "") == "select" or steps[i].get("row_click")
+                )
+                if opname == "select" and prior_row_ops:
                     raw["additive"] = True
+                elif opname == "click" and prior_row_ops and pinned_surface:
+                    state = self.states.get(pinned_surface)
+                    adapter = self._adapter(state) if state is not None else None
+                    if isinstance(adapter, DesktopAdapter) and self._row_backed_ref(pinned_surface, raw.get("ref")):
+                        raw["additive"] = True
+            if opname == "click":
+                # The first step is not pinned yet, but its ref names its own surface.
+                ref_surface = pinned_surface or str(raw.get("ref") or "").split(":", 1)[0]
+                if ref_surface and self._row_backed_ref(ref_surface, raw.get("ref")):
+                    details["row_click"] = True
 
             def run_step(raw=raw, index=index, details=details, routing=routing):
                 surface_id, revision, clean = self._batch_step_route(raw, pinned_surface, index)
@@ -1445,6 +1478,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
             data = out["data"]
             steps.append({"index": index, "revision": out.get("revision", 0), **data})
+            if details.get("row_click"):
+                steps[-1]["row_click"] = True
             if first_before is None and details.get("before") is not None:
                 first_before = details["before"]
                 first_before_meta = details.get("before_meta")

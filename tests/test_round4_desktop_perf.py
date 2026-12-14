@@ -327,3 +327,68 @@ def test_batched_plain_selects_become_additive_after_the_first():
     finally:
         core.close()
 
+
+
+def test_batched_row_clicks_accumulate_additive():
+    """Two plain clicks on row-backed elements in one batch are ctrl+click accumulation: clicking
+    row A then row B in a single batch has no other sensible meaning in a desktop shell."""
+    from grounder.records import Collection, Row, Cell
+    adapter = CertifyingDesktopAdapter(fake_page())
+    core = GrounderCore(adapter)
+    try:
+        surface = open_surface(core)
+        state = core.states[surface]
+        page = state.page or core._extract(state)
+        # fabricate a collection whose rows are backed by the page's first two elements
+        rows = [
+            Row(key="r1", cells=[Cell(column="Name", text="a.txt")], actions=[page.elements[0].id]),
+            Row(key="r2", cells=[Cell(column="Name", text="b.txt")], actions=[page.elements[1].id]),
+        ]
+        page.collections.append(Collection(id="c1", kind="list", rows=rows))
+        from tests.test_desktop_visual import ref_for_node
+        ref1 = ref_for_node(core, surface, page.elements[0].node_id)
+        ref2 = ref_for_node(core, surface, page.elements[1].node_id)
+        revision = state.revision
+        seen = []
+        original_act = adapter.act
+        def recording_act(surf, action, node_id=None):
+            seen.append(dict(action))
+            return original_act(surf, action, node_id=node_id)
+        adapter.act = recording_act
+        tagged = {"surface": surface, "revision": revision}
+        out = core.act([
+            {"op": "click", "ref": ref1, **tagged},
+            {"op": "click", "ref": ref2, **tagged},
+        ])
+        assert "error" not in out, out
+        assert seen[0].get("additive") is not True
+        assert seen[1].get("additive") is True, f"second row click must accumulate, saw {seen}"
+    finally:
+        core.close()
+
+
+def test_unbatched_row_clicks_do_not_accumulate():
+    """A single row click in a batch never becomes additive on its own."""
+    adapter = CertifyingDesktopAdapter(fake_page())
+    core = GrounderCore(adapter)
+    try:
+        surface = open_surface(core)
+        state = core.states[surface]
+        page = state.page or core._extract(state)
+        from grounder.records import Collection, Row, Cell
+        page.collections.append(Collection(id="c1", kind="list", rows=[
+            Row(key="r1", cells=[Cell(column="Name", text="a.txt")], actions=[page.elements[0].id]),
+        ]))
+        from tests.test_desktop_visual import ref_for_node
+        ref1 = ref_for_node(core, surface, page.elements[0].node_id)
+        seen = []
+        original_act = adapter.act
+        def recording_act(surf, action, node_id=None):
+            seen.append(dict(action))
+            return original_act(surf, action, node_id=node_id)
+        adapter.act = recording_act
+        out = core.act([{"op": "click", "ref": ref1, "surface": surface, "revision": state.revision}])
+        assert "error" not in out, out
+        assert seen[0].get("additive") is not True
+    finally:
+        core.close()

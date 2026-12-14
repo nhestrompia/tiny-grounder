@@ -1158,9 +1158,19 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
         # message loop immediately, and cannot poison either side; the click point is derived from the
         # re-resolved element, never from free-form coordinates. Invoke remains only for elements with
         # no visible frame.
-        input_click = _input_click_control(control, window)
+        additive = bool(action.get("additive"))
+        row_like = False
+        if additive:
+            try:
+                row_like = str(control.element_info.control_type or "").casefold() in {"listitem", "dataitem", "treeitem"}
+            except Exception:
+                row_like = False
+        input_click = _input_click_control(control, window, additive=additive)
         if input_click is not None:
-            return {**input_click, "method": input_click["method"] + (" menuitem" if is_menuitem else "")}
+            out = {**input_click, "method": input_click["method"] + (" additive" if additive else "") + (" menuitem" if is_menuitem else "")}
+            if additive:
+                out["structure_mutating"] = not row_like
+            return out
         try:
             return _invoke_control(window, control)
         except AdapterError as exc:
