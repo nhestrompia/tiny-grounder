@@ -567,10 +567,28 @@ end tell''', timeout=12)
 def music_delete_all_user_playlists() -> None:
     osascript('''
 tell application "Music"
- repeat with p in (get user playlists)
-  if special kind of p is none then delete p
+ repeat 20 times
+  set removableIndex to 0
+  repeat with i from 1 to count of user playlists
+   try
+    if special kind of user playlist i is none then
+     set removableIndex to i
+     exit repeat
+    end if
+   end try
+  end repeat
+  if removableIndex is 0 then exit repeat
+  delete user playlist removableIndex
+  delay 0.2
  end repeat
-end tell''', timeout=20)
+ set blocked to false
+ repeat with p in user playlists
+  try
+   if special kind of p is none then set blocked to true
+  end try
+ end repeat
+ if blocked then error "user playlists could not be cleared"
+end tell''', timeout=20, check=True)
 
 
 def music_user_playlist_count() -> int:
@@ -1596,8 +1614,8 @@ def prepare(task: dict) -> None:
         freeform_clear_saved_boards()
         open_app("Freeform", 1.5)
     elif checker == "music_playlist":
-        music_delete_all_user_playlists()
         open_music()
+        music_delete_all_user_playlists()
     elif checker == "finder_moved":
         write(scratch(task, folder, task["filename"]), task["seed_text"])
         scratch(task, folder, task["subfolder"]).mkdir(parents=True, exist_ok=True)

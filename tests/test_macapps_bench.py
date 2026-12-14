@@ -857,6 +857,8 @@ def test_music_reset_clears_every_user_playlist(monkeypatch) -> None:
     monkeypatch.setattr(remote, "osascript", lambda script, **kwargs: scripts.append(script) or SimpleNamespace(returncode=0, stdout="", stderr=""))
     remote.music_delete_all_user_playlists()
     assert len(scripts) == 1
+    assert "repeat 20 times" in scripts[0]
+    assert "delete user playlist removableIndex" in scripts[0]
     assert "special kind of p is none" in scripts[0]
     assert "delete user playlist 1" not in scripts[0]
 
