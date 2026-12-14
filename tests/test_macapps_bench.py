@@ -422,7 +422,10 @@ def test_visible_mark_note_and_italic_helpers(tmp_path) -> None:
     body = remote.note_body_html("Bench Orbit Note", "Orbit checklist\nConfirm cover")
     assert body.count("<h1>") == 1 and "<div>Orbit checklist</div>" in body and "<div>Confirm cover</div>" in body
     assert remote.rtf_has_italic_on("{\\rtf1 \\i italic}")
+    assert remote.rtf_has_italic_on("{\\rtf1 \\f0\\i\\fs24 italic}")
+    assert remote.rtf_has_italic_on("{\\rtf1 \\i0 plain \\i1 italic}")
     assert not remote.rtf_has_italic_on("{\\rtf1 \\i0 plain}")
+    assert not remote.rtf_has_italic_on("{\\rtf1 \\italic not-a-control}")
     sample = "{\\rtf1{\\fonttbl{\\f0\\fswiss Helvetica;\\f1\\fnil American Typewriter;}}\\f1\\fs24 text}"
     table_only = sample.replace("\\f1\\fs24 text", "\\f0\\fs24 text")
     assert remote.rtf_uses_nondefault_font(sample)[0]

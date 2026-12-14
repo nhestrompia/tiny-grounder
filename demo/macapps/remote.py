@@ -531,7 +531,10 @@ def rtf_uses_nondefault_font(text: str, default_font: str = "helvetica") -> tupl
 
 
 def rtf_has_italic_on(text: str) -> bool:
-    return re.search(r"\\i(?:\s|[1-9])", text) is not None
+    for match in re.finditer(r"\\i(-?\d+)?(?![a-zA-Z0-9])", text):
+        if match.group(1) != "0":
+            return True
+    return False
 
 
 def defaults_read(domain: str, key: str, global_domain: bool = False) -> str | None:
