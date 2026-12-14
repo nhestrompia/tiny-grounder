@@ -1120,6 +1120,23 @@ def ocrlines_text(path: Path) -> str:
     return str(payload)
 
 
+def vscode_editor_font_size(path: Path) -> object:
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    except json.JSONDecodeError:
+        return None
+    return settings.get("editor.fontSize")
+
+
+def vscode_editor_font_size_after_write(path: Path, timeout: float = 5.0) -> object:
+    deadline = time.time() + timeout
+    value = vscode_editor_font_size(path)
+    while value is None and time.time() < deadline:
+        time.sleep(0.25)
+        value = vscode_editor_font_size(path)
+    return value
+
+
 def csv_rows(path: Path) -> list[list[str]]:
     if not path.exists():
         return []
@@ -1809,11 +1826,7 @@ end tell''', timeout=15)
         return ok, "Keyboard Shortcuts UI is open" if ok else "Keyboard Shortcuts UI is not open", details
     if checker == "vscode_setting":
         path = scratch(task, folder, "user-data", "User", "settings.json")
-        try:
-            settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-        except json.JSONDecodeError:
-            settings = {}
-        size = settings.get("editor.fontSize")
+        size = vscode_editor_font_size_after_write(path)
         details["settings_exists"] = path.exists()
         details["editor_font_size"] = size
         ok = size == 18

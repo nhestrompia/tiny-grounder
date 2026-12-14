@@ -800,6 +800,13 @@ def test_dark_mode_reset_and_checker_use_live_appearance(monkeypatch) -> None:
     assert ok
 
 
+def test_vscode_font_size_waits_for_settings_file(tmp_path) -> None:
+    path = tmp_path / "settings.json"
+    assert remote.vscode_editor_font_size_after_write(path, timeout=0.05) is None
+    path.write_text(json.dumps({"editor.fontSize": 18}), encoding="utf-8")
+    assert remote.vscode_editor_font_size_after_write(path, timeout=0.05) == 18
+
+
 def test_gui_session_ready_checks_the_ssh_users_gui_domain(monkeypatch, tmp_path) -> None:
     calls = []
 
