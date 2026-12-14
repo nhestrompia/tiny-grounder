@@ -1205,7 +1205,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 data["readback"] = self._action_readback(adapter, state, node, page, surface_closed)
             self._add_outcome_receipts(data, outcome, spec, node)
             if self.instrument_timing:
-                data["timing_ms"] = {
+                step["timing_ms"] = {
                     "prepare": round(prepare_ms, 1),
                     "dispatch": round(dispatch_ms, 1),
                     "post_extract": round((_time.perf_counter() - post_started) * 1000.0, 1),
@@ -1217,14 +1217,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             return self._envelope(state.id, state.revision, "act", data)
         receipt_started = _time.perf_counter()
         data = self._act_receipt(state, adapter, spec, node, before_page, page, outcome, surface_closed)
-        if self.instrument_timing:
-            data["timing_ms"] = {
-                "prepare": round(prepare_ms, 1),
-                "dispatch": round(dispatch_ms, 1),
-                "post_extract": round((receipt_started - post_started) * 1000.0, 1),
-                "receipt": round((_time.perf_counter() - receipt_started) * 1000.0, 1),
-                "cached_prepare": bool(used_cached),
-            }
         if resolution and resolution.get("re_resolved"):
             data["resolution"] = {
                 "re_resolved": True,
@@ -1439,6 +1431,12 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             form_controls = receipt_form_controls(state, last_committed)
             if form_controls:
                 data["form"] = form_controls
+            # The batch end-state summary single actions already carry: without it agents verify
+            # every batch with a screenshot, and a screenshot costs a full model turn plus permanent
+            # image tokens in the growing conversation.
+            adapter = self._adapter(state)
+            if isinstance(adapter, DesktopAdapter):
+                data["post_state"] = compact_post_state(state, last_committed, base_page)
         if str(detail or "full").casefold() not in {"compact", "full"}:
             data["interpreted_as"] = [{
                 "field": "detail", "given": detail, "interpreted_as": "compact",

@@ -45,7 +45,7 @@ from grounder_tool.server.visual import ImageToolResult
 INSTRUCTIONS = (
     "Start with snapshot. Prefer visible links over guessed URLs. "
     "Use view={'sort':{'field':'Price','direction':'desc'},'filters':[...]} for view state; if no control fits, edit a filter URL on the page, never invent one. "
-    "Receipts are current: use first_rows, refs, fields, view state and next; re-snapshot only for stale refs/missing data. "
+    "Receipts are current: use first_rows, refs, fields, view state, readback and post_state; re-snapshot only for stale refs/missing data, and do not screenshot to verify actions — the receipt already carries the post-action state. "
     "find(text) greps controls, navigation and rows; prefer next_call. act accepts one or up to 16 batched actions. "
     "Use read_rows for rows or one read-only SELECT. If all rows are needed and coverage is incomplete, rerun with scope='traverse'. "
     "Ranked retrieval: sort='-price' plus limit; ranked/limited reads use native site sort, else traverse. Plain reads stay visible. "
@@ -547,7 +547,7 @@ def build_mcp(
 
     desktop_adapters = [adapter for adapter in core.adapters.values() if isinstance(adapter, DesktopAdapter)]
     if any(getattr(adapter, "capabilities", {}).get("screenshot") for adapter in core.adapters.values()):
-        tools.append((screenshot, "screenshot", "Capture a web viewport or desktop window as an image; ref crops one element. Example: screenshot(ref='web-1:r2:n5')"))
+        tools.append((screenshot, "screenshot", "Capture a web viewport or desktop window as an image; ref crops one element. Costly: every image stays in the conversation permanently. Use only for pixel layout before click_at or for reading content receipts cannot express (icons, canvas, images); never to verify whether an action landed — act receipts already carry the post-action state. Example: screenshot(ref='web-1:r2:n5')"))
     if any(adapter.capabilities.get("ocr") for adapter in desktop_adapters):
         tools.append((ocr, "ocr", "Read desktop text lines with native OCR. Boxes/centers use click_at screen-point coordinates; full-window reads carry the same policy-gated coordinate authority. Example: ocr(ref='ax-app:r2:n5')"))
     if context_enabled:
