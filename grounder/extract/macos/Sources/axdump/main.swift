@@ -1326,7 +1326,9 @@ func keyboardTypeDesiredText(_ desired: String, submit: Bool, pid: pid_t, select
 func submitUsesCommandReturn(_ element: AXUIElement, insideCollection: Bool, pid: pid_t) -> Bool {
     guard insideCollection else { return false }
     if (string(element, kAXRoleAttribute) ?? "") == "AXTextArea" { return true }
-    return NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.reminders"
+    guard NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.reminders",
+          let rect = frame(element), rect.count == 4 else { return false }
+    return rect[2] >= 150
 }
 
 func postSubmitKey(for element: AXUIElement, insideCollection: Bool, pid: pid_t) throws -> String {

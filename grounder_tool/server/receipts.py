@@ -859,7 +859,10 @@ def desktop_calendar_event_editor_commit_batch(page: Page, goal: str = "") -> di
 def desktop_inline_commit_chord(element: Element, page: Page | None = None) -> str:
     if element.tag == "AXTextArea":
         return "CMD+ENTER"
-    if page is not None and page.title.strip().casefold() == "reminders" and element.collection_row:
+    if (
+        page is not None and page.title.strip().casefold() == "reminders" and element.collection_row
+        and len(element.abs_box) == 4 and element.abs_box[2] >= 150
+    ):
         return "CMD+ENTER"
     return "ENTER"
 

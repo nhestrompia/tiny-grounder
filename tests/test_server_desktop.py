@@ -1062,10 +1062,13 @@ def test_reminders_inline_notes_commit_uses_command_return_and_then_row_context_
         "p", "ax://test", "test", "Reminders", [800, 600], [800, 600],
         [
             Element(0, "textbox", "Polish the silver astrolabe", node_id="ax10", collection_row=True, value="Polish the silver astrolabe"),
-            Element(1, "textbox", "Use the blue cloth", node_id="ax11", tag="AXTextField", collection_row=True, focused=True, value="Use the blue cloth"),
+            Element(1, "textbox", "Use the blue cloth", node_id="ax11", tag="AXTextField", collection_row=True, focused=True, value="Use the blue cloth", abs_box=[551.0, 214.0, 341.0, 18.0]),
         ],
     )
     assert desktop_inline_commit_batch(editing) == {"actions": [{"op": "key", "chord": "CMD+ENTER"}]}
+    editing.elements[1].abs_box = [577.0, 238.5, 53.5, 17.0]
+    assert desktop_inline_commit_batch(editing) == {"actions": [{"op": "key", "chord": "ENTER"}]}
+    editing.elements[1].abs_box = [551.0, 214.0, 341.0, 18.0]
 
     state = SurfaceState("ax-test", "ax", "desktop.window")
     commit_page(state, editing)
