@@ -209,8 +209,6 @@ class AXAdapter(DesktopAdapter):
         base = f"ax-{_slug(app)}"
         if window_title:
             base = f"{base}-{_slug(window_title)}"
-        if pid is not None:
-            base = f"{base}-pid-{pid}"
         sid = base
         while sid in self._surfaces and (
             self._surfaces[sid].get("app") != app
