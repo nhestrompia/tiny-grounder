@@ -111,6 +111,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self._detail_navigation = DetailNavigationTracker()
         self._untyped_done_rejected = False
         self._action_failures: dict[tuple[str, int, str], dict[str, Any]] = {}
+        self._no_progress: dict[tuple[str, str], int] = {}
         self.views = ViewService(self._extract, instrument_timing=instrument_timing)
         self.finder = FindService(self._extract, self.views, self.ranker)
         self.binder = binder
@@ -1146,6 +1147,21 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 "counts": record_diff.get("counts"),
                 "page_replaced": record_diff.get("page_replaced"),
             }
+            # Silent no-progress loops are the expensive failure mode in deep dialogs: the action dispatches
+            # cleanly yet nothing changes, and the agent re-issues it for tens of turns. The diff already says
+            # "unchanged"; repeating identical input against an unchanged tree is what makes it actionable.
+            target_key = str(node or spec.get("ref") or (spec.get("x"), spec.get("y")) or spec.get("chord") or "")
+            loop_key = (state.id, f"{spec['op']}:{target_key}")
+            if record_diff.get("changed"):
+                self._no_progress.pop(loop_key, None)
+            else:
+                count = self._no_progress.get(loop_key, 0) + 1
+                self._no_progress[loop_key] = count
+                if count >= 2:
+                    data["no_progress"] = {
+                        "count": count,
+                        "warning": "this exact action has repeated without any visible state change; the target is not responding. Change strategy — different input method, different control, or declare the task blocked instead of retrying.",
+                    }
             data["post_state"] = desktop_post_state(state, page)
             return data
         collections = self._relevant_collections(state, page, record_diff)

@@ -10,7 +10,7 @@ from grounder_tool.server.errors import ServerError
 # rewritten to `type` before validation. `hover` is public only where the adapter declares it.
 ACTION_KEYS = {
     "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "context_menu", "focus",
-    "key", "back", "scroll", "click_at", "hover", "drag", "replace_text", "read_text",
+    "key", "back", "scroll", "click_at", "hover", "drag", "replace_text", "read_text", "new_folder",
 }
 REF_ACTION_KEYS = {"click", "type", "select_option", "set_checked", "select", "expand", "hover", "drag", "replace_text"}
 ALIAS_OPERATION_KEYS = {"input", "press"}
@@ -35,6 +35,7 @@ ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "drag": {"ref": (str,)},
     "replace_text": {"ref": (str,), "find": (str,), "text": (str,)},
     "read_text": {},
+    "new_folder": {"name": (str,)},
 }
 
 ACTION_OPTIONAL_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
@@ -75,6 +76,7 @@ ACTION_EXAMPLES = {
     "drag": '{"type":"drag","ref":"<source ref>","to_ref":"<target ref>"} or {"type":"drag","ref":"<source ref>","x":100,"y":200}',
     "replace_text": '{"type":"replace_text","ref":"<edit ref>","text":"replacement","find":"exact text to replace (omit for whole document)"}',
     "read_text": '{"type":"read_text"} for the main editor, or {"type":"read_text","ref":"<edit ref>"}',
+    "new_folder": '{"type":"new_folder","name":"folder name"} in a File Explorer window: composite of the standard new-folder chord, name typing and confirmation',
 }
 
 

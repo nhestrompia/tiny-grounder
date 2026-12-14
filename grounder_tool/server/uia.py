@@ -68,6 +68,7 @@ UIA_CAPABILITIES: dict[str, bool] = {
     "drag": True,
     "replace_text": True,
     "read_text": True,
+    "new_folder": True,
     "wait": True,
     "modal_ownership": False,
     "window_switch": True,
@@ -1470,6 +1471,32 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             except Exception:
                 pass
         return receipt
+
+    if op == "new_folder":
+        # Composite of the standard Explorer new-folder flow: the chord, paste-typed name and confirmation.
+        # The chord alone is unreliable in agents' hands because the edit-mode feedback is transient and
+        # focus-sensitive; the composite performs exactly the GUI operations a user would, in the right order.
+        name = str(action.get("name", "")).strip()
+        if not name:
+            raise AdapterError("invalid_argument", "new_folder requires a non-empty name")
+        target = control if control is not None else window
+        handle = _window_handle(window)
+        if handle is None or foreground_window_handle() != handle:
+            try:
+                activate_uia_window(window)
+            except Exception:
+                pass
+        if handle is None or foreground_window_handle() != handle:
+            raise AdapterError("unavailable", "the target window did not receive foreground focus; key input is refused")
+        _send_key_sequence(target, "^+n")
+        time.sleep(0.7)
+        pasted = _paste_text_preserving_clipboard(target, name)
+        if not pasted:
+            _send_key_sequence(target, _type_keys_literal(name))
+        time.sleep(0.15)
+        _send_key_sequence(target, "{ENTER}")
+        time.sleep(0.3)
+        return {"method": "CTRL+SHIFT+N composite", "name": name, "typed": "paste" if pasted else "keystrokes"}
 
     raise AdapterError("unsupported", f"UIA action {op!r} is not implemented")
 

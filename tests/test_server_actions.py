@@ -405,3 +405,48 @@ def test_drag_target_shape_requires_exactly_one_endpoint():
         normalise_action({"op": "drag", "ref": "a", "to_ref": "b", "x": 10, "y": 20})
     with pytest.raises(ServerError, match="must differ"):
         normalise_action({"op": "drag", "ref": "a", "to_ref": "a"})
+
+
+def test_new_folder_action_validates_name_and_normalises() -> None:
+    action = normalise_action({"op": "new_folder", "name": "duplicates"})
+    assert action["op"] == "new_folder"
+    assert action["name"] == "duplicates"
+
+
+def test_new_folder_action_rejects_missing_name() -> None:
+    try:
+        normalise_action({"op": "new_folder"})
+    except ServerError as exc:
+        assert exc.code == "invalid_argument"
+    else:
+        raise AssertionError("missing name must fail validation")
+
+
+def test_desktop_receipt_warns_on_repeated_no_progress() -> None:
+    from grounder_tool.server.adapter import DesktopAdapter
+
+    class NoChangeDesktopAdapter(ActionAdapter, DesktopAdapter):
+        def surfaces(self):
+            return self.list_surfaces()
+
+        def snapshot(self, surface):
+            return self.extract(surface)
+
+        def act(self, surface, action, node_id=None):
+            return self.dispatch(surface, action, node_id)
+
+        def open_target(self, kind, target, disposition="current"):
+            return "s-1"
+
+        def crop_bounds(self, surface, node_id):
+            return None
+
+    before = Page("p-1", "uia://x", "test", "X", [800, 600], [800, 600], [Element(0, "button", "OK", node_id="n1")])
+    adapter = NoChangeDesktopAdapter(before, before)
+    core, ref, _revision = core_and_ref(adapter)
+    data1 = core.act({"op": "click", "ref": ref}).get("data", {})
+    assert "no_progress" not in data1
+    data2 = core.act({"op": "click", "ref": ref}).get("data", {})
+    assert "no_progress" in data2
+    assert data2["no_progress"]["count"] >= 2
+    assert "not responding" in data2["no_progress"]["warning"]

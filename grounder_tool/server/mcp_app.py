@@ -59,6 +59,7 @@ DESKTOP_INSTRUCTIONS = (
     "Batch up to 16 related actions in one act call; batch stops at failure. "
     "Act receipts are the verified end-state: rows, selection, clipboard, focus, opened windows — never re-snapshot or screenshot to verify. "
     "Multi-select rows: batch one select per row in a single act; they accumulate. "
+    "new_folder creates and names a folder in one composite op — never build it from keystrokes. "
     "read_text reads editor content; replace_text rewrites exact text incl. line breaks. "
     "For counts/aggregates use read_rows aggregate or SELECT, never full row reads. "
     "Finish with the done tool using result={\"answered\": value} or {\"completed\": true}; tags blocked, not_found."
@@ -81,11 +82,12 @@ DESKTOP_ACTION_DESCRIPTION = (
     "action is one op, actions a batch of 1-16; batch stops at failure. "
     "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]. "
     "read_text reads editors; replace_text rewrites exact text incl. line breaks. "
-    "Batched row clicks multi-select (ctrl+click); move files with CTRL+X then CTRL+V at the destination."
+    "Batched row clicks multi-select (ctrl+click); move files with CTRL+X then CTRL+V at the destination. "
+    "new_folder creates and names a folder in one op."
 )
 ACTION_OPERATIONS = [
     "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "context_menu", "focus",
-    "key", "back", "scroll", "click_at", "hover", "drag", "replace_text", "read_text",
+    "key", "back", "scroll", "click_at", "hover", "drag", "replace_text", "read_text", "new_folder",
 ]
 ACTION_PROPERTIES = {
     "op": {"type": "string", "enum": ACTION_OPERATIONS},
