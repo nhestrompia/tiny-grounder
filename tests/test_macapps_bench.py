@@ -841,8 +841,18 @@ def test_music_reset_clears_every_user_playlist(monkeypatch) -> None:
     monkeypatch.setattr(remote, "osascript", lambda script, **kwargs: scripts.append(script) or SimpleNamespace(returncode=0, stdout="", stderr=""))
     remote.music_delete_all_user_playlists()
     assert len(scripts) == 1
-    assert "count of user playlists" in scripts[0]
-    assert "delete user playlist 1" in scripts[0]
+    assert "special kind of p is none" in scripts[0]
+    assert "delete user playlist 1" not in scripts[0]
+
+
+def test_music_clean_state_allows_the_builtin_library_playlist(monkeypatch) -> None:
+    monkeypatch.setattr(remote, "music_playlist_exists", lambda name: False)
+    monkeypatch.setattr(remote, "ui_ready", lambda task: (True, "accessible"))
+    ok, message = remote.verify_clean({"checker": "music_playlist", "playlist": "Bench Silent Orbit"})
+    assert ok and message == "clean"
+    monkeypatch.setattr(remote, "music_playlist_exists", lambda name: True)
+    ok, message = remote.verify_clean({"checker": "music_playlist", "playlist": "Bench Silent Orbit"})
+    assert not ok
 
 
 def test_dark_mode_reset_and_checker_use_live_appearance(monkeypatch) -> None:

@@ -567,11 +567,9 @@ end tell''', timeout=12)
 def music_delete_all_user_playlists() -> None:
     osascript('''
 tell application "Music"
- repeat 30 times
-  if (count of user playlists) is 0 then exit repeat
-  delete user playlist 1
+ repeat with p in (get user playlists)
+  if special kind of p is none then delete p
  end repeat
- if (count of user playlists) is not 0 then error "user playlists could not be cleared"
 end tell''', timeout=20)
 
 
@@ -1694,7 +1692,7 @@ def verify_clean(task: dict) -> tuple[bool, str]:
             png = scratch(task, folder, task["filename"])
             ok = not png.exists() and not png.with_suffix(".pdf").exists()
         elif checker == "music_playlist":
-            ok = music_user_playlist_count() == 0
+            ok = not music_playlist_exists(task["playlist"])
         elif checker == "finder_moved":
             ok = scratch(task, folder, task["filename"]).is_file() and not scratch(task, folder, task["subfolder"], task["filename"]).exists()
         elif checker == "csv_table":
