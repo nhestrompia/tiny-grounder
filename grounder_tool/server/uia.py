@@ -884,10 +884,11 @@ def _text_pattern_document_range(control: Any) -> Any | None:
 
 
 def _text_range_find(document: Any, needle: str) -> Any | None:
+    # IUIAutomationTextRange exposes FindText (not the FindFirst name the managed API uses).
     for call in (
-        lambda: document.FindFirst(needle, False, False),
-        lambda: document.FindFirst(needle, False, False, False),
-        lambda: document.findFirst(needle),
+        lambda: document.FindText(needle, False, False),
+        lambda: document.FindText(needle, 0, 0),
+        lambda: document.FindText(needle),
     ):
         try:
             found = call()
@@ -932,6 +933,11 @@ def _replace_text_in_control(window: Any, control: Any, find: str, text: str) ->
                 activate_uia_window(window)
             except Exception:
                 pass
+        # Foreground switches complete asynchronously; a fixed immediate check races the window manager
+        # and refuses input that would have landed a few dozen milliseconds later.
+        deadline = time.monotonic() + 0.8
+        while handle is not None and foreground_window_handle() != handle and time.monotonic() < deadline:
+            time.sleep(0.05)
         if handle is None or foreground_window_handle() != handle:
             raise AdapterError("unavailable", "the target window did not receive foreground focus; text input is refused")
         if sequence:
