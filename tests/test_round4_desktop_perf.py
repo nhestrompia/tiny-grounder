@@ -292,3 +292,38 @@ def test_drag_timeout_releases_mouse_and_raises():
     finally:
         server_uia._control_center = original
         server_uia._emergency_mouse_release = original_release
+
+def test_batched_plain_selects_become_additive_after_the_first():
+    """Back-to-back plain selects in one batch can only mean ctrl+click accumulation."""
+    adapter = CertifyingDesktopAdapter(fake_page())
+    adapter.capabilities = dict(adapter.capabilities, select=True)
+    seen = []
+
+    original_act = adapter.act
+
+    def recording_act(surface, action, node_id=None):
+        seen.append(dict(action))
+        return original_act(surface, action, node_id=node_id)
+
+    adapter.act = recording_act
+    core = GrounderCore(adapter)
+    try:
+        surface = open_surface(core)
+        revision = core.states[surface].revision
+        tagged = {"surface": surface, "revision": revision}
+        refs = [e for e in core.states[surface].refs]
+        # pick two refs from the committed page
+        ref_list = sorted(core.states[surface].refs)[:2]
+        if len(ref_list) < 2:
+            return  # fixture too small; nothing meaningful to assert
+        core.act([
+            {"op": "select", "ref": ref_list[0], **tagged},
+            {"op": "select", "ref": ref_list[1], **tagged},
+        ])
+        selects = [a for a in seen if str(a.get("op")) == "select"]
+        assert len(selects) >= 2, f"expected both selects dispatched, saw {seen}"
+        assert "additive" not in selects[0] or not selects[0]["additive"]
+        assert selects[1].get("additive") is True, "the second batched select accumulates like ctrl+click"
+    finally:
+        core.close()
+

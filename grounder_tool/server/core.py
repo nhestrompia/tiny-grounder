@@ -1369,6 +1369,13 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         for index, raw in enumerate(actions):
             details: dict[str, Any] = {}
             routing: dict[str, Any] = {}
+            raw = dict(raw)
+            if str(raw.get("op") or raw.get("type") or "") == "select" and "additive" not in raw:
+                # A batch of back-to-back plain selects is otherwise nonsensical — each would replace
+                # the selection the previous step built — so batching them can only mean ctrl+click
+                # accumulation, which is exactly what a user does to multi-select rows.
+                if any(str((steps[i].get("action") or "")) == "select" for i in range(len(steps))):
+                    raw["additive"] = True
 
             def run_step(raw=raw, index=index, details=details, routing=routing):
                 surface_id, revision, clean = self._batch_step_route(raw, pinned_surface, index)
