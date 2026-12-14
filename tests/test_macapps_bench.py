@@ -29,6 +29,7 @@ def block_unmocked_macos_osascript(monkeypatch):
     def blocked(*args, **kwargs):
         raise AssertionError("offline macOS benchmark test invoked real osascript")
     monkeypatch.setattr(remote, "osascript", blocked)
+    monkeypatch.setattr(remote, "axdump", lambda app: (_ for _ in ()).throw(AssertionError("offline macOS benchmark test invoked real axdump")))
 
 
 def test_task_loading_split_and_unavailable() -> None:
