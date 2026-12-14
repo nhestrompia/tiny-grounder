@@ -1197,6 +1197,15 @@ def vscode_editor_font_size_after_write(path: Path, expected: object, timeout: f
     return value
 
 
+def vscode_editor_font_sizes_after_write(paths: list[Path], expected: object, timeout: float = 5.0) -> dict[str, object]:
+    deadline = time.time() + timeout
+    values = {str(path): vscode_editor_font_size(path) for path in paths}
+    while expected not in values.values() and time.time() < deadline:
+        time.sleep(0.25)
+        values = {str(path): vscode_editor_font_size(path) for path in paths}
+    return values
+
+
 def csv_rows(path: Path) -> list[list[str]]:
     if not path.exists():
         return []
@@ -1693,14 +1702,19 @@ def verify_clean(task: dict) -> tuple[bool, str]:
         elif checker == "electron_command_palette":
             ok = True
         elif checker == "vscode_setting":
-            path = scratch(task, folder, "user-data", "User", "settings.json")
-            if not path.exists():
-                ok = True
-            else:
+            paths = [
+                scratch(task, folder, "user-data", "User", "settings.json"),
+                scratch(task, folder, "workspace", ".vscode", "settings.json"),
+            ]
+            values = []
+            for path in paths:
+                if not path.exists():
+                    continue
                 try:
-                    ok = json.loads(path.read_text(encoding="utf-8")).get("editor.fontSize") != 18
+                    values.append(json.loads(path.read_text(encoding="utf-8")).get("editor.fontSize"))
                 except json.JSONDecodeError:
-                    ok = True
+                    continue
+            ok = 18 not in values
         else:
             ok = True
         if ok:
@@ -1867,12 +1881,14 @@ end tell''', timeout=15)
         ok = any(markers.values())
         return ok, "Keyboard Shortcuts UI is open" if ok else "Keyboard Shortcuts UI is not open", details
     if checker == "vscode_setting":
-        path = scratch(task, folder, "user-data", "User", "settings.json")
-        size = vscode_editor_font_size_after_write(path, expected=18)
-        details["settings_exists"] = path.exists()
-        details["editor_font_size"] = size
-        ok = size == 18
-        return ok, f"editor.fontSize is {size!r}" if ok else "editor.fontSize is not 18 in the scratch profile", details
+        paths = [
+            scratch(task, folder, "user-data", "User", "settings.json"),
+            scratch(task, folder, "workspace", ".vscode", "settings.json"),
+        ]
+        sizes = vscode_editor_font_sizes_after_write(paths, expected=18)
+        details["editor_font_sizes"] = sizes
+        ok = 18 in sizes.values()
+        return ok, "editor.fontSize is 18 in the scratch profile" if ok else "editor.fontSize is not 18 in the scratch profile", details
     return False, f"checker {checker} has no implementation", details
 
 

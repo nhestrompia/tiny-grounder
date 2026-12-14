@@ -880,6 +880,21 @@ def test_dark_mode_evidence_polls_until_defaults_and_live_state_agree(monkeypatc
     assert remote.dark_mode_evidence_after_change(timeout=1.0) == ("Dark", True)
 
 
+def test_vscode_setting_checker_accepts_user_or_workspace_settings(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(remote, "scratch_root", lambda: tmp_path)
+    task = {"available": True, "checker": "vscode_setting", "folder": "vscode-settings"}
+    workspace_settings = tmp_path / "vscode-settings" / "workspace" / ".vscode" / "settings.json"
+    workspace_settings.parent.mkdir(parents=True)
+    workspace_settings.write_text(json.dumps({"editor.fontSize": 18}), encoding="utf-8")
+    ok, message, details = remote.check(task)
+    assert ok
+    assert details["editor_font_sizes"][str(workspace_settings)] == 18
+
+    workspace_settings.write_text(json.dumps({"editor.fontSize": 12}), encoding="utf-8")
+    ok, message, details = remote.check(task)
+    assert not ok
+
+
 def test_vscode_font_size_waits_for_settings_file(tmp_path) -> None:
     path = tmp_path / "settings.json"
     assert remote.vscode_editor_font_size_after_write(path, 18, timeout=0.05) is None
