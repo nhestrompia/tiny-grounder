@@ -1243,6 +1243,34 @@ def test_desktop_state_changes_coalesce_nested_native_editor_duplicates():
     assert len(desktop_state_changes(state, page, diff)) == 1
 
 
+def test_datetime_editor_prefers_explicit_save_over_escape():
+    from grounder.records import Element, Page
+    from grounder_tool.server.receipts import enrich_desktop_act_receipt
+    from grounder_tool.server.refs import SurfaceState, commit_page
+
+    state = SurfaceState("ax-clock", adapter="ax", kind="desktop.window")
+    page = Page(
+        "p", "ax://clock", "clock", "Clock", [800, 600], [800, 600],
+        [
+            Element(0, "textbox", "2000-01-01 06:42:00", tag="AXDateTimeArea", value="2000-01-01 06:42:00", node_id="ax1", source="ax"),
+            Element(1, "button", "Save", node_id="ax2", source="ax"),
+        ],
+    )
+    commit_page(state, page)
+    diff = {"entries": [{"type": "element_changed", "node_id": "ax1", "changes": {"value": {"after": "2000-01-01 06:42:00"}}}]}
+
+    out = enrich_desktop_act_receipt(
+        {},
+        {"status": "settled", "normalized_action": {"op": "type", "submit": True}, "record_diff": diff},
+        state,
+        page,
+        "create an alarm",
+    )
+
+    assert out["next_call"]["actions"] == [{"op": "click", "ref": "ax-clock:r1:ax2"}]
+    assert "click Save to commit" in out["next_call"]["reason"]
+
+
 def test_calendar_apply_button_is_recommended_before_escape_for_datetime_edits():
     from grounder.records import Element, Page
     from grounder_tool.server.receipts import enrich_desktop_act_receipt

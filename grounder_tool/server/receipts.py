@@ -717,13 +717,36 @@ def desktop_datetime_editor_open(page: Page) -> bool:
     return False
 
 
-def desktop_datetime_editor_commit_batch(page: Page, changes: list[dict[str, Any]]) -> dict[str, Any] | None:
+DESKTOP_EXPLICIT_COMMIT_LABELS = ("apply", "save", "done", "create", "add", "ok")
+
+
+def desktop_explicit_commit_batch(state: SurfaceState, page: Page) -> dict[str, Any] | None:
+    """Visible explicit commit control for a native editor, preferred over ambiguous Escape."""
+    buttons = [
+        element for element in page.elements
+        if element.role == "button" and element.enabled and canonical_label(element.text) in DESKTOP_EXPLICIT_COMMIT_LABELS
+    ]
+    if not buttons:
+        return None
+    buttons.sort(key=lambda element: (DESKTOP_EXPLICIT_COMMIT_LABELS.index(canonical_label(element.text)), element.id))
+    button = buttons[0]
+    label = receipt_label(button.text, 30)
+    return {
+        "actions": [{"op": "click", "ref": ref_for_element(state, button)}],
+        "reason": f"a date/time value changed but the editor is still open; click {label} to commit it when the required fields are filled",
+    }
+
+
+def desktop_datetime_editor_commit_batch(state: SurfaceState, page: Page, changes: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Commit a native date/time editor after a value edit while its fields remain visible."""
     if not desktop_datetime_editor_open(page):
         return None
     for item in changes:
         value_changes = item.get("changes") if isinstance(item, dict) else None
         if isinstance(value_changes, dict) and DESKTOP_DATETIME_TEXT.search(json.dumps(value_changes, default=str)):
+            explicit = desktop_explicit_commit_batch(state, page)
+            if explicit is not None:
+                return explicit
             return {"actions": [{"op": "key", "chord": "Escape"}], "reason": "a date/time value changed but the editor is still open; press Escape to commit it"}
     return None
 
@@ -935,7 +958,7 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
     if inline_batch is None:
         inline_batch = desktop_inline_commit_batch(page)
     if inline_batch is None:
-        inline_batch = desktop_datetime_editor_commit_batch(page, changes)
+        inline_batch = desktop_datetime_editor_commit_batch(state, page, changes)
     if inline_batch is None:
         inline_batch = desktop_uncommitted_submit_batch(data, page)
     if detail_actions and inline_batch and inline_batch.get("actions") and all(
@@ -1066,9 +1089,10 @@ def compact_desktop_batch_receipt(data: dict[str, Any], state: SurfaceState, pag
     if handles:
         out["handles"] = handles
     apply_desktop_view_state(out)
-    inline_batch = (desktop_inline_creation_batch(state, page, goal) or desktop_calendar_event_editor_commit_batch(page, goal)
+    inline_batch = (desktop_inline_creation_batch(state, page, goal) or desktop_calendar_apply_batch(state, page)
+                    or desktop_calendar_event_editor_commit_batch(page, goal)
                     or desktop_inline_commit_batch(page)
-                    or desktop_datetime_editor_commit_batch(page, changes) or desktop_uncommitted_submit_batch(data, page))
+                    or desktop_datetime_editor_commit_batch(state, page, changes) or desktop_uncommitted_submit_batch(data, page))
     if inline_batch:
         out["next_call"] = inline_batch
     out["hint"] = DESKTOP_ACT_HINT
