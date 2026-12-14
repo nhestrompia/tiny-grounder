@@ -650,6 +650,34 @@ def _priority(tier: int, bm25: float, attention: int, interactive: int, current:
     return (-tier, -bm25, -attention, -interactive, -current, order, kind_tiebreak)
 
 
+def _frame_overlap_ratio(lhs: list[float], rhs: list[float]) -> float:
+    """Intersection over the smaller frame; native parent/child projections often nest exactly."""
+    if len(lhs) != 4 or len(rhs) != 4:
+        return 0.0
+    try:
+        lx, ly, lw, lh = (float(value) for value in lhs)
+        rx, ry, rw, rh = (float(value) for value in rhs)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    if lw <= 0 or lh <= 0 or rw <= 0 or rh <= 0:
+        return 0.0
+    width = max(0.0, min(lx + lw, rx + rw) - max(lx, rx))
+    height = max(0.0, min(ly + lh, ry + rh) - max(ly, ry))
+    smaller = min(lw * lh, rw * rh)
+    return (width * height) / smaller if smaller else 0.0
+
+
+def _desktop_navigation_duplicate(element: Any, navigation_backings: list[tuple[str, list[float]]], operations: set[str]) -> bool:
+    """Whether a native control is only the child-cell duplicate of an already projected navigation row."""
+    label = canonical_label(element.text)
+    if not label or operations - {"select", "expand"}:
+        return False
+    return any(
+        label == backing_label and _frame_overlap_ratio(element.abs_box, backing_box) >= 0.45
+        for backing_label, backing_box in navigation_backings
+    )
+
+
 def _row_snippet(row_text: str, best_cell: str) -> str:
     if len(row_text) <= 240:
         return row_text
@@ -695,6 +723,14 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     after_elements = len(elements)
     edge_nodes = {edge.node_id for edge in edges}
     edge_kind_by_node = {edge.node_id: edge.kind for edge in edges}
+    desktop_projection = _desktop_projection(state)
+    navigation_backings = []
+    if desktop_projection:
+        for edge in edges:
+            backing = by_id.get(edge.element_id)
+            label = canonical_label(edge.label)
+            if backing is not None and label:
+                navigation_backings.append((label, list(backing.abs_box)))
     static_roles = {'text', 'static', 'image', 'row', 'cell'}
     candidates: list[_Candidate] = []
     projections: dict[int, tuple[str, str]] = {}
@@ -703,7 +739,6 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     def node_key(element: Any) -> tuple[str, str]:
         return ('node', element.node_id or f'id:{element.id}')
 
-    desktop_projection = _desktop_projection(state)
 
     # Navigation is never capped; ranking only decides what survives a small budget.
     for edge_index, edge in enumerate(edges):
@@ -742,6 +777,8 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         )
         if desktop_projection and payload.get("parent") == page.title:
             payload.pop("parent", None)
+        if desktop_projection and _desktop_navigation_duplicate(element, navigation_backings, set(payload.get("operations") or [])):
+            continue
         if ranking_text and not text and score.tier:
             payload["goal_match"] = True
         if getattr(element, "chrome", False):

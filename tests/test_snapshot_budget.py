@@ -441,6 +441,37 @@ def test_window_chrome_controls_sort_behind_task_controls() -> None:
     assert labels[-3:] == ["Minimize Calculator", "Maximize Calculator", "Close Calculator"]
 
 
+def test_desktop_snapshot_drops_overlapping_navigation_child_duplicates() -> None:
+    backing = Element(
+        0, "other", "", tag="AXRow", node_id="n0", source="ax",
+        abs_box=[10.0, 10.0, 160.0, 20.0], box=[0.0, 0.0, 0.2, 0.03],
+    )
+    duplicate = Element(
+        1, "other", "Downloads", tag="AXCell", node_id="n1", source="ax",
+        abs_box=[18.0, 10.0, 100.0, 20.0], box=[0.0, 0.0, 0.1, 0.03],
+    )
+    elsewhere = Element(
+        2, "other", "Downloads", tag="AXCell", node_id="n2", source="ax",
+        abs_box=[300.0, 200.0, 100.0, 20.0], box=[0.0, 0.5, 0.1, 0.03],
+    )
+    collection = Collection(
+        id="c0", kind="list", label="sidebar",
+        rows=[Row(key="r0", cells=[Cell(column="name", text="Downloads")], actions=[0], depth=1)],
+    )
+    page = Page(
+        page_id="ax-1", url="ax://Finder", site="Finder", title="Finder",
+        viewport=[500, 400], doc_size=[500, 400], elements=[backing, duplicate, elsewhere], collections=[collection],
+    )
+    state = SurfaceState("ax-1", "ax", "desktop.window")
+    commit_page(state, page)
+
+    data = snapshot_data(state, page, budget=500)
+
+    assert [item.get("label") for item in data.get("navigation", [])] == ["Downloads"]
+    controls = [item.get("label") for item in data.get("other_controls", [])]
+    assert controls.count("Downloads") == 1
+
+
 def test_desktop_projection_drops_only_window_title_duplicate_parent() -> None:
     elements = [
         _element(0, "button", "Digit 1", context="Calculator"),
