@@ -1366,6 +1366,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         deferred_extract = False
         final_extraction_error: dict[str, str] | None = None
 
+        try:
+            windows_before = {str(info.get("id") or "") for info in self._sync_surfaces()}
+        except Exception:
+            windows_before = set()
+
         for index, raw in enumerate(actions):
             details: dict[str, Any] = {}
             routing: dict[str, Any] = {}
@@ -1478,6 +1483,12 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             adapter = self._adapter(state)
             if isinstance(adapter, DesktopAdapter):
                 data["post_state"] = compact_post_state(state, last_committed, base_page)
+        # A batch that opens a window (CTRL+O file dialogs, CTRL+N windows, double-clicked folders)
+        # otherwise leaves agents blind to where their input now goes: they keep acting on the old
+        # surface or burn a snapshot to discover the new one. Disclose arrivals directly.
+        opened = self.windows_opened_since(windows_before)
+        if opened:
+            data["windows_opened"] = opened
         if str(detail or "full").casefold() not in {"compact", "full"}:
             data["interpreted_as"] = [{
                 "field": "detail", "given": detail, "interpreted_as": "compact",
@@ -1489,6 +1500,24 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             "act",
             data,
         )
+
+    def windows_opened_since(self, before_ids: set[str]) -> list[dict[str, str]]:
+        """Titled surfaces present now that were absent when the caller captured `before_ids`."""
+        try:
+            opened = []
+            for info in self._sync_surfaces():
+                sid = str(info.get("id") or "")
+                if sid and sid not in before_ids and str(info.get("title") or "").strip():
+                    opened.append({"surface": sid, "title": str(info.get("title") or "")})
+            return opened[:3]
+        except Exception:
+            return []
+
+    def current_window_ids(self) -> set[str]:
+        try:
+            return {str(info.get("id") or "") for info in self._sync_surfaces()}
+        except Exception:
+            return set()
 
     # ---- wait ----------------------------------------------------------------------------
 

@@ -880,8 +880,13 @@ class SnapshotOperationsMixin:
                     return sibling
             effective_action, action_notes = self._effective_action(action)
             clean, surface_id, revision = self._action_target(effective_action)
+            windows_before = self.current_window_ids()
             out = self._act_target(surface_id, revision, clean)
-            return self._finish_act_receipt(out, clean, action_notes, detail)
+            finished = self._finish_act_receipt(out, clean, action_notes, detail)
+            opened = self.windows_opened_since(windows_before)
+            if opened and isinstance(finished.get("data"), dict) and "windows_opened" not in finished["data"]:
+                finished["data"]["windows_opened"] = opened
+            return finished
 
         return self._call("", impl, tool="act", arguments={"action": action, "detail": detail})
 
