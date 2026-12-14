@@ -676,6 +676,9 @@ def desktop_inline_creation_batch(state: SurfaceState, page: Page, goal: str = "
     # the type operations; this makes the copied batch self-committing while remaining ordinary GUI input.
     actions[-1]["submit"] = True
     out: dict[str, Any] = {"actions": actions}
+    if len(actions) > 1 and goal:
+        out["required_for_goal"] = True
+        out["reason"] = "goal-mentioned inline detail fields are still empty; fill them before finishing the row"
     if len(actions) > 2:
         out["omit_unneeded_type_steps"] = "remove type actions for details the goal does not mention; keep submit on the final field used"
     return out
@@ -881,6 +884,9 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
         inline_batch = desktop_uncommitted_submit_batch(data, page)
     if detail_actions and inline_batch and inline_batch.get("actions") == [{"op": "key", "chord": "ENTER"}]:
         inline_batch = {"actions": [*detail_actions, {"op": "key", "chord": "ENTER"}]}
+        if goal:
+            inline_batch["required_for_goal"] = True
+            inline_batch["reason"] = "goal-mentioned inline detail fields are still empty; fill them before finishing the row"
         if len(detail_actions) > 1:
             inline_batch["omit_unneeded_type_steps"] = "remove type actions for details the goal does not mention"
         detail_actions = []
@@ -967,7 +973,7 @@ def _compact_desktop_batch_step(step: dict[str, Any]) -> dict[str, Any]:
     return _drop_empty(out)
 
 
-def compact_desktop_batch_receipt(data: dict[str, Any], state: SurfaceState, page: Page, post: dict[str, Any]) -> dict[str, Any]:
+def compact_desktop_batch_receipt(data: dict[str, Any], state: SurfaceState, page: Page, post: dict[str, Any], goal: str = "") -> dict[str, Any]:
     """Compact native batch outcome while preserving every fact needed to continue without re-observation."""
     form = data.get("form") if isinstance(data.get("form"), list) else []
     record_diff = data.get("record_diff")
@@ -1000,7 +1006,7 @@ def compact_desktop_batch_receipt(data: dict[str, Any], state: SurfaceState, pag
     if handles:
         out["handles"] = handles
     apply_desktop_view_state(out)
-    inline_batch = (desktop_inline_creation_batch(state, page) or desktop_inline_commit_batch(page)
+    inline_batch = (desktop_inline_creation_batch(state, page, goal) or desktop_inline_commit_batch(page)
                     or desktop_datetime_editor_commit_batch(page, changes) or desktop_uncommitted_submit_batch(data, page))
     if inline_batch:
         out["next_call"] = inline_batch

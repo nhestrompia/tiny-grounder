@@ -1427,7 +1427,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     data["readback"] = readback
             if detail_value == "compact" and isinstance(adapter, DesktopAdapter):
                 post = compact_post_state(state, last_committed, base_page)
-                data = compact_desktop_batch_receipt(data, state, last_committed, post)
+                data = compact_desktop_batch_receipt(data, state, last_committed, post, self.session_context.goal)
         elif detail_value == "compact" and self.adapters and all(isinstance(item, DesktopAdapter) for item in self.adapters.values()):
             # Validation can fail before the first step routes to a surface. Desktop-only batches still owe
             # the agent a small actionable error rather than the static operation schema.
