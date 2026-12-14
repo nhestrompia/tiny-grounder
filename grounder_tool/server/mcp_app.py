@@ -54,6 +54,15 @@ INSTRUCTIONS = (
     "Finish with the done tool (the host may prefix its name) using result={\"answered\": value}; tags completed, blocked, not_found; navigation outcomes pass check=true."
 )
 
+DESKTOP_INSTRUCTIONS = (
+    "Native desktop windows, not web pages. Start with snapshot; act on elements by ref, never coordinates. "
+    "Batch up to 16 related actions in one act call; batch stops at failure. "
+    "Act receipts are the verified end-state: rows, selection, clipboard, focus, opened windows — never re-snapshot or screenshot to verify. "
+    "Multi-select rows: batch one select per row in a single act; they accumulate. "
+    "read_text reads editor content; replace_text rewrites exact text incl. line breaks. "
+    "Finish with the done tool using result={\"answered\": value} or {\"completed\": true}; tags blocked, not_found."
+)
+
 _OMITTED = object()
 DONE_DESCRIPTION = "Finish with result tagged exactly once: {'answered': value}, {'completed': true}, {'blocked': reason}, or {'not_found': reason}. Set check=true to self-check once."
 DONE_COMPAT_DESCRIPTION = "Finish with tagged result. Legacy answer/schema are accepted only for compatibility; non-null answer and result must not conflict."
@@ -218,7 +227,8 @@ def build_mcp(
 ):
     from mcp.server.fastmcp import FastMCP, Image
 
-    mcp = FastMCP("tiny-grounder", instructions=INSTRUCTIONS)
+    all_desktop = bool(core.adapters) and all(isinstance(adapter, DesktopAdapter) for adapter in core.adapters.values())
+    mcp = FastMCP("tiny-grounder", instructions=DESKTOP_INSTRUCTIONS if all_desktop else INSTRUCTIONS)
     def com_initializer() -> None:
         # Replacement workers must look exactly like the original one for COM-backed desktop adapters:
         # pythoncom apartments are per-thread, and an uninitialized fresh worker cannot talk to UIA.
@@ -547,8 +557,6 @@ def build_mcp(
             (run_code, "run", "Run sandboxed async JS with open/snapshot/rows/fetchRows/lookupRows/checkpoint/timeLeft, fill-only act and read-only evaluate. lookupRows(parent,parentOptions,detail,{where},{budget}) scans linked detail pages within budget and reports partial coverage."),
             (done, "done", DONE_DESCRIPTION),
         ]
-    from grounder_tool.server.adapter import DesktopAdapter
-
     desktop_adapters = [adapter for adapter in core.adapters.values() if isinstance(adapter, DesktopAdapter)]
     if any(getattr(adapter, "capabilities", {}).get("screenshot") for adapter in core.adapters.values()):
         tools.append((screenshot, "screenshot", "Capture a window as an image; ref crops one element. Images stay in context: use for pixel layout before click_at, never to verify an action."))
