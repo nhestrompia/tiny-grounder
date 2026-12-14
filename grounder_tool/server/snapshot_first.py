@@ -704,7 +704,7 @@ class SnapshotOperationsMixin:
             result = navigator.navigate(state, parsed, view_request)
             fallback_note = None
             fallback_app = self._desktop_application_name(destination)
-            if result.status == "unsupported" and fallback_app and len(parsed.path) == 1:
+            if result.status != "arrived" and fallback_app and len(parsed.path) == 1:
                 try:
                     app_state, _reused_app = self._open_explicit_state(
                         {"app": fallback_app},

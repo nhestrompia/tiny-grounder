@@ -17,8 +17,11 @@ import pytest
 from grounder.extract.ax import page_from_dump
 from grounder.extract.uia import page_from_tree
 from grounder.records import Cell, Collection, Element, Page, Row
+from grounder_tool.server import snapshot_first as snapshot_first_module
 from grounder_tool.server.ax import AXAdapter
 from grounder_tool.server.core import GrounderCore
+from grounder_tool.server.navigation import NavigationResult
+from grounder_tool.server.navigation_model import Arrival
 from grounder_tool.server.refs import SurfaceState, commit_page
 from grounder_tool.server.safety import SafetyPolicy
 from grounder_tool.server.semantic import navigation_edges, semantic_collection_names
@@ -825,6 +828,35 @@ def test_desktop_open_bare_second_app_switches_after_failed_in_surface_navigatio
     assert opened_apps == ["FixtureApp", "Notes"]
     assert second["surface"].startswith("ax-notes")
     assert second["data"]["interpreted_as"][0]["interpreted_as"] == {"app": "Notes"}
+    core.close()
+
+
+def test_desktop_open_bare_second_app_switches_after_partial_in_surface_navigation(monkeypatch):
+    opened_apps = []
+
+    def fake_dump(**kwargs):
+        return ax_fixture_page()
+
+    def partial_navigate(self, state, destination, view_request):
+        return NavigationResult(
+            "partial",
+            ax_fixture_page(),
+            Arrival(False, True, "destination marker not observed", {}),
+            failures=["no visible safe navigation edge reaches the destination"],
+        )
+
+    monkeypatch.setattr(snapshot_first_module.DestinationNavigator, "navigate", partial_navigate)
+    adapter = AXAdapter(opener=lambda app: opened_apps.append(app), dumper=fake_dump, open_timeout=0.1)
+    core = GrounderCore(adapter)
+    opened = core.open("FixtureApp")
+    assert "error" not in opened, opened
+
+    second = core.open("Notes")
+
+    assert "error" not in second, second
+    assert second["data"]["status"] == "arrived"
+    assert opened_apps == ["FixtureApp", "Notes"]
+    assert second["surface"].startswith("ax-notes")
     core.close()
 
 
