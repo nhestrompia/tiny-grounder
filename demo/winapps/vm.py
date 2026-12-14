@@ -159,6 +159,15 @@ def deploy(vm: VMConfig, sync_tiny_source: bool = True) -> None:
             path = base / name
             if path.exists():
                 put(vm, path, f"C:/tg/bench/{name}", timeout=30)
+    # One idempotent image repair per deploy: broken text-file associations otherwise squat the
+    # desktop with Pick-an-app dialogs that capture foreground and poison every arm's attempts.
+    try:
+        repair = run_interactive(vm, "fix-associations", helper_spec("fix-associations", ""), timeout=45)
+        out = str(repair.get("stdout") or "")
+        if '"ok": false' in out or '"ok":false' in out:
+            print(f"warning: association repair reported failure: {out[-200:]}")
+    except Exception as exc:
+        print(f"warning: association repair could not run: {exc}")
 
 
 def safe_job_name(text: str) -> str:

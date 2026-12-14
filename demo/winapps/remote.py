@@ -186,7 +186,7 @@ def write_text(path: Path, text: str) -> None:
 
 
 def cleanup_task(task: dict[str, Any]) -> dict[str, Any]:
-    stop_processes(["GrounderFixture.exe", "notepad.exe", "notepad++.exe", "7zFM.exe", "Code.exe", "vlc.exe", "soffice.exe", "soffice.bin", "msedge.exe", "Calculator.exe", "SystemSettings.exe", "Time.exe", "WindowsTerminal.exe", "mspaint.exe", "Taskmgr.exe", "regedit.exe", "SearchHost.exe", "SearchApp.exe", "bench-worker.exe", "mmc.exe", "eventvwr.exe"])
+    stop_processes(["GrounderFixture.exe", "notepad.exe", "notepad++.exe", "7zFM.exe", "Code.exe", "vlc.exe", "soffice.exe", "soffice.bin", "msedge.exe", "Calculator.exe", "SystemSettings.exe", "Time.exe", "WindowsTerminal.exe", "mspaint.exe", "Taskmgr.exe", "regedit.exe", "SearchHost.exe", "SearchApp.exe", "bench-worker.exe", "mmc.exe", "eventvwr.exe", "OpenWith.exe"])
     close_windows(r"^GrounderFixture$|Fixture Modal Sheet")
     close_windows(r"orbit-note\.txt|npp-orbit\.txt|discard-orbit\.txt")
     close_windows(r"^Calculator$|^Settings$|^Control Panel$|^Programs$|^Task Manager$|^Registry Editor$|^Search$|^ms-settings:$|^Event Viewer$|^Pick an app$")
@@ -1237,15 +1237,64 @@ def check_task(task: dict[str, Any], answer: str) -> dict[str, Any]:
         return emit(False, f"checker exception: {type(exc).__name__}: {exc}")
 
 
+def fix_associations() -> dict[str, Any]:
+    """Repair the VM image's broken text-file associations so shell-opening a document opens
+    Notepad instead of squatting the desktop with the Pick-an-app dialog. The stock image maps
+    .txt to a txtfilelegacy progid with no open verb and pins a dangling per-user UserChoice for
+    .txt/.log; csv/md/dat/json have no association at all. Agent double-clicks then spawn
+    OpenWith.exe dialogs that capture foreground and poison every later windowless input.
+    Idempotent; safe to run at every deploy."""
+    import ctypes
+
+    import winreg
+
+    fixed: list[str] = []
+    errors: list[str] = []
+    exts = ["txt", "log", "md", "csv", "dat", "json"]
+    command = 'C:\\Windows\\System32\\notepad.exe "%1"'
+
+    def setval(root: int, keypath: str, name: str, value: str) -> None:
+        with winreg.CreateKey(root, keypath) as key:
+            winreg.SetValueEx(key, name, 0, winreg.REG_SZ, value)
+
+    for ext in exts:
+        try:
+            try:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, rf"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.{ext}\UserChoice")
+            except FileNotFoundError:
+                pass
+            except Exception:
+                pass
+            setval(winreg.HKEY_CURRENT_USER, rf"Software\Classes\.{ext}", "", "tgtextfile")
+            setval(winreg.HKEY_CURRENT_USER, r"Software\Classes\tgtextfile", "", "Text Document")
+            setval(winreg.HKEY_CURRENT_USER, r"Software\Classes\tgtextfile\shell\open\command", "", command)
+            fixed.append(ext)
+        except Exception as exc:
+            errors.append(f"{ext}: {exc}")
+    # The .txt system default progid itself carries no open verb; repair the HKCR baseline too
+    # (the bench user is admin) so both resolution paths land in Notepad.
+    try:
+        setval(winreg.HKEY_CLASSES_ROOT, r"txtfilelegacy\shell\open\command", "", command)
+    except Exception as exc:
+        errors.append(f"hkcr txtfilelegacy: {exc}")
+    try:
+        ctypes.windll.shell32.SHChangeNotify(0x08000000, 0, None, None)  # SHCNE_ASSOCCHANGED
+    except Exception:
+        pass
+    return emit(not errors, "associations repaired" if not errors else "; ".join(errors), fixed=fixed, errors=errors)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("operation", choices=("prepare", "check", "cleanup"))
-    parser.add_argument("task_id")
+    parser.add_argument("operation", choices=("prepare", "check", "cleanup", "fix-associations"))
+    parser.add_argument("task_id", nargs="?", default="")
     parser.add_argument("--answer", default="")
     args = parser.parse_args(argv)
     tasks = load_tasks()
     task = tasks.get(args.task_id)
-    if task is None:
+    if args.operation == "fix-associations":
+        result = fix_associations()
+    elif task is None:
         result = emit(False, f"unknown task {args.task_id}")
     elif args.operation == "prepare":
         result = prepare_task(task)
