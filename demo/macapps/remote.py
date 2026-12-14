@@ -752,6 +752,20 @@ tell application "Notes"
 end tell''', timeout=15)
 
 
+def note_folder_delete_recently_deleted(name: str) -> None:
+    osascript(f'''
+tell application "Notes"
+ if exists folder "Recently Deleted" then
+  tell folder "Recently Deleted"
+   repeat 20 times
+    if not (exists folder {quote_script(name)}) then exit repeat
+    delete folder {quote_script(name)}
+   end repeat
+  end tell
+ end if
+end tell''', timeout=15)
+
+
 def note_folder_exists(name: str) -> bool:
     proc = osascript(f'tell application "Notes" to return exists folder {quote_script(name)}', timeout=8)
     return proc.stdout.strip() == "true"
@@ -1079,6 +1093,7 @@ def prepare_expanded(task: dict) -> bool:
         open_app("Font Book", 1.2)
     elif checker == "notes_folder_note":
         note_folder_delete(task["folder_name"])
+        note_folder_delete_recently_deleted(task["folder_name"])
         note_delete_recently_deleted(task["note"])
         open_app("Notes", 1.2)
     elif checker == "reminder_note_priority":

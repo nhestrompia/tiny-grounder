@@ -729,6 +729,15 @@ def test_note_delete_also_purges_only_named_recently_deleted_note(monkeypatch) -
     assert "Brass sparrows count the tide." in scripts[1]
 
 
+def test_note_folder_delete_also_purges_recently_deleted_folder(monkeypatch) -> None:
+    scripts = []
+    monkeypatch.setattr(remote, "osascript", lambda script, **kwargs: scripts.append(script) or SimpleNamespace(returncode=0, stdout="", stderr=""))
+    remote.note_folder_delete_recently_deleted("Orbit Ledger")
+    assert len(scripts) == 1
+    assert 'folder "Recently Deleted"' in scripts[0]
+    assert "Orbit Ledger" in scripts[0]
+
+
 def test_gui_session_ready_checks_the_ssh_users_gui_domain(monkeypatch, tmp_path) -> None:
     calls = []
 
