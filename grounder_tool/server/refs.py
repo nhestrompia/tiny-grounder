@@ -51,6 +51,12 @@ class SurfaceState:
     input_generation: int | None = None
     explicit_open: dict[str, Any] | None = None
     interacted_since_open: bool = False
+    # Monotonic count of dispatched mutations on this surface. The committed page is reusable for
+    # read-only calls exactly while no dispatch has happened since it was committed; desktop
+    # extraction is priced in seconds on large trees, so this is what keeps read-heavy sequences
+    # (find, snapshot, read_rows without interleaved actions) from paying full tree walks per call.
+    mutations: int = 0
+    extracted_at_mutation: int = -1
 
 
 def make_ref(surface: str, revision: int, node_id: str) -> str:

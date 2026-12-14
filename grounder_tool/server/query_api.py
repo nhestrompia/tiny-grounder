@@ -364,8 +364,10 @@ class QueryOperationsMixin:
             op = {"op": "scroll", "direction": "down" if direction == "next" else "up"}
             if direction == "prev":
                 op["pages"] = 10
+            state.mutations += 1
             adapter.dispatch(state.id, op, element.node_id)
             return
+        state.mutations += 1
         adapter.dispatch(state.id, {"op": "click"}, element.node_id)
 
     def _click_collection_next(self, state: SurfaceState, page: Page, collection: Collection) -> None:
@@ -416,7 +418,7 @@ class QueryOperationsMixin:
         """Compatibility orchestration shim used by older in-repo tooling."""
         return traverse_collection(
             extract=lambda: self._extract(state),
-            extract_candidate=lambda: self._extract(state),
+            extract_candidate=lambda: self._extract(state, allow_cache=False),
             click_next=lambda page, collection: self._click_collection_next(state, page, collection),
             click_prev=lambda page, collection: self._click_collection_prev(state, page, collection),
             fingerprint_page=fingerprint_page,
@@ -863,16 +865,17 @@ class QueryOperationsMixin:
             try:
                 state.image_revision = None
                 state.image_frame = None
+                state.mutations += 1
                 adapter.dispatch(state.id, {"op": "click"}, element.node_id)
             except Exception:
                 return None
             clicks += 1
             deadline = time.monotonic() + 4.0
-            page = self._extract(state)
+            page = self._extract(state, allow_cache=False)
             collection = find_collection(page, request.collection)
             while ordered_enough(collection.rows, direction) is None and time.monotonic() < deadline:
                 time.sleep(0.2)
-                page = self._extract(state)
+                page = self._extract(state, allow_cache=False)
                 collection = find_collection(page, request.collection)
             observed = ordered_enough(collection.rows, direction)
         if observed != direction:
@@ -1271,6 +1274,7 @@ class QueryOperationsMixin:
         state.image_revision = None
         state.image_frame = None
         try:
+            state.mutations += 1
             self._adapter(state).dispatch(state.id, {"op": "select_option", "values": [value]}, element.node_id)
         except (AdapterError, ServerError):
             return False
@@ -1306,7 +1310,7 @@ class QueryOperationsMixin:
         before, deadline = len(initial_collection.rows), time.monotonic() + PAGE_SIZE_TIMEOUT_SECONDS
         page = initial_page
         while time.monotonic() < deadline:
-            page = self._extract(state)
+            page = self._extract(state, allow_cache=False)
             found = next((item for item in page.collections if item.id == initial_collection.id), None)
             if found is not None and len(found.rows) > before and found.coverage.get("state") != "loading":
                 return page, found

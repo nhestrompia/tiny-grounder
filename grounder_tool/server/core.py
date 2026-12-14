@@ -334,8 +334,19 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     def _adapter(self, state: SurfaceState) -> SurfaceAdapter:
         return self.adapters[state.adapter]
 
-    def _extract(self, state: SurfaceState, *, commit: bool = True) -> Page:
+    def _extract(self, state: SurfaceState, *, commit: bool = True, allow_cache: bool = True) -> Page:
         adapter = self._adapter(state)
+        if (
+            allow_cache
+            and isinstance(adapter, DesktopAdapter)
+            and state.page is not None
+            and state.extracted_at_mutation == state.mutations
+        ):
+            # No dispatch since the committed extraction: the tree a read would walk is the tree
+            # already committed. Desktop extractions cost seconds on large Explorer/MMC trees and
+            # reads dominate most sessions, so reuse here is the single largest latency lever.
+            # Dispatches (including scroll pager steps) increment mutations and force re-extraction.
+            return state.page
         page = adapter.extract(state.id)
         # Extraction itself can be the point at which a desktop adapter proves that the action's HWND
         # was replaced. Migrate before committing so new refs are minted on the replacement surface.
@@ -344,6 +355,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             return page
         if commit:
             commit_page(state, page)
+            state.extracted_at_mutation = state.mutations
             self._detail_navigation.observe_collection(page)
             remember_collection_aliases(state, page)
             navigation_generation = getattr(adapter, "navigation_generation", None)
@@ -944,6 +956,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         state.image_frame = None
         state.content_dirty = True
         state.interacted_since_open = True
+        state.mutations += 1
         try:
             outcome = adapter.dispatch(state.id, spec, node)
         except AdapterError as exc:

@@ -540,6 +540,7 @@ class DestinationNavigator:
     def _dispatch_action(self, state: SurfaceState, action: dict[str, Any], node_id: str | None) -> dict[str, Any]:
         state.image_revision = None
         state.image_frame = None
+        state.mutations += 1
         return self.adapter_for(state).dispatch(state.id, action, node_id)
 
     def _eligible_edge(self, state: SurfaceState, edge: NavigationEdge) -> bool:

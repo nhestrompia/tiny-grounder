@@ -317,7 +317,7 @@ def _invoke_control(window: Any, control: Any) -> dict[str, Any]:
     return _guarded_provider_call(window, control, "Invoke", iface.Invoke)
 
 
-def _input_click_control(control: Any, window: Any = None) -> dict[str, Any] | None:
+def _input_click_control(control: Any, window: Any = None, additive: bool = False) -> dict[str, Any] | None:
     """Occlusion-guarded physical click for a visible element.
 
     The reference has already been re-resolved and label-safety checked by the adapter. This is not the
@@ -334,8 +334,20 @@ def _input_click_control(control: Any, window: Any = None) -> dict[str, Any] | N
                 activate_uia_window(window)
             except Exception:
                 pass
-        control.click_input()
-        return {"method": "SendInput element click"}
+        if additive:
+            try:
+                control.click_input(pressed="ctrl")
+            except TypeError:
+                # Older pywinauto without modifier support: hold CTRL around the click manually.
+                import pywinauto.keyboard as _kbd
+                _kbd.send_keys("{VK_CONTROL down}", pause=0)
+                try:
+                    control.click_input()
+                finally:
+                    _kbd.send_keys("{VK_CONTROL up}", pause=0)
+        else:
+            control.click_input()
+        return {"method": "SendInput element ctrl+click" if additive else "SendInput element click"}
     except Exception:
         return None
 
@@ -897,9 +909,10 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
         # SelectionItem.Select into a churning provider (Task Manager refreshes rows continuously)
         # can hang server-side, and a hung provider call serializes every later UIA request into
         # that process — the session-wide wedge seen in the v2 matrix. Input returns immediately.
-        input_first = _input_click_control(control, window)
+        additive = bool(action.get("additive"))
+        input_first = _input_click_control(control, window, additive=additive)
         if input_first is not None:
-            return {**input_first, "method": input_first["method"] + " select"}
+            return {**input_first, "method": input_first["method"] + (" additive select" if additive else " select")}
         try:
             iface = _pattern(control, "iface_selection_item")
             return _guarded_provider_call(window, control, "SelectionItem.Select", iface.Select)
