@@ -645,6 +645,25 @@ def desktop_inline_detail_actions(state: SurfaceState, page: Page, focused: Elem
     return actions
 
 
+DESKTOP_ROW_PROPERTY_TEXT = re.compile(r"\b(priority|flagged|flag|tags?)\b", re.IGNORECASE)
+
+
+def desktop_row_property_batch(state: SurfaceState, page: Page, goal: str = "") -> dict[str, Any] | None:
+    if not DESKTOP_ROW_PROPERTY_TEXT.search(goal or ""):
+        return None
+    candidates = [
+        element for element in page.elements
+        if element.collection_row and element.selected is True and element.role != "menuitem"
+    ]
+    if not candidates:
+        return None
+    element = next((item for item in candidates if item.expanded is True), candidates[-1])
+    return {
+        "actions": [{"op": "context_menu", "ref": ref_for_element(state, element)}],
+        "reason": "the goal mentions a row property; use the row context menu, then select_option on the matching submenu",
+    }
+
+
 def desktop_inline_creation_batch(state: SurfaceState, page: Page, goal: str = "") -> dict[str, Any] | None:
     """Copyable multi-field example when a native row creation leaves a blank inline editor focused."""
     focused = next((element for element in page.elements if element.focused and element.collection_row and element.role in {"textbox", "searchbox"}), None)
@@ -852,6 +871,8 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
     focused_editor = next((element for element in page.elements if element.focused and element.collection_row and element.role in {"textbox", "searchbox"}), None)
     if inline_batch is None and focused_editor is not None:
         detail_actions = desktop_inline_detail_actions(state, page, focused_editor, goal)
+        if not detail_actions:
+            inline_batch = desktop_row_property_batch(state, page, goal)
     if inline_batch is None:
         inline_batch = desktop_inline_commit_batch(page)
     if inline_batch is None:

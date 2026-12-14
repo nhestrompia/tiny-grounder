@@ -1014,6 +1014,33 @@ def test_desktop_inline_finish_batch_includes_goal_relevant_details_before_enter
     assert "optional_detail_steps" not in out
 
 
+def test_desktop_row_property_goal_points_to_context_menu_after_inline_details():
+    from grounder.records import Element, Page
+    from grounder_tool.server.receipts import enrich_desktop_act_receipt
+    from grounder_tool.server.refs import SurfaceState, commit_page
+
+    state = SurfaceState("ax-test", "ax", "desktop.window")
+    page = Page(
+        "p", "ax://test", "test", "Test", [800, 600], [800, 600],
+        [
+            Element(0, "other", "", node_id="ax8", collection_row=True, selected=True, expanded=True),
+            Element(1, "textbox", "Use the blue cloth", node_id="ax10", collection_row=True, focused=True, value="Use the blue cloth"),
+        ],
+    )
+    commit_page(state, page)
+
+    out = enrich_desktop_act_receipt(
+        {},
+        {"status": "settled", "normalized_action": {"op": "type"}, "record_diff": None},
+        state,
+        page,
+        "create a reminder with high priority and notes",
+    )
+
+    assert out["next_call"]["actions"] == [{"op": "context_menu", "ref": "ax-test:r1:ax8"}]
+    assert "select_option" in out["next_call"]["reason"]
+
+
 def test_desktop_strict_editable_ref_survives_its_own_value_change():
     from grounder.records import Element, Page
     from grounder_tool.server.refs import SurfaceState, commit_page, ref_for_element, validate_ref
