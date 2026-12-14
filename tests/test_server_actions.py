@@ -422,6 +422,29 @@ def test_new_folder_action_rejects_missing_name() -> None:
         raise AssertionError("missing name must fail validation")
 
 
+def test_select_files_action_validates_and_normalises() -> None:
+    action = normalise_action({"op": "select_files", "names": ["a.txt", "b.txt"]})
+    assert action["op"] == "select_files"
+    assert action["names"] == ["a.txt", "b.txt"]
+    for bad in ({}, {"names": "a.txt"}):
+        try:
+            normalise_action({"op": "select_files", **bad})
+        except ServerError as exc:
+            assert exc.code == "invalid_argument"
+        else:
+            raise AssertionError(f"bad select_files payload {bad} must fail validation")
+
+
+def test_select_files_matching_uses_semantic_names() -> None:
+    # The matcher inside the UIA adapter resolves filesystem-real names against rows whose shell
+    # display hides extensions. The unit here pins the schema-level contract: names is a list of
+    # strings and the op is advertised for desktop surfaces.
+    from grounder_tool.server.actions import ACTION_SCHEMA
+
+    assert "select_files" in ACTION_SCHEMA
+    assert ACTION_SCHEMA["select_files"] == {"names": (list,)}
+
+
 def test_desktop_receipt_warns_on_repeated_no_progress() -> None:
     from grounder_tool.server.adapter import DesktopAdapter
 
