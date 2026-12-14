@@ -63,7 +63,7 @@ ACTION_DESCRIPTION = (
 )
 ACTION_OPERATIONS = [
     "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "context_menu", "focus",
-    "key", "back", "scroll", "click_at", "hover", "drag",
+    "key", "back", "scroll", "click_at", "hover", "drag", "replace_text",
 ]
 ACTION_PROPERTIES = {
     "op": {"type": "string", "enum": ACTION_OPERATIONS},
@@ -88,6 +88,7 @@ ACTION_PROPERTIES = {
     "expanded": {"type": "boolean"},
     "path": {"type": "array", "items": {"type": "string"}},
     "chord": {"type": "string"},
+    "find": {"type": "string"},
     "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
     "pages": {"type": "number"},
     "x": {"type": "number"},
@@ -99,6 +100,7 @@ ACTION_OPERATION_PROPERTIES = {
     "select_option": {"ref", "values"}, "set_checked": {"ref", "checked"}, "select": {"ref"},
     "expand": {"ref", "expanded"}, "menu": {"path"}, "context_menu": {"ref", "path"}, "focus": {"ref"}, "key": {"ref", "chord"},
     "back": set(), "scroll": {"ref", "direction", "pages"}, "click_at": {"x", "y"}, "hover": {"ref"}, "drag": {"ref", "to_ref", "x", "y"},
+    "replace_text": {"ref", "find", "text"},
 }
 
 

@@ -10,9 +10,9 @@ from grounder_tool.server.errors import ServerError
 # rewritten to `type` before validation. `hover` is public only where the adapter declares it.
 ACTION_KEYS = {
     "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "context_menu", "focus",
-    "key", "back", "scroll", "click_at", "hover", "drag",
+    "key", "back", "scroll", "click_at", "hover", "drag", "replace_text",
 }
-REF_ACTION_KEYS = {"click", "type", "select_option", "set_checked", "select", "expand", "hover", "drag"}
+REF_ACTION_KEYS = {"click", "type", "select_option", "set_checked", "select", "expand", "hover", "drag", "replace_text"}
 ALIAS_OPERATION_KEYS = {"input", "press"}
 
 # The public discriminated union. Host-only safety modifiers are explicit rather than invisible pass-throughs.
@@ -33,6 +33,7 @@ ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "click_at": {"x": (int, float), "y": (int, float)},
     "hover": {"ref": (str,)},
     "drag": {"ref": (str,)},
+    "replace_text": {"ref": (str,), "find": (str,), "text": (str,)},
 }
 
 ACTION_OPTIONAL_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
@@ -68,6 +69,7 @@ ACTION_EXAMPLES = {
     "click_at": '{"type":"click_at","x":100,"y":200}',
     "hover": '{"type":"hover","ref":"<ref>"}',
     "drag": '{"type":"drag","ref":"<source ref>","to_ref":"<target ref>"} or {"type":"drag","ref":"<source ref>","x":100,"y":200}',
+    "replace_text": '{"type":"replace_text","ref":"<edit ref>","find":"exact text to replace","text":"replacement"}',
 }
 
 

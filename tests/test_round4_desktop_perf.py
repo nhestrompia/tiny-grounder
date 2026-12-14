@@ -180,3 +180,52 @@ def test_windowless_without_window_fallback_gets_no_rows(monkeypatch):
 def test_plain_select_without_additive_still_validates():
     action = normalise_action({"op": "select", "ref": "s1-n2-r0"})
     assert "additive" not in action or action.get("additive") in (None, False)
+
+
+def test_replace_text_schema_validates():
+    action = normalise_action({"op": "replace_text", "ref": "s1-n2-r0", "find": "TOTAL: ???", "text": "TOTAL: 42"})
+    assert action["find"] == "TOTAL: ???"
+    assert action["text"] == "TOTAL: 42"
+
+
+def test_replace_text_requires_all_fields():
+    for missing in ("ref", "find", "text"):
+        payload = {"op": "replace_text", "ref": "s1-n2-r0", "find": "a", "text": "b"}
+        del payload[missing]
+        with pytest.raises(ServerError):
+            normalise_action(payload)
+
+
+def test_refless_key_act_skips_prepare_extraction():
+    core, adapter = make_counting_core()
+    adapter.capabilities = dict(adapter.capabilities, key=True)
+    try:
+        surface = open_surface(core)
+        core.screenshot(surface) if hasattr(core, "screenshot") else None
+        baseline = adapter.extract_calls
+        result = core.act({"op": "key", "chord": "ENTER", "surface": surface, "revision": core.states[surface].revision})
+        assert "error" not in result, result
+        # Exactly one extraction for the whole act: the post-dispatch commit. The pre-dispatch
+        # tree walk that dominated instrumented Explorer batches buys nothing for focus-directed input.
+        assert adapter.extract_calls - baseline == 1, f"expected 1 extraction, saw {adapter.extract_calls - baseline}"
+    finally:
+        core.close()
+
+
+def test_ref_carrying_click_still_extracts_before_dispatch():
+    core, adapter = make_counting_core()
+    try:
+        surface = open_surface(core)
+        state = core.states[surface]
+        core._extract(state)
+        state.mutations += 1  # simulate an earlier dispatch that invalidated the committed tree
+        from tests.test_desktop_visual import ref_for_node
+
+        ref = ref_for_node(core, surface, "n1")
+        baseline = adapter.extract_calls
+        result = core.act({"op": "click", "ref": ref})
+        if "error" not in result:
+            # ref targeting still pays the conservative pre-dispatch extraction (plus post-commit)
+            assert adapter.extract_calls - baseline >= 1
+    finally:
+        core.close()

@@ -826,7 +826,23 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         spec = normalise_action(action, allow_focused_type=isinstance(adapter, DesktopAdapter))
         self._validate_revision_type(revision)
         cached_node = self._cached_action_node(state, adapter, spec, revision) if use_cache else None
+        refless_fast = (
+            use_cache
+            and cached_node is None
+            and isinstance(adapter, DesktopAdapter)
+            and state.page is not None
+            and not isinstance(spec.get("ref"), str)
+            and spec["op"] in {"key", "type", "scroll", "back", "wait", "focus"}
+        )
         if cached_node is not None and state.page is not None:
+            before_page = state.page
+        elif refless_fast:
+            # Refless keyboard/pointer strokes dispatch to whatever holds focus at input time regardless
+            # of what a pre-extraction would observe, so a fresh tree buys no correctness — yet on large
+            # Explorer/MMC trees it costs seconds per step and dominated instrumented batch latency. The
+            # committed page is the post-extraction of the most recent action: exactly the state this step
+            # starts from, which is what receipts need. Ref-carrying and coordinate actions keep the
+            # conservative extraction because their targeting does depend on fresh structure.
             before_page = state.page
         else:
             before_page = self._refresh_action_page(state, adapter)

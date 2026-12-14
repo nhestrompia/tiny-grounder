@@ -66,6 +66,7 @@ UIA_CAPABILITIES: dict[str, bool] = {
     "scroll": True,
     "click_at": False,
     "drag": True,
+    "replace_text": True,
     "wait": True,
     "modal_ownership": False,
     "window_switch": True,
@@ -860,6 +861,88 @@ def _type_text_with_input(window: Any, control: Any | None, text: str, replace: 
     return {"method": "SendInput keyboard text"}
 
 
+def _text_pattern_document_range(control: Any) -> Any | None:
+    """Best-effort IUIAutomationTextPattern document range across pywinauto/comtypes access styles."""
+    try:
+        iface = control.iface_text
+    except Exception:
+        return None
+    for accessor in ("DocumentRange", "get_DocumentRange"):
+        try:
+            attr = getattr(iface, accessor, None)
+            if attr is None:
+                continue
+            document = attr() if callable(attr) else attr
+            if document is not None:
+                return document
+        except Exception:
+            continue
+    try:
+        return iface.documentRange
+    except Exception:
+        return None
+
+
+def _text_range_find(document: Any, needle: str) -> Any | None:
+    for call in (
+        lambda: document.FindFirst(needle, False, False),
+        lambda: document.FindFirst(needle, False, False, False),
+        lambda: document.findFirst(needle),
+    ):
+        try:
+            found = call()
+            if found is not None:
+                return found
+        except Exception:
+            continue
+    return None
+
+
+def _replace_text_in_control(window: Any, control: Any, find: str, text: str) -> dict[str, Any]:
+    """Select exactly one substring through the UIA text pattern and replace it with real keyboard input.
+
+    Surgical replacement is the operation a GUI user performs with find-and-replace or careful selection;
+    without it agents retype whole documents or fight error-prone keyboard selection, which was the dominant
+    call-count driver in cross-app editing tasks. The selection is verified before typing so a stale or
+    missing match never silently corrupts the document.
+    """
+    document = _text_pattern_document_range(control)
+    if document is None:
+        raise AdapterError("not_actionable", "the target exposes no UIA text pattern; use find-and-replace or manual selection")
+    found = _text_range_find(document, find)
+    if found is None:
+        raise AdapterError("not_found", f"the text {find[:60]!r} does not occur in the target control")
+    try:
+        found.Select()
+    except Exception as exc:
+        raise AdapterError("action_failed", f"the matching text range could not be selected: {exc}") from exc
+    time.sleep(0.05)
+    # Real keyboard input into the live selection replaces exactly the selected range. Reuse the foreground
+    # discipline of ordinary typing; never select-all here — the whole point is sparing the rest of the text.
+    target = control
+    sequence = _type_keys_literal(text)
+    try:
+        try:
+            control.set_focus()
+        except Exception:
+            pass
+        handle = _window_handle(window)
+        if handle is None or foreground_window_handle() != handle:
+            try:
+                activate_uia_window(window)
+            except Exception:
+                pass
+        if handle is None or foreground_window_handle() != handle:
+            raise AdapterError("unavailable", "the target window did not receive foreground focus; text input is refused")
+        if sequence:
+            _send_key_sequence(target, sequence)
+    except AdapterError:
+        raise
+    except Exception as exc:
+        raise AdapterError("action_failed", str(exc)) from exc
+    return {"method": "UIA TextPattern select + SendInput replacement", "structure_mutating": False}
+
+
 def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any], element: Element | None = None, target_control: Any | None = None, target_point: tuple[int, int] | None = None) -> dict[str, Any]:
     """Dispatch one validated action through UIA control patterns on duck-typed pywinauto wrappers."""
     op = str(action.get("op", ""))
@@ -949,6 +1032,15 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             if fallback is not None:
                 return {**fallback, "method": fallback["method"] + " select"}
             raise
+
+    if op == "replace_text":
+        if control is None:
+            raise AdapterError("invalid_argument", "replace_text requires a node reference")
+        find = str(action.get("find", ""))
+        if not find:
+            raise AdapterError("invalid_argument", "replace_text requires a nonempty find string")
+        text = str(action.get("text", ""))
+        return _replace_text_in_control(window, control, find, text)
 
     if op == "set_checked":
         if control is None:
