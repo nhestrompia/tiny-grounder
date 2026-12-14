@@ -30,7 +30,7 @@ LIBREOFFICE_EXE = r"C:\bench-tools\libreoffice\program\soffice.exe"
 
 def load_tasks() -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
-    for path in (TASKS_FILE, TASKS_FILE.with_name("heldout_v2.json"), TASKS_FILE.with_name("heldout_v3.json"), TASKS_FILE.with_name("heldout_v4.json")):
+    for path in (TASKS_FILE, TASKS_FILE.with_name("heldout_v2.json"), TASKS_FILE.with_name("heldout_v3.json"), TASKS_FILE.with_name("heldout_v4.json"), TASKS_FILE.with_name("heldout_v5.json")):
         if not path.is_file():
             continue
         data = json.loads(path.read_text(encoding="utf-8"))
