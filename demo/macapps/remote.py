@@ -292,6 +292,38 @@ def png_corner_dark_counts(path: Path, size: int = 48) -> dict[str, int]:
         return {}
 
 
+def appearance_dark_mode() -> bool | None:
+    proc = osascript('''
+tell application "System Events"
+ tell appearance preferences
+  get dark mode
+ end tell
+end tell''', timeout=8)
+    if proc.returncode:
+        return None
+    value = proc.stdout.strip().casefold()
+    if value == "true":
+        return True
+    if value == "false":
+        return False
+    return None
+
+
+def appearance_set_dark_mode(enabled: bool) -> None:
+    value = "true" if enabled else "false"
+    osascript(f'''
+tell application "System Events"
+ tell appearance preferences
+  set dark mode to {value}
+ end tell
+end tell''', timeout=8, check=True)
+
+
+def reset_light_appearance() -> None:
+    defaults_delete("-g", "AppleInterfaceStyle", global_domain=True)
+    appearance_set_dark_mode(False)
+
+
 def note_delete_recently_deleted(name: str) -> None:
     """Permanently remove only the invented benchmark note from Recently Deleted."""
     osascript(f'''
@@ -1180,7 +1212,6 @@ def prepare_expanded(task: dict) -> bool:
         write_png(scratch(task, folder, task["filename"]), width=640, height=420)
         open_path(scratch(task, folder, task["filename"]), 1.2)
     elif checker == "dark_mode_enabled":
-        defaults_delete("-g", "AppleInterfaceStyle", global_domain=True)
         subprocess.run(["/usr/bin/open", "x-apple.systempreferences:com.apple.Appearance-Settings.extension"], check=False,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(1.2)
@@ -1252,7 +1283,7 @@ def verify_clean_expanded(task: dict) -> bool | None:
     if checker == "png_ocr_text":
         return task["text"] not in ocrlines_text(scratch(task, folder, task["filename"]))
     if checker == "dark_mode_enabled":
-        return defaults_read("-g", "AppleInterfaceStyle", global_domain=True) != "Dark"
+        return defaults_read("-g", "AppleInterfaceStyle", global_domain=True) != "Dark" and appearance_dark_mode() is not True
     if checker == "shortcut_created":
         return task["shortcut"] not in shortcuts_list()
     if checker == "stickies_note_exact":
@@ -1389,8 +1420,10 @@ end tell''', timeout=15)
         return ok, "OCR finds the annotation text in the PNG" if ok else "annotation text missing from PNG OCR", details
     if checker == "dark_mode_enabled":
         value = defaults_read("-g", "AppleInterfaceStyle", global_domain=True)
+        actual = appearance_dark_mode()
         details["AppleInterfaceStyle"] = value
-        ok = value == "Dark"
+        details["appearance_dark_mode"] = actual
+        ok = value == "Dark" and actual is True
         return ok, "dark appearance is enabled" if ok else "dark appearance is not enabled", details
     if checker == "shortcut_created":
         names = shortcuts_list()
@@ -1426,7 +1459,7 @@ def prepare(task: dict) -> None:
     folder = task.get("folder", "")
     quit_benchmark_apps()
     clear_task_window_restoration_state(task)
-    defaults_delete("-g", "AppleInterfaceStyle", global_domain=True)
+    reset_light_appearance()
     if folder:
         fresh_dir(scratch(task, folder))
     if prepare_expanded(task):

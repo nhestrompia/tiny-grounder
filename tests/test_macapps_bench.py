@@ -783,6 +783,23 @@ def test_music_reset_clears_every_user_playlist(monkeypatch) -> None:
     assert "delete user playlist 1" in scripts[0]
 
 
+def test_dark_mode_reset_and_checker_use_live_appearance(monkeypatch) -> None:
+    scripts = []
+    monkeypatch.setattr(remote, "defaults_delete", lambda *args, **kwargs: None)
+    monkeypatch.setattr(remote, "osascript", lambda script, **kwargs: scripts.append(script) or SimpleNamespace(returncode=0, stdout="", stderr=""))
+    remote.reset_light_appearance()
+    assert scripts and "set dark mode to false" in scripts[0]
+
+    monkeypatch.setattr(remote, "defaults_read", lambda *args, **kwargs: "Dark")
+    monkeypatch.setattr(remote, "appearance_dark_mode", lambda: False)
+    ok, message, details = remote.check({"available": True, "checker": "dark_mode_enabled"})
+    assert not ok
+    assert details["appearance_dark_mode"] is False
+    monkeypatch.setattr(remote, "appearance_dark_mode", lambda: True)
+    ok, message, details = remote.check({"available": True, "checker": "dark_mode_enabled"})
+    assert ok
+
+
 def test_gui_session_ready_checks_the_ssh_users_gui_domain(monkeypatch, tmp_path) -> None:
     calls = []
 
