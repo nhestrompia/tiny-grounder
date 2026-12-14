@@ -626,9 +626,15 @@ class SnapshotOperationsMixin:
 
     def _desktop_app_fallback_target(self, destination: Any) -> Any:
         """A bare app name is explicit when no surface exists and only native desktop targets can be opened."""
-        if not isinstance(destination, str) or not destination.strip() or self._sync_surfaces():
+        if not isinstance(destination, str) or not destination.strip():
             return destination
         text = destination.strip()
+        if "::" in text and not text.startswith(("/", "~")) and "://" not in text:
+            if any(adapter.capabilities.get("open_window") for adapter in self.adapters.values()):
+                return {"window": text}
+            return destination
+        if self._sync_surfaces():
+            return destination
         if not any(adapter.capabilities.get("open_app") for adapter in self.adapters.values()):
             return destination
         if any(adapter.capabilities.get("open_url") for adapter in self.adapters.values()):
@@ -636,8 +642,6 @@ class SnapshotOperationsMixin:
         app_name = self._desktop_application_name(text)
         if app_name:
             return {"app": app_name}
-        if "::" in text and not text.startswith(("/", "~")) and not urlparse(text).scheme:
-            return {"window": text}
         return destination
 
     def open(self, destination: Any, view: dict[str, Any] | None = None, disposition: str = "current", stability: str = "standard", detail: str = "full") -> dict[str, Any]:

@@ -706,6 +706,11 @@ def test_desktop_open_receipt_exposes_actionable_multiwindow_targets():
     ]
     surfaces = core.surfaces()["data"]["surfaces"]
     assert surfaces[0]["windows"][1]["target"] == "Finder::distant-hold"
+
+    opened = core.open("Finder::distant-hold")
+    assert "error" not in opened, opened
+    assert opened["data"]["status"] == "arrived"
+    assert opened["data"]["requested_target"] == "Finder::distant-hold"
     core.close()
 
 
