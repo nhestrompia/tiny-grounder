@@ -33,7 +33,7 @@ ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "click_at": {"x": (int, float), "y": (int, float)},
     "hover": {"ref": (str,)},
     "drag": {"ref": (str,)},
-    "replace_text": {"ref": (str,), "find": (str,), "text": (str,)},
+    "replace_text": {"ref": (str,), "text": (str,)},
     "read_text": {},
     "new_folder": {"name": (str,)},
 }

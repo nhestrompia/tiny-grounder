@@ -152,16 +152,36 @@ class SnapshotOperationsMixin:
             if urlparse(value).scheme:
                 matches = [item for item in surfaces if item.get("url") and _same_url(str(item["url"]), value)]
                 if len(matches) == 1:
-                    return self._state(str(matches[0]["id"]))
+                    state = self._state(str(matches[0]["id"]))
+                    self._last_resolved_surface_id = state.id
+                    return state
                 if len(matches) > 1:
                     raise ServerError("ambiguous_surface", f"URL {value!r} matches multiple surfaces", {"surfaces": matches})
                 raise ServerError("unknown_surface", f"no open surface is at URL {value!r}", {"surfaces": self._surface_choices()})
-            return self._state(value)
+            state = self._state(value)
+            self._last_resolved_surface_id = state.id
+            return state
         active = [item for item in surfaces if item.get("active")]
         if len(active) == 1:
-            return self._state(str(active[0]["id"]))
+            state = self._state(str(active[0]["id"]))
+            self._last_resolved_surface_id = state.id
+            return state
         if len(surfaces) == 1:
-            return self._state(str(surfaces[0]["id"]))
+            state = self._state(str(surfaces[0]["id"]))
+            self._last_resolved_surface_id = state.id
+            return state
+        # Desktop agents work inside one window for many turns; when the Win32 foreground sits on the
+        # taskbar, a transient dialog or an untracked window, no surface is "active" and every call would
+        # otherwise pay a full ambiguous_surface round-trip. The surface the agent last resolved is what
+        # it means by "the current window" — scoped to desktop adapters where window identity is stable.
+        last_id = getattr(self, "_last_resolved_surface_id", None)
+        if last_id and any(str(item.get("id")) == last_id for item in surfaces):
+            try:
+                state = self._state(str(last_id))
+            except Exception:
+                state = None
+            if state is not None and isinstance(self.adapters.get(state.adapter), DesktopAdapter):
+                return state
         if active:
             raise ServerError("ambiguous_surface", "multiple active surfaces are open; pass surface or use a URL", {"surfaces": self._surface_choices()})
         if surfaces:

@@ -1384,8 +1384,6 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
         if control is None:
             raise AdapterError("invalid_argument", "replace_text requires a node reference")
         find = str(action.get("find", ""))
-        if not find:
-            raise AdapterError("invalid_argument", "replace_text requires a nonempty find string")
         text = str(action.get("text", ""))
         return _replace_text_in_control(window, control, find, text)
 

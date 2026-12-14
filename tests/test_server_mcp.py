@@ -530,7 +530,7 @@ def test_done_schema_correction_and_field_errors(mcp_client, fixture_server):
 
     bad = call(mcp_client, "done", {"result": {"answered": {"count": "not-a-number", "extra": 1}}, "schema": schema})
     assert bad["error"]["code"] == "invalid_result"
-    errors = bad["error"]["recovery"]["field_errors"]
+    errors = bad["error"].get("field_errors") or bad["error"]["recovery"]["field_errors"]
     assert any(error["path"] == "$.count" for error in errors)
     assert any(error["path"] == "$.label" for error in errors)
     assert any(error["path"] == "$.extra" for error in errors)

@@ -4,7 +4,7 @@ from typing import ClassVar
 
 from grounder.records import Cell, Collection, Element, Page, Row
 from grounder_tool.server.actions import normalise_action
-from grounder_tool.server.adapter import AdapterError
+from grounder_tool.server.adapter import AdapterError, DesktopAdapter
 from grounder_tool.server.core import GrounderCore
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server import compat_v1
@@ -246,7 +246,7 @@ def test_stale_revision_fails_closed_when_original_entity_is_gone_or_ambiguous()
     stale = compat_v1.act_action(core, "s-1", revision, {"click": ref})
     assert stale["error"]["code"] == "stale_revision"
     assert "ambiguous" in stale["error"]["detail"]
-    assert len(stale["error"]["recovery"].get("candidates", [])) == 2
+    assert len(stale["error"].get("candidates", stale["error"]["recovery"].get("candidates", []))) == 2
     assert adapter.dispatch_count == 1
     core.close()
 
@@ -355,7 +355,7 @@ def test_repeated_same_state_failure_becomes_unsupported_with_alternative():
     assert second["error"]["code"] == "unsupported"
     assert second["error"]["recovery"]["repeated_failure"] is True
     assert second["error"]["recovery"]["failure_count"] == 2
-    assert second["error"]["recovery"]["alternatives"]
+    assert second["error"].get("alternatives") or second["error"]["recovery"].get("alternatives")
     assert adapter.dispatch_count == 2
     core.close()
 
@@ -450,3 +450,46 @@ def test_desktop_receipt_warns_on_repeated_no_progress() -> None:
     assert "no_progress" in data2
     assert data2["no_progress"]["count"] >= 2
     assert "not responding" in data2["no_progress"]["warning"]
+
+
+def test_desktop_mru_surface_resolution_avoids_ambiguity():
+    """When no desktop window is foreground-active, surface-less calls resolve to the last used window."""
+
+    class TwoWindowDesktopAdapter(ActionAdapter, DesktopAdapter):
+        def list_surfaces(self):
+            return [
+                {"id": "s-1", "kind": "desktop.window", "title": "One", "active": False},
+                {"id": "s-2", "kind": "desktop.window", "title": "Two", "active": False},
+            ]
+
+        def surfaces(self):
+            return self.list_surfaces()
+
+        def snapshot(self, surface):
+            return self.extract(surface)
+
+        def act(self, surface, action, node_id=None):
+            return self.dispatch(surface, action, node_id)
+
+        def open_target(self, kind, target, disposition="current"):
+            return "s-1"
+
+        def crop_bounds(self, surface, node_id):
+            return None
+
+    before = Page("p-1", "uia://x", "test", "X", [800, 600], [800, 600], [Element(0, "button", "OK", node_id="n1")])
+    adapter = TwoWindowDesktopAdapter(before, before)
+    core = GrounderCore(adapter)
+
+    # no resolution history yet: genuinely ambiguous
+    first = core.snapshot()
+    assert first["error"]["code"] == "ambiguous_surface"
+
+    # explicit resolution establishes the working window
+    explicit = core.snapshot("s-1")
+    assert "error" not in explicit, explicit
+
+    # surface-less calls now follow the working window instead of erroring
+    followup = core.snapshot()
+    assert "error" not in followup, followup
+    assert followup["surface"] == "s-1"

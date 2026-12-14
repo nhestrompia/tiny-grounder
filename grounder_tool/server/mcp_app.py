@@ -383,8 +383,13 @@ def build_mcp(
     ) -> str:
         args = {"action": action, "actions": actions, "detail": detail}
         if action is not None and actions is not None:
-            error = act_shape_error("pass either action or actions, not both")
-            return invoke("act", core._error_envelope, args, "", error, tool="act", arguments=args)
+            # Agents copy the documented shapes and pass both keys with the same payload; when the batch is
+            # exactly the single action there is no ambiguity worth a round-trip, so the duplicate drops.
+            if isinstance(actions, list) and len(actions) == 1 and isinstance(action, dict) and actions[0] == action:
+                actions = None
+            else:
+                error = act_shape_error("pass either action or actions, not both")
+                return invoke("act", core._error_envelope, args, "", error, tool="act", arguments=args)
         if action is None and actions is None:
             error = act_shape_error("pass one action object or an actions batch")
             return invoke("act", core._error_envelope, args, "", error, tool="act", arguments=args)

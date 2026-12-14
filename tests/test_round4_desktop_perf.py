@@ -189,7 +189,7 @@ def test_replace_text_schema_validates():
 
 
 def test_replace_text_requires_all_fields():
-    for missing in ("ref", "find", "text"):
+    for missing in ("ref", "text"):
         payload = {"op": "replace_text", "ref": "s1-n2-r0", "find": "a", "text": "b"}
         del payload[missing]
         with pytest.raises(ServerError):

@@ -345,6 +345,22 @@ def enrich_error_payload(error: dict[str, Any], *, tool: str = "", arguments: di
     # stays in both locations: round5e/round6 consumers read different spots.
     if recovery.get("valid_options") == out.get("valid_options"):
         recovery.pop("valid_options", None)
+    # Exact duplicates inside one payload never add information for the reader but cost cache mass on every
+    # subsequent turn: the big list keys live at the top level, and fallback_call only earns its place when
+    # it differs from corrected_call.
+    for key in ("candidates", "alternatives", "available_collections", "available_columns", "field_errors"):
+        if key in recovery and recovery[key] == out.get(key):
+            recovery.pop(key, None)
+    if recovery.get("fallback_call") == recovery.get("corrected_call"):
+        recovery.pop("fallback_call", None)
+    # valid_options often restates available_columns column-for-column; one structured copy is enough.
+    valid_cols = valid.get("columns")
+    if isinstance(valid_cols, list) and valid_cols and valid_cols == out.get("available_columns"):
+        valid.pop("columns", None)
+        if valid:
+            out["valid_options"] = valid
+        else:
+            out.pop("valid_options", None)
     if recovery:
         out["recovery"] = recovery
     else:

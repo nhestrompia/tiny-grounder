@@ -264,7 +264,16 @@ def compact_answer_format(analysis: dict[str, Any], *, max_columns: int = MAX_SU
     chosen = {}
     for column in columns[:max_columns]:
         compact = {key: value for key, value in column.items() if key not in {"entries", "relevance"}}
-        compact["examples"] = column.get("entries", [])[:max_examples]
+        examples = []
+        for entry in column.get("entries", [])[:max_examples]:
+            # The model needs the exact answer form and which row it came from; the typed wrapper restates
+            # exact verbatim for string cells, and source provenance is noise at this size.
+            slim = {key: value for key, value in entry.items() if key != "source"}
+            typed = slim.get("typed")
+            if isinstance(typed, dict) and typed.get("kind") == "string" and typed.get("value") == slim.get("exact"):
+                slim.pop("typed", None)
+            examples.append(slim)
+        compact["examples"] = examples
         if len(column.get("entries", [])) > max_examples:
             compact["example_count"] = len(column["entries"])
         chosen[column.get("id") or column.get("label") or len(chosen)] = compact
