@@ -256,7 +256,7 @@ def test_cleanup_removes_search_overlay_and_navigated_control_panel(monkeypatch)
     monkeypatch.setattr(winapps_remote, "close_windows", lambda pattern: closed.append(pattern))
     winapps_remote.cleanup_task({"folder": "fixture"})
     assert {"SearchHost.exe", "SearchApp.exe"} <= set(stopped[0])
-    assert r"^Calculator$|^Settings$|^Control Panel$|^Programs$|^Task Manager$|^Registry Editor$|^Search$|^ms-settings:$|^Event Viewer$|^Pick an app$" in closed
+    assert r"^Calculator$|^Settings$|^Control Panel$|^Programs$|^Task Manager$|^Registry Editor$|^Search$|^ms-settings:$|^Event Viewer$|^Pick an app$|^Copilot$" in closed
 
 
 def test_reset_edge_favorite_removes_only_matching_url(tmp_path, monkeypatch) -> None:

@@ -1092,6 +1092,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             data["text"] = outcome["text"]
         if outcome.get("clipboard") is not None:
             data["clipboard"] = outcome["clipboard"]
+        if outcome.get("selected") is not None:
+            data["selected"] = outcome["selected"]
+        if outcome.get("missing") is not None:
+            data["missing"] = outcome["missing"]
         if outcome.get("verified") is not None:
             data["verified"] = outcome["verified"]
         if outcome.get("context") is not None:
