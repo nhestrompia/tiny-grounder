@@ -1323,11 +1323,19 @@ func keyboardTypeDesiredText(_ desired: String, submit: Bool, pid: pid_t, select
     }
 }
 
-func postSubmitReturn(pid: pid_t) throws {
+func submitUsesCommandReturn(_ element: AXUIElement, insideCollection: Bool) -> Bool {
+    // Reminders-style inline notes are multiline editors: plain Return inserts a newline, while
+    // Command+Return commits the enclosing item edit. Single-line fields keep ordinary Return semantics.
+    insideCollection && (string(element, kAXRoleAttribute) ?? "") == "AXTextArea"
+}
+
+func postSubmitKey(for element: AXUIElement, insideCollection: Bool, pid: pid_t) throws -> String {
     Thread.sleep(forTimeInterval: 0.03)
-    guard postKey("return", to: pid) else {
-        throw RequestError(message: "action_failed: could not post Return after typing", code: 6)
+    let chord = submitUsesCommandReturn(element, insideCollection: insideCollection) ? "command+return" : "return"
+    guard postKey(chord, to: pid) else {
+        throw RequestError(message: "action_failed: could not post the submit key after typing", code: 6)
     }
+    return chord == "command+return" ? "+cmdreturn" : "+return"
 }
 
 func controlTextVerificationTimeout(typedLength: Int) -> TimeInterval {
@@ -1624,12 +1632,12 @@ func typeInlineCollectionText(_ spec: ActionSpec, element: AXUIElement, containe
         throw RequestError(message: "action_failed: the typed value was not present in the active editor", code: 6)
     }
     if spec.submit {
-        try postSubmitReturn(pid: pid)
+        let suffix = try postSubmitKey(for: editor, insideCollection: true, pid: pid)
         let exited = waitForEditingSessionExit(editor, app: app)
         guard exited, waitForPersistedInlineText(element, container: container, desired: desired, root: window) else {
             throw RequestError(message: "action_failed: the typed value did not persist after the edit session committed", code: 6)
         }
-        return "inline-keyboard+return+verified"
+        return "inline-keyboard" + suffix + "+verified"
     }
     return "inline-keyboard+verified"
 }
@@ -1732,8 +1740,8 @@ func typeFocusedText(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, 
     let inputMethod = plan.selectExisting ? "focused-keyboard" : "focused-keyboard-insert"
     let method = axVerified ? "focused-keyboard+axvalue+verified" : (physicalVerified ? "\(inputMethod)+physical+verified" : "\(inputMethod)+verified")
     if spec.submit {
-        try postSubmitReturn(pid: pid)
-        return method + "+return"
+        let suffix = try postSubmitKey(for: focused, insideCollection: inlineTextContainer(focused).insideCollection, pid: pid)
+        return method + suffix
     }
     return method
 }
@@ -1841,8 +1849,8 @@ func typeText(_ spec: ActionSpec, element: AXUIElement, app: AXUIElement, window
     let inputMethod = plan.selectExisting ? "keyboard" : "keyboard-insert"
     let method = axVerified ? "keyboard+axvalue+verified" : (physicalVerified ? "\(inputMethod)+physical+verified" : "\(inputMethod)+verified")
     if spec.submit {
-        try postSubmitReturn(pid: pid)
-        return method + "+return"
+        let suffix = try postSubmitKey(for: element, insideCollection: containerInfo.insideCollection, pid: pid)
+        return method + suffix
     }
     return method
 }

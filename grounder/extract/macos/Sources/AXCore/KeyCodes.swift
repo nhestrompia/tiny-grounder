@@ -6,7 +6,7 @@ import Foundation
 public func keyCode(for token: String) -> CGKeyCode? {
     let folded = token.lowercased()
     let named: [String: CGKeyCode] = [
-        "return": 36, "enter": 36, "escape": 53, "esc": 53, "delete": 51, "backspace": 51,
+        "return": 36, "enter": 36, "keypadenter": 76, "kpenter": 76, "escape": 53, "esc": 53, "delete": 51, "backspace": 51,
         "forwarddelete": 117, "tab": 48, "space": 49, "left": 123, "right": 124,
         "down": 125, "up": 126, "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
         "period": 47, "dot": 47, "fullstop": 47,

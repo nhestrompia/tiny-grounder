@@ -982,6 +982,9 @@ def test_desktop_creation_receipt_suggests_multi_field_inline_batch():
     commit_page(state, page)
     assert desktop_inline_commit_batch(page) == {"actions": [{"op": "key", "chord": "ENTER"}]}
 
+    page.elements[1].tag = "AXTextArea"
+    assert desktop_inline_commit_batch(page) == {"actions": [{"op": "key", "chord": "CMD+ENTER"}]}
+
 
 def test_desktop_inline_finish_batch_includes_goal_relevant_details_before_enter():
     from grounder.records import Element, Page
@@ -1050,7 +1053,7 @@ def test_desktop_inline_submit_is_deferred_while_goal_detail_fields_remain():
     core.close()
 
 
-def test_desktop_row_property_goal_points_to_context_menu_after_inline_details():
+def test_desktop_row_property_goal_commits_open_inline_editor_before_context_menu():
     from grounder.records import Element, Page
     from grounder_tool.server.receipts import enrich_desktop_act_receipt
     from grounder_tool.server.refs import SurfaceState, commit_page
@@ -1073,8 +1076,17 @@ def test_desktop_row_property_goal_points_to_context_menu_after_inline_details()
         "create a reminder with high priority and notes",
     )
 
-    assert out["next_call"]["actions"] == [{"op": "context_menu", "ref": "ax-test:r1:ax8"}]
-    assert "select_option" in out["next_call"]["reason"]
+    assert out["next_call"]["actions"] == [{"op": "key", "chord": "ENTER"}]
+
+    page.elements[1].tag = "AXTextArea"
+    out = enrich_desktop_act_receipt(
+        {},
+        {"status": "settled", "normalized_action": {"op": "type"}, "record_diff": None},
+        state,
+        page,
+        "create a reminder with high priority and notes",
+    )
+    assert out["next_call"]["actions"] == [{"op": "key", "chord": "CMD+ENTER"}]
 
 
 def test_desktop_strict_editable_ref_survives_its_own_value_change():
@@ -1229,3 +1241,31 @@ def test_desktop_state_changes_coalesce_nested_native_editor_duplicates():
         {"type": "element_changed", "node_id": "ax2", "role": "textbox", "label": "2026-12-14 15:00:00", "changes": change},
     ]}
     assert len(desktop_state_changes(state, page, diff)) == 1
+
+
+def test_calendar_apply_button_is_recommended_before_escape_for_datetime_edits():
+    from grounder.records import Element, Page
+    from grounder_tool.server.receipts import enrich_desktop_act_receipt
+    from grounder_tool.server.refs import SurfaceState, commit_page
+
+    state = SurfaceState("ax-calendar", adapter="ax", kind="desktop.window")
+    page = Page(
+        "p", "ax://calendar", "calendar", "Calendar", [800, 600], [800, 600],
+        [
+            Element(0, "textbox", "2026-12-14 10:00:00", tag="AXDateTimeArea", value="2026-12-14 10:00:00", node_id="ax1", source="ax"),
+            Element(1, "button", "Apply", node_id="ax2", source="ax"),
+        ],
+    )
+    commit_page(state, page)
+    diff = {"entries": [{"type": "element_changed", "node_id": "ax1", "changes": {"value": {"after": "2026-12-14 10:00:00"}}}]}
+
+    out = enrich_desktop_act_receipt(
+        {},
+        {"status": "settled", "normalized_action": {"op": "type", "submit": True}, "record_diff": diff},
+        state,
+        page,
+        "create an event tomorrow at 10 AM",
+    )
+
+    assert out["next_call"]["actions"] == [{"op": "click", "ref": "ax-calendar:r1:ax2"}]
+    assert "Escape can revert" in out["next_call"]["reason"]

@@ -299,7 +299,7 @@ def desktop_element_state(state: SurfaceState, element: Element, *, include_valu
             else:
                 item["example"] = {"op": "type", "ref": item.get("ref"), "text": "<replacement title>", "replace": True}
                 item["input_hint"] = "replace this inline item title directly; finish with ENTER"
-            item["finish_example"] = {"op": "key", "chord": "ENTER"}
+            item["finish_example"] = {"op": "key", "chord": desktop_inline_commit_chord(element)}
     operations = []
     if element.collection_row and element.role != "menuitem" and (element.selected is True or element.focused or element.active_region):
         operations = [op for op in semantic_operations(element) if op in {"type", "click"}]
@@ -784,6 +784,23 @@ def desktop_uncommitted_submit_batch(data: dict[str, Any], page: Page) -> dict[s
     return {"actions": [{"op": "key", "chord": "ENTER"}], "reason": "requested submit left the field editing; press ENTER again to commit the enclosing editor"}
 
 
+def desktop_calendar_apply_batch(state: SurfaceState, page: Page) -> dict[str, Any] | None:
+    """Prefer Calendar's explicit Apply button over Escape, which can discard pending date/time edits."""
+    if page.title.strip().casefold() != "calendar":
+        return None
+    apply_button = next(
+        (element for element in page.elements
+         if element.role == "button" and canonical_label(element.text) == "apply" and element.enabled),
+        None,
+    )
+    if apply_button is None:
+        return None
+    return {
+        "actions": [{"op": "click", "ref": ref_for_element(state, apply_button)}],
+        "reason": "Calendar has unapplied event edits; click Apply to commit them (Escape can revert them)",
+    }
+
+
 def desktop_calendar_event_editor_open(page: Page) -> bool:
     """Whether Calendar's detailed event/reminder editor popover is open."""
     if page.title.strip().casefold() != "calendar":
@@ -815,11 +832,17 @@ def desktop_calendar_event_editor_commit_batch(page: Page, goal: str = "") -> di
     }
 
 
+def desktop_inline_commit_chord(element: Element) -> str:
+    # Multiline inline item notes (not large document areas) commit with Command+Return; plain Return
+    # is a newline there. Single-line row editors still commit with Return.
+    return "CMD+ENTER" if element.tag == "AXTextArea" else "ENTER"
+
+
 def desktop_inline_commit_batch(page: Page) -> dict[str, Any] | None:
     """Committing the focused row editor is the safest next step once it contains text."""
     focused = next((element for element in page.elements if element.focused and element.collection_row and element.role in {"textbox", "searchbox"}), None)
     if focused is not None and focused.value not in (None, ""):
-        return {"actions": [{"op": "key", "chord": "ENTER"}]}
+        return {"actions": [{"op": "key", "chord": desktop_inline_commit_chord(focused)}]}
     return None
 
 
@@ -906,7 +929,11 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
     if inline_batch is None and focused_editor is not None:
         detail_actions = desktop_inline_detail_actions(state, page, focused_editor, goal)
         if not detail_actions:
-            inline_batch = desktop_row_property_batch(state, page, goal)
+            # A row property menu is useful only after the row edit session is committed. While a filled
+            # inline field is still focused, finishing that edit is the valid next action.
+            inline_batch = desktop_inline_commit_batch(page) or desktop_row_property_batch(state, page, goal)
+    if inline_batch is None:
+        inline_batch = desktop_calendar_apply_batch(state, page)
     if inline_batch is None:
         inline_batch = desktop_calendar_event_editor_commit_batch(page, goal)
     if inline_batch is None:
@@ -915,8 +942,12 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
         inline_batch = desktop_datetime_editor_commit_batch(page, changes)
     if inline_batch is None:
         inline_batch = desktop_uncommitted_submit_batch(data, page)
-    if detail_actions and inline_batch and inline_batch.get("actions") == [{"op": "key", "chord": "ENTER"}]:
-        inline_batch = {"actions": [*detail_actions, {"op": "key", "chord": "ENTER"}]}
+    if detail_actions and inline_batch and inline_batch.get("actions") and all(
+        isinstance(action, dict) and action.get("op") == "key" and str(action.get("chord", "")).upper() in {"ENTER", "CMD+ENTER"}
+        for action in inline_batch["actions"]
+    ):
+        finish_action = dict(inline_batch["actions"][-1])
+        inline_batch = {"actions": [*detail_actions, finish_action]}
         if goal:
             inline_batch["required_for_goal"] = True
             inline_batch["reason"] = "goal-mentioned inline detail fields are still empty; fill them before finishing the row"
