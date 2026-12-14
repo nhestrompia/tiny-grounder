@@ -23,6 +23,14 @@ from demo.macapps.vm import VMConfig, remote_helper_command
 from grounder_tool.server.mcp_app import parse_args
 
 
+@pytest.fixture(autouse=True)
+def block_unmocked_macos_osascript(monkeypatch):
+    """Keep these offline tests from driving the host Mac if a harness seam is missed."""
+    def blocked(*args, **kwargs):
+        raise AssertionError("offline macOS benchmark test invoked real osascript")
+    monkeypatch.setattr(remote, "osascript", blocked)
+
+
 def test_task_loading_split_and_unavailable() -> None:
     tasks = load_tasks()
     assert len(tasks) == 38
@@ -140,6 +148,7 @@ def test_clock_reset_stops_mobiletimer_before_deleting_cached_rows(monkeypatch) 
     monkeypatch.setattr(remote, "clock_clear_saved_state", lambda: events.append(("clear", "clock-state")))
     monkeypatch.setattr(remote, "open_app", lambda app, wait=0.8: events.append(("open", app)))
     monkeypatch.setattr(remote, "defaults_delete", lambda *args, **kwargs: events.append(("appearance-reset",)))
+    monkeypatch.setattr(remote, "appearance_set_dark_mode", lambda enabled: None)
 
     remote.prepare({"checker": "clock_alarm", "title": "Bench alarm", "available": True})
 
@@ -567,6 +576,7 @@ def test_calendar_default_preference_restarts_calendar_before_open(monkeypatch) 
     monkeypatch.setattr(remote, "quit_app", lambda name: events.append(f"quit:{name}"))
     monkeypatch.setattr(remote, "open_app", lambda name, wait=0.8: events.append(f"open:{name}"))
     monkeypatch.setattr(remote, "defaults_delete", lambda *args, **kwargs: events.append("appearance-reset"))
+    monkeypatch.setattr(remote, "appearance_set_dark_mode", lambda enabled: None)
     remote.prepare({"checker": "calendar_event", "calendar": "Bench Orbit Calendar", "available": True})
     assert events == ["quit-all", "appearance-reset", "clear-ui", "ensure", "delete", "delete-title", "default", "quit:Calendar", "open:Calendar"]
 
@@ -616,6 +626,7 @@ def test_prepare_clears_window_state_for_all_task_apps(tmp_path, monkeypatch) ->
     monkeypatch.setattr(remote, "quit_benchmark_apps", lambda: events.append("quit-all"))
     monkeypatch.setattr(remote, "clear_window_restoration_state", lambda app: events.append(f"clear-window:{app}"))
     monkeypatch.setattr(remote, "defaults_delete", lambda *args, **kwargs: events.append("appearance-reset"))
+    monkeypatch.setattr(remote, "appearance_set_dark_mode", lambda enabled: None)
     monkeypatch.setattr(remote, "fresh_dir", lambda path: events.append("fresh-dir"))
     monkeypatch.setattr(remote, "note_delete", lambda title: events.append("note-delete"))
     monkeypatch.setattr(remote, "write", lambda *args, **kwargs: events.append("write"))
@@ -684,6 +695,7 @@ def test_freeform_prepare_clears_saved_boards_before_open(tmp_path, monkeypatch)
     monkeypatch.setattr(remote, "scratch_root", lambda: tmp_path)
     monkeypatch.setattr(remote, "quit_benchmark_apps", lambda: events.append("quit-all"))
     monkeypatch.setattr(remote, "defaults_delete", lambda *args, **kwargs: events.append("appearance-reset"))
+    monkeypatch.setattr(remote, "appearance_set_dark_mode", lambda enabled: None)
     monkeypatch.setattr(remote, "freeform_clear_saved_boards", lambda: events.append("clear-freeform"))
     monkeypatch.setattr(remote, "open_app", lambda app, wait=0.8: events.append(f"open:{app}"))
     remote.prepare({"available": True, "checker": "png_exported", "folder": "freeform-export", "filename": "comet-board.png"})
