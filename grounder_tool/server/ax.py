@@ -300,6 +300,11 @@ class AXAdapter(DesktopAdapter):
         if not app:
             raise AdapterError("invalid_argument", "app target is empty")
         self._open_mac_app(app)
+        existing = next((sid for sid, info in self._surfaces.items() if info.get("app") == app and not info.get("window_title")), None)
+        if existing is not None:
+            for info in self._surfaces.values():
+                info["active"] = info["id"] == existing
+            return existing
         last_error: Exception | None = None
 
         def app_ready() -> bool:
