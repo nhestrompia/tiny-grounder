@@ -67,6 +67,7 @@ UIA_CAPABILITIES: dict[str, bool] = {
     "click_at": False,
     "drag": True,
     "replace_text": True,
+    "read_text": True,
     "wait": True,
     "modal_ownership": False,
     "window_switch": True,
@@ -899,6 +900,32 @@ def _text_range_find(document: Any, needle: str) -> Any | None:
     return None
 
 
+def _control_text_content(control: Any, limit: int = 4000) -> str:
+    """Full text of an edit-like control: ValuePattern first, the document text pattern second.
+
+    Agents need the content of editors they are writing into; without a direct read they burn
+    verification screenshots or abuse unrelated tools (observed: a 45s sandboxed-run timeout).
+    """
+    try:
+        iface = control.iface_value
+        value = getattr(iface, "CurrentValue", None)
+        if value is None:
+            value = getattr(iface, "value", None)
+        if isinstance(value, str) and value:
+            return value[:limit]
+    except Exception:
+        pass
+    document = _text_pattern_document_range(control)
+    if document is not None:
+        try:
+            text = document.GetText(limit)
+            if isinstance(text, str):
+                return text[:limit]
+        except Exception:
+            pass
+    raise AdapterError("not_actionable", "the target exposes no readable text")
+
+
 def _replace_text_in_control(window: Any, control: Any, find: str, text: str) -> dict[str, Any]:
     """Select exactly one substring through the UIA text pattern and replace it with real keyboard input.
 
@@ -911,6 +938,12 @@ def _replace_text_in_control(window: Any, control: Any, find: str, text: str) ->
     if document is None:
         raise AdapterError("not_actionable", "the target exposes no UIA text pattern; use find-and-replace or manual selection")
     found = _text_range_find(document, find)
+    if found is None and "\n" in find:
+        # Windows edit controls terminate lines with a bare carriage return; callers naturally write
+        # the LF they see in files, so an exact LF-only needle never matches a CR-delimited document.
+        found = _text_range_find(document, find.replace("\n", "\r"))
+    if found is None and "\r" in find:
+        found = _text_range_find(document, find.replace("\r", "\n"))
     if found is None:
         raise AdapterError("not_found", f"the text {find[:60]!r} does not occur in the target control")
     try:
@@ -1038,6 +1071,11 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             if fallback is not None:
                 return {**fallback, "method": fallback["method"] + " select"}
             raise
+
+    if op == "read_text":
+        if control is None:
+            raise AdapterError("invalid_argument", "read_text requires a node reference")
+        return {"method": "UIA text read", "text": _control_text_content(control), "structure_mutating": False}
 
     if op == "replace_text":
         if control is None:

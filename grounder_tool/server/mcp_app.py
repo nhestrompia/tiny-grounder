@@ -58,12 +58,13 @@ _OMITTED = object()
 DONE_DESCRIPTION = "Finish with result tagged exactly once: {'answered': value}, {'completed': true}, {'blocked': reason}, or {'not_found': reason}. Set check=true to self-check once."
 DONE_COMPAT_DESCRIPTION = "Finish with tagged result. Legacy answer/schema are accepted only for compatibility; non-null answer and result must not conflict."
 ACTION_DESCRIPTION = (
-    "Run action as one op object or actions as a batch of 1-16; batches stop at the first failure or target change. "
-    "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]."
+    "action is one op, actions a batch of 1-16; batch stops at first failure. "
+    "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]. "
+    "Desktop: read_text reads editors; replace_text rewrites exact text."
 )
 ACTION_OPERATIONS = [
     "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "context_menu", "focus",
-    "key", "back", "scroll", "click_at", "hover", "drag", "replace_text",
+    "key", "back", "scroll", "click_at", "hover", "drag", "replace_text", "read_text",
 ]
 ACTION_PROPERTIES = {
     "op": {"type": "string", "enum": ACTION_OPERATIONS},
@@ -101,6 +102,7 @@ ACTION_OPERATION_PROPERTIES = {
     "expand": {"ref", "expanded"}, "menu": {"path"}, "context_menu": {"ref", "path"}, "focus": {"ref"}, "key": {"ref", "chord"},
     "back": set(), "scroll": {"ref", "direction", "pages"}, "click_at": {"x", "y"}, "hover": {"ref"}, "drag": {"ref", "to_ref", "x", "y"},
     "replace_text": {"ref", "find", "text"},
+    "read_text": {"ref"},
 }
 
 

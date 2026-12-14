@@ -1076,6 +1076,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             data["verification"] = outcome["verification"]
         if outcome.get("field_receipts") is not None:
             data["field_receipts"] = outcome["field_receipts"]
+        if outcome.get("text") is not None:
+            data["text"] = outcome["text"]
         if node:
             data["target"] = {"ref": spec.get("ref"), "node_id": node, **({"re_resolved": True} if spec.get("re_resolved") else {})}
 
