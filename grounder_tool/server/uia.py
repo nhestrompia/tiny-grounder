@@ -1006,6 +1006,32 @@ def _control_text_content(control: Any, limit: int = 4000) -> str:
     raise AdapterError("not_actionable", "the target exposes no readable text")
 
 
+def _read_clipboard_text(limit: int = 4000) -> str:
+    """Best-effort Unicode clipboard text read; empty when the clipboard holds no text."""
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        if not user32.OpenClipboard(None):
+            return ""
+        try:
+            handle = user32.GetClipboardData(13)  # CF_UNICODETEXT
+            if not handle:
+                return ""
+            locked = kernel32.GlobalLock(handle)
+            if not locked:
+                return ""
+            try:
+                return ctypes.wstring_at(locked)[:limit]
+            finally:
+                kernel32.GlobalUnlock(handle)
+        finally:
+            user32.CloseClipboard()
+    except Exception:
+        return ""
+
+
 def _surface_document_control(window: Any) -> Any | None:
     """The main text-bearing control of a surface — what a user means by 'the document'.
 
@@ -1270,6 +1296,7 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
     if op == "key":
         # Validate the chord before touching focus: an invalid chord must never move input focus.
         keys = uia_key_sequence(str(action.get("chord", "")))
+        chord_text = str(action.get("chord", "")).upper().replace(" ", "")
         target = control if control is not None else window
         if control is not None:
             control.set_focus()
@@ -1282,7 +1309,18 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
         if handle is None or foreground_window_handle() != handle:
             raise AdapterError("unavailable", "the target window did not receive foreground focus; key input is refused")
         _send_key_sequence(target, keys, vk_packet=False)
-        return {"method": "SendInput"}
+        receipt: dict[str, Any] = {"method": "SendInput"}
+        if any(token in chord_text for token in ("CTRL+C", "CTRL+X", "CTRL+V", "CTRL+INSERT", "SHIFT+DELETE")):
+            # Copy/cut/paste chords are blind otherwise: agents cannot tell what (if anything) the
+            # clipboard holds, so they re-select and re-copy blindly or verify by screenshot. The
+            # clipboard content after the chord IS the evidence a GUI user perceives.
+            try:
+                clip = _read_clipboard_text()
+                if clip:
+                    receipt["clipboard"] = clip[:200]
+            except Exception:
+                pass
+        return receipt
 
     raise AdapterError("unsupported", f"UIA action {op!r} is not implemented")
 
