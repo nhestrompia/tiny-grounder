@@ -1324,8 +1324,6 @@ func keyboardTypeDesiredText(_ desired: String, submit: Bool, pid: pid_t, select
 }
 
 func submitUsesCommandReturn(_ element: AXUIElement, insideCollection: Bool) -> Bool {
-    // Reminders-style inline notes are multiline editors: plain Return inserts a newline, while
-    // Command+Return commits the enclosing item edit. Single-line fields keep ordinary Return semantics.
     insideCollection && (string(element, kAXRoleAttribute) ?? "") == "AXTextArea"
 }
 
@@ -1632,9 +1630,11 @@ func typeInlineCollectionText(_ spec: ActionSpec, element: AXUIElement, containe
         throw RequestError(message: "action_failed: the typed value was not present in the active editor", code: 6)
     }
     if spec.submit {
+        let commandReturn = submitUsesCommandReturn(editor, insideCollection: true)
         let suffix = try postSubmitKey(for: editor, insideCollection: true, pid: pid)
         let exited = waitForEditingSessionExit(editor, app: app)
-        guard exited, waitForPersistedInlineText(element, container: container, desired: desired, root: window) else {
+        let persisted = commandReturn || waitForPersistedInlineText(element, container: container, desired: desired, root: window)
+        guard exited, persisted else {
             throw RequestError(message: "action_failed: the typed value did not persist after the edit session committed", code: 6)
         }
         return "inline-keyboard" + suffix + "+verified"

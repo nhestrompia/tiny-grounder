@@ -833,8 +833,6 @@ def desktop_calendar_event_editor_commit_batch(page: Page, goal: str = "") -> di
 
 
 def desktop_inline_commit_chord(element: Element) -> str:
-    # Multiline inline item notes (not large document areas) commit with Command+Return; plain Return
-    # is a newline there. Single-line row editors still commit with Return.
     return "CMD+ENTER" if element.tag == "AXTextArea" else "ENTER"
 
 
@@ -929,8 +927,6 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
     if inline_batch is None and focused_editor is not None:
         detail_actions = desktop_inline_detail_actions(state, page, focused_editor, goal)
         if not detail_actions:
-            # A row property menu is useful only after the row edit session is committed. While a filled
-            # inline field is still focused, finishing that edit is the valid next action.
             inline_batch = desktop_inline_commit_batch(page) or desktop_row_property_batch(state, page, goal)
     if inline_batch is None:
         inline_batch = desktop_calendar_apply_batch(state, page)
