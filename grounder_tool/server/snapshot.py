@@ -893,13 +893,16 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         detail_order = after_elements + 1000 + collection_index * 2
         fields = full.get('fields') or []
         if fields:
+            # Column names are the schema every read_rows call needs; without them agents guess column
+            # names and pay unknown-column round-trips. They price at a handful of short strings, so
+            # they rank with the collection itself rather than behind hundreds of rows.
             candidates.append(_Candidate(
-                _priority(0, 0, 0, 0, 0, detail_order, 4),
+                _priority(tier, 0, 0, 2, 0, order, 1),
                 'fields',
-                fields,
+                fields[:8],
                 collection_index,
                 len(fields),
-                boosted=collection_boost,
+                boosted=True,
             ))
         if full.get('sample_row') is not None:
             candidates.append(_Candidate(
