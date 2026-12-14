@@ -1,0 +1,594 @@
+{
+  "schema": 1,
+  "scratch_root": "winapps-state",
+  "tasks": [
+    {
+      "n": 1,
+      "split": "heldout",
+      "held_out": true,
+      "available": true,
+      "id": "v6-notepad-copy-token",
+      "app": "Notepad",
+      "toolkit": "Win32/XAML",
+      "patterns": [
+        "multi-document",
+        "copy value",
+        "text editing"
+      ],
+      "goal": "A Notepad window is open showing license-keys.txt in the bench scratch folder. The folder also contains rollout-note.txt. Copy the license key on the fifth line of license-keys.txt exactly into rollout-note.txt as a new final line, save rollout-note.txt, and finish.",
+      "checker": "file_exact",
+      "folder": "v6-copy-token",
+      "filename": "rollout-note.txt",
+      "seed": "Rollout preparation.\n",
+      "extra_files": {
+        "license-keys.txt": "Rotating license keys:\nred expired\nblue expired\ngreen expired\nPX4W-88KD-2217-HMTR\nKeys rotate weekly.\n"
+      },
+      "final": "Rollout preparation.\nPX4W-88KD-2217-HMTR\n",
+      "open_in_notepad": "license-keys.txt",
+      "timeout_seconds": 300,
+      "max_calls": 50
+    },
+    {
+      "n": 2,
+      "split": "heldout",
+      "held_out": true,
+      "available": true,
+      "id": "v6-calc-chain-note",
+      "app": "Calculator",
+      "toolkit": "Win32/XAML",
+      "patterns": [
+        "multi-app",
+        "calculator entry",
+        "copy value"
+      ],
+      "goal": "Calculator is open and a Notepad window shows invoice-note.txt in the bench scratch folder. Compute 2376 times 48 with Calculator, replace the line AMOUNT: ??? in the note with AMOUNT: followed by the exact product, save the file, and finish.",
+      "checker": "file_exact",
+      "folder": "v6-calc-note",
+      "filename": "invoice-note.txt",
+      "seed": "Invoice draft\nAMOUNT: ???\nReviewed by accounts.\n",
+      "final": "Invoice draft\nAMOUNT: 114048\nReviewed by accounts.\n",
+      "extra_open": [
+        {
+          "calculator": true
+        }
+      ],
+      "timeout_seconds": 300,
+      "max_calls": 50
+    },
+    {
+      "n": 3,
+      "split": "heldout",
+      "held_out": true,
+      "available": true,
+      "id": "v6-explorer-count-log",
+      "app": "File Explorer",
+      "toolkit": "Win32/DirectUI",
+      "patterns": [
+        "virtualized list",
+        "counting",
+        "answer"
+      ],
+      "goal": "In the open File Explorer window for the bench scratch folder, count the files whose names end in .log and report the exact number. The folder contains several hundred files.",
+      "checker": "answer_value",
+      "folder": "v6-count-log",
+      "expected": "66",
+      "fillers": {
+        "count": 340,
+        "prefix": "sandpiper",
+        "extensions": [
+          ".txt",
+          ".log",
+          ".md",
+          ".txt",
+          ".csv"
+        ],
+        "seed": 17
+      },
+      "timeout_seconds": 420,
+      "max_calls": 60
+    },
+    {
+      "n": 4,
+      "split": "heldout",
+      "held_out": true,
+      "available": true,
+      "id": "v6-explorer-largest-file",
+      "app": "File Explorer",
+      "toolkit": "Win32/DirectUI",
+      "patterns": [
+        "sorting",
+        "virtualized list",
+        "answer"
+      ],
+      "goal": "In the open File Explorer window for the bench scratch folder, determine which file is the largest by size and report its exact file name including the extension.",
+      "checker": "answer_value",
+      "folder": "v6-largest",
+      "expected": "brickfield-heavy.txt",
+      "fillers": {
+        "count": 310,
+        "prefix": "brickfield",
+        "extensions": [
+          ".txt",
+          ".csv",
+          ".md"
+        ],
+        "seed": 34,
+        "spot": [
+          {
+            "name": "brickfield-heavy.txt",
+            "size": 9000
+          }
+        ]
+      },
+      "timeout_seconds": 420,
+      "max_calls": 60
+    },
+    {
+      "n": 5,
+      "split": "heldout",
+      "held_out": true,
+      "available": true,
+      "id": "v6-explorer-newest-file",
+      "app": "File Explorer",
+      "toolkit": "Win32/DirectUI",
+      "patterns": [
+        "sorting",
+        "dates",
+        "answer"
+      ],
+      "goal": "In the open File Explorer window for the bench scratch folder, determine which file was modified most recently and report its exact file name including the extension.",
+      "checker": "answer_value",
+      "folder": "v6-newest",
+      "expected": "quarrymead-late-entry.txt",
+      "fillers": {
+        "count": 300,
+        "prefix": "quarrymead",
+        "extensions": [
+          ".txt",
+          ".csv"
+        ],
+        "seed": 45,
+        "mtime_spread": true,
+        "spot": [
+          {
+            "name": "quarrymead-late-entry.txt",
+            "size": 300,
+            "mtime_index": 9999
+          }
+        ]
+      },
+      "timeout_seconds": 420,
+      "max_calls": 60
+    },
+    {
+      "n": 6,
+      "split": "heldout",
+      "held_out": true,
+      "available": true,
+      "id": "v6-explorer-oldest-file",
+      "app": "File Explorer",
+      "toolkit": "Win32/DirectUI",
+      "patterns": [
+        "sorting",
+        "dates",
+        "answer"
+      ],
+      "goal": "In the open File Explorer window for the bench scratch folder, determine which file was modified least recently and report its exact file name including the extension.",
+      "checker": "answer_value",
+      "folder": "v6-oldest",
+      "expected": "quarrymead-first-entry.txt",
+      "fillers": {
+        "count": 300,
+        "prefix": "quarrymead",
+        "extensions": [
+          ".txt",
+          ".csv"
+        ],
+        "seed": 45,
+        "mtime_spread": true,
+        "spot": [
+          {
+            "name": "quarrymead-first-entry.txt",
+            "size": 200,
+            "mtime_index": -500
+          }
+        ]
+      },
+      "timeout_seconds": 420,
+      "max_calls": 60
+    },
+    {
+      "n": 7,
+      "split": "heldout",
+      "held_out": true,
+      "available": true,
+      "id": "v6-explorer-move-batch",
+      "app": "File Explorer",
+      "toolkit": "Win32/DirectUI",
+      "patterns": [
+        "multi-select",
+        "move",
+        "folder create"
+      ],
+      "goal": "In the open File Explorer window for the bench scratch folder, create a new folder named dispatch and move the four files crate-north.txt, crate-south.txt, crate-east.txt and crate-west.txt into it.",
+      "checker": "files_present",
+      "folder": "v6-move-batch",
+      "dirname": "dispatch",
+      "require_moved": true,
+      "files": [
+        "crate-north.txt",
+        "crate-south.txt",
+        "crate-east.txt",
+        "crate-west.txt"
+      ],
+      "extra_files": {
+        "crate-north.txt": "north\n",
+        "crate-south.txt": "south\n",
+        "crate-east.txt": "east\n",
+        "crate-west.txt": "west\n"
+      },
+      "fillers": {
+        "count": 110,
+        "prefix": "linnet",
+        "extensions": [
+          ".txt",
+          ".csv"
+        ],
+        "seed": 58
+      },
+      "timeout_seconds": 300,
+      "max_calls": 50
+    },
+    {
+      "n": 8,
+      "split": "heldout",
+      "held_out": true,
+      "available": true,
+      "id": "v6-explorer-copy-three",
+      "app": "File Explorer",
+      "toolkit": "Win32/DirectUI",
+      "patterns": [
+        "multi-select",
+        "copy",
+        "folder create"
+      ],
+      "goal": "In the open File Explorer window for the bench scratch folder, create a new folder named replicas and copy the three files ingot-one.txt, ingot-two.txt and ingot-three.txt into it.",
+      "checker": "files_present",
+      "folder": "v6-copy-three",
+      "dirname": "replicas",
+      "files": [
+        "ingot-one.txt",
+        "ingot-two.txt",
+        "ingot-three.txt"
+      ],
+      "extra_files": {
+        "ingot-one.txt": "one\n",
+        "ingot-two.txt": "two\n",
+        "ingot-three.txt": "three\n"
+      },
+      "fillers": {
+        "count": 100,
+        "prefix": "curlew",
+        "extensions": [
+          ".txt",
+          ".log"
+        ],
+        "seed": 66
+      },
+      "timeout_seconds": 300,
+      "max_calls": 50
+    },
+    {
+      "n": 9,
+      "split": "heldout",
+      "held_out": true,
+      "available": true,
+      "id": "v6-explorer-deep-rename",
+      "app": "File Explorer",
+      "toolkit": "Win32/DirectUI",
+      "patterns": [
+        "virtualized list",
+        "rename",
+        "searching"
+      ],
+      "goal": "In the open File Explorer window for the bench scratch folder, find millbrook-manifest.txt among the several hundred files and rename it to millbrook-archived.txt.",
+      "checker": "file_rename",
+      "folder": "v6-deep-rename",
+      "original": "millbrook-manifest.txt",
+      "renamed": "millbrook-archived.txt",
+      "fillers": {
+        "count": 320,
+        "prefix": "millbrook",
+        "extensions": [
+          ".txt",
+          ".csv",
+          ".md"
+        ],
+        "seed": 77
+      },
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "seed_text": "Millbrook manifest transfer record.\n"
+    },
+    {
+      "n": 10,
+      "split": "heldout",
+      "held_out": true,
+      "available": true,
+      "id": "v6-count-write-note",
+      "app": "File Explorer + Notepad",
+      "toolkit": "Win32",
+      "patterns": [
+        "cross-app",
+        "counting",
+        "write"
+      ],
+      "goal": "An Explorer window shows the bench scratch folder and a Notepad window stores audit-note.txt inside it. Count the files in the folder whose names end in .csv, then replace the line CSV FILES: ??? in the note with CSV FILES: followed by the exact count, save the file, and finish.",
+      "checker": "file_exact",
+      "folder": "v6-count-note",
+      "filename": "audit-note.txt",
+      "seed": "Audit worksheet\nCSV FILES: ???\nSigned off by inspection.\n",
+      "final": "Audit worksheet\nCSV FILES: 72\nSigned off by inspection.\n",
+      "fillers": {
+        "count": 380,
+        "prefix": "bittern",
+        "extensions": [
+          ".txt",
+          ".csv",
+          ".md",
+          ".txt",
+          ".log"
+        ],
+        "seed": 23
+      },
+      "timeout_seconds": 420,
+      "max_calls": 60,
+      "extra_open": [
+        {
+          "explorer": "self"
+        }
+      ]
+    },
+    {
+      "n": 11,
+      "split": "heldout",
+      "held_out": true,
+      "available": true,
+      "id": "v6-taskmgr-end-worker",
+      "app": "Task Manager",
+      "toolkit": "Win32/XAML",
+      "patterns": [
+        "process management",
+        "list searching"
+      ],
+      "goal": "Task Manager is open. A background process named bench-worker.exe is running. End that process using Task Manager and finish.",
+      "checker": "process_absent",
+      "folder": "v6-taskmgr",
+      "process": "bench-worker.exe",
+      "timeout_seconds": 300,
+      "max_calls": 50
+    },
+    {
+      "n": 12,
+      "split": "heldout",
+      "held_out": true,
+      "available": true,
+      "id": "v6-eventviewer-event-id",
+      "app": "Event Viewer",
+      "toolkit": "Win32/MMC",
+      "patterns": [
+        "MMC list",
+        "filtering",
+        "answer"
+      ],
+      "goal": "Event Viewer is open. In the Windows Application log there is exactly one event from the source MerlinGateWatcher. Report the Event ID of that event as a plain number.",
+      "checker": "eventviewer_answer",
+      "folder": "v6-eventviewer",
+      "event_source": "MerlinGateWatcher",
+      "event_id": 523,
+      "event_message": "Merlin gate watcher sealed after the evening patrol.",
+      "expected": "523",
+      "timeout_seconds": 420,
+      "max_calls": 60
+    },
+    {
+      "n": 13,
+      "split": "heldout",
+      "held_out": true,
+      "available": true,
+      "id": "v6-regedit-create-value",
+      "app": "Registry Editor",
+      "toolkit": "Win32",
+      "patterns": [
+        "tree navigation",
+        "value creation"
+      ],
+      "goal": "Registry Editor is open. Create the key HKEY_CURRENT_USER\\Software\\BenchThistledown and inside it a new string value named ember with the data flint, and finish.",
+      "checker": "registry_key_value",
+      "folder": "v6-regedit",
+      "reg_path": "Software\\BenchThistledown",
+      "value_name": "ember",
+      "expected": "flint",
+      "timeout_seconds": 300,
+      "max_calls": 50
+    },
+    {
+      "n": 14,
+      "split": "heldout",
+      "held_out": true,
+      "available": true,
+      "id": "v6-notepad-saveas-nested",
+      "app": "Notepad",
+      "toolkit": "Win32/XAML",
+      "patterns": [
+        "file dialog",
+        "save as",
+        "nested path"
+      ],
+      "goal": "A Notepad window is open showing memo-draft.txt in the bench scratch folder. Save a copy of it as memos/vault/final-memo.txt inside the bench scratch folder using Save As, and finish.",
+      "checker": "file_exact",
+      "folder": "v6-saveas",
+      "filename": "memos/vault/final-memo.txt",
+      "seed": "Field memo\nThe riverbank inspection finished under clear skies.\n",
+      "final": "Field memo\nThe riverbank inspection finished under clear skies.\n",
+      "seed_in": "memo-draft.txt",
+      "precreate_path": "memos/vault",
+      "open_in_notepad": "memo-draft.txt",
+      "timeout_seconds": 300,
+      "max_calls": 50
+    },
+    {
+      "n": 15,
+      "split": "heldout",
+      "held_out": true,
+      "available": true,
+      "id": "v6-7zip-extract-nested",
+      "app": "7-Zip",
+      "toolkit": "Win32",
+      "patterns": [
+        "archive extraction",
+        "file dialog"
+      ],
+      "goal": "The bench scratch folder contains an archive named foundry-bins.zip. Extract its contents into a new folder named foundry-bins-out inside the bench scratch folder, and finish.",
+      "checker": "zip_extracted",
+      "folder": "v6-zip",
+      "archive": "foundry-bins.zip",
+      "dirname": "foundry-bins-out",
+      "files": [
+        "bins-inventory.txt",
+        "bins-manifest.txt"
+      ],
+      "timeout_seconds": 300,
+      "max_calls": 50
+    },
+    {
+      "n": 16,
+      "split": "heldout",
+      "held_out": true,
+      "available": true,
+      "id": "v6-notepad-find-replace",
+      "app": "Notepad",
+      "toolkit": "Win32/XAML",
+      "patterns": [
+        "find and replace",
+        "text editing"
+      ],
+      "goal": "A Notepad window is open showing orchard-log.txt in the bench scratch folder. Replace every occurrence of the word brittle with the word supple throughout the document, save the file, and finish.",
+      "checker": "file_exact",
+      "folder": "v6-find-replace",
+      "filename": "orchard-log.txt",
+      "seed": "The branches felt brittle.\nA brittle ladder slowed the picking.\nBy noon the brittle twine snapped.\n",
+      "final": "The branches felt supple.\nA supple ladder slowed the picking.\nBy noon the supple twine snapped.\n",
+      "open_in_notepad": "orchard-log.txt",
+      "timeout_seconds": 300,
+      "max_calls": 50
+    },
+    {
+      "n": 17,
+      "split": "heldout",
+      "held_out": true,
+      "available": true,
+      "id": "v6-edge-heading-folder",
+      "app": "Microsoft Edge",
+      "toolkit": "Chromium",
+      "patterns": [
+        "multi-app",
+        "copy value",
+        "folder create"
+      ],
+      "goal": "Microsoft Edge is open showing a local page. In the open File Explorer window for the bench scratch folder, create a new folder named exactly after the page's main heading text, and finish.",
+      "checker": "dir_exists",
+      "folder": "v6-edge-folder",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "dirname": "winter inventory for the lower mill",
+      "extra_files": {
+        "mill.html": "<!doctype html><html><head><title>Mill Office</title></head><body><h1>winter inventory for the lower mill</h1><p>Local fixture page.</p></body></html>\n"
+      },
+      "extra_open": [
+        {
+          "edge": "mill.html"
+        }
+      ]
+    },
+    {
+      "n": 18,
+      "split": "heldout",
+      "held_out": true,
+      "available": true,
+      "id": "v6-libreoffice-writer-note",
+      "app": "LibreOffice Writer",
+      "toolkit": "VCL",
+      "patterns": [
+        "text entry",
+        "document"
+      ],
+      "goal": "LibreOffice Writer is open with a blank document. Type the sentence The evening barge carried twelve barrels of cider past the mill. Save the document as barge-note.odt in the bench scratch folder and finish.",
+      "checker": "odt_contains",
+      "folder": "v6-writer",
+      "text": "The evening barge carried twelve barrels of cider past the mill.",
+      "filename": "barge-note.odt",
+      "timeout_seconds": 300,
+      "max_calls": 50
+    },
+    {
+      "n": 19,
+      "split": "heldout",
+      "held_out": true,
+      "available": true,
+      "id": "v6-vlc-two-prefs",
+      "app": "VLC",
+      "toolkit": "Qt",
+      "patterns": [
+        "preferences",
+        "checkboxes"
+      ],
+      "goal": "VLC media player is open. In its preferences, disable both Continue playback? and Start in fullscreen, save the preferences, and finish.",
+      "checker": "vlc_config",
+      "folder": "v6-vlc",
+      "settings": [
+        {
+          "setting": "continue-playback",
+          "expected": "0"
+        },
+        {
+          "setting": "fullscreen",
+          "expected": "0"
+        }
+      ],
+      "timeout_seconds": 300,
+      "max_calls": 50
+    },
+    {
+      "n": 20,
+      "split": "heldout",
+      "held_out": true,
+      "available": true,
+      "id": "v6-notepad-merge-lines",
+      "app": "Notepad",
+      "toolkit": "Win32/XAML",
+      "patterns": [
+        "multi-document",
+        "copy lines",
+        "text editing"
+      ],
+      "goal": "Two Notepad windows are open: zeta-digest.txt and omega-source.txt, both in the bench scratch folder. Copy the line The copper bell rings once at dusk from omega-source.txt into zeta-digest.txt as a new final line, save zeta-digest.txt, and finish.",
+      "checker": "file_exact",
+      "folder": "v6-merge-lines",
+      "filename": "zeta-digest.txt",
+      "seed": "Monthly digest\nEntries awaiting review.\n",
+      "extra_files": {
+        "omega-source.txt": "Source excerpts\npadding line one\nThe copper bell rings once at dusk.\nend of excerpts\n"
+      },
+      "final": "Monthly digest\nEntries awaiting review.\nThe copper bell rings once at dusk.\n",
+      "open_in_notepad": "zeta-digest.txt",
+      "extra_open": [
+        {
+          "notepad": "omega-source.txt"
+        }
+      ],
+      "timeout_seconds": 300,
+      "max_calls": 50
+    }
+  ]
+}
