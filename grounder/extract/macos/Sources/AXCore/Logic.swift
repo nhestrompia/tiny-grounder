@@ -204,6 +204,17 @@ public func isWindowChrome(axRole: String, subrole: String?) -> Bool {
     axRole == "AXButton" && ["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton"].contains(subrole)
 }
 
+/// Human-readable fallback for system window controls whose AX title/help is empty in some apps.
+public func windowChromeText(subrole: String?) -> String {
+    switch subrole {
+    case "AXCloseButton": return "close window"
+    case "AXMinimizeButton": return "minimize window"
+    case "AXZoomButton": return "zoom window"
+    case "AXFullScreenButton": return "full screen window"
+    default: return ""
+    }
+}
+
 public func collapse(_ s: String, limit: Int) -> String {
     let flat = s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     return String(flat.prefix(limit))

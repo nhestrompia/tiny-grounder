@@ -99,6 +99,11 @@ final class LogicTests: XCTestCase {
         XCTAssertFalse(isWindowChrome(axRole: "AXButton", subrole: "AXToolbarButton"))
         XCTAssertFalse(isWindowChrome(axRole: "AXButton", subrole: nil))
         XCTAssertFalse(isWindowChrome(axRole: "AXMenuButton", subrole: "AXCloseButton"))
+        XCTAssertEqual(windowChromeText(subrole: "AXCloseButton"), "close window")
+        XCTAssertEqual(windowChromeText(subrole: "AXMinimizeButton"), "minimize window")
+        XCTAssertEqual(windowChromeText(subrole: "AXZoomButton"), "zoom window")
+        XCTAssertEqual(windowChromeText(subrole: "AXFullScreenButton"), "full screen window")
+        XCTAssertEqual(windowChromeText(subrole: "AXToolbarButton"), "")
     }
 
     func testTextPriorityAndSecureFields() {

@@ -45,6 +45,7 @@ struct Options {
     var windowTitle = ""
     var manualAccessibility = true
     var activateOnly = false
+    var listWindows = false
     var action: ActionSpec?
 }
 
@@ -52,6 +53,23 @@ struct ActivationResult: Codable {
     let pid: pid_t
     let name: String
     let frontmost: Bool
+}
+
+struct WindowListEntry: Codable {
+    let title: String
+    let role: String
+    let subrole: String
+    let frame: [Double]
+    let focused: Bool
+    let main: Bool
+    let modal: Bool
+    let minimized: Bool
+}
+
+struct WindowListResult: Codable {
+    let pid: pid_t
+    let name: String
+    let windows: [WindowListEntry]
 }
 
 struct RequestError: Error {
@@ -92,6 +110,7 @@ func parseOptions(_ args: [String]) throws -> Options {
         case "--window-title": opts.windowTitle = try value()
         case "--manual-accessibility": opts.manualAccessibility = true
         case "--activate-only": opts.activateOnly = true
+        case "--list-windows": opts.listWindows = true
         case "--act":
             var action = opts.action ?? ActionSpec()
             action.name = try value()
@@ -382,6 +401,22 @@ func usableWindow(_ el: AXUIElement) -> Bool {
 func windowMatches(_ window: AXUIElement, title target: String) -> Bool {
     guard !target.isEmpty, let title = string(window, kAXTitleAttribute) else { return false }
     return title.caseInsensitiveCompare(target) == .orderedSame
+}
+
+func windowListEntries(app: AXUIElement) -> [WindowListEntry] {
+    let focused = axElement(app, kAXFocusedWindowAttribute)
+    let main = axElement(app, kAXMainWindowAttribute)
+    return axElements(app, kAXWindowsAttribute).filter(usableWindow).map { window in
+        WindowListEntry(
+            title: string(window, kAXTitleAttribute) ?? "",
+            role: string(window, kAXRoleAttribute) ?? "",
+            subrole: string(window, kAXSubroleAttribute) ?? "",
+            frame: frame(window) ?? [],
+            focused: focused.map { CFEqual($0, window) } ?? false,
+            main: main.map { CFEqual($0, window) } ?? false,
+            modal: bool(window, "AXModal") ?? false,
+            minimized: bool(window, "AXMinimized") ?? false)
+    }
 }
 
 /// Pick the focused/main window normally. When a caller declares a window title, never fall back to another
@@ -789,6 +824,9 @@ struct Walker {
             let associatedLabel = staticLabelText(attrs) ?? ((card || ["AXRow", "AXCell"].contains(axRole)) ? rowStaticTextWalking(attrs, element: el) : nil)
             var text = pickText(title: title, description: description, value: value, help: help,
                                 placeholder: placeholder, isSecure: secure)
+            if text.isEmpty, isWindowChrome(axRole: axRole, subrole: axSubrole) {
+                text = windowChromeText(subrole: axSubrole)
+            }
             let ownText = text
             if text.isEmpty, let associatedLabel {
                 text = collapse(associatedLabel, limit: maxTextChars)
@@ -2309,6 +2347,7 @@ struct OnScreenWindow {
     let layer: Int
     let rect: CGRect
     let owner: String
+    let name: String
 }
 
 func isTransparentFullScreenSystemOverlay(_ window: OnScreenWindow) -> Bool {
@@ -2333,7 +2372,8 @@ func onScreenWindows() -> [OnScreenWindow] {
         else { continue }
         out.append(OnScreenWindow(
             id: CGWindowID(idNumber.uint32Value), pid: pid_t(pidNumber.int32Value), layer: layerNumber.intValue,
-            rect: rect, owner: entry[kCGWindowOwnerName as String] as? String ?? ""
+            rect: rect, owner: entry[kCGWindowOwnerName as String] as? String ?? "",
+            name: entry[kCGWindowName as String] as? String ?? ""
         ))
     }
     return out
@@ -2536,6 +2576,47 @@ func hitTestValidatesElement(_ element: AXUIElement, at point: CGPoint, pid: pid
     return CFEqual(hit, element) || isElementWithin(hit, ancestor: element)
 }
 
+func occludingWindow(at point: CGPoint, targetWindowId: CGWindowID) -> OnScreenWindow? {
+    let covering = onScreenWindows().filter {
+        $0.layer >= 0 && $0.rect.contains(point) && !isTransparentFullScreenSystemOverlay($0)
+    }
+    // The owner window itself is not occlusion. Every other frontmost window at the point — including an
+    // attached sheet with its own window-server id — is evidence that input would not reach the reference.
+    guard let first = covering.first, first.id != targetWindowId else { return nil }
+    return first
+}
+
+func axWindowMatchingFrame(app: AXUIElement, rect: CGRect) -> AXUIElement? {
+    axElements(app, kAXWindowsAttribute).first { window in
+        guard let windowFrame = frame(window), windowFrame.count == 4 else { return false }
+        return abs(Double(rect.origin.x) - windowFrame[0]) <= 2
+            && abs(Double(rect.origin.y) - windowFrame[1]) <= 2
+            && abs(Double(rect.width) - windowFrame[2]) <= 2
+            && abs(Double(rect.height) - windowFrame[3]) <= 2
+    }
+}
+
+func occlusionNextStep(_ covering: OnScreenWindow, targetWindowId: CGWindowID, targetPid: pid_t, app: AXUIElement) -> String {
+    if covering.id == targetWindowId {
+        return "a modal or overlay in the same window; next: commit or dismiss that modal, then retry"
+    }
+    if covering.pid == targetPid {
+        if let match = axWindowMatchingFrame(app: app, rect: covering.rect) {
+            let title = string(match, kAXTitleAttribute) ?? covering.name
+            let kind = string(match, kAXSubroleAttribute) ?? string(match, kAXRoleAttribute) ?? "window"
+            let modal = bool(match, "AXModal") ?? false
+            let label = title.isEmpty ? "untitled" : title
+            if modal || kind.localizedCaseInsensitiveContains("dialog") {
+                return "application modal window '\(label)' (\(kind)); next: switch to that dialog and finish or dismiss it"
+            }
+            return "application window '\(label)' (\(kind)); next: switch to that window or raise the target again"
+        }
+        return "another window of the same application; next: switch to that window or raise the target again"
+    }
+    let name = covering.name.isEmpty ? covering.owner : "\(covering.owner) window '\(covering.name)'"
+    return "\(name); next: raise the target window again or move aside the covering window"
+}
+
 /// Validate that a referenced element's centre is inside the captured logical surface, belongs to the
 /// frontmost captured window, and is not visually occluded. Native popovers can be separate window-server
 /// windows while their controls remain in the captured AX hierarchy; when AX hit-testing identifies the
@@ -2564,16 +2645,27 @@ func validatedElementInteractionPoint(element: AXUIElement, elementFrame: [Doubl
         guard raiseWindowForInput(app: app, window: window) else {
             throw RequestError(message: "unavailable: the referenced window could not be activated", code: 3)
         }
-        if !hitTestValidatesElement(element, at: point, pid: pid) {
-            let windowId = try cgWindowID(forPID: pid, axBounds: windowRect)
-            let covering = onScreenWindows().filter {
-                $0.layer >= 0 && $0.rect.contains(point) && !isTransparentFullScreenSystemOverlay($0)
+        let windowId = try cgWindowID(forPID: pid, axBounds: windowRect)
+        // Raising a window is asynchronous in the window server even after AX focus reports success.
+        // Re-hit-test briefly; a normal sibling/other-app window can yield, while an app-modal dialog
+        // remains on top and is reported with the useful next step instead of a bare refusal.
+        let deadline = Date().addingTimeInterval(0.7)
+        var covering: OnScreenWindow?
+        repeat {
+            if hitTestValidatesElement(element, at: point, pid: pid) {
+                return point
             }
-            var allowedWindowIDs = attachedSheetWindowIDs(forPID: pid, sheets: sheets)
-            allowedWindowIDs.insert(windowId)
-            guard let coveringId = covering.first?.id, allowedWindowIDs.contains(coveringId) else {
-                throw RequestError(message: "invalid_bounds: the referenced element is covered by another window", code: 5)
+            covering = occludingWindow(at: point, targetWindowId: windowId)
+            if covering == nil {
+                return point
             }
+            _ = performAXAction(window, "AXRaise")
+            Thread.sleep(forTimeInterval: 0.06)
+        } while Date() < deadline
+        if let covering {
+            throw RequestError(
+                message: "invalid_bounds: the referenced element is covered by \(occlusionNextStep(covering, targetWindowId: windowId, targetPid: pid, app: app))",
+                code: 5)
         }
     }
     return point
@@ -2688,8 +2780,16 @@ func waitForContextMenu(app: AXUIElement, pid: pid_t, beforeWindowIDs: Set<CGWin
     return false
 }
 
+func actionPresentedWindowOrSheet(before: WindowState, after: WindowState) -> Bool {
+    if after.windowCount > before.windowCount || after.sheetCount > before.sheetCount { return true }
+    guard focusedWindowIdentityChanged(before.focusedWindow, after.focusedWindow), let focused = after.focusedWindow else { return false }
+    let subrole = string(focused, kAXSubroleAttribute) ?? ""
+    return (bool(focused, "AXModal") ?? false) || subrole.localizedCaseInsensitiveContains("dialog")
+}
+
 func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, windowRect: [Double], walker: Walker, pid: pid_t,
-                            resolvedElement: AXUIElement? = nil, resolvedFrame: [Double]? = nil) throws -> (method: String, nodeUsed: Bool) {
+                            resolvedElement: AXUIElement? = nil, resolvedFrame: [Double]? = nil,
+                            baselineWindowState: WindowState? = nil) throws -> (method: String, nodeUsed: Bool) {
     let element: AXUIElement?
     if spec.node.isEmpty {
         element = nil
@@ -2716,9 +2816,16 @@ func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIEl
         if pressError == .success {
             return (try selectionAfterPress(element, method: "AXPress", app: app, window: window, windowRect: windowRect, pid: pid), true)
         }
-        if creationButton, let beforeCreationWindow {
+        if pressError != .actionUnsupported && pressError != .notImplemented {
             Thread.sleep(forTimeInterval: 0.15)
-            if windowStateChanged(beforeCreationWindow, readWindowState(app: app, window: window)) {
+            let afterPressWindow = readWindowState(app: app, window: window)
+            if let baselineWindowState, actionPresentedWindowOrSheet(before: baselineWindowState, after: afterPressWindow) {
+                // Some native controls report an AXPress error after the press has already presented an
+                // open/save/panel window. Falling back to a physical click then hits that new modal and
+                // reports a false occlusion failure; the presentation itself is stronger outcome evidence.
+                return ("AXPress+presented-window", true)
+            }
+            if creationButton, let beforeCreationWindow, windowStateChanged(beforeCreationWindow, afterPressWindow) {
                 return ("AXPress+window-change", true)
             }
         }
@@ -2897,7 +3004,7 @@ func runRequest(_ args: [String], cache: ActionElementCache) throws -> RequestOu
         enable the terminal app you run this from, then run axdump again.
         """, code: 2)
     }
-    if opts.action == nil {
+    if opts.action == nil && !opts.listWindows {
         // A full dump is the cache generation boundary: invalidate before any new binding work so a
         // failure mid-way never leaves a generation pointing at the previous window's elements.
         cache.invalidate()
@@ -2906,6 +3013,12 @@ func runRequest(_ args: [String], cache: ActionElementCache) throws -> RequestOu
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 1.0)
     cache.applyManualAccessibilityOnce(app, pid: pid, enabled: opts.manualAccessibility)
+
+    if opts.listWindows {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return RequestOutput(data: try encoder.encode(WindowListResult(pid: pid, name: appName, windows: windowListEntries(app: app))))
+    }
 
     if opts.activateOnly {
         guard let running = NSRunningApplication(processIdentifier: pid) else {
@@ -3032,7 +3145,7 @@ func runRequest(_ args: [String], cache: ActionElementCache) throws -> RequestOu
         let result = try timer.measure("perform") {
             try performSpecifiedAction(
                 spec, app: app, window: window, windowRect: windowFrame, walker: walker, pid: pid,
-                resolvedElement: cachedElement, resolvedFrame: cachedFrame)
+                resolvedElement: cachedElement, resolvedFrame: cachedFrame, baselineWindowState: beforeWindow)
         }
         let afterWindow = timer.measure("after_window") {
             readWindowState(app: app, window: window)
