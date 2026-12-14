@@ -22,7 +22,7 @@ from grounder_tool.server.binder import BINDER_ROW_BATCH, Binder, BindingRequest
 from grounder_tool.server.collection_identity import remember_collection_aliases
 from grounder_tool.server.code_mode import run_script
 from grounder_tool.server.completion import corrected_answer_example, interpret_common_done_shape, lenient_answer_value, normalise_done, validate_answer_schema
-from grounder_tool.server.snapshot import collection_row_previews, compact_post_state
+from grounder_tool.server.snapshot import collection_row_previews, compact_post_state, desktop_post_state
 from grounder_tool.server.snapshot_first import SnapshotOperationsMixin
 from grounder_tool.server.population_cache import StaticPopulationCache
 from grounder_tool.server.query_api import QueryOperationsMixin
@@ -1088,6 +1088,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             data["field_receipts"] = outcome["field_receipts"]
         if outcome.get("text") is not None:
             data["text"] = outcome["text"]
+        if outcome.get("clipboard") is not None:
+            data["clipboard"] = outcome["clipboard"]
         if node:
             data["target"] = {"ref": spec.get("ref"), "node_id": node, **({"re_resolved": True} if spec.get("re_resolved") else {})}
 
@@ -1348,6 +1350,27 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             )
         return surface_id, revision, clean
 
+    @staticmethod
+    def _slim_batch_step(step: dict[str, Any]) -> dict[str, Any]:
+        """Strip per-step receipt noise that echoes the input or restates defaults. What survives is
+        what an agent cannot already know: failures, closures, readback facts and evidence outcomes."""
+        slim: dict[str, Any] = {"index": step.get("index"), "op": step.get("action")}
+        if step.get("status") is not None:
+            slim["status"] = step["status"]
+        if step.get("error") is not None:
+            slim["error"] = step["error"]
+        for key in ("verification", "field_receipts", "text", "readback", "clipboard"):
+            value = step.get(key)
+            if value:
+                slim[key] = value
+        if step.get("surface_closed"):
+            slim["surface_closed"] = True
+        if step.get("surface_rebound"):
+            slim["surface_rebound"] = step["surface_rebound"]
+        if step.get("re_resolved"):
+            slim["re_resolved"] = True
+        return slim
+
     def _act_batch(self, actions: list[dict[str, Any]], detail: str = "full") -> dict[str, Any]:
         """Run an ordered batch of 1-16 actions on one pinned surface, stopping at the first failure or
         target change. Steps validate refs strictly: a batch never rebinds to a lookalike element."""
@@ -1462,9 +1485,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 base_page, last_committed, cap=8,
                 before_meta=first_before_meta, after_meta=last_after_meta,
             )
+        slim_steps = [self._slim_batch_step(step) for step in steps]
         data: dict[str, Any] = {
             "status": "stopped" if stopped_at is not None else "completed",
-            "steps": steps,
+            "steps": slim_steps,
             "record_diff": final_diff,
         }
         if stopped_at is not None:
@@ -1474,15 +1498,26 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if final_extraction_error is not None:
             data["final_extraction_error"] = final_extraction_error
         if state is not None and last_committed is not None:
+            adapter = self._adapter(state)
+            if isinstance(adapter, DesktopAdapter):
+                # Desktop trees churn constantly (navigation pane expansion states, focus rectangle
+                # items): node-level diff entries are noise the agent cannot act on, and they dominated
+                # real batch receipts. The counts stay as a change signal; the facts an agent actually
+                # verifies — rows, selection, focus — are carried by post_state below.
+                if isinstance(final_diff, dict):
+                    data["record_diff"] = {
+                        "changed": final_diff.get("changed"),
+                        "counts": final_diff.get("counts"),
+                        "page_replaced": final_diff.get("page_replaced"),
+                    }
             form_controls = receipt_form_controls(state, last_committed)
             if form_controls:
                 data["form"] = form_controls
             # The batch end-state summary single actions already carry: without it agents verify
             # every batch with a screenshot, and a screenshot costs a full model turn plus permanent
             # image tokens in the growing conversation.
-            adapter = self._adapter(state)
             if isinstance(adapter, DesktopAdapter):
-                data["post_state"] = compact_post_state(state, last_committed, base_page)
+                data["post_state"] = desktop_post_state(state, last_committed)
         # A batch that opens a window (CTRL+O file dialogs, CTRL+N windows, double-clicked folders)
         # otherwise leaves agents blind to where their input now goes: they keep acting on the old
         # surface or burn a snapshot to discover the new one. Disclose arrivals directly.

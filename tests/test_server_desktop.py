@@ -411,7 +411,7 @@ def test_ax_batch_structure_mutating_ops_do_not_defer_extraction():
     assert "readback" in steps[0]
     assert "readback_deferred" not in steps[0]
     # the trailing click on an unchanged window defers: no extraction, no fake readback.
-    assert steps[1].get("readback_deferred") is True
+    assert "readback" not in steps[1]  # deferred extraction: readback presence is the verification signal
     assert "readback" not in steps[1]
     # exactly three extractions: the expand step's post-action dump, the second step's conservative
     # pre-dispatch dump (the fake dumper cannot emit a fresh helper generation, unlike the real one)

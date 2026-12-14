@@ -259,6 +259,50 @@ def _slim_controls(state: SurfaceState, page: Page, limit: int = 4) -> list[dict
     return [item for _priority, _index, item in sorted(candidates)[:limit]]
 
 
+def desktop_post_state(state: SurfaceState, page: Page, *, max_rows: int = 15) -> dict[str, Any]:
+    """Compact post-act facts for desktop surfaces, answering what a GUI user perceives after acting:
+    which window is up, what is focused, which rows exist and which are selected. Deliberately omits
+    the navigation/filter furniture compact_post_state carries for web pages — desktop agents re-read
+    that from a snapshot when they need it, and paying it per act is what drives verification snapshots.
+    """
+    out: dict[str, Any] = {"title": page.title}
+    focused = next((el for el in page.elements if el.focused), None)
+    if focused is not None and focused.text:
+        out["focused"] = focused.text[:80]
+    names = semantic_collection_names(page)
+    collections_out = []
+    for collection in page.collections:
+        if not collection.rows:
+            continue
+        labels = []
+        selected = []
+        for row in collection.rows[:max_rows]:
+            label = ""
+            if row.cells:
+                label = str(row.cells[0].text or "")
+            if not label:
+                label = row.key
+            label = label[:80]
+            labels.append(label)
+            if row.selected:
+                selected.append(label)
+        remaining = len(collection.rows) - max_rows
+        item: dict[str, Any] = {
+            "name": names.get(collection.id, collection.label) or collection.id,
+            "rows": labels,
+        }
+        if remaining > 0:
+            item["more"] = remaining
+        if selected:
+            item["selected"] = selected[:8]
+        collections_out.append(item)
+        if len(collections_out) >= 3:
+            break
+    if collections_out:
+        out["collections"] = collections_out
+    return out
+
+
 def compact_post_state(
     state: SurfaceState,
     page: Page,
