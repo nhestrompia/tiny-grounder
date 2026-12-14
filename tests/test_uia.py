@@ -503,7 +503,8 @@ def test_cached_uia_serialization_uses_bulk_properties_and_indexes_live_elements
     assert serialized["children"][0]["patterns"]["ExpandCollapse"]["state"] == 0
     assert elements_by_path["0.0"] is child
     by_node = live_uia_elements_by_node_id(serialized, elements_by_path)
-    assert by_node["uia-_7_8_"][0] is child
+    child_key = next(key for key, (element, _node) in by_node.items() if element is child)
+    assert child_key.startswith("uia-h") and len(child_key.split("-")[1]) == 11
 
 
 def test_scroll_prefers_nearest_scrollable_owner_and_menu_timeout_invoke_can_be_verified(monkeypatch):

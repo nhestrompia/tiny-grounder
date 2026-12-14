@@ -7,6 +7,7 @@ Windows-only pywinauto layer and is never imported or required on macOS/Linux.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import sys
 from typing import Any, Iterable
@@ -141,7 +142,15 @@ def _value(node: dict[str, Any]) -> str | None:
 
 
 def _node_id(node: dict[str, Any], path: str) -> str:
-    for key in ("runtime_id", "runtimeId", "automation_id", "automationId"):
+    for key in ("runtime_id", "runtimeId"):
+        value = node.get(key)
+        if value not in (None, ""):
+            # Runtime ids are long numeric chains whose discriminating entropy sits in one or two
+            # segments; they serialize verbatim into every ref the model reads and writes. A stable
+            # 10-hex digest keeps re-resolution deterministic while costing a third of the tokens.
+            digest = hashlib.sha256(str(value).encode("utf-8")).hexdigest()[:10]
+            return f"uia-h{digest}"
+    for key in ("automation_id", "automationId"):
         value = node.get(key)
         if value not in (None, ""):
             text = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(value))[:64]
