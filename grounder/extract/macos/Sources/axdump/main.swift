@@ -669,7 +669,9 @@ func documentLocation(_ element: AXUIElement) -> String? {
 }
 
 func attachedSheets(_ window: AXUIElement) -> [AXUIElement] {
-    axElements(window, "AXSheets")
+    let declared = axElements(window, "AXSheets")
+    if !declared.isEmpty { return declared }
+    return axElements(window, kAXChildrenAttribute).filter { string($0, kAXRoleAttribute) == "AXSheet" }
 }
 
 func interactionBounds(windowFrame: [Double], sheets: [AXUIElement]) -> [Double] {
@@ -678,6 +680,17 @@ func interactionBounds(windowFrame: [Double], sheets: [AXUIElement]) -> [Double]
 
 func isAttachedSheet(_ candidate: AXUIElement, of window: AXUIElement) -> Bool {
     attachedSheets(window).contains { CFEqual($0, candidate) }
+}
+
+func elementIsInsideAnySheet(_ element: AXUIElement, sheets: [AXUIElement]) -> Bool {
+    guard !sheets.isEmpty else { return false }
+    var current: AXUIElement? = element
+    for _ in 0..<20 {
+        guard let node = current else { return false }
+        if sheets.contains(where: { CFEqual($0, node) }) { return true }
+        current = axElement(node, kAXParentAttribute)
+    }
+    return false
 }
 
 func sameWindowIdentity(_ lhs: AXUIElement, _ rhs: AXUIElement) -> Bool {
@@ -2626,6 +2639,11 @@ func validatedElementInteractionPoint(element: AXUIElement, elementFrame: [Doubl
         throw RequestError(message: "invalid_bounds: the referenced element has no clickable frame", code: 5)
     }
     let sheets = attachedSheets(window)
+    if !sheets.isEmpty && !elementIsInsideAnySheet(element, sheets: sheets) {
+        throw RequestError(
+            message: "invalid_bounds: the referenced element is blocked by a modal sheet; next: commit or dismiss the sheet, then retry",
+            code: 5)
+    }
     let surfaceBounds = interactionBounds(windowFrame: windowRect, sheets: sheets)
     guard surfaceBounds.count == 4 else {
         throw RequestError(message: "invalid_bounds: the interaction surface has no frame", code: 5)
