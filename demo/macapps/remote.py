@@ -210,6 +210,31 @@ def freeform_clear_saved_boards() -> None:
     (root / "Snapshot.plist").unlink(missing_ok=True)
 
 
+def clear_window_restoration_state(app: str) -> None:
+    if app == "Finder":
+        return
+    try:
+        proc = osascript(f"id of application {quote_script(app)}", timeout=4)
+    except (OSError, subprocess.TimeoutExpired, RuntimeError):
+        return
+    bundle = proc.stdout.strip() if proc.returncode == 0 else ""
+    if not bundle:
+        return
+    try:
+        defaults_write(bundle, "NSQuitAlwaysKeepsWindows", "false", "-bool")
+    except (OSError, subprocess.TimeoutExpired, RuntimeError):
+        pass
+    shutil.rmtree(HOME / "Library/Saved Application State" / f"{bundle}.savedState", ignore_errors=True)
+
+
+def clear_task_window_restoration_state(task: dict) -> None:
+    apps = [str(name) for name in task.get("apps", [])]
+    if not apps and task.get("app"):
+        apps = [str(task["app"])]
+    for raw_name in apps:
+        clear_window_restoration_state(task_app_name(raw_name))
+
+
 def write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -1304,6 +1329,7 @@ def prepare(task: dict) -> None:
     checker = task["checker"]
     folder = task.get("folder", "")
     quit_benchmark_apps()
+    clear_task_window_restoration_state(task)
     defaults_delete("-g", "AppleInterfaceStyle", global_domain=True)
     if folder:
         fresh_dir(scratch(task, folder))

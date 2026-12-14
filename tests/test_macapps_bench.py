@@ -591,6 +591,52 @@ def test_preview_rotation_checker_requires_clockwise_marker(tmp_path, monkeypatc
     assert not remote.check(task)[0]
 
 
+def test_window_restoration_state_is_disabled_and_removed(tmp_path, monkeypatch) -> None:
+    writes = []
+    monkeypatch.setattr(remote, "HOME", tmp_path)
+    monkeypatch.setattr(
+        remote,
+        "osascript",
+        lambda script, timeout=8.0, check=False: SimpleNamespace(stdout="com.apple.Preview\n", stderr="", returncode=0),
+    )
+    monkeypatch.setattr(remote, "defaults_write", lambda *args, **kwargs: writes.append(args))
+    saved = tmp_path / "Library/Saved Application State/com.apple.Preview.savedState"
+    saved.mkdir(parents=True)
+    (saved / "windows.plist").write_text("state", encoding="utf-8")
+
+    remote.clear_window_restoration_state("Preview")
+
+    assert writes == [("com.apple.Preview", "NSQuitAlwaysKeepsWindows", "false", "-bool")]
+    assert not saved.exists()
+
+
+def test_prepare_clears_window_state_for_all_task_apps(tmp_path, monkeypatch) -> None:
+    events = []
+    monkeypatch.setattr(remote, "quit_benchmark_apps", lambda: events.append("quit-all"))
+    monkeypatch.setattr(remote, "clear_window_restoration_state", lambda app: events.append(f"clear-window:{app}"))
+    monkeypatch.setattr(remote, "defaults_delete", lambda *args, **kwargs: events.append("appearance-reset"))
+    monkeypatch.setattr(remote, "fresh_dir", lambda path: events.append("fresh-dir"))
+    monkeypatch.setattr(remote, "note_delete", lambda title: events.append("note-delete"))
+    monkeypatch.setattr(remote, "write", lambda *args, **kwargs: events.append("write"))
+    monkeypatch.setattr(remote, "open_app", lambda app, wait=0.8: events.append(f"open-app:{app}"))
+    monkeypatch.setattr(remote, "open_path", lambda path, wait=0.8: events.append("open-path"))
+    monkeypatch.setattr(remote, "scratch", lambda task, *parts: tmp_path.joinpath(*parts))
+
+    remote.prepare({
+        "available": True,
+        "checker": "note_exact_text",
+        "app": "Notes",
+        "apps": ["Notes", "TextEdit"],
+        "folder": "textedit-note",
+        "filename": "note.rtf",
+        "first_line": "first",
+        "second_line": "second",
+    })
+
+    assert events[:3] == ["quit-all", "clear-window:Notes", "clear-window:TextEdit"]
+    assert "appearance-reset" in events
+
+
 def test_freeform_clear_saved_boards_removes_cross_attempt_state(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(remote, "HOME", tmp_path)
     root = tmp_path / "Library/Group Containers/group.com.apple.freeform"
