@@ -69,6 +69,7 @@ UIA_CAPABILITIES: dict[str, bool] = {
     "replace_text": True,
     "read_text": True,
     "new_folder": True,
+    "select_files": True,
     "wait": True,
     "modal_ownership": False,
     "window_switch": True,
@@ -2739,6 +2740,29 @@ class UIAutomationAdapter(DesktopAdapter):
             target_control = locate_uia_control(window, target_node_id, cached_elements=getattr(self, "_last_uia_elements", {}).get(canonical)).control
         elif op == "drag":
             coordinate_drag = True
+        if op == "select_files":
+            # Bulk multi-select by file name: one deterministic server-side pass replaces the
+            # find-then-ctrl+click-per-row dance, which is where Explorer copy/move batches bleed
+            # turns. Rows are ctrl+clicked in the order given, exactly as a user would.
+            names = action.get("names")
+            if not isinstance(names, list) or not names or not all(isinstance(n, str) and n.strip() for n in names):
+                raise AdapterError("invalid_argument", "select_files requires names: a non-empty list of file names")
+            result = self._select_files_by_name(window, canonical, [str(n).strip() for n in names])
+            before_page0 = self._last_pages.get(canonical)
+            before0 = {"title": before_page0.title if before_page0 else window.window_text(), "url": before_page0.url if before_page0 else ""}
+            receipt0 = {"before": before0, "after": dict(before0), "dispatched_at": time.time(), **result}
+            try:
+                import win32gui
+
+                handle0 = _window_handle(window)
+                receipt0["window_open"] = handle0 is not None and bool(win32gui.IsWindow(handle0))
+                receipt0["window_changed"] = not receipt0["window_open"]
+            except Exception:
+                receipt0["window_open"] = False
+                receipt0["window_changed"] = True
+            if canonical != surface:
+                receipt0["surface_rebound"] = {"from": surface, "to": canonical}
+            return receipt0
         before_page = self._last_pages.get(canonical)
         before = {"title": before_page.title if before_page else window.window_text(), "url": before_page.url if before_page else ""}
         try:
@@ -2772,6 +2796,63 @@ class UIAutomationAdapter(DesktopAdapter):
         if canonical != surface:
             receipt["surface_rebound"] = {"from": surface, "to": canonical}
         return receipt
+
+    def _select_files_by_name(self, window: Any, canonical: str, names: list[str]) -> dict[str, Any]:
+        """Ctrl+click Explorer rows whose names match `names`, in one deterministic pass.
+
+        Matching uses the same filesystem-real names the extraction shows (semantic names fill in
+        hidden extensions), plus a stem fallback for rows the shell augmentation did not reach.
+        Explorer virtualizes rows, so names outside the viewport report as missing instead of
+        failing the whole batch — the caller scrolls and re-issues for the remainder.
+        """
+        handle = _window_handle(window)
+        if handle is None or foreground_window_handle() != handle:
+            try:
+                activate_uia_window(window)
+            except Exception:
+                pass
+        if handle is None or foreground_window_handle() != handle:
+            raise AdapterError("unavailable", "the target window did not receive foreground focus; key input is refused")
+        cached = getattr(self, "_last_uia_elements", {}).get(canonical) or {}
+        rows: list[tuple[str, dict[str, Any]]] = []
+        for node_id, pair in cached.items():
+            try:
+                _, node = pair
+            except Exception:
+                continue
+            ctype = str(node.get("control_type", "")).casefold()
+            if ctype in {"listitem", "dataitem", "treeitem"}:
+                rows.append((node_id, node))
+
+        def norm(text: Any) -> str:
+            return " ".join(str(text or "").casefold().split())
+
+        def matches(node: dict[str, Any], query: str) -> bool:
+            q = norm(query)
+            qstem = norm(query.rsplit(".", 1)[0]) if "." in query else ""
+            for key in ("name", "semantic_name", "visible_text"):
+                candidate = norm(node.get(key))
+                if candidate and (candidate == q or (qstem and candidate == qstem)):
+                    return True
+            return False
+
+        selected: list[str] = []
+        missing: list[str] = []
+        first = True
+        for name in names:
+            hit = next(((nid, node) for nid, node in rows if matches(node, name)), None)
+            if hit is None:
+                missing.append(name)
+                continue
+            node_id, _node = hit
+            located = locate_uia_control(window, node_id, cached_elements=cached)
+            clicked = _input_click_control(located.control, window, additive=not first)
+            if clicked is None:
+                raise AdapterError("action_failed", f"could not ctrl+click the row for {name!r}")
+            first = False
+            selected.append(name)
+            time.sleep(0.12)
+        return {"method": "ctrl+click by name", "selected": selected, "missing": missing, "structure_mutating": False}
 
     def crop_bounds(self, surface: str, node_id: str) -> list[float] | None:
         page = self._last_pages.get(surface) or self.snapshot(surface)

@@ -58,7 +58,7 @@ DESKTOP_INSTRUCTIONS = (
     "Native desktop windows, not web pages. Start with snapshot; act on elements by ref, never coordinates. "
     "Batch up to 16 related actions in one act call; batch stops at failure. "
     "Act receipts are the verified end-state: rows, selection, clipboard, focus, opened windows — never re-snapshot or screenshot to verify. "
-    "Multi-select rows: batch one select per row in a single act; they accumulate. "
+    "Multi-select files: select_files with the file names selects them all in one op. "
     "new_folder creates and names a folder in one composite op — never build it from keystrokes. "
     "read_text reads editor content; replace_text rewrites exact text incl. line breaks. "
     "For counts/aggregates use read_rows aggregate or SELECT, never full row reads. "
@@ -83,11 +83,12 @@ DESKTOP_ACTION_DESCRIPTION = (
     "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]. "
     "read_text reads editors; replace_text rewrites exact text incl. line breaks. "
     "Batched row clicks multi-select (ctrl+click); move files with CTRL+X then CTRL+V at the destination. "
-    "new_folder creates and names a folder in one op."
+    "new_folder creates and names a folder in one op. "
+    "select_files multi-selects named files in one op — prefer it over per-row clicks when copying or moving several files."
 )
 ACTION_OPERATIONS = [
     "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "context_menu", "focus",
-    "key", "back", "scroll", "click_at", "hover", "drag", "replace_text", "read_text", "new_folder",
+    "key", "back", "scroll", "click_at", "hover", "drag", "replace_text", "read_text", "new_folder", "select_files",
 ]
 ACTION_PROPERTIES = {
     "op": {"type": "string", "enum": ACTION_OPERATIONS},
@@ -112,6 +113,8 @@ ACTION_PROPERTIES = {
     "expanded": {"type": "boolean"},
     "path": {"type": "array", "items": {"type": "string"}},
     "chord": {"type": "string"},
+    "name": {"type": "string"},
+    "names": {"type": "array", "items": {"type": "string"}},
     "find": {"type": "string"},
     "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
     "pages": {"type": "number"},
@@ -126,6 +129,8 @@ ACTION_OPERATION_PROPERTIES = {
     "back": set(), "scroll": {"ref", "direction", "pages"}, "click_at": {"x", "y"}, "hover": {"ref"}, "drag": {"ref", "to_ref", "x", "y"},
     "replace_text": {"ref", "find", "text"},
     "read_text": {"ref"},
+    "new_folder": {"name"},
+    "select_files": {"names"},
 }
 
 
