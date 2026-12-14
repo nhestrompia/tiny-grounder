@@ -401,7 +401,7 @@
       "n": 24,
       "id": "notes-folder-and-note",
       "app": "Notes",
-      "goal": "In Notes, create a folder named Orbit Ledger. Inside that folder, create a note whose entire content is exactly these two lines:\nBrass sparrows count the tide.\nPack the lens cloth before dawn.",
+      "goal": "In Notes, create a folder named Orbit Ledger. Inside that folder, create a note whose entire content is exactly the line \"Brass sparrows count the tide.\" followed by the line \"Pack the lens cloth before dawn.\", with no other content.",
       "split": "held-out",
       "held_out": true,
       "checker": "notes_folder_note",
