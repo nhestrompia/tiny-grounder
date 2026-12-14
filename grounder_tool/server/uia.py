@@ -942,6 +942,8 @@ def _text_pattern_document_range(control: Any) -> Any | None:
 
 def _text_range_find(document: Any, needle: str) -> Any | None:
     # IUIAutomationTextRange exposes FindText (not the FindFirst name the managed API uses).
+    # A miss is reported as a NULL out-pointer, which comtypes wraps as a technically non-None
+    # object that raises on first use — prove the range cheaply before believing it.
     for call in (
         lambda: document.FindText(needle, False, False),
         lambda: document.FindText(needle, 0, 0),
@@ -949,10 +951,15 @@ def _text_range_find(document: Any, needle: str) -> Any | None:
     ):
         try:
             found = call()
-            if found is not None:
-                return found
         except Exception:
             continue
+        if found is None:
+            continue
+        try:
+            found.GetText(1)
+        except Exception:
+            continue
+        return found
     return None
 
 
