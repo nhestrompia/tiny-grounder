@@ -125,6 +125,12 @@ def deploy(vm: VMConfig, sync_tiny_source: bool = True) -> None:
                 put(vm, helper, f"{REMOTE_TG}/grounder/extract/macos/.build/release/{helper.name}", timeout=30)
 
 
+def gui_session_ready(vm: VMConfig) -> bool:
+    """Whether the SSH user owns an active WindowServer session in the VM."""
+    proc = run_vm(vm, ["sh", "-lc", 'uid=$(id -u); launchctl print "gui/$uid" >/dev/null 2>&1'], timeout=8)
+    return proc.returncode == 0
+
+
 def keep_awake(vm: VMConfig, seconds: int) -> None:
     """Prevent the disposable VM's display from sleeping for one attempt without changing settings."""
     seconds = max(30, int(seconds))

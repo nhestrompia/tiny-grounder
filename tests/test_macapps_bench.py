@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from demo.macapps import remote
+from demo.macapps import vm as vm_module
 from demo.macapps.bench import build_prompt, proxy_command
 from demo.macapps.model import interleave, load_tasks, rotate
 from demo.macapps.proxy import answer_from_result, nested_escape_names
@@ -137,10 +138,12 @@ def test_clock_reset_stops_mobiletimer_before_deleting_cached_rows(monkeypatch) 
     monkeypatch.setattr(remote, "clock_stop_mobiletimer", lambda: events.append(("stop", "mobiletimerd")))
     monkeypatch.setattr(remote, "clock_clear_saved_state", lambda: events.append(("clear", "clock-state")))
     monkeypatch.setattr(remote, "open_app", lambda app, wait=0.8: events.append(("open", app)))
+    monkeypatch.setattr(remote, "defaults_delete", lambda *args, **kwargs: events.append(("appearance-reset",)))
 
     remote.prepare({"checker": "clock_alarm", "title": "Bench alarm", "available": True})
 
     assert events == [
+        ("appearance-reset",),
         ("stop", "mobiletimerd"),
         ("delete", "Bench alarm"),
         ("clear", "clock-state"),
@@ -562,5 +565,74 @@ def test_calendar_default_preference_restarts_calendar_before_open(monkeypatch) 
     monkeypatch.setattr(remote, "calendar_set_default", lambda name: events.append("default"))
     monkeypatch.setattr(remote, "quit_app", lambda name: events.append(f"quit:{name}"))
     monkeypatch.setattr(remote, "open_app", lambda name, wait=0.8: events.append(f"open:{name}"))
+    monkeypatch.setattr(remote, "defaults_delete", lambda *args, **kwargs: events.append("appearance-reset"))
     remote.prepare({"checker": "calendar_event", "calendar": "Bench Orbit Calendar", "available": True})
-    assert events == ["quit-all", "clear-ui", "ensure", "delete", "delete-title", "default", "quit:Calendar", "open:Calendar"]
+    assert events == ["quit-all", "appearance-reset", "clear-ui", "ensure", "delete", "delete-title", "default", "quit:Calendar", "open:Calendar"]
+
+
+def test_preview_rotation_checker_requires_clockwise_marker(tmp_path, monkeypatch) -> None:
+    pytest.importorskip("PIL.Image")
+    from PIL import Image
+
+    monkeypatch.setattr(remote, "scratch_root", lambda: tmp_path)
+    folder = tmp_path / "preview-rotate"
+    folder.mkdir()
+    source = folder / "rotation-seed.png"
+    remote.write_orientation_png(source, width=640, height=420)
+    task = {"available": True, "checker": "png_rotated", "folder": "preview-rotate", "filename": "rotation-seed.png"}
+
+    with Image.open(source) as image:
+        image.transpose(Image.Transpose.ROTATE_270).save(source)
+    assert remote.check(task)[0]
+
+    remote.write_orientation_png(source, width=640, height=420)
+    with Image.open(source) as image:
+        image.transpose(Image.Transpose.ROTATE_90).save(source)
+    assert not remote.check(task)[0]
+
+
+def test_vlc_open_evidence_uses_window_title_or_open_handle(tmp_path, monkeypatch) -> None:
+    target = tmp_path / "nebula-tone.wav"
+    target.write_bytes(b"wav")
+
+    monkeypatch.setattr(remote, "axdump", lambda app: {"title": "nebula-tone.wav"})
+    monkeypatch.setattr(remote, "process_pids", lambda app: [])
+    monkeypatch.setattr(remote, "app_pids", lambda app: [])
+    assert remote.vlc_open_file_evidence(target)["opened"]
+
+    monkeypatch.setattr(remote, "axdump", lambda app: {"title": "VLC media player"})
+    monkeypatch.setattr(remote, "process_pids", lambda app: [123])
+    monkeypatch.setattr(remote, "app_pids", lambda app: [])
+    monkeypatch.setattr(remote, "run", lambda argv, **kwargs: SimpleNamespace(stdout=f"VLC 123 testtt 10r REG {target}\n", returncode=0))
+    evidence = remote.vlc_open_file_evidence(target)
+    assert evidence["opened"] and evidence["open_pids"] == [123]
+
+    monkeypatch.setattr(remote, "run", lambda argv, **kwargs: SimpleNamespace(stdout="", returncode=0))
+    assert not remote.vlc_open_file_evidence(target)["opened"]
+
+
+def test_note_delete_also_purges_only_named_recently_deleted_note(monkeypatch) -> None:
+    scripts = []
+    monkeypatch.setattr(remote, "osascript", lambda script, **kwargs: scripts.append(script) or SimpleNamespace(returncode=0, stdout="", stderr=""))
+    remote.note_delete("Brass sparrows count the tide.")
+    assert len(scripts) == 2
+    assert 'tell folder "Notes"' in scripts[0]
+    assert 'folder "Recently Deleted"' in scripts[1]
+    assert "Brass sparrows count the tide." in scripts[1]
+
+
+def test_gui_session_ready_checks_the_ssh_users_gui_domain(monkeypatch, tmp_path) -> None:
+    calls = []
+
+    def fake_run_vm(vm, argv, timeout=0):
+        calls.append(argv)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(vm_module, "run_vm", fake_run_vm)
+    vm = VMConfig(host="vm", key=tmp_path / "key", known_hosts=tmp_path / "known_hosts")
+    assert vm_module.gui_session_ready(vm)
+    assert calls[0][0:2] == ["sh", "-lc"]
+    assert 'launchctl print "gui/$uid"' in calls[0][2]
+
+    monkeypatch.setattr(vm_module, "run_vm", lambda *args, **kwargs: SimpleNamespace(returncode=125))
+    assert not vm_module.gui_session_ready(vm)

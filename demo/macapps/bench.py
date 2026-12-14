@@ -23,7 +23,7 @@ from typing import Any
 from demo.cli_bench import Agent, FOREIGN_NOTE, claude_command, foreign, new_launch_id, parse_agent, parse_claude, read_server_log, run_agent, server_ready_at, slug
 from demo.macapps.model import interleave, load_tasks, selectable_tasks
 from demo.macapps.tools import DEFAULT_ARMS, install_table, tool_spec
-from demo.macapps.vm import VMConfig, deploy, keep_awake, remote_helper_command, remote_json, run_vm, VMSSH
+from demo.macapps.vm import VMConfig, deploy, gui_session_ready, keep_awake, remote_helper_command, remote_json, run_vm, VMSSH
 
 REPO = Path(__file__).resolve().parents[2]
 LOGS_DIR = "logs"
@@ -110,6 +110,8 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
     if run_record_path(out, rid).exists():
         return json.loads(run_record_path(out, rid).read_text(encoding="utf-8"))
 
+    if not gui_session_ready(vm):
+        raise RuntimeError("the benchmark VM user has no active GUI session; log the VM user in before running or resuming the benchmark")
     keep_awake(vm, timeout + 90)
     prepared = remote_json(vm, remote_helper_command("prepare", task.id), timeout=90)
     if not prepared.get("ok"):

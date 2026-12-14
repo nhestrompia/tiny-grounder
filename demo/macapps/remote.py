@@ -202,19 +202,66 @@ def rtf_document(text: str, font: str = "Helvetica") -> str:
     return "{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0\\fswiss " + font + ";}}\n\\f0\\fs24 " + escaped + "\n}"
 
 
-def write_png(path: Path, width: int = 640, height: int = 420) -> None:
+def write_png_pixels(path: Path, width: int, height: int, pixel) -> None:
     rows = []
     for y in range(height):
         row = bytearray([0])
         for x in range(width):
-            shade = 238 if (x // 40 + y // 40) % 2 else 248
-            row.extend((shade, shade, shade))
+            row.extend(pixel(x, y))
         rows.append(bytes(row))
     def chunk(kind: bytes, payload: bytes) -> bytes:
         return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload) & 0xFFFFFFFF)
     data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b"")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
+
+
+def write_png(path: Path, width: int = 640, height: int = 420) -> None:
+    write_png_pixels(path, width, height, lambda x, y: (238, 238, 238) if (x // 40 + y // 40) % 2 else (248, 248, 248))
+
+
+def write_orientation_png(path: Path, width: int = 640, height: int = 420) -> None:
+    def pixel(x: int, y: int) -> tuple[int, int, int]:
+        if 8 <= x < 40 and 8 <= y < 40:
+            return (20, 20, 20)
+        return (238, 238, 238) if (x // 40 + y // 40) % 2 else (248, 248, 248)
+    write_png_pixels(path, width, height, pixel)
+
+
+def png_corner_dark_counts(path: Path, size: int = 48) -> dict[str, int]:
+    try:
+        from PIL import Image
+        with Image.open(path) as image:
+            rgb = image.convert("RGB")
+            width, height = rgb.size
+            regions = {
+                "top_left": (0, 0, size, size),
+                "top_right": (width - size, 0, width, size),
+                "bottom_left": (0, height - size, size, height),
+                "bottom_right": (width - size, height - size, width, height),
+            }
+            counts = {}
+            for name, box in regions.items():
+                crop = rgb.crop(box)
+                counts[name] = sum(1 for r, g, b in image_pixels(crop) if min(r, g, b) < 180)
+            return counts
+    except (ImportError, OSError, ValueError):
+        return {}
+
+
+def note_delete_recently_deleted(name: str) -> None:
+    """Permanently remove only the invented benchmark note from Recently Deleted."""
+    osascript(f'''
+tell application "Notes"
+ if exists folder "Recently Deleted" then
+  tell folder "Recently Deleted"
+   repeat 20 times
+    if not (exists note {quote_script(name)}) then exit repeat
+    delete note {quote_script(name)}
+   end repeat
+  end tell
+ end if
+end tell''', timeout=15)
 
 
 def note_delete(name: str) -> None:
@@ -228,6 +275,7 @@ tell application "Notes"
   if exists note {quote_script(name)} then error "benchmark note could not be deleted"
  end tell
 end tell''', timeout=15)
+    note_delete_recently_deleted(name)
 
 
 def note_body_html(name: str, plaintext: str) -> str:
@@ -793,6 +841,43 @@ def vlc_clear_recent_media() -> None:
     run(["defaults", "delete", "org.videolan.vlc", "recentlyPlayedMedia"], timeout=4)
 
 
+def vlc_prepare_first_run() -> None:
+    """Keep VLC's Sparkle update/first-run prompt out of the deterministic task UI."""
+    defaults_write("org.videolan.vlc", "SUEnableAutomaticChecks", "false", "-bool")
+    defaults_write("org.videolan.vlc", "SUSendProfileInfo", "false", "-bool")
+    defaults_write("org.videolan.vlc", "SUHasLaunchedBefore", "true", "-bool")
+
+
+def vlc_open_file_evidence(path: Path) -> dict:
+    """Live evidence that VLC has `path` loaded.
+
+    VLC's recentlyPlayedMediaList is playback-continuity state, not an open/recent-document
+    list: upstream writes it only for long media after enough playback has elapsed. It is
+    therefore not a valid checker source for this task's short fixture. The durable evidence
+    is the player window title and/or the process' open file handle.
+    """
+    target = path.resolve()
+    title = ""
+    ax_error = ""
+    try:
+        title = str(axdump("VLC").get("title", ""))
+    except Exception as exc:
+        ax_error = str(exc)
+    open_pids = []
+    for pid in sorted(set(process_pids("VLC") + app_pids("VLC"))):
+        proc = run(["lsof", "-p", str(pid)], timeout=5)
+        if str(target) in proc.stdout:
+            open_pids.append(pid)
+    title_match = target.name.casefold() in title.casefold()
+    return {
+        "title": title,
+        "title_match": title_match,
+        "open_pids": open_pids,
+        "ax_error": ax_error,
+        "opened": title_match or bool(open_pids),
+    }
+
+
 def stickies_dir() -> Path:
     return HOME / "Library/Containers/com.apple.Stickies/Data/Library/Stickies"
 
@@ -834,6 +919,16 @@ def stickies_exact_files(text: str) -> list[Path]:
                 matches.append(rtf)
         except OSError:
             continue
+    return matches
+
+
+def stickies_exact_files_after_autosave(text: str, timeout: float = 8.0) -> list[Path]:
+    """Read Stickies' autosaved files, allowing the app's asynchronous save to finish."""
+    deadline = time.time() + timeout
+    matches = stickies_exact_files(text)
+    while not matches and time.time() < deadline:
+        time.sleep(0.25)
+        matches = stickies_exact_files(text)
     return matches
 
 
@@ -899,6 +994,7 @@ def prepare_expanded(task: dict) -> bool:
         open_app("Font Book", 1.2)
     elif checker == "notes_folder_note":
         note_folder_delete(task["folder_name"])
+        note_delete_recently_deleted(task["note"])
         open_app("Notes", 1.2)
     elif checker == "reminder_note_priority":
         reminder_reset(task["list"])
@@ -938,7 +1034,10 @@ def prepare_expanded(task: dict) -> bool:
     elif checker == "finder_tab_opened":
         scratch(task, folder, task["subfolder"]).mkdir(parents=True, exist_ok=True)
         open_path(scratch(task, folder), 1.2)
-    elif checker in {"png_rotated", "png_ocr_text"}:
+    elif checker == "png_rotated":
+        write_orientation_png(scratch(task, folder, task["filename"]), width=640, height=420)
+        open_path(scratch(task, folder, task["filename"]), 1.2)
+    elif checker == "png_ocr_text":
         write_png(scratch(task, folder, task["filename"]), width=640, height=420)
         open_path(scratch(task, folder, task["filename"]), 1.2)
     elif checker == "dark_mode_enabled":
@@ -961,7 +1060,8 @@ def prepare_expanded(task: dict) -> bool:
         run(["/usr/bin/open", str(scratch(task, folder, task["spreadsheet"]))], timeout=5, check=True)
         time.sleep(1.8)
     elif checker == "vlc_media_opened":
-        write_wav_tone(scratch(task, folder, task["filename"]))
+        write_wav_tone(scratch(task, folder, task["filename"]), seconds=300.0)
+        vlc_prepare_first_run()
         vlc_clear_recent_media()
         run(["/usr/bin/open", str(HOME / "Applications/VLC.app")], timeout=5, check=True)
         time.sleep(1.6)
@@ -1007,7 +1107,9 @@ def verify_clean_expanded(task: dict) -> bool | None:
         except Exception:
             return True
     if checker == "png_rotated":
-        return png_dimensions(scratch(task, folder, task["filename"])) == (640, 420)
+        path = scratch(task, folder, task["filename"])
+        counts = png_corner_dark_counts(path)
+        return png_dimensions(path) == (640, 420) and counts.get("top_left", 0) >= 500 and counts.get("top_right", 1) == 0
     if checker == "png_ocr_text":
         return task["text"] not in ocrlines_text(scratch(task, folder, task["filename"]))
     if checker == "dark_mode_enabled":
@@ -1024,7 +1126,7 @@ def verify_clean_expanded(task: dict) -> bool | None:
         return not scratch(task, folder, task["filename"]).exists()
     if checker == "vlc_media_opened":
         target = scratch(task, folder, task["filename"])
-        return target.is_file() and not any(task["filename"] in item for item in vlc_recent_media())
+        return target.is_file() and not vlc_open_file_evidence(target)["opened"]
     return None
 
 
@@ -1132,10 +1234,14 @@ end tell''', timeout=15)
         ok = task["subfolder"] in tabs and len(tabs) >= 2
         return ok, "destination folder is open in another Finder tab" if ok else "destination Finder tab missing", details
     if checker == "png_rotated":
-        dims = png_dimensions(scratch(task, folder, task["filename"]))
+        path = scratch(task, folder, task["filename"])
+        dims = png_dimensions(path)
+        counts = png_corner_dark_counts(path)
         details["dimensions"] = dims
-        ok = dims == (420, 640)
-        return ok, f"PNG dimensions are {dims}", details
+        details["corner_dark_counts"] = counts
+        wrong_or_missing = max(counts.get("top_left", 0), counts.get("bottom_left", 0), counts.get("bottom_right", 0))
+        ok = dims == (420, 640) and counts.get("top_right", 0) >= 500 and wrong_or_missing <= 100
+        return ok, f"PNG dimensions are {dims}, clockwise-marker corners {counts}", details
     if checker == "png_ocr_text":
         path = scratch(task, folder, task["filename"])
         text = ocrlines_text(path)
@@ -1153,7 +1259,7 @@ end tell''', timeout=15)
         ok = names.count(task["shortcut"]) == 1
         return ok, "shortcut appears exactly once" if ok else "shortcut missing or duplicated", details
     if checker == "stickies_note_exact":
-        matches = stickies_exact_files(task["text"])
+        matches = stickies_exact_files_after_autosave(task["text"])
         details["matching_notes"] = len(matches)
         ok = len(matches) == 1
         return ok, "one sticky note's entire content is exact" if ok else "exact sticky note missing or duplicated", details
@@ -1169,11 +1275,10 @@ end tell''', timeout=15)
         ok = csv_exact_rows(path, task["rows"])
         return ok, "CSV exactly contains the invented rows" if ok else "CSV rows missing or extra/misordered", details
     if checker == "vlc_media_opened":
-        recent = vlc_recent_media()
-        details["recent_matches"] = [item for item in recent if task["filename"] in item][:5]
-        target_url = scratch(task, folder, task["filename"]).as_uri()
-        ok = any(item == target_url or item.endswith("/" + task["filename"]) for item in recent)
-        return ok, "VLC recent-media state contains the seeded audio file" if ok else "seeded audio file absent from VLC recent-media state", details
+        evidence = vlc_open_file_evidence(scratch(task, folder, task["filename"]))
+        details.update(evidence)
+        ok = bool(evidence["opened"])
+        return ok, "VLC has the seeded audio file loaded" if ok else "seeded audio file is not loaded in VLC", details
     return None
 
 
@@ -1181,6 +1286,7 @@ def prepare(task: dict) -> None:
     checker = task["checker"]
     folder = task.get("folder", "")
     quit_benchmark_apps()
+    defaults_delete("-g", "AppleInterfaceStyle", global_domain=True)
     if folder:
         fresh_dir(scratch(task, folder))
     if prepare_expanded(task):
