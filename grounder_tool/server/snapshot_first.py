@@ -837,7 +837,9 @@ class SnapshotOperationsMixin:
             if not isinstance(self._adapter(state), DesktopAdapter):
                 raise ref_error
         else:
-            state = self._resolve_surface(action.get("surface"))
+            # read_text observes rather than mutates; like snapshot/find it may resolve the z-topmost
+            # desktop window. Everything else stays strict — a mistargeted mutation corrupts state.
+            state = self._resolve_surface(action.get("surface"), read_only=op == "read_text")
         # Focus-follows routing strands keystrokes on the desktop shell whenever the target window lost
         # foreground — CTRL+S landing on "Program Manager" saves nothing, and the agent then burns turns
         # re-saving blind. When focus sits on a shell pseudo-window (or nothing resolves at all) and the
