@@ -931,6 +931,33 @@ class SnapshotOperationsMixin:
             windows_before = self.current_window_ids()
             out = self._act_target(surface_id, revision, clean)
             finished = self._finish_act_receipt(out, clean, action_notes, detail)
+            # Unpinned mutations can silently land on whatever window holds activation — a stray
+            # system dialog is the classic capture — and the receipt title alone does not surface
+            # the mistake. When the target window differs from the session's previous act target
+            # and nothing in the action pinned it there, say so explicitly: the agent can either
+            # confirm the switch or re-target with an explicit surface.
+            try:
+                prev_surface = getattr(self, "_last_act_surface", None)
+                self._last_act_surface = surface_id
+                if (
+                    prev_surface
+                    and prev_surface != surface_id
+                    and not clean.get("ref")
+                    and not (effective_action.get("surface") if isinstance(effective_action, dict) else None)
+                    and surface_id != getattr(self, "_last_resolved_surface_id", None)
+                    and isinstance(finished.get("data"), dict)
+                    and "error" not in finished.get("data", {})
+                ):
+                    titles = {str(item.get("id")): str(item.get("title") or "") for item in self._sync_surfaces()}
+                    current_title = titles.get(surface_id, "")
+                    previous_title = titles.get(prev_surface, prev_surface)
+                    finished["data"]["surface_switch"] = {
+                        "warning": f"input landed on {current_title or surface_id!r}, not {previous_title!r} where your previous actions went. If that was not intended, pass the target window's surface explicitly.",
+                        "surface": surface_id,
+                        "previous_surface": prev_surface,
+                    }
+            except Exception:
+                pass
             opened = self.windows_opened_since(windows_before)
             if opened and isinstance(finished.get("data"), dict) and "windows_opened" not in finished["data"]:
                 finished["data"]["windows_opened"] = opened
