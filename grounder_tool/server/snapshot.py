@@ -270,7 +270,21 @@ def desktop_post_state(state: SurfaceState, page: Page, *, max_rows: int = 15) -
     if focused is not None and focused.text:
         out["focused"] = focused.text[:80]
     names = semantic_collection_names(page)
+    elements_by_id = {el.id: el for el in page.elements}
+
+    def backing_selected(row: Any) -> bool | None:
+        # Shell-channel rows are fabricated from the filesystem listing and carry no selection state of
+        # their own; the joined UIA row element does. Read it through the row's backing elements.
+        if row.selected is not None:
+            return row.selected
+        for element_id in row.actions:
+            el = elements_by_id.get(element_id)
+            if el is not None and el.selected is not None:
+                return el.selected
+        return None
+
     collections_out = []
+    seen_row_keys: set[tuple[str, ...]] = set()
     for collection in page.collections:
         if not collection.rows:
             continue
@@ -284,11 +298,20 @@ def desktop_post_state(state: SurfaceState, page: Page, *, max_rows: int = 15) -
                 label = row.key
             label = label[:80]
             labels.append(label)
-            if row.selected:
+            if backing_selected(row):
                 selected.append(label)
+        # Dedupe collections reporting the same rows (Explorer shell rows surface on both the items
+        # list and the folder pane), and drop pure navigation chrome: neither is post-action evidence.
+        key = tuple(sorted(labels))
+        if key in seen_row_keys:
+            continue
+        seen_row_keys.add(key)
+        name = names.get(collection.id, collection.label) or collection.id
+        if "navigation" in name.casefold():
+            continue
         remaining = len(collection.rows) - max_rows
         item: dict[str, Any] = {
-            "name": names.get(collection.id, collection.label) or collection.id,
+            "name": name,
             "rows": labels,
         }
         if remaining > 0:

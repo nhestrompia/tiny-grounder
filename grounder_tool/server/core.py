@@ -1136,6 +1136,14 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         data = self._base_action_receipt(state, adapter, spec, node, page, record_diff, surface_closed)
         self._add_outcome_receipts(data, outcome, spec, node)
         self._add_change_receipts(data, before_page, page, before_meta, after_meta, record_diff)
+        if isinstance(adapter, DesktopAdapter):
+            data["record_diff"] = {
+                "changed": record_diff.get("changed"),
+                "counts": record_diff.get("counts"),
+                "page_replaced": record_diff.get("page_replaced"),
+            }
+            data["post_state"] = desktop_post_state(state, page)
+            return data
         collections = self._relevant_collections(state, page, record_diff)
         if collections:
             data["collections"] = collections
@@ -1510,14 +1518,15 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                         "counts": final_diff.get("counts"),
                         "page_replaced": final_diff.get("page_replaced"),
                     }
-            form_controls = receipt_form_controls(state, last_committed)
-            if form_controls:
-                data["form"] = form_controls
             # The batch end-state summary single actions already carry: without it agents verify
             # every batch with a screenshot, and a screenshot costs a full model turn plus permanent
             # image tokens in the growing conversation.
             if isinstance(adapter, DesktopAdapter):
                 data["post_state"] = desktop_post_state(state, last_committed)
+            else:
+                form_controls = receipt_form_controls(state, last_committed)
+                if form_controls:
+                    data["form"] = form_controls
         # A batch that opens a window (CTRL+O file dialogs, CTRL+N windows, double-clicked folders)
         # otherwise leaves agents blind to where their input now goes: they keep acting on the old
         # surface or burn a snapshot to discover the new one. Disclose arrivals directly.
