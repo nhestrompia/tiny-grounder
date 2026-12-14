@@ -20,6 +20,7 @@ import struct
 import subprocess
 import sys
 import time
+import uuid
 import wave
 import zipfile
 import zlib
@@ -1104,6 +1105,47 @@ def stickies_clear_all_notes() -> None:
     (root / ".SavedStickiesState").write_bytes(plistlib.dumps([]))
 
 
+def stickies_seed_note(text: str) -> None:
+    """Create one deterministic sticky note using the same on-disk state Stickies autosaves."""
+    stickies_clear_all_notes()
+    root = stickies_dir()
+    identifier = str(uuid.uuid4()).upper()
+    rtfd = root / (identifier + ".rtfd")
+    rtfd.mkdir()
+    plain = root / ".benchmark-seed.txt"
+    plain.write_text(text, encoding="utf-8")
+    target = rtfd / "TXT.rtf"
+    proc = run(["textutil", "-convert", "rtf", str(plain), "-output", str(target)], timeout=6)
+    plain.unlink(missing_ok=True)
+    if proc.returncode or not target.exists():
+        raise RuntimeError((proc.stderr or "textutil could not seed the sticky note").strip())
+    state = [{
+        "UUID": identifier,
+        "Frame": "{{300, 300}, {300, 200}}",
+        "ExpandedSize": "{300, 200}",
+        "ExpandFrameY": 0,
+        "Floating": False,
+        "Translucent": False,
+    }]
+    (root / ".SavedStickiesState").write_bytes(plistlib.dumps(state))
+
+
+def textedit_document_paths() -> list[str]:
+    proc = osascript('''
+tell application "TextEdit"
+ set out to ""
+ repeat with doc in documents
+  try
+   set out to out & (path of doc) & linefeed
+  end try
+ end repeat
+ return out
+end tell''', timeout=6)
+    if proc.returncode:
+        return []
+    return [line for line in proc.stdout.splitlines() if line]
+
+
 def rtf_file_plaintext(path: Path) -> str:
     proc = run(["textutil", "-convert", "txt", "-stdout", str(path)], timeout=6)
     if proc.returncode:
@@ -1311,10 +1353,20 @@ def prepare_expanded(task: dict) -> bool:
         write(source / task["filename"], task["seed_text"])
         open_path(source, 0.9)
         open_path(destination, 1.0)
+    elif checker == "finder_copied_multiwindow":
+        source = scratch(task, folder, task["source"])
+        destination = scratch(task, folder, task["destination"])
+        decoy = scratch(task, folder, task["decoy"])
+        for directory in (source, destination, decoy):
+            directory.mkdir(parents=True, exist_ok=True)
+        write(source / task["filename"], task["seed_text"])
+        open_path(source, 0.8)
+        open_path(destination, 0.8)
+        open_path(decoy, 0.9)
     elif checker == "finder_tab_opened":
         scratch(task, folder, task["subfolder"]).mkdir(parents=True, exist_ok=True)
         open_path(scratch(task, folder), 1.2)
-    elif checker == "png_rotated":
+    elif checker in {"png_rotated", "png_flipped_horizontal"}:
         write_orientation_png(scratch(task, folder, task["filename"]), width=640, height=420)
         open_path(scratch(task, folder, task["filename"]), 1.2)
     elif checker == "png_ocr_text":
@@ -1330,8 +1382,14 @@ def prepare_expanded(task: dict) -> bool:
     elif checker == "stickies_note_exact":
         stickies_clear_all_notes()
         open_app("Stickies", 1.2)
+    elif checker == "stickies_note_replaced":
+        stickies_seed_note(task["seed_text"])
+        open_app("Stickies", 1.2)
     elif checker == "rtf_open_append":
         write(scratch(task, folder, task["filename"]), rtf_document(task["seed_text"]))
+        open_app("TextEdit", 1.0)
+    elif checker == "textedit_opened_answer":
+        write(scratch(task, folder, task["filename"]), task["first_line"] + "\n" + task["remaining_text"])
         open_app("TextEdit", 1.0)
     elif checker == "csv_rows":
         libreoffice_clear_benchmark_recovery()
@@ -1378,6 +1436,12 @@ def verify_clean_expanded(task: dict) -> bool | None:
             return False
     if checker == "finder_moved_multiwindow":
         return scratch(task, folder, task["source"], task["filename"]).is_file() and not scratch(task, folder, task["destination"], task["filename"]).exists()
+    if checker == "finder_copied_multiwindow":
+        return (
+            scratch(task, folder, task["source"], task["filename"]).is_file()
+            and not scratch(task, folder, task["destination"], task["filename"]).exists()
+            and not scratch(task, folder, task["decoy"], task["filename"]).exists()
+        )
     if checker == "finder_tab_opened":
         try:
             page = axdump("Finder")
@@ -1389,6 +1453,10 @@ def verify_clean_expanded(task: dict) -> bool | None:
         path = scratch(task, folder, task["filename"])
         counts = png_corner_dark_counts(path)
         return png_dimensions(path) == (640, 420) and counts.get("top_left", 0) >= 500 and counts.get("top_right", 1) == 0
+    if checker == "png_flipped_horizontal":
+        path = scratch(task, folder, task["filename"])
+        counts = png_corner_dark_counts(path)
+        return png_dimensions(path) == (640, 420) and counts.get("top_left", 0) >= 500 and counts.get("top_right", 1) == 0
     if checker == "png_ocr_text":
         return task["text"] not in ocrlines_text(scratch(task, folder, task["filename"]))
     if checker == "dark_mode_enabled":
@@ -1397,10 +1465,16 @@ def verify_clean_expanded(task: dict) -> bool | None:
         return task["shortcut"] not in shortcuts_list()
     if checker == "stickies_note_exact":
         return not stickies_nonempty_files()
+    if checker == "stickies_note_replaced":
+        plaintexts = [plaintext for _rtf, plaintext in stickies_plaintext_files() if plaintext.strip()]
+        return plaintexts == [task["seed_text"]]
     if checker == "rtf_open_append":
         path = scratch(task, folder, task["filename"])
         text = path.read_text(encoding="utf-8", errors="ignore") if path.exists() else ""
         return path.is_file() and task["seed_text"] in text and task["appended"] not in text
+    if checker == "textedit_opened_answer":
+        target = scratch(task, folder, task["filename"])
+        return target.is_file() and str(target) not in textedit_document_paths()
     if checker == "csv_rows":
         return not scratch(task, folder, task["filename"]).exists()
     if checker == "vlc_media_opened":
@@ -1502,6 +1576,19 @@ end tell''', timeout=15)
         dst = scratch(task, folder, task["destination"], task["filename"])
         ok = dst.is_file() and not src.exists() and dst.read_text(encoding="utf-8", errors="ignore") == task["seed_text"]
         return ok, "file moved between the two Finder windows" if ok else "file was not moved to the destination window folder", details
+    if checker == "finder_copied_multiwindow":
+        src = scratch(task, folder, task["source"], task["filename"])
+        dst = scratch(task, folder, task["destination"], task["filename"])
+        decoy = scratch(task, folder, task["decoy"], task["filename"])
+        details.update(source_exists=src.exists(), destination_exists=dst.exists(), decoy_exists=decoy.exists())
+        ok = (
+            src.is_file()
+            and dst.is_file()
+            and not decoy.exists()
+            and src.read_text(encoding="utf-8", errors="ignore") == task["seed_text"]
+            and dst.read_text(encoding="utf-8", errors="ignore") == task["seed_text"]
+        )
+        return ok, "file copied between the correct Finder windows" if ok else "file was not copied only to the destination window folder", details
     if checker == "finder_tab_opened":
         try:
             page = axdump("Finder")
@@ -1521,6 +1608,15 @@ end tell''', timeout=15)
         wrong_or_missing = max(counts.get("top_left", 0), counts.get("bottom_left", 0), counts.get("bottom_right", 0))
         ok = dims == (420, 640) and counts.get("top_right", 0) >= 500 and wrong_or_missing <= 100
         return ok, f"PNG dimensions are {dims}, clockwise-marker corners {counts}", details
+    if checker == "png_flipped_horizontal":
+        path = scratch(task, folder, task["filename"])
+        dims = png_dimensions(path)
+        counts = png_corner_dark_counts(path)
+        details["dimensions"] = dims
+        details["corner_dark_counts"] = counts
+        wrong_or_missing = max(counts.get("top_left", 0), counts.get("bottom_left", 0), counts.get("bottom_right", 0))
+        ok = dims == (640, 420) and counts.get("top_right", 0) >= 500 and wrong_or_missing <= 100
+        return ok, f"PNG dimensions are {dims}, horizontal-flip-marker corners {counts}", details
     if checker == "png_ocr_text":
         path = scratch(task, folder, task["filename"])
         text = ocrlines_text(path)
@@ -1543,6 +1639,13 @@ end tell''', timeout=15)
         details["matching_notes"] = len(matches)
         ok = len(matches) == 1
         return ok, "one sticky note's entire content is exact" if ok else "exact sticky note missing or duplicated", details
+    if checker == "stickies_note_replaced":
+        matches = stickies_exact_files_after_autosave(task["text"])
+        nonempty = stickies_nonempty_files()
+        details["matching_notes"] = len(matches)
+        details["nonempty_notes"] = len(nonempty)
+        ok = len(matches) == 1 and len(nonempty) == 1
+        return ok, "the seeded sticky note was replaced by the exact text" if ok else "exact replacement sticky note missing or extra notes remain", details
     if checker == "rtf_open_append":
         path = scratch(task, folder, task["filename"])
         plaintext = rtf_file_plaintext(path) if path.exists() else ""
@@ -1849,6 +1952,14 @@ end tell''', timeout=15)
         details["actual"] = actual
         ok = re.search(r"(?<!\d)" + re.escape(actual) + r"(?!\d)", supplied) is not None
         return ok, f"answer {supplied!r}, system reports {actual!r}", details
+    if checker == "textedit_opened_answer":
+        target = scratch(task, folder, task["filename"])
+        paths = textedit_document_paths()
+        supplied = answer.strip()
+        details["document_paths"] = paths
+        details["supplied_answer"] = supplied
+        ok = supplied == task["first_line"] and str(target) in paths
+        return ok, "the seeded text file is open and the first-line answer is exact" if ok else "seeded text file is not open or the first-line answer is wrong", details
     if checker == "rtf_nondefault_font":
         path = scratch(task, folder, task["filename"])
         text = path.read_text(encoding="utf-8", errors="ignore") if path.exists() else ""

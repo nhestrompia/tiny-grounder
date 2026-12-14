@@ -35,13 +35,13 @@ def block_unmocked_macos_osascript(monkeypatch):
 
 def test_task_loading_split_and_unavailable() -> None:
     tasks = load_tasks()
-    assert len(tasks) == 38
-    assert [task.n for task in tasks] == list(range(1, 39))
-    assert sum(task.split == "dev" for task in tasks) == 22
+    assert len(tasks) == 42
+    assert [task.n for task in tasks] == list(range(1, 43))
+    assert sum(task.split == "dev" for task in tasks) == 26
     assert sum(task.split == "held-out" for task in tasks) == 16
     new_tasks = tasks[18:]
-    assert len(new_tasks) == 20
-    assert sum(task.split == "dev" for task in new_tasks) == 10
+    assert len(new_tasks) == 24
+    assert sum(task.split == "dev" for task in new_tasks) == 14
     assert sum(task.split == "held-out" for task in new_tasks) == 10
     assert all(task.raw.get("toolkit") and task.raw.get("pattern") for task in tasks)
     assert [task.id for task in tasks if not task.available] == ["numbers-table-csv"]
@@ -831,6 +831,105 @@ def test_stickies_clear_all_notes_removes_default_and_attempt_state(tmp_path, mo
 
     assert list(root.glob("*.rtfd")) == []
     assert plistlib.loads((root / ".SavedStickiesState").read_bytes()) == []
+
+
+def test_new_dev_multiwindow_copy_checker_requires_copy_not_move(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(remote, "scratch_root", lambda: tmp_path)
+    task = {
+        "checker": "finder_copied_multiwindow", "folder": "copy", "source": "src", "destination": "dst",
+        "decoy": "decoy", "filename": "file.txt", "seed_text": "seed\n",
+    }
+    for name in ("src", "dst", "decoy"):
+        (tmp_path / "copy" / name).mkdir(parents=True)
+    source = tmp_path / "copy" / "src" / "file.txt"
+    source.write_text("seed\n", encoding="utf-8")
+
+    assert remote.verify_clean_expanded(task) is True
+    ok, _message, details = remote.check_expanded(task)
+    assert not ok and details["destination_exists"] is False
+
+    destination = tmp_path / "copy" / "dst" / "file.txt"
+    destination.write_text("seed\n", encoding="utf-8")
+    ok, _message, _details = remote.check_expanded(task)
+    assert ok
+
+    source.unlink()
+    ok, message, _details = remote.check_expanded(task)
+    assert not ok and "copied" in message
+
+
+def test_new_dev_flip_checker_distinguishes_horizontal_flip_from_rotation(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(remote, "scratch_root", lambda: tmp_path)
+    task = {"checker": "png_flipped_horizontal", "folder": "flip", "filename": "image.png"}
+    path = tmp_path / "flip" / "image.png"
+    remote.write_orientation_png(path, width=640, height=420)
+
+    assert remote.verify_clean_expanded(task) is True
+    ok, _message, details = remote.check_expanded(task)
+    assert not ok and details["dimensions"] == (640, 420)
+
+    def flipped_pixel(x: int, y: int) -> tuple[int, int, int]:
+        source_x = 639 - x
+        if 8 <= source_x < 40 and 8 <= y < 40:
+            return (20, 20, 20)
+        return (238, 238, 238) if (source_x // 40 + y // 40) % 2 else (248, 248, 248)
+
+    remote.write_png_pixels(path, 640, 420, flipped_pixel)
+    ok, _message, _details = remote.check_expanded(task)
+    assert ok
+
+    rotated = tmp_path / "flip" / "rotated.png"
+    remote.write_png_pixels(rotated, 420, 640, lambda x, y: (20, 20, 20) if 600 <= x < 640 and 8 <= y < 40 else (248, 248, 248))
+    path.write_bytes(rotated.read_bytes())
+    ok, _message, details = remote.check_expanded(task)
+    assert not ok and details["dimensions"] == (420, 640)
+
+
+def test_new_dev_textedit_open_answer_requires_open_document_and_exact_answer(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(remote, "scratch_root", lambda: tmp_path)
+    task = {
+        "available": True, "checker": "textedit_opened_answer", "folder": "open-read", "filename": "facts.txt",
+        "first_line": "exact first line", "remaining_text": "decoy\n",
+    }
+    target = tmp_path / "open-read" / "facts.txt"
+    target.parent.mkdir(parents=True)
+    target.write_text("exact first line\ndecoy\n", encoding="utf-8")
+    monkeypatch.setattr(remote, "textedit_document_paths", lambda: [])
+
+    assert remote.verify_clean_expanded(task) is True
+    ok, _message, _details = remote.check(task, "exact first line")
+    assert not ok
+
+    monkeypatch.setattr(remote, "textedit_document_paths", lambda: [str(target)])
+    ok, _message, _details = remote.check(task, "wrong line")
+    assert not ok
+    ok, _message, details = remote.check(task, "exact first line")
+    assert ok and details["document_paths"] == [str(target)]
+
+
+def test_new_dev_stickies_seed_and_replacement_checker(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(remote, "HOME", tmp_path)
+
+    def fake_run(argv, **kwargs):
+        assert argv[0] == "textutil"
+        Path(argv[-1]).write_text("rtf seed", encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(remote, "run", fake_run)
+    remote.stickies_seed_note("placeholder")
+    rtfd = next(remote.stickies_dir().glob("*.rtfd"))
+    state = plistlib.loads((remote.stickies_dir() / ".SavedStickiesState").read_bytes())
+    assert state[0]["UUID"] + ".rtfd" == rtfd.name
+
+    task = {"checker": "stickies_note_replaced", "seed_text": "placeholder", "text": "replacement."}
+    monkeypatch.setattr(remote, "stickies_exact_files_after_autosave", lambda text: [rtfd / "TXT.rtf"])
+    monkeypatch.setattr(remote, "stickies_nonempty_files", lambda: [rtfd / "TXT.rtf"])
+    ok, _message, details = remote.check_expanded(task)
+    assert ok and details["nonempty_notes"] == 1
+
+    monkeypatch.setattr(remote, "stickies_nonempty_files", lambda: [rtfd / "TXT.rtf", rtfd / "TXT.rtf"])
+    ok, _message, _details = remote.check_expanded(task)
+    assert not ok
 
 
 def test_freeform_export_checker_requires_intermediate_pdf_and_visible_png(tmp_path, monkeypatch) -> None:
