@@ -112,6 +112,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self._untyped_done_rejected = False
         self._action_failures: dict[tuple[str, int, str], dict[str, Any]] = {}
         self._no_progress: dict[tuple[str, str], int] = {}
+        self._surface_stuck: dict[str, int] = {}
         self.views = ViewService(self._extract, instrument_timing=instrument_timing)
         self.finder = FindService(self._extract, self.views, self.ranker)
         self.binder = binder
@@ -1154,6 +1155,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             loop_key = (state.id, f"{spec['op']}:{target_key}")
             if record_diff.get("changed"):
                 self._no_progress.pop(loop_key, None)
+                self._surface_stuck.pop(state.id, None)
             else:
                 count = self._no_progress.get(loop_key, 0) + 1
                 self._no_progress[loop_key] = count
@@ -1161,6 +1163,17 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     data["no_progress"] = {
                         "count": count,
                         "warning": "this exact action has repeated without any visible state change; the target is not responding. Change strategy — different input method, different control, or declare the task blocked instead of retrying.",
+                    }
+                # Same-target repetition misses the other hopeless loop: cycling through different
+                # inputs that each dispatch cleanly yet change nothing (deep preference dialogs are
+                # the classic case). Four consecutive change-free acts on one surface is a stuck
+                # surface regardless of which controls were tried.
+                stuck = self._surface_stuck.get(state.id, 0) + 1
+                self._surface_stuck[state.id] = stuck
+                if stuck >= 4 and "no_progress" not in data:
+                    data["no_progress"] = {
+                        "count": stuck,
+                        "warning": f"{stuck} consecutive actions on this surface produced no visible state change. The surface is not responding to any input method tried so far — change strategy fundamentally or declare the task blocked.",
                     }
             data["post_state"] = desktop_post_state(state, page)
             return data
