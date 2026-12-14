@@ -2838,20 +2838,66 @@ class UIAutomationAdapter(DesktopAdapter):
 
         selected: list[str] = []
         missing: list[str] = []
-        first = True
-        for name in names:
-            hit = next(((nid, node) for nid, node in rows if matches(node, name)), None)
-            if hit is None:
-                missing.append(name)
-                continue
-            node_id, _node = hit
-            located = locate_uia_control(window, node_id, cached_elements=cached)
-            clicked = _input_click_control(located.control, window, additive=not first)
+        clicked_any = False
+
+        def click_row(node_id: str, cached_elements: Any) -> None:
+            nonlocal clicked_any
+            located = locate_uia_control(window, node_id, cached_elements=cached_elements)
+            clicked = _input_click_control(located.control, window, additive=clicked_any)
             if clicked is None:
-                raise AdapterError("action_failed", f"could not ctrl+click the row for {name!r}")
-            first = False
-            selected.append(name)
+                raise AdapterError("action_failed", "could not ctrl+click the row")
+            clicked_any = True
             time.sleep(0.12)
+
+        pending = list(names)
+        # Explorer virtualizes rows: anything below the fold simply does not exist in UIA. Scanning
+        # one viewport only would report every lower file missing, so page down and re-extract —
+        # the same scan a user performs — until the row set stops changing (the bottom) or the
+        # page budget runs out. Selection survives scrolling, so already-clicked rows stay put.
+        for page_num in range(9):
+            rows = []
+            cached = getattr(self, "_last_uia_elements", {}).get(canonical) or {}
+            for node_id, pair in cached.items():
+                try:
+                    _, node = pair
+                except Exception:
+                    continue
+                ctype = str(node.get("control_type", "")).casefold()
+                if ctype in {"listitem", "dataitem", "treeitem"}:
+                    rows.append((node_id, node))
+            still_missing: list[str] = []
+            for name in pending:
+                hit = next(((nid, node) for nid, node in rows if matches(node, name)), None)
+                if hit is None:
+                    still_missing.append(name)
+                    continue
+                click_row(hit[0], cached)
+                selected.append(name)
+            pending = still_missing
+            if not pending:
+                break
+            if page_num == 8:
+                break
+            row_key_before = sorted(nid for nid, _ in rows)
+            try:
+                _send_key_sequence(window, "{PGDN}")
+            except Exception:
+                break
+            time.sleep(0.45)
+            try:
+                self.snapshot(canonical)
+            except Exception:
+                break
+            cached_after = getattr(self, "_last_uia_elements", {}).get(canonical) or {}
+            row_key_after = sorted(
+                nid for nid, pair in cached_after.items()
+                if isinstance(pair, (list, tuple)) and len(pair) == 2
+                and str((pair[1] or {}).get("control_type", "")).casefold() in {"listitem", "dataitem", "treeitem"}
+            )
+            if row_key_after == row_key_before:
+                # The list did not move: this is the bottom, so the remaining names are not here.
+                break
+        missing = pending
         return {"method": "ctrl+click by name", "selected": selected, "missing": missing, "structure_mutating": False}
 
     def crop_bounds(self, surface: str, node_id: str) -> list[float] | None:
