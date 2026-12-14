@@ -1040,6 +1040,16 @@ def vlc_open_file_evidence(path: Path) -> dict:
     }
 
 
+def vlc_open_file_evidence_after_start(path: Path, timeout: float = 4.0) -> dict:
+    """Poll briefly because VLC can report the loaded item before playback enters the playing state."""
+    deadline = time.time() + timeout
+    evidence = vlc_open_file_evidence(path)
+    while not (evidence.get("opened") and evidence.get("playing")) and time.time() < deadline:
+        time.sleep(0.25)
+        evidence = vlc_open_file_evidence(path)
+    return evidence
+
+
 def stickies_dir() -> Path:
     return HOME / "Library/Containers/com.apple.Stickies/Data/Library/Stickies"
 
@@ -1482,7 +1492,7 @@ end tell''', timeout=15)
         ok = csv_exact_rows(path, task["rows"])
         return ok, "CSV exactly contains the invented rows" if ok else "CSV rows missing or extra/misordered", details
     if checker == "vlc_media_opened":
-        evidence = vlc_open_file_evidence(scratch(task, folder, task["filename"]))
+        evidence = vlc_open_file_evidence_after_start(scratch(task, folder, task["filename"]))
         details.update(evidence)
         ok = bool(evidence["opened"] and evidence["playing"])
         return ok, "VLC has the seeded audio file loaded and playing" if ok else "seeded audio file is not loaded and playing in VLC", details

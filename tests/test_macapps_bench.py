@@ -8,6 +8,7 @@ import re
 import shutil
 import sqlite3
 import zipfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -735,8 +736,32 @@ def test_vlc_open_evidence_uses_window_title_or_open_handle(tmp_path, monkeypatc
     assert not remote.vlc_open_file_evidence(target)["opened"]
 
 
+def test_vlc_checker_polls_until_playback_starts(monkeypatch) -> None:
+    calls = []
+
+    def evidence(path):
+        calls.append(path)
+        return {"opened": True, "playing": len(calls) >= 3}
+
+    class FakeTime:
+        now = 0.0
+
+        @classmethod
+        def time(cls) -> float:
+            return cls.now
+
+        @classmethod
+        def sleep(cls, seconds: float) -> None:
+            cls.now += seconds
+
+    monkeypatch.setattr(remote, "time", FakeTime)
+    monkeypatch.setattr(remote, "vlc_open_file_evidence", evidence)
+    assert remote.vlc_open_file_evidence_after_start(Path("x"), timeout=1.0)["playing"]
+    assert len(calls) == 3
+
+
 def test_vlc_checker_requires_playback_not_only_a_loaded_file(monkeypatch) -> None:
-    monkeypatch.setattr(remote, "vlc_open_file_evidence", lambda path: {"opened": True, "playing": False})
+    monkeypatch.setattr(remote, "vlc_open_file_evidence_after_start", lambda path: {"opened": True, "playing": False})
     ok, message, _details = remote.check_expanded({"checker": "vlc_media_opened", "folder": "vlc-open", "filename": "nebula-tone.wav"})
     assert not ok
     assert "loaded and playing" in message
