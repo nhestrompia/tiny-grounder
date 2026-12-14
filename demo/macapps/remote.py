@@ -1699,15 +1699,23 @@ end tell''', timeout=15)
             details["ax_error"] = str(exc)
             return False, "Visual Studio Code window is not inspectable", details
         title = str(page.get("title", ""))
-        tab_labels = [
-            str(element.get("text", ""))
-            for element in page.get("elements", [])
-            if "tab" in str(element.get("role", "")).casefold() or "tab" in str(element.get("context", "")).casefold()
+        elements = page.get("elements", [])
+        blobs = [
+            " ".join(
+                str(element.get(key, ""))
+                for key in ("text", "context", "visible_text", "nonvisual_text", "value")
+            ).casefold()
+            for element in elements
         ]
+        markers = {
+            "search_placeholder": any("type to search in keybindings" in blob for blob in blobs),
+            "json_button": any("open keyboard shortcuts (json)" in blob for blob in blobs),
+            "keybindings_status": any("keybindings in alphabetical order" in blob for blob in blobs),
+        }
         details["window_title"] = title
-        details["tab_labels"] = tab_labels[:8]
-        ok = "keyboard shortcuts" in title.casefold() or any("keyboard shortcuts" in label.casefold() for label in tab_labels)
-        return ok, "Keyboard Shortcuts UI is the active editor" if ok else "Keyboard Shortcuts UI is not active", details
+        details["markers"] = markers
+        ok = any(markers.values())
+        return ok, "Keyboard Shortcuts UI is open" if ok else "Keyboard Shortcuts UI is not open", details
     if checker == "vscode_setting":
         path = scratch(task, folder, "user-data", "User", "settings.json")
         try:

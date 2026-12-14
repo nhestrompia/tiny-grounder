@@ -548,7 +548,7 @@ def test_electron_palette_checker_inspects_code_process(monkeypatch) -> None:
     monkeypatch.setattr(
         remote,
         "axdump",
-        lambda app: inspections.append(app) or {"title": "Keyboard Shortcuts", "elements": []},
+        lambda app: inspections.append(app) or {"title": "Welcome — workspace", "elements": [{"text": "Type to search in keybindings"}]},
     )
     ok, message, _details = remote.check({"checker": "electron_command_palette"}, "")
     assert ok, message
@@ -635,6 +635,27 @@ def test_prepare_clears_window_state_for_all_task_apps(tmp_path, monkeypatch) ->
 
     assert events[:3] == ["quit-all", "clear-window:Notes", "clear-window:TextEdit"]
     assert "appearance-reset" in events
+
+
+def test_vscode_keyboard_shortcuts_checker_uses_editor_content_not_window_title(monkeypatch) -> None:
+    task = {"available": True, "checker": "electron_command_palette"}
+    monkeypatch.setattr(remote, "axdump", lambda app: {
+        "title": "Welcome — workspace",
+        "elements": [
+            {"text": "Keyboard Shortcuts [⌘K ⌘S]", "tag": "AXMenuItem"},
+            {"text": "Type to search in keybindings", "tag": "AXTextField"},
+        ],
+    })
+    ok, message, details = remote.check(task)
+    assert ok
+    assert details["markers"]["search_placeholder"] is True
+
+    monkeypatch.setattr(remote, "axdump", lambda app: {
+        "title": "Welcome — workspace",
+        "elements": [{"text": "Keyboard Shortcuts [⌘K ⌘S]", "tag": "AXMenuItem"}],
+    })
+    ok, message, details = remote.check(task)
+    assert not ok
 
 
 def test_freeform_clear_saved_boards_removes_cross_attempt_state(tmp_path, monkeypatch) -> None:
