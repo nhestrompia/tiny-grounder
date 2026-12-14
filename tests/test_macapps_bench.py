@@ -20,7 +20,7 @@ from demo.macapps.proxy import answer_from_result, nested_escape_names
 from demo.macapps.report import summarize
 from demo.macapps.tools import DEFAULT_ARMS, FORBIDDEN_TOOL_PATTERNS, TOOLS, tool_spec
 from demo.macapps.vm import VMConfig, remote_helper_command
-from grounder_tool.server.mcp_app import parse_args
+from grounder_tool.server.mcp_app import ACTION_DESCRIPTION, INSTRUCTIONS, SCREENSHOT_DESCRIPTION, SNAPSHOT_DESCRIPTION, parse_args
 
 
 @pytest.fixture(autouse=True)
@@ -239,6 +239,15 @@ def test_prompt_can_carry_neutral_vm_local_date() -> None:
     prompt = build_prompt("add a reminder due in two days", "2026-12-13")
     assert "local date is 2026-12-13" in prompt
     assert "snapshot" not in prompt and "click" not in prompt
+
+
+def test_web_agent_instructions_stay_on_the_baseline_desktop_branch() -> None:
+    assert INSTRUCTIONS.startswith("Start with snapshot. Prefer visible links")
+    assert "Open first when no surface exists" not in INSTRUCTIONS
+    assert ACTION_DESCRIPTION.startswith("Run action as one op object")
+    assert "desktop focus" not in ACTION_DESCRIPTION
+    assert SNAPSHOT_DESCRIPTION == "Capture initial/stale/missing state; open/act receipts are current."
+    assert SCREENSHOT_DESCRIPTION == "Capture a web viewport or desktop window as an image; ref crops one element. Example: screenshot(ref='web-1:r2:n5')"
 
 
 def test_desktop_only_server_args_do_not_require_start_url() -> None:

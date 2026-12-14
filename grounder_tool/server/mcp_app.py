@@ -43,14 +43,14 @@ from grounder_tool.server.web import WebAdapter
 from grounder_tool.server.visual import ImageToolResult
 
 INSTRUCTIONS = (
-    "Open first when no surface exists. Prefer visible links over guessed URLs. "
+    "Start with snapshot. Prefer visible links over guessed URLs. "
     "Use view={'sort':{'field':'Price','direction':'desc'},'filters':[...]} for view state; if no control fits, edit a filter URL on the page, never invent one. "
-    "Receipts are current: use first_rows, refs, fields, view state and next; re-snapshot only stale/missing data. "
-    "find(text) greps controls, navigation and rows; prefer next_call. act accepts one op or 1-16 batched; batch dependent steps. "
-    "Use read_rows for rows or one read-only SELECT. Need all rows and coverage incomplete? Rerun scope='traverse'. "
+    "Receipts are current: use first_rows, refs, fields, view state and next; re-snapshot only for stale refs/missing data. "
+    "find(text) greps controls, navigation and rows; prefer next_call. act accepts one or up to 16 batched actions. "
+    "Use read_rows for rows or one read-only SELECT. If all rows are needed and coverage is incomplete, rerun with scope='traverse'. "
     "Ranked retrieval: sort='-price' plus limit; ranked/limited reads use native site sort, else traverse. Plain reads stay visible. "
-    "Operations omit default actions. read_rows detail=\"full\" adds diagnostics. Screenshot only for visual need. "
-    "Asked to show/open/view a page, report or list? Displaying it IS the result: finish with no data. Asked for values? Return them. Add no unrequested sort or filter. "
+    "Operations omit default actions. read_rows detail=\"full\" adds diagnostics. "
+    "Asked to show/open/view a page, report or list? Displaying it IS the result: finish as a navigation outcome with no data. Asked for values? Return them. Add no unrequested sort or filter. "
     "Finish with the done tool (the host may prefix its name) using result={\"answered\": value}; tags completed, blocked, not_found; navigation outcomes pass check=true."
 )
 
@@ -65,13 +65,18 @@ DESKTOP_INSTRUCTIONS = (
 DONE_DESCRIPTION = "Finish with result tagged exactly once: {'answered': value}, {'completed': true}, {'blocked': reason}, or {'not_found': reason}. Set check=true to self-check once."
 DONE_COMPAT_DESCRIPTION = "Finish with tagged result. Legacy answer/schema are accepted only for compatibility; non-null answer and result must not conflict."
 ACTION_DESCRIPTION = (
-    "Run action or batch of 1-16. "
-    "Example actions=[{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"type\",\"ref\":\"R\",\"text\":\"x\",\"replace\":true},{\"op\":\"key\",\"chord\":\"ENTER\"}]. Use replace=false to append/insert text. Ref-less type/key use desktop focus after a dialog/window opens. Batches stop at first failure."
+    "Run action as one op object or actions as a batch of 1-16; batches stop at the first failure or target change. "
+    "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]."
 )
 DESKTOP_ACTION_DESCRIPTION = (
     "Run action or batch of 1-16. Typing focuses its target: do not pre-click it, and replace=true already selects existing text. "
     "Example actions=[{\"op\":\"type\",\"ref\":\"R\",\"text\":\"x\",\"replace\":true},{\"op\":\"key\",\"chord\":\"CMD+S\"}]. Batches stop at first failure."
 )
+
+SNAPSHOT_DESCRIPTION = "Capture initial/stale/missing state; open/act receipts are current."
+DESKTOP_SNAPSHOT_DESCRIPTION = "Capture missing/stale state after open; open/act receipts are current."
+SCREENSHOT_DESCRIPTION = "Capture a web viewport or desktop window as an image; ref crops one element. Example: screenshot(ref='web-1:r2:n5')"
+DESKTOP_SCREENSHOT_DESCRIPTION = "Capture image for visual layout/errors; act receipts carry state. ref crops one element."
 ACTION_OPERATIONS = [
     "click", "context_menu", "adjust", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
     "key", "back", "scroll", "click_at", "drag", "hover",
@@ -222,6 +227,8 @@ def build_mcp(
     pool: ThreadPoolExecutor | None = None,
     instructions: str = INSTRUCTIONS,
     action_description: str = ACTION_DESCRIPTION,
+    snapshot_description: str = SNAPSHOT_DESCRIPTION,
+    screenshot_description: str = SCREENSHOT_DESCRIPTION,
 ):
     from mcp.server.fastmcp import FastMCP, Image
 
@@ -478,7 +485,7 @@ def build_mcp(
         ]
     else:
         tools = [
-            (snapshot_, "snapshot", "Capture missing/stale state after open; open/act receipts are current."),
+            (snapshot_, "snapshot", snapshot_description),
             (open_destination, "open", "Open a URL/app/window/path; prefer visible paths over guessed URLs. Optional view applies sort/filter."),
             (find_text, "find", "Grep controls/navigation/rows; returns refs/handles and next call. Example: find(text='orders')"),
             (act_inferred_ref, "act", action_description),
@@ -490,7 +497,7 @@ def build_mcp(
 
     desktop_adapters = [adapter for adapter in core.adapters.values() if isinstance(adapter, DesktopAdapter)]
     if any(getattr(adapter, "capabilities", {}).get("screenshot") for adapter in core.adapters.values()):
-        tools.append((screenshot, "screenshot", "Capture image for visual layout/errors; act receipts carry state. ref crops one element."))
+        tools.append((screenshot, "screenshot", screenshot_description))
     if any(adapter.capabilities.get("ocr") for adapter in desktop_adapters):
         tools.append((ocr, "ocr", "Read desktop text lines with native OCR. Boxes/centers use click_at screen-point coordinates; full-window reads carry the same policy-gated coordinate authority. Example: ocr(ref='ax-app:r2:n5')"))
     if context_enabled:
@@ -747,7 +754,9 @@ def main(argv: list[str] | None = None) -> int:
     mcp, pool = build_mcp(core, recorder=recorder, default_done_schema=args.answer_schema, compat_v1=args.compat_v1,
                           profile=args.profile, context_enabled=args.goal_context == "on", startup_open=startup_open, pool=pool,
                           instructions=DESKTOP_INSTRUCTIONS if args.desktop_only else INSTRUCTIONS,
-                          action_description=DESKTOP_ACTION_DESCRIPTION if args.desktop_only else ACTION_DESCRIPTION)
+                          action_description=DESKTOP_ACTION_DESCRIPTION if args.desktop_only else ACTION_DESCRIPTION,
+                          snapshot_description=DESKTOP_SNAPSHOT_DESCRIPTION if args.desktop_only else SNAPSHOT_DESCRIPTION,
+                          screenshot_description=DESKTOP_SCREENSHOT_DESCRIPTION if args.desktop_only else SCREENSHOT_DESCRIPTION)
     if recorder is not None:
         wait_for_startup_open(startup_open)
         recorder.ready()
