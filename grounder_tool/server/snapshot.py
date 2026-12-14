@@ -648,10 +648,23 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
             projections[id(candidate)] = node_key(backing)
         candidates.append(candidate)
 
+    # Row-cell backing elements duplicate what the rows channel already carries verbatim (Explorer
+    # Details rows emit four cell textboxes per file row). They are never independent act targets —
+    # agents act on the row — so they are pure per-row noise in every snapshot. Focused cells survive:
+    # a cell in rename/edit mode is the edit field itself and must stay reachable.
+    cell_backing_ids: set[int] = set()
+    for collection in scoped.collections:
+        for row in collection.rows:
+            for cell in row.cells:
+                if cell.ref is not None:
+                    cell_backing_ids.add(cell.ref)
+
     # Ordinary controls are every non-navigation, non-static element. Disabled controls remain visible but
     # receive no interactive weight.
     for order, element in enumerate(elements):
         if not element.node_id or element.node_id in edge_nodes or element.role in static_roles:
+            continue
+        if element.id in cell_backing_ids and not element.focused:
             continue
         score = element_scores.get(element.id, Relevance())
         payload = _compact_control_payload(
