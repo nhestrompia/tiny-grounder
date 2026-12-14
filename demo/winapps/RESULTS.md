@@ -1,5 +1,23 @@
 # Windows application-control benchmark results
 
+## MCP surface changes (round 6, dev iterations 10+)
+
+Changes to tiny-grounder's own shipped surface, made to cut model-turn count and per-turn token mass.
+The shared benchmark agent prompt in bench.py is unchanged and identical for every arm.
+
+- **Desktop-specific MCP instructions**: desktop-only servers previously shipped web-centric instructions
+  (links, filter URLs, sort examples) that actively misled GUI agents. Servers whose adapters are all
+  desktop now ship desktop instructions instead (refs not coordinates; batch related actions; receipts
+  are the verified end-state; additive multi-select; replace_text/read_text). 580 vs 1139 chars.
+  Web-only and mixed-adapter servers keep the previous instructions byte-for-byte.
+- **Act receipt redesign for desktop**: batch steps no longer echo their input refs or restate defaults;
+  the node-level record diff (dominated by navigation-pane churn) is reduced to counts; post-state now
+  answers what agents actually verify — collection rows, selected row labels, focus, clipboard content.
+  Simulated Explorer receipt size drops roughly 85% (~4500 to ~670 bytes).
+- **Snapshot row-cell suppression**: Explorer Details rows emitted four cell textbox elements per file
+  row duplicating the rows channel; unfocused cell backings no longer serialize as controls. Focused
+  cells survive so rename/edit mode stays reachable.
+
 Date: 2026-12-13 (round 3, heldout v2)
 Branch: `t3/windows-app-benchmark`
 
