@@ -678,7 +678,7 @@ def desktop_inline_creation_batch(state: SurfaceState, page: Page, goal: str = "
     out: dict[str, Any] = {"actions": actions}
     if len(actions) > 1 and goal:
         out["required_for_goal"] = True
-        out["reason"] = "goal-mentioned inline detail fields are still empty; fill them before finishing the row"
+        out["reason"] = "goal-mentioned inline detail fields are still empty; fill them in order and keep submit=true on the final type action to finish the row"
     if len(actions) > 2:
         out["omit_unneeded_type_steps"] = "remove type actions for details the goal does not mention; keep submit on the final field used"
     return out
