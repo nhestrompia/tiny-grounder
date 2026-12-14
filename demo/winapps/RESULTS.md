@@ -426,3 +426,53 @@ tasks where the agent picks a chaotic strategy (coordinate-clicking Calculator b
 perfectly good refs, typing into the wrong window after ALT+TAB) despite the tooling exposing clean
 paths. iter9 evidence in the other direction: move-three dropped to 27.0 s / 16 calls (BEFORE: 78 s /
 32+), the first time multi-select accumulation, row refs and window disclosure all composed.
+
+## 3×3 dev measurement (round 7): tiny-grounder vs cua-driver vs windows-mcp, 3 reps × 8 dev tasks each
+
+After iter18, the cost target was re-baselined: instead of comparing tiny-grounder's dev cost with
+competitor held-out costs, all three arms ran the same 8 dev tasks, 3 repetitions each (72 attempts,
+`dev-r7-3x3`), comparing dev medians with dev medians. The gate: tiny-grounder's 3-rep dev medians beat
+the best competitor on each metric by ≥25%.
+
+### Results
+
+| arm | task pass (≥2/3 reps) | attempt pass | wall median | cost median |
+|---|---|---|---|---|
+| cua-driver | 8/8 | 22/24 | 26.0 s | $0.0120 |
+| **tiny-grounder** | **8/8** | **22/24** | **21.5 s** | **$0.0069** |
+| windows-mcp | 7/8 | 21/24 | 32.8 s | $0.0062* |
+
+\* windows-mcp's cost median excludes merge-lines entirely (0/3 reps passed — selection effect);
+attempt-level cost medians: tiny $0.0060, windows-mcp $0.0073, cua-driver $0.0120.
+
+### Gate evaluation — FAIL, v5 not run
+
+| metric | best competitor | 25% gate | tiny-grounder | verdict |
+|---|---|---|---|---|
+| pass | 8/8 tasks (cua) | impossible at saturation | 8/8 tasks | **FAIL** — tied, cannot beat a saturated score |
+| wall | 26.0 s (cua) | ≤ 19.5 s | 21.5 s | **FAIL** — 17% better, short of 25% |
+| cost | $0.0062 (wmcp) | ≤ $0.0047 | $0.0069 | **FAIL** — 50% cheaper than cua, at parity with windows-mcp |
+
+Per the agreed decision tree (pass or wall short → stop and report), the frozen v5 held-out suite was
+**not run**. v5 remains committed and untouched for any future measurement.
+
+### Honest analysis
+
+- tiny-grounder is the fastest arm on the dev set and matches cua-driver's task-level pass rate with
+  half its cost. It is not 25% better on any metric.
+- Pass is structurally unbeatabe on this dev set: cua-driver saturates it (8/8 tasks), so no arm can
+  be 25% better. The dev set no longer discriminates on pass — v5's harder spread was designed for
+  exactly this reason.
+- Wall is genuinely close: tiny beats cua-driver's per-task medians on 5.5 of 8 tasks, losing only
+  code-rename (26.5 vs 16.1 s) and copy-two (21.6 vs 19.4 s). The residual gap is not model latency
+  but per-task strategy: cua-driver's window-scoped actions make its conservative tasks uniformly
+  fast, while tiny-grounder's median is dragged by fat-tail variance (count-write-note 21/21/111 s
+  across reps; merge-lines 2/3 pass).
+- Cost parity with windows-mcp is real but flat: both arms pay the same per-turn conversation-history
+  resubmission tax, and tiny-grounder's receipt slimming only reached parity, not advantage. The 25%
+  cost gate would require structurally fewer turns than the competitor, not cheaper ones — a model
+  behavior property the tooling cannot force.
+- Variance narrowed but did not disappear: the paste-typing/clipboard rounds eliminated corruption
+  failures (zero content-corruption failures across all 24 tiny-grounder attempts; both remaining
+  failures are strategy fat tails: one move-three coordinate-click loop, one merge-lines keyboard
+  gymnastics attempt).
