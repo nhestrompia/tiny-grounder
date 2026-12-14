@@ -244,7 +244,7 @@
       "n": 15,
       "id": "freeform-export-png",
       "app": "Freeform",
-      "goal": "In Freeform, create a new scratch board, make a simple visible mark on it, and export the board as a PNG named comet-board.png in ~/bench-scratch/macapps/freeform-export.",
+      "goal": "In Freeform, create a new scratch board and make a simple visible mark on it. Export the board as comet-board.pdf in ~/bench-scratch/macapps/freeform-export, then open that PDF in Preview and use Preview's graphical export command to save it as a PNG named comet-board.png in the same folder.",
       "split": "held-out",
       "held_out": true,
       "checker": "png_exported",
