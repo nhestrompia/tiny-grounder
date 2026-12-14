@@ -552,10 +552,13 @@ def test_ui_ready_retries_slow_native_window_creation(monkeypatch) -> None:
 def test_vscode_cleanup_and_inspection_use_process_identity(monkeypatch) -> None:
     quits = []
     inspections = []
+    scripts = []
     monkeypatch.setattr(remote, "load", lambda: {"tasks": [{"app": "Electron app", "available": True}]})
     monkeypatch.setattr(remote, "quit_app", lambda app: quits.append(app))
+    monkeypatch.setattr(remote, "osascript", lambda script, **kwargs: scripts.append(script) or SimpleNamespace(stdout="", stderr="", returncode=0))
     remote.quit_benchmark_apps()
     assert quits == ["Visual Studio Code"]
+    assert scripts == ['tell application "Finder" to close every window']
     assert "Code" in remote.PROCESS_ALIASES["Visual Studio Code"]
 
     monkeypatch.setattr(remote, "osascript", lambda *args, **kwargs: SimpleNamespace(stdout="", stderr="", returncode=0))

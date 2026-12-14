@@ -160,6 +160,14 @@ def quit_app(app: str) -> None:
         subprocess.run(["kill", "-9", str(pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
 
+def finder_close_all_windows() -> None:
+    """Close browser and inspector windows; Finder itself normally remains running."""
+    try:
+        osascript('tell application "Finder" to close every window', timeout=6)
+    except (OSError, subprocess.TimeoutExpired, RuntimeError):
+        pass
+
+
 def quit_benchmark_apps() -> None:
     """Close every app used by any task so one attempt cannot inherit another attempt's windows."""
     apps = set()
@@ -170,6 +178,7 @@ def quit_benchmark_apps() -> None:
     for app in sorted(apps):
         if app:
             quit_app(app)
+    finder_close_all_windows()
 
 
 def open_app(app: str, wait: float = 0.8) -> None:
