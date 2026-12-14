@@ -89,7 +89,27 @@ def app_pids(app: str) -> list[int]:
 PROCESS_ALIASES = {
     # LibreOffice's GUI bundle is named LibreOffice but its long-lived executable is soffice.
     "LibreOffice": ["soffice"],
+    # Visual Studio Code's bundle/display name differs from its executable and frontmost-application name.
+    "Visual Studio Code": ["Code"],
 }
+
+# Task metadata uses user-facing application names. Cleanup must normalize those names to the real app
+# before terminating state left by an earlier attempt; AX inspection sometimes needs the process name instead.
+TASK_APP_ALIASES = {
+    "Electron app": "Visual Studio Code",
+}
+
+AX_APP_ALIASES = {
+    "Visual Studio Code": "Code",
+}
+
+
+def task_app_name(app: str) -> str:
+    return TASK_APP_ALIASES.get(app, app)
+
+
+def ax_app_name(app: str) -> str:
+    return AX_APP_ALIASES.get(app, app)
 
 
 def process_pids(app: str) -> list[int]:
@@ -145,8 +165,8 @@ def quit_benchmark_apps() -> None:
     apps = set()
     for task in load()["tasks"]:
         if task.get("available", True):
-            apps.add(str(task.get("app", "")))
-            apps.update(str(name) for name in task.get("apps", []))
+            apps.add(task_app_name(str(task.get("app", ""))))
+            apps.update(task_app_name(str(name)) for name in task.get("apps", []))
     for app in sorted(apps):
         if app:
             quit_app(app)
@@ -1233,9 +1253,11 @@ def ui_ready(task: dict) -> tuple[bool, str]:
     """The app opened by preparation must be inspectable in the unlocked GUI session."""
     app = str(task.get("app", ""))
     apps = [str(name) for name in task.get("apps", [])] or [app]
-    if not app or app in {"Electron app", "Visual Studio Code"}:
+    if not app:
         return True, "not checked"
-    for name in apps:
+    for raw_name in apps:
+        name = task_app_name(raw_name)
+        inspection_name = ax_app_name(name)
         error: Exception | None = None
         for _attempt in range(6):
             try:
@@ -1243,7 +1265,7 @@ def ui_ready(task: dict) -> tuple[bool, str]:
             except (subprocess.TimeoutExpired, RuntimeError):
                 pass
             try:
-                axdump(name)
+                axdump(inspection_name)
                 error = None
                 break
             except Exception as exc:
@@ -1476,7 +1498,7 @@ end tell''', timeout=15)
         return ok, "CSV contains the invented table" if ok else "CSV table missing", details
     if checker == "electron_command_palette":
         try:
-            page = axdump("Visual Studio Code")
+            page = axdump(ax_app_name("Visual Studio Code"))
         except Exception as exc:
             details["ax_error"] = str(exc)
             return False, "Visual Studio Code window is not inspectable", details

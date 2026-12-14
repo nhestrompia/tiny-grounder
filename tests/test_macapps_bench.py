@@ -522,6 +522,33 @@ def test_ui_ready_retries_slow_native_window_creation(monkeypatch) -> None:
     assert calls == ["System Settings"] * 3
 
 
+def test_vscode_cleanup_and_inspection_use_process_identity(monkeypatch) -> None:
+    quits = []
+    inspections = []
+    monkeypatch.setattr(remote, "load", lambda: {"tasks": [{"app": "Electron app", "available": True}]})
+    monkeypatch.setattr(remote, "quit_app", lambda app: quits.append(app))
+    remote.quit_benchmark_apps()
+    assert quits == ["Visual Studio Code"]
+    assert "Code" in remote.PROCESS_ALIASES["Visual Studio Code"]
+
+    monkeypatch.setattr(remote, "osascript", lambda *args, **kwargs: SimpleNamespace(stdout="", stderr="", returncode=0))
+    monkeypatch.setattr(remote, "axdump", lambda app: inspections.append(app) or {"elements": []})
+    assert remote.ui_ready({"app": "Electron app"}) == (True, "accessible")
+    assert inspections == ["Code"]
+
+
+def test_electron_palette_checker_inspects_code_process(monkeypatch) -> None:
+    inspections = []
+    monkeypatch.setattr(
+        remote,
+        "axdump",
+        lambda app: inspections.append(app) or {"title": "Keyboard Shortcuts", "elements": []},
+    )
+    ok, message, _details = remote.check({"checker": "electron_command_palette"}, "")
+    assert ok, message
+    assert inspections == ["Code"]
+
+
 def test_calendar_default_preference_restarts_calendar_before_open(monkeypatch) -> None:
     events = []
     monkeypatch.setattr(remote, "quit_benchmark_apps", lambda: events.append("quit-all"))
