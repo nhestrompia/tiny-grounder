@@ -219,6 +219,12 @@ def test_prompt_is_arm_neutral() -> None:
     assert "result={\"completed\": true}" in prompt
 
 
+def test_prompt_can_carry_neutral_vm_local_date() -> None:
+    prompt = build_prompt("add a reminder due in two days", "2026-12-13")
+    assert "local date is 2026-12-13" in prompt
+    assert "snapshot" not in prompt and "click" not in prompt
+
+
 def test_desktop_only_server_args_do_not_require_start_url() -> None:
     args = parse_args(["--desktop-only", "--log", "x.jsonl"])
     assert args.desktop_only is True

@@ -22,16 +22,17 @@ from typing import Any
 from demo.cli_bench import Agent, FOREIGN_NOTE, claude_command, foreign, new_launch_id, parse_agent, parse_claude, read_server_log, run_agent, server_ready_at, slug
 from demo.macapps.model import interleave, load_tasks, selectable_tasks
 from demo.macapps.tools import DEFAULT_ARMS, install_table, tool_spec
-from demo.macapps.vm import VMConfig, deploy, keep_awake, remote_helper_command, remote_json, VMSSH
+from demo.macapps.vm import VMConfig, deploy, keep_awake, remote_helper_command, remote_json, run_vm, VMSSH
 
 REPO = Path(__file__).resolve().parents[2]
 LOGS_DIR = "logs"
 RESULTS_FILE = "results.jsonl"
 
 
-def build_prompt(task_goal: str) -> str:
+def build_prompt(task_goal: str, vm_date: str = "") -> str:
+    date_line = f"The virtual machine's local date is {vm_date}; interpret relative dates using that date.\n" if vm_date else ""
     return (
-        f"Goal: {task_goal}\n\n"
+        f"Goal: {task_goal}\n{date_line}\n"
         "A macOS application for this task is already open in a disposable virtual machine. You can act only through "
         "the graphical desktop tools provided by the `ui` MCP server; do not use any other tool, shell, file access, "
         "AppleScript, browser automation, direct clipboard/pasteboard tools, or account access, and do not answer from memory. The final "
@@ -113,7 +114,9 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
     launch_id = new_launch_id(rid)
     server_log = (logs / f"{launch_id}.server.jsonl").resolve()
     argv = proxy_command(arm, task, server_log, vm)
-    prompt = build_prompt(task.goal)
+    date_proc = run_vm(vm, ["date", "+%Y-%m-%d"], timeout=8)
+    vm_date = date_proc.stdout.decode(errors="replace").strip() if date_proc.returncode == 0 else ""
+    prompt = build_prompt(task.goal, vm_date)
     env = {**os.environ, "PYTHONPATH": str(REPO)}
     started = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="macapps-bench-") as tmp:
