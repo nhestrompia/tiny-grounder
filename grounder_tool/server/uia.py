@@ -1332,6 +1332,16 @@ def explorer_shell_items(window: Any) -> list[tuple[str, str, str]]:
             try:
                 if int(shell_window.HWND) != handle:
                     continue
+                fs_path = _shell_window_filesystem_path(shell_window)
+                if fs_path is not None:
+                    # The same filesystem fast path as the details rows: display names for ordinary
+                    # folders are the filesystem names (extension-hiding is applied by the caller's
+                    # stem matching), so enumerating per-item COM objects is pure waste here.
+                    try:
+                        entries = sorted(os.listdir(fs_path), key=str.casefold)
+                    except OSError:
+                        entries = []
+                    return [(name, name, ntpath.join(fs_path, name)) for name in entries]
                 out = []
                 for item in shell_window.Document.Folder.Items():
                     display = str(item.Name or "")
@@ -1364,15 +1374,60 @@ def _node_row_names(node: dict[str, Any], limit: int = 12) -> list[str]:
     return names
 
 
+def _filesystem_rows_for_folder(path: str) -> list[list[str]] | None:
+    """Details rows straight from the filesystem for a folder Explorer displays.
+
+    The Shell Automation object charges several cross-process COM round trips per item (profiler:
+    ~15s for a 4500-file folder, dominated by per-item ExtendedProperty calls), while the same
+    listing costs microseconds through the filesystem. Explorer's default view hides hidden and
+    protected operating-system files, so those are skipped to preserve display fidelity; virtual
+    shell folders are not directories and never reach this path.
+    """
+    import os
+    import stat as _stat
+
+    try:
+        entries = list(os.scandir(path))
+    except OSError:
+        return None
+    rows: list[list[str]] = []
+    for entry in entries:
+        try:
+            info = entry.stat()
+        except OSError:
+            continue
+        attrs = int(getattr(info, "st_file_attributes", 0) or 0)
+        if attrs & 0x2 or attrs & 0x4:  # hidden or system: invisible in Explorer's default view
+            continue
+        is_dir = entry.is_dir(follow_symlinks=False)
+        size_text = "" if is_dir else str(int(info.st_size))
+        modified_text = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(info.st_mtime))
+        rows.append([entry.name, size_text, modified_text])
+    rows.sort(key=lambda row: row[0].casefold())
+    return rows
+
+
+def _shell_window_filesystem_path(shell_window: Any) -> str | None:
+    """The on-disk directory a shell window displays, or None for virtual shell locations."""
+    import os
+
+    try:
+        path = str(shell_window.Document.Folder.Self.Path or "")
+    except Exception:
+        return None
+    if path and os.path.isdir(path):
+        return path
+    return None
+
+
 def explorer_shell_rows(root_hwnd: int, *, realized_names: list[str] | None = None) -> dict[str, Any] | None:
     """Full details rows for one File Explorer window through the Shell Automation object.
 
     Explorer's items view is a virtualized DirectUI surface: UIA only realizes the visible slice, so
     counting or sorting a few hundred rows through the tree means dozens of scroll-plus-extraction
-    cycles at multiple seconds each. The Shell Folder object behind the same window already
-    enumerates every displayed item in milliseconds — the same fidelity contract as the direct
-    SysListView32 reader, through the object model Explorer itself serves. Returns None off Windows
-    or for non-Explorer windows so callers fall back to UIA traversal.
+    cycles at multiple seconds each. Ordinary displayed folders enumerate straight from the
+    filesystem (microseconds); only virtual shell locations pay the per-item COM channel. Returns
+    None off Windows or for non-Explorer windows so callers fall back to UIA traversal.
     """
     try:
         import pythoncom
@@ -1389,20 +1444,25 @@ def explorer_shell_rows(root_hwnd: int, *, realized_names: list[str] | None = No
                 folder = shell_window.Document.Folder
                 if folder is None:
                     return None
-                rows: list[list[str]] = []
-                for item in folder.Items():
-                    name = ntpath.basename(str(item.Path or "")) or str(item.Name or "")
-                    try:
-                        size = item.ExtendedProperty("System.Size")
-                        size_text = "" if size is None else str(int(size))
-                    except Exception:
-                        size_text = ""
-                    try:
-                        modified = item.ExtendedProperty("System.DateModified")
-                        modified_text = "" if modified is None else str(modified)
-                    except Exception:
-                        modified_text = ""
-                    rows.append([name, size_text, modified_text])
+                rows: list[list[str]] | None = None
+                fs_path = _shell_window_filesystem_path(shell_window)
+                if fs_path is not None:
+                    rows = _filesystem_rows_for_folder(fs_path)
+                if rows is None:
+                    rows = []
+                    for item in folder.Items():
+                        name = ntpath.basename(str(item.Path or "")) or str(item.Name or "")
+                        try:
+                            size = item.ExtendedProperty("System.Size")
+                            size_text = "" if size is None else str(int(size))
+                        except Exception:
+                            size_text = ""
+                        try:
+                            modified = item.ExtendedProperty("System.DateModified")
+                            modified_text = "" if modified is None else str(modified)
+                        except Exception:
+                            modified_text = ""
+                        rows.append([name, size_text, modified_text])
                 if realized_names and rows:
                     shell_names = {row[0].casefold() for row in rows}
                     # Explorer display names hide extensions for known types while rows carry
