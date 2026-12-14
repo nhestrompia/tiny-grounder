@@ -192,6 +192,24 @@ def fresh_dir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
 
 
+def clear_directory_contents(path: Path) -> None:
+    if not path.exists():
+        return
+    for child in path.iterdir():
+        if child.is_dir() and not child.is_symlink():
+            shutil.rmtree(child)
+        else:
+            child.unlink()
+
+
+def freeform_clear_saved_boards() -> None:
+    """Remove Freeform boards left by earlier attempts in the dedicated benchmark VM."""
+    root = HOME / "Library/Group Containers/group.com.apple.freeform"
+    for name in ("Boards", "BoardPreviewImages", "Import"):
+        clear_directory_contents(root / name)
+    (root / "Snapshot.plist").unlink(missing_ok=True)
+
+
 def write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -1339,6 +1357,7 @@ def prepare(task: dict) -> None:
         open_path(scratch(task, folder, task["filename"]), 1.2)
     elif checker == "png_exported":
         fresh_dir(scratch(task, folder))
+        freeform_clear_saved_boards()
         open_app("Freeform", 1.5)
     elif checker == "music_playlist":
         music_delete_playlist(task["playlist"])

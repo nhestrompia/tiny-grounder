@@ -591,6 +591,37 @@ def test_preview_rotation_checker_requires_clockwise_marker(tmp_path, monkeypatc
     assert not remote.check(task)[0]
 
 
+def test_freeform_clear_saved_boards_removes_cross_attempt_state(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(remote, "HOME", tmp_path)
+    root = tmp_path / "Library/Group Containers/group.com.apple.freeform"
+    boards = root / "Boards"
+    previews = root / "BoardPreviewImages"
+    nested = boards / "nested"
+    nested.mkdir(parents=True)
+    (nested / "board.data").write_text("board", encoding="utf-8")
+    (boards / "boards.db").write_text("db", encoding="utf-8")
+    previews.mkdir()
+    (previews / "preview.png").write_text("preview", encoding="utf-8")
+    (root / "Snapshot.plist").write_text("snapshot", encoding="utf-8")
+
+    remote.freeform_clear_saved_boards()
+
+    assert list(boards.iterdir()) == []
+    assert list(previews.iterdir()) == []
+    assert not (root / "Snapshot.plist").exists()
+
+
+def test_freeform_prepare_clears_saved_boards_before_open(tmp_path, monkeypatch) -> None:
+    events = []
+    monkeypatch.setattr(remote, "scratch_root", lambda: tmp_path)
+    monkeypatch.setattr(remote, "quit_benchmark_apps", lambda: events.append("quit-all"))
+    monkeypatch.setattr(remote, "defaults_delete", lambda *args, **kwargs: events.append("appearance-reset"))
+    monkeypatch.setattr(remote, "freeform_clear_saved_boards", lambda: events.append("clear-freeform"))
+    monkeypatch.setattr(remote, "open_app", lambda app, wait=0.8: events.append(f"open:{app}"))
+    remote.prepare({"available": True, "checker": "png_exported", "folder": "freeform-export", "filename": "comet-board.png"})
+    assert events == ["quit-all", "appearance-reset", "clear-freeform", "open:Freeform"]
+
+
 def test_vlc_open_evidence_uses_window_title_or_open_handle(tmp_path, monkeypatch) -> None:
     target = tmp_path / "nebula-tone.wav"
     target.write_bytes(b"wav")
