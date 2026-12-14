@@ -928,9 +928,17 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
         # can hang server-side, and a hung provider call serializes every later UIA request into
         # that process — the session-wide wedge seen in the v2 matrix. Input returns immediately.
         additive = bool(action.get("additive"))
+        # Row-item selection flips a state property without restructuring the tree (unlike tab or
+        # tree-node selection, which swaps visible content). The batch machinery uses this to skip
+        # a full re-extraction per ctrl+click step — the dominant cost in multi-select flows.
+        row_like = False
+        try:
+            row_like = str(control.element_info.control_type or "").casefold() in {"listitem", "dataitem", "treeitem"} and "tab" not in str(getattr(control.element_info, "class_name", "") or "").casefold()
+        except Exception:
+            row_like = False
         input_first = _input_click_control(control, window, additive=additive)
         if input_first is not None:
-            return {**input_first, "method": input_first["method"] + (" additive select" if additive else " select")}
+            return {**input_first, "method": input_first["method"] + (" additive select" if additive else " select"), "structure_mutating": not row_like}
         try:
             iface = _pattern(control, "iface_selection_item")
             return _guarded_provider_call(window, control, "SelectionItem.Select", iface.Select)

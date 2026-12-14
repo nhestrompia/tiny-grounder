@@ -1169,11 +1169,17 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         # tree later steps validate against, so they keep strict per-step extraction.
         dispatch_ms = (_time.perf_counter() - dispatch_started) * 1000.0
         post_started = dispatch_started
+        # Row-selection state is a property, not structure: when the adapter certifies the target
+        # was a row item, multi-select batches skip the per-step tree re-walk. Tabs/menus/tree nodes
+        # keep strict extraction because their selection really does swap visible content.
+        structure_mutating = outcome.get("structure_mutating")
+        if structure_mutating is None:
+            structure_mutating = spec["op"] in BATCH_STRUCTURE_MUTATING_OPS
         defer_extract = (
             step is not None
             and outcome.get("window_changed") is False
             and outcome.get("window_open") is not False
-            and spec["op"] not in BATCH_STRUCTURE_MUTATING_OPS
+            and not structure_mutating
         )
         if defer_extract:
             # Native batch dispatch has just validated the exact target and reported the bound window unchanged.
