@@ -1677,7 +1677,8 @@ func typeDateTimeText(_ spec: ActionSpec, element: AXUIElement, pid: pid_t) thro
 
 func typeFocusedText(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, windowRect: [Double], walker: Walker, pid: pid_t) throws -> String {
     var focused = focusedElement(app: app)
-    if focused == nil {
+    let focusedIsTextInput = focused.map { textInputRoles.contains(string($0, kAXRoleAttribute) ?? "") } ?? false
+    if !focusedIsTextInput {
         var selectedMatches: [AXUIElement] = []
         for (key, index) in walker.elementIDs {
             guard index >= 0, index < walker.elements.count else { continue }
