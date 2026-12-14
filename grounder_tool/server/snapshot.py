@@ -102,6 +102,10 @@ def _compact_navigation_payload(payload: dict[str, Any]) -> dict[str, Any]:
         out.pop("kind", None)
     if out.get("openable") == out.get("label"):
         out.pop("openable", None)
+    if out.get("openable") and out.get("parent"):
+        # parent restates the openable path minus its final segment — pure duplication per entry, and
+        # navigation-heavy surfaces (Explorer trees) serialize dozens of entries per snapshot.
+        out.pop("parent", None)
     if not out.get("parent"):
         out.pop("parent", None)
     ops = _snapshot_operations(list(out.get("operations") or []))
