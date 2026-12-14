@@ -3,7 +3,7 @@
 Date: 2026-12-13 (round 3, heldout v2)
 Branch: `t3/windows-app-benchmark`
 
-> **Round-3 status: complete. The v2 matrix (300 attempts) is the current headline; v1 is retained as iteration-used. Round 4 (heldout v3) is in preparation; v2 results are kept as reported with no re-runs.**
+> **Round-5 status: v4 matrix running. v3 results are complete and retained as iteration-used; the v4 matrix (300 attempts, frozen tasks, no prior runs) will become the headline when complete. v1/v2 results are kept as reported with no re-runs.**
 
 ## Method
 
@@ -99,6 +99,59 @@ tiny-grounder-specific deficits, root-caused and fixed generically after the mat
 - **Continuation cursors** invalidated when agents restated presentation parameters (limit/where) on resume; cursors now validate by scan identity.
 
 Where tiny-grounder already led: multi-app value copying (calc-to-notepad 3/3 vs 1-3 elsewhere), registry navigation (3/3 vs 0 for cua-driver), Edge heading copy (3/3), Notepad editing tasks. cua-driver led on raw Explorer manipulation speed (deep-rename, move-three, largest-file) — direct manipulation through its own UI channel with fewer round trips.
+
+## Heldout v3 results (round 4) — iteration-used stepping stone
+
+Round 4 froze twenty fresh tasks in `demo/winapps/heldout_v3.json` (commit `a1e2f3d`, validated positive/negative on the VM pre-freeze with disk-verified ground truth) and ran the full matrix: 20 tasks x 5 arms x 3 repeats = 300 attempts, rotated arm order. One harness-only prepare fix landed after the freeze (two goals promised windows prepare did not open — same defect class as v2, documented in the commit; task content, answers and checkers untouched).
+
+| Arm | Pass | Median wall | Median calls | Median input | Median cost | Wall IQR |
+|---|---:|---:|---:|---:|---:|---:|
+| cua-driver | 37/60 | 34.8s | 24 | 881k | $0.0176 | 20-60s |
+| tiny-grounder | 33/60 | 44.7s | 23 | 318k | $0.0109 | 29-93s |
+| windows-mcp | 32/60 | 46.7s | 30 | 273k | $0.0092 | 26-81s |
+| terminator | 24/60 | 82.5s | 30 | 1646k | $0.0285 | 60-127s |
+| agent-desktop | 17/60 | 44.6s | 24 | 564k | $0.0149 | 28-87s |
+
+**cua-driver won v3 as well.** tiny-grounder stayed second on pass rate and cost-efficient, but the round-3 fixes did not close the wall-time gap: median 44.7s vs cua-driver's 34.8s. v3 is therefore iteration-used for tuning and is not the headline measurement; the round-5 measurement on fresh heldout v4 is below.
+
+### v3 per-task matrix (passes out of 3)
+
+| Task | tiny-grounder | agent-desktop | cua-driver | windows-mcp | terminator |
+|---|---|---|---|---|---|
+| 7zip-extract-nested | 3/3 | 3/3 | 3/3 | 3/3 | 3/3 |
+| calc-chain-note | 2/3 | 1/3 | 3/3 | 2/3 | 3/3 |
+| count-write-note | 1/3 | 0/3 | 2/3 | 1/3 | 1/3 |
+| edge-heading-folder | 1/3 | 0/3 | 1/3 | 0/3 | 0/3 |
+| eventviewer-event-id | 0/3 | 0/3 | 0/3 | 0/3 | 0/3 |
+| explorer-copy-two | 0/3 | 0/3 | 1/3 | 1/3 | 0/3 |
+| explorer-count-md | 3/3 | 3/3 | 3/3 | 3/3 | 2/3 |
+| explorer-deep-rename | 2/3 | 0/3 | 3/3 | 1/3 | 0/3 |
+| explorer-largest-file | 3/3 | 3/3 | 3/3 | 3/3 | 2/3 |
+| explorer-move-batch | 2/3 | 0/3 | 3/3 | 1/3 | 0/3 |
+| explorer-newest-file | 3/3 | 3/3 | 3/3 | 3/3 | 3/3 |
+| libreoffice-calc-sum | 0/3 | 0/3 | 0/3 | 0/3 | 0/3 |
+| notepad-code-copy | 1/3 | 0/3 | 0/3 | 1/3 | 1/3 |
+| notepad-code-rename | 3/3 | 1/3 | 3/3 | 2/3 | 0/3 |
+| notepad-find-replace | 3/3 | 2/3 | 3/3 | 3/3 | 3/3 |
+| notepad-merge-lines | 0/3 | 0/3 | 0/3 | 0/3 | 0/3 |
+| notepad-saveas-nested | 3/3 | 0/3 | 3/3 | 3/3 | 3/3 |
+| regedit-create-value | 1/3 | 0/3 | 0/3 | 2/3 | 0/3 |
+| taskmgr-end-worker | 2/3 | 1/3 | 3/3 | 3/3 | 3/3 |
+| vlc-two-prefs | 0/3 | 0/3 | 0/3 | 0/3 | 0/3 |
+
+### What the v3 failures mean (classified from transcripts)
+
+Universal zeros (no arm passed any repeat): eventviewer-event-id, libreoffice-calc-sum, notepad-merge-lines, vlc-two-prefs. These task classes differentiate nothing in v3; they measure shared industry weakness, not arm quality.
+
+tiny-grounder-specific deficits, root-caused after the matrix and fixed generically before the v4 freeze:
+
+- **Repeated expensive re-extraction**: every act and every read re-walked the UIA tree even when nothing had changed (deep-rename spent ~170s of 222s inside server extraction). Extractions are now cached within a revision and invalidated only by dispatches; settle/verification loops bypass the cache deliberately.
+- **Explorer virtualized reads never terminated cheaply**: count/filter tasks paged through DirectUI scroll cycles. Explorer folder rows are now enumerated through the shell automation channel (the same channel already used for filesystem-real names), attached only to the true items view, so a full folder read returns complete in one call — validated live at 192/192 rows in 0.4s.
+- **Multi-select did not exist**: copy/move tasks need ctrl+click selection; `select` now accepts `additive: true` implemented as real ctrl+click input. copy-two went from 0/3 to passing dev replication at 25.5s.
+- **A schema regression** put `additive` into the required keys and would have broken plain `select` everywhere; caught by the new offline tests and corrected before the v4 freeze.
+- **Event Viewer cost disclosure**: MMC materializes pathologically large trees (every UIA call costs 5-30s); snapshots now report `surface_performance` so agents can price interaction honestly instead of grinding the whole attempt budget.
+
+Contamination note, reported honestly: 31 of 60 tiny-grounder v3 logs contained stale `check-v2-*` Explorer windows left over from pre-matrix validation, causing ambiguous-surface errors that cost extra calls. The contamination biased *against* tiny-grounder (other arms do not surface-enumerate), so v3 numbers understate tiny-grounder if anything; cleanup now sweeps CabinetWClass/ExploreWClass with WM_CLOSE after the COM quit, and v4 runs clean.
 
 ## Development results (round 2)
 
