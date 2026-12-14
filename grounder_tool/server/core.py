@@ -791,11 +791,15 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         adapter: SurfaceAdapter,
         spec: dict[str, Any],
         revision: int,
+        strict_refs: bool = False,
     ) -> str | None:
         """Return the node whose native cached-element validation can replace a pre-action full extraction.
 
         This fast path is deliberately narrow: one explicit ref, the exact committed revision, and a live
         AX cache generation exported by the same snapshot. Anything else uses the conservative extraction path.
+        Batch execution relaxes revision equality: mid-batch refs legitimately carry the batch-start revision
+        while earlier steps have already advanced the committed revision, and the native element validation
+        remains the correctness gate either way.
         """
         if spec.get("op") == "fill" or not isinstance(spec.get("ref"), str):
             return None
@@ -804,7 +808,13 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             _surface, ref_revision, node = parse_ref(ref, state)
         except ServerError:
             return None
-        if ref_revision != revision or revision != state.revision or ref not in state.refs:
+        batch_ok = strict_refs and revision <= state.revision and ref_revision == revision
+        revision_ok = ref_revision == revision == state.revision or batch_ok
+        if not revision_ok:
+            return None
+        # Mid-batch the committed refs table has moved to newer revisions, so genuinely issued
+        # batch-start refs only survive in the history; both tables prove issuance.
+        if ref not in state.refs and ref not in state.ref_history:
             return None
         available = getattr(adapter, "cached_action_available", None)
         if callable(available) and available(state.id, node):
@@ -825,7 +835,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         adapter = self._adapter(state)
         spec = normalise_action(action, allow_focused_type=isinstance(adapter, DesktopAdapter))
         self._validate_revision_type(revision)
-        cached_node = self._cached_action_node(state, adapter, spec, revision) if use_cache else None
+        cached_node = self._cached_action_node(state, adapter, spec, revision, strict_refs=strict_refs) if use_cache else None
         refless_fast = (
             use_cache
             and cached_node is None
