@@ -229,3 +229,34 @@ def test_ref_carrying_click_still_extracts_before_dispatch():
             assert adapter.extract_calls - baseline >= 1
     finally:
         core.close()
+
+
+class CertifyingDesktopAdapter(CountingDesktopAdapter):
+    """Counts extractions and certifies window survival like the real UIA adapter now does."""
+
+    def act(self, surface, action, node_id=None):
+        outcome = super().act(surface, action, node_id=node_id)
+        outcome["window_open"] = True
+        outcome["window_changed"] = False
+        return outcome
+
+
+def test_refless_batch_defers_intermediate_extractions():
+    adapter = CertifyingDesktopAdapter(fake_page())
+    adapter.capabilities = dict(adapter.capabilities, key=True, type=True)
+    core = GrounderCore(adapter)
+    try:
+        surface = open_surface(core)
+        revision = core.states[surface].revision
+        baseline = adapter.extract_calls
+        tagged = {"surface": surface, "revision": revision}
+        result = core.act([
+            {"op": "key", "chord": "F2", **tagged},
+            {"op": "type", "text": "renamed", **tagged},
+            {"op": "key", "chord": "ENTER", **tagged},
+        ])
+        assert "error" not in result, result
+        # One authoritative end-of-batch extraction instead of a tree walk per step.
+        assert adapter.extract_calls - baseline == 1, f"expected 1 extraction, saw {adapter.extract_calls - baseline}"
+    finally:
+        core.close()

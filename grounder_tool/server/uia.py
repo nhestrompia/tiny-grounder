@@ -2209,6 +2209,19 @@ class UIAutomationAdapter(DesktopAdapter):
         except Exception as exc:
             raise AdapterError("action_failed", str(exc)) from exc
         receipt = {"before": before, "after": dict(before), "dispatched_at": time.time(), **result}
+        # Certify window survival so batch execution can defer per-step re-extraction for
+        # non-structural actions. Without this signal every key/type step paid a full tree walk —
+        # the dominant instrumented cost in Explorer batches. A dead handle blocks deferral and
+        # the strict post-extraction path reports the closure instead.
+        try:
+            import win32gui
+
+            handle = _window_handle(window)
+            alive = handle is not None and bool(win32gui.IsWindow(handle))
+        except Exception:
+            alive = False
+        receipt["window_open"] = alive
+        receipt["window_changed"] = not alive
         if canonical != surface:
             receipt["surface_rebound"] = {"from": surface, "to": canonical}
         return receipt
