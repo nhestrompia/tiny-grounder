@@ -229,6 +229,10 @@ def compact_act_receipt(data: dict[str, Any], desktop: bool = False) -> dict[str
     for key in ("interpreted_as", "resolution", "form"):
         if data.get(key) not in (None, "", [], {}):
             out[key] = data[key]
+    if data.get("text") is not None:
+        # read_text exists to return exactly this; dropping it in compaction left agents blind and
+        # pushed them back onto screenshot-and-clipboard gymnastics.
+        out["text"] = data["text"]
     if data.get("verified") is not None:
         out["verified"] = data["verified"]
         if data.get("context"):
