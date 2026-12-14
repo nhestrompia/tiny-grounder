@@ -1033,9 +1033,21 @@ def stickies_exact_files_after_autosave(text: str, timeout: float = 8.0) -> list
     """Read Stickies' autosaved files, allowing the app's asynchronous save to finish."""
     deadline = time.time() + timeout
     matches = stickies_exact_files(text)
-    while not matches and time.time() < deadline:
-        time.sleep(0.25)
-        matches = stickies_exact_files(text)
+    stable_since: float | None = None
+    while time.time() < deadline:
+        if not matches:
+            time.sleep(0.25)
+        elif stable_since is None:
+            stable_since = time.time()
+            time.sleep(0.5)
+        elif time.time() - stable_since >= 0.5:
+            return matches
+        else:
+            time.sleep(0.15)
+        current = stickies_exact_files(text)
+        if current != matches:
+            matches = current
+            stable_since = None if not matches else time.time()
     return matches
 
 
