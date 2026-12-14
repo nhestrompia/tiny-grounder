@@ -798,6 +798,7 @@ class SnapshotOperationsMixin:
                 raise ServerError("wrong_surface", "action.surface does not match the surface embedded in ref")
             if action.get("revision") not in (None, revision):
                 raise ServerError("stale_revision", "action.revision does not match the revision embedded in ref")
+            self._last_ref_surface = surface_id
             return clean, surface_id, revision
         op = action.get("op") or action.get("type") or next((key for key in clean if key in REF_ACTION_KEYS | {"menu", "focus", "key", "back", "scroll", "click_at"}), "")
         if op in REF_ACTION_KEYS:
@@ -812,6 +813,25 @@ class SnapshotOperationsMixin:
                 raise ref_error
         else:
             state = self._resolve_surface(action.get("surface"))
+        # Focus-follows routing strands keystrokes on the desktop shell whenever the target window lost
+        # foreground — CTRL+S landing on "Program Manager" saves nothing, and the agent then burns turns
+        # re-saving blind. When focus sits on a shell pseudo-window (or nothing resolves at all) and the
+        # session has a sticky target — the surface of the most recent ref-carrying action — route there
+        # instead: keying at the desktop is never the intent behind an application keystroke.
+        if action.get("surface") in (None, "current", "active") and op in {"key", "type", "scroll", "focus"}:
+            sticky = getattr(self, "_last_ref_surface", None)
+            titles = {str(item.get("id")): str(item.get("title") or "") for item in self._sync_surfaces()}
+            shell_titles = {"Program Manager", "Windows Input Experience", ""}
+            resolved_title = titles.get(state.id, "")
+            if (
+                sticky
+                and sticky in titles
+                and sticky != state.id
+                and resolved_title in shell_titles
+                and isinstance(self._adapter(state), DesktopAdapter)
+                and isinstance(self._adapter(self._state(sticky)), DesktopAdapter)
+            ):
+                state = self._state(sticky)
         if op == "click_at" and action.get("revision") is not None:
             # Coordinate tokens are revisioned: never silently substitute the latest revision for an
             # explicit (possibly stale) screenshot revision the caller supplied.

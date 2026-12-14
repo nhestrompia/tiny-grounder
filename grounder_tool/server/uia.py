@@ -887,7 +887,11 @@ def _type_keys_literal(text: str) -> str:
 
 
 def _write_clipboard_text(text: str) -> bool:
-    """Place Unicode text on the clipboard; ownership of the allocation transfers to the clipboard."""
+    """Place Unicode text on the clipboard; ownership of the allocation transfers to the clipboard.
+
+    ctypes truncates 64-bit handles unless restype is declared, so every call here is typed
+    explicitly; an untyped GlobalLock returning a small-valued pointer is the classic silent failure.
+    """
     if not text:
         return False
     try:
@@ -895,6 +899,18 @@ def _write_clipboard_text(text: str) -> bool:
 
         user32 = ctypes.windll.user32
         kernel32 = ctypes.windll.kernel32
+        user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+        user32.OpenClipboard.restype = ctypes.c_bool
+        user32.EmptyClipboard.restype = ctypes.c_bool
+        user32.CloseClipboard.restype = ctypes.c_bool
+        user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+        user32.SetClipboardData.restype = ctypes.c_void_p
+        kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+        kernel32.GlobalAlloc.restype = ctypes.c_void_p
+        kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
         if not user32.OpenClipboard(None):
             return False
         try:
