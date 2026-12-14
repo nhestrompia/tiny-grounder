@@ -1300,7 +1300,7 @@ def verify_clean_expanded(task: dict) -> bool | None:
     if checker == "png_ocr_text":
         return task["text"] not in ocrlines_text(scratch(task, folder, task["filename"]))
     if checker == "dark_mode_enabled":
-        return defaults_read("-g", "AppleInterfaceStyle", global_domain=True) != "Dark" and appearance_dark_mode() is not True
+        return defaults_read("-g", "AppleInterfaceStyle", global_domain=True) != "Dark" and appearance_dark_mode() is False
     if checker == "shortcut_created":
         return task["shortcut"] not in shortcuts_list()
     if checker == "stickies_note_exact":
