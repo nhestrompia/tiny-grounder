@@ -729,6 +729,24 @@
       "text": "Seven copper raincoats hang beside the observatory door.",
       "toolkit": "Cocoa/AppKit",
       "pattern": "floating utility window and exact replacement editing"
+    },
+    {
+      "n": 43,
+      "id": "vlc-open-nested-pause",
+      "app": "VLC",
+      "goal": "In VLC, use the graphical Open File panel to open copper-signal.wav from the nested folder ~/bench-scratch/macapps/vlc-open-pause/incoming, let playback start, and then pause it.",
+      "split": "dev",
+      "held_out": false,
+      "checker": "vlc_media_paused",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "folder": "vlc-open-pause",
+      "subfolder": "incoming",
+      "filename": "copper-signal.wav",
+      "toolkit": "VLC native macOS/libvlc",
+      "pattern": "third-party media UI, nested file-open panel navigation, and transport state",
+      "install": "Uses the VLC installation documented on vlc-open-audio"
     }
   ]
 }

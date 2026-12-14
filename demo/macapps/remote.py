@@ -1074,6 +1074,16 @@ def vlc_open_file_evidence_after_start(path: Path, timeout: float = 4.0) -> dict
     return evidence
 
 
+def vlc_open_file_evidence_after_pause(path: Path, timeout: float = 4.0) -> dict:
+    """Poll briefly because VLC can take a moment to expose the paused transport state."""
+    deadline = time.time() + timeout
+    evidence = vlc_open_file_evidence(path)
+    while not (evidence.get("opened") and not evidence.get("playing") and evidence.get("current_time", 0.0) >= 1.0) and time.time() < deadline:
+        time.sleep(0.25)
+        evidence = vlc_open_file_evidence(path)
+    return evidence
+
+
 def stickies_dir() -> Path:
     return HOME / "Library/Containers/com.apple.Stickies/Data/Library/Stickies"
 
@@ -1402,6 +1412,12 @@ def prepare_expanded(task: dict) -> bool:
         vlc_clear_recent_media()
         run(["/usr/bin/open", str(HOME / "Applications/VLC.app")], timeout=5, check=True)
         time.sleep(1.6)
+    elif checker == "vlc_media_paused":
+        write_wav_tone(scratch(task, folder, task["subfolder"], task["filename"]), seconds=600.0)
+        vlc_prepare_first_run()
+        vlc_clear_recent_media()
+        run(["/usr/bin/open", str(HOME / "Applications/VLC.app")], timeout=5, check=True)
+        time.sleep(1.6)
     else:
         return False
     return True
@@ -1479,6 +1495,9 @@ def verify_clean_expanded(task: dict) -> bool | None:
         return not scratch(task, folder, task["filename"]).exists()
     if checker == "vlc_media_opened":
         target = scratch(task, folder, task["filename"])
+        return target.is_file() and not vlc_open_file_evidence(target)["opened"]
+    if checker == "vlc_media_paused":
+        target = scratch(task, folder, task["subfolder"], task["filename"])
         return target.is_file() and not vlc_open_file_evidence(target)["opened"]
     return None
 
@@ -1662,6 +1681,11 @@ end tell''', timeout=15)
         details.update(evidence)
         ok = bool(evidence["opened"] and evidence["playing"])
         return ok, "VLC has the seeded audio file loaded and playing" if ok else "seeded audio file is not loaded and playing in VLC", details
+    if checker == "vlc_media_paused":
+        evidence = vlc_open_file_evidence_after_pause(scratch(task, folder, task["subfolder"], task["filename"]))
+        details.update(evidence)
+        ok = bool(evidence["opened"] and not evidence["playing"] and evidence.get("current_time", 0.0) >= 1.0)
+        return ok, "VLC has the nested audio file loaded and paused after playback started" if ok else "nested audio file is not loaded and paused after playback in VLC", details
     return None
 
 

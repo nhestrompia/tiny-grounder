@@ -35,13 +35,13 @@ def block_unmocked_macos_osascript(monkeypatch):
 
 def test_task_loading_split_and_unavailable() -> None:
     tasks = load_tasks()
-    assert len(tasks) == 42
-    assert [task.n for task in tasks] == list(range(1, 43))
-    assert sum(task.split == "dev" for task in tasks) == 26
+    assert len(tasks) == 43
+    assert [task.n for task in tasks] == list(range(1, 44))
+    assert sum(task.split == "dev" for task in tasks) == 27
     assert sum(task.split == "held-out" for task in tasks) == 16
     new_tasks = tasks[18:]
-    assert len(new_tasks) == 24
-    assert sum(task.split == "dev" for task in new_tasks) == 14
+    assert len(new_tasks) == 25
+    assert sum(task.split == "dev" for task in new_tasks) == 15
     assert sum(task.split == "held-out" for task in new_tasks) == 10
     assert all(task.raw.get("toolkit") and task.raw.get("pattern") for task in tasks)
     assert [task.id for task in tasks if not task.available] == ["numbers-table-csv"]
@@ -799,6 +799,21 @@ def test_vlc_checker_requires_playback_not_only_a_loaded_file(monkeypatch) -> No
     ok, message, _details = remote.check_expanded({"checker": "vlc_media_opened", "folder": "vlc-open", "filename": "nebula-tone.wav"})
     assert not ok
     assert "loaded and playing" in message
+
+
+def test_vlc_pause_checker_requires_paused_transport_after_playback_started(monkeypatch) -> None:
+    task = {"checker": "vlc_media_paused", "folder": "vlc-open-pause", "subfolder": "incoming", "filename": "copper-signal.wav"}
+    monkeypatch.setattr(remote, "vlc_open_file_evidence_after_pause", lambda path: {"opened": True, "playing": True, "current_time": 2.0})
+    ok, message, _details = remote.check_expanded(task)
+    assert not ok and "paused" in message
+
+    monkeypatch.setattr(remote, "vlc_open_file_evidence_after_pause", lambda path: {"opened": True, "playing": False, "current_time": 0.0})
+    ok, _message, _details = remote.check_expanded(task)
+    assert not ok
+
+    monkeypatch.setattr(remote, "vlc_open_file_evidence_after_pause", lambda path: {"opened": True, "playing": False, "current_time": 2.0})
+    ok, _message, _details = remote.check_expanded(task)
+    assert ok
 
 
 def test_note_delete_also_purges_only_named_recently_deleted_note(monkeypatch) -> None:
