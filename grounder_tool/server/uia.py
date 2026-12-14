@@ -2483,15 +2483,26 @@ class UIAutomationAdapter(DesktopAdapter):
             if len(page.elements) < 5:
                 # A minimized or never-realized window (XAML apps above all) walks to an empty tree:
                 # the content simply does not exist in UIA until the window is shown. A user cannot
-                # read such a window either — restore/foreground it once and walk again, which is what
-                # the read would have meant all along.
-                try:
-                    activate_uia_window(window)
-                    time.sleep(0.4)
-                    rawnode, elements_by_path, raw = walk()
-                    page = page_from_tree(raw, page_id=canonical, site=window.window_text() or "windows", row_provider=_win32_direct_row_provider(_window_handle(window) or 0))
-                except Exception:
-                    pass
+                # read such a window either — restore/foreground it and walk again, which is what the
+                # read would have meant all along. XAML content realization lags the foreground flip by
+                # a visible margin (Calculator/Settings intermittently read empty for over a second),
+                # so retry with growing waits instead of giving up after one fast attempt.
+                for wait in (0.4, 0.8):
+                    if len(page.elements) >= 5:
+                        break
+                    try:
+                        activate_uia_window(window)
+                        time.sleep(wait)
+                        handle = _window_handle(window)
+                        child = self._content_child_handle(handle) if handle else None
+                        if child:
+                            # The core window can materialize after the first walk: XAML apps create it
+                            # during the first foreground render, so re-resolve on every retry.
+                            window = self._wrap_window_handle(child)
+                        rawnode, elements_by_path, raw = walk()
+                        page = page_from_tree(raw, page_id=canonical, site=window.window_text() or "windows", row_provider=_win32_direct_row_provider(_window_handle(window) or 0))
+                    except Exception:
+                        break
             self._last_uia_elements[canonical] = (
                 live_uia_elements_by_node_id(rawnode, elements_by_path) if elements_by_path else {}
             )
