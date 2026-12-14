@@ -157,7 +157,7 @@ TOOLS = {
             "Accessibility and Screen Recording grants; no Homebrew or API key",
             "Xcode Command Line Tools for the package's first-use native capture/OCR helper compile",
         ],
-        launch=["sh", "-c", 'COMPUTER_USE_PROFILE=ax COMPUTER_USE_ACTIVE_PROFILE=ax COMPUTER_USE_STATUS_CARD=false "$HOME/.local/bin/computer-use-mcp"'],
+        launch=["sh", "-c", 'PATH="$HOME/.local/bin:$PATH" COMPUTER_USE_PROFILE=ax COMPUTER_USE_ACTIVE_PROFILE=ax COMPUTER_USE_STATUS_CARD=false "$HOME/.local/bin/computer-use-mcp"'],
         forbidden_patterns=tuple(FORBIDDEN_TOOL_PATTERNS) + (r"(?i)(^|[_-])doctor([_-]|$)",),
         enforcement=(
             "The upstream server is launched in its built-in ax profile, which already excludes scripting, filesystem, "
