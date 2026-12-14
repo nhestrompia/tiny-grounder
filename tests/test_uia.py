@@ -1224,3 +1224,29 @@ def test_direct_rows_join_matches_extension_hidden_display_names():
     page = page_from_tree(raw, page_id="uia-1", site="fixture", row_provider=provider)
     assert page.collections[0].rows[0].actions, "extension-hidden Explorer labels join on the filesystem stem"
 
+def test_clipboard_chord_receipts_carry_clipboard_text(monkeypatch):
+    """Copy/cut/paste chords must not be blind: the clipboard content is the evidence."""
+    import types as _types
+    from grounder_tool.server import uia as server_uia
+
+    monkeypatch.setattr(server_uia, "_read_clipboard_text", lambda: "copied line two")
+
+    class FakeControl:
+        def set_focus(self):
+            pass
+
+    class FakeWindow:
+        def set_focus(self):
+            pass
+
+    sent = []
+    monkeypatch.setattr(server_uia, "_send_key_sequence", lambda target, keys, vk_packet=False: sent.append(keys))
+    monkeypatch.setattr(server_uia, "_window_handle", lambda window: 100)
+    monkeypatch.setattr(server_uia, "foreground_window_handle", lambda: 100)
+
+    result = server_uia.perform_uia_action(FakeWindow(), FakeControl(), {"op": "key", "chord": "CTRL+C"})
+    assert result.get("clipboard") == "copied line two"
+
+    result = server_uia.perform_uia_action(FakeWindow(), FakeControl(), {"op": "key", "chord": "DOWN"})
+    assert "clipboard" not in result, "plain navigation chords never pay clipboard reads"
+
