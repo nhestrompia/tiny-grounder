@@ -328,14 +328,21 @@ def enrich_error_payload(error: dict[str, Any], *, tool: str = "", arguments: di
         valid.update(options)
     if corrected is not None:
         out["corrected_call"] = corrected
-        recovery.setdefault("corrected_call", corrected)
     if valid:
         out["valid_options"] = valid
-        recovery.setdefault("valid_options", valid)
     for key in ("candidates", "alternatives", "available_collections", "available_columns", "field_errors"):
         if key in recovery and key not in out:
             out[key] = recovery[key]
+    # valid_options/corrected_call historically serialized twice — once at the top level and again inside
+    # recovery — doubling the cost of exactly the turns that already went wrong. The top-level fields are
+    # the contract; recovery keeps only entries the top level does not carry.
+    if recovery.get("valid_options") == out.get("valid_options"):
+        recovery.pop("valid_options", None)
+    if recovery.get("corrected_call") == out.get("corrected_call"):
+        recovery.pop("corrected_call", None)
     if recovery:
         out["recovery"] = recovery
+    else:
+        out.pop("recovery", None)
     _compact_collection_error(out)
     return out
