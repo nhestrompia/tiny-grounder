@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import math
+import time
 from collections.abc import Iterable
 from dataclasses import replace
 from typing import Any
@@ -347,7 +348,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             # reads dominate most sessions, so reuse here is the single largest latency lever.
             # Dispatches (including scroll pager steps) increment mutations and force re-extraction.
             return state.page
+        extract_started = time.perf_counter()
         page = adapter.extract(state.id)
+        if isinstance(adapter, DesktopAdapter):
+            state.extraction_ms_worst = max(state.extraction_ms_worst, (time.perf_counter() - extract_started) * 1000.0)
         # Extraction itself can be the point at which a desktop adapter proves that the action's HWND
         # was replaced. Migrate before committing so new refs are minted on the replacement surface.
         self._migrate_surface_state(state)
@@ -1125,6 +1129,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         """Run one preflight/dispatch/post-extract cycle. `step` marks compact batch execution: strict ref
         validation, internal before/after metadata capture, and a compact settled receipt without the
         per-step diff/view the full single-action receipt carries."""
+        import time as _time
+        phase_started = _time.perf_counter()
         try:
             state, spec, before_page, adapter, node, resolution, used_cached = self._prepare_action(
                 surface, revision, action, strict_refs=step is not None, window_identity=window_identity,
@@ -1138,7 +1144,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if step is not None:
             step["before"] = before_page
             step["dispatch_started"] = True
+        prepare_ms = (_time.perf_counter() - phase_started) * 1000.0
         self._detail_navigation.observe(before_page)
+        dispatch_started = _time.perf_counter()
         try:
             outcome = self._dispatch_with_failure_accounting(state, adapter, spec, node, resolution)
         except ServerError as exc:
@@ -1159,6 +1167,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self._migrate_surface_state(state)
         # Structure-mutating operations (opening menus, expanding disclosures, selecting rows) change the
         # tree later steps validate against, so they keep strict per-step extraction.
+        dispatch_ms = (_time.perf_counter() - dispatch_started) * 1000.0
+        post_started = dispatch_started
         defer_extract = (
             step is not None
             and outcome.get("window_changed") is False
@@ -1173,6 +1183,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             pending = None
             step["deferred_extract"] = True
         else:
+            post_started = _time.perf_counter()
             page, surface_closed, pending = self._post_dispatch_page(state.id, state, before_page, spec["op"])
         if step is not None:
             step["before_meta"] = outcome.get("before", {})
@@ -1193,10 +1204,27 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             else:
                 data["readback"] = self._action_readback(adapter, state, node, page, surface_closed)
             self._add_outcome_receipts(data, outcome, spec, node)
+            if self.instrument_timing:
+                data["timing_ms"] = {
+                    "prepare": round(prepare_ms, 1),
+                    "dispatch": round(dispatch_ms, 1),
+                    "post_extract": round((_time.perf_counter() - post_started) * 1000.0, 1),
+                    "cached_prepare": bool(used_cached),
+                    "deferred_extract": bool(step.get("deferred_extract")),
+                }
             if state.id != surface:
                 data["surface_rebound"] = {"from": surface, "to": state.id}
             return self._envelope(state.id, state.revision, "act", data)
+        receipt_started = _time.perf_counter()
         data = self._act_receipt(state, adapter, spec, node, before_page, page, outcome, surface_closed)
+        if self.instrument_timing:
+            data["timing_ms"] = {
+                "prepare": round(prepare_ms, 1),
+                "dispatch": round(dispatch_ms, 1),
+                "post_extract": round((receipt_started - post_started) * 1000.0, 1),
+                "receipt": round((_time.perf_counter() - receipt_started) * 1000.0, 1),
+                "cached_prepare": bool(used_cached),
+            }
         if resolution and resolution.get("re_resolved"):
             data["resolution"] = {
                 "re_resolved": True,

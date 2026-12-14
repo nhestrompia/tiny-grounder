@@ -30,7 +30,7 @@ LIBREOFFICE_EXE = r"C:\bench-tools\libreoffice\program\soffice.exe"
 
 def load_tasks() -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
-    for path in (TASKS_FILE, TASKS_FILE.with_name("heldout_v2.json"), TASKS_FILE.with_name("heldout_v3.json")):
+    for path in (TASKS_FILE, TASKS_FILE.with_name("heldout_v2.json"), TASKS_FILE.with_name("heldout_v3.json"), TASKS_FILE.with_name("heldout_v4.json")):
         if not path.is_file():
             continue
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -196,14 +196,42 @@ def cleanup_task(task: dict[str, Any]) -> dict[str, Any]:
     return emit(True, "cleanup requested")
 
 
+def close_windows_by_class(class_name: str) -> None:
+    """Close every visible top-level window of one Win32 class with WM_CLOSE; no-op off Windows."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        buf = ctypes.create_unicode_buffer(256)
+
+        def callback(hwnd, _):
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            user32.GetClassNameW(hwnd, buf, 256)
+            if buf.value == class_name:
+                user32.PostMessageW(wintypes.HWND(hwnd), 0x0010, 0, 0)  # WM_CLOSE
+            return True
+
+        user32.EnumWindows(ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(callback), 0)
+    except Exception:
+        pass
+
+
 def close_all_explorer_folder_windows() -> None:
-    """Close every File Explorer folder window through the shell COM object model."""
+    """Close every File Explorer folder window.
+
+    Two channels because each misses windows the other catches: the shell COM object model quits
+    cleanly, and a raw CabinetWClass enumeration catches folder windows whose shell registration
+    is stale (a state observed polluting later attempts with ambiguous-surface errors)."""
     script = (
         "(New-Object -ComObject Shell.Application).Windows() "
         "| Where-Object { $_.Name -match 'Explorer' } "
         "| ForEach-Object { try { $_.Quit() } catch {} }"
     )
     run_hidden(["powershell", "-NoProfile", "-Command", script], timeout=10)
+    close_windows_by_class("CabinetWClass")
+    close_windows_by_class("ExploreWClass")
 
 
 def prepare_file_task(task: dict[str, Any]) -> dict[str, Any]:

@@ -22,7 +22,7 @@ ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "fill": {"fields": (list,)},
     "select_option": {"ref": (str,), "values": (list,)},
     "set_checked": {"ref": (str,), "checked": (bool,)},
-    "select": {"ref": (str,), "additive": (bool,)},
+    "select": {"ref": (str,)},
     "expand": {"ref": (str,), "expanded": (bool,)},
     "menu": {"path": (list,)},
     "context_menu": {"ref": (str,), "path": (list,)},
@@ -37,6 +37,7 @@ ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
 
 ACTION_OPTIONAL_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "type": {"replace": (bool,), "submit": (bool,)},
+    "select": {"additive": (bool,)},
     "focus": {"ref": (str,)},
     "key": {"ref": (str,)},
     "scroll": {"ref": (str,), "direction": (str,), "pages": (int, float)},

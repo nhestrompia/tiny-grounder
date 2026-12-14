@@ -376,6 +376,16 @@ class ViewService:
             "handles": handles,
             "collections": collections,
         }
+        worst = float(getattr(state, "extraction_ms_worst", 0.0) or 0.0)
+        if isinstance(adapter, DesktopAdapter) and worst >= 4000.0:
+            # Honest cost disclosure: on pathological hosts (MMC consoles materialize tens of
+            # thousands of nodes) every mutation-triggered re-read costs this much again, and an
+            # agent that knows the price can choose a shallow interaction plan or report blocked
+            # instead of grinding the whole attempt budget away one slow read at a time.
+            data["surface_performance"] = {
+                "extraction_ms": round(worst),
+                "note": "this surface's UI tree is unusually expensive to read; every action re-reads it at this cost",
+            }
         if self.instrument_timing:
             data["timing_ms"] = {
                 "extract": round(extract_ms, 3),

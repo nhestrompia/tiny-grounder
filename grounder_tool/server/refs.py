@@ -57,6 +57,10 @@ class SurfaceState:
     # (find, snapshot, read_rows without interleaved actions) from paying full tree walks per call.
     mutations: int = 0
     extracted_at_mutation: int = -1
+    # Rolling worst full-extraction cost in milliseconds; surfaces with pathological trees (MMC
+    # consoles materialize tens of thousands of nodes) report it so agents can price interaction
+    # before grinding an attempt away against them.
+    extraction_ms_worst: float = 0.0
 
 
 def make_ref(surface: str, revision: int, node_id: str) -> str:

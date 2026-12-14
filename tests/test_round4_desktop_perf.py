@@ -1,0 +1,182 @@
+"""Round 4: extraction caching, surface cost disclosure, additive multi-select schema."""
+
+from __future__ import annotations
+
+import time
+
+from grounder_tool.server.actions import normalise_action
+from grounder_tool.server.core import GrounderCore
+from grounder_tool.server.errors import ServerError
+
+from tests.test_desktop_visual import FakeDesktopAdapter, fake_page, open_surface
+
+import pytest
+
+
+class CountingDesktopAdapter(FakeDesktopAdapter):
+    """Fake desktop adapter that counts extractions and can simulate a slow tree."""
+
+    def __init__(self, page, *, extract_delay: float = 0.0, **kwargs):
+        super().__init__(page, **kwargs)
+        self.extract_calls = 0
+        self.extract_delay = extract_delay
+
+    def snapshot(self, surface):
+        self.extract_calls += 1
+        if self.extract_delay:
+            time.sleep(self.extract_delay)
+        return self.page
+
+
+def make_counting_core(**kwargs):
+    adapter = CountingDesktopAdapter(fake_page(), **kwargs)
+    return GrounderCore(adapter), adapter
+
+
+def test_extraction_cache_reuses_committed_page_without_mutation():
+    core, adapter = make_counting_core()
+    try:
+        surface = open_surface(core)
+        state = core.states[surface]
+        first = core._extract(state)
+        assert adapter.extract_calls == 1
+        second = core._extract(state)
+        assert second is first
+        assert adapter.extract_calls == 1, "no dispatch means no reason to walk the tree again"
+    finally:
+        core.close()
+
+
+def test_extraction_cache_invalidates_after_mutation():
+    core, adapter = make_counting_core()
+    try:
+        surface = open_surface(core)
+        state = core.states[surface]
+        core._extract(state)
+        state.mutations += 1  # any dispatch increments this through the same code path
+        core._extract(state)
+        assert adapter.extract_calls == 2
+    finally:
+        core.close()
+
+
+def test_extraction_cache_bypassed_when_disallowed():
+    core, adapter = make_counting_core()
+    try:
+        surface = open_surface(core)
+        state = core.states[surface]
+        core._extract(state)
+        core._extract(state, allow_cache=False)
+        assert adapter.extract_calls == 2, "settle/verification loops must observe the live tree"
+    finally:
+        core.close()
+
+
+def test_surface_performance_disclosed_when_extraction_is_slow(monkeypatch):
+    core, adapter = make_counting_core()
+    try:
+        surface = open_surface(core)
+        state = core.states[surface]
+        state.extraction_ms_worst = 6200.0  # as recorded by a pathologically slow extraction
+        data = core.views.observe_data(state, adapter, "", "compact", None, 2000, None)
+        perf = data.get("surface_performance")
+        assert perf is not None, data.keys()
+        assert perf["extraction_ms"] == 6200
+        assert "expensive" in perf["note"]
+    finally:
+        core.close()
+
+
+def test_surface_performance_absent_for_normal_surfaces():
+    core, adapter = make_counting_core()
+    try:
+        surface = open_surface(core)
+        state = core.states[surface]
+        data = core.views.observe_data(state, adapter, "", "compact", None, 2000, None)
+        assert "surface_performance" not in data
+    finally:
+        core.close()
+
+
+def test_additive_select_schema_accepts_boolean():
+    action = normalise_action({"op": "select", "ref": "s1-n2-r0", "additive": True})
+    assert action["additive"] is True
+
+
+def test_additive_select_schema_rejects_non_boolean():
+    with pytest.raises(ServerError):
+        normalise_action({"op": "select", "ref": "s1-n2-r0", "additive": "yes"})
+
+
+class _FakeWin32Gui:
+    """Minimal win32gui stand-in: scripted class names per hwnd."""
+
+    def __init__(self, classes: dict[int, str], roots: dict[int, int] | None = None):
+        self.classes = classes
+        self.roots = roots or {}
+
+    def GetClassName(self, hwnd):
+        if int(hwnd) not in self.classes:
+            raise RuntimeError("unknown hwnd")
+        return self.classes[int(hwnd)]
+
+    def GetAncestor(self, hwnd, flags):
+        return self.roots.get(int(hwnd), 0)
+
+
+def _provider_with_fake_win32(monkeypatch, classes, roots=None):
+    import sys
+    import types
+
+    fake = types.ModuleType("win32gui")
+    gui = _FakeWin32Gui(classes, roots)
+    fake.GetClassName = gui.GetClassName
+    fake.GetAncestor = gui.GetAncestor
+    monkeypatch.setitem(sys.modules, "win32gui", fake)
+
+    from grounder_tool.server import uia as server_uia
+
+    calls = {"shell": [], "lvm": []}
+
+    def fake_shell_rows(root_hwnd, *, realized_names=None):
+        calls["shell"].append((root_hwnd, realized_names))
+        return {"columns": ["Name"], "rows": [["a.txt"]], "channel": "shell"}
+
+    monkeypatch.setattr(server_uia, "explorer_shell_rows", fake_shell_rows)
+    return server_uia._win32_direct_row_provider, calls
+
+
+def test_windowless_items_view_gets_shell_rows_only_for_explorer_roots(monkeypatch):
+    provider_factory, calls = _provider_with_fake_win32(monkeypatch, {500: "CabinetWClass"})
+    provide = provider_factory(500)
+    node = {"control_type": "list", "native_window_handle": 0, "rows": []}
+    out = provide(node)
+    assert out is not None and out["channel"] == "shell"
+    assert calls["shell"] and calls["shell"][0][0] == 500
+
+
+def test_windowless_list_under_non_explorer_root_gets_no_rows(monkeypatch):
+    provider_factory, calls = _provider_with_fake_win32(monkeypatch, {500: "Notepad"})
+    provide = provider_factory(500)
+    node = {"control_type": "list", "native_window_handle": 0, "rows": []}
+    assert provide(node) is None
+    assert calls["shell"] == []
+
+
+def test_non_collection_nodes_never_get_rows(monkeypatch):
+    provider_factory, calls = _provider_with_fake_win32(monkeypatch, {500: "CabinetWClass"})
+    provide = provider_factory(500)
+    for ctype in ("pane", "button", "edit", "tree"):
+        assert provide({"control_type": ctype, "native_window_handle": 0}) is None
+    assert calls["shell"] == []
+
+
+def test_windowless_without_window_fallback_gets_no_rows(monkeypatch):
+    provider_factory, calls = _provider_with_fake_win32(monkeypatch, {})
+    provide = provider_factory(0)
+    assert provide({"control_type": "list", "native_window_handle": 0}) is None
+
+
+def test_plain_select_without_additive_still_validates():
+    action = normalise_action({"op": "select", "ref": "s1-n2-r0"})
+    assert "additive" not in action or action.get("additive") in (None, False)
