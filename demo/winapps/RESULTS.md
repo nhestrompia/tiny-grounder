@@ -647,3 +647,32 @@ Root-cause analysis (the round's real yield):
 5. **no_progress warnings never reached agents at all** — compact receipt mode stripped them (and composite outcomes) because outcome keys are whitelisted twice (in core assembly and again in compaction).
 
 iter-D (deployed for dev-r11): OpenWith.exe killed in cleanup, Copilot evicted, association repair at deploy (HKCU classes + HKCR txtfilelegacy baseline + SHChangeNotify), surface-switch warnings, composite outcomes and no_progress preserved through receipts, CalculatorApp.exe kill, select_files paging for virtualized rows.
+
+## dev-r11 measurement (round 12): iter-D (dialog/copilot/calculator hygiene, association repair, receipt fixes), 3 arms × 9 dev tasks × 3 reps, 81/81 valid — interrupted mid-run by VM session death, resumed after reboot
+
+| arm | task pass | attempt pass | wall med | cost med |
+|---|---|---|---|---|
+| cua-driver | 9/9 | 26/27 | 33.8 s | $0.0154 |
+| tiny-grounder | 8/9 | 21/27 | 33.9 s | $0.0075 |
+| windows-mcp | 8/9 | 22/27 | 35.6 s | $0.0065 |
+
+Gate: FAIL all three (wall regressed vs dev-r9's 23.8 s, though the run includes one infrastructure-degraded 393 s record and several fat tails).
+
+### What dev-r11 actually showed
+
+The multi-file explorer tasks dominate everything bad about tiny's numbers: move-three 1/3 pass at 71-104 s and $0.016-0.030 per attempt, copy-create-two 2/3 at 44-135 s. Every other tiny task passes at 17-45 s and half of cua's cost. Transcript analysis of move-three rep1 (53 calls) showed the agent does discover and use select_files — but the composite silently failed and the agent fell back to per-row click/scroll warfare:
+
+1. **select_files reported all three target files missing in a folder where they existed.** Live VM probes isolated three independent root causes (see below).
+2. **Batch step slimming stripped the composite outcome keys** even where the selection did partially work, so the agent could not tell success from failure and pressed CTRL+X blind — in one transcript the selection never happened and focus sat on the freshly created destination folder, so the cut may have captured the folder itself.
+
+### VM session death (infrastructure)
+
+At attempt ~43 the VM's interactive session silently stopped executing scheduled tasks — symmetric across all arms, no memory pressure, no update activity in event logs. Consistent with desktop-heap/handle exhaustion from zombie pythonw job processes accumulating over long runs. Fixed symmetrically: cleanup now reaps job_entry processes older than 15 minutes (jobs are timeout-bounded). The user hard-reset the VM from UTM; the measurement resumed from valid records and completed.
+
+### Root causes found by live probing (the round's real yield)
+
+1. **Windows foreground lock.** The bench server never receives raw input, so the lock rejected SetForegroundWindow entirely — injected keystrokes (including the PGDNs that drive virtualized-list paging) landed in Program Manager, the desktop, which held foreground almost always. Probe evidence: PGUP×3/PGDN changed zero rows; after zeroing the lock the same keys work. Fixed layered: runtime SPI_SETFOREGROUNDLOCKTIMEOUT=0, benign F24 injection before grabbing (makes the process the most-recent input sender), AttachThreadInput fallback, registry zeroing at deploy.
+2. **Navigation-pane scan pollution.** Composite row scans matched TreeItem rows — the Explorer navigation pane (Desktop/Home/Gallery) — so the scroll anchor hit the nav pane and the file list never paged, and rows above the current viewport were invisible to downward-only scans. Scans now restrict to listitem/dataitem and normalize to the top first.
+3. **ctrl+click modifier drop.** pywinauto's pressed="ctrl" forwarding is unreliable; without the modifier each click *replaced* the selection, so only the last-clicked file survived the cut (probe ground truth: only sortie-gamma moved; alpha/beta untouched). CTRL is now held at the hardware keybd_event level across additive clicks. Post-fix end-to-end probe: all three files transferred, verified in-receipt and on disk.
+
+iter-E (deployed for dev-r12): composite move_files/copy_files ops (server-side select → cut/copy → enter destination subfolder → paste → verify against the destination listing, aborting before clipboard touch when sources are missing), batch receipt outcome-key preservation (selected/missing/verified/transferred/destination/no_progress/surface_switch), and the three probe fixes above. Smoke validation: move-three 27 s/6 calls (vs 71-104 s/42-53 calls in dev-r11), copy-create-two 25 s/5 calls (vs 44-135 s/28-53 calls).
