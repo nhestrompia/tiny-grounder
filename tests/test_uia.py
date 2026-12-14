@@ -1182,3 +1182,45 @@ def test_uia_reset_thread_state_drops_com_caches_but_keeps_surfaces():
     # Surface registrations are plain metadata: references must stay valid after a reset.
     assert adapter._surfaces == {"uia-1": {"hwnd": 1, "title": "fixture"}}
     assert "uia-1" in adapter._last_pages
+
+def test_direct_rows_join_realized_row_actions_by_name():
+    def tree(row_names):
+        children = [
+            {"control_type": "Header", "name": "", "children": [
+                {"control_type": "HeaderItem", "name": "Name"}, {"control_type": "HeaderItem", "name": "Size"},
+            ]},
+        ]
+        for row in row_names:
+            children.append({
+                "control_type": "DataItem", "name": row, "rect": [110, 160, 880, 24],
+                "children": [{"control_type": "Edit", "name": row, "rect": [120, 162, 200, 20]}],
+            })
+        return {"window": {"control_type": "Window", "name": "scratch", "rect": [0, 0, 900, 600], "children": [
+            {"control_type": "Table", "name": "Items", "rect": [110, 130, 880, 500], "children": children},
+        ]}}
+
+    def provider(node):
+        return {"columns": ["Name", "Size"], "rows": [["alpha.txt", "10"], ["beta.txt", "20"], ["gamma.txt", "30"]], "count": 3}
+
+    page = page_from_tree(tree(["alpha.txt", "beta.txt"]), page_id="uia-1", site="fixture", row_provider=provider)
+    collection = page.collections[0]
+    rows = {row.cells[0].text: row for row in collection.rows}
+    assert rows["alpha.txt"].actions, "visible realized rows must carry actionable elements"
+    assert rows["beta.txt"].actions
+    assert not rows["gamma.txt"].actions, "unrealized shell rows have no clickable element"
+
+
+def test_direct_rows_join_matches_extension_hidden_display_names():
+    def provider(node):
+        return {"columns": ["Name", "Size"], "rows": [["alpha.txt", "10"]], "count": 1}
+
+    raw = {"window": {"control_type": "Window", "name": "scratch", "rect": [0, 0, 900, 600], "children": [
+        {"control_type": "Table", "name": "Items", "rect": [110, 130, 880, 500], "children": [
+            {"control_type": "Header", "name": "", "children": [{"control_type": "HeaderItem", "name": "Name"}]},
+            {"control_type": "DataItem", "name": "alpha", "rect": [110, 160, 880, 24],
+             "children": [{"control_type": "Edit", "name": "alpha", "rect": [120, 162, 200, 20]}]},
+        ]},
+    ]}}
+    page = page_from_tree(raw, page_id="uia-1", site="fixture", row_provider=provider)
+    assert page.collections[0].rows[0].actions, "extension-hidden Explorer labels join on the filesystem stem"
+

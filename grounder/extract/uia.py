@@ -451,6 +451,41 @@ def _scroll_pager(node: dict[str, Any], rows: list[Row], object_to_element: dict
     return pager
 
 
+def _join_realized_row_actions(collection_node: dict[str, Any], rows: list[Row], object_to_element: dict[int, int]) -> None:
+    """Attach actionable element ids of realized UIA rows to direct-read rows of the same collection.
+
+    The shell/direct channels enumerate every row cheaply but carry no element identity, so found rows
+    were not clickable and agents fell back to coordinates plus screenshot verification — the dominant
+    waste in Explorer manipulation tasks. The visible slice still exists as realized row nodes in the
+    tree; matching them by display name restores click/select actionability for exactly those rows.
+    Explorer hides extensions for known types, so a row also matches when the realized label is the
+    filesystem stem of the direct-read name.
+    """
+    realized: dict[str, dict[str, Any]] = {}
+    for child in _children(collection_node):
+        if _ctype(child) not in ROW_TYPES:
+            continue
+        label = _name(child).casefold()
+        if label and label not in realized:
+            realized[label] = child
+    if not realized:
+        return
+    for row in rows:
+        if row.actions:
+            continue
+        name = next((cell.text for cell in row.cells if cell.text), "")
+        folded = " ".join(name.casefold().split())
+        if not folded:
+            continue
+        stem = folded.rsplit(".", 1)[0] if "." in folded else folded
+        node = realized.get(folded)
+        if node is None:
+            node = realized.get(stem)
+        if node is None:
+            continue
+        row.actions = _row_actions(node, object_to_element)
+
+
 def _direct_rows(provided: dict[str, Any], columns: list[dict[str, str]]) -> list[Row]:
     """Build Row records from direct-read cell text (for example the SysListView32 fast path).
 
@@ -514,6 +549,7 @@ def _collections(root: dict[str, Any], object_to_element: dict[int, int], row_pr
                         for i, label in enumerate(wanted)
                     ]
                 rows = _direct_rows(provided, columns)
+                _join_realized_row_actions(node, rows, object_to_element)
                 out.append(Collection(
                     id=f"{COLLECTION_TYPES[ctype]}-{len(out) + 1}",
                     kind=COLLECTION_TYPES[ctype],
