@@ -2923,14 +2923,30 @@ class UIAutomationAdapter(DesktopAdapter):
         def click_row(node_id: str, cached_elements: Any) -> None:
             nonlocal clicked_any
             located = locate_uia_control(window, node_id, cached_elements=cached_elements)
-            if clicked_any:
-                ctrl_hold()
-            clicked = _input_click_control(located.control, window)
-            if clicked is None:
-                ctrl_release()
-                raise AdapterError("action_failed", "could not ctrl+click the row")
+            control = located.control
+            # SelectionItemPattern is the deterministic primitive: Select/AddToSelection are direct
+            # UIA calls — no mouse coordinates, no modifier keys, no foreground dependence, and no
+            # click-on-already-selected-row semantics (which silently collapse or drag the group).
+            pattern_used = False
+            try:
+                iface = control.iface_selection_item
+                if not clicked_any:
+                    iface.Select()
+                else:
+                    iface.AddToSelection()
+                time.sleep(0.1)
+                pattern_used = bool(iface.CurrentIsSelected)
+            except Exception:
+                pattern_used = False
+            if not pattern_used:
+                if clicked_any:
+                    ctrl_hold()
+                clicked = _input_click_control(control, window)
+                if clicked is None:
+                    ctrl_release()
+                    raise AdapterError("action_failed", "could not ctrl+click the row")
+                time.sleep(0.15)
             clicked_any = True
-            time.sleep(0.15)
 
         pending = list(names)
         # Explorer virtualizes rows: anything below the fold simply does not exist in UIA. Scanning
