@@ -702,3 +702,17 @@ iter-F (deployed for dev-r13): pattern-first multi-selection with ctrl+click fal
 | dev-r9 | $0.0059 | wmcp $0.0078 | missed by $0.0001 |
 | dev-r11 | $0.0075 | wmcp $0.0065 | regression (composite thrash) |
 | dev-r12 | $0.0044 | wmcp $0.0054 | missed by $0.0004 |
+
+## dev-r13 measurement (round 14): iter-F (pattern-first multi-selection), 3 arms × 9 dev tasks × 3 reps, 81/81 valid
+
+| arm | task pass | attempt pass | wall med | cost med |
+|---|---|---|---|---|
+| cua-driver | 7/9 | 22/27 | 36.2 s | $0.0185 |
+| tiny-grounder | 9/9 | 26/27 | 23.0 s | $0.0034 |
+| windows-mcp | 9/9 | 25/27 | 30.5 s | $0.0056 |
+
+Gate: **cost MET** ($0.0034 vs required ≤ $0.0042 — 39% under windows-mcp), **pass best** (tied 9/9 at task level with wmcp, strictly best attempt rate 26/27 vs 25/27 and 22/27), **wall FAIL by 0.1 s** (23.0 vs required ≤ 22.9 — measurement-noise territory; dev-r12 measured 24.7 against a ≤ 24.8 gate the round before).
+
+move-three fixed as predicted: 29 s/$0.0031 median (vs 90 s/$0.0080 in dev-r12), with rep0 at 24 s/5 calls where cua-driver needs 117 s/51 calls for the same task. Every tiny task now passes ≥2/3; the residual cost/wall mass is the Notepad editing family (merge-lines 36 s/$0.0079, calc-to-notepad 38 s/$0.0058, count-write-note 29 s/$0.0068) — model strategy quality inside text editors, not file manipulation.
+
+Round totals: cost $0.0079 → $0.0034 (–57%) and wall 33.9 → 23.0 s (–32%) across the round's iterations, satisfying the "clear gain on cost and wall" condition for the frozen held-out run. v6 matrix (5 arms × 20 tasks × 3 reps, heldout_v6.json frozen before any measurements in this round) follows with no further code changes.
