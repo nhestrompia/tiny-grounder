@@ -676,3 +676,29 @@ At attempt ~43 the VM's interactive session silently stopped executing scheduled
 3. **ctrl+click modifier drop.** pywinauto's pressed="ctrl" forwarding is unreliable; without the modifier each click *replaced* the selection, so only the last-clicked file survived the cut (probe ground truth: only sortie-gamma moved; alpha/beta untouched). CTRL is now held at the hardware keybd_event level across additive clicks. Post-fix end-to-end probe: all three files transferred, verified in-receipt and on disk.
 
 iter-E (deployed for dev-r12): composite move_files/copy_files ops (server-side select → cut/copy → enter destination subfolder → paste → verify against the destination listing, aborting before clipboard touch when sources are missing), batch receipt outcome-key preservation (selected/missing/verified/transferred/destination/no_progress/surface_switch), and the three probe fixes above. Smoke validation: move-three 27 s/6 calls (vs 71-104 s/42-53 calls in dev-r11), copy-create-two 25 s/5 calls (vs 44-135 s/28-53 calls).
+
+## dev-r12 measurement (round 13): iter-E (composite move_files/copy_files, receipt outcome preservation, foreground-lock fixes, scan correction), 3 arms × 9 dev tasks × 3 reps, 81/81 valid
+
+| arm | task pass | attempt pass | wall med | cost med |
+|---|---|---|---|---|
+| cua-driver | 9/9 | 23/27 | 39.3 s | $0.0183 |
+| tiny-grounder | 9/9 | 26/27 | 24.7 s | $0.0044 |
+| windows-mcp | 9/9 | 24/27 | 33.0 s | $0.0054 |
+
+Gate: **wall MET** (24.7 s vs required ≤ 24.8 — 25% under windows-mcp's 33.0), **pass tied-best** with the best attempt-level rate (26/27), **cost FAIL by $0.0004** ($0.0044 vs required ≤ $0.0040).
+
+tiny per-task medians: deep-rename 12 s/$0.0027, copy-two 16 s/$0.0028, code-rename 16 s/$0.0044, count-txt 21 s/$0.0038, copy-create-two 25 s/$0.0028 (was 66 s/$0.017 in dev-r11), count-write-note 25 s/$0.0068, merge-lines 26 s/$0.0065, calc-to-notepad 31 s/$0.0049 — and the one outlier: move-three 90 s/$0.0080 despite passing 3/3.
+
+### The move-three outlier, root-caused
+
+rep1 ran the ideal flow (new_folder + move_files → 5 calls, 26 s, $0.0025) but reps 0/2 needed 18-21 calls because each move_files moved exactly one file when the agent had pre-selected with select_files first. Live-probe reproduction: pre-select then transfer → only the last-clicked file moved. Mechanism: plain-clicking an already-selected row inside a multi-selection does not reset selection the way clicking an unselected row does (Explorer defers to mouse-up for drag support), so the click-accumulation sequence silently broke. Fixed with SelectionItemPattern.Select/AddToSelection — pure UIA, no mouse, no modifiers, no foreground dependence, immune to prior selection state — verified end-to-end on the exact failing sequence.
+
+iter-F (deployed for dev-r13): pattern-first multi-selection with ctrl+click fallback.
+
+### Cost trajectory across rounds
+
+| round | tiny cost med | best competitor | gate |
+|---|---|---|---|
+| dev-r9 | $0.0059 | wmcp $0.0078 | missed by $0.0001 |
+| dev-r11 | $0.0075 | wmcp $0.0065 | regression (composite thrash) |
+| dev-r12 | $0.0044 | wmcp $0.0054 | missed by $0.0004 |
