@@ -768,19 +768,22 @@
     },
     {
       "n": 45,
-      "id": "quicktime-open-pause",
-      "app": "QuickTime Player",
-      "goal": "In QuickTime Player, use the graphical Open panel to open lantern-choir.wav from ~/bench-scratch/macapps/quicktime-open, let playback start, and then pause it.",
+      "id": "stickies-copy-to-notes",
+      "app": "Stickies",
+      "apps": [
+        "Stickies",
+        "Notes"
+      ],
+      "goal": "Copy the entire content of the sticky note. In Notes, create a new note whose content is exactly that copied text, including the final period. Do not delete the sticky note.",
       "split": "held-out",
       "held_out": true,
-      "checker": "quicktime_media_paused",
+      "checker": "stickies_copied_to_notes",
       "timeout_seconds": 300,
       "max_calls": 50,
       "available": true,
-      "folder": "quicktime-open",
-      "filename": "lantern-choir.wav",
-      "toolkit": "Cocoa/AVFoundation",
-      "pattern": "native media UI and file-open panel"
+      "seed_text": "Brass comets tick behind the violet curtain.",
+      "toolkit": "Cocoa/AppKit and WebKit-backed text",
+      "pattern": "cross-app clipboard copy with exact punctuation"
     },
     {
       "n": 46,

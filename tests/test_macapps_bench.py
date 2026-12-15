@@ -1088,7 +1088,7 @@ def test_heldout_v2_tasks_have_harness_support() -> None:
         checker = task.raw["checker"]
         assert checker in source, f"{task.id}: checker {checker} missing from remote.py"
     referenced_apps = {task.app for task in v2}
-    assert "QuickTime Player" in referenced_apps
+    assert "Stickies" in referenced_apps
 
 
 def test_heldout_v2_ids_distinct_from_dev_and_v1() -> None:

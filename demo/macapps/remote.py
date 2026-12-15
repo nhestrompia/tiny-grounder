@@ -1302,65 +1302,6 @@ def csv_exact_rows(path: Path, rows: list[list[str]]) -> bool:
     return csv_rows(path) == [[str(cell) for cell in row] for row in rows]
 
 
-def quicktime_document_rows() -> list[tuple[str, str, float]]:
-    """(name, posix file, current time) for each open QuickTime Player document."""
-    proc = osascript('''
-tell application "QuickTime Player"
- if not running then return ""
- if (count of documents) is 0 then return ""
- set rows to ""
- repeat with docRef in documents
-  set docName to name of docRef
-  set docPath to ""
-  try
-   set docPath to POSIX path of (file of docRef as alias)
-  end try
-  set docTime to current time of docRef
-  set rows to rows & docName & tab & docPath & tab & docTime & linefeed
- end repeat
- return rows
-end tell''', timeout=10)
-    rows: list[tuple[str, str, float]] = []
-    if proc.returncode != 0:
-        return rows
-    for line in proc.stdout.splitlines():
-        parts = line.split("\t")
-        if len(parts) < 3:
-            continue
-        try:
-            rows.append((parts[0], parts[1], float(parts[2])))
-        except ValueError:
-            continue
-    return rows
-
-
-def quicktime_media_evidence(path: Path) -> dict:
-    target = str(path)
-    name = path.name
-    first = quicktime_document_rows()
-    time.sleep(1.1)
-    second = quicktime_document_rows()
-    evidence: dict = {"opened": False, "playing": False, "current_time": 0.0, "documents": len(second)}
-    for row_name, row_path, row_time in second:
-        if row_path.rstrip("/") != target and row_name != name:
-            continue
-        evidence["opened"] = True
-        prior = next((prior_row for prior_row in first if prior_row[0] == row_name), None)
-        if prior is not None and row_time > prior[2] + 0.05:
-            evidence["playing"] = True
-        evidence["current_time"] = row_time
-    return evidence
-
-
-def quicktime_media_evidence_after_pause(path: Path, timeout: float = 4.0) -> dict:
-    deadline = time.time() + timeout
-    evidence = quicktime_media_evidence(path)
-    while not (evidence.get("opened") and not evidence.get("playing") and evidence.get("current_time", 0.0) >= 1.0) and time.time() < deadline:
-        time.sleep(0.25)
-        evidence = quicktime_media_evidence(path)
-    return evidence
-
-
 def note_plaintexts_all() -> list[str]:
     proc = osascript('''
 tell application "Notes"
@@ -1375,7 +1316,7 @@ end tell''', timeout=15)
     if proc.returncode != 0:
         return []
     separator = chr(30)
-    return [chunk.strip("\n") for chunk in proc.stdout.split(separator) if chunk.strip()]
+    return [chunk.strip("\n").replace("\u2028", "\n").replace("\u2029", "\n") for chunk in proc.stdout.split(separator) if chunk.strip()]
 
 
 def notes_delete_containing(fragment: str) -> None:
@@ -1559,9 +1500,11 @@ def prepare_expanded(task: dict) -> bool:
         open_path(cover, 1.0)
         osascript('tell application "Finder" to set bounds of front window to {40, 40, 1240, 860}', timeout=5)
         time.sleep(0.4)
-    elif checker == "quicktime_media_paused":
-        write_wav_tone(scratch(task, folder, task["filename"]), seconds=600.0)
-        open_app("QuickTime Player", 1.4)
+    elif checker == "stickies_copied_to_notes":
+        stickies_seed_note(task["seed_text"])
+        notes_delete_containing(task["seed_text"].splitlines()[0])
+        note_delete_recently_deleted(task["seed_text"].splitlines()[0])
+        open_app("Stickies", 1.2)
     elif checker == "png_exported_copy":
         write_orientation_png(scratch(task, folder, task["filename"]), width=640, height=420)
         open_path(scratch(task, folder, task["filename"]), 1.2)
@@ -1707,9 +1650,9 @@ def verify_clean_expanded(task: dict) -> bool | None:
     if checker == "vlc_media_paused_occluded":
         target = scratch(task, folder, task["subfolder"], task["filename"])
         return target.is_file() and not vlc_open_file_evidence(target)["opened"]
-    if checker == "quicktime_media_paused":
-        target = scratch(task, folder, task["filename"])
-        return target.is_file() and not quicktime_media_evidence(target)["opened"]
+    if checker == "stickies_copied_to_notes":
+        plaintexts = [plaintext for _rtf, plaintext in stickies_plaintext_files() if plaintext.strip()]
+        return plaintexts == [task["seed_text"]] and task["seed_text"] not in note_plaintexts_all()
     if checker == "png_exported_copy":
         return scratch(task, folder, task["filename"]).is_file() and not scratch(task, folder, task["exported"]).exists()
     if checker == "notes_exact_replacement":
@@ -1969,11 +1912,13 @@ end tell''', timeout=15)
         details.update(evidence)
         ok = bool(evidence["opened"] and not evidence["playing"] and evidence.get("current_time", 0.0) >= 1.0)
         return ok, "VLC has the nested audio file loaded and paused after playback started" if ok else "nested audio file is not loaded and paused after playback in VLC", details
-    if checker == "quicktime_media_paused":
-        evidence = quicktime_media_evidence_after_pause(scratch(task, folder, task["filename"]))
-        details.update(evidence)
-        ok = bool(evidence["opened"] and not evidence["playing"] and evidence.get("current_time", 0.0) >= 1.0)
-        return ok, "QuickTime Player has the audio file loaded and paused after playback started" if ok else "audio file is not loaded and paused after playback in QuickTime Player", details
+    if checker == "stickies_copied_to_notes":
+        sticky_matches = stickies_exact_files_after_autosave(task["seed_text"])
+        plaintexts = note_plaintexts_all()
+        note_matches = [text for text in plaintexts if text == task["seed_text"]]
+        details.update(sticky_matches=len(sticky_matches), note_matches=len(note_matches), total_notes=len(plaintexts))
+        ok = len(sticky_matches) == 1 and len(note_matches) == 1
+        return ok, "sticky note kept and exactly one note holds the exact copied text" if ok else "exact copied note missing/duplicated or sticky note lost", details
     if checker == "png_exported_copy":
         original = scratch(task, folder, task["filename"])
         exported = scratch(task, folder, task["exported"])
