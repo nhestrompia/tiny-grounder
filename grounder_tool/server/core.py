@@ -1057,6 +1057,19 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             data["url_changed"] = True
         if before_page.title != page.title:
             data["title_changed"] = True
+        before_doc = str(getattr(before_page, "document", "") or "")
+        after_doc = str(getattr(page, "document", "") or "")
+        if before_doc and after_doc and before_doc != after_doc:
+            before_name = before_doc.rstrip("/").rsplit("/", 1)[-1]
+            after_name = after_doc.rstrip("/").rsplit("/", 1)[-1]
+            before_ext = before_name.rsplit(".", 1)[-1] if "." in before_name else ""
+            after_ext = after_name.rsplit(".", 1)[-1] if "." in after_name else ""
+            if before_ext != after_ext:
+                data["document_renamed"] = {
+                    "before": before_name,
+                    "after": after_name,
+                    "warning": "the action renamed the backing document's extension; when the task means the original document, rename it back (File > Rename or the title bar) and confirm keeping the original extension in the warning dialog",
+                }
         if before_meta.get("focus") != after_meta.get("focus"):
             data["focus_changed"] = True
             data["focus"] = after_meta.get("focus")

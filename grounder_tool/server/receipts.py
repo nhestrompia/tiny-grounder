@@ -910,6 +910,8 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
     """Add the state evidence desktop agents need, without changing the compact web receipt shape."""
     post = data.get("post_state") or {}
     _copy_desktop_document(out, post)
+    if isinstance(data.get("document_renamed"), dict):
+        out["document_renamed"] = data["document_renamed"]
     form = data.get("form") if isinstance(data.get("form"), list) else []
     readback = compact_desktop_readback(data.get("readback"))
     action = data.get("normalized_action") if isinstance(data.get("normalized_action"), dict) else data.get("action")
