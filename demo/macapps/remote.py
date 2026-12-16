@@ -421,7 +421,7 @@ tell application "Notes"
   end repeat
  end repeat
 end tell''', timeout=6)
-    except (subprocess.TimeoutExpired, RuntimeError):
+    except Exception:
         pass
 
 
