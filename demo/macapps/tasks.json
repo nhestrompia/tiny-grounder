@@ -1065,7 +1065,7 @@
    "n": 62,
    "id": "textedit-plain-replica",
    "app": "TextEdit",
-   "goal": "The open TextEdit document is rich text. Use the Format menu to convert it to plain text, keeping the sentence intact, and save the document.",
+   "goal": "The open TextEdit document is rich text. Use the Format menu to convert it to plain text, keeping the sentence intact and keeping the document at its original cedar-memo.rtf filename, and save the document.",
    "split": "dev",
    "held_out": false,
    "checker": "text_plain_exact",

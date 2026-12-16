@@ -1854,6 +1854,27 @@ func typeText(_ spec: ActionSpec, element: AXUIElement, app: AXUIElement, window
     let currentValue = valueString(element, kAXValueAttribute)
     let plan = textInputPlan(for: spec, currentValue: currentValue, element: element)
 
+    // Sandboxed open/save panels host their controls in a remote service process: the owning window
+    // reports a degenerate frame for them, click-to-focus validation cannot hit a 2x2 ghost frame,
+    // and pid-targeted events die in the wrong process. The panel's name field already owns keyboard
+    // focus, so type with HID-tap physical keys, which reach whatever process truly holds focus.
+    if let elementFrame = frame(element), elementFrame.count == 4, elementFrame[2] <= 4 || elementFrame[3] <= 4 {
+        let panelVerificationTimeout = controlTextVerificationTimeout(typedLength: plan.typed.count)
+        var panelTyped = keyboardTypePhysicalKeys(plan.typed, pid: pid, selectExisting: plan.selectExisting)
+            && waitForControlTextWithRefresh(element, desired: plan.desired, timeout: panelVerificationTimeout, window: window, targetFrame: nil, pid: pid)
+        if !panelTyped {
+            panelTyped = setControlTextWithAX(element, desired: plan.desired)
+        }
+        guard panelTyped else {
+            throw RequestError(message: "action_failed: the typed value did not persist in a fresh read after input", code: 6)
+        }
+        if spec.submit {
+            let suffix = try postSubmitKey(for: element, insideCollection: containerInfo.insideCollection, pid: pid)
+            return "physical+panel+verified" + suffix
+        }
+        return "physical+panel+verified"
+    }
+
     if entry == .clickControlThenKeyboard {
         var clickError: RequestError?
         for _ in 0..<2 {
