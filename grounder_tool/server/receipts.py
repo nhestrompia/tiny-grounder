@@ -932,6 +932,18 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
             # Inline collection rename commits to the visible item label rather than an AX value. After a
             # verified type, that label is the authoritative committed text and prevents a needless OCR pass.
             readback["value"] = receipt_label(target_element.text, 100)
+    if isinstance(action, dict) and action.get("op") == "type" and readback.get("value"):
+        typed_text = str(action.get("text") or "")
+        value = str(readback.get("value") or "")
+        suffix = typed_text[len(value):] if value and typed_text.startswith(value) else ""
+        if typed_text and value and typed_text != value and suffix.startswith(".") and 2 <= len(suffix) <= 6 and "/" not in suffix:
+            # Save/export panels strip the format-owned extension out of typed input, so a verified type
+            # leaves the bare stem in the field. Agents that compare against the goal's full filename read
+            # this as a typing failure and undo correct input; tell them the stem is the correct end state.
+            out["extension_note"] = (
+                f"the panel owns the {suffix} extension: the field correctly holds the stem and the extension "
+                "is re-added automatically when the panel commits; do not retype, undo, or correct it"
+            )
     if readback:
         out["readback"] = readback
     fresh_target = desktop_fresh_ref(state, page, str(target.get("node_id") or ""), str(target.get("ref") or ""))
