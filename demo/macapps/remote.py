@@ -391,60 +391,35 @@ end tell''', timeout=8, check=True)
 
 
 def notes_delete_all_except(keep_fragments: list[str]) -> None:
-    """Delete every note in every non-Recently-Deleted folder whose plaintext matches no keep fragment.
+    """Delete every note in every non-Recently-Deleted folder, then purge Recently Deleted.
 
     Matrices accumulate leftover notes from earlier rounds and dev iterations; an agent told to copy
     or replace "the note" then faces several near-identical candidates with no task-relevant way to
     tell them apart. Prepare runs before every attempt of every arm, so removing that clutter here is
-    symmetric environment hygiene rather than assistance to any one tool. Fragments are matched as
-    substrings so multi-line seeds survive Notes' plaintext normalisation.
+    symmetric environment hygiene rather than assistance to any one tool.
+
+    Every current caller passes an empty keep list: prepare seeds the task's own notes after this
+    reset. The keep_fragments parameter is retained for call-site compatibility. Deletion uses one
+    atomic `delete every note` per folder because deleting inside a `repeat with` iteration skips
+    every other note as indices shift under the loop.
     """
-    fragments = [fragment for fragment in keep_fragments if fragment]
-    if fragments:
-        conditions = " or ".join(f"plaintext of noteRef contains {quote_script(fragment)}" for fragment in fragments)
-        test = 'if not (' + conditions + ') then'
-    else:
-        test = 'if true then'
     script = (
         'tell application "Notes"\n'
         ' repeat with acct in accounts\n'
         '  repeat with folderRef in folders of acct\n'
-        '   if name of folderRef is not "Recently Deleted" then\n'
-        '    tell folderRef\n'
-        '     repeat with noteRef in (get notes)\n'
-        '      ' + test + '\n'
-        '       try\n'
-        '        delete noteRef\n'
-        '       end try\n'
-        '      end if\n'
-        '     end repeat\n'
-        '    end tell\n'
-        '   end if\n'
+        '   tell folderRef\n'
+        '    try\n'
+        '     delete every note\n'
+        '    end try\n'
+        '   end tell\n'
         '  end repeat\n'
         ' end repeat\n'
         'end tell'
     )
     osascript(script, timeout=40)
-    # Deletion moves notes to Recently Deleted rather than erasing them; empty that too so the
-    # clutter cannot leak back into plaintext scans or the visible list.
-    purge = (
-        'tell application "Notes"\n'
-        ' repeat with acct in accounts\n'
-        '  repeat with folderRef in folders of acct\n'
-        '   if name of folderRef is "Recently Deleted" then\n'
-        '    tell folderRef\n'
-        '     repeat with noteRef in (get notes)\n'
-        '      try\n'
-        '       delete noteRef\n'
-        '      end try\n'
-        '     end repeat\n'
-        '    end tell\n'
-        '   end if\n'
-        '  end repeat\n'
-        ' end repeat\n'
-        'end tell'
-    )
-    osascript(purge, timeout=40)
+    # Deletion moves notes to Recently Deleted rather than erasing them; deleting them again there
+    # erases them permanently so the clutter cannot leak back into plaintext scans or the visible list.
+    osascript(script, timeout=40)
 
 
 def note_create_exact(plaintext: str) -> None:
