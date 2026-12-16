@@ -8,7 +8,7 @@ from typing import Any, Iterable
 
 from grounder.records import Collection, Element, Page
 from grounder_tool.server.control_ops import semantic_operations
-from grounder_tool.server.desktop_file_panel import file_panel_next_call
+from grounder_tool.server.desktop_file_panel import file_panel_next_call, save_panel_rename_state
 from grounder_tool.server.refs import SurfaceState, identity_candidates, ref_for_element
 from grounder_tool.server.semantic import canonical_label
 
@@ -991,6 +991,17 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
     if inline_batch is None:
         inline_batch = desktop_uncommitted_submit_batch(data, page)
     file_panel_batch = file_panel_next_call(page, goal)
+    if file_panel_batch is None:
+        rename_state = save_panel_rename_state(page)
+        if rename_state is not None:
+            commit_button, _name_field = rename_state
+            commit_ref = ref_for_element(state, commit_button)
+            if commit_ref:
+                file_panel_batch = {
+                    "actions": [{"op": "click", "ref": commit_ref}],
+                    "reason": "the new name is already typed in the panel's name field; save panels stay open until their Save/Export button is clicked, so do not undo the correct typing",
+                    "then": "if macOS asks which extension to use, choose the button matching the typed name",
+                }
     if file_panel_batch is not None:
         # The copyable Go-to batch is the decision evidence in a file panel; full sidebar/column rows
         # only push it past the receipt budget, and v2 export attempts showed agents never reading it.

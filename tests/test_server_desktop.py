@@ -1451,6 +1451,41 @@ def test_save_panel_document_folder_derivation():
     assert batch2 is not None and "bench-scratch" in batch2["actions"][1]["text"]
 
 
+def test_save_panel_rename_state_detection():
+    from grounder.records import Cell, Collection, Element, Page, Row
+    from grounder_tool.server.desktop_file_panel import save_panel_rename_state
+
+    def panel(name_value, document):
+        return Page(
+            "p", "ax://textedit", "textedit", "Save As", [880, 448], [880, 448],
+            [
+                Element(0, "button", "Save", node_id="ax100", source="ax"),
+                Element(1, "button", "Cancel", node_id="ax101", source="ax"),
+                Element(2, "textbox", "Name:", node_id="ax102", value=name_value, source="ax"),
+            ],
+            collections=[
+                Collection("mac-1", "list", label="sidebar"),
+                Collection("mac-2", "list", rows=[Row("macapps@1", cells=[Cell("items", "macapps")])]),
+            ],
+            document=document,
+        )
+
+    document = "file:///Users/testtt/bench-scratch/macapps/textedit-plain/cedar-memo.txt"
+    # Extension-changing rename fires.
+    state = save_panel_rename_state(panel("cedar-memo.rtf", document))
+    assert state is not None and state[0].text == "Save"
+    # Stem-changing rename fires.
+    assert save_panel_rename_state(panel("walnut-memo", document)) is not None
+    # Untouched document name does not fire, whether the panel shows the full name or only the stem.
+    assert save_panel_rename_state(panel("cedar-memo.txt", document)) is None
+    assert save_panel_rename_state(panel("cedar-memo", document)) is None
+    # Bare stems never fire even when the panel hides the extension.
+    assert save_panel_rename_state(panel("cedar-memo ", document)) is None
+    # Open panels (no save commit) and missing documents never fire.
+    open_document = ""
+    assert save_panel_rename_state(panel("anything", open_document)) is None
+
+
 def test_desktop_file_panel_receipt_overrides_unactionable_row_readback():
     from grounder.records import Cell, Collection, Element, Page, Row
     from grounder_tool.server.receipts import enrich_desktop_act_receipt

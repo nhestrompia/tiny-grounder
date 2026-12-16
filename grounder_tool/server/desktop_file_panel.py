@@ -115,6 +115,51 @@ def save_panel_document_folder(page: Page, goal: str) -> str:
     return folder if folder.startswith("/") else ""
 
 
+def save_panel_rename_state(page: Page) -> tuple[Any, Any] | None:
+    """(commit button, name field) once a save/export panel's name field holds a user-changed name.
+
+    Conservative on purpose: the panel may display only the stem for the untouched document name,
+    so a bare stem mismatch is not enough. Fires when the stem itself changed or when the field
+    carries an explicit extension different from the backing document's own extension.
+    """
+    if not is_native_file_panel(page):
+        return None
+    commit = next(
+        (
+            element
+            for element in page.elements
+            if element.role == "button" and element.enabled and _canonical(element.text) in _SAVE_COMMIT_LABELS
+        ),
+        None,
+    )
+    if commit is None:
+        return None
+    document = str(page.document or "")
+    if not document.startswith("file://"):
+        return None
+    from urllib.parse import unquote, urlparse
+
+    doc_name = unquote(urlparse(document).path).rstrip("/").rsplit("/", 1)[-1]
+    if not doc_name:
+        return None
+    doc_stem, _, doc_ext = doc_name.partition(".")
+    name_field = next(
+        (element for element in page.elements if element.role in {"textbox", "searchbox"} and element.value),
+        None,
+    )
+    if name_field is None:
+        return None
+    typed = str(name_field.value).strip()
+    if not typed:
+        return None
+    typed_stem, _, typed_ext = typed.partition(".")
+    stem_changed = _canonical(typed_stem) != _canonical(doc_stem)
+    ext_changed = bool(typed_ext) and _canonical(typed_ext) != _canonical(doc_ext)
+    if not stem_changed and not ext_changed:
+        return None
+    return commit, name_field
+
+
 def file_panel_next_call(page: Page, goal: str) -> dict[str, Any] | None:
     """Copyable Go-to-path batch for a native file panel, or None when it is not useful."""
     path = goal_file_path(goal)
