@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
@@ -89,6 +90,22 @@ def write_results_jsonl(out: Path) -> None:
     (out / RESULTS_FILE).write_text("".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records), encoding="utf-8")
 
 
+QUOTA_ERROR = re.compile(r"weekly limit|usage limit|rate.?limit|hit your|out of extra usage|quota", re.IGNORECASE)
+
+
+def quota_exhausted(parsed: dict[str, Any], tool_call_count: int, stderr: str) -> bool:
+    """True when the agent never really ran because the account/rate quota was exhausted.
+
+    Bookkeeping-only detection, uniform across arms: an explicit usage/weekly/rate-limit message in the agent
+    error or stderr, or a run that consumed zero API tokens and made zero tool calls."""
+    if QUOTA_ERROR.search(str(parsed.get("agent_error") or "")):
+        return True
+    if QUOTA_ERROR.search(stderr or ""):
+        return True
+    tokens = int(parsed.get("input_tokens") or 0) + int(parsed.get("output_tokens") or 0)
+    return tokens == 0 and tool_call_count == 0
+
+
 def invalid_record(agent: Agent, arm: str, task: Any, repeat: int, reason: str, out: Path) -> dict[str, Any]:
     rid = f"{slug(agent.name)}__{slug(arm)}__{task.id}__{repeat}"
     record = {
@@ -108,7 +125,15 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
     logs = out / LOGS_DIR
     logs.mkdir(parents=True, exist_ok=True)
     if run_record_path(out, rid).exists():
-        return json.loads(run_record_path(out, rid).read_text(encoding="utf-8"))
+        existing = json.loads(run_record_path(out, rid).read_text(encoding="utf-8"))
+        if existing.get("invalid_reason") != "quota_exhausted":
+            return existing
+        # Quota-invalid attempts never ran; re-execute them, preserving the original record for provenance.
+        original = run_record_path(out, rid).with_suffix(".json.quota-original")
+        if not original.exists():
+            run_record_path(out, rid).rename(original)
+        else:
+            run_record_path(out, rid).unlink()
 
     if not gui_session_ready(vm):
         raise RuntimeError("the benchmark VM user has no active GUI session; log the VM user in before running or resuming the benchmark")
@@ -178,6 +203,10 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
         "cold_start_failure": ready_at is None, "server_log": server_log.name, "agent_log": f"{launch_id}.agent.jsonl",
         **parsed,
     }
+    if quota_exhausted(parsed, int(record.get("tool_calls") or 0), stderr):
+        record["valid"] = False
+        record["invalid_reason"] = "quota_exhausted"
+        record["success"] = False
     run_record_path(out, rid).write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
     write_results_jsonl(out)
     return record
@@ -255,6 +284,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[{index}/{len(schedule)}] {state} {arm}/{task_id}#{repeat} "
               f"wall={record.get('wall_seconds', 0)}s calls={record.get('tool_calls', 0)} "
               f"checker={record.get('checker_message') or record.get('invalid_reason', '')}")
+        if record.get("invalid_reason") == "quota_exhausted":
+            print(f"aborting matrix after attempt {index}/{len(schedule)}: quota_exhausted; "
+                  "rerun later to resume the remaining cells")
+            write_results_jsonl(out)
+            return 2
     write_results_jsonl(out)
     print(f"wrote {out / RESULTS_FILE}")
     return 1 if failures else 0

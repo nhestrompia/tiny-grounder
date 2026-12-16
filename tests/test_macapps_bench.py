@@ -1099,3 +1099,29 @@ def test_heldout_v2_ids_distinct_from_dev_and_v1() -> None:
     assert not dev_ids & v2_ids
     assert not v1_ids & v2_ids
     assert len(v1_ids) == 16
+
+
+def test_quota_exhausted_detection() -> None:
+    from demo.macapps.bench import quota_exhausted
+    # Explicit limit messages in the agent error or stderr.
+    assert quota_exhausted({"agent_error": "You've hit your weekly limit", "input_tokens": 5, "output_tokens": 5}, 3, "")
+    assert quota_exhausted({"agent_error": "", "input_tokens": 100, "output_tokens": 10}, 2, "You've hit your weekly limit · resets 2am")
+    assert quota_exhausted({"agent_error": "usage limit reached", "input_tokens": 1, "output_tokens": 1}, 1, "")
+    assert quota_exhausted({"agent_error": "rate limit exceeded", "input_tokens": 1, "output_tokens": 1}, 1, "")
+    # Zero API tokens with zero tool calls: the agent never ran (synthetic stop).
+    assert quota_exhausted({"agent_error": "", "input_tokens": 0, "output_tokens": 0}, 0, "")
+    # Genuine runs are not flagged.
+    assert not quota_exhausted({"agent_error": "", "input_tokens": 0, "output_tokens": 0}, 3, "")
+    assert not quota_exhausted({"agent_error": "", "input_tokens": 5000, "output_tokens": 200}, 0, "")
+    assert not quota_exhausted({"agent_error": "some other crash", "input_tokens": 0, "output_tokens": 0}, 2, "")
+
+
+def test_quota_original_suffix_preserves_provenance(tmp_path) -> None:
+    target = tmp_path / "run.json"
+    target.write_text("{}")
+    original = target.with_suffix(".json.quota-original")
+    assert original.name == "run.json.quota-original"
+    target.rename(original)
+    assert original.exists() and not target.exists()
+    # results glob must not pick provenance files back up
+    assert [p.name for p in tmp_path.glob("*.json")] == []
