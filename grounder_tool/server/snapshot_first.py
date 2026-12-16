@@ -245,8 +245,15 @@ class SnapshotOperationsMixin:
                 if now - empty_since >= 2.0:
                     return latest
             return latest
+        pre_open_fingerprint = state.fingerprint
         latest = self._extract(state)
         last_fingerprint = fingerprint_page(latest)
+        if pre_open_fingerprint and last_fingerprint == pre_open_fingerprint:
+            # Re-opening a surface this server already observed, and activation changed nothing: the
+            # content is definitionally settled, so the re-read loop below would only spend 0.25s+ and
+            # one more full extraction confirming it. Focus switches between already-running desktop
+            # apps take this path; cold launches have no prior fingerprint and settle normally.
+            return latest
         started = time.monotonic()
 
         def stable() -> Any | None:
