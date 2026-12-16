@@ -1060,6 +1060,23 @@
    "exported": "copper-copy.png",
    "toolkit": "Cocoa/AppKit",
    "pattern": "export/save-as panel with format and filename"
+  },
+  {
+   "n": 62,
+   "id": "textedit-plain-replica",
+   "app": "TextEdit",
+   "goal": "The open TextEdit document is rich text. Use the Format menu to convert it to plain text, keeping the sentence intact, and save the document.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "text_plain_exact",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "folder": "textedit-plain-replica",
+   "filename": "cedar-memo.rtf",
+   "seed_text": "The cedar inventory counts nine resin boxes.",
+   "toolkit": "Cocoa/AppKit",
+   "pattern": "format conversion menu command plus save confirmation"
   }
  ]
 }
