@@ -35,14 +35,14 @@ def block_unmocked_macos_osascript(monkeypatch):
 
 def test_task_loading_split_and_unavailable() -> None:
     tasks = load_tasks()
-    assert len(tasks) == 80
-    assert [task.n for task in tasks] == list(range(1, 81))
+    assert len(tasks) == 97
+    assert [task.n for task in tasks] == list(range(1, 98))
     assert sum(task.split == "dev" for task in tasks) == 31
-    assert sum(task.split == "held-out" for task in tasks) == 49
+    assert sum(task.split == "held-out" for task in tasks) == 66
     new_tasks = tasks[18:]
-    assert len(new_tasks) == 62
+    assert len(new_tasks) == 79
     assert sum(task.split == "dev" for task in new_tasks) == 19
-    assert sum(task.split == "held-out" for task in new_tasks) == 43
+    assert sum(task.split == "held-out" for task in new_tasks) == 60
     assert all(task.raw.get("toolkit") and task.raw.get("pattern") for task in tasks)
     assert [task.id for task in tasks if not task.available] == ["numbers-table-csv"]
     assert tasks[11].skip_reason
