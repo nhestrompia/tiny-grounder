@@ -185,10 +185,19 @@ func findApp(_ opts: Options) throws -> (pid: pid_t, name: String) {
     let matches = NSWorkspace.shared.runningApplications.filter {
         $0.localizedName?.lowercased() == name || $0.bundleIdentifier?.lowercased() == name
     }
-    guard let app = matches.first(where: { $0.activationPolicy == .regular }) ?? matches.first else {
-        throw RequestError(message: "no running app named '\(opts.appName!)'", code: 3)
+    if let app = matches.first(where: { $0.activationPolicy == .regular }) ?? matches.first {
+        return (app.processIdentifier, app.localizedName ?? "")
     }
-    return (app.processIdentifier, app.localizedName ?? "")
+    // A long-lived helper process never pumps its main runloop, so NSWorkspace's application list
+    // goes stale within seconds of spawn and cold-launched apps stay invisible to it for a long time.
+    // The window server is authoritative and always current: resolve the owner pid of any on-screen
+    // window whose owner name matches before declaring the app absent.
+    let windowMatch = onScreenWindows().first { $0.owner.lowercased() == name && $0.layer == 0 }
+        ?? onScreenWindows().first { $0.owner.lowercased() == name }
+    if let windowMatch {
+        return (windowMatch.pid, windowMatch.owner)
+    }
+    throw RequestError(message: "no running app named '\(opts.appName!)'", code: 3)
 }
 
 // MARK: attribute access

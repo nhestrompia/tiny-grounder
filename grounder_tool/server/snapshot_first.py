@@ -263,7 +263,11 @@ class SnapshotOperationsMixin:
                 return None
             latest = self._extract(state)
             fingerprint = fingerprint_page(latest)
-            ready = bool(len(latest.elements) >= 5 or latest.collections) and fingerprint == last_fingerprint and elapsed >= 0.25
+            # The content floor is one element, not five: tiny utility windows (a bare sticky note
+            # is close/zoom/collapse plus one text area) never reach five, so their opens always
+            # burned the full cap even though the tree was stable from the start. Fingerprint
+            # equality across two extractions is the real settling signal.
+            ready = bool(len(latest.elements) >= 1 or latest.collections) and fingerprint == last_fingerprint and elapsed >= 0.25
             last_fingerprint = fingerprint
             return latest if ready else None
 
