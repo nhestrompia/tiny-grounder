@@ -1286,7 +1286,7 @@ func keyEvents(for chord: String) -> (down: CGEvent, up: CGEvent)? {
 func postKey(_ chord: String, to pid: pid_t) -> Bool {
     guard let events = keyEvents(for: chord) else { return false }
     events.down.post(tap: .cghidEventTap)
-    Thread.sleep(forTimeInterval: 0.01)
+    Thread.sleep(forTimeInterval: 0.005)
     events.up.post(tap: .cghidEventTap)
     return true
 }
@@ -1303,24 +1303,39 @@ func keyboardTypePhysicalKeys(_ desired: String, pid: pid_t, selectExisting: Boo
     if selectExisting, !postKey("command+a", to: pid) { return false }
     for character in desired {
         guard let chord = keyChordForCharacter(character), postKey(chord, to: pid) else { return false }
-        Thread.sleep(forTimeInterval: 0.004)
+        Thread.sleep(forTimeInterval: 0.002)
     }
     return true
 }
 
 func postUnicodeText(_ text: String, to pid: pid_t) {
+    // One keyboard event carries a multi-character Unicode string, so type in chunks of whole
+    // characters instead of one event pair per character. Verification after input is what proves
+    // delivery; a chunk an application drops or reorders fails that exact-match read and the caller
+    // falls back to physical keys, so chunking never trades correctness for speed.
     let source = CGEventSource(stateID: .hidSystemState)
-    for character in text {
-        let units = Array(String(character).utf16)
+    let characters = Array(text)
+    let chunkSize = 20
+    var index = 0
+    while index < characters.count {
+        let end = min(index + chunkSize, characters.count)
+        let units = Array(String(characters[index..<end]).utf16)
         guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else { continue }
+              let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else {
+            index = end
+            continue
+        }
         units.withUnsafeBufferPointer { buffer in
             down.keyboardSetUnicodeString(stringLength: units.count, unicodeString: buffer.baseAddress)
             up.keyboardSetUnicodeString(stringLength: units.count, unicodeString: buffer.baseAddress)
         }
         down.postToPid(pid)
-        Thread.sleep(forTimeInterval: 0.005)
+        Thread.sleep(forTimeInterval: 0.002)
         up.postToPid(pid)
+        index = end
+        if index < characters.count {
+            Thread.sleep(forTimeInterval: 0.004)
+        }
     }
 }
 
@@ -1410,7 +1425,7 @@ func waitForControlText(_ element: AXUIElement, desired: String, timeout: TimeIn
     var firstMatch: Date?
     while Date() < deadline {
         if displayedText(element) == desired {
-            if let firstMatch, Date().timeIntervalSince(firstMatch) >= 0.15 { return true }
+            if let firstMatch, Date().timeIntervalSince(firstMatch) >= 0.08 { return true }
             if firstMatch == nil { firstMatch = Date() }
         } else {
             firstMatch = nil
@@ -1489,7 +1504,7 @@ func waitForControlTextWithRefresh(_ element: AXUIElement, desired: String, time
             nextRefreshSearch = Date().addingTimeInterval(0.12)
         }
         if matched {
-            if let firstMatch, Date().timeIntervalSince(firstMatch) >= 0.15 { return true }
+            if let firstMatch, Date().timeIntervalSince(firstMatch) >= 0.08 { return true }
             if firstMatch == nil { firstMatch = Date() }
         } else {
             firstMatch = nil
@@ -1533,7 +1548,7 @@ func waitForPersistedInlineText(_ target: AXUIElement, container: AXUIElement?, 
     var firstMatch: Date?
     while Date() < deadline {
         if persistedInlineTextVisible(target, container: container, desired: desired, root: root) {
-            if let firstMatch, Date().timeIntervalSince(firstMatch) >= 0.15 { return true }
+            if let firstMatch, Date().timeIntervalSince(firstMatch) >= 0.08 { return true }
             if firstMatch == nil { firstMatch = Date() }
         } else {
             firstMatch = nil

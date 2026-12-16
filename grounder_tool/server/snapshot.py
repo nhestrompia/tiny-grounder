@@ -216,8 +216,28 @@ def collection_row_previews(
             continue
         row = _sample_row(state, page, collection, fields, index, preserve_display_text=True)
         if row is not None:
-            rows.append(row)
-    return rows
+            rows.append((index, row))
+    # Near-identical sibling rows (duplicate notes, repeated filenames, cloned events) are
+    # indistinguishable by text alone; the extraction order is the visible top-to-bottom order,
+    # so annotate exact duplicates with their ordinal position. Without this an agent told to act
+    # on "the note" cannot tell which candidate the task means and picks one at random.
+    text_counts: dict[str, int] = {}
+    for _index, row in rows:
+        key = json.dumps({k: v for k, v in row.items() if k not in {"ref", "row", "position"}}, sort_keys=True, default=str)
+        text_counts[key] = text_counts.get(key, 0) + 1
+    if any(total > 1 for total in text_counts.values()):
+        seen: dict[str, int] = {}
+        out_rows = []
+        for index, row in rows:
+            key = json.dumps({k: v for k, v in row.items() if k not in {"ref", "row", "position"}}, sort_keys=True, default=str)
+            total = text_counts[key]
+            if total > 1:
+                seen[key] = seen.get(key, 0) + 1
+                row = dict(row)
+                row["position"] = f"{seen[key]} of {total} identical rows, in top-to-bottom order"
+            out_rows.append(row)
+        return out_rows
+    return [row for _index, row in rows]
 
 
 def collection_snapshot(state: SurfaceState, page: Page, collection: Collection, semantic_name: str) -> dict[str, Any]:

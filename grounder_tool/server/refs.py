@@ -214,6 +214,18 @@ def same_element_identity(stale: Element, current: Element) -> bool:
         return False
     if stale.role not in VALUE_VISIBLE_ROLES and stale.text != current.text:
         return False
+    if stale.role in VALUE_VISIBLE_ROLES and stale.text and current.text:
+        # Editable text is excluded from strict identity because interaction changes it, but the kind of
+        # content is still identity evidence: a one-line filename field never rebinds to a multi-line
+        # document body. Without this guard a dead save-panel ref can rebind into the document editor and
+        # a replace-type rewrites the whole document instead of failing stale.
+        stale_lines = "\n" in stale.text or "\r" in stale.text
+        current_lines = "\n" in current.text or "\r" in current.text
+        if stale_lines != current_lines:
+            return False
+        shorter, longer = sorted((len(stale.text), len(current.text)))
+        if shorter < 40 and longer > max(120, shorter * 4):
+            return False
     if stale.group or current.group:
         return stale.group == current.group
     return True

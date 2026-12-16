@@ -390,6 +390,63 @@ tell application "Notes"
 end tell''', timeout=8, check=True)
 
 
+def notes_delete_all_except(keep_fragments: list[str]) -> None:
+    """Delete every note in every non-Recently-Deleted folder whose plaintext matches no keep fragment.
+
+    Matrices accumulate leftover notes from earlier rounds and dev iterations; an agent told to copy
+    or replace "the note" then faces several near-identical candidates with no task-relevant way to
+    tell them apart. Prepare runs before every attempt of every arm, so removing that clutter here is
+    symmetric environment hygiene rather than assistance to any one tool. Fragments are matched as
+    substrings so multi-line seeds survive Notes' plaintext normalisation.
+    """
+    fragments = [fragment for fragment in keep_fragments if fragment]
+    if fragments:
+        conditions = " or ".join(f"plaintext of noteRef contains {quote_script(fragment)}" for fragment in fragments)
+        test = 'if not (' + conditions + ') then'
+    else:
+        test = 'if true then'
+    script = (
+        'tell application "Notes"\n'
+        ' repeat with acct in accounts\n'
+        '  repeat with folderRef in folders of acct\n'
+        '   if name of folderRef is not "Recently Deleted" then\n'
+        '    tell folderRef\n'
+        '     repeat with noteRef in (get notes)\n'
+        '      ' + test + '\n'
+        '       try\n'
+        '        delete noteRef\n'
+        '       end try\n'
+        '      end if\n'
+        '     end repeat\n'
+        '    end tell\n'
+        '   end if\n'
+        '  end repeat\n'
+        ' end repeat\n'
+        'end tell'
+    )
+    osascript(script, timeout=40)
+    # Deletion moves notes to Recently Deleted rather than erasing them; empty that too so the
+    # clutter cannot leak back into plaintext scans or the visible list.
+    purge = (
+        'tell application "Notes"\n'
+        ' repeat with acct in accounts\n'
+        '  repeat with folderRef in folders of acct\n'
+        '   if name of folderRef is "Recently Deleted" then\n'
+        '    tell folderRef\n'
+        '     repeat with noteRef in (get notes)\n'
+        '      try\n'
+        '       delete noteRef\n'
+        '      end try\n'
+        '     end repeat\n'
+        '    end tell\n'
+        '   end if\n'
+        '  end repeat\n'
+        ' end repeat\n'
+        'end tell'
+    )
+    osascript(purge, timeout=40)
+
+
 def note_create_exact(plaintext: str) -> None:
     """Create a note whose entire plaintext is exactly the given text, with no separate title line."""
     lines = [html.escape(line) or "<br>" for line in plaintext.splitlines()]
@@ -1470,6 +1527,7 @@ def prepare_expanded(task: dict) -> bool:
         (HOME / "Library/FontCollections" / (task["collection"] + ".collection")).unlink(missing_ok=True)
         open_app("Font Book", 1.2)
     elif checker == "notes_folder_note":
+        notes_delete_all_except([])
         note_folder_delete(task["folder_name"])
         note_folder_delete_recently_deleted(task["folder_name"])
         note_delete_recently_deleted(task["note"])
@@ -1578,12 +1636,14 @@ def prepare_expanded(task: dict) -> bool:
         osascript('tell application "Finder" to set bounds of front window to {40, 40, 1240, 860}', timeout=5)
         time.sleep(0.4)
     elif checker == "stickies_copied_to_notes":
+        notes_delete_all_except([])
         stickies_seed_note(task["seed_text"])
         notes_delete_containing(task["seed_text"].splitlines()[0])
         note_delete_recently_deleted(task["seed_text"].splitlines()[0])
         open_app("Stickies", 1.2)
     elif checker == "notes_copied_to_stickies":
         stickies_clear_all_notes()
+        notes_delete_all_except([])
         notes_delete_containing(task["seed_text"].splitlines()[0])
         note_delete_recently_deleted(task["seed_text"].splitlines()[0])
         note_create_exact(task["seed_text"])
@@ -1594,6 +1654,7 @@ def prepare_expanded(task: dict) -> bool:
         write_orientation_png(scratch(task, folder, task["filename"]), width=640, height=420)
         open_path(scratch(task, folder, task["filename"]), 1.2)
     elif checker == "notes_exact_replacement":
+        notes_delete_all_except([])
         notes_delete_containing(task["seed"].splitlines()[0])
         notes_delete_containing(task["text"].splitlines()[0])
         note_delete_recently_deleted(task["text"].splitlines()[0])
