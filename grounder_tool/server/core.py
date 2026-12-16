@@ -1578,6 +1578,22 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             "steps": slim_steps,
             "record_diff": final_diff,
         }
+        # Flail governor for the batch path: single actions track change-free repetition in
+        # _act_receipt, but agents batch nearly everything, and a batch whose end-state matches
+        # its start state is the same stuck signal. Count consecutive change-free batches per
+        # surface and escalate exactly once per threshold crossing.
+        if pinned_surface and steps and not any("error" in step for step in steps):
+            batch_changed = bool(final_diff and final_diff.get("changed"))
+            if batch_changed:
+                self._surface_stuck.pop(pinned_surface, None)
+            elif final_diff is not None:
+                stuck = self._surface_stuck.get(pinned_surface, 0) + 1
+                self._surface_stuck[pinned_surface] = stuck
+                if stuck >= 3:
+                    data["no_progress"] = {
+                        "count": stuck,
+                        "warning": f"{stuck} consecutive batches on this surface produced no visible state change. The surface is not responding to the input methods tried so far — change strategy fundamentally or declare the task blocked instead of retrying.",
+                    }
         if stopped_at is not None:
             data["stopped_at"] = stopped_at
         if not diff_complete:

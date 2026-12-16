@@ -1151,3 +1151,31 @@ def test_read_rows_remembered_source_never_shadows_visible_collection_match(web_
     assert "error" not in rows, rows
     assert "source_url" not in rows["data"]
     assert rows["data"]["rows"] == [["One"]]
+
+
+def test_desktop_post_state_reports_stateful_controls():
+    from grounder.records import Element, Page
+    from grounder_tool.server.snapshot import desktop_post_state
+
+    page = Page(
+        page_id="p", url="uia-1", site="fixture", title="Preferences", viewport=[800, 600], doc_size=[800, 600], elements=[
+            Element(id=1, role="checkbox", text="Show playlist tree", checked=True),
+            Element(id=2, role="checkbox", text="Start in fullscreen", checked=False),
+            Element(id=3, role="combobox", text="Output module", selected_option="DirectX audio"),
+            Element(id=4, role="edit", text="", value="C:\\out", context="Destination folder"),
+            Element(id=5, role="treeitem", text="Interface", expanded=True),
+            Element(id=6, role="pushbutton", text="Save"),
+        ], collections=[],
+    )
+    state = SurfaceState("uia-1", "uia", "desktop.window")
+    commit_page(state, page)
+    out = desktop_post_state(state, page)
+    controls = out.get("controls") or []
+    flat = json.dumps(controls)
+    assert any(c.get("label") == "Show playlist tree" and c.get("checked") is True for c in controls), flat
+    assert any(c.get("label") == "Start in fullscreen" and c.get("checked") is False for c in controls), flat
+    assert any(c.get("option") == "DirectX audio" for c in controls), flat
+    assert any(c.get("value") == "C:\\out" for c in controls), flat
+    assert any(c.get("label") == "Interface" and c.get("expanded") is True for c in controls), flat
+    # stateless pushbuttons never appear
+    assert not any(c.get("label") == "Save" for c in controls), flat

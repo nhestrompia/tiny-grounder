@@ -343,6 +343,28 @@ def desktop_post_state(state: SurfaceState, page: Page, *, max_rows: int = 15) -
             break
     if collections_out:
         out["collections"] = collections_out
+
+    # Stateful controls are what settings/preference/dialog acts mutate: an agent that cannot see
+    # whether the checkbox it just toggled is now checked verifies by screenshot, which costs a full
+    # model turn plus permanent image tokens. Report them compactly, highest-signal states first.
+    controls: list[dict[str, Any]] = []
+    for el in page.elements:
+        if len(controls) >= 12:
+            break
+        label = (el.text or el.context or "").strip()[:60] or el.role
+        entry: dict[str, Any] | None = None
+        if el.checked is not None:
+            entry = {"label": label, "checked": el.checked}
+        elif el.selected_option:
+            entry = {"label": label, "option": el.selected_option[:60]}
+        elif el.expanded is not None and el.role in {"treeitem", "tree", "outlineitem"}:
+            entry = {"label": label, "expanded": el.expanded}
+        elif el.value and el.role in {"edit", "document", "textarea", "combobox"}:
+            entry = {"label": label, "value": str(el.value)[:80]}
+        if entry is not None and entry not in controls:
+            controls.append(entry)
+    if controls:
+        out["controls"] = controls
     return out
 
 
