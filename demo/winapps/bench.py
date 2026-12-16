@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -81,6 +82,22 @@ def write_results_jsonl(out: Path) -> None:
     (out / RESULTS_FILE).write_text("".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records), encoding="utf-8")
 
 
+QUOTA_ERROR_PATTERN = re.compile(r"weekly limit|usage limit|rate.?limit|quota|out of (api )?(credit|tokens)|credit balance", re.I)
+
+
+def quota_exhausted(record: dict[str, Any]) -> bool:
+    """True when the attempt never really ran because the agent API refused service.
+
+    Two independent signals, either sufficient: the agent error text names a usage/weekly/rate
+    limit, or the attempt consumed zero API input tokens and made zero tool calls (a real attempt
+    always burns tokens, even a confused one). Quota failures are environmental, symmetric across
+    arms, and must never count as valid measurements."""
+    error = str(record.get("agent_error") or "")
+    if QUOTA_ERROR_PATTERN.search(error):
+        return True
+    return not record.get("input_tokens") and not record.get("tool_calls")
+
+
 def invalid_record(agent: Agent, arm: str, task: Any, repeat: int, reason: str, out: Path) -> dict[str, Any]:
     rid = f"{slug(agent.name)}__{slug(arm)}__{task.id}__{repeat}"
     record = {
@@ -91,6 +108,10 @@ def invalid_record(agent: Agent, arm: str, task: Any, repeat: int, reason: str, 
         "input_tokens": 0, "output_tokens": 0, "cost_usd": None, "timed_out": False,
     }
     run_record_path(out, rid).parent.mkdir(parents=True, exist_ok=True)
+    if quota_exhausted(record):
+        record["valid"] = False
+        record["invalid_reason"] = "quota_exhausted"
+        record["success"] = False
     run_record_path(out, rid).write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
     write_results_jsonl(out)
     return record
@@ -261,6 +282,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[{index}/{len(schedule)}] {state} {arm}/{task_id}#{repeat} "
               f"wall={record.get('wall_seconds', 0)}s calls={record.get('tool_calls', 0)} "
               f"checker={record.get('checker_message') or record.get('invalid_reason', '')}", flush=True)
+        if record.get("invalid_reason") == "quota_exhausted":
+            # Burning the remaining schedule against a dead API quota only manufactures invalid
+            # cells to rerun later; stop immediately so the runner can wait for the reset instead.
+            print("aborting matrix: agent API quota exhausted; rerun after the limit resets", flush=True)
+            write_results_jsonl(out)
+            return 2
     write_results_jsonl(out)
     print(f"wrote {out / RESULTS_FILE}")
     return 1 if failures else 0

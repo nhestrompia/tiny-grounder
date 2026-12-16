@@ -274,3 +274,23 @@ def test_reset_edge_favorite_removes_only_matching_url(tmp_path, monkeypatch) ->
     children = data["roots"]["bookmark_bar"]["children"]
     assert [child.get("name") for child in children] == ["Keep Me", "Nested"]
     assert children[1]["children"] == []
+
+
+def test_quota_exhausted_detection() -> None:
+    from demo.winapps.bench import quota_exhausted
+
+    # weekly/usage/rate limit error text, regardless of token counters
+    for error in (
+        "You've hit your weekly limit · resets 2am (Europe/Athens)",
+        "usage limit reached",
+        "Rate limit exceeded",
+        "out of API credits",
+    ):
+        assert quota_exhausted({"agent_error": error, "input_tokens": 5000, "tool_calls": 3}), error
+    # zero tokens with zero tool calls means the attempt never ran, even without error text
+    assert quota_exhausted({"agent_error": "", "input_tokens": 0, "tool_calls": 0})
+    # genuine attempts are never quota-invalid, even failed ones
+    assert not quota_exhausted({"agent_error": "", "input_tokens": 20000, "tool_calls": 14})
+    assert not quota_exhausted({"agent_error": "some other failure", "input_tokens": 20000, "tool_calls": 14})
+    assert not quota_exhausted({"agent_error": "", "input_tokens": 0, "tool_calls": 5})
+    assert not quota_exhausted({"agent_error": "", "input_tokens": 8000, "tool_calls": 0})
