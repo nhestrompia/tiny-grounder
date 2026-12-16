@@ -1634,6 +1634,11 @@ def prepare_expanded(task: dict) -> bool:
         open_app("Notes", 1.2)
         notes_show_note_containing(task["seed_text"].splitlines()[0])
     elif checker == "png_exported_copy":
+        # Stray copies of the export name at the scratch root are cross-attempt contamination: one
+        # misdirected export makes later attempts hit replace prompts and wrong-folder defaults the
+        # first attempt never saw. The per-task folder is already rebuilt fresh; the root is not.
+        if task.get("exported"):
+            (scratch_root() / str(task["exported"])).unlink(missing_ok=True)
         write_orientation_png(scratch(task, folder, task["filename"]), width=640, height=420)
         open_path(scratch(task, folder, task["filename"]), 1.2)
     elif checker == "notes_exact_replacement":
