@@ -1493,3 +1493,36 @@ def test_desktop_apps_empty_for_fixture_without_lister():
     assert adapter.desktop_apps() == []
     core = GrounderCore(adapter)
     core.close()
+
+
+def test_list_running_gui_apps_parses_system_events_output(monkeypatch):
+    from grounder_tool.server import ax as ax_module
+
+    sample = ("Contacts\x1e\x1fContacts\x1dMaps\x1e\x1fMaps\x1d"
+              "Notes\x1e\x1fAll on My Mac – 39 notes\x1d"
+              "Stickies\x1e\x1fBrass comets tick behind the violet curtain.\x1d"
+              "Finder\x1e\x1d")
+
+    class FakeProc:
+        returncode = 0
+        stdout = sample
+        stderr = ""
+
+    monkeypatch.setattr(ax_module.subprocess, "run", lambda *args, **kwargs: FakeProc())
+    apps = ax_module.list_running_gui_apps()
+    assert [entry["app"] for entry in apps] == ["Contacts", "Maps", "Notes", "Stickies", "Finder"]
+    assert apps[2]["windows"] == ["All on My Mac – 39 notes"]
+    assert apps[3]["windows"] == ["Brass comets tick behind the violet curtain."]
+    assert apps[4]["windows"] == []
+
+
+def test_list_running_gui_apps_fails_soft(monkeypatch):
+    from grounder_tool.server import ax as ax_module
+
+    class FakeProc:
+        returncode = 1
+        stdout = ""
+        stderr = "not authorized"
+
+    monkeypatch.setattr(ax_module.subprocess, "run", lambda *args, **kwargs: FakeProc())
+    assert ax_module.list_running_gui_apps() == []

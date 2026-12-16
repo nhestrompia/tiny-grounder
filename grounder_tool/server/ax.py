@@ -80,19 +80,19 @@ def mac_activate_command(app: str) -> list[str]:
 
 _RUNNING_APPS_SCRIPT = '''
 tell application "System Events"
-	set rows to ""
+	set outText to ""
 	repeat with p in (every process whose background only is false)
 		set appName to name of p
-		set titles to ""
+		set titleText to ""
 		try
-			set names to name of every window of p
-			repeat with t in names
-				if t is not "" then set titles to titles & (character id 31) & t
+			set winTitles to name of every window of p
+			repeat with t in winTitles
+				if t is not "" then set titleText to titleText & (character id 31) & t
 			end repeat
 		end try
-		set rows to rows & appName & (character id 30) & titles & (character id 29)
+		set outText to outText & appName & (character id 30) & titleText & (character id 29)
 	end repeat
-	return rows
+	return outText
 end tell'''
 
 
