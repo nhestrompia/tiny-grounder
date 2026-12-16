@@ -402,6 +402,29 @@ tell application "Notes"
 end tell''', timeout=8, check=True)
 
 
+def notes_show_default_folder() -> None:
+    """Rest the Notes sidebar on the canonical "Notes" folder.
+
+    Leftover v1 clutter folders otherwise stay selected across attempts, and freshly pasted or
+    created notes land in whichever folder happens to be resting — invisible to agents and far
+    from the seeded notes they are meant to work with.
+    """
+    try:
+        osascript('''
+tell application "Notes"
+ repeat with acct in accounts
+  repeat with folderRef in folders of acct
+   if name of folderRef is "Notes" then
+    show folderRef
+    return "ok"
+   end if
+  end repeat
+ end repeat
+end tell''', timeout=6)
+    except (subprocess.TimeoutExpired, RuntimeError):
+        pass
+
+
 def note_plaintext(name: str) -> str:
     proc = osascript(f'''
 tell application "Notes"
@@ -1315,15 +1338,21 @@ def csv_exact_rows(path: Path, rows: list[list[str]]) -> bool:
 
 
 def note_plaintexts_all() -> list[str]:
+    # Scan every folder except Recently Deleted: a note the user can see in any live folder counts
+    # as existing, regardless of which folder the sidebar happened to be resting on.
     proc = osascript('''
 tell application "Notes"
- tell folder "Notes"
-  set out to ""
-  repeat with noteRef in notes
-   set out to out & (plaintext of noteRef) & (character id 30)
+ set out to ""
+ repeat with acct in accounts
+  repeat with folderRef in folders of acct
+   if name of folderRef is not "Recently Deleted" then
+    repeat with noteRef in notes of folderRef
+     set out to out & (plaintext of noteRef) & (character id 30)
+    end repeat
+   end if
   end repeat
-  return out
- end tell
+ end repeat
+ return out
 end tell''', timeout=15)
     if proc.returncode != 0:
         return []
@@ -1334,13 +1363,19 @@ end tell''', timeout=15)
 def notes_delete_containing(fragment: str) -> None:
     osascript(f'''
 tell application "Notes"
- tell folder "Notes"
-  repeat 20 times
-   set matches to notes whose plaintext contains {quote_script(fragment)}
-   if (count of matches) is 0 then exit repeat
-   delete item 1 of matches
+ repeat with acct in accounts
+  repeat with folderRef in folders of acct
+   if name of folderRef is not "Recently Deleted" then
+    tell folderRef
+     repeat 20 times
+      set matches to notes whose plaintext contains {quote_script(fragment)}
+      if (count of matches) is 0 then exit repeat
+      delete item 1 of matches
+     end repeat
+    end tell
+   end if
   end repeat
- end tell
+ end repeat
 end tell''', timeout=15)
 
 
@@ -1410,6 +1445,7 @@ def prepare_expanded(task: dict) -> bool:
         note_folder_delete_recently_deleted(task["folder_name"])
         note_delete_recently_deleted(task["note"])
         open_app("Notes", 1.2)
+        notes_show_default_folder()
     elif checker == "reminder_note_priority":
         reminder_reset(task["list"])
         reminder_delete_everywhere(task["reminder"])
@@ -1524,6 +1560,7 @@ def prepare_expanded(task: dict) -> bool:
         note_create_exact(task["seed_text"])
         open_app("Stickies", 0.8)
         open_app("Notes", 1.2)
+        notes_show_default_folder()
     elif checker == "png_exported_copy":
         write_orientation_png(scratch(task, folder, task["filename"]), width=640, height=420)
         open_path(scratch(task, folder, task["filename"]), 1.2)
@@ -1533,6 +1570,7 @@ def prepare_expanded(task: dict) -> bool:
         note_delete_recently_deleted(task["text"].splitlines()[0])
         note_create(task["note"], task["seed"])
         open_app("Notes", 1.2)
+        notes_show_default_folder()
     elif checker == "finder_moved_two":
         source = scratch(task, folder, task["source"])
         destination = scratch(task, folder, task["destination"])
@@ -1941,7 +1979,14 @@ end tell''', timeout=15)
         ok = len(sticky_matches) == 1 and len(note_matches) == 1
         return ok, "sticky note kept and exactly one note holds the exact copied text" if ok else "exact copied note missing/duplicated or sticky note lost", details
     if checker == "notes_copied_to_stickies":
-        sticky_matches = stickies_exact_files_after_autosave(task["seed_text"])
+        # Stickies flushes new-note content to disk only on a long timer, so verification quits the
+        # app first (a plain quit persists notes) and then waits for the autosaved files to appear.
+        if app_running("Stickies"):
+            try:
+                osascript('tell application "Stickies" to quit', timeout=5)
+            except (subprocess.TimeoutExpired, RuntimeError):
+                pass
+        sticky_matches = stickies_exact_files_after_autosave(task["seed_text"], timeout=14.0)
         plaintexts = note_plaintexts_all()
         note_present = task["seed_text"] in plaintexts
         details.update(sticky_matches=len(sticky_matches), note_present=note_present, total_notes=len(plaintexts))
@@ -2084,6 +2129,7 @@ def prepare(task: dict) -> None:
         note_delete(task["note"])
         note_create(task["note"], task["seed"])
         open_app("Notes", 1.2)
+        notes_show_default_folder()
     elif checker == "reminder_dated":
         reminder_reset(task["list"])
         reminder_create_list(task["list"])
@@ -2116,6 +2162,7 @@ def prepare(task: dict) -> None:
         note_delete(task["first_line"])
         write(scratch(task, folder, task["filename"]), rtf_document(task["first_line"] + "\n" + task["second_line"]))
         open_app("Notes", 0.8)
+        notes_show_default_folder()
         open_path(scratch(task, folder, task["filename"]), 1.2)
     elif checker == "png_exported":
         fresh_dir(scratch(task, folder))

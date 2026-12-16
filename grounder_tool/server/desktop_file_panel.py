@@ -83,16 +83,57 @@ def file_panel_target_reached(page: Page, path: str) -> bool:
     return False
 
 
+_SAME_FOLDER_RE = re.compile(r"\bsame\b[^.|;]*\b(folder|directory|scratch|location)\b", re.IGNORECASE)
+_SAVE_COMMIT_LABELS = {"save", "export"}
+
+
+def save_panel_document_folder(page: Page, goal: str) -> str:
+    """Derive a save/export panel's destination folder from the backing document's own folder.
+
+    Only fires when the goal asks for the same folder as the original document without spelling
+    out a path ("export ... into the same scratch folder"), the panel commits with Save/Export,
+    and the window exposes a file:// document URL. Open panels never use this: their target file
+    is spelled out by the goal instead.
+    """
+    text = str(goal or "")
+    if goal_file_path(text) or not _SAME_FOLDER_RE.search(text):
+        return ""
+    if not is_native_file_panel(page):
+        return ""
+    button_labels = {_canonical(element.text) for element in page.elements if element.role == "button" and element.enabled}
+    if not button_labels.intersection(_SAVE_COMMIT_LABELS):
+        return ""
+    document = str(page.document or "")
+    if not document.startswith("file://"):
+        return ""
+    from urllib.parse import unquote, urlparse
+
+    path = unquote(urlparse(document).path)
+    if "/" not in path.rstrip("/"):
+        return ""
+    folder = path.rstrip("/").rsplit("/", 1)[0]
+    return folder if folder.startswith("/") else ""
+
+
 def file_panel_next_call(page: Page, goal: str) -> dict[str, Any] | None:
     """Copyable Go-to-path batch for a native file panel, or None when it is not useful."""
     path = goal_file_path(goal)
-    if not path or not is_native_file_panel(page) or file_panel_target_reached(page, path):
+    derived = ""
+    if not path:
+        derived = save_panel_document_folder(page, goal)
+        path = derived
+    if not path or not is_native_file_panel(page):
         return None
+    if not derived and file_panel_target_reached(page, path):
+        return None
+    reason = "macOS file panel; the ref-less type targets the focused Go to field"
+    if derived:
+        reason = "save/export panel; the goal's same-folder destination is the open document's own folder, reached with Go to"
     return {
         "actions": [
             {"op": "key", "chord": "CMD+SHIFT+G"},
             {"op": "type", "text": path, "replace": True, "submit": True},
         ],
-        "reason": "macOS file panel; the ref-less type targets the focused Go to field",
-        "then": "click the panel's Open/Save button if it remains",
+        "reason": reason,
+        "then": "set the file name if the task renames it, then click the panel's Open/Save button if it remains",
     }

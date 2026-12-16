@@ -1401,6 +1401,56 @@ def test_native_file_panel_goal_path_batch_and_selection_suppression():
     assert file_panel_next_call(page, goal) is None
 
 
+def test_save_panel_document_folder_derivation():
+    from grounder.records import Cell, Collection, Element, Page, Row
+    from grounder_tool.server.desktop_file_panel import file_panel_next_call, save_panel_document_folder
+
+    goal = "In Preview, use the graphical File > Export dialog to export the open image as a PNG named orbit-copy.png into the same bench scratch folder."
+    page = Page(
+        "p", "ax://preview", "preview", "Export", [880, 448], [880, 448],
+        [
+            Element(0, "button", "Save", node_id="ax100", source="ax"),
+            Element(1, "button", "Cancel", node_id="ax101", source="ax"),
+        ],
+        collections=[
+            Collection("mac-1", "list", label="sidebar"),
+            Collection("mac-2", "list", rows=[Row("macapps@1", cells=[Cell("items", "macapps")])]),
+        ],
+        document="file:///Users/testtt/bench-scratch/macapps/preview-export/orbit-master.png",
+    )
+    assert save_panel_document_folder(page, goal) == "/Users/testtt/bench-scratch/macapps/preview-export"
+    batch = file_panel_next_call(page, goal)
+    assert batch is not None
+    assert batch["actions"][1]["text"] == "/Users/testtt/bench-scratch/macapps/preview-export"
+    assert "same-folder" in batch["reason"]
+
+    # No derivation without same-folder phrasing, without a save/export commit, or for explicit paths.
+    assert save_panel_document_folder(page, "export the image as orbit-copy.png into ~/bench-scratch/macapps/preview-export.") == ""
+    open_page = Page(
+        "p", "ax://vlc", "vlc", "Open", [880, 448], [880, 448],
+        [
+            Element(0, "button", "Open", node_id="ax100", source="ax"),
+            Element(1, "button", "Cancel", node_id="ax101", source="ax"),
+        ],
+        collections=[Collection("mac-1", "list", label="sidebar"), Collection("mac-2", "list")],
+        document="file:///Users/testtt/bench-scratch/macapps/preview-export/orbit-master.png",
+    )
+    assert save_panel_document_folder(open_page, goal) == ""
+    no_doc = Page(
+        "p", "ax://preview", "preview", "Export", [880, 448], [880, 448],
+        [
+            Element(0, "button", "Save", node_id="ax100", source="ax"),
+            Element(1, "button", "Cancel", node_id="ax101", source="ax"),
+        ],
+        collections=[Collection("mac-1", "list", label="sidebar"), Collection("mac-2", "list")],
+    )
+    assert save_panel_document_folder(no_doc, goal) == ""
+    # Explicit goal paths still win over derivation.
+    explicit = "export the image as orbit-copy.png into the same folder ~/bench-scratch/macapps/preview-export/orbit-copy.png"
+    batch2 = file_panel_next_call(page, explicit)
+    assert batch2 is not None and "bench-scratch" in batch2["actions"][1]["text"]
+
+
 def test_desktop_file_panel_receipt_overrides_unactionable_row_readback():
     from grounder.records import Cell, Collection, Element, Page, Row
     from grounder_tool.server.receipts import enrich_desktop_act_receipt
