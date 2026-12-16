@@ -1365,6 +1365,23 @@
    "text": "Nine granite markers line the lighthouse path.",
    "toolkit": "Cocoa/AppKit",
    "pattern": "floating utility window and exact replacement editing"
+  },
+  {
+   "n": 80,
+   "id": "notes-copy-stickies-dup",
+   "app": "Notes",
+   "goal": "Notes shows two similar notes. Copy the exact entire text of the note currently displayed in the Notes editor \u2014 the one about lantern crates \u2014 into a new Stickies note, preserving it exactly.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "notes_copied_to_stickies_dup",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "folder": "notes-copy-stickies-dup",
+   "seed_text": "The lantern crates arrive before the winter fair.",
+   "decoy_text": "The lantern crates arrive before the winter fairest.",
+   "toolkit": "Cocoa/AppKit",
+   "pattern": "cross-app copy among near-duplicate candidates"
   }
  ]
 }

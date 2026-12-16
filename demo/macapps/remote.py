@@ -1641,6 +1641,14 @@ def prepare_expanded(task: dict) -> bool:
         notes_delete_containing(task["seed_text"].splitlines()[0])
         note_delete_recently_deleted(task["seed_text"].splitlines()[0])
         open_app("Stickies", 1.2)
+    elif checker == "notes_copied_to_stickies_dup":
+        stickies_clear_all_notes()
+        notes_delete_all_except([])
+        note_create_exact(task["decoy_text"])
+        note_create_exact(task["seed_text"])
+        open_app("Stickies", 0.8)
+        open_app("Notes", 1.2)
+        notes_show_note_containing(task["seed_text"].splitlines()[0])
     elif checker == "notes_copied_to_stickies":
         stickies_clear_all_notes()
         notes_delete_all_except([])
@@ -1800,6 +1808,9 @@ def verify_clean_expanded(task: dict) -> bool | None:
     if checker == "stickies_copied_to_notes":
         plaintexts = [plaintext for _rtf, plaintext in stickies_plaintext_files() if plaintext.strip()]
         return plaintexts == [task["seed_text"]] and task["seed_text"] not in note_plaintexts_all()
+    if checker == "notes_copied_to_stickies_dup":
+        plaintexts = note_plaintexts_all()
+        return task["seed_text"] in plaintexts and task["decoy_text"] in plaintexts and not stickies_nonempty_files()
     if checker == "notes_copied_to_stickies":
         return task["seed_text"] in note_plaintexts_all() and not stickies_nonempty_files()
     if checker == "png_exported_copy":
@@ -2068,6 +2079,18 @@ end tell''', timeout=15)
         details.update(sticky_matches=len(sticky_matches), note_matches=len(note_matches), total_notes=len(plaintexts))
         ok = len(sticky_matches) == 1 and len(note_matches) == 1
         return ok, "sticky note kept and exactly one note holds the exact copied text" if ok else "exact copied note missing/duplicated or sticky note lost", details
+    if checker == "notes_copied_to_stickies_dup":
+        if app_running("Stickies"):
+            try:
+                osascript('tell application "Stickies" to quit', timeout=5)
+            except (subprocess.TimeoutExpired, RuntimeError):
+                pass
+        sticky_matches = stickies_exact_files_after_autosave(task["seed_text"], timeout=14.0)
+        decoy_matches = stickies_exact_files_after_autosave(task["decoy_text"], timeout=2.0)
+        plaintexts = note_plaintexts_all()
+        details.update(sticky_matches=len(sticky_matches), decoy_matches=len(decoy_matches), total_notes=len(plaintexts))
+        ok = len(sticky_matches) == 1 and not decoy_matches and task["seed_text"] in plaintexts
+        return ok, "exactly one sticky holds the pinned note's exact text, not the decoy's" if ok else "sticky holds wrong/duplicate text or source note lost", details
     if checker == "notes_copied_to_stickies":
         # Stickies flushes new-note content to disk only on a long timer, so verification quits the
         # app first (a plain quit persists notes) and then waits for the autosaved files to appear.
