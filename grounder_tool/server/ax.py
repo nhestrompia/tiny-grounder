@@ -348,6 +348,26 @@ class AXAdapter(DesktopAdapter):
             raise AdapterError("open_failed", "no frontmost application is observable")
         return self._register(app, pid=pid)
 
+    def _list_apps_fast(self) -> list[dict[str, Any]] | None:
+        """Running GUI apps through the native helper's single window-server call, or None when unavailable.
+
+        The System Events osascript fallback enumerates every application's windows over per-process Apple
+        events and routinely costs seconds on a busy desktop; the helper answers in milliseconds."""
+        if self.app_lister is not None:
+            return None
+        try:
+            raw = self._helper.run(["--list-apps"], binary=self.axdump_binary, timeout=2.0)
+        except (AxdumpError, OSError, RuntimeError):
+            return None
+        rows = raw.get("apps") if isinstance(raw, dict) else None
+        if not isinstance(rows, list):
+            return None
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            if isinstance(row, dict) and str(row.get("app") or "").strip():
+                out.append({"app": str(row["app"]).strip(), "windows": [str(t) for t in row.get("windows") or []]})
+        return out
+
     def desktop_apps(self) -> list[dict[str, Any]]:
         """Other visible GUI applications with their window titles, as compact open targets.
 
@@ -360,7 +380,9 @@ class AXAdapter(DesktopAdapter):
         if cached and now - cached_at < 4.0:
             return [dict(entry) for entry in cached]
         try:
-            raw = self.app_lister() if self.app_lister is not None else list_running_gui_apps()
+            raw = self._list_apps_fast()
+            if raw is None:
+                raw = self.app_lister() if self.app_lister is not None else list_running_gui_apps()
         except (OSError, RuntimeError):
             return [dict(entry) for entry in cached]
         entries: list[dict[str, Any]] = []

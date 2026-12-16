@@ -46,7 +46,17 @@ struct Options {
     var manualAccessibility = true
     var activateOnly = false
     var listWindows = false
+    var listApps = false
     var action: ActionSpec?
+}
+
+struct AppListEntry: Codable {
+    let app: String
+    let windows: [String]
+}
+
+struct AppListResult: Codable {
+    let apps: [AppListEntry]
 }
 
 struct ActivationResult: Codable {
@@ -111,6 +121,7 @@ func parseOptions(_ args: [String]) throws -> Options {
         case "--manual-accessibility": opts.manualAccessibility = true
         case "--activate-only": opts.activateOnly = true
         case "--list-windows": opts.listWindows = true
+        case "--list-apps": opts.listApps = true
         case "--act":
             var action = opts.action ?? ActionSpec()
             action.name = try value()
@@ -2460,6 +2471,30 @@ func onScreenWindows() -> [OnScreenWindow] {
     return out
 }
 
+/// Visible GUI applications with their on-screen window titles. `NSWorkspace.runningApplications`
+/// covers regular foreground apps even when every window is minimized or hidden; CGWindowList contributes
+/// the titles. This is the fast replacement for per-application System Events enumeration.
+func listRunningApps() -> AppListResult {
+    var titlesByPid: [pid_t: [String]] = [:]
+    for window in onScreenWindows() where window.layer == 0 && !window.name.isEmpty {
+        titlesByPid[window.pid, default: []].append(window.name)
+    }
+    var out: [AppListEntry] = []
+    for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+        guard let name = app.localizedName, !name.isEmpty else { continue }
+        var titles: [String] = []
+        var seen = Set<String>()
+        for title in titlesByPid[app.processIdentifier] ?? [] where !seen.contains(title) {
+            seen.insert(title)
+            titles.append(title)
+            if titles.count == 3 { break }
+        }
+        out.append(AppListEntry(app: name, windows: titles))
+    }
+    out.sort { $0.app.localizedCaseInsensitiveCompare($1.app) == .orderedAscending }
+    return AppListResult(apps: out)
+}
+
 func cgWindowIDsMatching(forPID pid: pid_t, axBounds: [Double], requireLayerZero: Bool) -> [CGWindowID] {
     guard axBounds.count == 4 else { return [] }
     return onScreenWindows().filter { candidate in
@@ -3084,6 +3119,14 @@ struct RequestOutput {
 
 func runRequest(_ args: [String], cache: ActionElementCache) throws -> RequestOutput {
     let opts = try parseOptions(args)
+    if opts.listApps {
+        // Global running-app enumeration: window-server metadata plus workspace state, neither of which
+        // needs the accessibility trust or a target application. One CGWindowList call replaces the
+        // per-application System Events osascript round trips that cost seconds on a busy desktop.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return RequestOutput(data: try encoder.encode(listRunningApps()))
+    }
     guard AXIsProcessTrusted() else {
         throw RequestError(message: """
         axdump needs the Accessibility permission. Open System Settings > Privacy & Security > Accessibility, \
