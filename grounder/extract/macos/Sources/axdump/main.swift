@@ -2330,7 +2330,15 @@ func pickMenuItem(app: AXUIElement, path: String) throws -> String {
             }
             choices = nextChoices
         }
-        current = choices.first { menuTitle($0).caseInsensitiveCompare(part) == .orderedSame }
+        // macOS menu items spell trailing ellipses as the single character U+2026, but agents
+        // overwhelmingly type three ASCII dots copied from how the menu reads. Treat them as the
+        // same text rather than spending a failed act and a re-read on the punctuation alone.
+        let foldedPart = part.replacingOccurrences(of: "...", with: "…")
+        current = choices.first {
+            let title = menuTitle($0)
+            return title.caseInsensitiveCompare(part) == .orderedSame
+                || title.replacingOccurrences(of: "...", with: "…").caseInsensitiveCompare(foldedPart) == .orderedSame
+        }
         guard current != nil else {
             throw RequestError(message: "not_found: menu path component '\(part)' was not found", code: 4)
         }
