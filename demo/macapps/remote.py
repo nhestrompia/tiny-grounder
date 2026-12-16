@@ -390,6 +390,18 @@ tell application "Notes"
 end tell''', timeout=8, check=True)
 
 
+def note_create_exact(plaintext: str) -> None:
+    """Create a note whose entire plaintext is exactly the given text, with no separate title line."""
+    lines = [html.escape(line) or "<br>" for line in plaintext.splitlines()]
+    body = "".join(f"<div>{line}</div>" for line in lines)
+    osascript(f'''
+tell application "Notes"
+ tell folder "Notes"
+  make new note with properties {{body:{quote_script(body)}}}
+ end tell
+end tell''', timeout=8, check=True)
+
+
 def note_plaintext(name: str) -> str:
     proc = osascript(f'''
 tell application "Notes"
@@ -1505,6 +1517,13 @@ def prepare_expanded(task: dict) -> bool:
         notes_delete_containing(task["seed_text"].splitlines()[0])
         note_delete_recently_deleted(task["seed_text"].splitlines()[0])
         open_app("Stickies", 1.2)
+    elif checker == "notes_copied_to_stickies":
+        stickies_clear_all_notes()
+        notes_delete_containing(task["seed_text"].splitlines()[0])
+        note_delete_recently_deleted(task["seed_text"].splitlines()[0])
+        note_create_exact(task["seed_text"])
+        open_app("Stickies", 0.8)
+        open_app("Notes", 1.2)
     elif checker == "png_exported_copy":
         write_orientation_png(scratch(task, folder, task["filename"]), width=640, height=420)
         open_path(scratch(task, folder, task["filename"]), 1.2)
@@ -1653,6 +1672,8 @@ def verify_clean_expanded(task: dict) -> bool | None:
     if checker == "stickies_copied_to_notes":
         plaintexts = [plaintext for _rtf, plaintext in stickies_plaintext_files() if plaintext.strip()]
         return plaintexts == [task["seed_text"]] and task["seed_text"] not in note_plaintexts_all()
+    if checker == "notes_copied_to_stickies":
+        return task["seed_text"] in note_plaintexts_all() and not stickies_nonempty_files()
     if checker == "png_exported_copy":
         return scratch(task, folder, task["filename"]).is_file() and not scratch(task, folder, task["exported"]).exists()
     if checker == "notes_exact_replacement":
@@ -1919,6 +1940,13 @@ end tell''', timeout=15)
         details.update(sticky_matches=len(sticky_matches), note_matches=len(note_matches), total_notes=len(plaintexts))
         ok = len(sticky_matches) == 1 and len(note_matches) == 1
         return ok, "sticky note kept and exactly one note holds the exact copied text" if ok else "exact copied note missing/duplicated or sticky note lost", details
+    if checker == "notes_copied_to_stickies":
+        sticky_matches = stickies_exact_files_after_autosave(task["seed_text"])
+        plaintexts = note_plaintexts_all()
+        note_present = task["seed_text"] in plaintexts
+        details.update(sticky_matches=len(sticky_matches), note_present=note_present, total_notes=len(plaintexts))
+        ok = len(sticky_matches) == 1 and note_present
+        return ok, "exactly one sticky note holds the exact copied text and the source note is kept" if ok else "exact copied sticky missing/duplicated or source note lost", details
     if checker == "png_exported_copy":
         original = scratch(task, folder, task["filename"])
         exported = scratch(task, folder, task["exported"])

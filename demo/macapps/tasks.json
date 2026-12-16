@@ -1023,6 +1023,26 @@
       "theme": "Default Light Modern",
       "toolkit": "Electron/Chromium",
       "pattern": "non-native settings UI with search and dropdown"
+    },
+    {
+      "n": 60,
+      "id": "notes-copy-to-stickies",
+      "app": "Notes",
+      "apps": [
+        "Notes",
+        "Stickies"
+      ],
+      "goal": "Copy the entire content of the seeded note in Notes. In Stickies, create a new sticky note whose content is exactly that copied text, including the final period. Do not delete the note in Notes.",
+      "split": "dev",
+      "held_out": false,
+      "checker": "notes_copied_to_stickies",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "note": "Dev Harbor Copy",
+      "seed_text": "Copper fog drifts over the cedar dock.",
+      "toolkit": "Cocoa/AppKit and WebKit-backed text",
+      "pattern": "cross-app clipboard copy in the reverse direction"
     }
   ]
 }
