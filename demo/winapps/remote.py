@@ -20,6 +20,8 @@ NOTEPAD_EXE = r"C:\Windows\System32\notepad.exe"
 EDGE_EXE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
 REGEDIT_EXE = r"C:\Windows\regedit.exe"
 TASKMGR_EXE = r"C:\Windows\System32\Taskmgr.exe"
+MMC_EXE = r"C:\Windows\System32\mmc.exe"
+SERVICES_MSC = r"C:\Windows\System32\services.msc"
 TERMINAL_EXE = r"C:\Users\claudee\AppData\Local\Microsoft\WindowsApps\wt.exe"
 NPP_EXE = r"C:\bench-tools\npp\notepad++.exe"
 SEVENZIP_EXE = r"C:\bench-tools\7zip\7zFM.exe"
@@ -30,7 +32,7 @@ LIBREOFFICE_EXE = r"C:\bench-tools\libreoffice\program\soffice.exe"
 
 def load_tasks() -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
-    for path in (TASKS_FILE, TASKS_FILE.with_name("heldout_v2.json"), TASKS_FILE.with_name("heldout_v3.json"), TASKS_FILE.with_name("heldout_v4.json"), TASKS_FILE.with_name("heldout_v5.json"), TASKS_FILE.with_name("heldout_v6.json")):
+    for path in (TASKS_FILE, TASKS_FILE.with_name("heldout_v2.json"), TASKS_FILE.with_name("heldout_v3.json"), TASKS_FILE.with_name("heldout_v4.json"), TASKS_FILE.with_name("heldout_v5.json"), TASKS_FILE.with_name("heldout_v6.json"), TASKS_FILE.with_name("devset.json")):
         if not path.is_file():
             continue
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -620,6 +622,10 @@ def prepare_task(task: dict[str, Any]) -> dict[str, Any]:
             launch_executable(TASKMGR_EXE)
             if wait_window(r"Task Manager", 15) is None:
                 return emit(False, "Task Manager window did not appear")
+        elif app == "services":
+            launch_executable(MMC_EXE, [SERVICES_MSC])
+            if wait_window(r"Services", 20) is None:
+                return emit(False, "Services window did not appear")
         elif checker == "registry_answer":
             launch_executable(REGEDIT_EXE)
             if wait_window(r"Registry Editor", 15) is None:
