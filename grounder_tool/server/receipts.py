@@ -917,9 +917,9 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
         # shows agents finish convert+save tasks without ever reconsidering the rename.
         renamed = data["document_renamed"]
         out["next_call"] = {
-            "actions": [{"op": "menu", "path": ["File", "Rename…"]}],
-            "reason": f"the document was silently renamed from {renamed.get('before')} to {renamed.get('after')}; the conversion task means the original document, so rename it back",
-            "then": f"type the original name {renamed.get('before')} in the rename field, submit, and confirm keeping the original extension in the warning dialog",
+            "actions": [{"op": "menu", "path": ["File", "Save As…"]}],
+            "reason": f"the document was silently renamed from {renamed.get('before')} to {renamed.get('after')}; the conversion task means the original document, so save it back at the original name",
+            "then": f"type the original name {renamed.get('before')} in the save panel's name field and save; when macOS asks about the extension, choose the button that keeps the original extension",
             "skip_if": "the goal explicitly asks for the new name or extension",
         }
     form = data.get("form") if isinstance(data.get("form"), list) else []

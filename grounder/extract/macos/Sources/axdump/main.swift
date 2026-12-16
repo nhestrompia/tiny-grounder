@@ -1859,11 +1859,25 @@ func typeText(_ spec: ActionSpec, element: AXUIElement, app: AXUIElement, window
     // and pid-targeted events die in the wrong process. The panel's name field already owns keyboard
     // focus, so type with HID-tap physical keys, which reach whatever process truly holds focus.
     if let elementFrame = frame(element), elementFrame.count == 4, elementFrame[2] <= 4 || elementFrame[3] <= 4 {
-        let panelVerificationTimeout = controlTextVerificationTimeout(typedLength: plan.typed.count)
-        var panelTyped = keyboardTypePhysicalKeys(plan.typed, pid: pid, selectExisting: plan.selectExisting)
-            && waitForControlTextWithRefresh(element, desired: plan.desired, timeout: panelVerificationTimeout, window: window, targetFrame: nil, pid: pid)
+        // Save/export panels control the extension through their format picker: typing the same
+        // extension into the name field hits the panel's extension formatter and mangles the input
+        // into fragments. Drop the matching extension and type the stem; the panel appends the
+        // format's extension itself when saving.
+        var panelTypedText = plan.typed
+        var panelDesiredText = plan.desired
+        if panelTypedText == panelDesiredText, let current = currentValue {
+            let currentExtension = (current as NSString).pathExtension
+            let extensionSuffix = "." + currentExtension
+            if !currentExtension.isEmpty, panelTypedText.lowercased().hasSuffix(extensionSuffix.lowercased()) {
+                panelTypedText = String(panelTypedText.dropLast(extensionSuffix.count))
+                panelDesiredText = panelTypedText
+            }
+        }
+        let panelVerificationTimeout = controlTextVerificationTimeout(typedLength: panelTypedText.count)
+        var panelTyped = keyboardTypePhysicalKeys(panelTypedText, pid: pid, selectExisting: plan.selectExisting)
+            && waitForControlTextWithRefresh(element, desired: panelDesiredText, timeout: panelVerificationTimeout, window: window, targetFrame: nil, pid: pid)
         if !panelTyped {
-            panelTyped = setControlTextWithAX(element, desired: plan.desired)
+            panelTyped = setControlTextWithAX(element, desired: panelDesiredText)
         }
         guard panelTyped else {
             throw RequestError(message: "action_failed: the typed value did not persist in a fresh read after input", code: 6)

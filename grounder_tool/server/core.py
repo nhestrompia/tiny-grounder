@@ -1068,7 +1068,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 data["document_renamed"] = {
                     "before": before_name,
                     "after": after_name,
-                    "warning": "the action renamed the backing document's extension; when the task means the original document, rename it back (File > Rename or the title bar) and confirm keeping the original extension in the warning dialog",
+                    "warning": "the action renamed the backing document's extension; when the task means the original document, save it back at the original name (File > Save As) and confirm keeping the original extension in the warning dialog",
                 }
         if before_meta.get("focus") != after_meta.get("focus"):
             data["focus_changed"] = True
