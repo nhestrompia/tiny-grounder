@@ -716,3 +716,55 @@ Gate: **cost MET** ($0.0034 vs required ≤ $0.0042 — 39% under windows-mcp), 
 move-three fixed as predicted: 29 s/$0.0031 median (vs 90 s/$0.0080 in dev-r12), with rep0 at 24 s/5 calls where cua-driver needs 117 s/51 calls for the same task. Every tiny task now passes ≥2/3; the residual cost/wall mass is the Notepad editing family (merge-lines 36 s/$0.0079, calc-to-notepad 38 s/$0.0058, count-write-note 29 s/$0.0068) — model strategy quality inside text editors, not file manipulation.
 
 Round totals: cost $0.0079 → $0.0034 (–57%) and wall 33.9 → 23.0 s (–32%) across the round's iterations, satisfying the "clear gain on cost and wall" condition for the frozen held-out run. v6 matrix (5 arms × 20 tasks × 3 reps, heldout_v6.json frozen before any measurements in this round) follows with no further code changes.
+## v6 held-out matrix: 5 arms × 20 frozen tasks × 3 reps, 300/300 valid attempts — all three gates FAIL
+
+frozen suite `heldout_v6.json` (committed before any measurement in this round), frozen harness `b67f2ba` plus bookkeeping fix `6471aff` (see disclosure below), agent claude-haiku-5-5 throughout.
+
+| arm | task pass (≥2/3) | task any | attempt pass | wall task-med | cost task-med | calls task-med | wall att-med | cost att-med |
+|---|---|---|---|---|---|---|---|---|
+| agent-desktop | 8/20 | 13/20 | 26/60 | 31.0 s | $0.0091 | 18 | 27.9 s | $0.0077 |
+| cua-driver | 16/20 | 16/20 | 46/60 | 25.6 s | $0.0124 | 18 | 25.4 s | $0.0125 |
+| terminator | 10/20 | 13/20 | 31/60 | 45.3 s | $0.0140 | 16 | 42.4 s | $0.0123 |
+| **tiny-grounder** | **16/20** | **18/20** | **48/60** | 23.6 s | $0.0053 | 12 | 21.9 s | $0.0039 |
+| windows-mcp | 16/20 | 17/20 | 47/60 | 20.9 s | $0.0050 | 14 | 20.9 s | $0.0050 |
+
+25% gate vs best competitor per metric (task-level medians):
+
+| metric | best competitor | tiny-grounder | required | verdict |
+|---|---|---|---|---|
+| pass | 16/20 (cua-driver, windows-mcp) | 16/20 | ≥ 20/20 for +25% | **FAIL** (tied, not ahead) |
+| wall | 20.9 s (windows-mcp) | 23.6 s | ≤ 15.7 s | **FAIL** (13% slower, not 25% faster) |
+| cost | $0.0050 (windows-mcp) | $0.0053 | ≤ $0.0037 | **FAIL** (6% more expensive, not 25% cheaper) |
+
+per-task pass matrix (of 3):
+
+| task | agent-desktop | cua-driver | terminator | tiny-grounder | windows-mcp |
+|---|---|---|---|---|---|
+| v6-7zip-extract-nested | 3 | 3 | 2 | **3** | 3 |
+| v6-calc-chain-note | 0 | 2 | 3 | **3** | 2 |
+| v6-count-write-note | 1 | 3 | 1 | **3** | 3 |
+| v6-edge-heading-folder | 0 | 3 | 0 | **3** | 3 |
+| v6-eventviewer-event-id | 2 | 3 | 2 | **2** | 3 |
+| v6-explorer-copy-three | 0 | 2 | 0 | **3** | 3 |
+| v6-explorer-count-log | 2 | 3 | 3 | **3** | 3 |
+| v6-explorer-deep-rename | 2 | 3 | 1 | **3** | 3 |
+| v6-explorer-largest-file | 3 | 3 | 3 | **3** | 3 |
+| v6-explorer-move-batch | 1 | 3 | 0 | **2** | 3 |
+| v6-explorer-newest-file | 3 | 3 | 3 | **3** | 3 |
+| v6-explorer-oldest-file | 3 | 3 | 3 | **3** | 3 |
+| v6-libreoffice-writer-note | 0 | 0 | 0 | **0** | 0 |
+| v6-notepad-copy-token | 0 | 0 | 0 | **1** | 0 |
+| v6-notepad-find-replace | 3 | 3 | 3 | **3** | 3 |
+| v6-notepad-merge-lines | 1 | 3 | 1 | **3** | 1 |
+| v6-notepad-saveas-nested | 0 | 3 | 3 | **3** | 3 |
+| v6-regedit-create-value | 1 | 0 | 0 | **1** | 2 |
+| v6-taskmgr-end-worker | 1 | 3 | 3 | **3** | 3 |
+| v6-vlc-two-prefs | 0 | 0 | 0 | **0** | 0 |
+
+honest read: tiny-grounder is **attempt-level best** (48/60 vs 47/60 wmcp, 46/60 cua) and task-level tied-best (16/20) with the fewest calls per task (12 vs 14/18/16/18), but the dev-loop gains did **not** generalize into a 25% wall/cost advantage on the frozen suite. The cost advantage survives only at attempt level ($0.0039 vs $0.0050, –22%) because the task-level median is dragged by expensive failures; wall is slightly behind windows-mcp either way. The dev suite (Explorer/Notepad/Calculator-heavy) overrepresented exactly the tasks where the composite file-manipulation ops dominate, and underrepresented the control-panel/MMC-family tasks (eventviewer, regedit, taskmgr, vlc, 7zip) that drive tiny's cost and wall mass in v6. Diagnosis follows below this section.
+
+two universally-failed tasks: `v6-libreoffice-writer-note` and `v6-vlc-two-prefs` are 0/3 for **every** arm — either broken-environment tasks or genuinely beyond all harnesses; they affect all arms symmetrically.
+
+`v6-notepad-copy-token` note: tiny-grounder is the only arm that ever passed it (1/3), but at brutal cost — the passing rep and both failures burn 45+ calls/$0.02+ in open-file-dialog flailing, same failure shape first seen in dev-r13 (111 s/52 calls, file content mismatch): the save/open common dialog is a hollow UIA tree with virtualized, non-searchable rows, and no arm has a good primitive for it. Honest verdict: tiny is least-bad here, not good.
+
+**quota-rerun disclosure.** The matrix first "completed" at 300/300 records, but 242 of them were corrupt: the Claude weekly API quota had been exhausted mid-run, agents recorded zero input tokens and zero tool calls (or weekly-limit error text with partial counters) in 1.7 s, and the harness wrote every one as `valid=True`. Only 58 genuine attempts — all in repeat 0 — survived. Bookkeeping fix `6471aff` (symmetric across arms; no task, prompt, checker or tool code touched): `quota_exhausted()` marks any record with usage/weekly/rate/quota-limit error text, or zero input tokens AND zero tool calls, as `valid=False` with reason `quota_exhausted`, and the matrix aborts non-zero on the first such record instead of manufacturing invalid cells for the rest of the schedule. The 242 corrupt originals with their agent/server sidecar logs are preserved in `runs/windows/heldout-v6-matrix/logs/invalid-original/`. All 242 invalid cells were then rerun with the frozen harness `b67f2ba` plus the bookkeeping fix after the quota reset. The final 300/300 were verified quota-free: no limit-text records, no zero-token-zero-call records. Two records — agent-desktop/taskmgr-end-worker rep 1 (300.5 s, 49 calls) and tiny-grounder/eventviewer-event-id rep 1 (420.6 s, 35 calls) — have no API token counts because the agent CLI hit the harness timeout without emitting a result event ("no result event"); both are counted as genuine timeout failures, which is what they are.
