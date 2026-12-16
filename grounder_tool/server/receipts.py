@@ -912,6 +912,16 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
     _copy_desktop_document(out, post)
     if isinstance(data.get("document_renamed"), dict):
         out["document_renamed"] = data["document_renamed"]
+        # A silent backing-document extension rename is almost always a conversion artifact the task
+        # did not ask for. Offer the concrete first step back, not just advice: v2/v3 dev evidence
+        # shows agents finish convert+save tasks without ever reconsidering the rename.
+        renamed = data["document_renamed"]
+        out["next_call"] = {
+            "actions": [{"op": "menu", "path": ["File", "Rename…"]}],
+            "reason": f"the document was silently renamed from {renamed.get('before')} to {renamed.get('after')}; the conversion task means the original document, so rename it back",
+            "then": f"type the original name {renamed.get('before')} in the rename field, submit, and confirm keeping the original extension in the warning dialog",
+            "skip_if": "the goal explicitly asks for the new name or extension",
+        }
     form = data.get("form") if isinstance(data.get("form"), list) else []
     readback = compact_desktop_readback(data.get("readback"))
     action = data.get("normalized_action") if isinstance(data.get("normalized_action"), dict) else data.get("action")

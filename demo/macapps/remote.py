@@ -425,6 +425,35 @@ end tell''', timeout=6)
         pass
 
 
+def notes_show_note_containing(fragment: str) -> bool:
+    """Select and display the live note containing the fragment, falling back to the folder.
+
+    Prepare uses this so the seeded note is the one on screen at attempt start; otherwise agents
+    face a list of look-alike clutter notes with no way to tell which one the task means.
+    """
+    proc = osascript(f'''
+tell application "Notes"
+ repeat with acct in accounts
+  repeat with folderRef in folders of acct
+   if name of folderRef is not "Recently Deleted" then
+    tell folderRef
+     set matches to notes whose plaintext contains {quote_script(fragment)}
+     if (count of matches) is not 0 then
+      show item 1 of matches
+      return "ok"
+     end if
+    end tell
+   end if
+  end repeat
+ end repeat
+ return "missing"
+end tell''', timeout=6)
+    if proc.returncode == 0 and proc.stdout.strip() == "ok":
+        return True
+    notes_show_default_folder()
+    return False
+
+
 def note_plaintext(name: str) -> str:
     proc = osascript(f'''
 tell application "Notes"
@@ -1560,7 +1589,7 @@ def prepare_expanded(task: dict) -> bool:
         note_create_exact(task["seed_text"])
         open_app("Stickies", 0.8)
         open_app("Notes", 1.2)
-        notes_show_default_folder()
+        notes_show_note_containing(task["seed_text"].splitlines()[0])
     elif checker == "png_exported_copy":
         write_orientation_png(scratch(task, folder, task["filename"]), width=640, height=420)
         open_path(scratch(task, folder, task["filename"]), 1.2)
