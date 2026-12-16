@@ -32,6 +32,7 @@ struct ActionSpec {
     var expectedWindowId: CGWindowID?
     var expectedWindowBounds: [Double] = []
     var cacheWalk = ""
+    var preferPhysical = false
 }
 
 struct Options {
@@ -160,6 +161,7 @@ func parseOptions(_ args: [String]) throws -> Options {
         case "--expected-window-bounds":
             opts.action?.expectedWindowBounds = try value().split(separator: ",").compactMap { Double($0) }
         case "--cache-walk": opts.action?.cacheWalk = try value()
+        case "--prefer-physical": opts.action?.preferPhysical = parseBool(try value(), fallback: false)
         case "--no-manual-accessibility": opts.manualAccessibility = false
         default: throw RequestError(message: "usage: axdump --pid <pid> | --app <name> | --frontmost [--max-depth N] [--max-elements N] [--timeout SECONDS] [--act ACTION options]", code: 1)
         }
@@ -1823,10 +1825,23 @@ func typeFocusedText(_ spec: ActionSpec, app: AXUIElement, window: AXUIElement, 
         }
     }
     let currentValue = valueString(focused, kAXValueAttribute)
-    let plan = textInputPlan(for: spec, currentValue: currentValue, element: focused)
-    try keyboardTypeDesiredText(plan.typed, submit: false, pid: pid, selectExisting: plan.selectExisting)
-    let keyboardVerified = waitForControlText(focused, desired: plan.desired, timeout: controlTextVerificationTimeout(typedLength: plan.typed.count))
-    let unchangedAfterUnicode = displayedText(focused) == currentValue
+    var plan = textInputPlan(for: spec, currentValue: currentValue, element: focused)
+    if spec.preferPhysical, plan.typed == plan.desired, let current = currentValue {
+        // Native file panels mangle their format's extension when it is typed into the name field;
+        // the stem is enough because the panel appends the extension itself when saving.
+        let currentExtension = (current as NSString).pathExtension
+        let extensionSuffix = "." + currentExtension
+        if !currentExtension.isEmpty, plan.typed.lowercased().hasSuffix(extensionSuffix.lowercased()) {
+            let stemmed = String(plan.typed.dropLast(extensionSuffix.count))
+            plan = TextInputPlan(desired: stemmed, typed: stemmed, selectExisting: plan.selectExisting)
+        }
+    }
+    var skipUnicode = spec.preferPhysical
+    if !skipUnicode {
+        try keyboardTypeDesiredText(plan.typed, submit: false, pid: pid, selectExisting: plan.selectExisting)
+    }
+    let keyboardVerified = !skipUnicode && waitForControlText(focused, desired: plan.desired, timeout: controlTextVerificationTimeout(typedLength: plan.typed.count))
+    let unchangedAfterUnicode = skipUnicode || displayedText(focused) == currentValue
     let canRetryPhysically = plan.selectExisting || unchangedAfterUnicode
     let physicalVerified = !keyboardVerified && canRetryPhysically && keyboardTypePhysicalKeys(plan.typed, pid: pid, selectExisting: plan.selectExisting) && waitForControlText(focused, desired: plan.desired, timeout: controlTextVerificationTimeout(typedLength: plan.typed.count))
     let axVerified = !keyboardVerified && !physicalVerified && setControlTextWithAX(focused, desired: plan.desired)
@@ -1878,7 +1893,18 @@ func typeText(_ spec: ActionSpec, element: AXUIElement, app: AXUIElement, window
     }
 
     let currentValue = valueString(element, kAXValueAttribute)
-    let plan = textInputPlan(for: spec, currentValue: currentValue, element: element)
+    var plan = textInputPlan(for: spec, currentValue: currentValue, element: element)
+    if spec.preferPhysical, plan.typed == plan.desired, let current = currentValue {
+        // Same panel extension rule as the degenerate-frame panel path below: the adapter's
+        // prefer-physical flag marks a native file panel regardless of what frame the element
+        // reports, so the panel-managed extension comes off here too.
+        let currentExtension = (current as NSString).pathExtension
+        let extensionSuffix = "." + currentExtension
+        if !currentExtension.isEmpty, plan.typed.lowercased().hasSuffix(extensionSuffix.lowercased()) {
+            let stemmed = String(plan.typed.dropLast(extensionSuffix.count))
+            plan = TextInputPlan(desired: stemmed, typed: stemmed, selectExisting: plan.selectExisting)
+        }
+    }
 
     // Sandboxed open/save panels host their controls in a remote service process: the owning window
     // reports a degenerate frame for them, click-to-focus validation cannot hit a 2x2 ghost frame,
@@ -1955,7 +1981,10 @@ func typeText(_ spec: ActionSpec, element: AXUIElement, app: AXUIElement, window
     // Direct-to-pid Unicode events are reliable in Cocoa controls that observably own editing focus.
     // Native toolkits may instead interpret them as menu mnemonics when focus is not exposed through AX;
     // in that unconfirmed state use real HID keys first rather than risking destructive shortcuts.
-    let confirmedEditing = entry == .alreadyEditing
+    // Sandboxed file panels host their fields in a remote service process where pid-directed Unicode
+    // events die unpredictably; the python adapter marks those surfaces prefer-physical so the first
+    // write already uses HID-tap keys, which follow keyboard focus across the process boundary.
+    let confirmedEditing = entry == .alreadyEditing && !spec.preferPhysical
     var keyboardVerified = false
     var physicalVerified = false
     if confirmedEditing {

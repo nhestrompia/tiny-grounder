@@ -20,6 +20,7 @@ from functools import partial
 from typing import Any, ClassVar
 
 from grounder.extract.ax import AXDUMP, AxdumpError, dump_page, run_ax_action
+from grounder_tool.server.desktop_file_panel import is_native_file_panel
 from grounder.extract.ax_process import AXHelper
 from grounder.records import Element, Page
 from grounder_tool.server.adapter import AdapterError, DesktopAdapter
@@ -614,6 +615,14 @@ class AXAdapter(DesktopAdapter):
         cache_walk = (str(info.get("cache_walk") or "")
                       if node_id and target_app == str(info["app"]) and info.get("cache_walk") == self._active_walk
                       else "")
+        if op in {"type", "fill"} and "prefer_physical" not in action:
+            panel_page = self._last_pages.get(surface)
+            if panel_page is not None and is_native_file_panel(panel_page):
+                # Sandboxed save/open panels host their fields in a remote service process where
+                # pid-directed Unicode events die unpredictably. HID-tap physical keys follow keyboard
+                # focus across that boundary, so the Swift side should type physically first.
+                action = dict(action)
+                action["prefer_physical"] = True
         result = self._run_action(target_app, action, node_id, element, window_title, pid, cache_walk)
         if action.get("discard_created_document") is True:
             self.created_documents.discard(str(info["app"]), str(info.get("window_title") or ""))

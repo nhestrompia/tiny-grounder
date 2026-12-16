@@ -141,6 +141,8 @@ def ax_action_arguments(
         if "replace" in action:
             args.extend(["--replace", "true" if action.get("replace") else "false"])
         args.extend(["--submit", "true" if action.get("submit") else "false"])
+        if action.get("prefer_physical"):
+            args.extend(["--prefer-physical", "true"])
     elif op == "adjust":
         args.extend(["--amount", str(int(action.get("amount", 0)))])
     elif op == "select_option":
