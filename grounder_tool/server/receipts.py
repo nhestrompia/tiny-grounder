@@ -980,6 +980,19 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
         inline_batch = desktop_uncommitted_submit_batch(data, page)
     file_panel_batch = file_panel_next_call(page, goal)
     if file_panel_batch is not None:
+        # The copyable Go-to batch is the decision evidence in a file panel; full sidebar/column rows
+        # only push it past the receipt budget, and v2 export attempts showed agents never reading it.
+        if isinstance(out.get("collections"), list):
+            compacted = []
+            for collection in out["collections"]:
+                if not isinstance(collection, dict):
+                    continue
+                compacted.append(_drop_empty({
+                    "handle": collection.get("handle") or collection.get("id"),
+                    "name": collection.get("name") or collection.get("label"),
+                    "total": collection.get("total"),
+                }))
+            out["collections"] = compacted[:4]
         out["next_call"] = file_panel_batch
         out["hint"] = DESKTOP_ACT_HINT
         return _drop_empty(out)
