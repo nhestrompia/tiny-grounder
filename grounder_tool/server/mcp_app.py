@@ -60,7 +60,7 @@ DESKTOP_INSTRUCTIONS = (
     "Act receipts are the verified end-state: rows, selection, clipboard, focus, opened windows — never re-snapshot or screenshot to verify. "
     "Multi-select files: select_files with the file names selects them all in one op. "
     "new_folder creates and names a folder in one composite op — never build it from keystrokes. "
-    "read_text reads editor content; replace_text rewrites exact text incl. line breaks. "
+    "read_text and replace_text are act ops, not tools: read_text reads editor content, replace_text rewrites exact text incl. line breaks. "
     "For counts/aggregates use read_rows aggregate or SELECT, never full row reads. "
     "Finish with the done tool using result={\"answered\": value} or {\"completed\": true}; tags blocked, not_found."
 )
@@ -71,7 +71,7 @@ DONE_COMPAT_DESCRIPTION = "Finish with tagged result. Legacy answer/schema are a
 ACTION_DESCRIPTION = (
     "action is one op, actions a batch of 1-16; batch stops at failure. "
     "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]. "
-    "Desktop: read_text reads editors; replace_text rewrites exact text incl. line breaks."
+    "Desktop: act ops read_text/replace_text read and rewrite editor text incl. line breaks."
 )
 DESKTOP_READ_ROWS_DESCRIPTION = (
     "Read/filter/sort/aggregate rows or one read-only SELECT. For counts/sums/any aggregate question go straight "
@@ -162,6 +162,33 @@ def done_result_schema() -> dict[str, Any]:
             "not_found": {"type": "string"},
         },
     }
+
+_ACT_TOOL_LEVEL_KEYS = {"action", "actions", "detail"}
+
+
+def forgive_act_shape(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Repack malformed act arguments into the canonical action/actions shape.
+
+    Agents routinely send one bare op at the top level ({"op": "click", "ref": ...}) or wrap a
+    batch in the singular key. fastmcp drops unknown keys during validation, so without this the
+    payload never reaches the handler and the attempt pays a full round-trip plus error tokens."""
+    if not isinstance(arguments, dict):
+        return arguments
+    fixed = dict(arguments)
+    action = fixed.get("action")
+    if action is not None and fixed.get("actions") is None and isinstance(action, list):
+        # singular key carrying a batch: agents conflate the two documented shapes
+        fixed["actions"] = action
+        fixed["action"] = None
+        return fixed
+    if fixed.get("action") is None and fixed.get("actions") is None:
+        bare = {key: value for key, value in fixed.items() if key not in _ACT_TOOL_LEVEL_KEYS}
+        if "op" in bare:
+            detail = fixed.get("detail")
+            fixed = {"action": bare, "actions": None}
+            if detail is not None:
+                fixed["detail"] = detail
+    return fixed
 
 
 def act_shape_error(detail: str) -> ServerError:
@@ -613,6 +640,12 @@ def build_mcp(
         if tool is not None:
             tool.parameters = compact_input_schema(tool.parameters, root=True)
             if fn is act_inferred_ref:
+                inner_run = tool.run
+
+                async def forgiving_run(arguments: dict[str, Any], *run_args: Any, _inner: Any = inner_run, **run_kwargs: Any) -> Any:
+                    return await _inner(forgive_act_shape(arguments), *run_args, **run_kwargs)
+
+                object.__setattr__(tool, "run", forgiving_run)  # pydantic model: instance attr shadows the method
                 operations = [
                     op for op in ACTION_OPERATIONS
                     if any(

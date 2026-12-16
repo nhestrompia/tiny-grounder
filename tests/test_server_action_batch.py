@@ -374,3 +374,25 @@ def test_mcp_stdio_act_schema_split_and_batch_calls_succeed(batch_server):
         assert batch["data"]["status"] == "completed"
     finally:
         client.close()
+
+
+def test_mcp_stdio_act_bare_op_shape_is_forgiven(batch_server):
+    """Agents send one bare op at the top level; it must dispatch instead of erroring."""
+    client = SyncMCP().start()
+    try:
+        opened = call(client, "open", {"destination": f"{batch_server}/"})
+        assert "error" not in opened, opened
+        snap = call(client, "snapshot", {})
+        controls = snap["data"].get("navigation", []) + snap["data"].get("other_controls", [])
+        refs = [item["ref"] for item in controls if item.get("ref")]
+        assert refs, snap["data"]
+
+        bare = call(client, "act", {"op": "click", "ref": refs[0]})
+        assert "error" not in bare, bare
+        assert bare["data"]["status"] in {"settled", "completed"}
+
+        singular_batch = call(client, "act", {"action": [{"op": "key", "chord": "TAB"}]})
+        assert "error" not in singular_batch, singular_batch
+        assert singular_batch["data"]["status"] == "completed"
+    finally:
+        client.close()
