@@ -188,7 +188,7 @@ def write_text(path: Path, text: str) -> None:
 
 
 def cleanup_task(task: dict[str, Any]) -> dict[str, Any]:
-    stop_processes(["GrounderFixture.exe", "notepad.exe", "notepad++.exe", "7zFM.exe", "Code.exe", "vlc.exe", "soffice.exe", "soffice.bin", "msedge.exe", "Calculator.exe", "SystemSettings.exe", "Time.exe", "WindowsTerminal.exe", "mspaint.exe", "Taskmgr.exe", "regedit.exe", "SearchHost.exe", "SearchApp.exe", "bench-worker.exe", "mmc.exe", "eventvwr.exe", "OpenWith.exe", "CalculatorApp.exe", "copilotapp.exe"])
+    stop_processes(["GrounderFixture.exe", "notepad.exe", "notepad++.exe", "7zFM.exe", "7zG.exe", "Code.exe", "vlc.exe", "soffice.exe", "soffice.bin", "msedge.exe", "Calculator.exe", "SystemSettings.exe", "Time.exe", "WindowsTerminal.exe", "mspaint.exe", "Taskmgr.exe", "regedit.exe", "SearchHost.exe", "SearchApp.exe", "bench-worker.exe", "mmc.exe", "eventvwr.exe", "OpenWith.exe", "CalculatorApp.exe", "copilotapp.exe"])
     close_windows(r"^GrounderFixture$|Fixture Modal Sheet")
     close_windows(r"orbit-note\.txt|npp-orbit\.txt|discard-orbit\.txt")
     close_windows(r"^Calculator$|^Settings$|^Control Panel$|^Programs$|^Task Manager$|^Registry Editor$|^Search$|^ms-settings:$|^Event Viewer$|^Pick an app$|^Copilot$")
