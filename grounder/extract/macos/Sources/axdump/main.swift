@@ -165,7 +165,7 @@ func parseOptions(_ args: [String]) throws -> Options {
         }
         i += 1
     }
-    if [opts.pid != nil, opts.appName != nil, opts.frontmost].filter({ $0 }).count != 1 {
+    if !opts.listApps && [opts.pid != nil, opts.appName != nil, opts.frontmost].filter({ $0 }).count != 1 {
         throw RequestError(message: "give exactly one of --pid, --app or --frontmost", code: 1)
     }
     return opts
