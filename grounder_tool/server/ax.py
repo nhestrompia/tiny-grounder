@@ -78,6 +78,52 @@ def mac_activate_command(app: str) -> list[str]:
     return ["/usr/bin/osascript", "-e", f"tell application {applescript_quoted(app)} to activate"]
 
 
+_RUNNING_APPS_SCRIPT = '''
+tell application "System Events"
+	set rows to ""
+	repeat with p in (every process whose background only is false)
+		set appName to name of p
+		set titles to ""
+		try
+			set names to name of every window of p
+			repeat with t in names
+				if t is not "" then set titles to titles & (character id 31) & t
+			end repeat
+		end try
+		set rows to rows & appName & (character id 30) & titles & (character id 29)
+	end repeat
+	return rows
+end tell'''
+
+
+def list_running_gui_apps(timeout: float = 6.0) -> list[dict[str, Any]]:
+    """Visible GUI applications and their window titles through System Events.
+
+    Output records are ``{app, windows}`` with the exact application name usable as an open target.
+    Errors produce an empty list: app enumeration is advisory receipt context, never a hard failure."""
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/osascript", "-e", _RUNNING_APPS_SCRIPT],
+            check=False, capture_output=True, text=True, timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if proc.returncode != 0:
+        return []
+    out: list[dict[str, Any]] = []
+    for record in proc.stdout.split(chr(29)):
+        record = record.strip().strip("\n")
+        if not record:
+            continue
+        app, _, titles = record.partition(chr(30))
+        app = app.strip()
+        if not app:
+            continue
+        windows = [title.strip() for title in titles.split(chr(31)) if title.strip()]
+        out.append({"app": app, "windows": windows[:3]})
+    return out[:12]
+
+
 def _slug(text: str) -> str:
     out = "".join(ch.lower() if ch.isalnum() else "-" for ch in text).strip("-")
     while "--" in out:
@@ -165,6 +211,7 @@ class AXAdapter(DesktopAdapter):
         dumper: Callable[..., Page] | None = None,
         action_runner: Callable[..., dict[str, Any]] | None = None,
         window_lister: Callable[..., dict[str, Any]] | None = None,
+        app_lister: Callable[[], list[dict[str, Any]]] | None = None,
         axdump_binary: Path = AXDUMP,
         manual_accessibility: bool = True,
         declared_apps: Iterable[str] = (),
@@ -187,6 +234,9 @@ class AXAdapter(DesktopAdapter):
         )
         self.action_runner = action_runner
         self.window_lister = window_lister
+        self.app_lister = app_lister
+        self._app_listing_enabled = app_lister is not None or dumper is None
+        self._desktop_apps_cache: tuple[float, list[dict[str, Any]]] = (0.0, [])
         # A custom dumper belongs to an offline fixture/test double. Never use the real helper behind its
         # back to inspect host windows; production uses the default dumper and may list windows explicitly.
         self._window_listing_enabled = window_lister is not None or dumper is None
@@ -297,6 +347,38 @@ class AXAdapter(DesktopAdapter):
         if not app or pid <= 0:
             raise AdapterError("open_failed", "no frontmost application is observable")
         return self._register(app, pid=pid)
+
+    def desktop_apps(self) -> list[dict[str, Any]]:
+        """Other visible GUI applications with their window titles, as compact open targets.
+
+        Cached briefly so back-to-back receipts stay cheap; enumeration errors yield an empty list because
+        this is advisory context. Each entry carries ``target`` — the exact value ``open`` accepts."""
+        if not self._app_listing_enabled:
+            return []
+        now = time.monotonic()
+        cached_at, cached = self._desktop_apps_cache
+        if cached and now - cached_at < 4.0:
+            return [dict(entry) for entry in cached]
+        try:
+            raw = self.app_lister() if self.app_lister is not None else list_running_gui_apps()
+        except (OSError, RuntimeError):
+            return [dict(entry) for entry in cached]
+        entries: list[dict[str, Any]] = []
+        for row in raw if isinstance(raw, list) else []:
+            if not isinstance(row, dict):
+                continue
+            app = str(row.get("app") or "").strip()
+            if not app:
+                continue
+            entry: dict[str, Any] = {"app": app, "target": app}
+            titles = [str(title).strip() for title in row.get("windows") or [] if str(title).strip()]
+            if titles:
+                entry["windows"] = titles[:3]
+            entries.append(entry)
+        entries = entries[:12]
+        if entries:
+            self._desktop_apps_cache = (now, entries)
+        return [dict(entry) for entry in entries]
 
     def list_windows(self, app: str, pid: int | None = None) -> list[dict[str, Any]]:
         """Read the app's current titled windows without disturbing focus or invalidating action caches."""

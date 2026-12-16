@@ -546,10 +546,19 @@ class SnapshotOperationsMixin:
         ]
         form_controls = receipt_form_controls(state, page)
         surface_info = next((item for item in self._sync_surfaces() if item.get("id") == state.id), {})
+        adapter = self._adapter(state)
+        list_desktop_apps = getattr(adapter, "desktop_apps", None)
+        desktop_apps: list[dict[str, Any]] = []
+        if isinstance(self._adapter(state), DesktopAdapter) and callable(list_desktop_apps):
+            try:
+                desktop_apps = list_desktop_apps()
+            except AdapterError:
+                desktop_apps = []
         data = {
             "status": status,
             "identity": self._surface_identity(state, page),
             "desktop_windows": surface_info.get("windows"),
+            "desktop_apps": desktop_apps,
             "breadcrumb": [], **self._arrival_location(state, page, edges),
             "selected_tab": next((edge.label for edge in edges if edge.kind == "tab" and edge.selected is True), None),
             "normalized_destination": {"path": list(destination.path), "kind": destination.kind},

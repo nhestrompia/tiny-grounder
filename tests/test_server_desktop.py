@@ -1428,3 +1428,68 @@ def test_desktop_file_panel_receipt_overrides_unactionable_row_readback():
     )
     assert out["next_call"]["actions"][0] == {"op": "key", "chord": "CMD+SHIFT+G"}
     assert out["next_call"]["actions"][1]["text"] == "~/bench-scratch/macapps/vlc-open-pause/incoming/copper-signal.wav"
+
+
+def test_desktop_open_receipt_lists_other_running_apps():
+    def fake_windows(**kwargs):
+        return {"windows": [{"title": "scratch", "subrole": "AXStandardWindow", "focused": True, "main": True}]}
+
+    adapter = AXAdapter(
+        opener=lambda app: None,
+        dumper=lambda **kwargs: fixture_page(),
+        action_runner=lambda **kwargs: {"ok": True},
+        window_lister=fake_windows,
+        app_lister=lambda: [
+            {"app": "Stickies", "windows": ["Brass comets tick behind the violet curtain."]},
+            {"app": "Notes", "windows": ["All on My Mac"]},
+        ],
+        open_timeout=0.1,
+    )
+    core = GrounderCore(adapter)
+    out = core.open("Notes", detail="compact")
+    assert "error" not in out, out
+    apps = out["data"].get("apps")
+    assert apps is not None, out["data"].keys()
+    assert [entry["app"] for entry in apps] == ["Stickies", "Notes"]
+    assert apps[0]["target"] == "Stickies"
+    assert apps[0]["windows"] == ["Brass comets tick behind the violet curtain."]
+    core.close()
+
+
+def test_desktop_apps_cache_and_error_fallback():
+    calls = []
+
+    def lister():
+        calls.append(1)
+        if len(calls) > 1:
+            raise RuntimeError("enumeration failed")
+        return [{"app": "Stickies", "windows": ["note"]}]
+
+    adapter = AXAdapter(
+        opener=lambda app: None,
+        dumper=lambda **kwargs: fixture_page(),
+        app_lister=lister,
+        open_timeout=0.1,
+    )
+    first = adapter.desktop_apps()
+    assert first == [{"app": "Stickies", "target": "Stickies", "windows": ["note"]}]
+    # Within the TTL the cached copy is served without re-calling the lister.
+    assert adapter.desktop_apps() == first
+    assert len(calls) == 1
+    # After the TTL a failing enumeration falls back to the last good cache rather than erroring.
+    adapter._desktop_apps_cache = (adapter._desktop_apps_cache[0] - 10.0, adapter._desktop_apps_cache[1])
+    assert adapter.desktop_apps() == first
+    core = GrounderCore(adapter)
+    core.close()
+
+
+def test_desktop_apps_empty_for_fixture_without_lister():
+    adapter = AXAdapter(
+        opener=lambda app: None,
+        dumper=lambda **kwargs: fixture_page(),
+        open_timeout=0.1,
+    )
+    # A fixture adapter must never enumerate real host applications.
+    assert adapter.desktop_apps() == []
+    core = GrounderCore(adapter)
+    core.close()
