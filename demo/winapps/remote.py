@@ -32,7 +32,7 @@ LIBREOFFICE_EXE = r"C:\bench-tools\libreoffice\program\soffice.exe"
 
 def load_tasks() -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
-    for path in (TASKS_FILE, TASKS_FILE.with_name("heldout_v2.json"), TASKS_FILE.with_name("heldout_v3.json"), TASKS_FILE.with_name("heldout_v4.json"), TASKS_FILE.with_name("heldout_v5.json"), TASKS_FILE.with_name("heldout_v6.json"), TASKS_FILE.with_name("devset.json")):
+    for path in (TASKS_FILE, TASKS_FILE.with_name("heldout_v2.json"), TASKS_FILE.with_name("heldout_v3.json"), TASKS_FILE.with_name("heldout_v4.json"), TASKS_FILE.with_name("heldout_v5.json"), TASKS_FILE.with_name("heldout_v6.json"), TASKS_FILE.with_name("heldout_v7.json"), TASKS_FILE.with_name("devset.json")):
         if not path.is_file():
             continue
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -557,10 +557,20 @@ def prepare_task(task: dict[str, Any]) -> dict[str, Any]:
                 return emit(False, "Task Manager window did not appear")
         elif checker == "registry_key_value":
             import winreg
-            try:
-                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, str(task["reg_path"]))
-            except OSError:
-                pass
+            if task.get("absent"):
+                # Deletion task: the value must exist for the agent to remove it.
+                try:
+                    key = winreg.CreateKey(winreg.HKEY_CURRENT_USER, str(task["reg_path"]))
+                    kind = winreg.REG_DWORD if isinstance(task.get("seed_value"), int) else winreg.REG_SZ
+                    winreg.SetValueEx(key, str(task["value_name"]), 0, kind, task.get("seed_value", "seeded"))
+                    winreg.CloseKey(key)
+                except OSError:
+                    pass
+            else:
+                try:
+                    winreg.DeleteKey(winreg.HKEY_CURRENT_USER, str(task["reg_path"]))
+                except OSError:
+                    pass
             launch_executable(REGEDIT_EXE)
             if wait_window(r"Registry Editor", 15) is None:
                 return emit(False, "Registry Editor window did not appear")
@@ -623,6 +633,15 @@ def prepare_task(task: dict[str, Any]) -> dict[str, Any]:
             if wait_window(r"Task Manager", 15) is None:
                 return emit(False, "Task Manager window did not appear")
         elif app == "services":
+            launch_executable(MMC_EXE, [SERVICES_MSC])
+            if wait_window(r"Services", 20) is None:
+                return emit(False, "Services window did not appear")
+        elif checker == "service_status":
+            service = str(task.get("service", "w32time"))
+            # Deterministic start line: the agent is asked to move the service AWAY from this state.
+            initial = str(task.get("initial_state", "stopped")).lower()
+            run_hidden(["sc.exe", "stop", service], timeout=8) if initial == "stopped" else run_hidden(["sc.exe", "start", service], timeout=8)
+            time.sleep(1.5)
             launch_executable(MMC_EXE, [SERVICES_MSC])
             if wait_window(r"Services", 20) is None:
                 return emit(False, "Services window did not appear")
@@ -1159,6 +1178,19 @@ def normalize_answer(text: str) -> str:
     return " ".join(str(text).strip().split()).rstrip(".")
 
 
+def check_service_status(task: dict[str, Any]) -> dict[str, Any]:
+    service = str(task.get("service", "w32time"))
+    try:
+        out = subprocess.run(["sc.exe", "query", service], capture_output=True, text=True, timeout=8)
+    except Exception as exc:
+        return emit(False, f"service query failed: {exc}")
+    text = (out.stdout or "") + (out.stderr or "")
+    running = "RUNNING" in text
+    wanted = str(task.get("expected", "running")).lower()
+    ok = running == (wanted == "running")
+    return emit(ok, "service state matched" if ok else "service state mismatch", wanted=wanted, running=running)
+
+
 def check_answer_value(task: dict[str, Any], answer: str) -> dict[str, Any]:
     got = normalize_answer(answer)
     wanted = normalize_answer(str(task["expected"]))
@@ -1173,6 +1205,11 @@ def check_files_present(task: dict[str, Any]) -> dict[str, Any]:
     if task.get("require_moved"):
         parent = task_folder(task)
         leftover = [name for name in task.get("files", []) if (parent / str(name)).is_file()]
+    # Explicit absence requirements cover originals living outside the target's parent directory,
+    # for example files the agent had to move out of a nested subfolder.
+    for name in task.get("absent_files", []):
+        if (task_folder(task) / str(name)).exists():
+            leftover.append(str(name))
     ok = not missing and not leftover
     return emit(ok, "files present" if ok else "files missing or not moved", missing=missing, leftover=leftover)
 
@@ -1183,7 +1220,11 @@ def check_registry_key_value(task: dict[str, Any]) -> dict[str, Any]:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, str(task["reg_path"]), 0, winreg.KEY_READ) as key:
             value, _kind = winreg.QueryValueEx(key, str(task["value_name"]))
     except OSError as exc:
+        if task.get("absent"):
+            return emit(True, "registry value absent")
         return emit(False, f"registry value missing: {exc}")
+    if task.get("absent"):
+        return emit(False, "registry value still present", got=str(value))
     wanted = str(task["expected"])
     ok = str(value) == wanted
     return emit(ok, "registry value matched" if ok else "registry value mismatch", wanted=wanted, got=str(value))
@@ -1251,6 +1292,8 @@ def check_task(task: dict[str, Any], answer: str) -> dict[str, Any]:
             return check_clock(task)
         if checker in {"answer_value", "eventviewer_answer"}:
             return check_answer_value(task, answer)
+        if checker == "service_status":
+            return check_service_status(task)
         if checker == "files_present":
             return check_files_present(task)
         if checker == "registry_key_value":

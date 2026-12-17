@@ -1,0 +1,475 @@
+{
+ "schema": 1,
+ "scratch_root": "winapps-state",
+ "tasks": [
+  {
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "n": 1,
+   "id": "v7-explorer-copy-rename-combo",
+   "app": "File Explorer",
+   "toolkit": "Win32/DirectUI",
+   "patterns": [
+    "copy",
+    "rename",
+    "folder create"
+   ],
+   "goal": "In the open File Explorer window for the bench scratch folder, create a new folder named outpost, copy ledger-alpha.txt and ledger-beta.txt into it, and inside outpost rename the copies to alpha-final.txt and beta-final.txt.",
+   "checker": "files_present",
+   "folder": "v7-copy-rename",
+   "dirname": "outpost",
+   "files": [
+    "alpha-final.txt",
+    "beta-final.txt"
+   ],
+   "extra_files": {
+    "ledger-alpha.txt": "Alpha ledger\n",
+    "ledger-beta.txt": "Beta ledger\n"
+   }
+  },
+  {
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "n": 2,
+   "id": "v7-explorer-move-out-nested",
+   "app": "File Explorer",
+   "toolkit": "Win32/DirectUI",
+   "patterns": [
+    "multi-select",
+    "move",
+    "navigation"
+   ],
+   "goal": "In the open File Explorer window for the bench scratch folder there is a folder named holding containing three files: rivet-one.txt, rivet-two.txt and rivet-three.txt. Move all three files out of holding directly into the bench scratch folder.",
+   "checker": "files_present",
+   "folder": "v7-move-out",
+   "require_moved": false,
+   "files": [
+    "rivet-one.txt",
+    "rivet-two.txt",
+    "rivet-three.txt"
+   ],
+   "extra_files": {
+    "holding/rivet-one.txt": "rivet one\n",
+    "holding/rivet-two.txt": "rivet two\n",
+    "holding/rivet-three.txt": "rivet three\n"
+   },
+   "absent_files": [
+    "holding/rivet-one.txt",
+    "holding/rivet-two.txt",
+    "holding/rivet-three.txt"
+   ]
+  },
+  {
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "n": 3,
+   "id": "v7-explorer-create-structure",
+   "app": "File Explorer",
+   "toolkit": "Win32/DirectUI",
+   "patterns": [
+    "folder create",
+    "file create",
+    "rename"
+   ],
+   "goal": "In the open File Explorer window for the bench scratch folder, use the graphical interface to create a new folder named cargo-plan and inside it create two new text documents named loading.txt and sealing.txt.",
+   "checker": "files_present",
+   "folder": "v7-create-structure",
+   "dirname": "cargo-plan",
+   "files": [
+    "loading.txt",
+    "sealing.txt"
+   ]
+  },
+  {
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "n": 4,
+   "id": "v7-notepad-prepend-line",
+   "app": "Notepad",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "text editing",
+    "insertion point",
+    "save"
+   ],
+   "goal": "A Notepad window is open showing roster.txt in the bench scratch folder. Insert this exact line at the very top of the file, before all existing content: Captain: I. Reyes. Save the file and finish.",
+   "checker": "file_exact",
+   "folder": "v7-prepend",
+   "filename": "roster.txt",
+   "seed": "crew: Alvarez\ncrew: Bhandari\ncrew: Osei\n",
+   "final": "Captain: I. Reyes\ncrew: Alvarez\ncrew: Bhandari\ncrew: Osei\n",
+   "open_in_notepad": "roster.txt"
+  },
+  {
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "n": 5,
+   "id": "v7-notepad-delete-expired",
+   "app": "Notepad",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "text editing",
+    "multi-line delete",
+    "save"
+   ],
+   "goal": "A Notepad window is open showing permits.txt in the bench scratch folder. Delete every line that contains the word expired, keep all other lines in their original order, save the file and finish.",
+   "checker": "file_exact",
+   "folder": "v7-delete-lines",
+   "filename": "permits.txt",
+   "seed": "permit A12 valid\npermit B30 expired\npermit C44 valid\npermit D02 expired\npermit E19 valid\n",
+   "final": "permit A12 valid\npermit C44 valid\npermit E19 valid\n",
+   "open_in_notepad": "permits.txt"
+  },
+  {
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "n": 6,
+   "id": "v7-calc-scientific-note",
+   "app": "Calculator",
+   "toolkit": "WinUI/XAML",
+   "patterns": [
+    "mode switch",
+    "scientific",
+    "composite"
+   ],
+   "goal": "Calculator is open in standard mode and a Notepad window shows power-note.txt in the bench scratch folder. Switch Calculator to Scientific mode, compute 2 to the power of 13 exactly, and write the result as a single line in power-note.txt after the existing text. Save the file and finish.",
+   "checker": "file_exact",
+   "folder": "v7-calc-sci",
+   "filename": "power-note.txt",
+   "seed": "Power calculation:\n",
+   "final": "Power calculation:\n8192\n",
+   "open_in_notepad": "power-note.txt",
+   "extra_open": [
+    {
+     "calculator": true
+    }
+   ]
+  },
+  {
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "n": 7,
+   "id": "v7-services-start-w32time",
+   "app": "Services",
+   "toolkit": "MMC",
+   "patterns": [
+    "list view",
+    "service control",
+    "MMC navigation"
+   ],
+   "goal": "The Services management console is open. The Windows Time service is currently stopped. Start the Windows Time service using the console and finish.",
+   "checker": "service_status",
+   "folder": "v7-services-start",
+   "launch_app": "services",
+   "service": "w32time",
+   "initial_state": "stopped",
+   "expected": "running"
+  },
+  {
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "timeout_seconds": 360,
+   "max_calls": 50,
+   "n": 8,
+   "id": "v7-eventviewer-event-source",
+   "app": "Event Viewer",
+   "toolkit": "Win32/MMC",
+   "patterns": [
+    "MMC list",
+    "filtering",
+    "answer"
+   ],
+   "goal": "Event Viewer is open. In the Windows Application log there is exactly one event with Event ID 842. Report the exact source name of that event.",
+   "checker": "eventviewer_answer",
+   "folder": "v7-eventviewer",
+   "event_source": "CinderPeakRelay",
+   "event_id": 842,
+   "event_message": "Cinder peak relay aligned at dusk.",
+   "expected": "CinderPeakRelay"
+  },
+  {
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "n": 9,
+   "id": "v7-regedit-delete-value",
+   "app": "Registry Editor",
+   "toolkit": "Win32",
+   "patterns": [
+    "tree navigation",
+    "delete",
+    "confirmation dialog"
+   ],
+   "goal": "Registry Editor is open. The key HKEY_CURRENT_USER\\Software\\BenchV7Retired contains a value named LegacyFlag. Delete the LegacyFlag value and finish. Do not delete anything else.",
+   "checker": "registry_key_value",
+   "folder": "v7-regedit-delete",
+   "reg_path": "Software\\BenchV7Retired",
+   "value_name": "LegacyFlag",
+   "seed_value": "1",
+   "absent": true
+  },
+  {
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "n": 10,
+   "id": "v7-control-panel-programs",
+   "app": "Control Panel",
+   "toolkit": "Win32",
+   "patterns": [
+    "navigation",
+    "links",
+    "read-only"
+   ],
+   "goal": "In Control Panel, navigate to the Programs category page and leave it open. Do not uninstall or change anything.",
+   "checker": "uia_window_text",
+   "launch_app": "control-programs",
+   "needles": [
+    "Programs and Features"
+   ]
+  },
+  {
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "n": 11,
+   "id": "v7-taskmgr-memory-page",
+   "app": "Task Manager",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "tabs",
+    "list view",
+    "read-only"
+   ],
+   "goal": "In Task Manager, open the Performance section, select Memory, and leave the Memory view visible. Do not end any process or change anything.",
+   "checker": "uia_window_text",
+   "launch_app": "taskmgr",
+   "needles": [
+    "Committed",
+    "Paged pool"
+   ]
+  },
+  {
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "timeout_seconds": 360,
+   "max_calls": 50,
+   "n": 12,
+   "id": "v7-vlc-video-title-pref",
+   "app": "VLC media player",
+   "toolkit": "Qt",
+   "patterns": [
+    "preferences dialog",
+    "checkbox",
+    "save"
+   ],
+   "goal": "In VLC media player, use the graphical preferences interface to disable showing the video title on top of the video, save the preferences and finish. Do not change any other setting.",
+   "checker": "vlc_config",
+   "folder": "v7-vlc-title",
+   "settings": [
+    {
+     "setting": "video-title-show",
+     "expected": "0"
+    }
+   ]
+  },
+  {
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "timeout_seconds": 360,
+   "max_calls": 60,
+   "n": 13,
+   "id": "v7-7zip-create-archive",
+   "app": "7-Zip File Manager",
+   "toolkit": "Win32",
+   "patterns": [
+    "list view",
+    "toolbar",
+    "modal dialog"
+   ],
+   "goal": "In 7-Zip File Manager, create a zip archive named survey-pack.zip in the open bench scratch folder containing both seeded text files.",
+   "checker": "zip_contains",
+   "folder": "v7-7zip-create",
+   "archive": "survey-pack.zip",
+   "files": [
+    "north-survey.txt",
+    "south-survey.txt"
+   ]
+  },
+  {
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "n": 14,
+   "id": "v7-notepadpp-append-save",
+   "app": "Notepad++",
+   "toolkit": "Win32/Scintilla",
+   "patterns": [
+    "text editing",
+    "tabs",
+    "save"
+   ],
+   "goal": "In the open Notepad++ document relay-log.txt, append this exact line at the end: Relay tower inspection complete. Save the file.",
+   "checker": "file_exact",
+   "folder": "v7-npp-edit",
+   "filename": "relay-log.txt",
+   "seed": "Relay maintenance log\nAntenna alignment verified.",
+   "final": "Relay maintenance log\nAntenna alignment verified.\nRelay tower inspection complete.",
+   "launch_app": "notepadpp"
+  },
+  {
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "timeout_seconds": 420,
+   "max_calls": 70,
+   "n": 15,
+   "id": "v7-paint-save-png",
+   "app": "Paint",
+   "toolkit": "WinUI/XAML",
+   "patterns": [
+    "canvas",
+    "ribbon",
+    "save dialog",
+    "OCR"
+   ],
+   "goal": "In Paint, use the text tool to write BEACON in large dark letters on the canvas, and save the image as C:\\tg-scratch\\winapps-state\\v7-paint-save\\beacon-sign.png.",
+   "checker": "image_file",
+   "folder": "v7-paint-save",
+   "filename": "beacon-sign.png"
+  },
+  {
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "timeout_seconds": 360,
+   "max_calls": 50,
+   "n": 16,
+   "id": "v7-vscode-font-size",
+   "app": "VS Code",
+   "toolkit": "Electron/Chromium",
+   "patterns": [
+    "tabs",
+    "settings UI",
+    "combo box"
+   ],
+   "goal": "In the open VS Code window, use the graphical Settings UI (not settings.json editing) to set Editor: Font Size to 19.",
+   "checker": "vscode_setting",
+   "setting": "editor.fontSize",
+   "expected": 19
+  },
+  {
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "timeout_seconds": 360,
+   "max_calls": 50,
+   "n": 17,
+   "id": "v7-terminal-color-scheme",
+   "app": "Windows Terminal",
+   "toolkit": "WinUI/XAML",
+   "patterns": [
+    "tabs",
+    "settings UI",
+    "combo box"
+   ],
+   "goal": "In Windows Terminal, use the graphical settings UI to set the default color scheme to One Half Dark.",
+   "checker": "terminal_setting",
+   "setting": "colorScheme",
+   "expected": "One Half Dark"
+  },
+  {
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "timeout_seconds": 360,
+   "max_calls": 50,
+   "n": 18,
+   "id": "v7-edge-add-favorite",
+   "app": "Microsoft Edge",
+   "toolkit": "Chromium native chrome",
+   "patterns": [
+    "menu",
+    "dialog",
+    "favorites"
+   ],
+   "goal": "In Microsoft Edge, add the currently open local Bench Beacon page to Favorites with the exact name Harbor Beacon.",
+   "checker": "edge_favorite",
+   "folder": "v7-edge-favorite",
+   "favorite": "Harbor Beacon"
+  },
+  {
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "timeout_seconds": 420,
+   "max_calls": 65,
+   "n": 19,
+   "id": "v7-clock-add-alarm",
+   "app": "Clock",
+   "toolkit": "WinUI/UWP",
+   "patterns": [
+    "list",
+    "time picker",
+    "toggle"
+   ],
+   "goal": "In Clock, add an alarm named Night watch for 9:45 PM and leave it enabled.",
+   "checker": "clock_alarm",
+   "alarm": "Night watch",
+   "time": "9:45 PM"
+  },
+  {
+   "split": "heldout",
+   "held_out": true,
+   "available": true,
+   "timeout_seconds": 420,
+   "max_calls": 60,
+   "n": 20,
+   "id": "v7-libreoffice-writer-saveas",
+   "app": "LibreOffice Writer",
+   "toolkit": "VCL",
+   "patterns": [
+    "text entry",
+    "save dialog",
+    "document"
+   ],
+   "goal": "LibreOffice Writer is open with a blank document. Type the sentence The northern pier closes at dusk. Then save the document as C:\\tg-scratch\\winapps-state\\v7-writer-saveas\\pier-notice.odt keeping the default ODF format, and finish.",
+   "checker": "odt_contains",
+   "folder": "v7-writer-saveas",
+   "filename": "pier-notice.odt",
+   "text": "The northern pier closes at dusk"
+  }
+ ]
+}

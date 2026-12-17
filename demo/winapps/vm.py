@@ -155,7 +155,7 @@ def deploy(vm: VMConfig, sync_tiny_source: bool = True) -> None:
             if proc.returncode:
                 raise RuntimeError(proc.stderr.decode(errors="replace").strip() or "could not extract tiny-grounder source")
         base = Path(__file__).parent
-        for name in ("remote.py", "tasks.json", "heldout_v2.json", "heldout_v3.json", "heldout_v4.json", "heldout_v5.json", "heldout_v6.json", "devset.json", "guest_mcp_bridge.py", "job_entry.py"):
+        for name in ("remote.py", "tasks.json", "heldout_v2.json", "heldout_v3.json", "heldout_v4.json", "heldout_v5.json", "heldout_v6.json", "heldout_v7.json", "devset.json", "guest_mcp_bridge.py", "job_entry.py"):
             path = base / name
             if path.exists():
                 put(vm, path, f"C:/tg/bench/{name}", timeout=30)
