@@ -389,7 +389,17 @@ def validate_ref(
         matches = identity_candidates(state.page, stale)
         if len(matches) == 1:
             fresh_metadata = identity_metadata(state.page, matches[0])
-            strict_ok = matches[0].node_id == node and _strict_row_identity_match(metadata.get("row"), fresh_metadata.get("row"))
+            # Runtime-id and automation-id derived node ids already prove element identity across
+            # extractions; only positional path ids need the row-membership corroboration, and that
+            # corroboration breaks on virtualized lists whose fabricated row keys shift under scrolling
+            # even though the control itself is the same live element.
+            # Only a runtime-hash id (uia-h<digest> of the OS runtime id) proves element identity on
+            # its own. Positional web ids, automation-id fallbacks and path fallbacks can all collide
+            # with a lookalike after a content shift, so those keep the row-membership corroboration.
+            runtime_proven = str(node).startswith("uia-h")
+            strict_ok = matches[0].node_id == node and (
+                runtime_proven or _strict_row_identity_match(metadata.get("row"), fresh_metadata.get("row"))
+            )
         else:
             strict_ok = False
         if not strict_ok:

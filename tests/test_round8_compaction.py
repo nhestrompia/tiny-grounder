@@ -226,3 +226,34 @@ def test_unknown_bare_row_key_errors_honestly():
         assert exc.code == "unknown_row"
     else:
         raise AssertionError("expected unknown_row")
+
+
+def test_strict_batch_rebind_stable_node_id_survives_revision_bump():
+    """Strict rebind: a runtime-id node match is element identity; row-key shifts in virtualized
+    lists must not fail the rebind when the same live control is re-extracted."""
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import SurfaceState, commit_page, make_ref, validate_ref
+
+    def make_page():
+        el = Element(id=1, node_id="uia-habcdef1234", role="listitem", text="File A", context="Files")
+        return Page(page_id=1, url="", site="", title="", viewport=[1000, 700], doc_size=[1000, 700],
+                    elements=[el], collections=[], lang="en")
+
+    state = SurfaceState(id="surface-1", kind="desktop", adapter="uia")
+    commit_page(state, make_page())
+    ref = make_ref(state.id, state.revision, "uia-habcdef1234")
+    page2 = make_page()
+    page2.elements.append(Element(id=2, node_id="uia-h9999", role="text", text="clock", context=""))
+    commit_page(state, page2)
+    assert state.revision == 2
+
+    class FakeAdapter:
+        name = "uia"
+        capabilities = {"click": True}
+
+        def resolve(self, surface_id, node):
+            return {"node_id": node, "enabled": True}
+
+    element, _resolution, node = validate_ref(state, FakeAdapter(), ref, lambda stale: {}, strict=True)
+    assert element.node_id == "uia-habcdef1234"
+    assert node == "uia-habcdef1234"
