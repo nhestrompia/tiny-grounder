@@ -113,14 +113,26 @@ def _row_match(state: SurfaceState, names: dict[str, str], handles: dict[str, st
     score, collection, row = item
     first_element = next((by_id.get(element_id) for element_id in row.actions if by_id.get(element_id) is not None and ref_for_element(state, by_id.get(element_id))), None)
     first_ref = ref_for_element(state, first_element) if first_element is not None else ""
-    cells = [{"column": cell.column, "text": cell.text[:100]} for cell in row.cells[:4] if canonical_label(text) in canonical_label(cell.text) or len(row.cells) <= 4]
-    if not cells:
-        cells = [{"column": cell.column, "text": cell.text[:100]} for cell in row.cells[:3]]
+    if str(getattr(state, "adapter", "") or "") in {"ax", "uia"}:
+        # Desktop rows carry the factual payload — status columns, startup types, sizes — which is often
+        # the answer itself. Query-matching filtering hid exactly those columns whenever the row had
+        # more than four, so report the leading cells rather than only query-echoing ones.
+        cells = [{"column": cell.column, "text": cell.text[:100]} for cell in row.cells[:5] if cell.text]
+    else:
+        cells = [{"column": cell.column, "text": cell.text[:100]} for cell in row.cells[:4] if canonical_label(text) in canonical_label(cell.text) or len(row.cells) <= 4]
+        if not cells:
+            cells = [{"column": cell.column, "text": cell.text[:100]} for cell in row.cells[:3]]
     name = names.get(collection.id, collection.label or collection.id)
     handle = handles.get(collection.id, collection.id)
-    call = _control_call(first_element, first_ref) if first_element is not None and first_ref else {
-        "tool": "read_rows", "arguments": {"collection": handle, "scope": "visible", "limit": 5}
-    }
+    if first_element is not None and first_ref:
+        call = _control_call(first_element, first_ref)
+    elif str(getattr(state, "adapter", "") or "") in {"ax", "uia"}:
+        # Unrealized desktop rows have no backing ref, yet they are still clickable through the row key:
+        # row-scoped resolution scrolls direct-read rows into the realized slice on demand. Pointing
+        # the agent at read_rows here instead dead-ends every manipulation task into coordinate clicking.
+        call = {"tool": "act", "arguments": {"action": {"op": "click", "ref": row.key, "collection": handle}}}
+    else:
+        call = {"tool": "read_rows", "arguments": {"collection": handle, "scope": "visible", "limit": 5}}
     return {
         "type": "row",
         "text": next((cell.text for cell in row.cells if cell.text), row.key),
@@ -128,7 +140,7 @@ def _row_match(state: SurfaceState, names: dict[str, str], handles: dict[str, st
         "collection": handle,
         "row_key": row.key,
         **({"ref": first_ref} if first_ref else {}),
-        "cells": cells[:3],
+        "cells": cells[:5] if str(getattr(state, "adapter", "") or "") in {"ax", "uia"} else cells[:3],
         "score": round(float(score), 2),
         "call": call,
     }

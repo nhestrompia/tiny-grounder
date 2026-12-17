@@ -1192,7 +1192,9 @@ def check_clock(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def normalize_answer(text: str) -> str:
-    return " ".join(str(text).strip().split()).rstrip(".")
+    # Displayed values carry presentation case ("Manual (Trigger Start)") while task expectations are
+    # authored in normalized lowercase; a value comparison that depends on echoing exact case is noise.
+    return " ".join(str(text).strip().split()).rstrip(".").casefold()
 
 
 def check_service_status(task: dict[str, Any]) -> dict[str, Any]:
