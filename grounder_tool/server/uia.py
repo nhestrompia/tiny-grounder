@@ -699,7 +699,7 @@ def _fat_listview_hwnds(window_hwnd: int) -> frozenset[int]:
     return frozenset(fat)
 
 
-def _win32_direct_row_provider(window_hwnd: int = 0) -> Any:
+def _win32_direct_row_provider(window_hwnd: int = 0, registry: list[dict[str, Any]] | None = None) -> Any:
     """Row provider for page_from_tree: direct SysListView32 reads for classic Win32 list views.
 
     Returns None off Windows or when the node is not a direct-readable list view, so extraction
@@ -739,7 +739,10 @@ def _win32_direct_row_provider(window_hwnd: int = 0) -> Any:
         except Exception:
             return None
         if is_listview_class(class_name):
-            return read_listview_rows(hwnd)
+            provided = read_listview_rows(hwnd)
+            if provided is not None and registry is not None:
+                registry.append({"label": str(node.get("name") or ""), "hwnd": hwnd})
+            return provided
         # Explorer's virtualized DirectUI items view: the root window class decides whether the
         # shell folder channel can answer for this list.
         try:
@@ -2366,6 +2369,32 @@ class UIAutomationAdapter(DesktopAdapter):
         replacement = self._wait_for_replacement_surface(handle)
         return self._surface_id_for_handle(replacement) if replacement is not None else None
 
+    def ensure_row_visible(self, surface: str, label: str, index: int) -> bool:
+        """Scroll one direct-read listview row into the realized slice so UIA materializes a backing
+        element for it. Virtualized SysListView32 rows exist in the direct-read data without any
+        clickable UIA node until they enter the viewport; LVM_ENSUREVISIBLE forces exactly that.
+        Returns True when a scroll message was delivered — the caller re-extracts and re-resolves."""
+        try:
+            canonical = self.canonical_surface(surface)
+        except Exception:
+            canonical = surface
+        registry = getattr(self, "_direct_listviews", {}) or {}
+        entries = list(registry.get(canonical) or registry.get(surface) or [])
+        if not entries:
+            return False
+        matched = [entry for entry in entries if label and entry.get("label") == label]
+        try:
+            from grounder.extract.win32_listview import ensure_listview_row_visible
+        except Exception:
+            return False
+        for entry in matched or entries:
+            try:
+                if ensure_listview_row_visible(int(entry.get("hwnd") or 0), int(index)):
+                    return True
+            except Exception:
+                continue
+        return False
+
     def canonical_surface(self, surface: str) -> str:
         return self.replacement_for(surface) or surface
 
@@ -2610,6 +2639,7 @@ class UIAutomationAdapter(DesktopAdapter):
                 except Exception:
                     extraction["error"] = True
 
+            registry: list[dict[str, Any]] = []
             worker = _threading.Thread(target=run_walk, daemon=True)
             worker.start()
             worker.join(timeout=25.0)
@@ -2625,7 +2655,7 @@ class UIAutomationAdapter(DesktopAdapter):
                     "patterns": {}, "children": [],
                 }
                 rawnode, elements_by_path, raw = empty_node, {}, {"window": empty_node, "title": window.window_text()}
-            page = page_from_tree(raw, page_id=canonical, site=window.window_text() or "windows", row_provider=_win32_direct_row_provider(_window_handle(window) or 0))
+            page = page_from_tree(raw, page_id=canonical, site=window.window_text() or "windows", row_provider=_win32_direct_row_provider(_window_handle(window) or 0, registry))
             cut_off = any("timed out" in str(note) for note in extraction_notes)
             if len(page.elements) < 5 and not cut_off:
                 # UWP frames are empty shells: the content lives in a child core window neither the
@@ -2636,7 +2666,7 @@ class UIAutomationAdapter(DesktopAdapter):
                     try:
                         window = self._wrap_window_handle(child)
                         rawnode, elements_by_path, raw = walk()
-                        page = page_from_tree(raw, page_id=canonical, site=window.window_text() or "windows", row_provider=_win32_direct_row_provider(handle or 0))
+                        page = page_from_tree(raw, page_id=canonical, site=window.window_text() or "windows", row_provider=_win32_direct_row_provider(handle or 0, registry))
                     except Exception:
                         pass
             if len(page.elements) < 5 and not cut_off:
@@ -2659,12 +2689,16 @@ class UIAutomationAdapter(DesktopAdapter):
                             # during the first foreground render, so re-resolve on every retry.
                             window = self._wrap_window_handle(child)
                         rawnode, elements_by_path, raw = walk()
-                        page = page_from_tree(raw, page_id=canonical, site=window.window_text() or "windows", row_provider=_win32_direct_row_provider(_window_handle(window) or 0))
+                        page = page_from_tree(raw, page_id=canonical, site=window.window_text() or "windows", row_provider=_win32_direct_row_provider(_window_handle(window) or 0, registry))
                     except Exception:
                         break
             self._last_uia_elements[canonical] = (
                 live_uia_elements_by_node_id(rawnode, elements_by_path) if elements_by_path else {}
             )
+        direct_listviews = getattr(self, "_direct_listviews", None)
+        if direct_listviews is None:
+            direct_listviews = self._direct_listviews = {}
+        direct_listviews[canonical] = registry
         for element in page.elements:
             if not element.node_id:
                 element.node_id = f"uia{element.id}"

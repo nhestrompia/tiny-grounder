@@ -16,6 +16,7 @@ from typing import Any
 
 LVM_GETITEMCOUNT = 0x1004
 LVM_GETITEMTEXTW = 0x1073
+LVM_ENSUREVISIBLE = 0x1013
 LVM_GETHEADER = 0x101F
 HDM_GETITEMCOUNT = 0x1200
 HDM_GETITEMW = 0x120B
@@ -130,6 +131,27 @@ def send_message_result(user32: Any, hwnd: int, message: int, wparam: int, lpara
     if not ok:
         return None
     return int(result.value)
+
+
+def ensure_listview_row_visible(hwnd: int, index: int, per_message_ms: int = 150) -> bool:
+    """Scroll one SysListView32 row into the visible slice so UIA materializes it.
+
+    Virtualized list views only realize on-screen rows in the UIA tree; direct-read rows beyond
+    the fold exist as data but have no clickable backing element. LVM_ENSUREVISIBLE needs no
+    cross-process memory — index and the partial-ok flag travel in wparam/lparam directly.
+    """
+    import ctypes
+
+    if not hwnd or index < 0:
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        _bind_winapi(user32, kernel32)
+        sent = send_message_result(user32, hwnd, LVM_ENSUREVISIBLE, int(index), 0, per_message_ms)
+        return sent is not None
+    except Exception:
+        return False
 
 
 def read_listview_rows(hwnd: int, *, max_rows: int = 5000, per_message_ms: int = 150) -> dict[str, Any] | None:

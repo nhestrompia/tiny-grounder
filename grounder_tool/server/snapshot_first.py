@@ -811,7 +811,13 @@ class SnapshotOperationsMixin:
             return action, []
         state = self._resolve_surface(action.get("surface"))
         page = self._extract(state)
-        rewritten, notes = resolve_row_scoped_action(action, page, state)
+        try:
+            rewritten, notes = resolve_row_scoped_action(action, page, state)
+        except ServerError as resolution_error:
+            if not self._retry_row_resolution_offscreen(state, resolution_error):
+                raise
+            page = state.page if state.page is not None else self._extract(state)
+            rewritten, notes = resolve_row_scoped_action(action, page, state)
         return rewritten, notes
 
     def _action_target(self, action: dict[str, Any]) -> tuple[dict[str, Any], str, int]:

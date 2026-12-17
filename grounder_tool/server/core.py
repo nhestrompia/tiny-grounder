@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import math
+import re
 import time
 from collections.abc import Iterable
 from dataclasses import replace
@@ -1431,6 +1432,40 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             arguments={"action": action},
         )
 
+    def _retry_row_resolution_offscreen(self, row_state: SurfaceState, resolution_error: ServerError) -> bool:
+        """One-shot virtualization retry: when row resolution fails for want of a backing control on a
+        direct-read row, scroll that row into view through the owning listview and refresh the page."""
+        if resolution_error.code not in {"unknown_control", "unknown_row"}:
+            return False
+        details = resolution_error.recovery if isinstance(resolution_error.recovery, dict) else {}
+        row_info = details.get("row") or {}
+        row_key = str(row_info.get("row_key") or "")
+        match = re.search(r"(\d+)$", row_key)
+        if not match:
+            return False
+        adapter = self._adapter(row_state)
+        ensure = getattr(adapter, "ensure_row_visible", None)
+        if not callable(ensure):
+            return False
+        collection_id = str(row_info.get("collection") or "")
+        page = row_state.page
+        label = ""
+        if page is not None:
+            collection = next((item for item in page.collections if item.id == collection_id), None)
+            if collection is not None:
+                label = collection.label or ""
+        try:
+            if not ensure(row_state.id, label, int(match.group(1))):
+                return False
+        except Exception:
+            return False
+        time.sleep(0.4)
+        try:
+            self._extract(row_state)
+        except Exception:
+            return False
+        return True
+
     def _batch_step_route(
         self,
         raw: dict[str, Any],
@@ -1455,7 +1490,16 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             # Prefer the committed page — the previous step's post-extraction already refreshed it in
             # the structure-mutating cases that matter; a forced re-walk here would double extraction cost.
             page = row_state.page if row_state.page is not None else self._extract(row_state)
-            rewritten, _notes = resolve_row_scoped_action(raw, page, row_state)
+            try:
+                rewritten, _notes = resolve_row_scoped_action(raw, page, row_state)
+            except ServerError as resolution_error:
+                # Virtualized direct-read rows (MMC services, big SysListView32 kin) exist in the row
+                # data without any realized UIA backing until they scroll into the viewport. Before
+                # failing the step, force the row visible once, re-extract and re-resolve.
+                if not self._retry_row_resolution_offscreen(row_state, resolution_error):
+                    raise
+                page = row_state.page if row_state.page is not None else self._extract(row_state)
+                rewritten, _notes = resolve_row_scoped_action(raw, page, row_state)
             raw = rewritten
         payload = {key: value for key, value in raw.items() if key not in {"surface", "revision"}}
         surface_id = revision = None
