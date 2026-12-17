@@ -117,7 +117,11 @@ def _row_match(state: SurfaceState, names: dict[str, str], handles: dict[str, st
         # Desktop rows carry the factual payload — status columns, startup types, sizes — which is often
         # the answer itself. Query-matching filtering hid exactly those columns whenever the row had
         # more than four, so report the leading cells rather than only query-echoing ones.
-        cells = [{"column": cell.column, "text": cell.text[:100]} for cell in row.cells[:5] if cell.text]
+        # uia rows are direct-read per column position, so an empty cell is real evidence (a stopped
+        # service has an empty Status column) and must be visible as explicitly empty rather than
+        # indistinguishable from an unextracted column.
+        include_empty = str(getattr(state, "adapter", "") or "") == "uia"
+        cells = [{"column": cell.column, "text": cell.text[:100]} for cell in row.cells[:5] if cell.text or include_empty]
     else:
         cells = [{"column": cell.column, "text": cell.text[:100]} for cell in row.cells[:4] if canonical_label(text) in canonical_label(cell.text) or len(row.cells) <= 4]
         if not cells:
