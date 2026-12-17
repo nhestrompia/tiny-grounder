@@ -19,7 +19,7 @@ from grounder_tool.server.errors import ServerError
 from grounder_tool.server.collection_identity import unique_collection_source
 from grounder_tool.server.inputs import normalize_read_rows_plan
 from grounder_tool.server.linked_reads import LINKED_TIME_BUDGET_SECONDS, attach_linked_results
-from grounder_tool.server.refs import SurfaceState, fingerprint_page, ref_for_element
+from grounder_tool.server.refs import SurfaceState, expand_ref, fingerprint_page, ref_for_element
 from grounder_tool.server.semantic import canonical_label
 from grounder_tool.server.serialization import jsonable
 from grounder_tool.server.sql_rows import execute_sql

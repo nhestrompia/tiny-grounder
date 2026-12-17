@@ -14,7 +14,7 @@ from grounder_tool.server.adapter import DesktopAdapter
 from grounder_tool.server.collection_identity import remember_handle_aliases
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.records_view import element_line, element_state
-from grounder_tool.server.refs import SurfaceState, ref_for_element
+from grounder_tool.server.refs import SurfaceState, expand_ref, ref_for_element
 from grounder_tool.server.semantic import canonical_label, navigation_edges, semantic_collection_names
 from grounder_tool.server.visual import desktop_image_data
 from grounder.features import content_tokens
