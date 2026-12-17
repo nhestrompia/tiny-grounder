@@ -324,6 +324,25 @@ def _invoke_control(window: Any, control: Any) -> dict[str, Any]:
     return _guarded_provider_call(window, control, "Invoke", iface.Invoke)
 
 
+def _popup_window_class(name: str) -> bool:
+    """Win32 menu popups (#32768) and Qt popup/menu top-levels. Matches the extraction-side grafting."""
+    return name == "#32768" or "QWindowMenu" in name or "QWindowPopup" in name or "QPopupMenu" in name
+
+
+def _control_lives_in_popup(control: Any) -> bool:
+    """Whether the control's top-level window is a menu/combo popup.
+
+    Activating the owning application window before input — correct for ordinary controls — is
+    exactly what dismisses an open popup: the click then lands where the menu used to be and the
+    selection never commits (Qt comboboxes being the measured case).
+    """
+    try:
+        top = control.top_level_parent()
+        return _popup_window_class(str(top.class_name() or ""))
+    except Exception:
+        return False
+
+
 def _input_click_control(control: Any, window: Any = None, additive: bool = False) -> dict[str, Any] | None:
     """Occlusion-guarded physical click for a visible element.
 
@@ -336,7 +355,7 @@ def _input_click_control(control: Any, window: Any = None, additive: bool = Fals
         rect = control.rectangle()
         if int(rect.right) <= int(rect.left) or int(rect.bottom) <= int(rect.top):
             return None
-        if window is not None:
+        if window is not None and not _control_lives_in_popup(control):
             try:
                 activate_uia_window(window)
             except Exception:
