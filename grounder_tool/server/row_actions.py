@@ -15,6 +15,7 @@ from grounder_tool.server.refs import SurfaceState, ref_for_element
 from grounder_tool.server.semantic import canonical_label
 
 ROW_REF_RE = re.compile(r"^(?P<collection>.+?)_row_?(?P<row>\d+)(?::(?P<label>[A-Za-z0-9_ .-]+))?$", re.I)
+BARE_ROW_KEY_RE = re.compile(r"^row[_-]?\d+$", re.I)
 CLICKABLE_ROLES = {"button", "link", "checkbox", "radio", "switch", "option", "menuitem", "tab"}
 CONTROL_LABEL_KEYS = ("control_label", "control", "button", "label", "target")
 
@@ -33,6 +34,10 @@ def action_needs_row_resolution(action: dict[str, Any]) -> bool:
         return True
     for key in ("ref", "product_ref", "row_ref"):
         if ROW_REF_RE.fullmatch(str(action.get(key) or "")):
+            return True
+        # Bare row keys are what find/read_rows display, so agents naturally echo them as refs;
+        # they are row-shaped even without a collection prefix.
+        if BARE_ROW_KEY_RE.fullmatch(str(action.get(key) or "")):
             return True
     return False
 
@@ -149,8 +154,30 @@ def _page_controls(page: Page) -> list[Element]:
     ]
 
 
+def _bare_row_key_target(page: Page, key: str) -> tuple[Collection, Row]:
+    """Resolve a bare displayed row key (row-253) to its row. Keys are unique within one
+    collection; across collections the match must be unique or the shorthand is honestly ambiguous."""
+    matches = [
+        (collection, row)
+        for collection in page.collections
+        for row in collection.rows
+        if row.key == key
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        raise ServerError("unknown_row", f"no visible row has key {key!r}; capture a fresh snapshot or use find first", {"dispatched": False})
+    names = sorted({collection.label or collection.id for collection, _row in matches})
+    raise ServerError("ambiguous_row", f"row key {key!r} matches rows in multiple collections: {', '.join(names)}; pass collection= to disambiguate", {"dispatched": False})
+
+
 def resolve_row_scoped_action(action: dict[str, Any], page: Page, state: SurfaceState) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Rewrite one row/verb-shaped request to a canonical click at a live control ref."""
+    bare_key = next(
+        (str(action.get(field)) for field in ("ref", "product_ref", "row_ref")
+         if BARE_ROW_KEY_RE.fullmatch(str(action.get(field) or ""))),
+        "",
+    )
     collection_name, embedded_row, suffix = _row_ref_parts(action)
     row_value = action.get("row", embedded_row)
     try:
@@ -161,7 +188,12 @@ def resolve_row_scoped_action(action: dict[str, Any], page: Page, state: Surface
     target = _target_label(action, suffix)
     row: Row | None = None
     collection: Collection | None = None
-    if row_number is not None:
+    if bare_key:
+        collection, row = _bare_row_key_target(page, bare_key)
+        controls = _row_controls(page, row)
+        row_number = collection.rows.index(row) + 1
+        scope_detail = f"row {bare_key!r} of {collection.label or collection.id!r}"
+    elif row_number is not None:
         collection, row = _row_target(page, state, collection_name, row_number)
         controls = _row_controls(page, row)
         scope_detail = f"row {row_number} of {collection_name!r}"
@@ -169,13 +201,26 @@ def resolve_row_scoped_action(action: dict[str, Any], page: Page, state: Surface
         controls = _page_controls(page)
         scope_detail = "the current page"
     best, ranked = _best_control(target, controls, collection_name)
+    op = str(action.get("op") or action.get("type") or "click").casefold()
+    if best is None and row is not None and op in {"", "click", "select", "context_menu", "double_click"}:
+        # Clicking a row means the row itself, not a control inside it: file rows, service entries and
+        # their kin carry no inner buttons. Fall back to the row's own backing element — the same
+        # target _row_backed_ref treats as a row click for multi-select chaining.
+        by_id = {element.id: element for element in page.elements}
+        backing = next(
+            (by_id[element_id] for element_id in row.actions
+             if element_id in by_id and by_id[element_id].node_id),
+            None,
+        )
+        if backing is not None:
+            best = backing
     if best is None:
         code = "ambiguous_control" if ranked and ranked[0][0] >= 55.0 else "unknown_control"
         label = target or "a control"
         row_info = {"collection": collection.id, "row": row_number, "row_key": row.key, "handle": collection_name} if row is not None and collection is not None else None
         raise _control_error(code, f"no unambiguous control for {label!r} in {scope_detail}", state, ranked, row_info)
     ref = ref_for_element(state, best)
-    rewritten = {"op": "click", "ref": ref}
+    rewritten = {"op": op if op in {"select", "context_menu", "double_click"} else "click", "ref": ref}
     if action.get("surface") is not None:
         rewritten["surface"] = action["surface"]
     note = {

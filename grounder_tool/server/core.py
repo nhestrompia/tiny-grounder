@@ -52,7 +52,7 @@ from grounder_tool.server.refs import (
     stale_recovery,
     validate_ref,
 )
-from grounder_tool.server.row_actions import action_needs_row_resolution
+from grounder_tool.server.row_actions import action_needs_row_resolution, resolve_row_scoped_action
 from grounder_tool.server.recovery import enrich_error_payload
 from grounder_tool.server.relevance_oracle import RelevanceOracle
 from grounder_tool.server.redaction import Safety
@@ -587,6 +587,19 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 "image": visual["image"],
                 "coordinate_use": coordinate_use,
             }
+            if isinstance(adapter, DesktopAdapter):
+                # The frame block is ~400 chars of identical metadata on every screenshot of an
+                # unchanged window — the second-largest per-shot cost after the image itself. Emit it
+                # in full once per distinct value per surface, then reference it; the facts remain one
+                # result back in the same conversation.
+                frames = getattr(self, "_shot_frame_cache", None)
+                if frames is None:
+                    frames = self._shot_frame_cache = {}
+                key = json.dumps(public_frame, sort_keys=True, default=str)
+                if frames.get(state.id) == key:
+                    data["coordinate_frame"] = "unchanged since previous screenshot of this surface"
+                else:
+                    frames[state.id] = key
             if full_window and isinstance(adapter, DesktopAdapter):
                 state.image_revision = state.revision
                 state.image_frame = coordinate_frame
@@ -1159,6 +1172,57 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if record_diff["changed"]:
             data["page_marker_changed"] = True
 
+    @staticmethod
+    def _state_confirmations(spec: dict[str, Any], node: str | None, page: Page) -> list[str]:
+        """Plain-language post-act state of the control the step just touched, so agents never
+        need a verification screenshot to learn what they already paid to know. Ref-targeted
+        steps confirm the target element; coordinate steps hit-test the post-act tree at the
+        click point; keyboard steps confirm the newly focused control. Desktop only — web
+        receipts are byte-frozen."""
+        def describe(el: Any) -> str:
+            label = (el.text or el.context or "").strip()[:60] or el.role
+            parts = []
+            if el.checked is not None:
+                parts.append(f"checked={str(el.checked).lower()}")
+            if el.selected_option:
+                parts.append(f"option={el.selected_option[:40]!r}")
+            if el.value not in (None, "") and el.role in {"edit", "document", "textarea", "combobox", "spinbutton", "slider"}:
+                parts.append(f"value={str(el.value)[:60]!r}")
+            if el.expanded is not None:
+                parts.append(f"expanded={str(el.expanded).lower()}")
+            if el.selected is not None and el.role in {"listitem", "treeitem", "row", "option", "tab"}:
+                parts.append(f"selected={str(el.selected).lower()}")
+            if el.focused:
+                parts.append("focused")
+            suffix = " " + " ".join(parts) if parts else ""
+            return f"{label} ({el.role}){suffix}".strip()
+
+        out: list[str] = []
+        target = None
+        if node:
+            target = next((el for el in page.elements if el.node_id == node), None)
+        op = str(spec.get("op") or "")
+        if target is None and op in {"click_at", "drag"} and spec.get("x") is not None and spec.get("y") is not None:
+            try:
+                x, y = float(spec.get("x")), float(spec.get("y"))
+                hits = [
+                    el for el in page.elements
+                    if len(el.abs_box) == 4
+                    and el.abs_box[2] > 0 and el.abs_box[3] > 0
+                    and el.abs_box[0] <= x <= el.abs_box[0] + el.abs_box[2]
+                    and el.abs_box[1] <= y <= el.abs_box[1] + el.abs_box[3]
+                ]
+                if hits:
+                    target = min(hits, key=lambda el: el.abs_box[2] * el.abs_box[3])
+            except (TypeError, ValueError):
+                target = None
+        focused = next((el for el in page.elements if el.focused), None)
+        if target is not None:
+            out.append(f"state confirmed: {describe(target)}")
+        if focused is not None and focused is not target and (op in {"key", "type", "replace_text", "scroll", "click_at", "click", "select", "menu"} or target is None):
+            out.append(f"focus confirmed: {describe(focused)}")
+        return out[:2]
+
     def _act_receipt(
         self,
         state: SurfaceState,
@@ -1208,6 +1272,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                         "count": stuck,
                         "warning": f"{stuck} consecutive actions on this surface produced no visible state change. The surface is not responding to any input method tried so far — change strategy fundamentally or declare the task blocked.",
                     }
+            confirmations = self._state_confirmations(spec, node, page)
+            if confirmations:
+                data["confirmed"] = confirmations
             data["post_state"] = self._desktop_post_state_deduped(state, page)
             return data
         collections = self._relevant_collections(state, page, record_diff)
@@ -1265,6 +1332,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if step is not None:
             step["before"] = before_page
             step["dispatch_started"] = True
+            step["confirm_spec"] = {k: spec.get(k) for k in ("op", "x", "y") if spec.get(k) is not None}
+            step["confirm_node"] = node
         prepare_ms = (_time.perf_counter() - phase_started) * 1000.0
         self._detail_navigation.observe(before_page)
         dispatch_started = _time.perf_counter()
@@ -1375,10 +1444,19 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         step error before dispatch.
         """
         if action_needs_row_resolution(raw):
-            raise ServerError(
-                "invalid_argument",
-                "row-scoped shorthand is not supported in action batches; use a ref from a snapshot for each target",
-            )
+            # Resolve row shorthand to concrete backing refs at batch-step time, same as single acts:
+            # agents think in rows because find/read_rows teach rows, and rejecting the shorthand
+            # here just costs an error turn plus a retry cycle.
+            row_state = self.states.get(pinned_surface) if pinned_surface else None
+            if row_state is None and raw.get("surface"):
+                row_state = self.states.get(str(raw["surface"]))
+            if row_state is None:
+                row_state = self._resolve_surface(raw.get("surface"))
+            # Prefer the committed page — the previous step's post-extraction already refreshed it in
+            # the structure-mutating cases that matter; a forced re-walk here would double extraction cost.
+            page = row_state.page if row_state.page is not None else self._extract(row_state)
+            rewritten, _notes = resolve_row_scoped_action(raw, page, row_state)
+            raw = rewritten
         payload = {key: value for key, value in raw.items() if key not in {"surface", "revision"}}
         surface_id = revision = None
         try:
@@ -1529,6 +1607,66 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 if ref_surface and self._row_backed_ref(ref_surface, raw.get("ref")):
                     details["row_click"] = True
 
+            if opname == "wait":
+                # Batch-inline wait: agents otherwise screenshot-poll while apps settle (save dialogs,
+                # services starting, repaint after theme changes). Not part of the advertised op enum —
+                # the schema stays byte-identical; the desktop act description teaches the shape.
+                wait_error = None
+                matched = None
+                try:
+                    state = self.states.get(pinned_surface) if pinned_surface else None
+                    if state is None:
+                        state = self._resolve_surface(raw.get("surface"))
+                        if pinned_surface is None:
+                            pinned_surface = state.id
+                    adapter = self._adapter(state)
+                    ms = raw.get("ms")
+                    timeout_ms = raw.get("timeout_ms", 3000)
+                    for value, name in ((timeout_ms, "timeout_ms"),):
+                        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 30000:
+                            raise ServerError("invalid_argument", f"wait {name} must be a number 0-30000")
+                    if isinstance(ms, bool) or (ms is not None and not isinstance(ms, (int, float))):
+                        raise ServerError("invalid_argument", "wait ms must be a number")
+                    if ms is not None and not 0 <= ms <= 30000:
+                        raise ServerError("invalid_argument", "wait ms must be a number 0-30000")
+                    text = raw.get("text")
+                    if ms is not None and text in (None, ""):
+                        import time as _t
+                        _t.sleep(min(float(ms), 30000) / 1000.0)
+                        matched = True
+                    elif isinstance(text, str) and text:
+                        gone = bool(raw.get("gone"))
+                        pred = {"type": "text_gone" if gone else "text_present", "text": text}
+                        initial_page = state.page or self._extract(state)
+                        initial_fp = fingerprint_page(initial_page)
+                        initial_surfaces = {item["id"] for item in self._sync_surfaces()}
+                        last_page = initial_page
+
+                        def matched_now() -> bool:
+                            nonlocal last_page
+                            last_page = adapter.extract(state.id)
+                            return wait_match(state, adapter, last_page, pred, initial_fp, initial_surfaces, self._sync_surfaces)
+
+                        matched = bool(wait_until(matched_now, float(timeout_ms) / 1000.0))
+                        commit_page(state, last_page)
+                    else:
+                        raise ServerError("invalid_argument", 'wait needs ms (plain settle) or text (poll until present; add "gone":true to wait for disappearance)')
+                except ServerError as exc:
+                    wait_error = {"code": exc.code, "detail": exc.detail}
+                if wait_error is not None:
+                    steps.append({"index": index, "revision": 0, "status": "failed", "error": wait_error})
+                    stopped_at = index
+                    break
+                steps.append({
+                    "index": index,
+                    "revision": self.states.get(pinned_surface).revision if self.states.get(pinned_surface) else 0,
+                    "action": "wait",
+                    "status": "settled",
+                    **({"wait_matched": True} if matched is True else {}),
+                    **({"wait_timeout": True} if matched is False else {}),
+                })
+                continue
+
             def run_step(raw=raw, index=index, details=details, routing=routing):
                 surface_id, revision, clean = self._batch_step_route(raw, pinned_surface, index)
                 routing["surface"] = surface_id
@@ -1624,6 +1762,18 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             "steps": slim_steps,
             "record_diff": final_diff,
         }
+        if last_committed is not None and isinstance(state.adapter, str) and state.adapter in {"ax", "uia"}:
+            # The batch end-state is what the agent would otherwise screenshot to verify: confirm the
+            # final mutation step's target plainly against the last extraction.
+            for step in reversed(steps):
+                if step.get("status") == "failed":
+                    continue
+                confirm_spec = step.get("confirm_spec") or {}
+                if confirm_spec.get("op") in {"type", "replace_text", "set_checked", "select_option", "expand", "click", "click_at", "key", "select", "menu", "scroll", "check", "toggle"}:
+                    confirmations = self._state_confirmations(confirm_spec, step.get("confirm_node"), last_committed)
+                    if confirmations:
+                        data["confirmed"] = confirmations
+                    break
         # Flail governor for the batch path: single actions track change-free repetition in
         # _act_receipt, but agents batch nearly everything, and a batch whose end-state matches
         # its start state is the same stuck signal. Count consecutive change-free batches per

@@ -136,3 +136,93 @@ def test_compressed_refs_accepted_on_input_universally():
     web = SurfaceState("web-1", "cdp", "web")
     surface, revision, node = parse_ref("r3:n9", web)
     assert (surface, revision, node) == ("web-1", 3, "n9")
+
+
+# ---- fix 1: state-confirming receipts ------------------------------------------------
+
+def test_state_confirmations_cover_ref_coordinate_and_keyboard_steps():
+    from grounder_tool.server.core import GrounderCore
+    from grounder.records import Element, Page
+
+    page = Page(
+        page_id="p", url="uia://x", site="x", title="Settings",
+        viewport=[800, 600], doc_size=[800, 600],
+        elements=[
+            Element(1, "checkbox", "Enable feature", node_id="n1", checked=True, abs_box=[10, 10, 200, 20]),
+            Element(2, "edit", "Name", node_id="n2", value="hello", focused=True, abs_box=[10, 40, 200, 20]),
+            Element(3, "listitem", "Row A", node_id="n3", selected=True, abs_box=[10, 70, 200, 20]),
+        ],
+    )
+    out = GrounderCore._state_confirmations({"op": "set_checked"}, "n1", page)
+    assert any("state confirmed: Enable feature (checkbox) checked=true" in c for c in out)
+
+    out = GrounderCore._state_confirmations({"op": "key", "chord": "ENTER"}, None, page)
+    assert any("focus confirmed" in c and "Name" in c for c in out)
+
+    out = GrounderCore._state_confirmations({"op": "click_at", "x": 15, "y": 75}, None, page)
+    assert any("Row A" in c and "selected=true" in c for c in out)
+
+    out = GrounderCore._state_confirmations({"op": "type"}, "n2", page)
+    assert any("value='hello'" in c for c in out)
+
+
+# ---- fix 2: row actionability --------------------------------------------------------
+
+def _row_page():
+    from grounder.records import Cell, Collection, Element, Page, Row
+    row = Row(key="row-2", cells=[Cell(column="name", text="Windows Time")], actions=[10])
+    elements = [
+        Element(10, "listitem", "Windows Time", node_id="li-10", abs_box=[0, 0, 300, 18]),
+    ]
+    elements[10 - 10].id = 10
+    collection = Collection(id="list-1", kind="list", label="Services", columns=[], rows=[row], coverage={})
+    page = Page(page_id="p", url="uia://x", site="x", title="Services",
+                viewport=[800, 600], doc_size=[800, 600], elements=elements, collections=[collection])
+    return page
+
+
+def test_bare_row_key_resolves_to_row_backing_click():
+    from grounder.records import Element
+    from grounder_tool.server.refs import SurfaceState, commit_page
+    from grounder_tool.server.row_actions import action_needs_row_resolution, resolve_row_scoped_action
+
+    page = _row_page()
+    state = SurfaceState("uia-1", "uia", "window")
+    commit_page(state, page)
+    action = {"op": "click", "ref": "row-2"}
+    assert action_needs_row_resolution(action)
+    rewritten, notes = resolve_row_scoped_action(action, page, state)
+    assert rewritten["op"] == "click"
+    assert rewritten["ref"]  # row backing ref emitted
+    assert "row-2" not in str(rewritten["ref"])
+
+
+def test_row_self_activation_when_no_inner_control():
+    from grounder.records import Cell, Collection, Element, Page, Row
+    from grounder_tool.server.refs import SurfaceState, commit_page
+    from grounder_tool.server.row_actions import resolve_row_scoped_action
+
+    # row backing is a plain listitem (not in CLICKABLE_ROLES) — activation must fall back to it
+    page = _row_page()
+    state = SurfaceState("uia-1", "uia", "window")
+    commit_page(state, page)
+    rewritten, _notes = resolve_row_scoped_action({"op": "click", "ref": "row-2"}, page, state)
+    element = next(el for el in page.elements if el.node_id == "li-10")
+    assert element.role == "listitem"
+    assert rewritten["ref"]
+
+
+def test_unknown_bare_row_key_errors_honestly():
+    from grounder_tool.server.errors import ServerError
+    from grounder_tool.server.refs import SurfaceState, commit_page
+    from grounder_tool.server.row_actions import resolve_row_scoped_action
+
+    page = _row_page()
+    state = SurfaceState("uia-1", "uia", "window")
+    commit_page(state, page)
+    try:
+        resolve_row_scoped_action({"op": "click", "ref": "row-99"}, page, state)
+    except ServerError as exc:
+        assert exc.code == "unknown_row"
+    else:
+        raise AssertionError("expected unknown_row")

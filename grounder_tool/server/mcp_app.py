@@ -81,11 +81,12 @@ DESKTOP_READ_ROWS_DESCRIPTION = (
 DESKTOP_ACTION_DESCRIPTION = (
     "action is one op, actions a batch of 1-16; batch stops at failure. "
     "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]. "
+    "Receipts confirm the post-act state plainly — never screenshot to verify an act. "
+    "Key chords are batch steps: {\"op\":\"key\",\"chord\":\"CTRL+S\"} saves, CTRL+C/CTRL+V copy/paste — prefer them over menus. "
+    "Settle without screenshots: {\"op\":\"wait\",\"ms\":500} or {\"op\":\"wait\",\"text\":\"Save\"} polls until text appears (\"gone\":true for disappearance). "
     "read_text reads editors; replace_text rewrites exact text incl. line breaks. "
-    "Batched row clicks multi-select (ctrl+click); move files with CTRL+X then CTRL+V at the destination. "
-    "new_folder creates and names a folder in one op. "
-    "select_files multi-selects named files in one op — prefer it over per-row clicks when copying or moving several files. "
-    "move_files/copy_files do the whole transfer in one op: select the named files, cut/copy, enter the named destination subfolder, paste; the receipt reports what arrived."
+    "Batched row clicks multi-select (ctrl+click). "
+    "select_files multi-selects named files in one op; move_files/copy_files do the whole transfer in one op — select, cut/copy, enter destination, paste; the receipt reports what arrived."
 )
 ACTION_OPERATIONS = [
     "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "context_menu", "focus",
