@@ -1288,6 +1288,46 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         data["post_state"] = compact_post_state(state, page, before_page)
         return data
 
+    @staticmethod
+    def _post_state_row_identity(row: Any) -> str:
+        """Revision-independent identity of one post_state row: label plus the node hash tail of its
+        ref. Refs churn their revision prefix on every act even when nothing about the row changed."""
+        if isinstance(row, dict):
+            ref = str(row.get("ref") or "")
+            tail = ref.rsplit(":", 1)[-1] if ref else ""
+            return f"{row.get('label') or ''}|{tail}"
+        return str(row)
+
+    def _slim_post_state_deltas(self, surface_id: str, post: dict[str, Any]) -> dict[str, Any]:
+        """Drop collection rows and control entries byte-identical to the previous emission's.
+
+        Focus and selection shift on nearly every act, so whole-blob dedupe almost never fires on
+        interactive surfaces, yet the rows themselves — the mass — rarely change. Stale-revision refs
+        rebind to the same node hash on use, so reusing an older receipt's ref costs nothing; rows
+        that already shipped once are pure repetition. The full rows reappear the moment membership,
+        labels or backing identity actually change.
+        """
+        if not hasattr(self, "_last_post_state_obj"):
+            self._last_post_state_obj = {}
+        prev = self._last_post_state_obj.get(surface_id)
+        if prev is not None:
+            prev_cols = {col.get("name"): col for col in prev.get("collections") or [] if isinstance(col, dict)}
+            for col in post.get("collections") or []:
+                if not isinstance(col, dict):
+                    continue
+                before = prev_cols.get(col.get("name"))
+                if before is None:
+                    continue
+                rows_now = [self._post_state_row_identity(row) for row in col.get("rows") or []]
+                rows_before = [self._post_state_row_identity(row) for row in before.get("rows") or []]
+                if rows_now == rows_before and col.get("more") == before.get("more"):
+                    col["rows"] = "unchanged"
+            prev_controls = {json.dumps(entry, sort_keys=True, default=str) for entry in prev.get("controls") or []}
+            if prev_controls and prev.get("controls") and prev_controls == {json.dumps(entry, sort_keys=True, default=str) for entry in post.get("controls") or []}:
+                if post.get("controls"):
+                    post["controls"] = "unchanged"
+        return post
+
     def _desktop_post_state_deduped(self, state: Any, page: Any) -> dict[str, Any]:
         """desktop_post_state with consecutive-duplicate suppression.
 
@@ -1296,13 +1336,21 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         zero information at full row+ref cost, so emit a compact marker instead; the facts remain
         available one receipt back in the same conversation.
         """
+        import copy as _copy
         post = desktop_post_state(state, page)
-        blob = json.dumps(post, sort_keys=True, separators=(",", ":"), default=str)
         if not hasattr(self, "_last_post_state_blob"):
             self._last_post_state_blob = {}
+        baseline = _copy.deepcopy(post)
+        post = self._slim_post_state_deltas(state.id, post)
+        blob = json.dumps(post, sort_keys=True, separators=(",", ":"), default=str)
         if self._last_post_state_blob.get(state.id) == blob:
             return {"unchanged": "same as previous receipt"}
         self._last_post_state_blob[state.id] = blob
+        # Keep the un-slimmed object as the delta baseline: a row set emitted in full once stays
+        # the reference until it changes, no matter how many suppressed receipts follow.
+        if not hasattr(self, "_last_post_state_obj"):
+            self._last_post_state_obj = {}
+        self._last_post_state_obj[state.id] = baseline
         return post
 
     def _execute_action(
