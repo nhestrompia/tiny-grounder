@@ -397,7 +397,7 @@
     "preferences",
     "multi-step"
    ],
-   "goal": "In VLC media player, use the graphical preferences interface to enable both Show playlist tree and Continue playback, then save the preferences.",
+   "goal": "In VLC media player, use the graphical preferences interface to enable Show playlist tree and set Continue playback to Always, then save the preferences.",
    "split": "dev",
    "held_out": false,
    "checker": "vlc_config",
@@ -412,7 +412,7 @@
     },
     {
      "setting": "continue-playback",
-     "expected": "1"
+     "expected": "2"
     }
    ]
   },

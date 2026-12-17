@@ -1,5 +1,16 @@
 # Windows application-control benchmark results
 
+## Checker evolution during round 9 (dev loop) — read before comparing any dev-slice numbers
+
+Two arm-neutral checker corrections landed in the dev loop after the locked windows-mcp/cua-driver baselines were recorded:
+
+1. `normalize_answer` now casefolds (`c5a40cd`). Displayed values carry presentation case ("Manual (Trigger Start)") while task expectations are authored lowercase; the comparison was measuring echo formatting, not control ability. Rescored on the recorded answers: no windows-mcp or cua-driver record flips (all answered bare "Manual", which correctly fails equality either way); r15 tiny flips 1 of 9 startup-type records. No competitive impact.
+2. `dev-services-status-report` moved from a frozen `expected` to a live `service_state_answer` checker (`1d16226`) that queries the service state at check time. Trigger-started services (wuauserv) self-revive on a live VM, so the static expectation silently went stale and marked truthful answers wrong. Locked competitor baselines for this task **cannot be rescored retroactively** — their transcripts predate the checker. The final word is the post-merge 3-arm confirmation, which runs every arm under identical current checkers.
+
+3. `v2-vlc-two-prefs` was impossible as authored: `continue-playback` expected `1`, but in VLC 0=Never/1=Ask/2=Always and **1 (Ask) is the factory default** — VLC writes default-equal values as commented vlcrc lines, so no GUI interaction can ever produce the evidence the checker required (consistent with 0/3 for every arm in v6). The dev task now asks for "Continue playback to Always" with expected `2`, matching the achievable semantics the v6 suite already uses for its disable-variant. No locked baseline is invalidated: no arm ever passed this task.
+
+All dev-slice numbers in rounds 9+ must be read with this in mind; cross-arm comparisons are only valid within the confirmation matrix.
+
 ## MCP surface changes (round 6, dev iterations 10+)
 
 Changes to tiny-grounder's own shipped surface, made to cut model-turn count and per-turn token mass.

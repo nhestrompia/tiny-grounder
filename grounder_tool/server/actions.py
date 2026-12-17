@@ -190,8 +190,33 @@ def _single_text_value(out: dict[str, Any], *keys: str) -> Any:
     return None
 
 
+def _coerce_string_list(value: Any) -> list[str] | None:
+    """Parse a stringified JSON list of strings back into a list, else None.
+
+    Agents serialize list parameters as JSON text often enough that every list-typed
+    parameter needs the same forgiveness the menu path already has.
+    """
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text.startswith("["):
+        return None
+    try:
+        import json as _json
+        decoded = _json.loads(text)
+    except Exception:
+        return None
+    if isinstance(decoded, list) and all(isinstance(item, str) for item in decoded):
+        return [item for item in decoded]
+    return None
+
+
 def _normalise_aliases(out: dict[str, Any]) -> dict[str, Any]:
     op = out["op"]
+    for key in ("names", "values"):
+        coerced = _coerce_string_list(out.get(key))
+        if coerced is not None:
+            out[key] = coerced
     if op == "type" and "text" not in out:
         value = _single_text_value(out, "value", "input")
         if value is not None:
