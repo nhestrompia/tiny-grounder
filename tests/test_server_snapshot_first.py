@@ -17,8 +17,11 @@ import pytest
 from grounder.extract.ax import page_from_dump
 from grounder.extract.uia import page_from_tree
 from grounder.records import Cell, Collection, Element, Page, Row
+from grounder_tool.server import snapshot_first as snapshot_first_module
 from grounder_tool.server.ax import AXAdapter
 from grounder_tool.server.core import GrounderCore
+from grounder_tool.server.navigation import NavigationResult
+from grounder_tool.server.navigation_model import Arrival
 from grounder_tool.server.refs import SurfaceState, commit_page
 from grounder_tool.server.safety import SafetyPolicy
 from grounder_tool.server.semantic import navigation_edges, semantic_collection_names
@@ -807,6 +810,56 @@ def test_desktop_only_open_accepts_bare_app_names():
     core.close()
 
 
+def test_desktop_open_bare_second_app_switches_after_failed_in_surface_navigation():
+    opened_apps = []
+
+    def fake_dump(**kwargs):
+        return ax_fixture_page()
+
+    adapter = AXAdapter(opener=lambda app: opened_apps.append(app), dumper=fake_dump, open_timeout=0.1)
+    core = GrounderCore(adapter)
+    opened = core.open("FixtureApp")
+    assert "error" not in opened, opened
+
+    second = core.open("Notes")
+
+    assert "error" not in second, second
+    assert second["data"]["status"] == "arrived"
+    assert opened_apps == ["FixtureApp", "Notes"]
+    assert second["surface"].startswith("ax-notes")
+    assert second["data"]["interpreted_as"][0]["interpreted_as"] == {"app": "Notes"}
+    core.close()
+
+
+def test_desktop_open_bare_second_app_switches_after_partial_in_surface_navigation(monkeypatch):
+    opened_apps = []
+
+    def fake_dump(**kwargs):
+        return ax_fixture_page()
+
+    def partial_navigate(self, state, destination, view_request):
+        return NavigationResult(
+            "partial",
+            ax_fixture_page(),
+            Arrival(False, True, "destination marker not observed", {}),
+            failures=["no visible safe navigation edge reaches the destination"],
+        )
+
+    monkeypatch.setattr(snapshot_first_module.DestinationNavigator, "navigate", partial_navigate)
+    adapter = AXAdapter(opener=lambda app: opened_apps.append(app), dumper=fake_dump, open_timeout=0.1)
+    core = GrounderCore(adapter)
+    opened = core.open("FixtureApp")
+    assert "error" not in opened, opened
+
+    second = core.open("Notes")
+
+    assert "error" not in second, second
+    assert second["data"]["status"] == "arrived"
+    assert opened_apps == ["FixtureApp", "Notes"]
+    assert second["surface"].startswith("ax-notes")
+    core.close()
+
+
 def test_desktop_type_without_ref_targets_current_surface_revision():
     def fake_dump(**kwargs):
         return ax_fixture_page()
@@ -885,6 +938,207 @@ def test_desktop_batch_tolerates_document_title_modification_markers():
     assert result["data"]["status"] == "completed", result
     assert len(calls) == 2
     core.close()
+
+
+def test_desktop_batch_submit_keeps_focus_offers_enclosing_editor_commit():
+    from grounder_tool.server.receipts import compact_desktop_batch_receipt
+
+    field = Element(
+        id=0,
+        node_id="ax0",
+        role="textbox",
+        text="draft title",
+        tag="AXTextField",
+        abs_box=[100.0, 100.0, 160.0, 22.0],
+        value="draft title",
+        focused=True,
+    )
+    page = Page(
+        page_id="ax-calendar",
+        url="ax://calendar",
+        site="calendar",
+        title="Calendar",
+        viewport=[900, 600],
+        doc_size=[900, 600],
+        elements=[field],
+    )
+    state = SurfaceState("ax-calendar", "ax", "desktop.window")
+    commit_page(state, page)
+    data = {
+        "status": "completed",
+        "steps": [{"index": 0, "status": "settled", "action": "type", "submit": True}],
+        "record_diff": None,
+    }
+
+    out = compact_desktop_batch_receipt(data, state, page, {})
+
+    assert out["next_call"] == {
+        "actions": [{"op": "key", "chord": "ENTER"}],
+        "reason": "requested submit left the field editing; press ENTER again to commit the enclosing editor",
+    }
+
+
+def test_desktop_snapshot_goal_ranking_keeps_matching_creation_control_in_budget():
+    from grounder_tool.server.snapshot import snapshot_data
+
+    elements = [
+        Element(i, "button", f"Pane {i} miscellaneous configuration", node_id=f"ax{i}", context="Settings")
+        for i in range(12)
+    ]
+    elements.append(Element(20, "button", "Add Reminder", node_id="ax20", context="Reminders"))
+    page = Page("ax-reminders", "ax://reminders", "reminders", "Reminders", [800, 600], [800, 600], elements)
+    state = SurfaceState("ax-reminders", "ax", "desktop.window")
+    commit_page(state, page)
+
+    plain = snapshot_data(state, page, budget=250)
+    ranked = snapshot_data(
+        state, page, budget=250,
+        ranking_text="In the open Reminders list, add a reminder named Polish the silver astrolabe.",
+    )
+
+    plain_labels = [item.get("label") for item in plain.get("other_controls", [])]
+    ranked_labels = [item.get("label") for item in ranked.get("other_controls", [])]
+    assert "Add Reminder" not in plain_labels
+    assert "Add Reminder" in ranked_labels
+    assert next(item for item in ranked["other_controls"] if item.get("label") == "Add Reminder")["goal_match"] is True
+    assert "find" not in ranked
+
+
+def test_desktop_calendar_event_editor_recommends_escape_commit():
+    from grounder_tool.server.receipts import desktop_calendar_event_editor_commit_batch
+
+    page = Page(
+        "ax-calendar", "ax://calendar", "calendar", "Calendar", [900, 600], [900, 600],
+        [
+            Element(0, "textbox", "Asteroid mapping review", node_id="ax0", value="Asteroid mapping review", focused=True),
+            Element(1, "radio", "Event", node_id="ax1", checked=True),
+            Element(2, "radio", "Reminder", node_id="ax2", checked=False),
+        ],
+    )
+
+    assert desktop_calendar_event_editor_commit_batch(page, "create an event") == {
+        "actions": [{"op": "key", "chord": "Escape"}],
+        "reason": "the detailed Calendar event editor is still open; press Escape to commit it",
+    }
+
+    page.elements.append(Element(3, "textbox", "Add Location or Video Call", node_id="ax3", value=""))
+    assert desktop_calendar_event_editor_commit_batch(page, "create an event with a location") is None
+
+
+def test_desktop_batch_submit_in_open_datetime_editor_offers_escape_commit():
+    from grounder_tool.server.receipts import compact_desktop_batch_receipt
+
+    field = Element(
+        id=0,
+        node_id="ax0",
+        role="textbox",
+        text="2026-12-14 15:00:00",
+        tag="AXTextField",
+        abs_box=[100.0, 100.0, 160.0, 22.0],
+        value="2026-12-14 15:00:00",
+    )
+    page = Page(
+        page_id="ax-calendar",
+        url="ax://calendar",
+        site="calendar",
+        title="Calendar",
+        viewport=[900, 600],
+        doc_size=[900, 600],
+        elements=[field],
+    )
+    state = SurfaceState("ax-calendar", "ax", "desktop.window")
+    commit_page(state, page)
+    data = {
+        "status": "completed",
+        "steps": [{"index": 0, "status": "settled", "action": "type", "submit": True}],
+        "record_diff": None,
+    }
+
+    out = compact_desktop_batch_receipt(data, state, page, {})
+
+    assert out["next_call"] == {
+        "actions": [{"op": "key", "chord": "Escape"}],
+        "reason": "requested submit updated a date/time editor that is still open; press Escape to commit it",
+    }
+
+
+def test_desktop_datetime_value_edit_offers_escape_even_without_submit_step():
+    from grounder_tool.server.receipts import compact_desktop_batch_receipt
+
+    field = Element(
+        id=0,
+        node_id="ax0",
+        role="textbox",
+        text="2026-12-14 15:00:00",
+        tag="AXTextField",
+        abs_box=[100.0, 100.0, 160.0, 22.0],
+        value="2026-12-14 15:00:00",
+        focused=True,
+    )
+    page = Page(
+        page_id="ax-calendar",
+        url="ax://calendar",
+        site="calendar",
+        title="Calendar",
+        viewport=[900, 600],
+        doc_size=[900, 600],
+        elements=[field],
+    )
+    state = SurfaceState("ax-calendar", "ax", "desktop.window")
+    commit_page(state, page)
+    data = {
+        "status": "completed",
+        "steps": [{"index": 0, "status": "settled", "action": "key"}],
+        "record_diff": {"entries": [{
+            "type": "element_changed",
+            "node_id": "ax0",
+            "role": "textbox",
+            "label": "2026-12-14 15:00:00",
+            "changes": {"value": {"before": "2026-12-14 14:00:00", "after": "2026-12-14 15:00:00"}},
+        }]},
+    }
+
+    out = compact_desktop_batch_receipt(data, state, page, {})
+
+    assert out["next_call"] == {
+        "actions": [{"op": "key", "chord": "Escape"}],
+        "reason": "a date/time value changed but the editor is still open; press Escape to commit it",
+    }
+
+
+def test_desktop_escape_closing_datetime_editor_reports_commit_evidence():
+    from grounder_tool.server.receipts import compact_desktop_batch_receipt
+
+    page = Page(
+        page_id="ax-calendar",
+        url="ax://calendar",
+        site="calendar",
+        title="Calendar",
+        viewport=[900, 600],
+        doc_size=[900, 600],
+        elements=[],
+    )
+    state = SurfaceState("ax-calendar", "ax", "desktop.window")
+    commit_page(state, page)
+    data = {
+        "status": "completed",
+        "steps": [{"index": 0, "status": "settled", "action": "key", "chord": "Escape"}],
+        "record_diff": {"entries": [{
+            "type": "element_removed",
+            "node_id": "ax0",
+            "role": "textbox",
+            "label": "2026-12-14 15:00:00",
+        }]},
+    }
+
+    out = compact_desktop_batch_receipt(data, state, page, {})
+
+    assert out["editor_commit"] == {
+        "status": "committed",
+        "method": "Escape",
+        "values": ["2026-12-14 15:00:00"],
+        "note": "the date/time editor closed after the commit key; do not reopen it just to verify",
+    }
 
 
 def test_uia_fixture_json_exposes_tree_navigation_and_semantic_collections_to_snapshot_model():

@@ -14,24 +14,27 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
+import shlex
 from typing import Any
 
 from demo.cli_bench import Agent, FOREIGN_NOTE, claude_command, foreign, new_launch_id, parse_agent, parse_claude, read_server_log, run_agent, server_ready_at, slug
 from demo.macapps.model import interleave, load_tasks, selectable_tasks
 from demo.macapps.tools import DEFAULT_ARMS, install_table, tool_spec
-from demo.macapps.vm import VMConfig, deploy, keep_awake, remote_helper_command, remote_json, VMSSH
+from demo.macapps.vm import VMConfig, deploy, gui_session_ready, keep_awake, remote_helper_command, remote_json, run_vm, VMSSH
 
 REPO = Path(__file__).resolve().parents[2]
 LOGS_DIR = "logs"
 RESULTS_FILE = "results.jsonl"
 
 
-def build_prompt(task_goal: str) -> str:
+def build_prompt(task_goal: str, vm_date: str = "") -> str:
+    date_line = f"The virtual machine's local date is {vm_date}; interpret relative dates using that date.\n" if vm_date else ""
     return (
-        f"Goal: {task_goal}\n\n"
+        f"Goal: {task_goal}\n{date_line}\n"
         "A macOS application for this task is already open in a disposable virtual machine. You can act only through "
         "the graphical desktop tools provided by the `ui` MCP server; do not use any other tool, shell, file access, "
         "AppleScript, browser automation, direct clipboard/pasteboard tools, or account access, and do not answer from memory. The final "
@@ -55,7 +58,10 @@ def mcp_config(proxy_argv: list[str], vm: VMConfig) -> dict[str, Any]:
 
 def proxy_command(arm: str, task: Any, server_log: Path, vm: VMConfig) -> list[str]:
     spec = tool_spec(arm)
-    child = [str(VMSSH), "exec", *spec.launch]
+    launch = list(spec.launch)
+    if arm == "tiny-grounder" and len(launch) >= 3 and launch[:2] == ["sh", "-c"]:
+        launch[2] = launch[2] + " --goal " + shlex.quote(task.goal)
+    child = [str(VMSSH), "exec", *launch]
     argv = [
         "-m", "demo.macapps.proxy", "--log", str(server_log), "--task-id", task.id, "--goal", task.goal,
         "--arm", arm, "--max-calls", str(task.max_calls),
@@ -84,6 +90,22 @@ def write_results_jsonl(out: Path) -> None:
     (out / RESULTS_FILE).write_text("".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records), encoding="utf-8")
 
 
+QUOTA_ERROR = re.compile(r"weekly limit|usage limit|rate.?limit|hit your|out of extra usage|quota", re.IGNORECASE)
+
+
+def quota_exhausted(parsed: dict[str, Any], tool_call_count: int, stderr: str) -> bool:
+    """True when the agent never really ran because the account/rate quota was exhausted.
+
+    Bookkeeping-only detection, uniform across arms: an explicit usage/weekly/rate-limit message in the agent
+    error or stderr, or a run that consumed zero API tokens and made zero tool calls."""
+    if QUOTA_ERROR.search(str(parsed.get("agent_error") or "")):
+        return True
+    if QUOTA_ERROR.search(stderr or ""):
+        return True
+    tokens = int(parsed.get("input_tokens") or 0) + int(parsed.get("output_tokens") or 0)
+    return tokens == 0 and tool_call_count == 0
+
+
 def invalid_record(agent: Agent, arm: str, task: Any, repeat: int, reason: str, out: Path) -> dict[str, Any]:
     rid = f"{slug(agent.name)}__{slug(arm)}__{task.id}__{repeat}"
     record = {
@@ -103,8 +125,18 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
     logs = out / LOGS_DIR
     logs.mkdir(parents=True, exist_ok=True)
     if run_record_path(out, rid).exists():
-        return json.loads(run_record_path(out, rid).read_text(encoding="utf-8"))
+        existing = json.loads(run_record_path(out, rid).read_text(encoding="utf-8"))
+        if existing.get("invalid_reason") != "quota_exhausted":
+            return existing
+        # Quota-invalid attempts never ran; re-execute them, preserving the original record for provenance.
+        original = run_record_path(out, rid).with_suffix(".json.quota-original")
+        if not original.exists():
+            run_record_path(out, rid).rename(original)
+        else:
+            run_record_path(out, rid).unlink()
 
+    if not gui_session_ready(vm):
+        raise RuntimeError("the benchmark VM user has no active GUI session; log the VM user in before running or resuming the benchmark")
     keep_awake(vm, timeout + 90)
     prepared = remote_json(vm, remote_helper_command("prepare", task.id), timeout=90)
     if not prepared.get("ok"):
@@ -113,7 +145,9 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
     launch_id = new_launch_id(rid)
     server_log = (logs / f"{launch_id}.server.jsonl").resolve()
     argv = proxy_command(arm, task, server_log, vm)
-    prompt = build_prompt(task.goal)
+    date_proc = run_vm(vm, ["date", "+%Y-%m-%d"], timeout=8)
+    vm_date = date_proc.stdout.decode(errors="replace").strip() if date_proc.returncode == 0 else ""
+    prompt = build_prompt(task.goal, vm_date)
     env = {**os.environ, "PYTHONPATH": str(REPO)}
     started = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="macapps-bench-") as tmp:
@@ -169,6 +203,10 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
         "cold_start_failure": ready_at is None, "server_log": server_log.name, "agent_log": f"{launch_id}.agent.jsonl",
         **parsed,
     }
+    if quota_exhausted(parsed, int(record.get("tool_calls") or 0), stderr):
+        record["valid"] = False
+        record["invalid_reason"] = "quota_exhausted"
+        record["success"] = False
     run_record_path(out, rid).write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
     write_results_jsonl(out)
     return record
@@ -197,6 +235,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--agent", default="claude:claude-haiku-5-5")
     parser.add_argument("--tools", nargs="+", choices=DEFAULT_ARMS, default=["tiny-grounder"])
     parser.add_argument("--tasks", nargs="+")
+    parser.add_argument("--split", choices=["all", "dev", "held-out"], default="all", help="restrict tasks selected implicitly or by --tasks to one benchmark split")
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--timeout", type=int, default=None)
     parser.add_argument("--include-unavailable", action="store_true")
@@ -220,6 +259,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         requested = args.tasks
     tasks = select_tasks(all_tasks, requested, args.include_unavailable)
+    if args.split != "all":
+        want_held = args.split == "held-out"
+        tasks = [task for task in tasks if task.held_out == want_held]
     if not tasks:
         raise ValueError("no tasks selected")
     agent = parse_agent(args.agent)
@@ -242,6 +284,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[{index}/{len(schedule)}] {state} {arm}/{task_id}#{repeat} "
               f"wall={record.get('wall_seconds', 0)}s calls={record.get('tool_calls', 0)} "
               f"checker={record.get('checker_message') or record.get('invalid_reason', '')}")
+        if record.get("invalid_reason") == "quota_exhausted":
+            print(f"aborting matrix after attempt {index}/{len(schedule)}: quota_exhausted; "
+                  "rerun later to resume the remaining cells")
+            write_results_jsonl(out)
+            return 2
     write_results_jsonl(out)
     print(f"wrote {out / RESULTS_FILE}")
     return 1 if failures else 0

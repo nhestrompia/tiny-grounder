@@ -10,17 +10,28 @@ from urllib.parse import parse_qsl, urljoin, urlparse
 
 from grounder.records import Page
 from grounder_tool.server.actions import REF_ACTION_KEYS
+from grounder_tool.server.collection_identity import unique_collection_source
 from grounder_tool.server.adapter import AdapterError, DesktopAdapter
 from grounder_tool.server.destination_match import choose_path_match, discover_paths
+from grounder_tool.server.desktop_file_panel import file_panel_next_call
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.find_text import find_text_data, text_matches
 from grounder_tool.server.inputs import normalize_max_pages, normalize_read_rows_plan, resolve_collection_name
-from grounder_tool.server.linked_reads import validate_linked_input
+from grounder_tool.server.linked_reads import page_linked_read_hint, validate_linked_input
 from grounder_tool.server.navigation import DestinationNavigator, NavigationResult
 from grounder_tool.server.navigation_model import Arrival, Destination, classify_menu_path, parse_destination, parse_view
 from grounder_tool.server.recovery import enrich_error_payload
 from grounder_tool.server.form_receipt import receipt_form_controls
-from grounder_tool.server.receipts import bounded_receipt_labels, compact_act_receipt, compact_open_receipt, receipt_headers, receipt_label
+from grounder_tool.server.receipts import (
+    bounded_receipt_labels,
+    compact_act_receipt,
+    compact_open_receipt,
+    compact_desktop_error,
+    enrich_desktop_act_receipt,
+    enrich_desktop_open_receipt,
+    receipt_headers,
+    receipt_label,
+)
 from grounder_tool.server.refs import COMPACT_REF_RE, REF_RE, SurfaceState, compress_ref, expand_ref, fingerprint_page, parse_ref
 from grounder_tool.server.row_actions import action_needs_row_resolution, resolve_row_scoped_action
 from grounder_tool.server.semantic import (
@@ -35,7 +46,9 @@ from grounder_tool.server.semantic import (
 )
 from grounder_tool.server.snapshot import DEFAULT_SNAPSHOT_BUDGET, collection_row_previews, collection_snapshot, compact_post_state, snapshot_data
 
-# Larger default projection for native desktop windows; see GrounderCore.snapshot.
+# Larger default projection for native desktop windows; see GrounderCore.snapshot. Native windows pack
+# more actionable controls into one screen than a web page fold. The budget is a cap, not a target:
+# sparse windows stay small while dense windows avoid losing ordinary controls behind truncation.
 DEFAULT_DESKTOP_SNAPSHOT_BUDGET = 1200
 from grounder_tool.server.sql_collection import resolve_sql_collection
 from grounder_tool.server.sql_translate import needs_sql_translation, translate_plan_to_sql
@@ -145,7 +158,7 @@ class SnapshotOperationsMixin:
             for item in self._sync_surfaces()
         ]
 
-    def _resolve_surface(self, surface: str | None = None, *, read_only: bool = False) -> SurfaceState:
+    def _resolve_surface(self, surface: str | None = None, *, read_only: bool = False, attach_frontmost: bool = False) -> SurfaceState:
         surfaces = self._sync_surfaces()
         value = str(surface or "").strip()
         if value and value not in {"current", "active"}:
@@ -191,13 +204,18 @@ class SnapshotOperationsMixin:
             raise ServerError("ambiguous_surface", "multiple active surfaces are open; pass surface or use a URL", {"surfaces": self._surface_choices()})
         if surfaces:
             raise ServerError("ambiguous_surface", "the active surface is ambiguous; pass surface or use a URL", {"surfaces": self._surface_choices()})
+        if len(self.adapters) == 1:
+            adapter = next(iter(self.adapters.values()))
+            open_frontmost = getattr(adapter, "open_frontmost", None)
+            if attach_frontmost and isinstance(adapter, DesktopAdapter) and callable(open_frontmost):
+                return self._state(open_frontmost())
         raise ServerError("unknown_surface", "no surfaces are open; call open first")
 
     # ---- snapshot --------------------------------------------------------------------
 
     def snapshot(self, surface: str | None = None, text: str | None = None, root: str | None = None, budget: int = DEFAULT_SNAPSHOT_BUDGET) -> dict[str, Any]:
         def impl():
-            state = self._resolve_surface(surface, read_only=True)
+            state = self._resolve_surface(surface, read_only=True, attach_frontmost=True)
             page = self._extract(state)
             adapter = self._adapter(state)
             # Desktop windows pack far more actionable controls into one screen than a web page fold;
@@ -206,7 +224,15 @@ class SnapshotOperationsMixin:
             effective_budget = budget
             if budget == DEFAULT_SNAPSHOT_BUDGET and isinstance(adapter, DesktopAdapter):
                 effective_budget = DEFAULT_DESKTOP_SNAPSHOT_BUDGET
-            data = snapshot_data(state, page, text=text, root=root, budget=effective_budget, view_service=self.views, capabilities=adapter.capabilities, redact=self.safety.redact)
+            data = snapshot_data(
+                state, page, text=text, root=root, budget=effective_budget, view_service=self.views,
+                capabilities=adapter.capabilities, redact=self.safety.redact,
+                ranking_text=self.session_context.goal if isinstance(adapter, DesktopAdapter) else "",
+            )
+            if data.get("collections"):
+                hint = page_linked_read_hint(page, safety_policy=self.safety_policy)
+                if hint is not None:
+                    data["link_hint"] = hint
             if adapter.capabilities.get("open_window"):
                 surfaces = self._sync_surfaces()
                 if len(surfaces) > 1:
@@ -276,8 +302,15 @@ class SnapshotOperationsMixin:
                 if now - empty_since >= 2.0:
                     return latest
             return latest
+        pre_open_fingerprint = state.fingerprint
         latest = self._extract(state)
         last_fingerprint = fingerprint_page(latest)
+        if pre_open_fingerprint and last_fingerprint == pre_open_fingerprint:
+            # Re-opening a surface this server already observed, and activation changed nothing: the
+            # content is definitionally settled, so the re-read loop below would only spend 0.25s+ and
+            # one more full extraction confirming it. Focus switches between already-running desktop
+            # apps take this path; cold launches have no prior fingerprint and settle normally.
+            return latest
         started = time.monotonic()
 
         def stable() -> Any | None:
@@ -287,7 +320,11 @@ class SnapshotOperationsMixin:
                 return None
             latest = self._extract(state)
             fingerprint = fingerprint_page(latest)
-            ready = bool(len(latest.elements) >= 5 or latest.collections) and fingerprint == last_fingerprint and elapsed >= 0.25
+            # The content floor is one element, not five: tiny utility windows (a bare sticky note
+            # is close/zoom/collapse plus one text area) never reach five, so their opens always
+            # burned the full cap even though the tree was stable from the start. Fingerprint
+            # equality across two extractions is the real settling signal.
+            ready = bool(len(latest.elements) >= 1 or latest.collections) and fingerprint == last_fingerprint and elapsed >= 0.25
             last_fingerprint = fingerprint
             return latest if ready else None
 
@@ -432,7 +469,8 @@ class SnapshotOperationsMixin:
             if data_rows is not None:
                 chosen = data_rows
         summary = collection_snapshot(state, page, chosen, names[chosen.id])
-        preview_count = 6 if (chosen.coverage or {}).get("complete") is True and len(chosen.rows) <= 6 else 2
+        desktop = state.adapter in {"ax", "uia"} or state.kind.startswith("desktop")
+        preview_count = 2 if desktop else (6 if (chosen.coverage or {}).get("complete") is True and len(chosen.rows) <= 6 else 2)
         first_rows = collection_row_previews(state, page, chosen, preview_count)
         if first_rows:
             summary["first_rows"] = first_rows
@@ -544,6 +582,19 @@ class SnapshotOperationsMixin:
         label = receipt_label(heading, 80)
         return {"heading": label} if label else {}
 
+    def _linked_detail_next_call(self, state: SurfaceState, page: Page) -> dict[str, Any] | None:
+        detail_source = self._detail_navigation.repeated_detail_source(page)
+        if detail_source is None:
+            return None
+        collection_name = detail_source["collection"]
+        if unique_collection_source(state, collection_name, current_url=page.url) is None:
+            return None
+        self._detail_navigation.consume_scan_hint(page)
+        return {
+            "tool": "read_rows",
+            "arguments": {"collection": collection_name, "scope": "traverse", "linked": "<text>"},
+        }
+
     def _open_receipt(self, state: SurfaceState, result: NavigationResult, destination: Destination, view_request: Any) -> dict[str, Any]:
         page = result.page
         edges = navigation_edges(page, state)
@@ -575,9 +626,20 @@ class SnapshotOperationsMixin:
             if item.get("type") == "filter"
         ]
         form_controls = receipt_form_controls(state, page)
+        surface_info = next((item for item in self._sync_surfaces() if item.get("id") == state.id), {})
+        adapter = self._adapter(state)
+        list_desktop_apps = getattr(adapter, "desktop_apps", None)
+        desktop_apps: list[dict[str, Any]] = []
+        if isinstance(self._adapter(state), DesktopAdapter) and callable(list_desktop_apps):
+            try:
+                desktop_apps = list_desktop_apps()
+            except AdapterError:
+                desktop_apps = []
         data = {
             "status": status,
             "identity": self._surface_identity(state, page),
+            "desktop_windows": surface_info.get("windows"),
+            "desktop_apps": desktop_apps,
             "breadcrumb": [], **self._arrival_location(state, page, edges),
             "selected_tab": next((edge.label for edge in edges if edge.kind == "tab" and edge.selected is True), None),
             "normalized_destination": {"path": list(destination.path), "kind": destination.kind},
@@ -594,6 +656,13 @@ class SnapshotOperationsMixin:
             "next_call": self._open_next_call(status, state, destination, collection, view_request),
             **({"form": form_controls} if form_controls else {}),
         }
+        hint = page_linked_read_hint(page, safety_policy=self.safety_policy)
+        if hint is not None:
+            data["link_hint"] = hint
+        self._detail_navigation.observe(page)
+        linked_next = self._linked_detail_next_call(state, page)
+        if linked_next is not None:
+            data["next_call"] = linked_next
         if http_error:
             data["http_status"] = response_status
             data["error"] = f"HTTP {response_status}"
@@ -602,7 +671,10 @@ class SnapshotOperationsMixin:
                     predicate["satisfied"] = False
                     predicate["error"] = f"HTTP {response_status}"
         _add_open_recovery(data, result, view_request, destination, status)
-        data["post_state"] = compact_post_state(state, page, include_row_previews=True)
+        data["post_state"] = compact_post_state(
+            state, page, include_row_previews=True,
+            max_controls=20 if isinstance(self._adapter(state), DesktopAdapter) else 4,
+        )
         return data
 
     @staticmethod
@@ -625,23 +697,53 @@ class SnapshotOperationsMixin:
     def _open_envelope(self, state: Any, data: dict[str, Any], receipt_detail: str) -> dict[str, Any]:
         next_call = data.get("next_call")
         if receipt_detail == "compact":
-            data = compact_open_receipt(data)
+            full_data = data
+            data = compact_open_receipt(full_data)
+            if getattr(state, "page", None) is not None and isinstance(self._adapter(state), DesktopAdapter):
+                data = enrich_desktop_open_receipt(data, full_data, state, state.page)
         return self._envelope(state.id, state.revision, "open", data, next_call)
 
     def _adapter_for_name(self, name: str) -> Any:
         return self.adapters[name]
 
+    @staticmethod
+    def _desktop_application_name(destination: Any) -> str:
+        """The application named by a bare native target, an ax:// app URL, or a .app path."""
+        if not isinstance(destination, str):
+            return ""
+        text = destination.strip()
+        if not text or "::" in text:
+            return ""
+        parsed_url = urlparse(text)
+        if parsed_url.scheme:
+            if parsed_url.scheme != "ax":
+                return ""
+            text = parsed_url.netloc or parsed_url.path.strip("/")
+        elif text.endswith(".app"):
+            text = text.rsplit("/", 1)[-1][:-4]
+        if not text or text.startswith(("/", "~")) or "/" in text or "\\" in text:
+            return ""
+        return text
+
     def _desktop_app_fallback_target(self, destination: Any) -> Any:
         """Resolve bare desktop app/window names without confusing them for in-window navigation.
 
         An already open exact window title is a stronger interpretation than a same-named link inside the
-        foreground window. When no window exists, a bare name remains the documented native app fallback.
+        foreground window. When no window exists, a bare name remains the documented native app fallback;
+        ax:// app URLs and .app paths name the application directly.
         """
-        if not isinstance(destination, str) or not destination.strip() or urlparse(destination).scheme:
+        if not isinstance(destination, str) or not destination.strip():
             return destination
         text = destination.strip()
+        if "::" in text and not text.startswith(("/", "~")) and "://" not in text:
+            if any(adapter.capabilities.get("open_window") for adapter in self.adapters.values()):
+                return {"window": text}
+            return destination
+        scheme = urlparse(text).scheme
+        if scheme and scheme != "ax":
+            return destination
         surfaces = self._sync_surfaces()
-        if text.startswith(("/", "~")):
+        if text.startswith(("/", "~")) and not text.endswith(".app"):
             return destination
         desktop_surfaces = [info for info in surfaces if str(info.get("adapter") or "") in self.adapters and self._adapter_for_name(str(info.get("adapter") or "")).capabilities.get("open_app")]
         wanted = " ".join(text.casefold().split())
@@ -663,13 +765,15 @@ class SnapshotOperationsMixin:
         if len(matches) > 1:
             active = [sid for sid, is_active in matches if is_active]
             return {"surface": active[0] if len(active) == 1 else sorted(sid for sid, _active in matches)[0]}
-        if surfaces:
             return destination
         if not any(adapter.capabilities.get("open_app") for adapter in self.adapters.values()):
             return destination
         if any(adapter.capabilities.get("open_url") for adapter in self.adapters.values()):
             return destination
-        return {"window" if "::" in text else "app": text}
+        app_name = self._desktop_application_name(text)
+        if app_name:
+            return {"app": app_name}
+        return destination
 
     def open(self, destination: Any, view: dict[str, Any] | None = None, disposition: str = "current", stability: str = "standard", detail: str = "full") -> dict[str, Any]:
         def impl():
@@ -735,7 +839,37 @@ class SnapshotOperationsMixin:
                 ranker=self.edge_ranker,
             )
             result = navigator.navigate(state, parsed, view_request)
+            fallback_note = None
+            fallback_app = self._desktop_application_name(destination)
+            if result.status != "arrived" and fallback_app and len(parsed.path) == 1:
+                try:
+                    app_state, _reused_app = self._open_explicit_state(
+                        {"app": fallback_app},
+                        disposition,
+                        stability,
+                        allow_reuse=not (view_request.sort or view_request.filters),
+                    )
+                except (AdapterError, ServerError, RuntimeError, OSError) as exc:
+                    result.failures.append(f"desktop application fallback failed: {exc}")
+                else:
+                    state = app_state
+                    page = state.page or self._extract(state)
+                    result = NavigationResult(
+                        "arrived",
+                        page,
+                        arrival=Arrival(
+                            True, True, "desktop application opened",
+                            {"title": page.title, "url": page.url},
+                        ),
+                    )
+                    fallback_note = {
+                        "field": "destination",
+                        "given": destination,
+                        "interpreted_as": {"app": fallback_app},
+                        "reason": "the label was not a destination in the current surface",
+                    }
             data = self._open_receipt(state, result, parsed, view_request)
+            self._add_interpretation(data, fallback_note)
             self._add_interpretation(data, detail_note)
             return self._open_envelope(state, data, receipt_detail)
 
@@ -783,6 +917,10 @@ class SnapshotOperationsMixin:
             page = self._extract(state)
             self.views.remember_handles(state, page, text)
             data = find_text_data(state, page, text, k)
+            if isinstance(self._adapter(state), DesktopAdapter):
+                panel_batch = file_panel_next_call(page, self.session_context.goal)
+                if panel_batch is not None and (data.get("next_call") or {}).get("tool") == "read_rows":
+                    data["next_call"] = panel_batch
             if data["status"] != "ok":
                 # Controls and rows are not the whole page: never call text absent while a person can read it.
                 passages = text_matches(self._adapter(state).body_text(state.id), str(text).strip())
@@ -797,6 +935,9 @@ class SnapshotOperationsMixin:
                     bindings.append({"collection": collection.id, "label": collection.label, **binding})
             if bindings:
                 data["binding"] = {"subgoal": intent, "collections": bindings}
+            hint = page_linked_read_hint(page, safety_policy=self.safety_policy)
+            if hint is not None and any(item.get("type") == "row" for item in data.get("matches") or []):
+                data["link_hint"] = hint
             return self._envelope(state.id, state.revision, "find", data)
 
         probe = surface if isinstance(surface, str) and surface not in {"current", "active"} else ""
@@ -886,6 +1027,13 @@ class SnapshotOperationsMixin:
 
     def _finish_act_receipt(self, out: dict[str, Any], clean: dict[str, Any], notes: list[dict[str, Any]], detail: str) -> dict[str, Any]:
         if "error" in out:
+            state = self.states.get(str(out.get("surface") or ""))
+            detail_value, _detail_note = self._detail_value(detail)
+            desktop_error = state is not None and isinstance(self._adapter(state), DesktopAdapter)
+            if state is None and self.adapters:
+                desktop_error = all(isinstance(adapter, DesktopAdapter) for adapter in self.adapters.values())
+            if detail_value == "compact" and desktop_error and isinstance(out.get("error"), dict):
+                out["error"] = compact_desktop_error(out["error"])
             return out
         normalized = dict(clean)
         target = out["data"].get("target") if isinstance(out["data"].get("target"), dict) else {}
@@ -902,9 +1050,19 @@ class SnapshotOperationsMixin:
         if notes:
             out["data"]["interpreted_as"] = [*notes, *out["data"].get("interpreted_as", [])]
         if detail_value == "compact":
+            full_data = out["data"]
             surface_state = self.states.get(str(out.get("surface") or ""))
             desktop = surface_state is not None and surface_state.adapter in {"ax", "uia"}
-            out["data"] = compact_act_receipt(out["data"], desktop=desktop)
+            compact = compact_act_receipt(full_data, desktop=desktop)
+            state = surface_state
+            if state is not None and state.page is not None and isinstance(self._adapter(state), DesktopAdapter):
+                compact = enrich_desktop_act_receipt(compact, full_data, state, state.page, self.session_context.goal)
+            out["data"] = compact
+        state = self.states.get(str(out.get("surface") or ""))
+        if state is not None and state.page is not None and out.get("next") is None:
+            linked_next = self._linked_detail_next_call(state, state.page)
+            if linked_next is not None:
+                out["next"] = linked_next
         return out
 
     def _sibling_tool_action(self, action: dict[str, Any]) -> dict[str, Any] | None:

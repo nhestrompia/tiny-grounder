@@ -42,11 +42,24 @@ def page_from_dump(raw: dict[str, Any], page_id: str, site: str) -> Page:
     for element in elements:
         if not element.node_id:
             element.node_id = f"ax{element.id}"
+    # Native outline rows often expose their human-readable label on the row action while the cell
+    # projection stays empty. Preserve that real label in the cell so read_rows can verify row content.
+    element_labels = {element.id: element.text for element in elements}
+    for collection in raw.get("collections", []):
+        for row in collection.get("rows", []):
+            labels = [element_labels.get(action, "") for action in row.get("actions", [])]
+            fallback = next((label for label in labels if label), "")
+            if fallback:
+                for cell in row.get("cells", []):
+                    if not cell.get("text"):
+                        cell["text"] = fallback
     return Page(
         page_id=page_id, url=f"ax://{site}", site=site, title=raw.get("title", ""),
         viewport=[int(v) for v in raw["viewport"]], doc_size=[int(v) for v in raw["doc_size"]],
         elements=elements,
         collections=[Collection.from_dict(c) for c in raw.get("collections", [])],
+        document=str(raw.get("document") or ""),
+        document_edited=raw.get("document_edited") if isinstance(raw.get("document_edited"), bool) else None,
     )
 
 
@@ -87,6 +100,8 @@ def ax_action_arguments(
     op = str(action.get("op", ""))
     cli_ops = {
         "click": "press",
+        "context_menu": "show-menu",
+        "adjust": "adjust",
         "type": "type",
         "select": "select",
         "select_option": "select-option",
@@ -100,6 +115,7 @@ def ax_action_arguments(
         # click-at is the gated coordinate input carrying its screenshot-time window identity.
         "window_info": "window-info",
         "click_at": "click-at",
+        "drag": "drag",
     }
     if op not in cli_ops:
         raise ValueError(f"unsupported AX action {op!r}")
@@ -121,11 +137,14 @@ def ax_action_arguments(
     if isinstance(bounds, (list, tuple)) and len(bounds) == 4:
         args.extend(["--expected-bounds", ",".join(f"{float(v):.3f}" for v in bounds)])
     if op == "type":
-        args.extend([
-            "--text", str(action.get("text", "")),
-            "--replace", "true" if action.get("replace", True) else "false",
-            "--submit", "true" if action.get("submit") else "false",
-        ])
+        args.extend(["--text", str(action.get("text", ""))])
+        if "replace" in action:
+            args.extend(["--replace", "true" if action.get("replace") else "false"])
+        args.extend(["--submit", "true" if action.get("submit") else "false"])
+        if action.get("prefer_physical"):
+            args.extend(["--prefer-physical", "true"])
+    elif op == "adjust":
+        args.extend(["--amount", str(int(action.get("amount", 0)))])
     elif op == "select_option":
         for value in action.get("values", []):
             args.extend(["--value", str(value)])
@@ -142,9 +161,13 @@ def ax_action_arguments(
         args.extend(["--direction", str(action.get("direction", "down")), "--pages", str(action.get("pages", 1))])
     elif op == "key":
         args.extend(["--text", str(action.get("chord", ""))])
-    elif op == "click_at":
+        if "amount" in action:
+            args.extend(["--amount", str(int(action.get("amount", 1)))])
+    elif op in {"click_at", "drag"}:
         frame = action.get("_coordinate_frame") or {}
         args.extend(["--x", str(float(action.get("x", 0.0))), "--y", str(float(action.get("y", 0.0)))])
+        if op == "drag":
+            args.extend(["--to-x", str(float(action.get("to_x", 0.0))), "--to-y", str(float(action.get("to_y", 0.0)))])
         if frame.get("pid") is not None:
             args.extend(["--expected-pid", str(int(frame["pid"]))])
         if frame.get("window_id") is not None:

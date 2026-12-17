@@ -230,6 +230,25 @@ STATIC_COLLECTIONS_CORE_JS = r"""  const flat = (s) => (s || "").replace(/\s+/g,
     catch (e) { return a.getAttribute("href") || ""; }
   }
 
+  function linkDetails(root, baseUrl) {
+    if (!root || !root.querySelectorAll) return [];
+    const nodes = [];
+    if (root.matches && root.matches("a[href]")) nodes.push(root);
+    nodes.push(...root.querySelectorAll("a[href]"));
+    const out = [];
+    const seen = new Set();
+    for (const node of nodes) {
+      if (staticHidden(node)) continue;
+      const href = staticHref(node, baseUrl);
+      if (!href || seen.has(href)) continue;
+      seen.add(href);
+      const label = textOf(node) || flat(node.getAttribute("aria-label")) || flat(node.getAttribute("title"));
+      out.push({ href, text: cut(label, 80) });
+      if (out.length >= 6) break;
+    }
+    return out;
+  }
+
   function rowKey(row, index, used, baseUrl) {
     const source = flat(row.getAttribute("id")) || flat(row.getAttribute("data-id")) ||
       flat(row.getAttribute("data-row-id")) || flat(row.getAttribute("data-entity-id"));
@@ -282,14 +301,17 @@ STATIC_COLLECTIONS_CORE_JS = r"""  const flat = (s) => (s || "").replace(/\s+/g,
     const text = textOf(node);
     const money = text.match(/([$€£¥₹₩₽])\s*-?\d/) || text.match(/-?\d[\d,]*(?:\.\d+)?\s*([$€£¥₹₩₽])/);
     const currency = money ? currencyCodeForSymbol(money[1]) : "";
+    const links = linkDetails(node, baseUrl);
+    const state = currency ? { currency } : {};
+    if (links.length) state.links = links;
     return {
       column,
       text,
       value: null,
       unit: money ? money[1] : "",
-      state: currency ? { currency } : {},
+      state,
       ref: null,
-      href: hrefOf(node, baseUrl),
+      href: links.length ? links[0].href : hrefOf(node, baseUrl),
     };
   }
 
@@ -403,7 +425,13 @@ STATIC_COLLECTIONS_CORE_JS = r"""  const flat = (s) => (s || "").replace(/\s+/g,
     const links = [...item.querySelectorAll("a[href]")].filter((a) => !staticHidden(a) && textOf(a));
     const titleLink = links.find((a) => /product-item-link|title|name|review/i.test(`${a.className} ${a.id}`)) || links[0];
     const titleNode = titleLink || item.querySelector('h1,h2,h3,h4,h5,strong,[class*="title"],[class*="name"]');
-    if (titleNode && textOf(titleNode)) add("title", "Title", textOf(titleNode), { href: staticHref(titleLink, baseUrl) });
+    if (titleNode && textOf(titleNode)) {
+      const titleLinks = linkDetails(item, baseUrl).slice(0, 6);
+      add("title", "Title", textOf(titleNode), {
+        href: staticHref(titleLink, baseUrl),
+        state: titleLinks.length ? { links: titleLinks } : {},
+      });
+    }
     const priceNode = [...item.querySelectorAll('.price,[data-price-amount],[class*="price"]')].find((node) => {
       const raw = textOf(node) || node.getAttribute("data-price-amount") || "";
       return !staticHidden(node) && parseNumberUnit(raw).value !== null;

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import ClassVar
 
+import pytest
+
 from grounder.records import Cell, Collection, Element, Page, Row
 from grounder_tool.server.actions import normalise_action
 from grounder_tool.server.adapter import AdapterError, DesktopAdapter
@@ -550,3 +552,13 @@ def test_slim_batch_step_preserves_transfer_outcomes() -> None:
     assert slim["verified"] == ["a.txt", "b.txt"]
     assert slim["destination"] == "out"
     assert slim["selected"] == ["a.txt", "b.txt"]
+def test_context_menu_and_adjust_actions_are_canonical_ref_ops():
+    assert normalise_action({"context_menu": "ax:r1:n2"}) == {"op": "context_menu", "ref": "ax:r1:n2"}
+    assert normalise_action({"op": "adjust", "ref": "ax:r1:n3", "amount": 7}) == {"op": "adjust", "ref": "ax:r1:n3", "amount": 7}
+
+
+def test_key_repeat_amount_is_accepted_and_bounded():
+    assert normalise_action({"op": "key", "chord": "LEFT", "amount": 27}) == {"op": "key", "chord": "LEFT", "amount": 27}
+    for bad in (0, 101, True, "27"):
+        with pytest.raises(ServerError, match="amount"):
+            normalise_action({"op": "key", "chord": "LEFT", "amount": bad})

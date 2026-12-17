@@ -38,9 +38,12 @@ from grounder_tool.server.serialization import jsonable
 from grounder_tool.views import TOKEN_CHARS, est_tokens
 
 DEFAULT_SNAPSHOT_BUDGET = 500
-# Sort window chrome (title-bar controls) behind every real control at equal relevance: the elements
-# remain visible when budget allows, but never crowd task content out of the projection.
+# Window chrome remains visible when budget allows, but never crowds task controls out of a desktop projection.
 CHROME_ORDER_PENALTY = 100_000
+
+
+def _desktop_projection(state: SurfaceState) -> bool:
+    return state.adapter in {"ax", "uia"} or state.kind.startswith("desktop")
 
 
 def _field_specs(collection: Collection) -> list[ColumnSpec]:
@@ -175,11 +178,15 @@ def _sample_row(
     labels = {spec["id"]: spec["label"] for spec in fields}
     by_id = {element.id: element for element in page.elements}
     actions = []
+    desktop = state.adapter in {"ax", "uia"} or state.kind.startswith("desktop")
     for element_id in row.actions:
         element = by_id.get(element_id)
         ref = ref_for_element(state, element)
         if ref:
-            actions.append({"ref": ref, "role": element.role, "label": element.text})
+            action = {"ref": ref, "role": element.role, "label": element.text}
+            if desktop and element.collection_row and element.role != "menuitem" and element.text:
+                action["operations"] = ["type", "click", "context_menu"]
+            actions.append(action)
     cells: dict[str, Any] = {}
     abbreviated = False
     ordered_cells = []
@@ -219,15 +226,44 @@ def _sample_row(
     return out
 
 
-def collection_row_previews(state: SurfaceState, page: Page, collection: Collection, count: int = 2) -> list[dict[str, Any]]:
-    """First rows in the collection's already-extracted order, with executable refs."""
+def collection_row_previews(
+    state: SurfaceState,
+    page: Page,
+    collection: Collection,
+    count: int = 2,
+    indexes: list[int] | None = None,
+) -> list[dict[str, Any]]:
+    """Rows in the collection's already-extracted order, with executable refs."""
     fields = _field_specs(collection)
     rows = []
-    for index in range(min(count, len(collection.rows))):
+    row_indexes = indexes if indexes is not None else list(range(min(count, len(collection.rows))))
+    for index in row_indexes:
+        if index < 0 or index >= len(collection.rows):
+            continue
         row = _sample_row(state, page, collection, fields, index, preserve_display_text=True)
         if row is not None:
-            rows.append(row)
-    return rows
+            rows.append((index, row))
+    # Near-identical sibling rows (duplicate notes, repeated filenames, cloned events) are
+    # indistinguishable by text alone; the extraction order is the visible top-to-bottom order,
+    # so annotate exact duplicates with their ordinal position. Without this an agent told to act
+    # on "the note" cannot tell which candidate the task means and picks one at random.
+    text_counts: dict[str, int] = {}
+    for _index, row in rows:
+        key = json.dumps({k: v for k, v in row.items() if k not in {"ref", "row", "position"}}, sort_keys=True, default=str)
+        text_counts[key] = text_counts.get(key, 0) + 1
+    if any(total > 1 for total in text_counts.values()):
+        seen: dict[str, int] = {}
+        out_rows = []
+        for index, row in rows:
+            key = json.dumps({k: v for k, v in row.items() if k not in {"ref", "row", "position"}}, sort_keys=True, default=str)
+            total = text_counts[key]
+            if total > 1:
+                seen[key] = seen.get(key, 0) + 1
+                row = dict(row)
+                row["position"] = f"{seen[key]} of {total} identical rows, in top-to-bottom order"
+            out_rows.append(row)
+        return out_rows
+    return [row for _index, row in rows]
 
 
 def collection_snapshot(state: SurfaceState, page: Page, collection: Collection, semantic_name: str) -> dict[str, Any]:
@@ -271,18 +307,83 @@ CONTROL_ROLES = {"textbox", "searchbox", "combobox", "button", "checkbox", "radi
 def _slim_controls(state: SurfaceState, page: Page, limit: int = 4) -> list[dict[str, Any]]:
     priority = {
         "textbox": 0, "searchbox": 0, "combobox": 0, "spinbutton": 0,
-        "checkbox": 1, "radio": 1, "switch": 1,
+        "checkbox": 1, "radio": 1, "switch": 1, "menuitem": 1,
     }
+    control_roles = CONTROL_ROLES | ({"menuitem"} if state.adapter in {"ax", "uia"} or state.kind.startswith("desktop") else set())
+    # A transient native menu is itself the active control surface. Keep enough of it for the agent to
+    # choose commands such as Rename/Duplicate directly instead of spending another find/screenshot call.
+    if any(element.role == "menuitem" for element in page.elements):
+        limit = max(limit, 12)
     candidates = []
+    seen_editable_frames = []
+    desktop = state.adapter in {"ax", "uia"} or state.kind.startswith("desktop")
+    repeated_control_labels = {
+        (element.role, element.text.strip().casefold())
+        for element in page.elements
+        if element.role in control_roles and element.text.strip()
+        and sum(1 for other in page.elements if other.role == element.role and other.text.strip().casefold() == element.text.strip().casefold()) > 1
+    }
+    row_editor_texts = {
+        element.text for element in page.elements
+        if element.collection_row and element.role in {"textbox", "searchbox", "combobox"} and element.text
+    }
     for index, element in enumerate(page.elements):
-        if element.role not in CONTROL_ROLES or element.enabled is False:
+        if element.role not in control_roles or element.enabled is False:
+            continue
+        if desktop and element.collection_row and element.role in {"textbox", "searchbox", "combobox"} and not element.focused and element.value not in (None, ""):
+            continue
+        if desktop and element.tag == "AXTextArea" and element.value is None and element.text and not element.focused:
+            # Native sidebar/object title text areas often expose their label without an editable AX value.
+            # Presenting them as primary inputs invites stale-ref edits of the existing object; they become
+            # visible again when the row's real editing session focuses them.
             continue
         ref = ref_for_element(state, element)
         if not ref:
             continue
+        if element.role in {"textbox", "searchbox", "combobox", "spinbutton"} and len(element.abs_box) == 4:
+            # Native date/time editors often expose both the AXDateTimeArea and its child text field as
+            # identical editable controls. They are one visible input; repeating both invites the agent
+            # to type the same value twice or misread the duplicate as a second field.
+            x, y, w, h = element.abs_box
+            duplicate = False
+            for prior_role, prior_text, prior_box in seen_editable_frames:
+                if prior_role != element.role or prior_text != element.text:
+                    continue
+                px, py, pw, ph = prior_box
+                ix, iy = max(0.0, min(x + w, px + pw) - max(x, px)), max(0.0, min(y + h, py + ph) - max(y, py))
+                overlap = ix * iy
+                if min(w * h, pw * ph) > 0 and overlap / min(w * h, pw * ph) >= 0.8:
+                    duplicate = True
+                    break
+            if duplicate:
+                continue
+            seen_editable_frames.append((element.role, element.text, list(element.abs_box)))
         item = {"label": element.text, "ref": ref, "role": element.role}
-        candidates.append((priority.get(element.role, 2), index, item))
-    return [item for _priority, _index, item in sorted(candidates)[:limit]]
+        active = 0 if element.focused else (0.5 if element.active_region else 1)
+        if desktop and element.collection_row and element.role in {"textbox", "searchbox", "combobox"} and element.value in (None, ""):
+            # Empty per-row detail fields (Notes/Add Date/Add Location) are part of the active creation
+            # editor even when the native row itself does not expose AX focus geometry for them. They must
+            # outrank nearby completion/detail buttons, or agents commit the title before filling them.
+            active = min(active, 0.2)
+        role_priority = priority.get(element.role, 2)
+        creation_label = element.text.strip().casefold()
+        if desktop and element.role == "button" and (
+            creation_label in {"add", "new", "create", "+"}
+            or creation_label.startswith(("add ", "new ", "create "))
+        ):
+            # Native creation buttons (Calendar Add Event, Reminders Add Reminder) are the primary
+            # route out of a browsing surface and must not be crowded out by view toggles or sources.
+            role_priority = 0
+        if desktop and (element.role, element.text.strip().casefold()) in repeated_control_labels:
+            # Repeated native source/visibility checkboxes often expose the same meaningless label.
+            # Keep them available later in the list, but never ahead of unique actionable controls.
+            role_priority += 2
+        if desktop and element.chrome:
+            role_priority += 5
+        if element.role in {"textbox", "searchbox", "combobox"} and not element.focused and element.text in row_editor_texts:
+            role_priority += 3
+        candidates.append((active, role_priority, index, item))
+    return [item for _active, _priority, _index, item in sorted(candidates)[:limit]]
 
 
 def desktop_post_state(state: SurfaceState, page: Page, *, max_rows: int = 15) -> dict[str, Any]:
@@ -400,11 +501,13 @@ def compact_post_state(
     *,
     max_collections: int = 3,
     include_row_previews: bool = False,
+    max_controls: int = 4,
 ) -> dict[str, Any]:
     """Bounded post-action/open state designed to remove most follow-up snapshots."""
     edges = navigation_edges(page, state)
     names = semantic_collection_names(page)
     handles = {collection_id: handle for handle, collection_id in state.handles.items()}
+    desktop = state.adapter in {"ax", "uia"} or state.kind.startswith("desktop")
     before_keys = set()
     if before is not None:
         before_names = semantic_collection_names(before)
@@ -430,22 +533,57 @@ def compact_post_state(
             first_rows = collection_row_previews(state, page, collection, 2)
             if first_rows:
                 item["first_rows"] = first_rows
-        if len(collections) < max_collections:
-            collections.append(item)
         key = (collection.id, canonical_label(names.get(collection.id, collection.label)))
+        unchanged_desktop_collection = desktop and before is not None and key in before_keys
+        if len(collections) < max_collections and not unchanged_desktop_collection:
+            collections.append(item)
         if before is not None and key not in before_keys and len(newly_visible) < max_collections:
             newly_visible.append(item)
     active_filters, active_sort = active_view_state(page)
     view_state = view_control_state(page, state)
     canonical = canonical_navigation_hint(page, state)
+    navigation = [{key: value for key, value in {"label": edge.label, "ref": edge.ref, "kind": edge.kind, "selected": edge.selected if edge.selected is True else None}.items() if value not in (None, "", [], {})} for edge in edges[:6] if edge.ref]
+    controls = _slim_controls(state, page, max_controls)
+    if before is not None and desktop:
+        # Desktop refs remain rebindable across revisions when their visible identity is unchanged.
+        # Repeating every unchanged toolbar/control in each action receipt is pure token cost; keep only
+        # controls/new navigation whose identity or exposed state actually changed. Web receipts are unchanged.
+        before_controls = [
+            element for element in before.elements
+            if element.role in CONTROL_ROLES or element.role == "menuitem"
+        ]
+        kept_controls = []
+        for control in controls:
+            element = state.refs.get(str(control.get("ref") or ""))
+            if element is None:
+                kept_controls.append(control)
+                continue
+            unchanged = any(
+                (prior.role, prior.text, prior.tag, prior.href, prior.group) == (element.role, element.text, element.tag, element.href, element.group)
+                and (prior.value, prior.checked, prior.selected, prior.expanded, prior.enabled) == (element.value, element.checked, element.selected, element.expanded, element.enabled)
+                for prior in before_controls
+            )
+            if not unchanged:
+                kept_controls.append(control)
+        controls = kept_controls
+        before_navigation = navigation_edges(before, state)
+        navigation = [
+            edge for edge in navigation
+            if not any(
+                (prior.label, prior.kind, prior.selected is True) == (edge.get("label"), edge.get("kind"), edge.get("selected") is True)
+                for prior in before_navigation
+            )
+        ]
     return {
         "title": page.title,
         "url": page.url,
+        **({"document": page.document} if getattr(page, "document", "") else {}),
+        **({"document_edited": page.document_edited} if getattr(page, "document_edited", None) is not None else {}),
         **({"canonical": canonical} if canonical else {}),
         "breadcrumb": infer_breadcrumb(page, edges),
         "selected": [edge.label for edge in edges if edge.selected is True][:4],
-        "navigation": [{"label": edge.label, "ref": edge.ref, "kind": edge.kind} for edge in edges[:6] if edge.ref],
-        "controls": _slim_controls(state, page),
+        "navigation": navigation,
+        "controls": controls,
         "active_filters": active_filters[:5],
         "active_sort": active_sort[:5],
         "view_state": view_state,
@@ -666,6 +804,34 @@ def _priority(tier: int, bm25: float, attention: int, interactive: int, current:
     return (-tier, -bm25, -attention, -interactive, -current, order, kind_tiebreak)
 
 
+def _frame_overlap_ratio(lhs: list[float], rhs: list[float]) -> float:
+    """Intersection over the smaller frame; native parent/child projections often nest exactly."""
+    if len(lhs) != 4 or len(rhs) != 4:
+        return 0.0
+    try:
+        lx, ly, lw, lh = (float(value) for value in lhs)
+        rx, ry, rw, rh = (float(value) for value in rhs)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    if lw <= 0 or lh <= 0 or rw <= 0 or rh <= 0:
+        return 0.0
+    width = max(0.0, min(lx + lw, rx + rw) - max(lx, rx))
+    height = max(0.0, min(ly + lh, ry + rh) - max(ly, ry))
+    smaller = min(lw * lh, rw * rh)
+    return (width * height) / smaller if smaller else 0.0
+
+
+def _desktop_navigation_duplicate(element: Any, navigation_backings: list[tuple[str, list[float]]], operations: set[str]) -> bool:
+    """Whether a native control is only the child-cell duplicate of an already projected navigation row."""
+    label = canonical_label(element.text)
+    if not label or operations - {"select", "expand"}:
+        return False
+    return any(
+        label == backing_label and _frame_overlap_ratio(element.abs_box, backing_box) >= 0.45
+        for backing_label, backing_box in navigation_backings
+    )
+
+
 def _row_snippet(row_text: str, best_cell: str) -> str:
     if len(row_text) <= 240:
         return row_text
@@ -676,7 +842,7 @@ def _row_snippet(row_text: str, best_cell: str) -> str:
     return row_text[:240]
 
 
-def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, root: str | None = None, budget: int = DEFAULT_SNAPSHOT_BUDGET, view_service: Any = None, capabilities: dict[str, bool] | None = None, redact: Callable[[Any], Any] | None = None, _legacy_budgeting: bool = False) -> dict[str, Any]:
+def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, root: str | None = None, budget: int = DEFAULT_SNAPSHOT_BUDGET, view_service: Any = None, capabilities: dict[str, bool] | None = None, redact: Callable[[Any], Any] | None = None, ranking_text: str = "", _legacy_budgeting: bool = False) -> dict[str, Any]:
     """Build relevance-ordered observation data and fit the complete compact envelope into budget."""
     if isinstance(budget, bool) or not isinstance(budget, int) or budget <= 0:
         raise ServerError("invalid_argument", "budget must be a positive integer")
@@ -693,7 +859,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     full_collections = [collection_snapshot(state, scoped, collection, names[collection.id]) for collection in scoped.collections]
     elements = list(scoped.elements)
     by_id = {element.id: element for element in elements}
-    query = RelevanceQuery(text or '')
+    query = RelevanceQuery(text or ranking_text or '')
     row_inputs = [
         (ci, ri, collection, row, ' '.join(cell.text for cell in row.cells if cell.text))
         for ci, collection in enumerate(scoped.collections) for ri, row in enumerate(collection.rows)
@@ -711,6 +877,14 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     after_elements = len(elements)
     edge_nodes = {edge.node_id for edge in edges}
     edge_kind_by_node = {edge.node_id: edge.kind for edge in edges}
+    desktop_projection = _desktop_projection(state)
+    navigation_backings = []
+    if desktop_projection:
+        for edge in edges:
+            backing = by_id.get(edge.element_id)
+            label = canonical_label(edge.label)
+            if backing is not None and label:
+                navigation_backings.append((label, list(backing.abs_box)))
     static_roles = {'text', 'static', 'image', 'row', 'cell'}
     candidates: list[_Candidate] = []
     projections: dict[int, tuple[str, str]] = {}
@@ -718,6 +892,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
 
     def node_key(element: Any) -> tuple[str, str]:
         return ('node', element.node_id or f'id:{element.id}')
+
 
     # Navigation is never capped; ranking only decides what survives a small budget.
     for edge_index, edge in enumerate(edges):
@@ -728,10 +903,13 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         current = _current_signal(backing, edge.kind)
         if backing is not None and getattr(backing, "chrome", False):
             order += CHROME_ORDER_PENALTY
+        payload = _compact_navigation_payload(edge_public(edge))
+        if desktop_projection and payload.get("parent") == page.title:
+            payload.pop("parent", None)
         candidate = _Candidate(
             _priority(score.tier, score.bm25, attention, 1, current, order, 1),
             'navigation',
-            _compact_navigation_payload(edge_public(edge)),
+            payload,
             boosted=bool(oracle and (oracle.edge(edge) or (backing is not None and oracle.element(backing)))),
         )
         if backing is not None:
@@ -792,6 +970,12 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
             },
             element,
         )
+        if desktop_projection and payload.get("parent") == page.title:
+            payload.pop("parent", None)
+        if desktop_projection and _desktop_navigation_duplicate(element, navigation_backings, set(payload.get("operations") or [])):
+            continue
+        if ranking_text and not text and score.tier:
+            payload["goal_match"] = True
         if getattr(element, "chrome", False):
             order += CHROME_ORDER_PENALTY
         candidate = _Candidate(
@@ -806,7 +990,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     # Concise find projections share the element/control ordering inputs so an exact compact match is
     # always tried before the detailed descriptor for the same node.
     emitted_node_text: set[tuple[str, str]] = set()
-    if query.words:
+    if query.words and text:
         for order, element in enumerate(elements):
             score = element_scores.get(element.id, Relevance())
             if not (score.tier or score.hits):
@@ -993,6 +1177,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
                 'kind': state.kind,
                 'title': page.title,
                 'url': page.url,
+                **({"document": page.document} if getattr(page, "document", "") else {}),
             },
         }
         canonical = canonical_navigation_hint(scoped, state)

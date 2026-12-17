@@ -9,15 +9,17 @@ from grounder_tool.server.errors import ServerError
 # Canonical public operations. `fill` is the batch form operation; a single-field fill/input alias is
 # rewritten to `type` before validation. `hover` is public only where the adapter declares it.
 ACTION_KEYS = {
-    "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "context_menu", "focus",
+    "click", "context_menu", "adjust", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
     "key", "back", "scroll", "click_at", "hover", "drag", "replace_text", "read_text", "new_folder", "select_files", "move_files", "copy_files",
 }
-REF_ACTION_KEYS = {"click", "type", "select_option", "set_checked", "select", "expand", "hover", "drag", "replace_text"}
+REF_ACTION_KEYS = {"click", "context_menu", "adjust", "type", "select_option", "set_checked", "select", "expand", "hover", "replace_text"}
 ALIAS_OPERATION_KEYS = {"input", "press"}
 
 # The public discriminated union. Host-only safety modifiers are explicit rather than invisible pass-throughs.
 ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "click": {"ref": (str,)},
+    "context_menu": {"ref": (str,)},
+    "adjust": {"ref": (str,), "amount": (int,)},
     "type": {"ref": (str,), "text": (str,)},
     "fill": {"fields": (list,)},
     "select_option": {"ref": (str,), "values": (list,)},
@@ -31,6 +33,7 @@ ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "back": {},
     "scroll": {},
     "click_at": {"x": (int, float), "y": (int, float)},
+    "drag": {"x": (int, float), "y": (int, float), "to_x": (int, float), "to_y": (int, float)},
     "hover": {"ref": (str,)},
     "drag": {"ref": (str,)},
     "replace_text": {"ref": (str,), "text": (str,)},
@@ -46,7 +49,7 @@ ACTION_OPTIONAL_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "select": {"additive": (bool,)},
     "click": {"additive": (bool,)},
     "focus": {"ref": (str,)},
-    "key": {"ref": (str,)},
+    "key": {"ref": (str,), "amount": (int,)},
     "scroll": {"ref": (str,), "direction": (str,), "pages": (int, float)},
     "click_at": {},
     "drag": {"to_ref": (str,), "x": (int, float), "y": (int, float)},
@@ -62,6 +65,8 @@ HOST_SAFETY_KEYS: dict[str, tuple[type, ...]] = {
 
 ACTION_EXAMPLES = {
     "click": '{"type":"click","ref":"<ref>"}',
+    "context_menu": '{"type":"context_menu","ref":"<ref>"}',
+    "adjust": '{"type":"adjust","ref":"<ref>","amount":5}',
     "type": '{"type":"type","ref":"<ref>","text":"text","replace":true}',
     "fill": '{"type":"fill","fields":[{"name":"From","value":"01/01/2024"},{"ref":"<ref>","text":"text"}]}',
     "select_option": '{"type":"select_option","ref":"<ref>","values":["value"]}',
@@ -71,10 +76,11 @@ ACTION_EXAMPLES = {
     "menu": '{"type":"menu","path":["File","Save"]}',
     "context_menu": '{"type":"context_menu","ref":"<ref>","path":["Rename"]}',
     "focus": '{"type":"focus","ref":"<ref>"} or {"type":"focus"}',
-    "key": '{"type":"key","chord":"ENTER"} or {"type":"key","ref":"<ref>","chord":"ENTER"}',
+    "key": '{"type":"key","chord":"ENTER"} or {"type":"key","chord":"LEFT","amount":27}',
     "back": '{"type":"back"}',
     "scroll": '{"type":"scroll","direction":"down","pages":1} or {"type":"scroll","ref":"<ref>","direction":"down","pages":1}',
     "click_at": '{"type":"click_at","x":100,"y":200}',
+    "drag": '{"type":"drag","x":100,"y":200,"to_x":180,"to_y":260}',
     "hover": '{"type":"hover","ref":"<ref>"}',
     "drag": '{"type":"drag","ref":"<source ref>","to_ref":"<target ref>"} or {"type":"drag","ref":"<source ref>","x":100,"y":200}',
     "replace_text": '{"type":"replace_text","ref":"<edit ref>","text":"replacement","find":"exact text to replace (omit for whole document)"}',
@@ -331,6 +337,8 @@ def _validate_semantics(out: dict[str, Any], allow_focused_type: bool = False) -
             raise _invalid(f"field action.ref must be a non-empty reference for {op}", op)
     if op in {"focus", "key"} and "ref" in out and not str(out.get("ref") or "").strip():
         raise _invalid("field action.ref must be a non-empty reference", op)
+    if op == "key" and "amount" in out and (not isinstance(out.get("amount"), int) or isinstance(out.get("amount"), bool) or not 1 <= out["amount"] <= 100):
+        raise _invalid("field action.amount must be an integer between 1 and 100", op)
     if op == "select_option":
         values = out.get("values")
         if not values or not all(isinstance(item, str) and item for item in values):
@@ -357,14 +365,17 @@ def _validate_semantics(out: dict[str, Any], allow_focused_type: bool = False) -
     if op == "drag":
         has_ref_target = bool(str(out.get("to_ref") or "").strip())
         has_coordinate_target = "x" in out or "y" in out
-        if has_ref_target == has_coordinate_target:
+        has_full_coordinate = all(key in out for key in ("x", "y", "to_x", "to_y"))
+        if not str(out.get("ref") or "").strip():
+            if not has_full_coordinate:
+                raise _invalid("drag requires a source reference, or full x/y/to_x/to_y coordinates", op)
+        elif has_ref_target == has_coordinate_target:
             raise _invalid("drag requires exactly one target: action.to_ref or action.x/action.y", op)
         if has_ref_target and str(out.get("to_ref")).strip() == str(out.get("ref")).strip():
             raise _invalid("drag target must differ from the source reference", op)
-        if has_coordinate_target:
-            for key in ("x", "y"):
-                if isinstance(out.get(key), bool) or not isinstance(out.get(key), (int, float)):
-                    raise _invalid(f"field action.{key} must be a number", op)
+        for key in ("x", "y", "to_x", "to_y"):
+            if key in out and (isinstance(out.get(key), bool) or not isinstance(out.get(key), (int, float))):
+                raise _invalid(f"field action.{key} must be a number", op)
     if op == "click_at":
         for key in ("x", "y"):
             if isinstance(out.get(key), bool) or not isinstance(out.get(key), (int, float)):

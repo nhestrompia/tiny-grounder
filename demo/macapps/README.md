@@ -4,6 +4,8 @@ This benchmark compares GUI control only. Every arm runs behind the same MCP pro
 
 Nested batch payloads are checked as data and as JSON-encoded strings. A batch remains usable; the call is refused only when a nested entry names a forbidden tool or executable script. Advertised enum schemas are pruned where the upstream schema exposes one.
 
+The proxy also refuses session-control input before dispatch in every arm: Lock Screen, Log Out, Sleep, Restart, and Shut Down chords such as Ctrl+Cmd+Q or Shift+Cmd+Q, power/eject equivalents, and the matching Apple-menu items. This protects the shared VM console session; an agent must finish with `done` rather than locking, logging out, sleeping, or powering the machine.
+
 ## tiny-grounder
 
 Launch:
@@ -17,7 +19,7 @@ Flags, with reasons:
 - No `--profile` flag: the normal default `full` profile is used.
 - `--desktop-only`: the benchmark controls native desktop apps, so no browser is started and no web surface is exposed.
 - `--allow-actions`: the disposable VM benchmark requires otherwise-conservative GUI mutation rules to be off.
-- No `--allow-desktop-click-at`: coordinate clicking is not required for desktop-only operation and keeps the normal conservative default.
+- `--allow-desktop-click-at` is enabled for the benchmark arm because several desktop tasks require canvas drawing or file drag-and-drop. The server still makes every coordinate action one-shot, exact-revision and full-window-bound, and validates the target pixels against the captured native window identity before dispatch.
 
 Visible tools: `snapshot`, `context`, `open`, `find`, `act` (including its 1–16 item native batch), `read_rows`, `run`, `done`, `screenshot`, `ocr`.
 
@@ -115,3 +117,13 @@ Hidden tools and reasons:
 - `read_clipboard`, `write_clipboard`: clipboard access bypasses GUI typing/pasting.
 
 `run_steps` remains visible as the native batch tool. Its upstream allowlist already bars scripts and admin tools; the proxy independently refuses forbidden nested entries such as `write_clipboard`, including JSON-encoded `steps` payloads.
+
+## Task splits and expansion coverage
+
+`tasks.json` currently defines 38 tasks. Every task records the application, UI toolkit, interaction pattern, deterministic prepare/reset data, and a real-state checker. The `dev` split is for tool development and regression fixing; the `held-out` split is run once afterward and must not motivate tool changes. This separation makes benchmark-driven overfitting visible: a fix justified by a dev failure should generalize to held-out tasks rather than encode their prompts or applications. Thirty-seven tasks are currently selectable; `numbers-table-csv` remains unavailable because Numbers is not installed in the VM and the Mac App Store install has no exact public pin.
+
+The original 18-task suite had 12 dev and 6 held-out tasks. The expansion adds tasks 19–38 as 10 dev and 10 held-out tasks, and enables the two Visual Studio Code/Electron tasks that were previously unavailable. New coverage includes context menus, search fields, preferences panes, date/time pickers, sliders, sidebars, inspectors, multi-window drag/drop, tabs, bitmap rotation, non-AX markup verified by OCR, appearance controls, floating utility windows, file-open panels, third-party LibreOffice document/spreadsheet editing, VLC media opening, and the Shortcuts modular editor.
+
+Third-party benchmark applications are installed only in the VM user's home directory. LibreOffice 25.8.7.3 and VLC 3.0.21 were installed from their official macOS DMGs after SHA-256 verification; the exact checksums and signing teams are recorded in the relevant task metadata in `tasks.json`. Visual Studio Code 1.150.0 was already installed in the VM user's home directory and was verified as Microsoft-signed before the Electron tasks were enabled.
+
+For `settings-read-version`, the answer checker accepts prose when it contains the exact `sw_vers -productVersion` token (for example, "macOS Tahoe Version 26.6.2"). It still rejects missing, different, or digit-extended versions. The same checker is used for every arm.

@@ -27,7 +27,7 @@ from grounder_tool.server.snapshot import collection_row_previews, compact_post_
 from grounder_tool.server.snapshot_first import SnapshotOperationsMixin
 from grounder_tool.server.population_cache import StaticPopulationCache
 from grounder_tool.server.query_api import QueryOperationsMixin
-from grounder_tool.server.receipts import receipt_headers
+from grounder_tool.server.receipts import compact_desktop_batch_receipt, compact_desktop_error, desktop_inline_detail_actions, receipt_headers
 from grounder_tool.server.semantic import canonical_label, navigation_edges, semantic_collection_names
 from grounder_tool.server.diff import diff_pages
 from grounder_tool.server.done_check import (
@@ -69,7 +69,20 @@ from grounder_tool.server.waits import wait_until
 # axdump error codes thrown before the action is performed; they can never mean "outcome unknown".
 PRE_DISPATCH_FAILURE_CODES = {"stale_ref", "invalid_bounds", "disabled"}
 # Operations whose effect is a structural tree change; batch deferral is disabled for them.
-BATCH_STRUCTURE_MUTATING_OPS = {"expand", "menu", "context_menu", "select"}
+BATCH_STRUCTURE_MUTATING_OPS = {"expand", "menu", "context_menu", "select", "select_option"}
+
+
+def creation_action(spec: dict[str, Any], target: Element | None) -> bool:
+    """Whether this command is phrased as creating a new native object."""
+    if spec.get("op") == "click" and target is not None and target.role == "button":
+        label = target.text.strip().casefold()
+        return label in {"add", "new", "create", "+"} or label.startswith(("add ", "new ", "create "))
+    if spec.get("op") == "menu":
+        path = spec.get("path") or []
+        if isinstance(path, list) and path:
+            leaf = str(path[-1]).strip().casefold().rstrip(".…")
+            return leaf in {"add", "new", "create", "+"} or leaf.startswith(("add ", "new ", "create "))
+    return False
 
 class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     """Orchestrate adapter surfaces, revisions, actions, typed queries and terminal results."""
@@ -491,7 +504,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             ref_revision = None
         if surface and ref_surface and str(surface) != ref_surface:
             raise ServerError("wrong_surface", f"reference {ref!r} belongs to {ref_surface}, not {surface}")
-        state = self._resolve_surface(surface or ref_surface, read_only=True)
+        state = self._resolve_surface(surface or ref_surface, read_only=True, attach_frontmost=True)
         adapter = self._adapter(state)
         if not adapter.capabilities.get(capability):
             raise ServerError("unsupported", f"adapter {adapter.name} does not implement {capability}")
@@ -580,7 +593,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             elif not full_window:
                 coordinate_use = "cropped element read; does not authorize click_at (take a full screenshot for click_at)"
             else:
-                coordinate_use = f"click_at uses {units} within coordinate_frame.viewport; divide image pixels by image.scale"
+                coordinate_use = f"click_at/drag use {units} within coordinate_frame.viewport; divide image pixels by image.scale"
             data = {
                 "view": "image",
                 "revision": state.revision,
@@ -768,18 +781,22 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             raise ServerError("invalid_bounds", "the image coordinate frame has no valid positive viewport") from exc
         if not math.isfinite(viewport_width) or not math.isfinite(viewport_height) or viewport_width <= 0 or viewport_height <= 0:
             raise ServerError("invalid_bounds", "the image coordinate frame has no valid positive viewport")
+        keys = ("x", "y") if spec.get("op") != "drag" else ("x", "y", "to_x", "to_y")
         try:
-            x, y = float(spec["x"]), float(spec["y"])
+            points = [(key, float(spec[key])) for key in keys]
         except (TypeError, ValueError, OverflowError) as exc:
-            raise ServerError("invalid_bounds", "click_at coordinates must be finite numbers") from exc
-        if not math.isfinite(x) or not math.isfinite(y):
-            raise ServerError("invalid_bounds", "click_at coordinates must be finite numbers")
-        if not (0 <= x < viewport_width and 0 <= y < viewport_height):
-            raise ServerError(
-                "invalid_bounds",
-                f"coordinates ({x:g}, {y:g}) are outside the image viewport {viewport}",
-                {"action": "capture a fresh image and choose coordinates inside its viewport"},
-            )
+            raise ServerError("invalid_bounds", f"{spec.get('op', 'click_at')} coordinates must be finite numbers") from exc
+        if any(not math.isfinite(value) for _key, value in points):
+            raise ServerError("invalid_bounds", f"{spec.get('op', 'click_at')} coordinates must be finite numbers")
+        for key, value in points:
+            horizontal = key in {"x", "to_x"}
+            inside = 0 <= value < (viewport_width if horizontal else viewport_height)
+            if not inside:
+                raise ServerError(
+                    "invalid_bounds",
+                    f"coordinates ({key}={value:g}) are outside the image viewport {viewport}",
+                    {"action": "capture a fresh image and choose coordinates inside its viewport"},
+                )
         # One coordinate attempt per full image, whether adapter validation or dispatch later fails.
         state.image_frame = None
         state.image_revision = None
@@ -787,7 +804,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     def _validate_desktop_click_at(self, state: SurfaceState, revision: int, spec: dict[str, Any]) -> None:
         """One-shot coordinate token: policy first, exact current revision, full-window frame, then geometry."""
         if not self.safety_policy.allow_desktop_click_at:
-            raise ServerError("risky_action", "desktop click_at is disabled by policy")
+            raise ServerError("risky_action", f"desktop {spec.get('op', 'click_at')} is disabled by policy")
         if state.revision != revision:
             raise ServerError(
                 "stale_revision",
@@ -802,7 +819,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 {"action": "capture a full-window screenshot and click within that revision"},
             )
         if spec.get("app") or spec.get("target_app"):
-            raise ServerError("invalid_argument", "click_at does not accept app overrides; act on the captured window's own surface")
+            raise ServerError("invalid_argument", f"{spec.get('op', 'click_at')} does not accept app overrides; act on the captured window's own surface")
         self._validate_click_at(state, revision, spec)
         spec["_coordinate_frame"] = dict(frame)
 
@@ -901,14 +918,21 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             before_page = state.page
         else:
             before_page = self._refresh_action_page(state, adapter)
-        # Browser batches use URL/title as a navigation guard. Desktop document titles, by contrast,
-        # routinely gain or lose modification markers after ordinary typing; the pinned HWND/window identity
-        # and strict per-step refs remain the safety boundary there.
-        if (
-            window_identity is not None
-            and state.adapter not in {"ax", "uia"}
-            and (before_page.url, before_page.title) != window_identity
-        ):
+        # Browser batches use URL/title as a navigation guard. On uia the pinned HWND/window identity and
+        # strict per-step refs are the safety boundary instead: document titles routinely gain or lose
+        # modification markers after ordinary typing, so the title guard false-fires there. On other desktop
+        # adapters the guard stays, but ref-less key/type steps are focus-dependent by design — they target
+        # wherever focus moved, which is exactly what a legitimate title-changing edit looks like.
+        if state.adapter == "uia":
+            window_changed = False
+        else:
+            window_changed = window_identity is not None and (before_page.url, before_page.title) != window_identity
+        focus_dependent = (
+            isinstance(adapter, DesktopAdapter)
+            and spec["op"] in {"key", "type"}
+            and not spec.get("ref")
+        )
+        if window_changed and not focus_dependent:
             raise ServerError(
                 "stale_ref",
                 "the surface window changed since the batch started",
@@ -917,9 +941,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self._validate_committed_revision(revision, state)
         # Coordinate validation runs before the generic capability check so a policy-disabled
         # click_at reports risky_action rather than a bare unsupported.
-        desktop_click_at = spec["op"] == "click_at" and isinstance(adapter, DesktopAdapter)
-        if spec["op"] == "click_at" and not desktop_click_at:
-            raise ServerError("unsupported", "click_at is desktop-only; use a ref from snapshot/find")
+        desktop_click_at = spec["op"] in {"click_at", "drag"} and isinstance(adapter, DesktopAdapter)
+        if spec["op"] in {"click_at", "drag"} and not desktop_click_at:
+            raise ServerError("unsupported", spec["op"] + " is desktop-only; use a ref from snapshot/find")
         if desktop_click_at:
             self._validate_desktop_click_at(state, revision, spec)
         elif spec["op"] == "drag" and "x" in spec and isinstance(adapter, DesktopAdapter):
@@ -927,6 +951,17 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if not adapter.capabilities.get(spec["op"]):
             raise ServerError("unsupported", f"adapter {adapter.name} does not implement {spec['op']}")
         spec, node, resolution = self._resolve_action_target(state, adapter, before_page, spec, strict_refs=strict_refs)
+        if isinstance(adapter, DesktopAdapter) and spec["op"] == "type" and spec.get("submit") is True:
+            target = next((element for element in before_page.elements if element.node_id == node), None) if node else None
+            if target is None:
+                target = next((element for element in before_page.elements if element.focused and element.collection_row), None)
+            if target is not None and target.collection_row and target.role in {"textbox", "searchbox"}:
+                remaining_details = desktop_inline_detail_actions(state, before_page, target, self.session_context.goal)
+                if remaining_details:
+                    spec = dict(spec)
+                    spec["submit"] = False
+                    resolution = dict(resolution or {})
+                    resolution["submit_deferred"] = "goal-relevant inline detail fields are still empty; fill them before committing the row"
         self._validate_action_target(spec, resolution)
         self._remember_action_secrets(state, adapter, spec, resolution)
         return state, spec, before_page, adapter, node, resolution, cached_node is not None
@@ -1001,7 +1036,18 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             container_ref = GrounderCore._empty_collection_ref(state, page, collection, names.get(collection.id, collection.label))
             if container_ref:
                 item["ref"] = container_ref
-            first_rows = collection_row_previews(state, page, collection, 2)
+            row_indexes = list(range(min(2, len(collection.rows))))
+            grew = any(
+                str(entry.get("collection")) == collection.id
+                and isinstance(entry.get("row_count"), dict)
+                and int(entry["row_count"].get("after") or 0) > int(entry["row_count"].get("before") or 0)
+                for entry in record_diff.get("entries", [])
+            )
+            if grew and len(collection.rows) > len(row_indexes):
+                # Creation commands usually append the new row. Keep the stable first-row context and
+                # expose the newly appended tail row instead of forcing a read_rows/screenshot turn.
+                row_indexes.extend(range(max(len(row_indexes), len(collection.rows) - 2), len(collection.rows)))
+            first_rows = collection_row_previews(state, page, collection, 2, indexes=row_indexes)
             if first_rows:
                 item["first_rows"] = first_rows
             relevant.append(item)
@@ -1069,9 +1115,68 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         state: SurfaceState,
         before_page: Page,
         op: str,
+        node: str | None = None,
+        spec: dict[str, Any] | None = None,
     ) -> tuple[Page | None, bool, dict[str, Any] | None]:
         try:
-            return self._extract(state), False, None
+            target = next((element for element in before_page.elements if element.node_id == node), None) if node else None
+            menu_item_command = op in {"click", "select", "select_option"} and target is not None and target.role == "menuitem"
+            menu_command = op == "menu" or menu_item_command
+            desktop = state.adapter in {"ax", "uia"} or state.kind.startswith("desktop")
+            creation_label = target.text.strip().casefold() if target is not None else ""
+            menu_leaf = ""
+            if op == "menu":
+                path = (spec or {}).get("path") or []
+                if isinstance(path, list) and path:
+                    menu_leaf = str(path[-1]).strip().casefold().rstrip(".…")
+            creation_command = (
+                (op == "click" and target is not None and target.role == "button"
+                 and (creation_label in {"add", "new", "create", "+"} or creation_label.startswith(("add ", "new ", "create "))))
+                or (op == "menu" and (menu_leaf in {"add", "new", "create", "+"} or menu_leaf.startswith(("add ", "new ", "create "))))
+            )
+            asynchronous_command = menu_command or creation_command
+            before_fingerprint = state.fingerprint
+            if asynchronous_command and desktop:
+                # Native menu and creation commands are asynchronous even when AXPress returns successfully.
+                # Give the application one event-loop turn before the authoritative extraction.
+                time.sleep(0.12)
+            page = self._extract(state)
+            if asynchronous_command and desktop:
+                # If that first read is byte-identical, the command's model mutation is still in flight
+                # (Font Book collection creation is the common native case). Menu-item commands likewise
+                # keep polling while the transient menu is still open so the receipt observes the mutation
+                # after dismissal; visible settled changes and failures return immediately.
+                before_selected = {(element.role, element.text) for element in before_page.elements if element.selected is True}
+                before_rows = {collection.id: len(collection.rows) for collection in before_page.collections}
+                deadline = time.monotonic() + (1.1 if creation_command else 0.7)
+                while time.monotonic() < deadline:
+                    unchanged = fingerprint_page(page) == before_fingerprint
+                    menu_still_open = menu_item_command and any(element.role == "menuitem" for element in page.elements)
+                    creation_ready = creation_command and (
+                        any(element.focused and element.role in {"textbox", "searchbox"} for element in page.elements)
+                        or any((element.role, element.text) not in before_selected for element in page.elements if element.selected is True)
+                    )
+                    # A newly appended row often appears one event-loop turn before the app selects it or
+                    # opens its inline rename editor. Keep polling for that ready state; row count alone is
+                    # evidence of progress, not a settled creation receipt.
+                    if not unchanged and not menu_still_open and (not creation_command or creation_ready):
+                        break
+                    time.sleep(0.1)
+                    page = self._extract(state)
+            chord = str((spec or {}).get("chord") or "").lower().replace(" ", "")
+            save_command = desktop and (
+                (op == "key" and chord in {"cmd+s", "command+s", "ctrl+s", "control+s"})
+                or (menu_item_command and target is not None and target.text.strip().casefold() in {"save", "save…", "save..."})
+            )
+            if save_command:
+                # Native document writes are asynchronous after Cmd+S. The close button exposes AXEdited,
+                # so wait briefly for a dirty document to become clean rather than reporting success before
+                # the backing file has actually been flushed.
+                deadline = time.monotonic() + 1.8
+                while getattr(page, "document_edited", None) is True and time.monotonic() < deadline:
+                    time.sleep(0.12)
+                    page = self._extract(state)
+            return page, False, None
         except AdapterError as exc:
             if exc.code == "unavailable":
                 page = replace(before_page, title="", elements=[], collections=[])
@@ -1162,18 +1267,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             data["verification"] = outcome["verification"]
         if outcome.get("field_receipts") is not None:
             data["field_receipts"] = outcome["field_receipts"]
-        if outcome.get("text") is not None:
-            data["text"] = outcome["text"]
-        if outcome.get("clipboard") is not None:
-            data["clipboard"] = outcome["clipboard"]
-        if outcome.get("selected") is not None:
-            data["selected"] = outcome["selected"]
-        if outcome.get("missing") is not None:
-            data["missing"] = outcome["missing"]
-        if outcome.get("verified") is not None:
-            data["verified"] = outcome["verified"]
-        if outcome.get("context") is not None:
-            data["context"] = outcome["context"]
+        for key in ("text", "clipboard", "selected", "missing", "verified", "context", "window_open", "window_changed"):
+            if outcome.get(key) is not None:
+                data[key] = outcome[key]
         if node:
             data["target"] = {"ref": spec.get("ref"), "node_id": node, **({"re_resolved": True} if spec.get("re_resolved") else {})}
 
@@ -1190,6 +1286,19 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             data["url_changed"] = True
         if before_page.title != page.title:
             data["title_changed"] = True
+        before_doc = str(getattr(before_page, "document", "") or "")
+        after_doc = str(getattr(page, "document", "") or "")
+        if before_doc and after_doc and before_doc != after_doc:
+            before_name = before_doc.rstrip("/").rsplit("/", 1)[-1]
+            after_name = after_doc.rstrip("/").rsplit("/", 1)[-1]
+            before_ext = before_name.rsplit(".", 1)[-1] if "." in before_name else ""
+            after_ext = after_name.rsplit(".", 1)[-1] if "." in after_name else ""
+            if before_ext != after_ext:
+                data["document_renamed"] = {
+                    "before": before_name,
+                    "after": after_name,
+                    "warning": "the action renamed the backing document's extension; when the task means the original document, save it back at the original name (File > Save As) and confirm keeping the original extension in the warning dialog",
+                }
         if before_meta.get("focus") != after_meta.get("focus"):
             data["focus_changed"] = True
             data["focus"] = after_meta.get("focus")
@@ -1267,7 +1376,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         surface_closed: bool,
     ) -> dict[str, Any]:
         before_meta, after_meta = outcome.get("before", {}), outcome.get("after", {})
-        record_diff = diff_pages(before_page, page, before_meta=before_meta, after_meta=after_meta)
+        record_diff = diff_pages(before_page, page, before_meta=before_meta, after_meta=after_meta, semantic_elements=adapter.name == "ax")
         data = self._base_action_receipt(state, adapter, spec, node, page, record_diff, surface_closed)
         if isinstance(adapter, DesktopAdapter) and isinstance(data.get("readback"), dict):
             self._apply_state_verification(data, spec, data["readback"])
@@ -1315,10 +1424,16 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if collections:
             data["collections"] = collections
             data["collection"] = collections[0]
+        target = next((element for element in before_page.elements if element.node_id == node), None) if node else None
+        if creation_action(spec, target):
+            data["creation_command"] = True
         form_controls = receipt_form_controls(state, page)
         if form_controls:
             data["form"] = form_controls
-        data["post_state"] = compact_post_state(state, page, before_page)
+        data["post_state"] = compact_post_state(
+            state, page, before_page,
+            max_controls=8 if isinstance(adapter, DesktopAdapter) else 4,
+        )
         return data
 
     @staticmethod
@@ -1441,6 +1556,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         # tree later steps validate against, so they keep strict per-step extraction.
         dispatch_ms = (_time.perf_counter() - dispatch_started) * 1000.0
         post_started = dispatch_started
+        target = next((element for element in before_page.elements if element.node_id == node), None) if node else None
+        creation_command = creation_action(spec, target)
+        non_submitting_text_input = spec["op"] in {"type", "fill"} and not spec.get("submit")
         # Row-selection state is a property, not structure: when the adapter certifies the target
         # was a row item, multi-select batches skip the per-step tree re-walk. Tabs/menus/tree nodes
         # keep strict extraction because their selection really does swap visible content.
@@ -1449,9 +1567,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             structure_mutating = spec["op"] in BATCH_STRUCTURE_MUTATING_OPS
         defer_extract = (
             step is not None
-            and outcome.get("window_changed") is False
+            and (outcome.get("window_changed") is False or non_submitting_text_input)
             and outcome.get("window_open") is not False
             and not structure_mutating
+            and not creation_command
         )
         if defer_extract:
             # Native batch dispatch has just validated the exact target and reported the bound window unchanged.
@@ -1462,7 +1581,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             step["deferred_extract"] = True
         else:
             post_started = _time.perf_counter()
-            page, surface_closed, pending = self._post_dispatch_page(state.id, state, before_page, spec["op"])
+            page, surface_closed, pending = self._post_dispatch_page(state.id, state, before_page, spec["op"], node, spec)
         if step is not None:
             step["before_meta"] = outcome.get("before", {})
             step["after_meta"] = outcome.get("after", {})
@@ -1475,6 +1594,12 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 "dispatched": True,
                 "surface_closed": surface_closed,
             }
+            if spec["op"] in {"type", "fill"} and spec.get("submit") is True:
+                data["submit"] = True
+            if resolution and resolution.get("submit_deferred"):
+                data["submit_deferred"] = resolution["submit_deferred"]
+            if spec["op"] == "key" and spec.get("chord"):
+                data["chord"] = spec.get("chord")
             if step.get("deferred_extract"):
                 # No post-action extraction happened for this step, so there is no committed page to
                 # read back; reporting pre-action state here would masquerade as a live readback.
@@ -1497,6 +1622,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             return self._envelope(state.id, state.revision, "act", data)
         receipt_started = _time.perf_counter()
         data = self._act_receipt(state, adapter, spec, node, before_page, page, outcome, surface_closed)
+        if resolution and resolution.get("submit_deferred"):
+            data["submit_deferred"] = resolution["submit_deferred"]
         if resolution and resolution.get("re_resolved"):
             data["resolution"] = {
                 "re_resolved": True,
@@ -1887,9 +2014,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         base_page = first_before if first_before is not None else initial_page
         final_diff = None
         if base_page is not None and last_committed is not None:
+            adapter_for_diff = self._adapter(state) if state is not None else None
             final_diff = diff_pages(
-                base_page, last_committed, cap=8,
+                base_page, last_committed,
                 before_meta=first_before_meta, after_meta=last_after_meta,
+                semantic_elements=getattr(adapter_for_diff, "name", "") == "ax",
             )
         slim_steps = [self._slim_batch_step(step) for step in steps]
         data: dict[str, Any] = {
@@ -1931,6 +2060,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             data["diff_complete"] = False
         if final_extraction_error is not None:
             data["final_extraction_error"] = final_extraction_error
+        detail_value, detail_note = self._detail_value(detail)
+        if detail_note is not None:
+            data["interpreted_as"] = [detail_note]
         if state is not None and last_committed is not None:
             adapter = self._adapter(state)
             if isinstance(adapter, DesktopAdapter):
@@ -1953,17 +2085,33 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 form_controls = receipt_form_controls(state, last_committed)
                 if form_controls:
                     data["form"] = form_controls
+            last_node = next(
+                (
+                    str((step.get("target") or {}).get("node_id"))
+                    for step in reversed(steps)
+                    if isinstance(step.get("target"), dict) and (step.get("target") or {}).get("node_id")
+                ),
+                None,
+            )
+            if last_node:
+                readback = self._action_readback(adapter, state, last_node, last_committed, False)
+                if readback:
+                    data["readback"] = readback
+            if detail_value == "compact" and isinstance(adapter, DesktopAdapter):
+                post = compact_post_state(state, last_committed, base_page)
+                data = compact_desktop_batch_receipt(data, state, last_committed, post, self.session_context.goal)
+        elif detail_value == "compact" and self.adapters and all(isinstance(item, DesktopAdapter) for item in self.adapters.values()):
+            # Validation can fail before the first step routes to a surface. Desktop-only batches still owe
+            # the agent a small actionable error rather than the static operation schema.
+            for step in data.get("steps", []):
+                if isinstance(step, dict) and isinstance(step.get("error"), dict):
+                    step["error"] = compact_desktop_error(step["error"])
         # A batch that opens a window (CTRL+O file dialogs, CTRL+N windows, double-clicked folders)
         # otherwise leaves agents blind to where their input now goes: they keep acting on the old
         # surface or burn a snapshot to discover the new one. Disclose arrivals directly.
         opened = self.windows_opened_since(windows_before)
         if opened:
             data["windows_opened"] = opened
-        if str(detail or "full").casefold() not in {"compact", "full"}:
-            data["interpreted_as"] = [{
-                "field": "detail", "given": detail, "interpreted_as": "compact",
-                "reason": "unrecognized detail value",
-            }]
         return self._envelope(
             pinned_surface or "",
             state.revision if state is not None else 0,

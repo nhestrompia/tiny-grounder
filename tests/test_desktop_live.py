@@ -7,6 +7,7 @@ project scratch folder. The image test captures only the fixture window; tests s
 from __future__ import annotations
 
 import json
+import os
 import plistlib
 import shutil
 import subprocess
@@ -42,6 +43,10 @@ FIXTURE_BUILD_TIMEOUT_SECONDS = 180
 
 pytestmark = [
     pytest.mark.desktop_live,
+    pytest.mark.skipif(
+        os.environ.get("TINY_GROUNDER_LIVE_DESKTOP") != "1",
+        reason="live desktop tests drive the host GUI; set TINY_GROUNDER_LIVE_DESKTOP=1 to opt in",
+    ),
     pytest.mark.skipif(sys.platform != "darwin", reason="live AX tests require macOS"),
     pytest.mark.skipif(not AXDUMP.exists(), reason="release axdump binary is not built"),
 ]

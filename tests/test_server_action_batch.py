@@ -11,7 +11,7 @@ from typing import Any, ClassVar
 import pytest
 
 from grounder.records import Cell, Collection, Element, Page, Row
-from grounder_tool.server.adapter import AdapterError
+from grounder_tool.server.adapter import AdapterError, DesktopAdapter
 from grounder_tool.server.core import GrounderCore
 from tests.test_server_mcp import SyncMCP, call
 
@@ -71,6 +71,9 @@ class BatchAdapter:
     def screenshot(self, surface):
         raise AssertionError("not used")
 
+    def cached_action_available(self, surface, node_id):
+        return True
+
     def resolve(self, surface, node_id):
         element = next((e for e in self.pages[surface].elements if e.node_id == node_id), None)
         if element is None:
@@ -93,6 +96,25 @@ class BatchAdapter:
 
     def close(self):
         pass
+
+
+class BatchDesktopAdapter(BatchAdapter, DesktopAdapter):
+    """Batch fake with the desktop adapter type marker used by core validation paths."""
+
+    def surfaces(self):
+        return self.list_surfaces()
+
+    def snapshot(self, surface):
+        return self.extract(surface)
+
+    def act(self, surface, action, node_id=None):
+        return self.dispatch(surface, action, node_id)
+
+    def open_target(self, kind, target, disposition="current"):
+        return self.open(target, disposition)
+
+    def crop_bounds(self, surface, node_id):
+        return None
 
 
 def observe_ref(core: GrounderCore, surface: str, node: str) -> str:
@@ -125,6 +147,37 @@ def test_two_refs_survive_unrelated_revision_change_in_order():
     assert [step["status"] for step in data["steps"]] == ["settled", "settled"]
     assert [item["node_id"] for item in adapter.dispatched] == ["n1", "n2"]
     assert data["record_diff"]["changed"] is True
+    core.close()
+
+
+def test_non_submitting_type_defers_noisy_window_change_extraction():
+    elements = [
+        Element(0, "textbox", "Title", node_id="n1", source="dom"),
+        Element(1, "textbox", "Add Date", node_id="n2", source="dom"),
+    ]
+    adapter = BatchDesktopAdapter({"s-1": make_page(elements)})
+
+    def effect(surface, action, node_id):
+        # Native detail panes often mark the window changed and renumber positional AX nodes after the
+        # first inline type even though the remaining input objects are still valid for the batch.
+        renumbered = [
+            Element(0, "textbox", "Title", node_id="n8", source="dom"),
+            Element(1, "textbox", "Add Date", node_id="n9", source="dom"),
+        ]
+        adapter.pages[surface] = make_page(renumbered)
+
+    adapter.effect = effect
+    core = GrounderCore(adapter)
+    ref1 = observe_ref(core, "s-1", "n1")
+    ref2 = observe_ref(core, "s-1", "n2")
+
+    out = core.act([
+        {"op": "type", "ref": ref1, "text": "alpha", "replace": True},
+        {"op": "type", "ref": ref2, "text": "tomorrow", "replace": True},
+    ])
+    assert "error" not in out, out
+    assert out["data"]["status"] == "completed"
+    assert [item["node_id"] for item in adapter.dispatched] == ["n1", "n2"]
     core.close()
 
 
