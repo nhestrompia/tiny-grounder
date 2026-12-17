@@ -903,6 +903,136 @@ def serialize_cached_uia_tree(root: Any, uia_defs: Any, max_depth: int = 24) -> 
     return visit(root, 0, "0"), elements_by_path
 
 
+def make_uia_element_cache_request(uia_defs: Any) -> Any:
+    """Element-scope cache request: one node's properties in a single UIA batch, no child materialization.
+
+    Lazy extraction walks children through the tree walker instead of cache scopes precisely so a
+    pathologically wide node (MMC legacy list views expose one full element subtree per row) never
+    forces the server-side provider to serialize thousands of children in one batch.
+    """
+    iuia = uia_defs.IUIA()
+    dll = iuia.UIA_dll
+    request = iuia.iuia.CreateCacheRequest()
+    request.TreeScope = dll.TreeScope_Element
+    try:
+        request.AutomationElementMode = dll.AutomationElementMode_Full
+    except Exception:
+        pass
+    for name in UIA_CACHE_PROPERTY_NAMES:
+        property_id = getattr(dll, name, None)
+        if property_id is None:
+            continue
+        request.AddProperty(property_id)
+    return request
+
+
+def serialize_uia_element_lazy(
+    element: Any,
+    handle: int | None = None,
+    max_depth: int = 24,
+    *,
+    fat_list_hwnds: frozenset[int] | None = None,
+    fat_list_child_cap: int = 40,
+    node_budget: int = 6000,
+    deadline_seconds: float = 10.0,
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Serialize a live UIA subtree one node at a time with hard fanout, budget, and deadline guards.
+
+    The subtree cache request (`serialize_uia_element_cached`) is one fast round trip for ordinary
+    windows, but a legacy fat-list window (MMC consoles materialize every list row as a full element
+    subtree — tens of thousands of nodes) blocks inside the provider for minutes. This walker pays a
+    small per-node cost instead and stays bounded no matter what the provider exposes:
+
+    - children of a fat-list node (a direct-readable SysListView32 window handle) are capped at
+      `fat_list_child_cap`; the complete row data arrives separately through the win32 row channel;
+    - expansion stops when the node budget or the deadline is exhausted, and the truncation is
+      reported honestly in the returned metadata rather than hanging the snapshot.
+
+    Returns `(serialized_root, elements_by_path, meta)` where meta carries `nodes`, `truncated`,
+    `deadline_exceeded`, and `capped_lists` counts.
+    """
+    import time as _time
+
+    uia_defs = _uia_live_defs()
+    iuia = uia_defs.IUIA()
+    request = make_uia_element_cache_request(uia_defs)
+    try:
+        walker = iuia.iuia.ControlViewWalker
+    except Exception:
+        walker = None
+    fat = frozenset(int(h) for h in (fat_list_hwnds or frozenset()) if h)
+    deadline = _time.monotonic() + max(0.5, float(deadline_seconds))
+    elements_by_path: dict[str, Any] = {}
+    meta = {"nodes": 0, "truncated": 0, "capped_lists": 0, "deadline_exceeded": False}
+    state = {"budget": int(node_budget)}
+
+    def cache_one(el: Any) -> Any:
+        try:
+            return el.BuildUpdatedCache(request)
+        except Exception:
+            return el
+
+    def visit(el: Any, depth: int, path: str) -> dict[str, Any]:
+        cached = cache_one(el)
+        node = shallow_cached_uia_element(cached, uia_defs)
+        elements_by_path[path] = cached
+        meta["nodes"] += 1
+        state["budget"] -= 1
+        children: list[dict[str, Any]] = []
+        exhausted = state["budget"] <= 0 or _time.monotonic() >= deadline
+        if _time.monotonic() >= deadline:
+            meta["deadline_exceeded"] = True
+        if depth < max_depth and not exhausted and walker is not None:
+            hwnd = int(node.get("native_window_handle") or 0)
+            cap = fat_list_child_cap if hwnd and hwnd in fat else None
+            index = 0
+            truncated_here = 0
+            try:
+                child = walker.GetFirstChildElement(cached)
+            except Exception:
+                child = None
+            while child is not None:
+                if cap is not None and index >= cap:
+                    # Do not walk the remaining sibling chain to count it: a fat legacy list has
+                    # thousands of siblings and every walker step is a cross-process round trip.
+                    truncated_here += 1
+                    break
+                if state["budget"] <= 0 or _time.monotonic() >= deadline:
+                    truncated_here += 1
+                    break
+                try:
+                    children.append(visit(child, depth + 1, f"{path}.{index}"))
+                except Exception:
+                    pass
+                index += 1
+                try:
+                    child = walker.GetNextSiblingElement(child)
+                except Exception:
+                    child = None
+            if truncated_here:
+                meta["truncated"] += truncated_here
+                if cap is not None:
+                    meta["capped_lists"] += 1
+        elif depth < max_depth and exhausted:
+            meta["truncated"] += 1
+        node["children"] = children
+        return node
+
+    try:
+        root_element = element if handle is None else None
+        if root_element is None:
+            root_element = iuia.iuia.ElementFromHandle(int(handle))
+        root = visit(root_element, 0, "0")
+    except Exception:
+        if handle is None:
+            raise
+        root = {"control_type": "", "name": "", "automation_id": "", "runtime_id": "", "native_window_handle": int(handle or 0), "rect": [0, 0, 0, 0], "enabled": True, "offscreen": False, "focused": False, "is_dialog": False, "patterns": {}, "children": []}
+        meta["truncated"] += 1
+    if _time.monotonic() >= deadline:
+        meta["deadline_exceeded"] = True
+    return root, elements_by_path, meta
+
+
 def serialize_uia_element_cached(element: Any, handle: int | None = None, max_depth: int = 24) -> tuple[dict[str, Any], dict[str, Any]]:
     """Bulk-fetch and serialize a live UIA subtree.
 

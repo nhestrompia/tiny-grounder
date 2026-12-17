@@ -353,7 +353,19 @@ def normalise_action(action: dict[str, Any], *, allow_focused_type: bool = False
     """
     if not isinstance(action, dict):
         raise ServerError("invalid_argument", "action must be a tagged object")
-    out = _normalise_aliases(_compatibility_normalise(action))
+    # Explicit JSON nulls mean "absent" to every model that emits them; treating them as present-but-
+    # mistyped values (path: null, x: null) manufactures schema errors out of pure serialization noise.
+    cleaned = {key: value for key, value in action.items() if value is not None}
+    out = _normalise_aliases(_compatibility_normalise(cleaned))
+    # Numeric fields arrive as digit strings often enough that rejection is pure waste: the value is
+    # unambiguous either way, so coerce before validation instead of costing a full retry roundtrip.
+    for key in ("x", "y", "pages", "width", "height", "ms", "timeout_ms"):
+        value = out.get(key)
+        if isinstance(value, str):
+            try:
+                out[key] = int(value) if value.strip().lstrip("+-").isdigit() else float(value)
+            except (TypeError, ValueError):
+                pass
     # Agents routinely annotate actions with keys from other operations or free-text detail/targeting
     # noise. Refusing the whole action over a semantically inert key costs a full retry roundtrip, so
     # unknown keys drop out before validation and the step receipt discloses what was ignored. Missing

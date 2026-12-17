@@ -499,7 +499,7 @@
    "available": true,
    "folder": "dev-services",
    "launch_app": "services",
-   "expected": "manual",
+   "expected": "manual (trigger start)",
    "n": 18,
    "split": "dev",
    "held_out": false

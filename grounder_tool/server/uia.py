@@ -26,6 +26,7 @@ from grounder.extract.uia import (
     page_from_tree,
     serialize_uia_element,
     serialize_uia_element_cached,
+    serialize_uia_element_lazy,
     shallow_current_uia_element,
     shallow_uia_element,
     uia_element_node_id,
@@ -637,6 +638,65 @@ def _scroll_center(control: Any) -> tuple[int, int] | None:
         return int((rect.left + rect.right) / 2), int((rect.top + rect.bottom) / 2)
     except Exception:
         return None
+
+
+def _fat_listview_hwnds(window_hwnd: int) -> frozenset[int]:
+    """Win32 pre-scan for direct-readable list views whose UIA materialization is pathological.
+
+    MMC legacy consoles (services.msc, eventvwr, compmgmt) expose every list row as a full UIA
+    element subtree; a few hundred rows already mean tens of thousands of nodes and minutes inside
+    the provider's cache serialization. The row count is one cheap window message, so this scan
+    costs milliseconds and decides whether extraction must take the bounded lazy walk instead of
+    the single-batch subtree cache. Returns empty off Windows or on any failure.
+    """
+    if not window_hwnd:
+        return frozenset()
+    try:
+        import win32gui  # type: ignore
+    except Exception:
+        return frozenset()
+    try:
+        from grounder.extract.win32_listview import is_listview_class, send_message_result
+    except Exception:
+        return frozenset()
+    import ctypes
+
+    fat: set[int] = set()
+    children: list[int] = []
+
+    def collect(hwnd: int, _extra: Any) -> bool:
+        children.append(hwnd)
+        return True
+
+    try:
+        win32gui.EnumChildWindows(int(window_hwnd), collect, None)
+    except Exception:
+        return frozenset()
+    try:
+        user32 = ctypes.windll.user32
+        from grounder.extract.win32_listview import _bind_winapi
+
+        _bind_winapi(user32, ctypes.windll.kernel32)
+    except Exception:
+        return frozenset()
+    from grounder.extract.win32_listview import LVM_GETITEMCOUNT
+
+    for hwnd in children:
+        try:
+            class_name = str(win32gui.GetClassName(hwnd) or "")
+        except Exception:
+            continue
+        if not is_listview_class(class_name):
+            continue
+        try:
+            count = send_message_result(user32, hwnd, LVM_GETITEMCOUNT, 0, 0, 120)
+        except Exception:
+            count = None
+        # Beyond roughly a hundred rows the UIA row-subtree cost dominates everything else in the
+        # window; below it the subtree cache stays the faster and richer path.
+        if count is not None and count > 100:
+            fat.add(int(hwnd))
+    return frozenset(fat)
 
 
 def _win32_direct_row_provider(window_hwnd: int = 0) -> Any:
@@ -2493,6 +2553,7 @@ class UIAutomationAdapter(DesktopAdapter):
 
     def snapshot(self, surface: str) -> Page:
         canonical = surface
+        extraction_notes: list[str] = []
         if surface in {"uia-active", "uia-focused"}:
             page = dump_focused_window()
         else:
@@ -2500,21 +2561,73 @@ class UIAutomationAdapter(DesktopAdapter):
             canonical = self.canonical_surface(surface)
 
             def walk() -> tuple[Any, dict[str, Any], Any]:
-                try:
-                    node, by_path = serialize_uia_element_cached(
+                handle = _window_handle(window)
+                fat_lists = _fat_listview_hwnds(handle or 0)
+                if fat_lists:
+                    # Bounded lazy walk: the single-batch subtree cache would block inside the
+                    # provider for minutes on these windows. Rows still arrive complete through
+                    # the win32 row provider below; only the element subtrees are capped.
+                    node, by_path, meta = serialize_uia_element_lazy(
                         window.element_info.element,
-                        handle=_window_handle(window),
+                        handle=handle,
+                        fat_list_hwnds=fat_lists,
                     )
-                except Exception:
-                    node = serialize_uia_element(window.element_info)
-                    by_path = {}
+                    rows_note = "legacy list view rows are read directly and complete in the rows data"
+                    if meta.get("capped_lists"):
+                        extraction_notes.append(
+                            f"large list view exposes only the first rows as clickable refs; {rows_note}"
+                        )
+                    if meta.get("deadline_exceeded"):
+                        extraction_notes.append("extraction hit its time budget; the tree is partial")
+                    elif meta.get("truncated"):
+                        extraction_notes.append("parts of the control tree were truncated to stay within budget")
+                else:
+                    try:
+                        node, by_path = serialize_uia_element_cached(
+                            window.element_info.element,
+                            handle=handle,
+                        )
+                    except Exception:
+                        node = serialize_uia_element(window.element_info)
+                        by_path = {}
                 populate_win32_visible_text_tree(node)
                 augment_explorer_shell_item_names(node, explorer_shell_items(window))
                 return node, by_path, {"window": node, "title": window.window_text()}
 
-            rawnode, elements_by_path, raw = walk()
+            # A hung extraction must never eat the attempt. The walk runs bounded internally for
+            # fat-list windows, but a pathological COM call can in theory block any path, so the
+            # whole extraction is time-capped here as well: past the budget the surface degrades
+            # to an honest near-empty page (keyboard/screenshot still work) instead of consuming
+            # the agent's entire timeout. The stuck thread is daemonized and harmlessly finishes
+            # or dies with the process.
+            import threading as _threading
+
+            extraction: dict[str, Any] = {}
+
+            def run_walk() -> None:
+                try:
+                    extraction["result"] = walk()
+                except Exception:
+                    extraction["error"] = True
+
+            worker = _threading.Thread(target=run_walk, daemon=True)
+            worker.start()
+            worker.join(timeout=25.0)
+            if "result" in extraction:
+                rawnode, elements_by_path, raw = extraction["result"]
+            else:
+                extraction_notes.append("extraction timed out and was cut off; the control tree is unavailable for this surface")
+                handle = _window_handle(window)
+                empty_node = {
+                    "control_type": "window", "name": window.window_text() or "", "automation_id": "",
+                    "runtime_id": "", "native_window_handle": int(handle or 0), "rect": [0, 0, 0, 0],
+                    "enabled": True, "offscreen": False, "focused": False, "is_dialog": False,
+                    "patterns": {}, "children": [],
+                }
+                rawnode, elements_by_path, raw = empty_node, {}, {"window": empty_node, "title": window.window_text()}
             page = page_from_tree(raw, page_id=canonical, site=window.window_text() or "windows", row_provider=_win32_direct_row_provider(_window_handle(window) or 0))
-            if len(page.elements) < 5:
+            cut_off = any("timed out" in str(note) for note in extraction_notes)
+            if len(page.elements) < 5 and not cut_off:
                 # UWP frames are empty shells: the content lives in a child core window neither the
                 # frame walk nor top-level enumeration reaches. Rebind the walk to that child.
                 handle = _window_handle(window)
@@ -2526,7 +2639,7 @@ class UIAutomationAdapter(DesktopAdapter):
                         page = page_from_tree(raw, page_id=canonical, site=window.window_text() or "windows", row_provider=_win32_direct_row_provider(handle or 0))
                     except Exception:
                         pass
-            if len(page.elements) < 5:
+            if len(page.elements) < 5 and not cut_off:
                 # A minimized or never-realized window (XAML apps above all) walks to an empty tree:
                 # the content simply does not exist in UIA until the window is shown. A user cannot
                 # read such a window either — restore/foreground it and walk again, which is what the
@@ -2555,6 +2668,20 @@ class UIAutomationAdapter(DesktopAdapter):
         for element in page.elements:
             if not element.node_id:
                 element.node_id = f"uia{element.id}"
+        notes = list(extraction_notes)
+        # Sparse-tree disclosure: a surface exposing almost no actionable structure is not going to
+        # grow one by re-snapshotting. Saying so once keeps agents from re-snapshotting hopefully
+        # and committing to refs that cannot act.
+        actionable = sum(1 for element in page.elements if element.role not in {"text", "image", "other"})
+        if len(page.elements) < 8 and actionable < 4:
+            notes.append(
+                "this surface exposes almost no actionable controls to automation; prefer keyboard input, "
+                "menus, or screenshot coordinates instead of re-snapshotting"
+            )
+        if notes:
+            summary = " ".join(str(n) for n in notes if n)
+            existing = str(getattr(page, "detail_summary", "") or "")
+            page.detail_summary = (existing + " " + summary).strip() if existing else summary
         self._last_pages[canonical if surface not in {"uia-active", "uia-focused"} else surface] = page
         return page
 

@@ -1251,3 +1251,176 @@ def test_clipboard_chord_receipts_carry_clipboard_text(monkeypatch):
     result = server_uia.perform_uia_action(FakeWindow(), FakeControl(), {"op": "key", "chord": "DOWN"})
     assert "clipboard" not in result, "plain navigation chords never pay clipboard reads"
 
+
+
+def test_lazy_uia_serialization_caps_fat_list_children_and_reports_truncation(monkeypatch):
+    from grounder.extract import uia as uia_module
+
+    class Dll:
+        TreeScope_Element = 1
+        TreeScope_Subtree = 7
+        AutomationElementMode_Full = 1
+
+    for index, name in enumerate(uia_module.UIA_CACHE_PROPERTY_NAMES, 1):
+        setattr(Dll, name, index)
+
+    class Request:
+        def __init__(self):
+            self.TreeScope = None
+            self.properties = []
+
+        def AddProperty(self, property_id):
+            self.properties.append(property_id)
+
+    class Walker:
+        @staticmethod
+        def GetFirstChildElement(element):
+            return element.children_list[0] if element.children_list else None
+
+        @staticmethod
+        def GetNextSiblingElement(element):
+            nxt = getattr(element, "next_sibling", None)
+            return nxt
+
+    class Iuia:
+        ControlViewWalker = Walker
+
+        @staticmethod
+        def CreateCacheRequest():
+            return Request()
+
+    class IUia:
+        UIA_dll = Dll
+        iuia = Iuia
+        known_control_type_ids = {50000: "window", 50007: "list", 50004: "button", 50017: "listitem"}
+
+    class Defs:
+        @staticmethod
+        def IUIA():
+            return IUia
+
+    monkeypatch.setattr(uia_module, "_uia_live_defs", lambda: Defs)
+
+    class Element:
+        def __init__(self, control_type, name, hwnd=0):
+            self.control_type = control_type
+            self.name = name
+            self.hwnd = hwnd
+            self.children_list = []
+            self.next_sibling = None
+
+        def link_children(self, children):
+            self.children_list = list(children)
+            for first, second in zip(children, children[1:]):
+                first.next_sibling = second
+            return self
+
+        def BuildUpdatedCache(self, request):
+            return self
+
+        def GetCachedPropertyValue(self, property_id):
+            if property_id == Dll.UIA_ControlTypePropertyId:
+                return self.control_type
+            if property_id == Dll.UIA_NamePropertyId:
+                return self.name
+            if property_id == Dll.UIA_NativeWindowHandlePropertyId:
+                return self.hwnd
+            if property_id == Dll.UIA_BoundingRectanglePropertyId:
+                return (0, 0, 40, 20)
+            if property_id == Dll.UIA_IsEnabledPropertyId:
+                return True
+            if property_id == Dll.UIA_RuntimeIdPropertyId:
+                return (7, 8)
+            return None
+
+    fat_items = [Element(50017, f"row {index}") for index in range(12)]
+    fat_list = Element(50007, "results", hwnd=777).link_children(fat_items)
+    button = Element(50004, "OK")
+    root = Element(50000, "root").link_children([fat_list, button])
+
+    node, by_path, meta = uia_module.serialize_uia_element_lazy(
+        root, fat_list_hwnds=frozenset({777}), fat_list_child_cap=5
+    )
+    assert node["control_type"] == "window"
+    list_node = node["children"][0]
+    assert len(list_node["children"]) == 5
+    assert meta["capped_lists"] == 1
+    assert meta["truncated"] >= 1
+    assert not meta["deadline_exceeded"]
+    # the sibling after the fat list is still extracted normally
+    assert node["children"][1]["name"] == "OK"
+    assert by_path["0"] is root
+
+
+def test_lazy_uia_serialization_node_budget_stops_expansion(monkeypatch):
+    from grounder.extract import uia as uia_module
+
+    class Dll:
+        TreeScope_Element = 1
+        AutomationElementMode_Full = 1
+
+    for index, name in enumerate(uia_module.UIA_CACHE_PROPERTY_NAMES, 1):
+        setattr(Dll, name, index)
+
+    class Request:
+        def AddProperty(self, property_id):
+            pass
+
+    class Walker:
+        @staticmethod
+        def GetFirstChildElement(element):
+            return element.children_list[0] if element.children_list else None
+
+        @staticmethod
+        def GetNextSiblingElement(element):
+            return getattr(element, "next_sibling", None)
+
+    class Iuia:
+        ControlViewWalker = Walker
+
+        @staticmethod
+        def CreateCacheRequest():
+            return Request()
+
+    class IUia:
+        UIA_dll = Dll
+        iuia = Iuia
+        known_control_type_ids = {50000: "window", 50004: "button"}
+
+    class Defs:
+        @staticmethod
+        def IUIA():
+            return IUia
+
+    monkeypatch.setattr(uia_module, "_uia_live_defs", lambda: Defs)
+
+    class Element:
+        def __init__(self, name):
+            self.name = name
+            self.children_list = []
+            self.next_sibling = None
+
+        def BuildUpdatedCache(self, request):
+            return self
+
+        def GetCachedPropertyValue(self, property_id):
+            if property_id == Dll.UIA_ControlTypePropertyId:
+                return 50004
+            if property_id == Dll.UIA_NamePropertyId:
+                return self.name
+            if property_id == Dll.UIA_BoundingRectanglePropertyId:
+                return (0, 0, 40, 20)
+            if property_id == Dll.UIA_IsEnabledPropertyId:
+                return True
+            return None
+
+    children = [Element(f"c{index}") for index in range(20)]
+    for first, second in zip(children, children[1:]):
+        first.next_sibling = second
+    root = Element("root")
+    root.children_list = children
+
+    node, _by_path, meta = uia_module.serialize_uia_element_lazy(root, node_budget=6)
+    assert meta["nodes"] <= 7
+    assert meta["truncated"] >= 1
+    assert len(node["children"]) < 20
