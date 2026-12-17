@@ -1446,6 +1446,23 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             row_like = False
         input_first = _input_click_control(control, window, additive=additive)
         if input_first is not None:
+            # Combo/dropdown popups commit on Enter, not merely on selection: a click that leaves the
+            # popup open (Qt above all) selects in the list without committing the combo value, and a
+            # later click elsewhere dismisses the popup — discarding the selection entirely. VLC's
+            # continue-playback was the measured case: the value only reached vlcrc when VLC happened
+            # to exit with the popup state still in memory. If any popup is still open right after the
+            # click, commit it explicitly.
+            if _control_lives_in_popup(control):
+                try:
+                    time.sleep(0.15)
+                    from grounder.extract.uia import enum_open_popup_menu_hwnds
+                    if enum_open_popup_menu_hwnds():
+                        import ctypes
+                        ctypes.windll.user32.keybd_event(0x0D, 0, 0, 0)  # VK_RETURN down
+                        ctypes.windll.user32.keybd_event(0x0D, 0, 2, 0)  # KEYEVENTF_KEYUP
+                        input_first = {**input_first, "popup_commit": "enter"}
+                except Exception:
+                    pass
             return {**input_first, "method": input_first["method"] + (" additive select" if additive else " select"), "structure_mutating": not row_like}
         try:
             iface = _pattern(control, "iface_selection_item")
