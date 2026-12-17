@@ -196,7 +196,24 @@ def cleanup_task(task: dict[str, Any]) -> dict[str, Any]:
     # stray folder window is a wrong-window trap for every later explorer task.
     close_all_explorer_folder_windows()
     reap_stale_job_processes()
+    reap_finished_scheduled_tasks()
     return emit(True, "cleanup requested")
+
+
+def reap_finished_scheduled_tasks() -> None:
+    """Unregister completed tg-winbench-* scheduled tasks.
+
+    Every interactive job registers a scheduled task and nothing ever removed them: 2300+
+    accumulated over the benchmark's lifetime, and a scheduler database that size degrades
+    task launching exactly the way the dev-r11/r17 session deaths presented. Running tasks
+    are left alone; only Ready-state tasks whose last run finished are removed."""
+    if os.name != "nt":
+        return
+    ps = (
+        "Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'tg-winbench-*' -and $_.State -ne 'Running' }"
+        " | ForEach-Object { Unregister-ScheduledTask -TaskName $_.TaskName -Confirm:$false -ErrorAction SilentlyContinue }"
+    )
+    run_hidden(["powershell", "-NoProfile", "-Command", ps], timeout=60)
 
 
 def reap_stale_job_processes(max_age_seconds: float = 900.0) -> None:
