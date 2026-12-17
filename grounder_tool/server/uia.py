@@ -55,7 +55,7 @@ UIA_CAPABILITIES: dict[str, bool] = {
     "screenshot": True,
     "click": True,
     "type": True,
-    "select_option": False,
+    "select_option": True,
     "set_checked": True,
     "select": True,
     "expand": True,
@@ -89,7 +89,6 @@ UIA_SURFACE_REPLACEMENT_WAIT_SECONDS = 0.75
 UIA_SURFACE_METADATA_RETENTION_SECONDS = 15.0
 
 UIA_CAPABILITY_NOTES: dict[str, str] = {
-    "select_option": "use select for SelectionItem controls; combo-box option enumeration is not implemented",
     "click_at": "coordinate input is gated behind the allow_desktop_click_at safety policy",
     "modal_ownership": "UIA modal ownership is not normalised yet",
 }
@@ -1523,6 +1522,173 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
 
     if op == "scroll":
         return _perform_uia_scroll(window, control, action)
+
+    if op == "select_option":
+        if control is None:
+            raise AdapterError("invalid_argument", "select_option requires a node reference")
+        raw_values = action.get("values") or []
+        values = [str(v) for v in (raw_values if isinstance(raw_values, list) else [raw_values]) if str(v).strip()]
+        if not values:
+            raise AdapterError("invalid_argument", "select_option requires at least one value")
+        wanted = values[0]
+        ctype = ""
+        try:
+            ctype = str(control.element_info.control_type or "").casefold()
+        except Exception:
+            pass
+        if ctype != "combobox":
+            # A direct option/row target uses the ordinary select machinery.
+            input_first = _input_click_control(control, window)
+            if input_first is not None:
+                return {**input_first, "method": input_first["method"] + " option select"}
+            iface = _pattern(control, "iface_selection_item")
+            return _guarded_provider_call(window, control, "SelectionItem.Select", iface.Select)
+
+        def _combo_display() -> str:
+            try:
+                value = control.iface_value.CurrentValue
+                if value:
+                    return str(value)
+            except Exception:
+                pass
+            try:
+                return str(control.window_text() or "")
+            except Exception:
+                return ""
+
+        def _combo_options() -> list[Any]:
+            items: list[Any] = []
+            try:
+                items.extend(control.descendants(control_type="ListItem"))
+            except Exception:
+                pass
+            if items:
+                return items
+            # Qt dropdowns live in their own popup top-levels rather than under the combo.
+            try:
+                pid = int(control.element_info.element.CurrentProcessId)
+                from pywinauto import Desktop
+                for candidate in Desktop(backend="uia").windows():
+                    try:
+                        if int(candidate.process_id()) != pid:
+                            continue
+                        cls = str(candidate.class_name() or "")
+                        if not _popup_window_class(cls) and "QWindow" not in cls and cls != "#32768":
+                            continue
+                        items.extend(candidate.descendants(control_type="ListItem"))
+                    except Exception:
+                        continue
+            except Exception:
+                pass
+            return items
+
+        def _match_option() -> Any | None:
+            wanted_cf = " ".join(wanted.split()).casefold()
+            for item in _combo_options():
+                try:
+                    label = " ".join(str(item.window_text() or getattr(item.element_info, "name", "")).split()).casefold()
+                except Exception:
+                    continue
+                if label == wanted_cf:
+                    return item
+            return None
+
+        before = _combo_display()
+        if before.strip().casefold() == wanted.strip().casefold():
+            return {"method": "already-set", "value": before}
+        expanded = False
+        try:
+            iface = control.iface_expand_collapse
+            iface.Expand()
+            expanded = True
+        except Exception:
+            expanded = False
+        if not expanded:
+            try:
+                control.set_focus()
+            except Exception:
+                pass
+            import ctypes
+            ctypes.windll.user32.keybd_event(0x12, 0, 0, 0)  # VK_MENU (alt) down
+            ctypes.windll.user32.keybd_event(0x28, 0, 0, 0)  # VK_DOWN down
+            ctypes.windll.user32.keybd_event(0x28, 0, 2, 0)
+            ctypes.windll.user32.keybd_event(0x12, 0, 2, 0)
+        item = None
+        deadline = time.monotonic() + 1.5
+        while time.monotonic() < deadline:
+            item = _match_option()
+            if item is not None:
+                break
+            time.sleep(0.05)
+        if item is None:
+            raise AdapterError("not_found", f"combobox option {wanted!r} did not appear in the open dropdown")
+        # Click the item directly at its own frame: activating the owning window first would dismiss
+        # the dropdown before input lands (the Qt commit failure measured on VLC).
+        clicked = False
+        try:
+            rect = item.rectangle()
+            if int(rect.right) > int(rect.left) and int(rect.bottom) > int(rect.top):
+                from pywinauto import mouse
+                mouse.click(coords=(int((int(rect.left) + int(rect.right)) / 2), int((int(rect.top) + int(rect.bottom)) / 2)))
+                clicked = True
+        except Exception:
+            clicked = False
+        if not clicked:
+            try:
+                item.iface_selection_item.Select()
+            except Exception:
+                pass
+        # Qt dropdowns commit on Enter, not on the selection click alone: if the display has not
+        # adopted the value shortly after the click, commit explicitly while the popup is still open.
+        def _combo_still_open() -> bool:
+            # Enter must never fire blind into the underlying dialog (it would activate the default
+            # button). Commit is only correct while the dropdown is verifiably still open — either the
+            # combo itself reports expanded, or a popup window of the owning process is still up.
+            try:
+                if int(control.iface_expand_collapse.CurrentExpandCollapseState) == 1:  # expanded
+                    return True
+            except Exception:
+                pass
+            try:
+                from grounder.extract.uia import enum_open_popup_menu_hwnds
+                return bool(enum_open_popup_menu_hwnds())
+            except Exception:
+                return False
+
+        committed = ""
+        sent_enter = False
+        verify_deadline = time.monotonic() + 1.2
+        while time.monotonic() < verify_deadline:
+            committed = _combo_display()
+            if committed.strip().casefold() == wanted.strip().casefold():
+                break
+            time.sleep(0.06)
+        if committed.strip().casefold() != wanted.strip().casefold() and _combo_still_open():
+            try:
+                import ctypes
+                ctypes.windll.user32.keybd_event(0x0D, 0, 0, 0)  # VK_RETURN
+                ctypes.windll.user32.keybd_event(0x0D, 0, 2, 0)
+                sent_enter = True
+            except Exception:
+                pass
+            final_deadline = time.monotonic() + 0.8
+            while time.monotonic() < final_deadline:
+                committed = _combo_display()
+                if committed.strip().casefold() == wanted.strip().casefold():
+                    break
+                time.sleep(0.06)
+        outcome = {"method": "combobox option select" + ("+enter" if sent_enter else "")}
+        if committed.strip().casefold() == wanted.strip().casefold():
+            outcome["value"] = committed
+            return outcome
+        if committed and committed != before:
+            outcome["value"] = committed
+            return outcome
+        if not committed:
+            # The display is unreadable on some Qt builds; report the dispatch honestly rather than fail.
+            outcome["verification"] = "combo display unreadable after select; verify before saving"
+            return outcome
+        raise AdapterError("action_failed", f"combobox still reads {committed!r} after selecting {wanted!r}")
 
     if op == "menu":
         path = action.get("path") or []
