@@ -65,7 +65,7 @@ def _fallback_candidates(page: Page, *, desktop: bool = False) -> dict[int, dict
         elif element.role == "button" and element.text.casefold() in submit_labels:
             # Toolbar/menu buttons such as LibreOffice's persistent Save menu are application chrome,
             # not the commit affordance of a primary dialog form. Real native dialogs use AXButton.
-            if desktop and element.tag and element.tag != "AXButton":
+            if desktop and element.tag and element.tag not in {"AXButton", "button"}:
                 continue
             buttons[element.id] = {"element": element.id, "kind": "submit"}
     if not fields:

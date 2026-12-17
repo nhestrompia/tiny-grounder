@@ -96,9 +96,10 @@ def ref_for_element(state: SurfaceState, element: Element | None) -> str:
     ref = make_ref(state.id, state.revision, element.node_id)
     _remember_identity(state, ref, element)
     state.ref_history.setdefault(ref, element)
-    # Compression is a desktop-only presentation contract: web snapshots, receipts and refs stay
-    # byte-identical to the pre-round-8 shape the published WebArena results were measured with.
-    if state.adapter in {"ax", "uia"}:
+    # Compression is a uia-only presentation contract, measured on the Windows bench: web snapshots,
+    # receipts and refs stay byte-identical to the pre-round-8 shape the published WebArena results were
+    # measured with, and ax keeps the canonical form the macOS fixture suite is written against.
+    if state.adapter == "uia":
         return compress_ref(ref)
     return ref
 

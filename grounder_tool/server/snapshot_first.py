@@ -765,6 +765,7 @@ class SnapshotOperationsMixin:
         if len(matches) > 1:
             active = [sid for sid, is_active in matches if is_active]
             return {"surface": active[0] if len(active) == 1 else sorted(sid for sid, _active in matches)[0]}
+        if surfaces:
             return destination
         if not any(adapter.capabilities.get("open_app") for adapter in self.adapters.values()):
             return destination

@@ -476,6 +476,10 @@ def _desktop_collection_change(entry: dict[str, Any]) -> dict[str, Any]:
 
 def desktop_state_changes(state: SurfaceState, page: Page, record_diff: dict[str, Any] | None, limit: int = 6) -> list[dict[str, Any]]:
     """High-signal state transitions the agent otherwise rediscoveres with a screenshot."""
+    if isinstance(record_diff, dict) and "entries" not in record_diff:
+        stashed = getattr(state, "last_diff_entries", None)
+        if stashed is not None:
+            record_diff = {**record_diff, "entries": stashed}
     if not isinstance(record_diff, dict):
         return []
     def element_priority(entry: dict[str, Any]) -> int:
@@ -978,7 +982,11 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
     if data.get("new_alerts"):
         out["new_alerts"] = [receipt_label(str(text), 100) for text in data["new_alerts"][:3]]
     out.update(desktop_focus_and_selection(state, page))
-    changes = desktop_state_changes(state, page, data.get("record_diff"))
+    record_diff = data.get("record_diff")
+    stashed_entries = getattr(state, "last_diff_entries", None)
+    if isinstance(record_diff, dict) and "entries" not in record_diff and stashed_entries is not None:
+        record_diff = {**record_diff, "entries": stashed_entries}
+    changes = desktop_state_changes(state, page, record_diff)
     if changes:
         out["state_changes"] = changes
     commit_evidence = desktop_datetime_editor_commit_evidence(data, page)

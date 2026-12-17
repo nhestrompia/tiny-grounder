@@ -68,11 +68,15 @@ def test_emitted_refs_compress_on_desktop_but_stay_canonical_on_web():
     assert ref_for_element(web, page.elements[0]) == "web-9:r1:n1"
     assert any(key.startswith("web-9:r") for key in web.refs)
 
+    # Compression is gated to uia: it is battle-tested through the Windows bench rounds, while ax keeps
+    # the canonical shape the macOS fixture corpus was written against. Widening compression to ax is a
+    # future decision that needs the same live measurement uia received.
+    expected = {"uia": "r1:n1", "ax": "desktop-1:r1:n1"}
     for adapter in ("ax", "uia"):
         desktop = SurfaceState("desktop-1", adapter, "window")
         commit_page(desktop, page)
         emitted = ref_for_element(desktop, page.elements[0])
-        assert emitted == "r1:n1", (adapter, emitted)
+        assert emitted == expected[adapter], (adapter, emitted)
         # internal tables stay canonical so issuance proofs are shape-stable
         assert any(key.startswith("desktop-1:r") for key in desktop.refs)
 

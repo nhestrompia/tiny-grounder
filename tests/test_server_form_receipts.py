@@ -153,6 +153,8 @@ def test_desktop_form_survives_a_file_listing_collection():
     state = SurfaceState("uia-1", "uia", "desktop.window")
     page = control_page(with_rows=True, kind="table")
     page.elements.append(Element(2, "button", "Save", node_id="n3", tag="button"))
+    for element in page.elements:
+        element.active_region = True
     page.form_controls = None
     commit_page(state, page)
     form = receipt_form_controls(state, page)

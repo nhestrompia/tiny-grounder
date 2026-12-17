@@ -75,16 +75,11 @@ MACOS_DESKTOP_INSTRUCTIONS = (
     "For canvas/file movement or drawing shapes use drag={x,y,to_x,to_y} after a fresh full-window screenshot; click_at only clicks. Screenshot only for visual layout/errors. Finish with done."
 )
 
-# The server process runs on the platform it automates: select the instruction variant accordingly.
-DESKTOP_INSTRUCTIONS = WINDOWS_DESKTOP_INSTRUCTIONS if sys.platform == "win32" else MACOS_DESKTOP_INSTRUCTIONS
-DESKTOP_ACTION_DESCRIPTION = WINDOWS_DESKTOP_ACTION_DESCRIPTION if sys.platform == "win32" else MACOS_DESKTOP_ACTION_DESCRIPTION
-
 DONE_DESCRIPTION = "Finish with result tagged exactly once: {'answered': value}, {'completed': true}, {'blocked': reason}, or {'not_found': reason}. Set check=true to self-check once."
 DONE_COMPAT_DESCRIPTION = "Finish with tagged result. Legacy answer/schema are accepted only for compatibility; non-null answer and result must not conflict."
 ACTION_DESCRIPTION = (
-    "action is one op, actions a batch of 1-16; batch stops at failure. "
-    "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]. "
-    "Desktop: act ops read_text/replace_text read and rewrite editor text incl. line breaks."
+    "Run action as one op object or actions as a batch of 1-16; batches stop at the first failure or target change. "
+    "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]."
 )
 DESKTOP_READ_ROWS_DESCRIPTION = (
     "Read/filter/sort/aggregate rows or one read-only SELECT. For counts/sums/any aggregate question go straight "
@@ -105,6 +100,10 @@ MACOS_DESKTOP_ACTION_DESCRIPTION = (
     "Run action or batch of 1-16. Typing focuses its target: do not pre-click it, and replace=true already selects existing text. "
     "Example actions=[{\"op\":\"type\",\"ref\":\"R\",\"text\":\"x\",\"replace\":true},{\"op\":\"key\",\"chord\":\"CMD+S\"}]. Batches stop at first failure."
 )
+
+# The server process runs on the platform it automates: select the instruction variant accordingly.
+DESKTOP_INSTRUCTIONS = WINDOWS_DESKTOP_INSTRUCTIONS if sys.platform == "win32" else MACOS_DESKTOP_INSTRUCTIONS
+DESKTOP_ACTION_DESCRIPTION = WINDOWS_DESKTOP_ACTION_DESCRIPTION if sys.platform == "win32" else MACOS_DESKTOP_ACTION_DESCRIPTION
 
 SNAPSHOT_DESCRIPTION = "Capture initial/stale/missing state; open/act receipts are current."
 DESKTOP_SNAPSHOT_DESCRIPTION = "Capture missing/stale state after open; open/act receipts are current."
@@ -739,7 +738,7 @@ def build_mcp(
             elif fn is screenshot:
                 properties = tool.parameters.setdefault("properties", {})
                 if isinstance(properties.get("max_side"), dict):
-                    properties["max_side"]["description"] = "longest image side in pixels"
+                    properties["max_side"]["description"] = "longest delivered image side in pixels"
     return mcp, pool
 
 

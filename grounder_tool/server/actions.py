@@ -18,7 +18,6 @@ ALIAS_OPERATION_KEYS = {"input", "press"}
 # The public discriminated union. Host-only safety modifiers are explicit rather than invisible pass-throughs.
 ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "click": {"ref": (str,)},
-    "context_menu": {"ref": (str,)},
     "adjust": {"ref": (str,), "amount": (int,)},
     "type": {"ref": (str,), "text": (str,)},
     "fill": {"fields": (list,)},
@@ -27,15 +26,14 @@ ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "select": {"ref": (str,)},
     "expand": {"ref": (str,), "expanded": (bool,)},
     "menu": {"path": (list,)},
-    "context_menu": {"ref": (str,), "path": (list,)},
+    "context_menu": {"ref": (str,)},
     "focus": {},
     "key": {"chord": (str,)},
     "back": {},
     "scroll": {},
     "click_at": {"x": (int, float), "y": (int, float)},
-    "drag": {"x": (int, float), "y": (int, float), "to_x": (int, float), "to_y": (int, float)},
+    "drag": {},
     "hover": {"ref": (str,)},
-    "drag": {"ref": (str,)},
     "replace_text": {"ref": (str,), "text": (str,)},
     "read_text": {},
     "new_folder": {"name": (str,)},
@@ -52,7 +50,8 @@ ACTION_OPTIONAL_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "key": {"ref": (str,), "amount": (int,)},
     "scroll": {"ref": (str,), "direction": (str,), "pages": (int, float)},
     "click_at": {},
-    "drag": {"to_ref": (str,), "x": (int, float), "y": (int, float)},
+    "context_menu": {"path": (list,)},
+    "drag": {"ref": (str,), "to_ref": (str,), "x": (int, float), "y": (int, float), "to_x": (int, float), "to_y": (int, float)},
     "read_text": {"ref": (str,)},
     "replace_text": {"find": (str,)},
 }
@@ -278,7 +277,10 @@ def _normalise_aliases(out: dict[str, Any]) -> dict[str, Any]:
             if parsed_items is None:
                 parsed_items = [part.strip() for part in text.replace("->", ">").split(">") if part.strip()]
             path = parsed_items
-        out["path"] = path
+        if path is None:
+            out.pop("path", None)
+        else:
+            out["path"] = path
     if op == "fill" and isinstance(out.get("fields"), dict):
         out["fields"] = [{"name": str(name), "value": value} for name, value in out["fields"].items()]
     return out

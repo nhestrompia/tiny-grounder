@@ -223,6 +223,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             adapter.close()
 
     def _envelope(self, surface: str, revision: int, kind: str, data: Any, next_: Any = None) -> dict[str, Any]:
+        if isinstance(data, dict):
+            data = {key: value for key, value in data.items() if not str(key).startswith("_")}
         redacted = self.safety.redact(jsonable(data))
         out = {"surface": surface, "revision": revision, "kind": kind, "data": redacted}
         if next_ is not None:
@@ -1388,6 +1390,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 "counts": record_diff.get("counts"),
                 "page_replaced": record_diff.get("page_replaced"),
             }
+            # Internal only, never serialized: desktop_state_changes curates the high-signal entries
+            # for compact receipts even though the raw entry list stays off the wire.
+            state.last_diff_entries = record_diff.get("entries")
             # Silent no-progress loops are the expensive failure mode in deep dialogs: the action dispatches
             # cleanly yet nothing changes, and the agent re-issues it for tens of turns. The diff already says
             # "unchanged"; repeating identical input against an unchanged tree is what makes it actionable.
@@ -1418,6 +1423,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             confirmations = self._state_confirmations(spec, node, page)
             if confirmations:
                 data["confirmed"] = confirmations
+            form_controls = receipt_form_controls(state, page)
+            if form_controls:
+                data["form"] = form_controls
             data["post_state"] = self._desktop_post_state_deduped(state, page)
             return data
         collections = self._relevant_collections(state, page, record_diff)
@@ -2076,6 +2084,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                         "counts": final_diff.get("counts"),
                         "page_replaced": final_diff.get("page_replaced"),
                     }
+                    state.last_diff_entries = final_diff.get("entries")
             # The batch end-state summary single actions already carry: without it agents verify
             # every batch with a screenshot, and a screenshot costs a full model turn plus permanent
             # image tokens in the growing conversation.
