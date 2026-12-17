@@ -239,6 +239,7 @@ class ViewService:
             if row is not None:
                 narrowed = replace(candidate, rows=[row], coverage={"seen": 1, "total": 1, "complete": True})
                 return replace(page, collections=[narrowed], elements=[])
+        root = expand_ref(root, state.id) if isinstance(root, str) else root
         if root in state.refs:
             target = state.refs[root]
             elements = [e for e in page.elements if e.id == target.id or (target.context and e.context == target.context)]

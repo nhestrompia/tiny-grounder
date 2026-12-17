@@ -493,7 +493,7 @@ def test_desktop_checkbox_filter_uses_adapter_control_path():
     assert len(adapter.dispatched) == 1
     action = adapter.dispatched[0]
     assert action["op"] == "set_checked"
-    assert action["ref"].startswith("desktop-1:r") and action["ref"].endswith(":color-red")
+    assert action["ref"].startswith("r") and action["ref"].endswith(":color-red")
     assert action["checked"] is True
 
 

@@ -426,13 +426,15 @@ def test_select_files_action_validates_and_normalises() -> None:
     action = normalise_action({"op": "select_files", "names": ["a.txt", "b.txt"]})
     assert action["op"] == "select_files"
     assert action["names"] == ["a.txt", "b.txt"]
-    for bad in ({}, {"names": "a.txt"}):
-        try:
-            normalise_action({"op": "select_files", **bad})
-        except ServerError as exc:
-            assert exc.code == "invalid_argument"
-        else:
-            raise AssertionError(f"bad select_files payload {bad} must fail validation")
+    # A bare string names one file: agents emit it constantly and the intent is unambiguous.
+    coerced = normalise_action({"op": "select_files", "names": "a.txt"})
+    assert coerced["names"] == ["a.txt"]
+    try:
+        normalise_action({"op": "select_files"})
+    except ServerError as exc:
+        assert exc.code == "invalid_argument"
+    else:
+        raise AssertionError("missing names must fail validation")
 
 
 def test_select_files_matching_uses_semantic_names() -> None:
@@ -520,7 +522,9 @@ def test_transfer_files_actions_validate_and_normalise() -> None:
         action = normalise_action({"op": op, "names": ["a.txt"], "destination": "out"})
         assert action["op"] == op
         assert action["destination"] == "out"
-        for bad in ({}, {"names": ["a.txt"]}, {"destination": "out"}, {"names": "a.txt", "destination": "out"}):
+        coerced = normalise_action({"op": op, "names": "a.txt", "destination": "out"})
+        assert coerced["names"] == ["a.txt"]
+        for bad in ({}, {"names": ["a.txt"]}, {"destination": "out"}):
             try:
                 normalise_action({"op": op, **bad})
             except ServerError as exc:

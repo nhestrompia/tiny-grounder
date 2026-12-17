@@ -21,7 +21,7 @@ from grounder_tool.server.navigation_model import Arrival, Destination, classify
 from grounder_tool.server.recovery import enrich_error_payload
 from grounder_tool.server.form_receipt import receipt_form_controls
 from grounder_tool.server.receipts import bounded_receipt_labels, compact_act_receipt, compact_open_receipt, receipt_headers, receipt_label
-from grounder_tool.server.refs import SurfaceState, fingerprint_page, parse_ref
+from grounder_tool.server.refs import COMPACT_REF_RE, REF_RE, SurfaceState, compress_ref, expand_ref, fingerprint_page, parse_ref
 from grounder_tool.server.row_actions import action_needs_row_resolution, resolve_row_scoped_action
 from grounder_tool.server.semantic import (
     NavigationEdge,
@@ -818,12 +818,22 @@ class SnapshotOperationsMixin:
         clean = {key: value for key, value in action.items() if key not in {"surface", "revision"}}
         ref = action.get("ref")
         if ref:
-            surface_id, revision, _node = parse_ref(str(ref))
+            ref_text = str(ref)
+            if COMPACT_REF_RE.fullmatch(ref_text) and not REF_RE.fullmatch(ref_text):
+                # Compressed refs carry no surface: expand against the explicit target when given,
+                # otherwise the surface the action would resolve to anyway.
+                explicit = action.get("surface")
+                if explicit not in (None, "current", "active"):
+                    ref_text = expand_ref(ref_text, str(explicit))
+                else:
+                    ref_text = expand_ref(ref_text, self._resolve_surface(explicit).id)
+            surface_id, revision, _node = parse_ref(ref_text)
             if action.get("surface") not in (None, surface_id):
                 raise ServerError("wrong_surface", "action.surface does not match the surface embedded in ref")
             if action.get("revision") not in (None, revision):
                 raise ServerError("stale_revision", "action.revision does not match the revision embedded in ref")
             self._last_ref_surface = surface_id
+            clean["ref"] = ref_text
             return clean, surface_id, revision
         op = action.get("op") or action.get("type") or next((key for key in clean if key in REF_ACTION_KEYS | {"menu", "focus", "key", "back", "scroll", "click_at"}), "")
         if op in REF_ACTION_KEYS:
@@ -875,6 +885,10 @@ class SnapshotOperationsMixin:
         target = out["data"].get("target") if isinstance(out["data"].get("target"), dict) else {}
         if target.get("re_resolved") and target.get("ref"):
             normalized["ref"] = target["ref"]
+        if isinstance(normalized.get("ref"), str):
+            # Receipts echo the same compressed refs the rest of the presentation emits — canonical
+            # form is an internal resolution detail and repeating the surface prefix is pure mass.
+            normalized["ref"] = compress_ref(normalized["ref"])
         out["data"]["normalized_action"] = self.safety.redact(normalized)
         detail_value, detail_note = self._detail_value(detail)
         notes = [detail_note, *notes] if detail_note is not None else notes

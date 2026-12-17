@@ -366,6 +366,16 @@ def normalise_action(action: dict[str, Any], *, allow_focused_type: bool = False
                 out[key] = int(value) if value.strip().lstrip("+-").isdigit() else float(value)
             except (TypeError, ValueError):
                 pass
+    # Boolean flags arrive as "true"/"false" strings for the same reason.
+    for key in ("checked", "expanded", "replace", "submit", "selected"):
+        value = out.get(key)
+        if isinstance(value, str) and value.strip().casefold() in {"true", "false"}:
+            out[key] = value.strip().casefold() == "true"
+    # List fields arrive as one bare string when the agent means a single entry.
+    for key in ("names", "values"):
+        value = out.get(key)
+        if isinstance(value, str) and value:
+            out[key] = [value]
     # Agents routinely annotate actions with keys from other operations or free-text detail/targeting
     # noise. Refusing the whole action over a semantically inert key costs a full retry roundtrip, so
     # unknown keys drop out before validation and the step receipt discloses what was ignored. Missing

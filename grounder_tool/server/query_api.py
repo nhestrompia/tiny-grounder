@@ -341,8 +341,8 @@ class QueryOperationsMixin:
         element = None
         if isinstance(control_ref, int):
             element = next((item for item in page.elements if item.id == control_ref), None)
-        elif isinstance(control_ref, str) and control_ref in state.refs:
-            element = state.refs[control_ref]
+        elif isinstance(control_ref, str) and expand_ref(control_ref, state.id) in state.refs:
+            element = state.refs[expand_ref(control_ref, state.id)]
         if element is None or not element.node_id:
             raise ServerError("stale_ref", f"the collection {direction} control is not resolvable")
         adapter = self._adapter(state)

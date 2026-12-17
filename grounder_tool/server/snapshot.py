@@ -119,6 +119,28 @@ def _compact_navigation_payload(payload: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _dedupe_control_examples(candidates: list[Any]) -> None:
+    """Keep only the first example per operation shape across one snapshot's candidates.
+
+    Every actionable control used to serialize a full example invocation echoing its own ref again
+    (~90-110 characters each, dozens per snapshot). The example exists to teach the call shape, not
+    the target — one per operation carries the same information at a fraction of the mass.
+    """
+    seen: set[str] = set()
+    for candidate in candidates:
+        value = getattr(candidate, "value", None)
+        if not isinstance(value, dict):
+            continue
+        example = value.get("example")
+        if not isinstance(example, dict):
+            continue
+        op = str(example.get("op") or "")
+        if op in seen:
+            value.pop("example", None)
+        else:
+            seen.add(op)
+
+
 def _drop_empty_snapshot_sections(data: dict[str, Any]) -> dict[str, Any]:
     for key in ("breadcrumb", "navigation", "active_filters", "active_sort", "collections", "other_controls"):
         if not data.get(key):
@@ -927,8 +949,12 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
                 boosted=True,
             ))
         if full.get('sample_row') is not None:
+            # The sample row is the row shape every read_rows call pattern-matches against; it prices at
+            # one short row of strings, so it ranks with the collection schema rather than behind the
+            # long tail of navigation entries — otherwise marginal trailing entries crowd it out of a
+            # saturated budget and agents pay a read_rows round-trip to learn the shape.
             candidates.append(_Candidate(
-                _priority(0, 0, 0, 0, 0, detail_order + 1, 5),
+                _priority(tier, 0, 0, 2, 0, order, 1),
                 'sample_rows',
                 full['sample_row'],
                 collection_index,
@@ -975,6 +1001,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         data['budget'] = {'requested': budget, 'estimated_tokens': 0}
         return data
 
+    _dedupe_control_examples(candidates)
     # Fast path: when the complete response fits, keep it intact and omit all omission/continuation metadata.
     full_data = base_data()
     full_data['breadcrumb'] = list(infer_breadcrumb(scoped, edges))

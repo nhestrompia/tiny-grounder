@@ -41,7 +41,10 @@ from grounder_tool.server.find import FindService
 from grounder_tool.server.form_fill import resolve_fill_fields
 from grounder_tool.server.form_receipt import receipt_form_controls
 from grounder_tool.server.refs import (
+    COMPACT_REF_RE,
+    REF_RE,
     SurfaceState,
+    expand_ref,
     parse_ref,
     ref_for_element,
     commit_page,
@@ -474,7 +477,15 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         ref_surface = None
         node = None
         if ref:
-            ref_surface, ref_revision, node = parse_ref(str(ref))
+            ref_text = str(ref)
+            if COMPACT_REF_RE.fullmatch(ref_text) and not REF_RE.fullmatch(ref_text):
+                explicit = str(surface) if surface not in (None, "current", "active") else None
+                if explicit:
+                    ref_text = expand_ref(ref_text, explicit)
+                else:
+                    resolved = self._resolve_surface(surface, read_only=True)
+                    ref_text = expand_ref(ref_text, resolved.id)
+            ref_surface, ref_revision, node = parse_ref(ref_text)
         else:
             ref_revision = None
         if surface and ref_surface and str(surface) != ref_surface:
@@ -490,6 +501,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             # screenshot after an action priced as a screenshot rather than as a full tree walk.
             self._extract(state)
         if ref:
+            ref = expand_ref(str(ref), state.id)
             if ref_revision != state.revision or str(ref) not in state.refs:
                 raise ServerError(
                     "stale_ref",
@@ -578,6 +590,22 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             if full_window and isinstance(adapter, DesktopAdapter):
                 state.image_revision = state.revision
                 state.image_frame = coordinate_frame
+            # Screenshot-cycle governor: repeated full visual reads of a surface whose committed
+            # revision never advanced are the verify-screenshot loop in its purest form — each one
+            # costs a full model turn plus permanent image tokens and changes nothing. Count shots
+            # shots since the last visible change and steer hard on the second consecutive one.
+            if isinstance(adapter, DesktopAdapter) and full_window:
+                shots = getattr(self, "_shot_cycles", None)
+                if shots is None:
+                    shots = self._shot_cycles = {}
+                last_revision, count = shots.get(state.id, (None, 0))
+                count = count + 1 if last_revision == state.revision else 1
+                shots[state.id] = (state.revision, count)
+                if count >= 2:
+                    data["no_progress"] = {
+                        "count": count,
+                        "warning": f"{count} consecutive screenshots of this surface show no intervening state change. Re-reading pixels does not advance the task — act on the refs you already have, change strategy fundamentally, or declare the task blocked.",
+                    }
             return self._envelope(state.id, state.revision, "screenshot", data), image, mime_type
 
         return self._call(
@@ -816,6 +844,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             return None
         # Mid-batch the committed refs table has moved to newer revisions, so genuinely issued
         # batch-start refs only survive in the history; both tables prove issuance.
+        ref = expand_ref(str(ref), state.id)
         if ref not in state.refs and ref not in state.ref_history:
             return None
         available = getattr(adapter, "cached_action_available", None)
@@ -1179,7 +1208,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                         "count": stuck,
                         "warning": f"{stuck} consecutive actions on this surface produced no visible state change. The surface is not responding to any input method tried so far — change strategy fundamentally or declare the task blocked.",
                     }
-            data["post_state"] = desktop_post_state(state, page)
+            data["post_state"] = self._desktop_post_state_deduped(state, page)
             return data
         collections = self._relevant_collections(state, page, record_diff)
         if collections:
@@ -1190,6 +1219,23 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             data["form"] = form_controls
         data["post_state"] = compact_post_state(state, page, before_page)
         return data
+
+    def _desktop_post_state_deduped(self, state: Any, page: Any) -> dict[str, Any]:
+        """desktop_post_state with consecutive-duplicate suppression.
+
+        A third of post_states in measured dev rounds were byte-identical to the previous receipt's
+        (repeated input that changes nothing, or state the agent already knows). The duplicate carries
+        zero information at full row+ref cost, so emit a compact marker instead; the facts remain
+        available one receipt back in the same conversation.
+        """
+        post = desktop_post_state(state, page)
+        blob = json.dumps(post, sort_keys=True, separators=(",", ":"), default=str)
+        if not hasattr(self, "_last_post_state_blob"):
+            self._last_post_state_blob = {}
+        if self._last_post_state_blob.get(state.id) == blob:
+            return {"unchanged": "same as previous receipt"}
+        self._last_post_state_blob[state.id] = blob
+        return post
 
     def _execute_action(
         self,
@@ -1617,7 +1663,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             # every batch with a screenshot, and a screenshot costs a full model turn plus permanent
             # image tokens in the growing conversation.
             if isinstance(adapter, DesktopAdapter):
-                data["post_state"] = desktop_post_state(state, last_committed)
+                data["post_state"] = self._desktop_post_state_deduped(state, last_committed)
             else:
                 form_controls = receipt_form_controls(state, last_committed)
                 if form_controls:

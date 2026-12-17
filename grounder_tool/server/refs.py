@@ -17,6 +17,23 @@ from grounder_tool.server.ref_identity import best_identity_candidate, identity_
 from grounder_tool.server.relevance_oracle import RelevanceOracle
 
 REF_RE = re.compile(r"^(?P<surface>[^:\s]+):r(?P<revision>\d+):(?P<node>[^:\s]+)$")
+COMPACT_REF_RE = re.compile(r"^r(?P<revision>\d+):(?P<node>[^:\s]+)$")
+
+
+def compress_ref(ref: str) -> str:
+    """Short presentation form: the surface prefix is constant within a session, so refs are
+    emitted as r<revision>:<node>. Resolution expands them back against the target surface."""
+    match = REF_RE.match(ref)
+    if not match:
+        return ref
+    return f"r{match.group('revision')}:{match.group('node')}"
+
+
+def expand_ref(ref: str, surface_id: str) -> str:
+    """Restore a compressed ref to its canonical form for one surface; canonical refs pass through."""
+    if COMPACT_REF_RE.match(ref) and not REF_RE.match(ref):
+        return f"{surface_id}:{ref}"
+    return ref
 MAX_REF_HISTORY = 2_000
 MAX_RECOVERY_CANDIDATES = 3
 
@@ -79,12 +96,16 @@ def ref_for_element(state: SurfaceState, element: Element | None) -> str:
     ref = make_ref(state.id, state.revision, element.node_id)
     _remember_identity(state, ref, element)
     state.ref_history.setdefault(ref, element)
-    return ref
+    return compress_ref(ref)
 
 
 def parse_ref(ref: str, state: SurfaceState | None = None) -> tuple[str, int, str]:
-    match = REF_RE.fullmatch(str(ref or ""))
+    text = str(ref or "")
+    match = REF_RE.fullmatch(text)
     if not match:
+        compact = COMPACT_REF_RE.fullmatch(text)
+        if compact and state is not None:
+            return state.id, int(compact.group("revision")), compact.group("node")
         raise ServerError("invalid_ref", f"malformed reference {ref!r}")
     surface = match.group("surface")
     revision = int(match.group("revision"))
@@ -346,6 +367,7 @@ def validate_ref(
     current page must contain exactly one element with the same role, label, context, tag, href and exposed
     group. Zero matches means gone; multiple matches means ambiguous. Both cases fail with fresh candidate refs.
     """
+    ref = expand_ref(ref, state.id)
     _surface, ref_revision, node = parse_ref(ref, state)
     element = state.refs.get(ref)
     if element is not None and ref_revision == state.revision:
