@@ -1056,7 +1056,10 @@ class SnapshotOperationsMixin:
             desktop = surface_state is not None and surface_state.adapter in {"ax", "uia"}
             compact = compact_act_receipt(full_data, desktop=desktop)
             state = surface_state
-            if state is not None and state.page is not None and isinstance(self._adapter(state), DesktopAdapter):
+            # Enrichment is the ax receipt contract measured on macOS. On uia the r24 bench rounds
+            # measured the slimmer branch shape: agents given the enriched variant lost the plain
+            # confirmations they trusted and fell back to per-act verification screenshots.
+            if state is not None and state.page is not None and state.adapter == "ax" and isinstance(self._adapter(state), DesktopAdapter):
                 compact = enrich_desktop_act_receipt(compact, full_data, state, state.page, self.session_context.goal)
             out["data"] = compact
         state = self.states.get(str(out.get("surface") or ""))

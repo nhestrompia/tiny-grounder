@@ -1423,9 +1423,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             confirmations = self._state_confirmations(spec, node, page)
             if confirmations:
                 data["confirmed"] = confirmations
-            form_controls = receipt_form_controls(state, page)
-            if form_controls:
-                data["form"] = form_controls
+            if state.adapter == "ax":
+                form_controls = receipt_form_controls(state, page)
+                if form_controls:
+                    data["form"] = form_controls
             data["post_state"] = self._desktop_post_state_deduped(state, page)
             return data
         collections = self._relevant_collections(state, page, record_diff)
@@ -2094,22 +2095,27 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 form_controls = receipt_form_controls(state, last_committed)
                 if form_controls:
                     data["form"] = form_controls
-            last_node = next(
-                (
-                    str((step.get("target") or {}).get("node_id"))
-                    for step in reversed(steps)
-                    if isinstance(step.get("target"), dict) and (step.get("target") or {}).get("node_id")
-                ),
-                None,
-            )
-            if last_node:
-                readback = self._action_readback(adapter, state, last_node, last_committed, False)
-                if readback:
-                    data["readback"] = readback
-            if detail_value == "compact" and isinstance(adapter, DesktopAdapter):
-                post = compact_post_state(state, last_committed, base_page)
-                data = compact_desktop_batch_receipt(data, state, last_committed, post, self.session_context.goal)
-        elif detail_value == "compact" and self.adapters and all(isinstance(item, DesktopAdapter) for item in self.adapters.values()):
+            # ax keeps the enriched compact batch receipt measured on macOS. uia keeps the r24-measured
+            # branch shape: slim record_diff + post_state + plain confirmations, which is what Windows
+            # agents actually trust — the enriched compact shape drops confirmed/windows_opened and
+            # pushed agents back to per-act verification screenshots.
+            if state.adapter == "ax":
+                last_node = next(
+                    (
+                        str((step.get("target") or {}).get("node_id"))
+                        for step in reversed(steps)
+                        if isinstance(step.get("target"), dict) and (step.get("target") or {}).get("node_id")
+                    ),
+                    None,
+                )
+                if last_node:
+                    readback = self._action_readback(adapter, state, last_node, last_committed, False)
+                    if readback:
+                        data["readback"] = readback
+                if detail_value == "compact" and isinstance(adapter, DesktopAdapter):
+                    post = compact_post_state(state, last_committed, base_page)
+                    data = compact_desktop_batch_receipt(data, state, last_committed, post, self.session_context.goal)
+        elif detail_value == "compact" and self.adapters and all(isinstance(item, DesktopAdapter) and item.name == "ax" for item in self.adapters.values()):
             # Validation can fail before the first step routes to a surface. Desktop-only batches still owe
             # the agent a small actionable error rather than the static operation schema.
             for step in data.get("steps", []):
