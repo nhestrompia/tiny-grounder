@@ -77,3 +77,15 @@ Evidence chain:
 Conclusion: the merged head emits byte-identical output to current main on this task's data path; the failure is claude-haiku-5-5's current tendency to truncate the option string to just the color word when answering — input-identical model variance, not a merge regression. Because output is byte-identical to current main, current main would produce the same answer distribution on this task. Note the published 27/33 baseline predates #20/#23; current main has never itself been measured on heldout33, so the byte-identity proof is the operative apples-to-apples comparison.
 
 All WebArena runs stopped after the 12 confirmation attempts as instructed (no active harness processes; remaining tiny-grounder processes on the host are the T3 session's own MCP server and the Windows agent's slice runner, neither touched).
+
+### wa-148 decisive experiment: pure origin/main fails identically
+
+wa-148 x3 against a pure checkout of current origin/main (15c553e, separate worktree, editable install verified resolving to the main checkout), same harness/Haiku/headless/quota rules:
+
+| round | answer | score |
+|---|---|---|
+| 1 | "Mist" | 0.0 |
+| 2 | "Mist" | 0.0 |
+| 3 | "Mist" | 0.0 |
+
+Pure main reproduces the exact failure 3/3 — same truncated answer, same score. This closes the question: the merged head behaves identically to current main on wa-148; the failure is the model's current truncation tendency on the verified dataset's full-string gold ("Mist 16*24"), present equally in main. It is not a merge regression, and the merged head's heldout result is not below what current main would score. Zero quota/limit text in all three attempts; all rate-limit telemetry `status: allowed`.
