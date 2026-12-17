@@ -1051,6 +1051,82 @@ def serialize_uia_element_cached(element: Any, handle: int | None = None, max_de
     return serialize_cached_uia_tree(root, uia_defs, max_depth=max_depth)
 
 
+def enum_open_popup_menu_hwnds() -> list[int]:
+    """Window handles of currently open context/dropdown popup menus, most-recent first.
+
+    Win32 context menus are not children of the window they serve: they are separate top-level
+    windows of class #32768 owned by the menu thread, so a walk of the application window never
+    contains the items the agent needs to click next. Qt popup menus use per-version class names
+    but always carry QWindowMenu/QWindowPopup in them. At most one such menu is open at a time in
+    practice, so visibility alone is a safe filter. Windows-only; empty list elsewhere.
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+    except Exception:
+        return []
+    hwnds: list[int] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def callback(hwnd: int, lparam: int) -> bool:
+        try:
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            buf = ctypes.create_unicode_buffer(128)
+            user32.GetClassNameW(hwnd, buf, 128)
+            class_name = buf.value or ""
+            if class_name == "#32768" or "QWindowMenu" in class_name or "QWindowPopup" in class_name:
+                hwnds.append(int(hwnd))
+        except Exception:
+            pass
+        return True
+
+    try:
+        user32.EnumWindows(callback, 0)
+    except Exception:
+        pass
+    return hwnds[:2]
+
+
+def graft_open_popup_menus(root: dict[str, Any], elements_by_path: dict[str, Any], *, max_depth: int = 8) -> int:
+    """Graft open popup menu trees as trailing children of the serialized root.
+
+    Returns the number of popup trees grafted. Paths inside each popup subtree are rebased onto the
+    child index the popup occupies under the root, keeping elements_by_path consistent with the
+    positional re-walk live_uia_elements_by_node_id performs. A right-clicked agent can then click
+    menu items through ordinary refs instead of fragile coordinates.
+    """
+    hwnds = enum_open_popup_menu_hwnds()
+    if not hwnds or not isinstance(root, dict):
+        return 0
+    children = root.setdefault("children", [])
+    if not isinstance(children, list):
+        return 0
+    grafted = 0
+    for hwnd in hwnds:
+        try:
+            uia_defs = _uia_live_defs()
+            iuia = uia_defs.IUIA()
+            element = iuia.iuia.ElementFromHandle(int(hwnd))
+            sub_root, sub_by_path = serialize_uia_element_cached(element, max_depth=max_depth)
+        except Exception:
+            continue
+        if not _children(sub_root):
+            # An empty popup tree carries no items; grafting the bare shell only confuses row collection.
+            continue
+        base = len(children)
+        rebased: dict[str, Any] = {}
+        prefix = f"0.{base}"
+        for sub_path, el in sub_by_path.items():
+            rebased[prefix + sub_path[1:]] = el
+        elements_by_path.update(rebased)
+        children.append(sub_root)
+        grafted += 1
+    return grafted
+
+
 def live_uia_elements_by_node_id(root: dict[str, Any], elements_by_path: dict[str, Any]) -> dict[str, tuple[Any, dict[str, Any]]]:
     """Index live UIA elements by the same deduplicated node ids extraction assigns."""
     used_ids: set[str] = set()

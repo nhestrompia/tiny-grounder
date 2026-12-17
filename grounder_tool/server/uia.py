@@ -2619,6 +2619,14 @@ class UIAutomationAdapter(DesktopAdapter):
                     except Exception:
                         node = serialize_uia_element(window.element_info)
                         by_path = {}
+                try:
+                    from grounder.extract.uia import graft_open_popup_menus
+
+                    grafted_popups = graft_open_popup_menus(node, by_path)
+                    if grafted_popups:
+                        extraction_notes.append("an open menu is exposed as clickable refs at the end of the tree")
+                except Exception:
+                    pass
                 populate_win32_visible_text_tree(node)
                 augment_explorer_shell_item_names(node, explorer_shell_items(window))
                 return node, by_path, {"window": node, "title": window.window_text()}

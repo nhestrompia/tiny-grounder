@@ -232,7 +232,21 @@ def _normalise_aliases(out: dict[str, Any]) -> dict[str, Any]:
     if op in {"menu", "context_menu"}:
         path = out.get("path") or out.get("menu")
         if isinstance(path, str):
-            path = [part.strip() for part in path.replace("->", ">").split(">") if part.strip()]
+            # Agents serialize the list literal as JSON text ('["New","Key"]') often enough that the
+            # ' > '-split fallback below would pass the whole blob through as one impossible item.
+            parsed_items: list[str] | None = None
+            text = path.strip()
+            if text.startswith("["):
+                try:
+                    import json as _json
+                    decoded = _json.loads(text)
+                    if isinstance(decoded, list) and all(isinstance(item, str) for item in decoded):
+                        parsed_items = [item.strip() for item in decoded if item.strip()]
+                except Exception:
+                    parsed_items = None
+            if parsed_items is None:
+                parsed_items = [part.strip() for part in text.replace("->", ">").split(">") if part.strip()]
+            path = parsed_items
         out["path"] = path
     if op == "fill" and isinstance(out.get("fields"), dict):
         out["fields"] = [{"name": str(name), "value": value} for name, value in out["fields"].items()]
