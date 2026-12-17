@@ -88,13 +88,16 @@ QUOTA_ERROR_PATTERN = re.compile(r"weekly limit|usage limit|rate.?limit|quota|ou
 def quota_exhausted(record: dict[str, Any]) -> bool:
     """True when the attempt never really ran because the agent API refused service.
 
-    Two independent signals, either sufficient: the agent error text names a usage/weekly/rate
-    limit, or the attempt consumed zero API input tokens and made zero tool calls (a real attempt
-    always burns tokens, even a confused one). Quota failures are environmental, symmetric across
-    arms, and must never count as valid measurements."""
+    Two independent signals. The first is always sufficient: the agent error text names a
+    usage/weekly/rate limit. The second — zero API input tokens and zero tool calls — applies ONLY
+    when the agent actually launched (a real attempt always burns tokens, even a confused one).
+    Pre-agent setup failures (VM reset, MCP bridge start, deploy) never reach the agent, so their
+    zero-token records must keep their true setup error rather than being misfiled as quota."""
     error = str(record.get("agent_error") or "")
     if QUOTA_ERROR_PATTERN.search(error):
         return True
+    if not record.get("launch_id"):
+        return False
     return not record.get("input_tokens") and not record.get("tool_calls")
 
 
@@ -109,9 +112,7 @@ def invalid_record(agent: Agent, arm: str, task: Any, repeat: int, reason: str, 
     }
     run_record_path(out, rid).parent.mkdir(parents=True, exist_ok=True)
     if quota_exhausted(record):
-        record["valid"] = False
         record["invalid_reason"] = "quota_exhausted"
-        record["success"] = False
     run_record_path(out, rid).write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
     write_results_jsonl(out)
     return record
@@ -288,6 +289,13 @@ def main(argv: list[str] | None = None) -> int:
             print("aborting matrix: agent API quota exhausted; rerun after the limit resets", flush=True)
             write_results_jsonl(out)
             return 2
+        if not record.get("valid", True) and record.get("invalid_reason"):
+            # Setup/deploy/MCP-start failures are environmental and symmetric: every later attempt
+            # would fail the same way, and misfiled setup failures once cost a matrix to silent
+            # quota misclassification. Stop loudly with the real reason instead of grinding on.
+            print(f"aborting matrix: setup failure — {record['invalid_reason']}", flush=True)
+            write_results_jsonl(out)
+            return 3
     write_results_jsonl(out)
     print(f"wrote {out / RESULTS_FILE}")
     return 1 if failures else 0

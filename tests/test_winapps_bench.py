@@ -287,10 +287,31 @@ def test_quota_exhausted_detection() -> None:
         "out of API credits",
     ):
         assert quota_exhausted({"agent_error": error, "input_tokens": 5000, "tool_calls": 3}), error
-    # zero tokens with zero tool calls means the attempt never ran, even without error text
-    assert quota_exhausted({"agent_error": "", "input_tokens": 0, "tool_calls": 0})
+    # zero tokens with zero tool calls means the launched attempt never ran, even without error text
+    assert quota_exhausted({"agent_error": "", "input_tokens": 0, "tool_calls": 0, "launch_id": "x1"})
     # genuine attempts are never quota-invalid, even failed ones
-    assert not quota_exhausted({"agent_error": "", "input_tokens": 20000, "tool_calls": 14})
-    assert not quota_exhausted({"agent_error": "some other failure", "input_tokens": 20000, "tool_calls": 14})
-    assert not quota_exhausted({"agent_error": "", "input_tokens": 0, "tool_calls": 5})
-    assert not quota_exhausted({"agent_error": "", "input_tokens": 8000, "tool_calls": 0})
+    assert not quota_exhausted({"agent_error": "", "input_tokens": 20000, "tool_calls": 14, "launch_id": "x1"})
+    assert not quota_exhausted({"agent_error": "some other failure", "input_tokens": 20000, "tool_calls": 14, "launch_id": "x1"})
+    assert not quota_exhausted({"agent_error": "", "input_tokens": 0, "tool_calls": 5, "launch_id": "x1"})
+    # pre-agent setup failures (no launch) must never classify as quota even though they are
+    # zero-token by construction — misfiled setup errors hide VM/bridge regressions behind
+    # "quota exhausted" aborts and the retry loop deletes the evidence
+    assert not quota_exhausted({"agent_error": "", "input_tokens": 0, "tool_calls": 0})
+    assert not quota_exhausted({"agent_error": "", "input_tokens": 0, "tool_calls": 0, "launch_id": ""})
+    # a launched attempt that burned tokens but made no calls is a genuine (if broken) attempt
+    assert not quota_exhausted({"agent_error": "", "input_tokens": 8000, "tool_calls": 0, "launch_id": "x1"})
+
+
+def test_invalid_record_keeps_setup_reason(tmp_path) -> None:
+    """A pre-launch failure record keeps its genuine setup reason instead of being overwritten
+    with quota_exhausted — the overwrite misfiled an r17 VM-session failure for a full hour."""
+    from demo.winapps.bench import invalid_record, parse_agent
+
+    agent = parse_agent("claude:claude-haiku-5-5")
+    record = invalid_record(agent, "tiny-grounder", type("T", (), {"id": "t1", "split": "dev", "held_out": False})(), 0,
+                            "MCP server did not start: timed out waiting for interactive job", tmp_path)
+    assert record["invalid_reason"].startswith("MCP server did not start")
+    assert record["valid"] is False
+    record2 = invalid_record(agent, "tiny-grounder", type("T", (), {"id": "t2", "split": "dev", "held_out": False})(), 0,
+                             "reset/setup failed: no remote JSON output", tmp_path)
+    assert record2["invalid_reason"].startswith("reset/setup failed")
