@@ -158,9 +158,29 @@ def _node_id(node: dict[str, Any], path: str) -> str:
     return f"uia-{path}"
 
 
-def uia_element_node_id(node: dict[str, Any], path: str, used_ids: set[str]) -> str:
+def _content_node_digest(node: dict[str, Any], ancestors: tuple[Any, ...]) -> str:
+    """Path-independent identity digest: control type, own name, and the nearest two ancestor
+    type:name pairs — the same context extraction displays. Qt and other providers that expose no
+    runtime or automation ids otherwise fall back to tree-position ids, which reorder under every
+    virtualization or layout shift and silently break confirmations and rebinding on exactly those
+    apps. Collisions between same-named siblings still dedupe positionally within one extraction.
+    """
+    chain = "".join(
+        f"{str(ancestor.get('control_type') or '')}{str(ancestor.get('name') or '')}"
+        for ancestor in ancestors[-2:]
+    )
+    content = f"{str(node.get('control_type') or '')}{str(node.get('name') or '')}{chain}"
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()[:10]
+
+
+def uia_element_node_id(node: dict[str, Any], path: str, used_ids: set[str], ancestors: tuple[Any, ...] = ()) -> str:
     """Return the deterministic live node id for one serialized UIA node, deduplicated in pre-order."""
     base = _node_id(node, path)
+    if base == f"uia-{path}":
+        # The bare path fallback means the provider gave no stable identity of its own; substitute
+        # content identity so the id survives tree reordering. It carries the same uia-h trust class:
+        # type+name+parent-chain proves the element at least as strongly as the OS runtime id does.
+        base = f"uia-h{_content_node_digest(node, ancestors)}"
     node_id = base
     suffix = 2
     while node_id in used_ids:
@@ -266,7 +286,7 @@ def _flatten_tree(root: dict[str, Any], window: list[float]) -> tuple[list[Eleme
         name = _name(node) or str(_value(node) or "")
         in_titlebar = any(_ctype(ancestor) == "titlebar" for ancestor in ancestors)
         if is_included_uia_node(node):
-            node_id = uia_element_node_id(node, path, used_ids)
+            node_id = uia_element_node_id(node, path, used_ids, ancestors)
             rect = _rect(node, [0, 0, 0, 0])
             context_parts = [_name(parent) for parent in ancestors[-2:] if _name(parent)]
             checked = _toggle_state(node)
@@ -1132,14 +1152,14 @@ def live_uia_elements_by_node_id(root: dict[str, Any], elements_by_path: dict[st
     used_ids: set[str] = set()
     out: dict[str, tuple[Any, dict[str, Any]]] = {}
 
-    def visit(node: dict[str, Any], path: str) -> None:
+    def visit(node: dict[str, Any], path: str, ancestors: tuple[dict[str, Any], ...] = ()) -> None:
         if is_included_uia_node(node):
-            node_id = uia_element_node_id(node, path, used_ids)
+            node_id = uia_element_node_id(node, path, used_ids, ancestors)
             element = elements_by_path.get(path)
             if element is not None:
                 out[node_id] = (element, node)
         for index, child in enumerate(_children(node)):
-            visit(child, f"{path}.{index}")
+            visit(child, f"{path}.{index}", (*ancestors, node))
 
     visit(root, "0")
     return out

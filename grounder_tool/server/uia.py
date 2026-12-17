@@ -1899,10 +1899,10 @@ def locate_uia_control(
         raise AdapterError("unsupported", "install the Windows-only extra: pip install tiny-grounder[windows]") from exc
     used_ids: set[str] = set()
 
-    def visit(info: Any, path: str) -> LocatedControl | None:
+    def visit(info: Any, path: str, ancestors: tuple[dict[str, Any], ...] = ()) -> LocatedControl | None:
         node = populate_win32_visible_text(shallow_uia_element(info))
         if is_included_uia_node(node):
-            current_id = uia_element_node_id(node, path, used_ids)
+            current_id = uia_element_node_id(node, path, used_ids, ancestors)
             if current_id == node_id:
                 return LocatedControl(UIAWrapper(info), node)
         try:
@@ -1910,7 +1910,7 @@ def locate_uia_control(
         except Exception:
             children = []
         for index, child in enumerate(children):
-            if found := visit(child, f"{path}.{index}"):
+            if found := visit(child, f"{path}.{index}", (*ancestors, node)):
                 return found
         return None
 
