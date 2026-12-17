@@ -396,3 +396,34 @@ def test_mcp_stdio_act_bare_op_shape_is_forgiven(batch_server):
         assert singular_batch["data"]["status"] == "completed"
     finally:
         client.close()
+
+
+def test_batch_wait_ms_settles():
+    adapter = BatchAdapter()
+    core = GrounderCore(adapter)
+    out = core.act([{"op": "wait", "ms": 30}])
+    assert "error" not in out, out
+    assert out["data"]["status"] == "completed"
+    assert out["data"]["steps"][0]["op"] == "wait"
+    assert out["data"]["steps"][0]["status"] == "settled"
+    core.close()
+
+
+def test_batch_wait_text_match_and_timeout():
+    adapter = BatchAdapter()
+    core = GrounderCore(adapter)
+    out = core.act([{"op": "wait", "text": "idle", "timeout_ms": 500}])
+    assert out["data"]["steps"][0].get("wait_matched") is True
+    out2 = core.act([{"op": "wait", "text": "never-present-xyz", "timeout_ms": 120}])
+    assert out2["data"]["steps"][0].get("wait_timeout") is True
+    core.close()
+
+
+def test_batch_wait_invalid_shape_stops_batch():
+    adapter = BatchAdapter()
+    core = GrounderCore(adapter)
+    out = core.act([{"op": "wait"}])
+    assert out["data"]["steps"][0]["status"] == "failed"
+    assert out["data"]["steps"][0]["error"]["code"] == "invalid_argument"
+    assert out["data"]["steps"][0]["op"] == "wait"
+    core.close()

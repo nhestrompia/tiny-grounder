@@ -1546,7 +1546,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             slim["status"] = step["status"]
         if step.get("error") is not None:
             slim["error"] = step["error"]
-        for key in ("verification", "field_receipts", "text", "readback", "clipboard", "selected", "missing", "verified", "unverified", "transferred", "destination", "no_progress", "surface_switch", "stuck"):
+        for key in ("verification", "field_receipts", "text", "readback", "clipboard", "selected", "missing", "verified", "unverified", "transferred", "destination", "no_progress", "surface_switch", "stuck", "wait_matched", "wait_timeout"):
             value = step.get(key)
             if value:
                 slim[key] = value
@@ -1645,7 +1645,15 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                         def matched_now() -> bool:
                             nonlocal last_page
                             last_page = adapter.extract(state.id)
-                            return wait_match(state, adapter, last_page, pred, initial_fp, initial_surfaces, self._sync_surfaces)
+                            # Match against the extracted page text rather than adapter.body_text:
+                            # the extraction is already paid for inside the poll loop, and page text
+                            # is uniform across adapters that have no body_text fast path.
+                            haystack = " ".join(
+                                " ".join(filter(None, (el.text, el.value or "", el.context)))
+                                for el in last_page.elements
+                            )
+                            needle = str(pred.get("text", ""))
+                            return (needle not in haystack) if pred["type"] == "text_gone" else (needle in haystack)
 
                         matched = bool(wait_until(matched_now, float(timeout_ms) / 1000.0))
                         commit_page(state, last_page)
@@ -1654,7 +1662,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 except ServerError as exc:
                     wait_error = {"code": exc.code, "detail": exc.detail}
                 if wait_error is not None:
-                    steps.append({"index": index, "revision": 0, "status": "failed", "error": wait_error})
+                    steps.append({"index": index, "revision": 0, "action": "wait", "status": "failed", "error": wait_error})
                     stopped_at = index
                     break
                 steps.append({
