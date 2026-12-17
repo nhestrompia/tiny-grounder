@@ -226,7 +226,7 @@ def compact_act_receipt(data: dict[str, Any], desktop: bool = False) -> dict[str
         "collections": [item for item in (slim_collection(collection) for collection in data.get("collections", [])[:3]) if item],
         "detail": "compact",
     }
-    for key in ("interpreted_as", "resolution", "form", "selected", "missing", "clipboard", "surface_switch", "no_progress"):
+    for key in ("interpreted_as", "resolution", "form", "selected", "missing", "clipboard", "surface_switch", "no_progress", "confirmed"):
         if data.get(key) not in (None, "", [], {}):
             out[key] = data[key]
     if data.get("text") is not None:

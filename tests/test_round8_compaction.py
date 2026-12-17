@@ -257,3 +257,22 @@ def test_strict_batch_rebind_stable_node_id_survives_revision_bump():
     element, _resolution, node = validate_ref(state, FakeAdapter(), ref, lambda stale: {}, strict=True)
     assert element.node_id == "uia-habcdef1234"
     assert node == "uia-habcdef1234"
+
+
+def test_confirmed_survives_compact_receipt():
+    """The state confirmations exist to replace verification screenshots; stripping them in the
+    compact receipt (the default detail level agents actually see) nullified fix 1 entirely —
+    observed live in the r17 services transcript where every settled act carried no confirmation."""
+    from grounder_tool.server.receipts import compact_act_receipt
+
+    data = {
+        "status": "settled",
+        "action": {"op": "set_checked", "ref": "r1:n1"},
+        "dispatched": True,
+        "url": "uia://App",
+        "title": "App",
+        "confirmed": ["state confirmed: Enable feature (checkbox) checked=true"],
+        "post_state": {},
+    }
+    out = compact_act_receipt(data, desktop=True)
+    assert out.get("confirmed") == ["state confirmed: Enable feature (checkbox) checked=true"], out
