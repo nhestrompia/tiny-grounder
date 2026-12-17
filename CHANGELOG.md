@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Clicking a link or submitting a form on a slow site now waits up to 20 seconds for the new page instead of returning a blank or old one after 3.
+- Make linked detail-page checks resumable and honest: row links prefer detail targets over action columns, matched rows carry their source values, partial coverage names unchecked rows, and partial catalog reads give copyable continuation guidance.
+- Keep linked scans retryable on session-serialized sites by bounding fetches to the remaining read budget, pipelining serialized sessions, preserving cursor row identity across live and static extraction, estimating continuation reads, and reporting capped read budgets.
+
 ## 0.1.0b2 - 2026-12-11
 
 - Chromium downloads itself on first use, so adding the MCP server is the only install step. A slow download returns a retryable `browser_downloading` error; `TINY_GROUNDER_SKIP_BROWSER_DOWNLOAD=1` turns it off.

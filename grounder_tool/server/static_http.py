@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from queue import SimpleQueue
 from typing import Any
 from urllib.parse import urljoin, urlparse
@@ -78,7 +79,7 @@ def _request_headers(cookies: list[dict[str, Any]], url: str) -> dict[str, str]:
     return {"accept": _ACCEPT_HTML, **({"cookie": cookie} if cookie else {})}
 
 
-def _fetch_one(client: httpx.Client, url: str, origin: str, max_bytes: int, cookies: list[dict[str, Any]]) -> dict[str, Any]:
+def _fetch_one_impl(client: httpx.Client, url: str, origin: str, max_bytes: int, cookies: list[dict[str, Any]]) -> dict[str, Any]:
     current = url
     try:
         for _redirects in range(6):
@@ -93,8 +94,17 @@ def _fetch_one(client: httpx.Client, url: str, origin: str, max_bytes: int, cook
                     continue
                 return _fetch_response(url, response, max_bytes)
         return {"url": url, "ok": False, "error": "too many redirects"}
+    except httpx.TimeoutException as exc:
+        return {"url": url, "ok": False, "error": str(exc) or "timed out", "timeout": True}
     except httpx.HTTPError as exc:
-        return {"url": url, "ok": False, "error": str(exc)}
+        return {"url": url, "ok": False, "error": str(exc), "transient": True}
+
+
+def _fetch_one(client: httpx.Client, url: str, origin: str, max_bytes: int, cookies: list[dict[str, Any]]) -> dict[str, Any]:
+    started = time.monotonic()
+    result = _fetch_one_impl(client, url, origin, max_bytes, cookies)
+    result["elapsed_seconds"] = time.monotonic() - started
+    return result
 
 
 def _worker(
@@ -145,4 +155,4 @@ def fetch_html_documents(
         thread.start()
     for thread in threads:
         thread.join()
-    return [item or {"url": urls[index], "ok": False, "error": "fetch worker did not complete"} for index, item in enumerate(out)]
+    return [item or {"url": urls[index], "ok": False, "error": "fetch worker did not complete", "transient": True} for index, item in enumerate(out)]
