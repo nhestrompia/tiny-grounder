@@ -1088,6 +1088,36 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             return None, False, self._envelope(surface, state.revision, "act", data)
 
     @staticmethod
+    @staticmethod
+    def _apply_state_verification(data: dict[str, Any], spec: dict[str, Any], readback: dict[str, Any]) -> None:
+        """Honest state-mutation outcomes: the requested state must actually be present after the act.
+
+        set_checked/expand dispatch reports "settled" for having performed input, but a toggle that
+        did not take — wrong control type, a tree item masquerading as a checkbox, a read-only state —
+        used to read as success, and the agent built on it. When the post-act readback contradicts the
+        requested state, say so plainly with the observed value. Desktop only: web receipts are frozen.
+        """
+        if not isinstance(readback, dict):
+            return
+        wanted: tuple[str, Any] | None = None
+        if spec.get("op") == "set_checked" and isinstance(spec.get("checked"), bool):
+            wanted = ("checked", spec["checked"])
+        elif spec.get("op") == "expand" and isinstance(spec.get("expanded"), bool):
+            wanted = ("expanded", spec["expanded"])
+        if wanted is None:
+            return
+        key, desired = wanted
+        observed = readback.get(key)
+        if observed is None or observed == "mixed" or bool(observed) == bool(desired):
+            return
+        data["status"] = "not_applied"
+        data["changed"] = False
+        data["observed"] = {key: observed}
+        data["warning"] = (
+            f"{spec['op']} did not apply: the control reads {key}={str(observed).lower()} after the act. "
+            "The target is not a real toggle — re-target (a genuine checkbox/radio control), or use click and verify the readback."
+        )
+
     def _action_readback(adapter: SurfaceAdapter, state: SurfaceState, node: str | None, page: Page, surface_closed: bool) -> dict[str, Any]:
         readback: dict[str, Any] = {}
         if node and not surface_closed:
@@ -1238,6 +1268,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         before_meta, after_meta = outcome.get("before", {}), outcome.get("after", {})
         record_diff = diff_pages(before_page, page, before_meta=before_meta, after_meta=after_meta)
         data = self._base_action_receipt(state, adapter, spec, node, page, record_diff, surface_closed)
+        if isinstance(adapter, DesktopAdapter) and isinstance(data.get("readback"), dict):
+            self._apply_state_verification(data, spec, data["readback"])
         self._add_outcome_receipts(data, outcome, spec, node)
         self._add_change_receipts(data, before_page, page, before_meta, after_meta, record_diff)
         if isinstance(adapter, DesktopAdapter):
@@ -1448,6 +1480,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 data["readback_deferred"] = True
             else:
                 data["readback"] = self._action_readback(adapter, state, node, page, surface_closed)
+                if isinstance(adapter, DesktopAdapter):
+                    self._apply_state_verification(data, spec, data["readback"])
             self._add_outcome_receipts(data, outcome, spec, node)
             if self.instrument_timing:
                 step["timing_ms"] = {

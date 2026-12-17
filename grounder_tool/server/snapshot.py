@@ -375,7 +375,10 @@ def desktop_post_state(state: SurfaceState, page: Page, *, max_rows: int = 15) -
             break
         label = (el.text or el.context or "").strip()[:60] or el.role
         entry: dict[str, Any] | None = None
-        if el.checked is not None:
+        # Qt tree categories expose a phantom Toggle pattern per item — every VLC preferences page
+        # read as a wall of checked=false noise that buried the real toggles. Genuine checkboxes are
+        # never tree rows; suppress the state exactly where it is structural noise.
+        if el.checked is not None and el.role not in {"treeitem", "listitem", "outlineitem"}:
             entry = {"label": label, "checked": el.checked}
         elif el.selected_option:
             entry = {"label": label, "option": el.selected_option[:60]}
