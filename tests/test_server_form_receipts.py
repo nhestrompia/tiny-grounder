@@ -76,7 +76,7 @@ def test_open_receipt_exposes_compact_labelled_form_controls(form_server):
         assert status["value"] == "All"
         assert status["options"] == ["All", "Open", "Closed", "Archived", "Draft", "Paid"]
         submit = form[-1]
-        assert submit["kind"] == "submit" and submit["ref"].startswith("r")
+        assert submit["kind"] == "submit" and submit["ref"].startswith("web-1:r")
         assert len(form) <= 12
         assert len(json.dumps(form, ensure_ascii=False, separators=(",", ":"))) <= 900
     finally:

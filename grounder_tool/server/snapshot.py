@@ -949,12 +949,13 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
                 boosted=True,
             ))
         if full.get('sample_row') is not None:
-            # The sample row is the row shape every read_rows call pattern-matches against; it prices at
-            # one short row of strings, so it ranks with the collection schema rather than behind the
-            # long tail of navigation entries — otherwise marginal trailing entries crowd it out of a
-            # saturated budget and agents pay a read_rows round-trip to learn the shape.
+            # Desktop only: the sample row is the row shape every read_rows call pattern-matches against;
+            # it prices at one short row of strings, so it ranks with the collection schema rather than
+            # behind the long tail of navigation entries — otherwise marginal trailing entries crowd it
+            # out of a saturated budget. Web packing order is unchanged (published-results contract).
+            sample_priority = _priority(tier, 0, 0, 2, 0, order, 1) if state.adapter in {"ax", "uia"} else _priority(0, 0, 0, 0, 0, detail_order + 1, 5)
             candidates.append(_Candidate(
-                _priority(tier, 0, 0, 2, 0, order, 1),
+                sample_priority,
                 'sample_rows',
                 full['sample_row'],
                 collection_index,
@@ -1001,7 +1002,8 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         data['budget'] = {'requested': budget, 'estimated_tokens': 0}
         return data
 
-    _dedupe_control_examples(candidates)
+    if state.adapter in {"ax", "uia"}:
+        _dedupe_control_examples(candidates)
     # Fast path: when the complete response fits, keep it intact and omit all omission/continuation metadata.
     full_data = base_data()
     full_data['breadcrumb'] = list(infer_breadcrumb(scoped, edges))

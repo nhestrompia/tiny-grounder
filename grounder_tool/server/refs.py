@@ -96,7 +96,11 @@ def ref_for_element(state: SurfaceState, element: Element | None) -> str:
     ref = make_ref(state.id, state.revision, element.node_id)
     _remember_identity(state, ref, element)
     state.ref_history.setdefault(ref, element)
-    return compress_ref(ref)
+    # Compression is a desktop-only presentation contract: web snapshots, receipts and refs stay
+    # byte-identical to the pre-round-8 shape the published WebArena results were measured with.
+    if state.adapter in {"ax", "uia"}:
+        return compress_ref(ref)
+    return ref
 
 
 def parse_ref(ref: str, state: SurfaceState | None = None) -> tuple[str, int, str]:

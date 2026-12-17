@@ -111,7 +111,7 @@ def test_page_level_year_filter_points_to_date_controls():
     except Exception as exc:
         assert getattr(exc, "code", "") == "unknown_column"
         recovery = getattr(exc, "recovery", {})
-        assert recovery["date_filter_controls"] == {"from": "r0:n1", "to": "r0:n2"}
+        assert recovery["date_filter_controls"] == {"from": "web-1:r0:n1", "to": "web-1:r0:n2"}
         fields = recovery["corrected_call"]["arguments"]["action"]["fields"]
         assert fields[0]["value"] == "2023-01-01" and fields[1]["value"] == "2023-12-31"
     else:

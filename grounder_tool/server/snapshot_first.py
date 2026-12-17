@@ -885,9 +885,10 @@ class SnapshotOperationsMixin:
         target = out["data"].get("target") if isinstance(out["data"].get("target"), dict) else {}
         if target.get("re_resolved") and target.get("ref"):
             normalized["ref"] = target["ref"]
-        if isinstance(normalized.get("ref"), str):
-            # Receipts echo the same compressed refs the rest of the presentation emits — canonical
-            # form is an internal resolution detail and repeating the surface prefix is pure mass.
+        receipt_state = self.states.get(str(out.get("surface") or ""))
+        if isinstance(normalized.get("ref"), str) and receipt_state is not None and receipt_state.adapter in {"ax", "uia"}:
+            # Desktop receipts echo the same compressed refs the rest of the desktop presentation emits —
+            # canonical form is an internal resolution detail and repeating the surface prefix is pure mass.
             normalized["ref"] = compress_ref(normalized["ref"])
         out["data"]["normalized_action"] = self.safety.redact(normalized)
         detail_value, detail_note = self._detail_value(detail)

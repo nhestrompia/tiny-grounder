@@ -53,7 +53,7 @@ def test_ref_compression_round_trip_and_parse_tolerance():
     assert (surface, revision, node) == ("uia-40305654", 2, "uia-hde10eac06d")
 
 
-def test_emitted_refs_are_compressed_and_recompressed_in_receipts():
+def test_emitted_refs_compress_on_desktop_but_stay_canonical_on_web():
     from grounder_tool.server.refs import SurfaceState, commit_page, ref_for_element
     from grounder.records import Element, Page
 
@@ -62,9 +62,77 @@ def test_emitted_refs_are_compressed_and_recompressed_in_receipts():
         viewport=[800, 600], doc_size=[800, 600],
         elements=[Element(1, "button", "Save", node_id="n1")],
     )
-    state = SurfaceState("web-9", "cdp", "web")
-    commit_page(state, page)
-    emitted = ref_for_element(state, page.elements[0])
-    assert emitted.startswith("r") and not emitted.startswith("web-9")
-    # internal tables stay canonical so issuance proofs are shape-stable
-    assert any(key.startswith("web-9:r") for key in state.refs)
+    web = SurfaceState("web-9", "cdp", "web")
+    commit_page(web, page)
+    # web output is byte-identical to the pre-round-8 contract (published WebArena results must not move)
+    assert ref_for_element(web, page.elements[0]) == "web-9:r1:n1"
+    assert any(key.startswith("web-9:r") for key in web.refs)
+
+    for adapter in ("ax", "uia"):
+        desktop = SurfaceState("desktop-1", adapter, "window")
+        commit_page(desktop, page)
+        emitted = ref_for_element(desktop, page.elements[0])
+        assert emitted == "r1:n1", (adapter, emitted)
+        # internal tables stay canonical so issuance proofs are shape-stable
+        assert any(key.startswith("desktop-1:r") for key in desktop.refs)
+
+
+def test_web_snapshot_output_carries_no_round8_compression():
+    """Web output must stay byte-compatible with the pre-round-8 contract the published
+    WebArena results were measured with: canonical refs everywhere, per-control examples
+    intact (no dedupe)."""
+    import json
+    import re
+
+    from grounder_tool.server.snapshot import snapshot_data
+    from tests.test_snapshot_budget import state_for, web_page
+
+    page = web_page()
+    state = state_for(page)  # web surface state
+    out = snapshot_data(state, page, budget=3000)
+    blob = json.dumps(out)
+
+    canonical = re.compile(r'[\w-]+:r\d+:[^\s":]+')
+    compressed_only = re.compile(r'(?<![\w:-])r\d+:[^\s":]+')
+    assert canonical.search(blob), "expected canonical refs in web snapshot"
+    assert not compressed_only.search(blob), "compressed ref leaked into web snapshot output"
+
+
+def test_example_dedupe_runs_only_for_desktop_surfaces():
+    """The dedupe pass must not run for web surfaces at all — web output is byte-frozen."""
+    import grounder_tool.server.snapshot as snapmod
+    from grounder_tool.server.snapshot import snapshot_data
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import SurfaceState, commit_page
+
+    elements = [Element(1, "button", "One", node_id="n1")]
+    page = Page(page_id="p", url="http://x", site="x", title="t",
+                viewport=[800, 600], doc_size=[800, 600], elements=elements)
+
+    calls = []
+    original = snapmod._dedupe_control_examples
+    def spy(candidates):
+        calls.append(1)
+        return original(candidates)
+    snapmod._dedupe_control_examples = spy
+    try:
+        web = SurfaceState("web-1", "cdp", "web")
+        commit_page(web, page)
+        snapshot_data(web, page, budget=3000)
+        assert not calls, "example dedupe ran for a web surface"
+
+        desktop = SurfaceState("uia-1", "uia", "window")
+        commit_page(desktop, page)
+        snapshot_data(desktop, page, budget=3000)
+        assert calls, "example dedupe did not run for a desktop surface"
+    finally:
+        snapmod._dedupe_control_examples = original
+
+
+def test_compressed_refs_accepted_on_input_universally():
+    """Expansion of compressed refs on input stays universal — even web surfaces accept them."""
+    from grounder_tool.server.refs import SurfaceState, parse_ref
+
+    web = SurfaceState("web-1", "cdp", "web")
+    surface, revision, node = parse_ref("r3:n9", web)
+    assert (surface, revision, node) == ("web-1", 3, "n9")
