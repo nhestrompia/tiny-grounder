@@ -562,8 +562,6 @@ def _perform_uia_context_menu(window: Any, control: Any, path: list[Any]) -> dic
     and every later path level is verified against the realized menu items before activation.
     """
     parts = [str(part) for part in path if str(part).strip()]
-    if not parts:
-        raise AdapterError("invalid_argument", "context_menu requires a non-empty item path")
     center = _control_center(control)
     if center is None:
         raise AdapterError("invalid_bounds", "the context-menu target did not produce a visible frame")
@@ -583,6 +581,23 @@ def _perform_uia_context_menu(window: Any, control: Any, path: list[Any]) -> dic
         time.sleep(0.1)
     if not menu_seen:
         raise AdapterError("not_actionable", "right-click did not open a context menu")
+    if not parts:
+        # No path given: disclose the top-level items so the caller can pick one next call, then
+        # dismiss the menu — the follow-up path traversal reopens it cleanly with its own right-click.
+        items: list[str] = []
+        for owner in owners:
+            for menu_item in _menu_items(owner):
+                try:
+                    label = str(menu_item.window_text() or getattr(menu_item.element_info, "name", "") or "").strip()
+                except Exception:
+                    continue
+                if label and label not in items:
+                    items.append(label)
+        try:
+            _send_key_sequence(window, "{ESC}")
+        except Exception:
+            pass
+        return {"method": "right-click context menu open", "menu_items": items[:24], "structure_mutating": False}
     traversed: list[str] = []
     try:
         for depth, part in enumerate(parts):
@@ -2057,11 +2072,12 @@ def validate_live_node(node: dict[str, Any], element: Element) -> None:
     control_type = str(node.get("control_type", "")).casefold()
     if element.tag and control_type != element.tag.casefold():
         raise AdapterError("stale_ref", f"fresh control type {control_type!r} does not match {element.tag!r}")
-    labels = {uia_node_label(node)}
-    if node.get("semantic_name"):
-        labels.add(" ".join(str(node.get("semantic_name")).split()))
-    if element.text not in labels:
-        raise AdapterError("stale_ref", "fresh control label does not match the referenced element")
+    if control_type != "edit":
+        labels = {uia_node_label(node)}
+        if node.get("semantic_name"):
+            labels.add(" ".join(str(node.get("semantic_name")).split()))
+        if element.text not in labels:
+            raise AdapterError("stale_ref", "fresh control label does not match the referenced element")
     bounds = node.get("rect") or []
     if len(bounds) == 4 and len(element.abs_box) == 4 and any(
         abs(float(a) - float(b)) > 3.0 for a, b in zip(bounds, element.abs_box)

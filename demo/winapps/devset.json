@@ -411,7 +411,7 @@
      "expected": "1"
     },
     {
-     "setting": "continue-playback",
+     "setting": "qt-continue",
      "expected": "2"
     }
    ]
