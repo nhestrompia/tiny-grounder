@@ -2,14 +2,67 @@ import XCTest
 @testable import AXCore
 
 final class LogicTests: XCTestCase {
+    func testKeyCodesCoverLettersDigitsAndPunctuation() {
+        XCTAssertEqual(keyCode(for: "a"), 0)
+        XCTAssertEqual(keyCode(for: "1"), 18)
+        XCTAssertEqual(keyCode(for: "."), 47)
+        XCTAssertEqual(keyCode(for: "period"), 47)
+        XCTAssertEqual(keyCode(for: "DOT"), 47)
+        XCTAssertEqual(keyCode(for: "fullstop"), 47)
+        XCTAssertEqual(keyCode(for: ","), 43)
+        XCTAssertEqual(keyCode(for: "-"), 27)
+        XCTAssertEqual(keyCode(for: "return"), 36)
+        XCTAssertNil(keyCode(for: "ctrl+alt"))
+        XCTAssertEqual(keyChordForCharacter("a"), "a")
+        XCTAssertEqual(keyChordForCharacter("A"), "shift+a")
+        XCTAssertEqual(keyChordForCharacter("."), ".")
+        XCTAssertEqual(keyChordForCharacter(" "), "space")
+        XCTAssertEqual(keyChordForCharacter("!"), "shift+1")
+        XCTAssertEqual(keyChordForCharacter("\n"), "return")
+        XCTAssertNil(keyChordForCharacter("é"))
+    }
+
     func testRoleMap() {
         XCTAssertEqual(mapRole("AXButton", parentRole: nil, actions: []), "button")
         XCTAssertEqual(mapRole("AXMenuButton", parentRole: nil, actions: []), "button")
         XCTAssertEqual(mapRole("AXIncrementor", parentRole: nil, actions: []), "slider")
         XCTAssertEqual(mapRole("AXDisclosureTriangle", parentRole: nil, actions: []), "button")
         XCTAssertEqual(mapRole("AXSearchField", parentRole: nil, actions: []), "searchbox")
+        XCTAssertEqual(mapRole("AXDateTimeArea", parentRole: nil, actions: ["AXIncrement"]), "textbox")
         XCTAssertEqual(mapRole("AXRadioButton", parentRole: "AXTabGroup", actions: []), "tab")
         XCTAssertEqual(mapRole("AXRadioButton", parentRole: "AXGroup", actions: []), "radio")
+    }
+
+
+    func testTimeOnlyParserPreservesDateAndAppliesMeridiem() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let base = calendar.date(from: DateComponents(year: 2026, month: 12, day: 13, hour: 15, minute: 20, second: 30))!
+        func parts(_ text: String) -> DateComponents? {
+            parseTimeOnlyText(text, relativeTo: base, calendar: calendar).map {
+                calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: $0)
+            }
+        }
+        XCTAssertEqual(parts("6:42 AM")?.hour, 6)
+        XCTAssertEqual(parts("6:42 AM")?.minute, 42)
+        XCTAssertEqual(parts("6:42 PM")?.hour, 18)
+        XCTAssertEqual(parts("18:42")?.hour, 18)
+        XCTAssertEqual(parts("642")?.hour, 6)
+        XCTAssertEqual(parts("12:05 am")?.hour, 0)
+        XCTAssertEqual(parts("12:05 pm")?.hour, 12)
+        XCTAssertEqual(parts("6:42 AM")?.day, 13)
+        XCTAssertEqual(parts("6:42 AM")?.second, 0)
+        XCTAssertNil(parts("25:00"))
+        XCTAssertNil(parts("6:99"))
+        XCTAssertNil(parts("abc"))
+        XCTAssertNil(parts("6:42abc"))
+        XCTAssertEqual(parts("2026-12-14")?.day, 14)
+        XCTAssertEqual(parts("2026-12-14")?.hour, 15)
+        XCTAssertEqual(parts("12/14/2026")?.month, 12)
+        XCTAssertEqual(parts("12/14/2026")?.day, 14)
+        XCTAssertEqual(parts("2026-12-14T06:42")?.hour, 6)
+        XCTAssertEqual(parts("2026-12-14T06:42")?.minute, 42)
+        XCTAssertNil(parts("14/12/2026"))
     }
 
     func testContainersNeedAnAction() {
@@ -38,6 +91,21 @@ final class LogicTests: XCTestCase {
         XCTAssertFalse(isVolatileStatusChrome(axRole: "AXStaticText", identifier: nil))
     }
 
+    func testWindowChromeSubroles() {
+        XCTAssertTrue(isWindowChrome(axRole: "AXButton", subrole: "AXCloseButton"))
+        XCTAssertTrue(isWindowChrome(axRole: "AXButton", subrole: "AXMinimizeButton"))
+        XCTAssertTrue(isWindowChrome(axRole: "AXButton", subrole: "AXZoomButton"))
+        XCTAssertTrue(isWindowChrome(axRole: "AXButton", subrole: "AXFullScreenButton"))
+        XCTAssertFalse(isWindowChrome(axRole: "AXButton", subrole: "AXToolbarButton"))
+        XCTAssertFalse(isWindowChrome(axRole: "AXButton", subrole: nil))
+        XCTAssertFalse(isWindowChrome(axRole: "AXMenuButton", subrole: "AXCloseButton"))
+        XCTAssertEqual(windowChromeText(subrole: "AXCloseButton"), "close window")
+        XCTAssertEqual(windowChromeText(subrole: "AXMinimizeButton"), "minimize window")
+        XCTAssertEqual(windowChromeText(subrole: "AXZoomButton"), "zoom window")
+        XCTAssertEqual(windowChromeText(subrole: "AXFullScreenButton"), "full screen window")
+        XCTAssertEqual(windowChromeText(subrole: "AXToolbarButton"), "")
+    }
+
     func testTextPriorityAndSecureFields() {
         XCTAssertEqual(pickText(title: "", description: " Save  file ", value: "v", help: "h", placeholder: "p", isSecure: false), "Save file")
         XCTAssertEqual(pickText(title: nil, description: nil, value: "typed", help: "h", placeholder: nil, isSecure: false), "typed")
@@ -63,6 +131,22 @@ final class LogicTests: XCTestCase {
         XCTAssertLessThanOrEqual(buildContext(windowTitle: String(repeating: "w", count: 300), groupTitle: "g", siblingTexts: [], ownText: "").count, 120)
     }
 
+    func testNearestRowLabelUsesHorizontalPositionAndDedupesContext() {
+        let control = [663.0, 326.0, 80.0, 25.0]
+        let candidates = [
+            LabelledFrame(text: "All Day:", frame: [603, 303, 48, 18]),
+            LabelledFrame(text: "Starts:", frame: [609, 329, 42, 18]),
+            LabelledFrame(text: "Ends:", frame: [615, 356, 36, 18]),
+        ]
+        XCTAssertEqual(nearestRowLabel(for: control, candidates: candidates), "Starts:")
+        XCTAssertEqual(nearestRowLabel(for: [663, 353, 80, 25], candidates: candidates), "Ends:")
+        XCTAssertNil(nearestRowLabel(for: [200, 326, 80, 25], candidates: candidates))
+        XCTAssertEqual(
+            buildContext(windowTitle: "Calendar", groupTitle: "", siblingTexts: ["All Day:", "Starts:", "Ends:"], ownText: "2026-12-14 06:00:00", leadingText: "Starts:"),
+            "Calendar · Starts: · All Day: Ends:"
+        )
+    }
+
     func testBoxAndVisibility() {
         let window = [100.0, 50.0, 800.0, 600.0]
         XCTAssertEqual(normalisedBox([500, 350, 80, 30], window: window), [0.5, 0.5, 0.1, 0.05])
@@ -70,6 +154,17 @@ final class LogicTests: XCTestCase {
         XCTAssertTrue(isVisible([850, 100, 80, 30], window: window))
         XCTAssertFalse(isVisible([950, 100, 80, 30], window: window))
         XCTAssertFalse(isVisible([500, 350, 0, 30], window: window))
+    }
+
+    func testSheetFramesContributeToVisibilityAndUnionBounds() {
+        let window = [100.0, 100.0, 400.0, 300.0]
+        let sheet = [50.0, 130.0, 600.0, 360.0]
+        let sheetOnlyControl = [510.0, 430.0, 80.0, 28.0]
+        XCTAssertFalse(isVisible(sheetOnlyControl, window: window))
+        XCTAssertTrue(isVisibleInFrames(sheetOnlyControl, frames: [window, sheet]))
+        XCTAssertEqual(unionRects([window, sheet]), [50.0, 100.0, 600.0, 390.0])
+        XCTAssertEqual(unionRects([window]), window)
+        XCTAssertEqual(unionRects([]), [])
     }
 
     func testDumpJSONUsesRecordFieldNames() throws {
@@ -114,6 +209,33 @@ final class LogicTests: XCTestCase {
         XCTAssertFalse(isCollectionRow(axRole: "AXRow", inCollection: false, text: "alpha.txt", rect: [0, 0, 500, 22]))
         XCTAssertFalse(isCollectionRow(axRole: "AXRow", inCollection: true, text: " ", rect: [0, 0, 500, 22]))
         XCTAssertFalse(isCollectionRow(axRole: "AXCell", inCollection: true, text: "alpha.txt", rect: [0, 0, 500, 22]))
+    }
+
+    func testNonEditingCollectionTextUsesInlineEditorEntry() {
+        XCTAssertEqual(textEditEntryPlan(axRole: "AXTextField", focusedWithin: false, acceptsAXFocus: false, insideCollection: true),
+                       .inlineCollectionEditor)
+        XCTAssertEqual(textEditEntryPlan(axRole: "AXTextField", focusedWithin: true, acceptsAXFocus: false, insideCollection: true),
+                       .alreadyEditing)
+        XCTAssertEqual(textEditEntryPlan(axRole: "AXTextField", focusedWithin: false, acceptsAXFocus: true, insideCollection: true),
+                       .clickControlThenKeyboard)
+        XCTAssertEqual(textEditEntryPlan(axRole: "AXStaticText", focusedWithin: false, acceptsAXFocus: false, insideCollection: true),
+                       .unavailable)
+    }
+
+    func testInlineEditorCandidateRequiresTargetGeometryAndInitialValue() {
+        let target = [430.0, 193.0, 99.0, 18.0]
+        let editor = [430.0, 193.0, 95.0, 16.0]
+        XCTAssertTrue(inlineEditorCandidateMatches(targetFrame: target, editorFrame: editor,
+                                                   initialValue: "comet-draft.txt", editorValue: "comet-draft.txt"))
+        XCTAssertFalse(inlineEditorCandidateMatches(targetFrame: target, editorFrame: editor,
+                                                    initialValue: "comet-draft.txt", editorValue: "other.txt"))
+        XCTAssertFalse(inlineEditorCandidateMatches(targetFrame: target, editorFrame: [700.0, 300.0, 95.0, 16.0],
+                                                    initialValue: "comet-draft.txt", editorValue: "comet-draft.txt"))
+        XCTAssertTrue(inlineEditorCandidateMatches(targetFrame: target, editorFrame: editor,
+                                                   initialValue: "", editorValue: ""))
+        XCTAssertTrue(inlineEditorCandidateMatches(targetFrame: [409.0, 173.0, 64.0, 64.0],
+                                                    editorFrame: [397.0, 244.0, 89.0, 15.0],
+                                                    initialValue: "comet-draft.txt", editorValue: "comet-draft.txt"))
     }
 
     func testSecureTextRoleOrSubrole() {

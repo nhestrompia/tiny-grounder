@@ -20,6 +20,7 @@ from functools import partial
 from typing import Any, ClassVar
 
 from grounder.extract.ax import AXDUMP, AxdumpError, dump_page, run_ax_action
+from grounder_tool.server.desktop_file_panel import is_native_file_panel
 from grounder.extract.ax_process import AXHelper
 from grounder.records import Element, Page
 from grounder_tool.server.adapter import AdapterError, DesktopAdapter
@@ -39,8 +40,10 @@ AX_CAPABILITIES: dict[str, bool] = {
     "screenshot": True,
     "ocr": True,
     "click": True,
+    "context_menu": True,
+    "adjust": True,
     "type": True,
-    "select_option": False,
+    "select_option": True,
     "set_checked": True,
     "select": True,
     "expand": True,
@@ -50,6 +53,7 @@ AX_CAPABILITIES: dict[str, bool] = {
     "back": False,
     "scroll": True,
     "click_at": False,
+    "drag": True,
     "wait": True,
     "modal_ownership": False,
     "window_switch": True,
@@ -60,10 +64,65 @@ AX_OPEN_POLL_INTERVAL_SECONDS = 0.15
 
 AX_CAPABILITY_NOTES: dict[str, str] = {
     "open_document": "macOS can open documents, but document targets are not yet attributed to one safe window",
-    "select_option": "use select for native rows/items or menu for menu paths; popup option enumeration is not implemented",
+    "select_option": "native popup and combo buttons support exact-value selection",
     "modal_ownership": "axdump does not yet expose modal ownership",
     "click_at": "coordinate input is gated behind the allow_desktop_click_at safety policy",
+    "drag": "coordinate input is gated behind the allow_desktop_click_at safety policy",
 }
+
+
+def applescript_quoted(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def mac_activate_command(app: str) -> list[str]:
+    return ["/usr/bin/osascript", "-e", f"tell application {applescript_quoted(app)} to activate"]
+
+
+_RUNNING_APPS_SCRIPT = '''
+tell application "System Events"
+	set outText to ""
+	repeat with p in (every process whose background only is false)
+		set appName to name of p
+		set titleText to ""
+		try
+			set winTitles to name of every window of p
+			repeat with t in winTitles
+				if t is not "" then set titleText to titleText & (character id 31) & t
+			end repeat
+		end try
+		set outText to outText & appName & (character id 30) & titleText & (character id 29)
+	end repeat
+	return outText
+end tell'''
+
+
+def list_running_gui_apps(timeout: float = 6.0) -> list[dict[str, Any]]:
+    """Visible GUI applications and their window titles through System Events.
+
+    Output records are ``{app, windows}`` with the exact application name usable as an open target.
+    Errors produce an empty list: app enumeration is advisory receipt context, never a hard failure."""
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/osascript", "-e", _RUNNING_APPS_SCRIPT],
+            check=False, capture_output=True, text=True, timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if proc.returncode != 0:
+        return []
+    out: list[dict[str, Any]] = []
+    for record in proc.stdout.split(chr(29)):
+        record = record.strip().strip("\n")
+        if not record:
+            continue
+        app, _, titles = record.partition(chr(30))
+        app = app.strip()
+        if not app:
+            continue
+        windows = [title.strip() for title in titles.split(chr(31)) if title.strip()]
+        out.append({"app": app, "windows": windows[:3]})
+    return out[:12]
 
 
 def _slug(text: str) -> str:
@@ -90,6 +149,50 @@ def _error_from_axdump(exc: AxdumpError) -> AdapterError:
     return AdapterError("action_failed", detail)
 
 
+def capture_bounds(window_info: dict[str, Any]) -> list[float]:
+    """Bounds of the composited window capture: the owner plus any attached sheet area."""
+    surface = window_info.get("surface_bounds")
+    source = surface if isinstance(surface, list) and len(surface) == 4 else window_info.get("bounds")
+    return [float(v) for v in (source or [])]
+
+
+def public_window_descriptors(app: str, raw: dict[str, Any]) -> list[dict[str, Any]]:
+    """Compact, agent-actionable descriptions of the app's titled AX windows.
+
+    Minimized windows are omitted because activating their exact target would change window state merely to
+    discover it. Duplicate titles are still shown, but marked ambiguous rather than pretending an exact
+    `App::title` target can distinguish them.
+    """
+    rows = raw.get("windows") if isinstance(raw, dict) else None
+    if not isinstance(rows, list):
+        return []
+    entries: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("minimized") is True:
+            continue
+        title = str(row.get("title") or "").strip()
+        if not title:
+            continue
+        subrole = str(row.get("subrole") or "")
+        entry: dict[str, Any] = {"title": title, "target": f"{app}::{title}"}
+        if row.get("focused") is True:
+            entry["focused"] = True
+        if row.get("main") is True:
+            entry["main"] = True
+        if row.get("modal") is True:
+            entry["modal"] = True
+        if subrole and subrole != "AXStandardWindow":
+            entry["kind"] = subrole.removeprefix("AX").lower()
+        entries.append(entry)
+    counts: dict[str, int] = {}
+    for entry in entries:
+        counts[entry["title"]] = counts.get(entry["title"], 0) + 1
+    for entry in entries:
+        if counts.get(entry["title"], 0) > 1:
+            entry["ambiguous"] = True
+    return entries[:8]
+
+
 class AXAdapter(DesktopAdapter):
     """Live macOS adapter for application windows extracted through axdump.
 
@@ -108,6 +211,8 @@ class AXAdapter(DesktopAdapter):
         opener: Callable[[str], None] | None = None,
         dumper: Callable[..., Page] | None = None,
         action_runner: Callable[..., dict[str, Any]] | None = None,
+        window_lister: Callable[..., dict[str, Any]] | None = None,
+        app_lister: Callable[[], list[dict[str, Any]]] | None = None,
         axdump_binary: Path = AXDUMP,
         manual_accessibility: bool = True,
         declared_apps: Iterable[str] = (),
@@ -129,6 +234,13 @@ class AXAdapter(DesktopAdapter):
             manual_accessibility=manual_accessibility,
         )
         self.action_runner = action_runner
+        self.window_lister = window_lister
+        self.app_lister = app_lister
+        self._app_listing_enabled = app_lister is not None or dumper is None
+        self._desktop_apps_cache: tuple[float, list[dict[str, Any]]] = (0.0, [])
+        # A custom dumper belongs to an offline fixture/test double. Never use the real helper behind its
+        # back to inspect host windows; production uses the default dumper and may list windows explicitly.
+        self._window_listing_enabled = window_lister is not None or dumper is None
         self.declared_apps = {str(app) for app in declared_apps if str(app).strip()}
         self.open_timeout = open_timeout
         self._surfaces: dict[str, dict[str, Any]] = {}
@@ -136,7 +248,7 @@ class AXAdapter(DesktopAdapter):
         self._last_pages: dict[str, Page] = {}
         self.safety_policy = safety_policy or SafetyPolicy.default()
         self.created_documents = CreatedDocumentRegistry()
-        self.capabilities = dict(self.capabilities, click_at=self.safety_policy.allow_desktop_click_at)
+        self.capabilities = dict(self.capabilities, click_at=self.safety_policy.allow_desktop_click_at, drag=self.safety_policy.allow_desktop_click_at)
 
     def _helper_run_capture(self, target: list[str], binary=AXDUMP, timeout: float = 30.0) -> dict[str, Any]:
         """Run one helper request and retain the cache side channel whose operation unwraps it."""
@@ -165,9 +277,23 @@ class AXAdapter(DesktopAdapter):
             return
         if sys.platform != "darwin":
             raise AdapterError("unsupported", "the AX adapter requires macOS")
-        proc = subprocess.run(["/usr/bin/open", "-a", app], check=False, capture_output=True, text=True, timeout=10)
+        # Activate through the native helper instead of AppleScript: application-targeted osascript
+        # activation can hang for Finder even while the process is healthy. `open -a` remains only for
+        # genuinely missing apps because document apps may answer its reopen event with a blank document.
+        try:
+            self._helper.run(["--app", app, "--activate-only"], binary=self.axdump_binary, timeout=2.0)
+            return
+        except AxdumpError as exc:
+            detail = str(exc).strip()
+            if "no running app" not in detail:
+                raise AdapterError("open_failed", detail or f"could not activate app {app!r}") from exc
+        try:
+            proc = subprocess.run(["/usr/bin/open", "-a", app], check=False, capture_output=True, text=True, timeout=5)
+        except subprocess.TimeoutExpired as exc:
+            raise AdapterError("open_failed", "open -a timed out after 5s") from exc
         if proc.returncode != 0:
             raise AdapterError("open_failed", proc.stderr.strip() or f"could not open app {app!r}")
+
 
     def surfaces(self) -> list[dict[str, Any]]:
         return [dict(info, supported_operations=self.supported_operations()) for info in self._surfaces.values()]
@@ -176,8 +302,6 @@ class AXAdapter(DesktopAdapter):
         base = f"ax-{_slug(app)}"
         if window_title:
             base = f"{base}-{_slug(window_title)}"
-        if pid is not None:
-            base = f"{base}-pid-{pid}"
         sid = base
         while sid in self._surfaces and (
             self._surfaces[sid].get("app") != app
@@ -213,6 +337,97 @@ class AXAdapter(DesktopAdapter):
         if pid <= 0 or not app.strip() or not window_title.strip():
             raise AdapterError("invalid_argument", "register_process requires a positive pid, app and exact window title")
         return self._register(app.strip(), window_title.strip(), pid)
+
+    def open_frontmost(self) -> str:
+        try:
+            result = self._helper.run(["--frontmost", "--activate-only"], binary=self.axdump_binary, timeout=2.0)
+        except AxdumpError as exc:
+            raise _error_from_axdump(exc) from exc
+        app = str(result.get("name") or "").strip()
+        pid = int(result.get("pid") or 0)
+        if not app or pid <= 0:
+            raise AdapterError("open_failed", "no frontmost application is observable")
+        return self._register(app, pid=pid)
+
+    def _list_apps_fast(self) -> list[dict[str, Any]] | None:
+        """Running GUI apps through the native helper's single window-server call, or None when unavailable.
+
+        The System Events osascript fallback enumerates every application's windows over per-process Apple
+        events and routinely costs seconds on a busy desktop; the helper answers in milliseconds."""
+        if self.app_lister is not None:
+            return None
+        try:
+            raw = self._helper.run(["--list-apps"], binary=self.axdump_binary, timeout=2.0)
+        except (AxdumpError, OSError, RuntimeError):
+            return None
+        rows = raw.get("apps") if isinstance(raw, dict) else None
+        if not isinstance(rows, list):
+            return None
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            if isinstance(row, dict) and str(row.get("app") or "").strip():
+                out.append({"app": str(row["app"]).strip(), "windows": [str(t) for t in row.get("windows") or []]})
+        return out
+
+    def desktop_apps(self) -> list[dict[str, Any]]:
+        """Other visible GUI applications with their window titles, as compact open targets.
+
+        Cached briefly so back-to-back receipts stay cheap; enumeration errors yield an empty list because
+        this is advisory context. Each entry carries ``target`` — the exact value ``open`` accepts."""
+        if not self._app_listing_enabled:
+            return []
+        now = time.monotonic()
+        cached_at, cached = self._desktop_apps_cache
+        if cached and now - cached_at < 4.0:
+            return [dict(entry) for entry in cached]
+        try:
+            raw = self._list_apps_fast()
+            if raw is None:
+                raw = self.app_lister() if self.app_lister is not None else list_running_gui_apps()
+        except (OSError, RuntimeError):
+            return [dict(entry) for entry in cached]
+        entries: list[dict[str, Any]] = []
+        for row in raw if isinstance(raw, list) else []:
+            if not isinstance(row, dict):
+                continue
+            app = str(row.get("app") or "").strip()
+            if not app:
+                continue
+            entry: dict[str, Any] = {"app": app, "target": app}
+            titles = [str(title).strip() for title in row.get("windows") or [] if str(title).strip()]
+            if titles:
+                entry["windows"] = titles[:3]
+            entries.append(entry)
+        entries = entries[:12]
+        if entries:
+            self._desktop_apps_cache = (now, entries)
+        return [dict(entry) for entry in entries]
+
+    def list_windows(self, app: str, pid: int | None = None) -> list[dict[str, Any]]:
+        """Read the app's current titled windows without disturbing focus or invalidating action caches."""
+        if not self._window_listing_enabled:
+            return []
+        target = (["--pid", str(pid)] if pid is not None else ["--app", app]) + ["--list-windows"]
+        try:
+            if self.window_lister is not None:
+                raw = self.window_lister(app=app, pid=pid)
+            else:
+                raw = self._helper.run(target, binary=self.axdump_binary, timeout=3.0)
+        except (AxdumpError, OSError, RuntimeError):
+            return []
+        return public_window_descriptors(app, raw)
+
+    def _refresh_window_descriptors(self, info: dict[str, Any]) -> None:
+        if not self._window_listing_enabled:
+            return
+        app = str(info.get("app") or "")
+        if not app:
+            return
+        windows = self.list_windows(app, int(info["pid"]) if info.get("pid") else None)
+        if windows:
+            info["windows"] = windows
+        else:
+            info.pop("windows", None)
 
     def open_target(self, kind: str, target: str, disposition: str = "current") -> str:
         if kind == "surface":
@@ -256,6 +471,11 @@ class AXAdapter(DesktopAdapter):
         if not app:
             raise AdapterError("invalid_argument", "app target is empty")
         self._open_mac_app(app)
+        existing = next((sid for sid, info in self._surfaces.items() if info.get("app") == app and not info.get("window_title")), None)
+        if existing is not None:
+            for info in self._surfaces.values():
+                info["active"] = info["id"] == existing
+            return existing
         last_error: Exception | None = None
 
         def app_ready() -> bool:
@@ -294,6 +514,7 @@ class AXAdapter(DesktopAdapter):
             info.pop("cache_walk", None)
             self._active_walk = ""
         info["title"] = page.title or str(info.get("window_title") or info["app"])
+        self._refresh_window_descriptors(info)
         # The Swift schema predates live references. Extraction order is deterministic, so expose stable
         # per-snapshot node ids rather than silently dropping refs in the platform-neutral core.
         for element in page.elements:
@@ -366,19 +587,27 @@ class AXAdapter(DesktopAdapter):
             window_title=str(info.get("window_title") or ""),
             created_documents=self.created_documents,
         )
-        if op == "click_at":
+        if op in {"click_at", "drag"}:
             frame, x, y = coordinate_target(action)
             page = self._last_pages.get(surface) or self.snapshot(surface)
             enforce_coordinate_safety(
                 page, frame, x, y, self.safety_policy,
                 app=str(info["app"]), window_title=str(info.get("window_title") or ""),
                 created_documents=self.created_documents,
+                op=op,
             )
+            if op == "drag":
+                enforce_coordinate_safety(
+                    page, frame, float(action.get("to_x")), float(action.get("to_y")), self.safety_policy,
+                    app=str(info["app"]), window_title=str(info.get("window_title") or ""),
+                    created_documents=self.created_documents,
+                    op=op,
+                )
         target_app = resolve_declared_app(str(info["app"]), action, self.declared_apps)
         before_page = self._last_pages.get(surface)
         before = {"title": before_page.title if before_page else info.get("title", ""), "url": before_page.url if before_page else ""}
         window_title = str(info.get("window_title") or "") if target_app == str(info["app"]) else ""
-        if op == "click_at" and not window_title and before_page is not None and before_page.title:
+        if op in {"click_at", "drag"} and not window_title and before_page is not None and before_page.title:
             # The Swift side verifies pid/id/bounds/focus regardless; the exact extracted title additionally
             # prevents acting on an anonymous sibling that happens to be focused.
             window_title = str(before_page.title)
@@ -386,6 +615,14 @@ class AXAdapter(DesktopAdapter):
         cache_walk = (str(info.get("cache_walk") or "")
                       if node_id and target_app == str(info["app"]) and info.get("cache_walk") == self._active_walk
                       else "")
+        if op in {"type", "fill"} and "prefer_physical" not in action:
+            panel_page = self._last_pages.get(surface)
+            if panel_page is not None and is_native_file_panel(panel_page):
+                # Sandboxed save/open panels host their fields in a remote service process where
+                # pid-directed Unicode events die unpredictably. HID-tap physical keys follow keyboard
+                # focus across that boundary, so the Swift side should type physically first.
+                action = dict(action)
+                action["prefer_physical"] = True
         result = self._run_action(target_app, action, node_id, element, window_title, pid, cache_walk)
         if action.get("discard_created_document") is True:
             self.created_documents.discard(str(info["app"]), str(info.get("window_title") or ""))
@@ -448,6 +685,16 @@ class AXAdapter(DesktopAdapter):
             and all(abs(float(a) - float(b)) <= 0.5 for a, b in zip(before.get("bounds") or [], after.get("bounds") or []))
             and len(before.get("bounds") or []) == len(after.get("bounds") or []) == 4
             and before.get("crop") == after.get("crop")
+            and (
+                before.get("surface_bounds") == after.get("surface_bounds")
+                or (
+                    len(before.get("surface_bounds") or []) == len(after.get("surface_bounds") or []) == 4
+                    and all(
+                        abs(float(a) - float(b)) <= 0.5
+                        for a, b in zip(before.get("surface_bounds") or [], after.get("surface_bounds") or [])
+                    )
+                )
+            )
         )
         if not same:
             raise AdapterError("stale_ref", "the window changed while it was being captured")
@@ -461,7 +708,7 @@ class AXAdapter(DesktopAdapter):
             raise AdapterError("invalid_bounds", "the crop element did not produce a window frame")
         window_id = int(before["window_id"])
         pid = int(before["pid"])
-        bounds = [float(v) for v in before["bounds"]]
+        bounds = capture_bounds(before)
         fd, raw_path = tempfile.mkstemp(suffix=".png", prefix="grounder-capture-")
         os.close(fd)
         try:

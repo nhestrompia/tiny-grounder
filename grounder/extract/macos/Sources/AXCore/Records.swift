@@ -56,11 +56,17 @@ public struct DumpElement: Codable, Equatable {
     public var group: String = ""
     public var focused: Bool?
     public var activeRegion: Bool?
+    public var chrome: Bool?
+    public var collectionRow: Bool?
+    public var submenu: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id, role, text, context, tag, box, conf, source, href, enabled, checked, selected, value, expanded, group
         case focused
+        case chrome
         case activeRegion = "active_region"
+        case collectionRow = "collection_row"
+        case submenu
         case absBox = "abs_box"
         case inViewport = "in_viewport"
         case visibleText = "visible_text"
@@ -70,12 +76,12 @@ public struct DumpElement: Codable, Equatable {
     public init(id: Int, role: String, text: String, context: String, tag: String, box: [Double],
                 absBox: [Double], inViewport: Bool, enabled: Bool, visibleText: String = "", nonvisualText: String = "",
                 checked: JSONValue? = nil, selected: Bool? = nil, value: String? = nil, expanded: Bool? = nil,
-                group: String = "", focused: Bool? = nil, activeRegion: Bool? = nil) {
+                group: String = "", focused: Bool? = nil, activeRegion: Bool? = nil, chrome: Bool? = nil, collectionRow: Bool? = nil, submenu: Bool? = nil) {
         self.id = id; self.role = role; self.text = text; self.context = context; self.tag = tag
         self.box = box; self.absBox = absBox; self.inViewport = inViewport; self.enabled = enabled
         self.visibleText = visibleText; self.nonvisualText = nonvisualText
         self.checked = checked; self.selected = selected; self.value = value; self.expanded = expanded; self.group = group
-        self.focused = focused; self.activeRegion = activeRegion
+        self.focused = focused; self.activeRegion = activeRegion; self.chrome = chrome; self.collectionRow = collectionRow; self.submenu = submenu
     }
 }
 
@@ -158,18 +164,23 @@ public struct Dump: Codable {
     public var docSize: [Int]
     public var title: String
     public var app: String
+    public var document: String?
+    public var documentEdited: Bool?
     public var origin: [Double]
     public var elements: [DumpElement]
     public var collections: [DumpCollection]
 
     enum CodingKeys: String, CodingKey {
-        case viewport, title, app, origin, elements, collections
+        case viewport, title, app, document, origin, elements, collections
+        case documentEdited = "document_edited"
         case docSize = "doc_size"
     }
 
-    public init(viewport: [Int], docSize: [Int], title: String, app: String, origin: [Double],
+    public init(viewport: [Int], docSize: [Int], title: String, app: String, document: String? = nil,
+                documentEdited: Bool? = nil, origin: [Double],
                 elements: [DumpElement], collections: [DumpCollection] = []) {
         self.viewport = viewport; self.docSize = docSize; self.title = title; self.app = app
-        self.origin = origin; self.elements = elements; self.collections = collections
+        self.document = document; self.documentEdited = documentEdited; self.origin = origin
+        self.elements = elements; self.collections = collections
     }
 }

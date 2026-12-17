@@ -2,10 +2,13 @@ from __future__ import annotations
 
 from typing import ClassVar
 
+import pytest
+
 from grounder.records import Cell, Collection, Element, Page, Row
 from grounder_tool.server.actions import normalise_action
 from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.core import GrounderCore
+from grounder_tool.server.errors import ServerError
 from grounder_tool.server import compat_v1
 from grounder_tool.server.navigation import DestinationNavigator
 from grounder_tool.server.refs import SurfaceState, same_element_identity
@@ -134,6 +137,41 @@ def test_query_pager_dispatch_clears_coordinate_authority():
     core._click_collection_control(state, state.page, collection, "next")
     assert adapter.dispatch_count == 1
     assert state.image_revision is None and state.image_frame is None
+    core.close()
+
+
+def test_public_type_still_requires_a_ref_and_desktop_only_internal_hook_relaxes_it():
+    try:
+        normalise_action({"op": "type", "text": "focused text", "submit": True})
+    except ServerError as exc:
+        assert exc.code == "invalid_argument"
+        assert exc.detail == 'missing required field action.ref (string); expected shape: {"type":"type","ref":"<ref>","text":"text","replace":true}'
+    else:
+        raise AssertionError("public type validation accepted a missing ref")
+    assert normalise_action({"op": "type", "text": "focused text", "submit": True}, allow_focused_type=True) == {
+        "op": "type", "text": "focused text", "submit": True,
+    }
+
+
+def test_web_surface_refless_type_returns_the_original_act_error():
+    adapter = ActionAdapter(action_page(), action_page())
+    core, _ref, _revision = core_and_ref(adapter)
+    result = core.act({"op": "type", "text": "focused text"})
+    assert result["error"]["code"] == "invalid_argument"
+    assert result["error"]["detail"] == "act operation 'type' requires a ref from the latest snapshot"
+    assert adapter.dispatch_count == 0
+    core.close()
+
+
+def test_web_batch_refless_type_keeps_validation_first_error():
+    adapter = ActionAdapter(action_page(), action_page())
+    core, _ref, _revision = core_and_ref(adapter)
+    result = core.act([{"op": "type", "text": "focused text"}])
+    step = result["data"]["steps"][0]
+    assert step["status"] == "failed"
+    assert step["error"]["code"] == "invalid_argument"
+    assert step["error"]["detail"] == 'missing required field action.ref (string); expected shape: {"type":"type","ref":"<ref>","text":"text","replace":true}'
+    assert adapter.dispatch_count == 0
     core.close()
 
 
@@ -339,3 +377,15 @@ def test_repeated_modal_block_is_marked_as_a_loop():
     assert second["error"]["recovery"]["failure_count"] == 2
     assert "do not retry it unchanged" in second["error"]["recovery"]["action"]
     assert adapter.dispatch_count == 0
+
+
+def test_context_menu_and_adjust_actions_are_canonical_ref_ops():
+    assert normalise_action({"context_menu": "ax:r1:n2"}) == {"op": "context_menu", "ref": "ax:r1:n2"}
+    assert normalise_action({"op": "adjust", "ref": "ax:r1:n3", "amount": 7}) == {"op": "adjust", "ref": "ax:r1:n3", "amount": 7}
+
+
+def test_key_repeat_amount_is_accepted_and_bounded():
+    assert normalise_action({"op": "key", "chord": "LEFT", "amount": 27}) == {"op": "key", "chord": "LEFT", "amount": 27}
+    for bad in (0, 101, True, "27"):
+        with pytest.raises(ServerError, match="amount"):
+            normalise_action({"op": "key", "chord": "LEFT", "amount": bad})

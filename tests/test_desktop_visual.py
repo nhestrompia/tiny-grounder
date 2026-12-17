@@ -127,7 +127,7 @@ class FakeDesktopAdapter(DesktopAdapter):
 
     capabilities = {
         "surfaces": True, "open_app": True, "extract": True, "screenshot": True, "ocr": True,
-        "click": True, "click_at": True, "wait": True, "crop_bounds": True,
+        "click": True, "click_at": True, "drag": True, "wait": True, "crop_bounds": True,
     }
 
     def __init__(self, page: Page, *, image_size=(160, 90), acts: list | None = None):
@@ -446,6 +446,51 @@ def test_click_at_enabled_dispatches_with_coordinate_frame():
         second = core.act({"op": "click_at", "x": 20, "y": 20, "surface": surface, "revision": revision})
         assert "error" in second
         assert len(adapter.acts) == 1
+    finally:
+        core.close()
+
+
+def test_drag_enabled_dispatches_both_endpoints_once():
+    core, adapter = make_core(policy=dataclasses.replace(SafetyPolicy.default(), allow_desktop_click_at=True))
+    try:
+        surface = open_surface(core)
+        shot = core.screenshot(surface)
+        revision = shot["data"]["revision"]
+        result = core.act({"op": "drag", "x": 20, "y": 20, "to_x": 70, "to_y": 60, "surface": surface, "revision": revision})
+        assert "error" not in result, result
+        assert len(adapter.acts) == 1
+        action = adapter.acts[0]
+        assert action["op"] == "drag"
+        assert [action[key] for key in ("x", "y", "to_x", "to_y")] == [20, 20, 70, 60]
+        assert action["_coordinate_frame"]["scope"] == "window"
+        assert core.states[surface].image_frame is None
+        second = core.act({"op": "drag", "x": 20, "y": 20, "to_x": 70, "to_y": 60, "surface": surface, "revision": revision})
+        assert "error" in second
+        assert len(adapter.acts) == 1
+    finally:
+        core.close()
+
+
+def test_drag_rejects_policy_and_out_of_viewport_endpoints():
+    core, adapter = make_core()
+    try:
+        surface = open_surface(core)
+        shot = core.screenshot(surface)
+        revision = shot["data"]["revision"]
+        result = core.act({"op": "drag", "x": 20, "y": 20, "to_x": 70, "to_y": 60, "surface": surface, "revision": revision})
+        assert result.get("error", {}).get("code") == "risky_action"
+        assert adapter.acts == []
+    finally:
+        core.close()
+
+    core, adapter = make_core(policy=dataclasses.replace(SafetyPolicy.default(), allow_desktop_click_at=True))
+    try:
+        surface = open_surface(core)
+        shot = core.screenshot(surface)
+        revision = shot["data"]["revision"]
+        result = core.act({"op": "drag", "x": 20, "y": 20, "to_x": 99999, "to_y": 60, "surface": surface, "revision": revision})
+        assert result.get("error", {}).get("code") == "invalid_bounds"
+        assert adapter.acts == []
     finally:
         core.close()
 

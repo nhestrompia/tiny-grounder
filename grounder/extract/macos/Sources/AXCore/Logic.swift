@@ -6,10 +6,45 @@ public let maxValueChars = 200
 
 /// Actions that make an accessibility element worth keeping.
 public let actionableActions: Set<String> = [
-    "AXPress", "AXConfirm", "AXPick", "AXShowMenu", "AXIncrement", "AXShowDefaultUI", "AXShowAlternateUI",
+    "AXPress", "AXConfirm", "AXPick", "AXShowMenu", "AXIncrement", "AXDecrement", "AXShowDefaultUI", "AXShowAlternateUI",
 ]
 /// Roles that take input and are kept even without an action.
 public let editableRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXSlider"]
+/// Text roles that can hold a caret or editing session. Sliders are editable but are not text input.
+public let textInputRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"]
+
+/// How a text target can enter an editing session. A non-focusable text cell inside a collection is
+/// display chrome until the row's edit gesture creates a real editor; writing its AXValue directly only
+/// changes what is painted, so that state must take the inline-editor path or fail.
+public enum TextEditEntryPlan: Equatable {
+    case alreadyEditing
+    case clickControlThenKeyboard
+    case inlineCollectionEditor
+    case unavailable
+}
+
+public func textEditEntryPlan(axRole: String, focusedWithin: Bool, acceptsAXFocus: Bool, insideCollection: Bool) -> TextEditEntryPlan {
+    guard textInputRoles.contains(axRole) else { return .unavailable }
+    if focusedWithin { return .alreadyEditing }
+    if insideCollection && !acceptsAXFocus { return .inlineCollectionEditor }
+    return .clickControlThenKeyboard
+}
+
+/// Geometry/value association for the transient editor created by a collection row edit gesture.
+/// Editors may be detached from the row in the AX parent chain, but they appear over the target cell and
+/// initially expose the same value. A non-empty initial value must match exactly; geometry always must.
+public func inlineEditorCandidateMatches(
+    targetFrame: [Double], editorFrame: [Double], initialValue: String, editorValue: String?, tolerance: Double = 8.0
+) -> Bool {
+    guard targetFrame.count == 4, editorFrame.count == 4,
+          targetFrame[2] > 0, targetFrame[3] > 0, editorFrame[2] > 0, editorFrame[3] > 0 else { return false }
+    if !initialValue.isEmpty && editorValue != initialValue { return false }
+    let centreX = editorFrame[0] + editorFrame[2] / 2
+    let centreY = editorFrame[1] + editorFrame[3] / 2
+    let verticalTolerance = max(tolerance, 20)
+    return centreX >= targetFrame[0] - tolerance && centreX <= targetFrame[0] + targetFrame[2] + tolerance
+        && centreY >= targetFrame[1] - verticalTolerance && centreY <= targetFrame[1] + targetFrame[3] + verticalTolerance
+}
 /// Control roles are kept even when an app fails to advertise their actions; several macOS template pickers do this.
 private let controlRoles: Set<String> = [
     "AXButton", "AXLink", "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXMenuItem", "AXMenuButton",
@@ -20,7 +55,7 @@ private let roleMap: [String: String] = [
     "AXButton": "button", "AXLink": "link", "AXTextField": "textbox", "AXTextArea": "textbox",
     "AXSearchField": "searchbox", "AXCheckBox": "checkbox", "AXRadioButton": "radio",
     "AXPopUpButton": "combobox", "AXComboBox": "combobox", "AXMenuItem": "menuitem",
-    "AXMenuButton": "button", "AXSlider": "slider", "AXIncrementor": "slider",
+    "AXMenuButton": "button", "AXSlider": "slider", "AXIncrementor": "slider", "AXDateTimeArea": "textbox",
     "AXDisclosureTriangle": "button", "AXStaticText": "text", "AXImage": "image",
 ]
 /// Container roles that only count when something can be done with them.
@@ -41,6 +76,90 @@ public func mapRole(_ axRole: String, parentRole: String?, actions: [String]) ->
     }
     if let role = roleMap[axRole] { return role }
     return isActionable(actions) ? "other" : nil
+}
+
+
+/// Parse a time-only edit for a native date/time control, preserving the control's existing date.
+/// Supports 24-hour `HH:mm`, 12-hour `h:mm AM/PM`, and compact digits such as `642` for 6:42.
+public func parseTimeOnlyText(_ text: String, relativeTo base: Date, calendar: Calendar = Calendar.current) -> Date? {
+    let original = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        .replacingOccurrences(of: ",", with: "")
+    // Numeric calendar dates preserve the control's existing time. ISO order is year-first;
+    // slash dates use the month/day/year ordering of the en-US macOS benchmark/session locale.
+    if original.contains("/") || original.contains("-") {
+        let datePart = original.split(whereSeparator: { $0 == " " || $0 == "t" || $0 == "T" }).first.map(String.init) ?? original
+        let separator: Character = datePart.contains("/") ? "/" : "-"
+        let parts = datePart.split(separator: separator, omittingEmptySubsequences: false).map(String.init)
+        if parts.count == 3, let first = Int(parts[0]), let second = Int(parts[1]), let third = Int(parts[2]) {
+            var year = 0, month = 0, day = 0
+            if parts[0].count == 4 {
+                year = first; month = second; day = third
+            } else if parts[2].count == 4 {
+                month = first; day = second; year = third
+            }
+            if year > 0, (1...12).contains(month), (1...31).contains(day) {
+                var components = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: base)
+                components.year = year; components.month = month; components.day = day; components.nanosecond = 0
+                if let parsed = calendar.date(from: components) {
+                    let check = calendar.dateComponents([.year, .month, .day], from: parsed)
+                    if check.year == year, check.month == month, check.day == day {
+                        var remainder = original.dropFirst(datePart.count).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if remainder.hasPrefix("t") { remainder = String(remainder.dropFirst()) }
+                        if remainder.isEmpty { return parsed }
+                        return parseTimeOnlyText(String(remainder), relativeTo: parsed, calendar: calendar)
+                    }
+                }
+            }
+        }
+    }
+    var body = original
+        .replacingOccurrences(of: ".", with: "")
+        .replacingOccurrences(of: " ", with: "")
+    var meridiem: String? = nil
+    if body.hasSuffix("am") || body.hasSuffix("pm") {
+        meridiem = String(body.suffix(2))
+        body = String(body.dropLast(2))
+    }
+    var hour: Int? = nil
+    var minute: Int? = nil
+    if body.contains(":") {
+        let parts = body.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 2, let parsedHour = Int(parts[0]) else { return nil }
+        let minuteText = parts[1]
+        guard minuteText.allSatisfy({ $0.isNumber }), let parsedMinute = Int(minuteText) else { return nil }
+        hour = parsedHour
+        minute = parsedMinute
+    } else {
+        guard !body.isEmpty, body.allSatisfy({ $0.isNumber }) else { return nil }
+        let digits = body
+        if digits.count <= 2 {
+            hour = Int(digits)
+            minute = 0
+        } else if digits.count <= 4 {
+            let split = digits.index(digits.endIndex, offsetBy: -2)
+            hour = Int(digits[..<split])
+            minute = Int(digits[split...])
+        } else {
+            return nil
+        }
+    }
+    guard var finalHour = hour, let finalMinute = minute, (0..<60).contains(finalMinute) else { return nil }
+    if let meridiem {
+        guard (1...12).contains(finalHour) else { return nil }
+        if meridiem == "am" {
+            if finalHour == 12 { finalHour = 0 }
+        } else if finalHour != 12 {
+            finalHour += 12
+        }
+    } else {
+        guard (0..<24).contains(finalHour) else { return nil }
+    }
+    var components = calendar.dateComponents([.year, .month, .day], from: base)
+    components.hour = finalHour
+    components.minute = finalMinute
+    components.second = 0
+    components.nanosecond = 0
+    return calendar.date(from: components)
 }
 
 /// Roles that hold a collection of items (cards, rows, tiles).
@@ -77,6 +196,23 @@ public func isKept(axRole: String, actions: [String]) -> Bool {
 /// change while an action is being validated, so keeping them would make otherwise stable surfaces perpetually stale.
 public func isVolatileStatusChrome(axRole: String, identifier: String?) -> Bool {
     axRole == "AXStaticText" && identifier == "statusBarText"
+}
+
+/// System window controls are genuine buttons, but they are window management chrome rather than
+/// application task controls. Extraction marks them so projections can rank them behind content.
+public func isWindowChrome(axRole: String, subrole: String?) -> Bool {
+    axRole == "AXButton" && ["AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton"].contains(subrole)
+}
+
+/// Human-readable fallback for system window controls whose AX title/help is empty in some apps.
+public func windowChromeText(subrole: String?) -> String {
+    switch subrole {
+    case "AXCloseButton": return "close window"
+    case "AXMinimizeButton": return "minimize window"
+    case "AXZoomButton": return "zoom window"
+    case "AXFullScreenButton": return "full screen window"
+    default: return ""
+    }
 }
 
 public func collapse(_ s: String, limit: Int) -> String {
@@ -210,12 +346,49 @@ public func pickNonvisualText(description: String?, help: String?) -> String {
     return ""
 }
 
-/// Context: window title, nearest titled ancestor group, sibling static texts; own text removed; at most 120 chars.
-public func buildContext(windowTitle: String, groupTitle: String, siblingTexts: [String], ownText: String) -> String {
-    let siblings = siblingTexts.map { collapse($0, limit: maxTextChars) }.filter { !$0.isEmpty && $0 != ownText }
-    let parts = [windowTitle, groupTitle, siblings.joined(separator: " ")]
+public struct LabelledFrame: Equatable {
+    public let text: String
+    public let frame: [Double]
+
+    public init(text: String, frame: [Double]) {
+        self.text = text
+        self.frame = frame
+    }
+}
+
+/// Nearest static label on the same horizontal row immediately to the left of a control.
+/// Native inspectors often expose several identically-labelled date/time or text controls with all row
+/// labels merely as siblings; positional labelling preserves the distinction without app-specific rules.
+public func nearestRowLabel(for rect: [Double], candidates: [LabelledFrame], maxHorizontalGap: Double = 140) -> String? {
+    guard rect.count == 4 else { return nil }
+    let controlY = rect[1] + rect[3] / 2
+    var best: (text: String, gap: Double)?
+    for candidate in candidates where candidate.frame.count == 4 {
+        let text = collapse(candidate.text, limit: maxTextChars)
+        guard !text.isEmpty else { continue }
+        let frame = candidate.frame
+        let labelY = frame[1] + frame[3] / 2
+        let verticalTolerance = max(8, min(rect[3], frame[3]) * 0.75)
+        guard abs(labelY - controlY) <= verticalTolerance else { continue }
+        let gap = rect[0] - (frame[0] + frame[2])
+        guard gap >= -4, gap <= maxHorizontalGap else { continue }
+        if best == nil || gap < best!.gap {
+            best = (text, gap)
+        }
+    }
+    return best?.text
+}
+
+/// Context: window title, nearest titled ancestor group, optional positional row label, then sibling
+/// static texts; own text and duplicate fragments are removed; at most 120 chars.
+public func buildContext(windowTitle: String, groupTitle: String, siblingTexts: [String], ownText: String, leadingText: String = "") -> String {
+    var seen = Set<String>()
+    let leading = collapse(leadingText, limit: maxTextChars)
+    let siblings = siblingTexts.map { collapse($0, limit: maxTextChars) }.filter { !$0.isEmpty && $0 != ownText && $0 != leading }
+    var parts = [windowTitle, groupTitle, leading, siblings.joined(separator: " ")]
         .map { collapse($0, limit: maxContextChars) }
         .filter { !$0.isEmpty && $0 != ownText }
+    parts = parts.filter { seen.insert($0).inserted }
     return String(parts.joined(separator: " · ").prefix(maxContextChars))
 }
 
@@ -231,6 +404,26 @@ public func isVisible(_ rect: [Double], window: [Double]) -> Bool {
     guard rect[2] >= 1, rect[3] >= 1 else { return false }
     return rect[0] < window[0] + window[2] && rect[0] + rect[2] > window[0]
         && rect[1] < window[1] + window[3] && rect[1] + rect[3] > window[1]
+}
+
+/// True when the rect has area and overlaps any frame in an interaction surface. macOS sheets can be
+/// wider or lower than their owner window even though they are logically part of that window's UI.
+public func isVisibleInFrames(_ rect: [Double], frames: [[Double]]) -> Bool {
+    frames.contains { frame in frame.count == 4 && isVisible(rect, window: frame) }
+}
+
+/// Smallest rectangle containing every valid frame. Invalid entries are ignored; with none the result is empty.
+public func unionRects(_ rects: [[Double]]) -> [Double] {
+    let valid = rects.filter { $0.count == 4 && $0[2] >= 0 && $0[3] >= 0 }
+    guard let first = valid.first else { return [] }
+    var left = first[0], top = first[1], right = first[0] + first[2], bottom = first[1] + first[3]
+    for rect in valid.dropFirst() {
+        left = min(left, rect[0])
+        top = min(top, rect[1])
+        right = max(right, rect[0] + rect[2])
+        bottom = max(bottom, rect[1] + rect[3])
+    }
+    return [left, top, right - left, bottom - top]
 }
 
 // MARK: - cached-action validation decisions

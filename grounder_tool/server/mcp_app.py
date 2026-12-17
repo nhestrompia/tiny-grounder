@@ -55,15 +55,33 @@ INSTRUCTIONS = (
 )
 
 _OMITTED = object()
+DESKTOP_INSTRUCTIONS = (
+    "First call context(goal=<the task goal>), then open(<named native app>); open names only an application, never a file path, URL or document. Receipts are current and readback.value is authoritative: do not snapshot/screenshot/OCR to confirm state or locate a ref already returned. "
+    "Batch dependent act steps (1-16) using latest refs. replace=false appends in document text areas; replace=true already selects existing text, so do not send CMD+A first. After Add/New or a shortcut-opened transient field focuses an editor, batch ref-less type {'op':'type','text':'name'} immediately. In macOS file open/save panels, batch [{'op':'key','chord':'CMD+SHIFT+G'},{'op':'type','text':'<complete file path>','replace':true,'submit':true}] with no type ref; join the goal's folder and filename when both are given. The ref-less type targets the focused Go to field. Panel controls are hosted in a remote process: typing by ref can silently miss them, so to fill the panel name field batch [click the name field ref, {'op':'key','chord':'CMD+A'}, {'op':'type','text':'<name>','replace':true} with no ref] instead of typing on the field ref. Click the panel's Open/Save button if it remains. When next_call shows optional detail placeholders, batch only fields the goal needs and omit the rest. Use key amount for repeats. Existing item/list title fields edit that object; use Add/New or menu commands to create. For row properties use context_menu on the row, then select_option on the submenu ref with values=[\"exact option\"]; do not expand first. "
+    "Type directly on item refs to inline rename/edit with submit=true; never click+Enter first for a rename. For exact text preserve every shown character, including final punctuation; when readback.value already matches it, do not edit again. After the final single-line inline field press Enter/submit; never press Enter just to exit a multi-line notes/body field because that inserts a newline—use the app commit/details control or the owning row instead. Never click blank space just to exit. document=backing file; ordinary Cmd+S is enough—do not batch extra Enter after it. If an editor/dialog remains, commit it before done. Format > Make Plain Text renames the document to .txt immediately at conversion time; when the task requires the original .rtf name, rename the document back afterward (File > Rename or the title bar) and confirm the use-.rtf choice in the extension warning. "
+    "When windows are listed with target values, open the exact target for the window you need. If a needed command has no reliable control ref, use its exact application menu path; do not guess unlabeled window or toolbar buttons. "
+    "When the receipt lists other open apps, the task may span applications: open(<exact app name from the list>) switches to that app as its own surface, and open(<first app>) switches back. Copy/paste across apps is ordinary editing: select and CMD+C inside the source app's surface, open the target app, then CMD+V inside its text area; one batch cannot mix two surfaces, so end the batch before switching. Never type the content manually when the goal says to copy it. "
+    "For canvas/file movement or drawing shapes use drag={x,y,to_x,to_y} after a fresh full-window screenshot; click_at only clicks. Screenshot only for visual layout/errors. Finish with done."
+)
+
 DONE_DESCRIPTION = "Finish with result tagged exactly once: {'answered': value}, {'completed': true}, {'blocked': reason}, or {'not_found': reason}. Set check=true to self-check once."
 DONE_COMPAT_DESCRIPTION = "Finish with tagged result. Legacy answer/schema are accepted only for compatibility; non-null answer and result must not conflict."
 ACTION_DESCRIPTION = (
     "Run action as one op object or actions as a batch of 1-16; batches stop at the first failure or target change. "
     "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]."
 )
+DESKTOP_ACTION_DESCRIPTION = (
+    "Run action or batch of 1-16. Typing focuses its target: do not pre-click it, and replace=true already selects existing text. "
+    "Example actions=[{\"op\":\"type\",\"ref\":\"R\",\"text\":\"x\",\"replace\":true},{\"op\":\"key\",\"chord\":\"CMD+S\"}]. Batches stop at first failure."
+)
+
+SNAPSHOT_DESCRIPTION = "Capture initial/stale/missing state; open/act receipts are current."
+DESKTOP_SNAPSHOT_DESCRIPTION = "Capture missing/stale state after open; open/act receipts are current."
+SCREENSHOT_DESCRIPTION = "Capture a web viewport or desktop window as an image; ref crops one element. Example: screenshot(ref='web-1:r2:n5')"
+DESKTOP_SCREENSHOT_DESCRIPTION = "Capture image for visual layout/errors; act receipts carry state. ref crops one element."
 ACTION_OPERATIONS = [
-    "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
-    "key", "back", "scroll", "click_at", "hover",
+    "click", "context_menu", "adjust", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
+    "key", "back", "scroll", "click_at", "drag", "hover",
 ]
 ACTION_PROPERTIES = {
     "op": {"type": "string", "enum": ACTION_OPERATIONS},
@@ -85,6 +103,7 @@ ACTION_PROPERTIES = {
     },
     "values": {"type": "array", "items": {"type": "string"}},
     "checked": {"type": "boolean"},
+    "amount": {"type": "integer"},
     "expanded": {"type": "boolean"},
     "path": {"type": "array", "items": {"type": "string"}},
     "chord": {"type": "string"},
@@ -92,12 +111,14 @@ ACTION_PROPERTIES = {
     "pages": {"type": "number"},
     "x": {"type": "number"},
     "y": {"type": "number"},
+    "to_x": {"type": "number"},
+    "to_y": {"type": "number"},
 }
 ACTION_OPERATION_PROPERTIES = {
-    "click": {"ref"}, "type": {"ref", "text", "replace", "submit"}, "fill": {"fields"},
+    "click": {"ref"}, "context_menu": {"ref"}, "adjust": {"ref", "amount"}, "type": {"ref", "text", "replace", "submit"}, "fill": {"fields"},
     "select_option": {"ref", "values"}, "set_checked": {"ref", "checked"}, "select": {"ref"},
     "expand": {"ref", "expanded"}, "menu": {"path"}, "focus": {"ref"}, "key": {"ref", "chord"},
-    "back": set(), "scroll": {"ref", "direction", "pages"}, "click_at": {"x", "y"}, "hover": {"ref"},
+    "back": set(), "scroll": {"ref", "direction", "pages"}, "click_at": {"x", "y"}, "drag": {"x", "y", "to_x", "to_y"}, "hover": {"ref"},
 }
 
 
@@ -229,10 +250,14 @@ def build_mcp(
     context_enabled: bool = False,
     startup_open: dict[str, Any] | None = None,
     pool: ThreadPoolExecutor | None = None,
+    instructions: str = INSTRUCTIONS,
+    action_description: str = ACTION_DESCRIPTION,
+    snapshot_description: str = SNAPSHOT_DESCRIPTION,
+    screenshot_description: str = SCREENSHOT_DESCRIPTION,
 ):
     from mcp.server.fastmcp import FastMCP, Image
 
-    mcp = FastMCP("tiny-grounder", instructions=INSTRUCTIONS)
+    mcp = FastMCP("tiny-grounder", instructions=instructions)
     if pool is None:
         pool = ThreadPoolExecutor(max_workers=1)
 
@@ -316,7 +341,7 @@ def build_mcp(
         effective = actions if actions is not None else action
         return invoke("act", core.act, args, effective, detail)
 
-    def screenshot(surface: str | None = None, ref: str | None = None, max_side: int = 1280):
+    def screenshot(surface: str | None = None, ref: str | None = None, max_side: int = 1024):
         args = {"surface": surface, "ref": ref, "max_side": max_side}
 
         def capture():
@@ -490,10 +515,10 @@ def build_mcp(
         ]
     else:
         tools = [
-            (snapshot_, "snapshot", "Capture initial/stale/missing state; open/act receipts are current."),
+            (snapshot_, "snapshot", snapshot_description),
             (open_destination, "open", "Open a URL/app/window/path; prefer visible paths over guessed URLs. Optional view applies sort/filter."),
             (find_text, "find", "Grep controls/navigation/rows; returns refs/handles and next call. Example: find(text='orders')"),
-            (act_inferred_ref, "act", ACTION_DESCRIPTION),
+            (act_inferred_ref, "act", action_description),
             (read_rows, "read_rows", "Read/filter/sort/aggregate rows or one read-only SELECT. scope='traverse' reads all pages; row_links expose detail hrefs/next_call."),
             (run_code, "run", "Run sandboxed async JS with open/snapshot/rows/fetchRows/lookupRows/checkpoint/timeLeft, fill-only act and read-only evaluate. lookupRows('Orders',{scope:'traverse',linked:'item'}) uses the read_rows linked scan, including cursor/coverage."),
             (done, "done", DONE_DESCRIPTION),
@@ -502,7 +527,7 @@ def build_mcp(
 
     desktop_adapters = [adapter for adapter in core.adapters.values() if isinstance(adapter, DesktopAdapter)]
     if any(getattr(adapter, "capabilities", {}).get("screenshot") for adapter in core.adapters.values()):
-        tools.append((screenshot, "screenshot", "Capture a web viewport or desktop window as an image; ref crops one element. Example: screenshot(ref='web-1:r2:n5')"))
+        tools.append((screenshot, "screenshot", screenshot_description))
     if any(adapter.capabilities.get("ocr") for adapter in desktop_adapters):
         tools.append((ocr, "ocr", "Read desktop text lines with native OCR. Boxes/centers use click_at screen-point coordinates; full-window reads carry the same policy-gated coordinate authority. Example: ocr(ref='ax-app:r2:n5')"))
     if context_enabled:
@@ -523,12 +548,12 @@ def build_mcp(
                     op for op in ACTION_OPERATIONS
                     if any(
                         getattr(adapter, "capabilities", {}).get(op)
-                        and (op != "click_at" or isinstance(adapter, DesktopAdapter))
+                        and (op not in {"click_at", "drag"} or isinstance(adapter, DesktopAdapter))
                         for adapter in core.adapters.values()
                     )
                 ]
                 if not core.safety_policy.allow_desktop_click_at:
-                    operations = [op for op in operations if op != "click_at"]
+                    operations = [op for op in operations if op not in {"click_at", "drag"}]
                 single = action_object_schema(operations)
                 properties = tool.parameters.setdefault("properties", {})
                 properties["action"] = dict(single, description="One canonical op object.")
@@ -581,7 +606,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--allow-desktop-click-at",
         action="store_true",
-        help="enable desktop coordinate click_at for fresh full-window screenshots/OCR reads (not implied by --allow-actions)",
+        help="enable desktop coordinate click_at/drag for fresh full-window screenshots/OCR reads (not implied by --allow-actions)",
     )
     parser.add_argument(
         "--no-redact-passwords",
@@ -592,6 +617,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--run-timeout-seconds", type=float, default=100.0, help="sandboxed run wall-clock budget in seconds (default 100, below common 120 second client timeouts)")
     parser.add_argument("--timing", action="store_true", help="include observe extract/render/core timing measurements in tool output")
     parser.add_argument("--no-desktop", action="store_true", help="disable the native AX/UIA adapter and expose only web surfaces")
+    parser.add_argument("--desktop-only", action="store_true", help="expose only the native desktop adapter; never start or install a browser")
     parser.add_argument("--compat-v1", action="store_true", help="advertise the legacy surfaces/open/observe/find/act/wait_for/query/done tool surface")
     parser.add_argument("--profile", choices=("full", "small"), default="full", help="tool profile; small hides the JavaScript run tool for small local models")
     parser.add_argument("--edge-ranker", default="rules", help="navigation edge ranker: rules or ettin:<model-dir> (default rules)")
@@ -630,8 +656,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             parser.error("--answer-schema must be a JSON object")
     else:
         args.answer_schema = None
-    if args.log and not args.start_url:
-        parser.error("--log requires --start-url")
+    if args.log and not args.start_url and not args.desktop_only:
+        parser.error("--log requires --start-url unless --desktop-only is used")
+    if args.desktop_only and args.no_desktop:
+        parser.error("--desktop-only conflicts with --no-desktop")
+    if args.desktop_only and args.start_url:
+        parser.error("--desktop-only cannot open a start URL")
     if args.max_calls < 1:
         parser.error("--max-calls must be positive")
     if not 1 <= args.run_timeout_seconds <= 115:
@@ -683,16 +713,18 @@ def main(argv: list[str] | None = None) -> int:
         safety_policy = SafetyPolicy.default()
     if args.allow_desktop_click_at:
         safety_policy = dataclasses.replace(safety_policy, allow_desktop_click_at=True)
-    adapters = [WebAdapter(
-        headless=not args.headed,
-        storage_state=args.storage_state or None,
-        allowed_schemes=schemes,
-        allowed_origins=origins,
-        settle_ms=max(0, args.settle_ms),
-        safety_policy=safety_policy,
-        net_log=args.net_log or None,
-    )]
-    adapters[0].browser_installer.start_if_missing()
+    adapters = []
+    if not args.desktop_only:
+        adapters.append(WebAdapter(
+            headless=not args.headed,
+            storage_state=args.storage_state or None,
+            allowed_schemes=schemes,
+            allowed_origins=origins,
+            settle_ms=max(0, args.settle_ms),
+            safety_policy=safety_policy,
+            net_log=args.net_log or None,
+        ))
+        adapters[0].browser_installer.start_if_missing()
     if not args.no_desktop:
         if sys.platform == "darwin":
             from grounder_tool.server.ax import AXAdapter
@@ -750,7 +782,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.start_url:
         startup_open["future"] = pool.submit(core.open, args.start_url)
     mcp, pool = build_mcp(core, recorder=recorder, default_done_schema=args.answer_schema, compat_v1=args.compat_v1,
-                          profile=args.profile, context_enabled=args.goal_context == "on", startup_open=startup_open, pool=pool)
+                          profile=args.profile, context_enabled=args.goal_context == "on", startup_open=startup_open, pool=pool,
+                          instructions=DESKTOP_INSTRUCTIONS if args.desktop_only else INSTRUCTIONS,
+                          action_description=DESKTOP_ACTION_DESCRIPTION if args.desktop_only else ACTION_DESCRIPTION,
+                          snapshot_description=DESKTOP_SNAPSHOT_DESCRIPTION if args.desktop_only else SNAPSHOT_DESCRIPTION,
+                          screenshot_description=DESKTOP_SCREENSHOT_DESCRIPTION if args.desktop_only else SCREENSHOT_DESCRIPTION)
     if recorder is not None:
         wait_for_startup_open(startup_open)
         recorder.ready()

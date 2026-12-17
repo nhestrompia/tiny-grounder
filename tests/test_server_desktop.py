@@ -5,8 +5,10 @@ import sys
 from pathlib import Path
 
 import pytest
+from types import SimpleNamespace
 
-from grounder.extract.ax import page_from_dump
+from grounder.extract.ax import AXDUMP, AxdumpError, page_from_dump
+from grounder.extract.ax_process import AXHelper
 from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.ax import AXAdapter
 from grounder_tool.server.core import GrounderCore
@@ -18,6 +20,20 @@ FIXTURES = Path(__file__).parent / "fixtures" / "ax"
 def fixture_page(name: str = "table_headers.json"):
     raw = json.loads((FIXTURES / name).read_text())
     return page_from_dump(raw, f"ax-{name}", "fixture")
+
+
+def test_ax_rows_use_action_label_when_cell_text_is_empty():
+    raw = {
+        "title": "Calendar", "viewport": [800, 600], "doc_size": [800, 600],
+        "elements": [{"id": 0, "role": "text", "text": "Team review. Starts Monday", "box": [0, 0, 1, 1], "abs_box": [0, 0, 1, 1], "in_viewport": True}],
+        "collections": [{
+            "id": "c1", "kind": "list", "label": "Monday", "columns": [{"id": "monday", "label": "Monday"}],
+            "rows": [{"key": "r1", "cells": [{"column": "monday", "text": ""}], "actions": [0]}],
+            "coverage": {"seen": 1, "complete": True},
+        }],
+    }
+    page = page_from_dump(raw, "ax-calendar", "calendar")
+    assert page.collections[0].rows[0].cells[0].text == "Team review. Starts Monday"
 
 
 def test_ax_adapter_opens_app_and_core_extracts_shared_records():
@@ -41,6 +57,33 @@ def test_ax_adapter_opens_app_and_core_extracts_shared_records():
     query = core.query(opened["surface"], page.collections[0].id, columns=["name", "size"], where=[("size", "gt", 1)])
     assert "error" not in query, query
     assert query["data"]["rows"] == [["alpha.txt", {"value": 2, "unit": "MB"}], ["beta.txt", {"value": 4, "unit": "MB"}]]
+    core.close()
+
+
+def test_desktop_snapshot_attaches_to_frontmost_app_when_no_surface_exists():
+    page = fixture_page()
+
+    class Helper:
+        def run(self, target, binary=AXDUMP, timeout=30.0):
+            assert target == ["--frontmost", "--activate-only"]
+            return {"name": "Finder", "pid": 4321, "frontmost": True}
+
+        def close(self):
+            pass
+
+    def fake_dump(**kwargs):
+        assert kwargs == {"pid": 4321}
+        return page
+
+    adapter = AXAdapter(dumper=fake_dump, open_timeout=0.1)
+    adapter._helper = Helper()
+    core = GrounderCore(adapter)
+
+    snap = core.snapshot()
+
+    assert "error" not in snap, snap
+    assert snap["surface"].startswith("ax-finder")
+    assert snap["data"]["surface"]["title"] == page.title
     core.close()
 
 
@@ -484,3 +527,1089 @@ def test_pre_dispatch_error_with_flag_surfaces_dispatched_false():
     assert acted["error"]["code"] == "stale_ref"
     assert acted["error"]["recovery"]["dispatched"] is False
     core.close()
+
+
+def test_ax_adapter_exposes_native_select_option_and_capture_bounds_use_sheet_union():
+    from grounder_tool.server.ax import capture_bounds
+
+    adapter = AXAdapter(opener=lambda app: None, dumper=lambda *, app: fixture_page(), open_timeout=0.1)
+    assert adapter.capabilities["select_option"] is True
+    assert capture_bounds({"bounds": [100, 100, 400, 300], "surface_bounds": [50, 100, 600, 390]}) == [50.0, 100.0, 600.0, 390.0]
+    assert capture_bounds({"bounds": [100, 100, 400, 300]}) == [100.0, 100.0, 400.0, 300.0]
+    adapter.close()
+
+
+def test_ax_context_menu_capability():
+    from grounder_tool.server.ax import AXAdapter
+    assert AXAdapter.capabilities["context_menu"] is True
+
+
+def _receipt_page_raw(*, typed: bool) -> dict:
+    return {
+        "viewport": [800, 600], "doc_size": [800, 600], "title": "Receipt Fixture", "app": "FixtureApp",
+        "origin": [0.0, 0.0], "collections": [],
+        "elements": [
+            {
+                "id": 0, "role": "textbox", "text": "Name", "context": "Receipt Fixture", "tag": "AXTextField",
+                "box": [0.1, 0.1, 0.5, 0.04], "abs_box": [80.0, 60.0, 400.0, 24.0],
+                "in_viewport": True, "enabled": True, "value": "typed" if typed else "",
+                "focused": typed,
+            },
+            {
+                "id": 1, "role": "button", "text": "Run", "context": "Receipt Fixture", "tag": "AXButton",
+                "box": [0.1, 0.2, 0.5, 0.04], "abs_box": [80.0, 120.0, 400.0, 24.0],
+                "in_viewport": True, "enabled": True, "active_region": True,
+            },
+        ],
+    }
+
+
+def _mutable_receipt_core():
+    dumps = {"count": 0}
+
+    def fake_dump(**kwargs):
+        dumps["count"] += 1
+        return page_from_dump(_receipt_page_raw(typed=dumps["count"] > 2), "ax-receipt", "fixture")
+
+    adapter = AXAdapter(
+        opener=lambda app: None,
+        dumper=fake_dump,
+        action_runner=lambda **kwargs: {"ok": True, "method": "AXPress", "window_changed": False, "cache_hit": True},
+        open_timeout=0.1,
+    )
+    surface = adapter.open_target("app", "FixtureApp")
+    adapter.snapshot(surface)
+    adapter._surfaces[surface]["cache_walk"] = "walk-test"
+    adapter._active_walk = "walk-test"
+    core = GrounderCore(adapter)
+    core._sync_surfaces()
+    state = core.states[surface]
+    from grounder_tool.server.refs import commit_page
+    commit_page(state, adapter._last_pages[surface])
+    return core, surface, state
+
+
+def test_desktop_compact_act_receipt_carries_value_focus_changes_and_deduped_handles():
+    core, surface, state = _mutable_receipt_core()
+    ref = f"{surface}:r{state.revision}:ax0"
+
+    out = core.act({"op": "click", "ref": ref}, detail="compact")
+
+    assert "error" not in out, out
+    data = out["data"]
+    assert data["readback"] == {"value": "typed"}
+    assert data["target_fresh_ref"] == f"{surface}:r{out['revision']}:ax0"
+    assert data["focus"]["ref"] == f"{surface}:r{out['revision']}:ax0"
+    assert data["focus"]["value"] == "typed"
+    change = next(item for item in data["state_changes"] if item.get("label") == "Name")
+    assert change["changes"]["value"] == {"after": "typed"}
+    form_refs = {item["ref"] for item in data["form"]}
+    assert f"{surface}:r{out['revision']}:ax0" in form_refs
+    for control in data.get("handles", {}).get("controls", []):
+        assert control["ref"] not in form_refs
+    assert data["hint"]
+    assert "window_changed" not in data  # false is the ordinary case and stays out of the compact receipt
+    core.close()
+
+
+def test_desktop_compact_batch_receipt_is_small_current_and_actionable():
+    core, surface, state = _mutable_receipt_core()
+    ref = f"{surface}:r{state.revision}:ax0"
+
+    out = core.act([{"op": "click", "ref": ref}, {"op": "key", "chord": "ENTER"}], detail="compact")
+
+    assert "error" not in out, out
+    data = out["data"]
+    assert data["status"] == "completed"
+    assert data["steps_completed"] == 2
+    assert "steps" not in data
+    assert "record_diff" not in data
+    assert any(item.get("label") == "Name" for item in data["state_changes"])
+    assert data["focus"]["value"] == "typed"
+    assert "fresh_refs" not in data
+    assert data["hint"]
+    assert len(json.dumps(out, separators=(",", ":"))) < 1500
+    core.close()
+
+
+def test_desktop_snapshot_default_budget_is_larger_and_explicit_budget_wins():
+    core, adapter, surface, state, dumps, calls = _cached_ax_core()
+
+    assert core.snapshot(surface)["data"]["budget"]["requested"] == 1200
+    assert core.snapshot(surface, budget=300)["data"]["budget"]["requested"] == 300
+    core.close()
+
+
+def test_desktop_open_receipt_carries_enough_controls_for_immediate_batching():
+    raw = _receipt_page_raw(typed=False)
+    raw["elements"].extend(
+        {
+            "id": index, "role": "button", "text": f"B{index}", "context": "Receipt Fixture", "tag": "AXButton",
+            "box": [0.1, 0.2 + index * 0.01, 0.2, 0.02], "abs_box": [80.0, 120.0 + index * 8, 160.0, 12.0],
+            "in_viewport": True, "enabled": True,
+        }
+        for index in range(2, 25)
+    )
+
+    def fake_dump(**kwargs):
+        return page_from_dump(raw, "ax-many-controls", "fixture")
+
+    adapter = AXAdapter(opener=lambda app: None, dumper=fake_dump, action_runner=lambda **kwargs: {"ok": True}, open_timeout=0.1)
+    core = GrounderCore(adapter)
+    out = core.open("FixtureApp", detail="compact")
+    assert "error" not in out, out
+    controls = out["data"]["handles"]["controls"]
+    form = out["data"]["form"]
+    assert len(controls) == 18  # the two form controls are represented once, in form
+    assert len({item["ref"] for item in controls + form}) == 20
+    assert controls[0]["label"] == "B2"
+    assert {item["label"] for item in form} == {"Name", "Run"}
+    assert any(item["label"] == "B24" for item in controls) is False
+    assert out["data"]["hint"]
+    core.close()
+
+
+def test_desktop_open_receipt_does_not_repeat_primary_collection_or_first_row():
+    adapter = AXAdapter(opener=lambda app: None, dumper=lambda **kwargs: fixture_page(), action_runner=lambda **kwargs: {"ok": True}, open_timeout=0.1)
+    core = GrounderCore(adapter)
+    out = core.open("Finder", detail="compact")
+    assert "error" not in out, out
+    data = out["data"]
+    assert data["collection"]["first_rows"]
+    assert "collections" not in data.get("handles", {})
+    assert "first_relevant_row" not in data
+    core.close()
+
+
+def test_desktop_open_receipt_exposes_actionable_multiwindow_targets():
+    def fake_windows(**kwargs):
+        assert kwargs == {"app": "Finder", "pid": None}
+        return {"windows": [
+            {"title": "origin-hold", "subrole": "AXStandardWindow", "focused": True, "main": True},
+            {"title": "distant-hold", "subrole": "AXStandardWindow"},
+            {"title": "minimized", "subrole": "AXStandardWindow", "minimized": True},
+        ]}
+
+    adapter = AXAdapter(
+        opener=lambda app: None,
+        dumper=lambda **kwargs: fixture_page(),
+        action_runner=lambda **kwargs: {"ok": True},
+        window_lister=fake_windows,
+        open_timeout=0.1,
+    )
+    core = GrounderCore(adapter)
+    out = core.open("Finder", detail="compact")
+    assert "error" not in out, out
+    assert out["data"]["windows"] == [
+        {"title": "origin-hold", "target": "Finder::origin-hold", "focused": True, "main": True},
+        {"title": "distant-hold", "target": "Finder::distant-hold"},
+    ]
+    surfaces = core.surfaces()["data"]["surfaces"]
+    assert surfaces[0]["windows"][1]["target"] == "Finder::distant-hold"
+
+    opened = core.open("Finder::distant-hold")
+    assert "error" not in opened, opened
+    assert opened["data"]["status"] == "arrived"
+    assert opened["data"]["requested_target"] == "Finder::distant-hold"
+    core.close()
+
+
+def test_desktop_compact_act_error_drops_duplicate_static_valid_options():
+    core, surface, state = _mutable_receipt_core()
+    stale = f"{surface}:r999:ax0"
+
+    out = core.act({"op": "click", "ref": stale}, detail="compact")
+
+    assert "error" in out
+    error = out["error"]
+    assert error["code"] == "stale_revision"
+    assert "valid_options" not in json.dumps(error)
+    assert error["recovery"]["dispatched"] is False
+    assert len(json.dumps(error, separators=(",", ":"))) < 500
+    core.close()
+
+
+def test_desktop_batch_allows_focus_dependent_steps_after_window_change():
+    from grounder.records import Page
+
+    changed = {"value": False}
+
+    def dynamic_page():
+        page = fixture_page()
+        if changed["value"]:
+            return Page(
+                page_id=page.page_id, url=page.url, site=page.site, title="Event editor",
+                viewport=page.viewport, doc_size=page.doc_size, elements=page.elements,
+                collections=page.collections,
+            )
+        return page
+
+    def fake_action(**kwargs):
+        action = kwargs["action"]
+        if action["op"] == "click":
+            changed["value"] = True
+            return {"ok": True, "method": "AXPress", "window_changed": True, "window_open": True}
+        return {"ok": True, "method": "CGEvent key", "window_changed": False, "window_open": True}
+
+    adapter = AXAdapter(
+        opener=lambda app: None,
+        dumper=lambda **kwargs: dynamic_page(),
+        action_runner=fake_action,
+        open_timeout=0.1,
+    )
+    core = GrounderCore(adapter)
+    opened = core.open({"app": "Finder"}, detail="compact")
+    surface = opened["surface"]
+
+    out = core.act([
+        {"op": "click", "ref": f"{surface}:r{opened['revision']}:ax1"},
+        {"op": "key", "chord": "ENTER"},
+    ], detail="compact")
+
+    assert "error" not in out, out
+    assert out["data"]["steps_completed"] == 2
+    core.close()
+
+
+def test_desktop_fresh_ref_uses_unique_label_when_ax_context_changes():
+    from grounder.records import Element, Page
+    from grounder_tool.server.receipts import desktop_fresh_ref
+    from grounder_tool.server.refs import SurfaceState, commit_page, ref_for_element
+
+    def button(index: int, label: str, context: str) -> Element:
+        return Element(
+            id=index, role="button", text=label, context=context, tag="AXButton", box=[0.0, 0.0, 1.0, 1.0],
+            abs_box=[0.0, 0.0, 1.0, 1.0], in_viewport=True, enabled=True, node_id=f"ax{index}",
+        )
+
+    def text(index: int, value: str) -> Element:
+        return Element(
+            id=index, role="text", text=value, context="", tag="AXStaticText", box=[0.0, 0.0, 1.0, 1.0],
+            abs_box=[0.0, 0.0, 1.0, 1.0], in_viewport=True, enabled=True, node_id=f"ax{index}",
+        )
+
+    def page(elements):
+        return Page(page_id="fixture", url="ax://fixture", site="fixture", title="Fixture", viewport=[800, 600], doc_size=[800, 600], elements=elements)
+
+    state = SurfaceState(id="ax-fixture", adapter="ax", kind="desktop.window")
+    before = page([text(0, "0"), button(1, "2", "0")])
+    commit_page(state, before)
+    old_ref = ref_for_element(state, before.elements[1])
+    after = page([text(0, "1+1"), text(1, "2"), button(2, "2", "1+1 2")])
+    commit_page(state, after)
+
+    assert desktop_fresh_ref(state, after, "ax1", old_ref) == f"ax-fixture:r{state.revision}:ax2"
+
+
+def test_desktop_strict_ref_rebinds_exact_identity_after_positional_renumbering():
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import SurfaceState, commit_page, ref_for_element, validate_ref
+
+    def button(node: str) -> Element:
+        return Element(
+            id=1, role="button", text="2", context="Calculator", tag="AXButton",
+            box=[0.0, 0.0, 1.0, 1.0], abs_box=[0.0, 0.0, 1.0, 1.0], in_viewport=True,
+            enabled=True, node_id=node,
+        )
+
+    def page(elements):
+        return Page(page_id="fixture", url="ax://fixture", site="fixture", title="Fixture", viewport=[800, 600], doc_size=[800, 600], elements=elements)
+
+    adapter = AXAdapter(opener=lambda app: None, dumper=lambda **kwargs: fixture_page(), open_timeout=0.1)
+    state = SurfaceState(id="ax-fixture", adapter="ax", kind="desktop.window")
+    before = page([button("ax1")])
+    commit_page(state, before)
+    old_ref = ref_for_element(state, before.elements[0])
+    inserted = Element(
+        id=0, role="text", text="result", context="Calculator", tag="AXStaticText",
+        box=[0.0, 0.0, 1.0, 1.0], abs_box=[0.0, 0.0, 1.0, 1.0], in_viewport=True,
+        enabled=True, node_id="ax0",
+    )
+    after = page([inserted, button("ax5")])
+    commit_page(state, after)
+
+    element, resolution, node = validate_ref(state, adapter, old_ref, lambda stale: {}, strict=True)
+
+    assert element.text == "2"
+    assert node == "ax5"
+    assert resolution["re_resolved"] is True
+    adapter.close()
+
+
+def test_ax_open_uses_native_activation_without_osascript(monkeypatch):
+    monkeypatch.setattr("grounder_tool.server.ax.sys.platform", "darwin")
+    calls = []
+
+    def fake_run(target, **kwargs):
+        calls.append(target)
+        return {"pid": 1, "name": "FixtureApp", "frontmost": True}
+
+    monkeypatch.setattr(AXHelper, "run", lambda self, target, **kwargs: fake_run(target, **kwargs))
+    monkeypatch.setattr("grounder_tool.server.ax.subprocess.run", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("osascript/open must not run")))
+    adapter = AXAdapter(opener=None, dumper=lambda **kwargs: fixture_page(), open_timeout=0.1)
+
+    adapter._open_mac_app("FixtureApp")
+
+    assert calls == [["--app", "FixtureApp", "--activate-only"]]
+    adapter.close()
+
+
+def test_ax_open_launches_only_when_process_is_missing(monkeypatch):
+    monkeypatch.setattr("grounder_tool.server.ax.sys.platform", "darwin")
+    launched = []
+
+    def missing(self, target, **kwargs):
+        raise AxdumpError("no running app named 'FixtureApp'", 3)
+
+    def fake_run(*args, **kwargs):
+        launched.append(args[0])
+        return SimpleNamespace(returncode=0, stderr="", stdout="")
+
+    monkeypatch.setattr(AXHelper, "run", missing)
+    monkeypatch.setattr("grounder_tool.server.ax.subprocess.run", fake_run)
+    adapter = AXAdapter(opener=None, dumper=lambda **kwargs: fixture_page(), open_timeout=0.1)
+
+    adapter._open_mac_app("FixtureApp")
+
+    assert launched == [["/usr/bin/open", "-a", "FixtureApp"]]
+    adapter.close()
+
+
+def test_desktop_strict_ref_survives_dynamic_sibling_context_at_same_node():
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import SurfaceState, commit_page, ref_for_element, validate_ref
+
+    def button(context: str) -> Element:
+        return Element(
+            id=1, role="button", text="2", context=context, tag="AXButton",
+            box=[0.0, 0.0, 1.0, 1.0], abs_box=[0.0, 0.0, 1.0, 1.0], in_viewport=True,
+            enabled=True, node_id="ax14",
+        )
+
+    def page(context: str):
+        return Page(page_id="fixture", url="ax://fixture", site="fixture", title="Fixture", viewport=[800, 600], doc_size=[800, 600], elements=[button(context)])
+
+    adapter = AXAdapter(opener=lambda app: None, dumper=lambda **kwargs: fixture_page(), open_timeout=0.1)
+    state = SurfaceState(id="ax-fixture", adapter="ax", kind="desktop.window")
+    commit_page(state, page("Calculator · 0"))
+    old_ref = ref_for_element(state, state.page.elements[0])
+    commit_page(state, page("Calculator · 12"))
+
+    element, resolution, node = validate_ref(state, adapter, old_ref, lambda stale: {}, strict=True)
+
+    assert element.text == "2"
+    assert node == "ax14"
+    assert resolution["re_resolved"] is True
+    adapter.close()
+
+
+def test_desktop_menuitems_are_executable_compact_handles():
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import SurfaceState, commit_page
+    from grounder_tool.server.snapshot import _slim_controls
+
+    state = SurfaceState("ax-test", "ax", "desktop.window")
+    page = Page(
+        "p", "ax://test", "test", "Test", [800, 600], [800, 600],
+        [Element(0, "menuitem", "Priority", node_id="m1", active_region=True, submenu=True)]
+        + [Element(index + 1, "menuitem", f"Command {index}", node_id=f"m{index + 1}", active_region=True) for index in range(1, 9)],
+    )
+    commit_page(state, page)
+    controls = _slim_controls(state, page, limit=8)
+    assert controls[0]["role"] == "menuitem"
+    assert controls[0]["label"] == "Priority"
+    assert controls[0]["ref"].startswith("ax-test:r")
+    compact_controls = _slim_controls(state, page, limit=4)
+    assert len(compact_controls) == 9
+    assert [item["label"] for item in compact_controls][:2] == ["Priority", "Command 1"]
+
+    from grounder_tool.server.receipts import desktop_handles
+    handles = desktop_handles(state, {"controls": compact_controls}, control_limit=4)
+    assert len(handles["controls"]) == 9
+    assert handles["controls"][0]["operations"] == ["select_option"]
+    assert handles["controls"][0]["example"]["op"] == "select_option"
+
+
+def test_unfocused_collection_row_editors_are_not_primary_controls():
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import SurfaceState, commit_page
+    from grounder_tool.server.snapshot import _slim_controls
+
+    state = SurfaceState("ax-test", "ax", "desktop.window")
+    page = Page(
+        "p", "ax://test", "test", "Test", [800, 600], [800, 600],
+        [
+            Element(0, "textbox", "Existing List", node_id="ax1", collection_row=True, value="Existing List"),
+            Element(1, "button", "Add Reminder", node_id="ax2"),
+            Element(2, "textbox", "New item", node_id="ax3", collection_row=True, focused=True),
+        ],
+    )
+    commit_page(state, page)
+
+    labels = [item["label"] for item in _slim_controls(state, page, limit=3)]
+    assert labels == ["New item", "Add Reminder"]
+
+
+def test_desktop_creation_button_outranks_repetitive_source_controls():
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import SurfaceState, commit_page
+    from grounder_tool.server.snapshot import _slim_controls
+
+    state = SurfaceState("ax-test", "ax", "desktop.window")
+    page = Page(
+        "p", "ax://test", "test", "Test", [800, 600], [800, 600],
+        [Element(index, "checkbox", "1", node_id=f"ax{index}", checked=True) for index in range(8)]
+        + [Element(8, "radio", "Month", node_id="ax8"), Element(9, "button", "Add Event", node_id="ax9")],
+    )
+    commit_page(state, page)
+
+    labels = [item.get("label") for item in _slim_controls(state, page, limit=4)]
+    assert labels[0] == "Add Event"
+
+
+    page = Page(
+        "p", "ax://test", "test", "Test", [800, 600], [800, 600],
+        [
+            Element(0, "textbox", "Existing List", node_id="ax0", tag="AXTextArea", value=None),
+            Element(1, "button", "Add Reminder", node_id="ax1"),
+        ],
+    )
+    commit_page(state, page)
+    labels = [item.get("label") for item in _slim_controls(state, page, limit=4)]
+    assert labels == ["Add Reminder"]
+
+
+def test_desktop_creation_receipt_suggests_multi_field_inline_batch():
+    from grounder.records import Element, Page
+    from grounder_tool.server.receipts import desktop_inline_creation_batch
+    from grounder_tool.server.refs import SurfaceState, commit_page
+
+    state = SurfaceState("ax-test", "ax", "desktop.window")
+    page = Page(
+        "p", "ax://test", "test", "Test", [800, 600], [800, 600],
+        [
+            Element(0, "textbox", "", node_id="ax10", collection_row=True, focused=True, value=""),
+            Element(1, "textbox", "Notes", node_id="ax12", collection_row=True, value=""),
+            Element(2, "textbox", "Add Date", node_id="ax13", collection_row=True, value=""),
+            Element(3, "textbox", "Quickly find reminders", node_id="ax20", value=""),
+        ],
+    )
+    commit_page(state, page)
+
+    batch = desktop_inline_creation_batch(state, page)
+
+    assert batch is not None
+    assert [action["op"] for action in batch["actions"]] == ["type", "type", "type"]
+    assert batch["actions"][0]["text"] == "<new item title>"
+    assert batch["actions"][1]["text"] == "<notes>"
+    assert "remove type actions" in batch["omit_unneeded_type_steps"]
+    assert batch["actions"][-1]["submit"] is True
+    assert "Quickly find" not in str(batch)
+
+    due_batch = desktop_inline_creation_batch(state, page, "add a reminder named Water herbs with a due date tomorrow")
+    assert [action["op"] for action in due_batch["actions"]] == ["type", "type"]
+    assert [action.get("text") for action in due_batch["actions"]] == ["<new item title>", "<date>"]
+    assert due_batch["actions"][-1]["submit"] is True
+
+    from grounder_tool.server.receipts import desktop_inline_commit_batch
+    page.elements[0] = Element(0, "textbox", "", node_id="ax10", collection_row=True, value="Polish the silver astrolabe")
+    page.elements[1] = Element(1, "textbox", "Notes", node_id="ax12", collection_row=True, focused=True, value="Use the blue cloth.")
+    commit_page(state, page)
+    assert desktop_inline_commit_batch(page) == {"actions": [{"op": "key", "chord": "ENTER"}]}
+
+    page.elements[1].tag = "AXTextArea"
+    assert desktop_inline_commit_batch(page) == {"actions": [{"op": "key", "chord": "CMD+ENTER"}]}
+
+
+def test_desktop_inline_finish_batch_includes_goal_relevant_details_before_enter():
+    from grounder.records import Element, Page
+    from grounder_tool.server.receipts import enrich_desktop_act_receipt
+    from grounder_tool.server.refs import SurfaceState, commit_page
+
+    state = SurfaceState("ax-test", "ax", "desktop.window")
+    page = Page(
+        "p", "ax://test", "test", "Test", [800, 600], [800, 600],
+        [
+            Element(0, "textbox", "Water herbs", node_id="ax10", collection_row=True, focused=True, value="Water herbs"),
+            Element(1, "textbox", "Notes", node_id="ax12", collection_row=True, value=""),
+            Element(2, "textbox", "Add Date", node_id="ax13", collection_row=True, value=""),
+        ],
+    )
+    commit_page(state, page)
+
+    out = enrich_desktop_act_receipt(
+        {},
+        {"status": "settled", "normalized_action": {"op": "type"}, "record_diff": None},
+        state,
+        page,
+        "add a reminder named Water herbs with a due date tomorrow",
+    )
+
+    assert out["next_call"]["actions"] == [
+        {"op": "type", "ref": out["next_call"]["actions"][0]["ref"], "text": "<date>", "replace": True},
+        {"op": "key", "chord": "ENTER"},
+    ]
+    assert "optional_detail_steps" not in out
+
+
+def test_desktop_inline_submit_is_deferred_while_goal_detail_fields_remain():
+    from grounder.records import Element, Page
+    from grounder_tool.server.binder import GoalContext
+
+    page = Page(
+        "ax-inline", "ax://test", "test", "Test", [800, 600], [800, 600],
+        [
+            Element(0, "textbox", "", node_id="ax10", collection_row=True, focused=True, value=""),
+            Element(1, "textbox", "Add Date", node_id="ax11", collection_row=True, value=""),
+        ],
+    )
+    calls = []
+
+    def fake_action(**kwargs):
+        calls.append(kwargs)
+        return {"ok": True, "method": "keyboard"}
+
+    adapter = AXAdapter(
+        opener=lambda app: None,
+        dumper=lambda **kwargs: page,
+        action_runner=fake_action,
+        open_timeout=0.1,
+    )
+    core = GrounderCore(adapter, session_context=GoalContext(goal="add a reminder with a due date"))
+    opened = compat_v1.open_target(core, {"app": "Test"})
+    surface = opened["surface"]
+    revision = opened["revision"]
+    ref = f"{surface}:r{revision}:ax10"
+
+    out = core.act({"op": "type", "ref": ref, "text": "Water herbs", "replace": True, "submit": True})
+
+    assert calls[0]["action"].get("submit") is False
+    assert "submit_deferred" in out["data"]
+    core.close()
+
+
+def test_reminders_inline_notes_commit_uses_command_return_and_then_row_context_menu():
+    from grounder.records import Element, Page
+    from grounder_tool.server.receipts import desktop_focus_and_selection, desktop_inline_commit_batch, enrich_desktop_act_receipt
+    from grounder_tool.server.refs import SurfaceState, commit_page
+
+    editing = Page(
+        "p", "ax://test", "test", "Reminders", [800, 600], [800, 600],
+        [
+            Element(0, "textbox", "Polish the silver astrolabe", node_id="ax10", collection_row=True, value="Polish the silver astrolabe"),
+            Element(1, "textbox", "Use the blue cloth", node_id="ax11", tag="AXTextField", collection_row=True, focused=True, value="Use the blue cloth", abs_box=[551.0, 214.0, 341.0, 18.0]),
+        ],
+    )
+    assert desktop_inline_commit_batch(editing) == {"actions": [{"op": "key", "chord": "CMD+ENTER"}]}
+    editing.elements[1].abs_box = [577.0, 238.5, 53.5, 17.0]
+    assert desktop_inline_commit_batch(editing) == {"actions": [{"op": "key", "chord": "ENTER"}]}
+    editing.elements[1].abs_box = [551.0, 214.0, 341.0, 18.0]
+
+    state = SurfaceState("ax-test", "ax", "desktop.window")
+    commit_page(state, editing)
+    focus = desktop_focus_and_selection(state, editing)["focus"]
+    assert focus["finish_example"] == {"op": "key", "chord": "CMD+ENTER"}
+    assert "finish with CMD+ENTER" in focus["input_hint"]
+
+    committed = Page(
+        "p", "ax://test", "test", "Reminders", [800, 600], [800, 600],
+        [Element(0, "other", "Incomplete, Polish the silver astrolabe", node_id="ax20", collection_row=True, selected=True)],
+    )
+    commit_page(state, committed)
+    out = enrich_desktop_act_receipt(
+        {},
+        {"status": "settled", "normalized_action": {"op": "key"}, "record_diff": None},
+        state,
+        committed,
+        "create a reminder with high priority and notes",
+    )
+    assert out["next_call"]["actions"] == [{"op": "context_menu", "ref": "ax-test:r2:ax20"}]
+
+
+def test_desktop_row_property_goal_commits_open_inline_editor_before_context_menu():
+    from grounder.records import Element, Page
+    from grounder_tool.server.receipts import enrich_desktop_act_receipt
+    from grounder_tool.server.refs import SurfaceState, commit_page
+
+    state = SurfaceState("ax-test", "ax", "desktop.window")
+    page = Page(
+        "p", "ax://test", "test", "Test", [800, 600], [800, 600],
+        [
+            Element(0, "other", "", node_id="ax8", collection_row=True, selected=True, expanded=True),
+            Element(1, "textbox", "Use the blue cloth", node_id="ax10", collection_row=True, focused=True, value="Use the blue cloth"),
+        ],
+    )
+    commit_page(state, page)
+
+    out = enrich_desktop_act_receipt(
+        {},
+        {"status": "settled", "normalized_action": {"op": "type"}, "record_diff": None},
+        state,
+        page,
+        "create a reminder with high priority and notes",
+    )
+
+    assert out["next_call"]["actions"] == [{"op": "key", "chord": "ENTER"}]
+
+    page.elements[1].tag = "AXTextArea"
+    out = enrich_desktop_act_receipt(
+        {},
+        {"status": "settled", "normalized_action": {"op": "type"}, "record_diff": None},
+        state,
+        page,
+        "create a reminder with high priority and notes",
+    )
+    assert out["next_call"]["actions"] == [{"op": "key", "chord": "CMD+ENTER"}]
+
+
+def test_desktop_strict_editable_ref_survives_its_own_value_change():
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import SurfaceState, commit_page, ref_for_element, validate_ref
+
+    def field(node: str, text: str, context: str = "Starts: start-timepicker · Info") -> Element:
+        return Element(
+            id=1, role="textbox", text=text, context=context, tag="AXDateTimeArea", value=text,
+            box=[0.0, 0.0, 1.0, 1.0], abs_box=[0.0, 0.0, 1.0, 1.0], in_viewport=True,
+            enabled=True, node_id=node,
+        )
+
+    def page(elements):
+        return Page(page_id="fixture", url="ax://fixture", site="fixture", title="Fixture", viewport=[800, 600], doc_size=[800, 600], elements=elements)
+
+    adapter = AXAdapter(opener=lambda app: None, dumper=lambda **kwargs: fixture_page(), open_timeout=0.1)
+    state = SurfaceState(id="ax-fixture", adapter="ax", kind="desktop.window")
+    before = page([field("ax8", "2026-12-14 06:00:00")])
+    commit_page(state, before)
+    old_ref = ref_for_element(state, before.elements[0])
+    after = page([field("ax9", "2026-12-14 10:00:00")])
+    commit_page(state, after)
+
+    element, resolution, node = validate_ref(state, adapter, old_ref, lambda stale: {}, strict=True)
+
+    assert element.text == "2026-12-14 10:00:00"
+    assert node == "ax9"
+    assert resolution["re_resolved"] is True
+
+    ambiguous = page([
+        field("ax9", "2026-12-14 10:00:00", context="Info"),
+        field("ax10", "2026-12-14 11:00:00", context="Info"),
+    ])
+    commit_page(state, ambiguous)
+    before_ambiguous = page([field("ax8", "2026-12-14 06:00:00", context="Info")])
+    state.ref_history[old_ref] = before_ambiguous.elements[0]
+    state.ref_identities[old_ref] = {"role": "textbox", "label": "2026-12-14 06:00:00", "context": "Info", "tag": "AXDateTimeArea"}
+    try:
+        validate_ref(state, adapter, old_ref, lambda stale: {}, strict=True)
+    except Exception as exc:
+        assert "no longer identifies" in str(exc)
+    else:
+        raise AssertionError("ambiguous editable controls must not be rebound")
+    adapter.close()
+
+
+
+def test_ax_semantic_diff_ignores_positional_renumbering_but_keeps_value_changes():
+    from grounder.records import Element, Page
+    from grounder_tool.server.diff import diff_pages
+    from grounder_tool.server.receipts import desktop_state_changes
+    from grounder_tool.server.refs import SurfaceState, commit_page
+
+    def el(index: int, role: str, text: str, value: str = "") -> Element:
+        return Element(
+            id=index, role=role, text=text, context="Fixture", tag="AXStaticText" if role == "text" else "AXTextField",
+            box=[0.0, 0.0, 1.0, 1.0], abs_box=[0.0, 0.0, 1.0, 1.0], in_viewport=True, enabled=True,
+            value=value, node_id=f"ax{index}",
+        )
+
+    def page(elements):
+        return Page(page_id="fixture", url="ax://fixture", site="fixture", title="Fixture", viewport=[800, 600], doc_size=[800, 600], elements=elements)
+
+    before = page([el(0, "text", "0"), el(1, "textbox", "Name", "old"), el(2, "textbox", "Other")])
+    after = page([el(0, "text", "128+256"), el(1, "text", "384"), el(2, "textbox", "Name", "new"), el(3, "textbox", "Other")])
+    positional = diff_pages(before, after)
+    semantic = diff_pages(before, after, semantic_elements=True)
+
+    assert positional["counts"]["elements_changed"] > 1
+    assert semantic["counts"]["elements_added"] == 2  # the two new display texts
+    assert semantic["counts"]["elements_removed"] == 1  # the old display text
+    assert semantic["counts"]["elements_changed"] == 1  # only the real editable value change
+    change = next(item for item in semantic["entries"] if item.get("type") == "element_changed")
+    assert change["label"] == "Name"
+    assert change["changes"]["value"] == {"before": "old", "after": "new"}
+
+    state = SurfaceState(id="ax-fixture", adapter="ax", kind="desktop.window")
+    commit_page(state, after)
+    changes = desktop_state_changes(state, after, semantic, limit=6)
+    removed = next(item for item in changes if item.get("type") == "element_removed" and item["label"] == "0")
+    added = next(item for item in changes if item.get("type") == "element_added" and item["label"] == "128+256")
+    assert not removed.get("ref")
+    assert added.get("ref", "").endswith(":ax0")
+
+    document_before = page([el(0, "textbox", "", "")])
+    document_after = page([el(0, "textbox", "typed sentence", "typed sentence")])
+    document_diff = diff_pages(document_before, document_after, semantic_elements=True)
+    assert document_diff["counts"]["elements_changed"] == 1
+    assert document_diff["counts"]["elements_added"] == 0
+    assert document_diff["counts"]["elements_removed"] == 0
+
+
+def test_mac_activation_uses_activate_not_reopen():
+    from grounder_tool.server.ax import mac_activate_command
+
+    command = mac_activate_command('LibreOffice')
+    assert command[0].endswith('osascript')
+    assert 'activate' in command[-1]
+    assert 'reopen' not in command[-1]
+    quoted = mac_activate_command('Bad " App')[-1]
+    assert 'Bad \\" App' in quoted
+
+
+def test_desktop_receipts_carry_backing_document():
+    from grounder.records import Page
+    from grounder_tool.server.receipts import enrich_desktop_act_receipt, enrich_desktop_open_receipt
+    from grounder_tool.server.refs import SurfaceState, commit_page
+
+    document = "file:///Users/testtt/bench-scratch/lantern-note.rtf"
+    page = Page(page_id="fixture", url="ax://textedit", site="textedit", title="lantern-note.rtf",
+                viewport=[800, 600], doc_size=[800, 600], elements=[], document=document)
+    state = SurfaceState(id="ax-textedit", adapter="ax", kind="desktop.window")
+    commit_page(state, page)
+    data = {"post_state": {"document": document, "controls": [], "collections": [], "navigation": []}}
+    assert enrich_desktop_open_receipt({}, data, state, page)["document"] == document
+    assert enrich_desktop_act_receipt({}, data, state, page)["document"] == document
+
+
+def test_desktop_only_presurface_act_error_is_compact():
+    adapter = AXAdapter(opener=lambda app: None, dumper=lambda **kwargs: fixture_page(), open_timeout=0.1)
+    core = GrounderCore(adapter)
+
+    out = core.act([{"op": "context_menu"}], detail="compact")
+
+    assert "error" not in out  # the batch envelope carries per-step errors rather than a top-level error
+    error = out["data"]["steps"][0]["error"]
+    assert error["code"] == "invalid_argument"
+    assert "valid_options" not in json.dumps(error)
+    assert len(json.dumps(error, separators=(",", ":"))) < 500
+    core.close()
+
+
+def test_receipt_value_text_preserves_document_line_boundaries():
+    from grounder_tool.server.receipts import receipt_value_text
+
+    assert receipt_value_text("first line.\u2028second line.") == "first line.\nsecond line."
+    assert receipt_value_text("first\nsecond") == "first\nsecond"
+
+
+def test_desktop_state_changes_coalesce_nested_native_editor_duplicates():
+    from grounder.records import Element, Page
+    from grounder_tool.server.receipts import desktop_state_changes
+    from grounder_tool.server.refs import SurfaceState
+
+    state = SurfaceState("ax-calendar", adapter="ax", kind="desktop.window")
+    element = Element(0, "textbox", "2026-12-14 15:00:00", tag="AXDateTimeArea", node_id="ax1", source="ax")
+    page = Page("p", "ax://calendar", "calendar", "Calendar", [800, 600], [800, 600], [element])
+    change = {"value": {"before": "2026-12-13 08:00:00", "after": "2026-12-14 15:00:00"}}
+    diff = {"entries": [
+        {"type": "element_changed", "node_id": "ax1", "role": "textbox", "label": "2026-12-14 15:00:00", "changes": change},
+        {"type": "element_changed", "node_id": "ax2", "role": "textbox", "label": "2026-12-14 15:00:00", "changes": change},
+    ]}
+    assert len(desktop_state_changes(state, page, diff)) == 1
+
+
+def test_datetime_editor_prefers_explicit_save_over_escape():
+    from grounder.records import Element, Page
+    from grounder_tool.server.receipts import enrich_desktop_act_receipt
+    from grounder_tool.server.refs import SurfaceState, commit_page
+
+    state = SurfaceState("ax-clock", adapter="ax", kind="desktop.window")
+    page = Page(
+        "p", "ax://clock", "clock", "Clock", [800, 600], [800, 600],
+        [
+            Element(0, "textbox", "2000-01-01 06:42:00", tag="AXDateTimeArea", value="2000-01-01 06:42:00", node_id="ax1", source="ax"),
+            Element(1, "button", "Save", node_id="ax2", source="ax"),
+        ],
+    )
+    commit_page(state, page)
+    diff = {"entries": [{"type": "element_changed", "node_id": "ax1", "changes": {"value": {"after": "2000-01-01 06:42:00"}}}]}
+
+    out = enrich_desktop_act_receipt(
+        {},
+        {"status": "settled", "normalized_action": {"op": "type", "submit": True}, "record_diff": diff},
+        state,
+        page,
+        "create an alarm",
+    )
+
+    assert out["next_call"]["actions"] == [{"op": "click", "ref": "ax-clock:r1:ax2"}]
+    assert "click Save to commit" in out["next_call"]["reason"]
+
+
+def test_calendar_apply_button_is_recommended_before_escape_for_datetime_edits():
+    from grounder.records import Element, Page
+    from grounder_tool.server.receipts import enrich_desktop_act_receipt
+    from grounder_tool.server.refs import SurfaceState, commit_page
+
+    state = SurfaceState("ax-calendar", adapter="ax", kind="desktop.window")
+    page = Page(
+        "p", "ax://calendar", "calendar", "Calendar", [800, 600], [800, 600],
+        [
+            Element(0, "textbox", "2026-12-14 10:00:00", tag="AXDateTimeArea", value="2026-12-14 10:00:00", node_id="ax1", source="ax"),
+            Element(1, "button", "Apply", node_id="ax2", source="ax"),
+        ],
+    )
+    commit_page(state, page)
+    diff = {"entries": [{"type": "element_changed", "node_id": "ax1", "changes": {"value": {"after": "2026-12-14 10:00:00"}}}]}
+
+    out = enrich_desktop_act_receipt(
+        {},
+        {"status": "settled", "normalized_action": {"op": "type", "submit": True}, "record_diff": diff},
+        state,
+        page,
+        "create an event tomorrow at 10 AM",
+    )
+
+    assert out["next_call"]["actions"] == [{"op": "click", "ref": "ax-calendar:r1:ax2"}]
+    assert "Escape can revert" in out["next_call"]["reason"]
+
+
+def test_native_file_panel_goal_path_batch_and_selection_suppression():
+    from grounder.records import Cell, Collection, Element, Page, Row
+    from grounder_tool.server.desktop_file_panel import file_panel_next_call, goal_file_path, is_native_file_panel
+
+    goal = "In VLC, use the graphical Open File panel to open copper-signal.wav from the nested folder ~/bench-scratch/macapps/vlc-open-pause/incoming, let playback start, and then pause it."
+    assert goal_file_path(goal) == "~/bench-scratch/macapps/vlc-open-pause/incoming/copper-signal.wav"
+    assert goal_file_path("open ~/bench-scratch/orbit-facts.txt in TextEdit.") == "~/bench-scratch/orbit-facts.txt"
+    page = Page(
+        "p", "ax://vlc", "vlc", "Open Source", [880, 448], [880, 448],
+        [
+            Element(0, "button", "Open", node_id="ax100", source="ax", enabled=False),
+            Element(1, "button", "Cancel", node_id="ax101", source="ax"),
+        ],
+        collections=[
+            Collection("mac-1", "list", label="sidebar"),
+            Collection("mac-2", "list", rows=[Row("copper-signal.wav@1", cells=[Cell("items", "copper-signal.wav")])]),
+        ],
+    )
+    assert is_native_file_panel(page)
+    batch = file_panel_next_call(page, goal)
+    assert batch is not None
+    assert batch["actions"] == [
+        {"op": "key", "chord": "CMD+SHIFT+G"},
+        {"op": "type", "text": "~/bench-scratch/macapps/vlc-open-pause/incoming/copper-signal.wav", "replace": True, "submit": True},
+    ]
+    assert "ref" not in batch["actions"][1]
+
+    page.collections[1].rows[0].selected = True
+    assert file_panel_next_call(page, goal) is None
+
+
+def test_save_panel_document_folder_derivation():
+    from grounder.records import Cell, Collection, Element, Page, Row
+    from grounder_tool.server.desktop_file_panel import file_panel_next_call, save_panel_document_folder
+
+    goal = "In Preview, use the graphical File > Export dialog to export the open image as a PNG named orbit-copy.png into the same bench scratch folder."
+    page = Page(
+        "p", "ax://preview", "preview", "Export", [880, 448], [880, 448],
+        [
+            Element(0, "button", "Save", node_id="ax100", source="ax"),
+            Element(1, "button", "Cancel", node_id="ax101", source="ax"),
+        ],
+        collections=[
+            Collection("mac-1", "list", label="sidebar"),
+            Collection("mac-2", "list", rows=[Row("macapps@1", cells=[Cell("items", "macapps")])]),
+        ],
+        document="file:///Users/testtt/bench-scratch/macapps/preview-export/orbit-master.png",
+    )
+    assert save_panel_document_folder(page, goal) == "/Users/testtt/bench-scratch/macapps/preview-export"
+    batch = file_panel_next_call(page, goal)
+    assert batch is not None
+    assert batch["actions"][1]["text"] == "/Users/testtt/bench-scratch/macapps/preview-export"
+    assert "same-folder" in batch["reason"]
+
+    # No derivation without same-folder phrasing, without a save/export commit, or for explicit paths.
+    assert save_panel_document_folder(page, "export the image as orbit-copy.png into ~/bench-scratch/macapps/preview-export.") == ""
+    open_page = Page(
+        "p", "ax://vlc", "vlc", "Open", [880, 448], [880, 448],
+        [
+            Element(0, "button", "Open", node_id="ax100", source="ax"),
+            Element(1, "button", "Cancel", node_id="ax101", source="ax"),
+        ],
+        collections=[Collection("mac-1", "list", label="sidebar"), Collection("mac-2", "list")],
+        document="file:///Users/testtt/bench-scratch/macapps/preview-export/orbit-master.png",
+    )
+    assert save_panel_document_folder(open_page, goal) == ""
+    no_doc = Page(
+        "p", "ax://preview", "preview", "Export", [880, 448], [880, 448],
+        [
+            Element(0, "button", "Save", node_id="ax100", source="ax"),
+            Element(1, "button", "Cancel", node_id="ax101", source="ax"),
+        ],
+        collections=[Collection("mac-1", "list", label="sidebar"), Collection("mac-2", "list")],
+    )
+    assert save_panel_document_folder(no_doc, goal) == ""
+    # Explicit goal paths still win over derivation.
+    explicit = "export the image as orbit-copy.png into the same folder ~/bench-scratch/macapps/preview-export/orbit-copy.png"
+    batch2 = file_panel_next_call(page, explicit)
+    assert batch2 is not None and "bench-scratch" in batch2["actions"][1]["text"]
+
+
+def test_save_panel_rename_state_detection():
+    from grounder.records import Cell, Collection, Element, Page, Row
+    from grounder_tool.server.desktop_file_panel import save_panel_rename_state
+
+    def panel(name_value, document):
+        return Page(
+            "p", "ax://textedit", "textedit", "Save As", [880, 448], [880, 448],
+            [
+                Element(0, "button", "Save", node_id="ax100", source="ax"),
+                Element(1, "button", "Cancel", node_id="ax101", source="ax"),
+                Element(2, "textbox", "Name:", node_id="ax102", value=name_value, source="ax"),
+            ],
+            collections=[
+                Collection("mac-1", "list", label="sidebar"),
+                Collection("mac-2", "list", rows=[Row("macapps@1", cells=[Cell("items", "macapps")])]),
+            ],
+            document=document,
+        )
+
+    document = "file:///Users/testtt/bench-scratch/macapps/textedit-plain/cedar-memo.txt"
+    # Extension-changing rename fires.
+    state = save_panel_rename_state(panel("cedar-memo.rtf", document))
+    assert state is not None and state[0].text == "Save"
+    # Stem-changing rename fires.
+    assert save_panel_rename_state(panel("walnut-memo", document)) is not None
+    # Untouched document name does not fire, whether the panel shows the full name or only the stem.
+    assert save_panel_rename_state(panel("cedar-memo.txt", document)) is None
+    assert save_panel_rename_state(panel("cedar-memo", document)) is None
+    # Bare stems never fire even when the panel hides the extension.
+    assert save_panel_rename_state(panel("cedar-memo ", document)) is None
+    # Open panels (no save commit) and missing documents never fire.
+    open_document = ""
+    assert save_panel_rename_state(panel("anything", open_document)) is None
+
+
+def test_desktop_file_panel_receipt_overrides_unactionable_row_readback():
+    from grounder.records import Cell, Collection, Element, Page, Row
+    from grounder_tool.server.receipts import enrich_desktop_act_receipt
+    from grounder_tool.server.refs import SurfaceState, commit_page
+
+    state = SurfaceState("ax-vlc", adapter="ax", kind="desktop.window")
+    page = Page(
+        "p", "ax://vlc", "vlc", "Open Source", [880, 448], [880, 448],
+        [
+            Element(0, "button", "Open", node_id="ax100", source="ax", enabled=False),
+            Element(1, "button", "Cancel", node_id="ax101", source="ax"),
+        ],
+        collections=[
+            Collection("mac-1", "list", label="sidebar"),
+            Collection("mac-2", "list", rows=[Row("copper-signal.wav@1", cells=[Cell("items", "copper-signal.wav")])]),
+        ],
+    )
+    commit_page(state, page)
+    out = enrich_desktop_act_receipt(
+        {},
+        {"status": "settled", "normalized_action": {"op": "click"}, "record_diff": None},
+        state,
+        page,
+        "open copper-signal.wav from ~/bench-scratch/macapps/vlc-open-pause/incoming",
+    )
+    assert out["next_call"]["actions"][0] == {"op": "key", "chord": "CMD+SHIFT+G"}
+    assert out["next_call"]["actions"][1]["text"] == "~/bench-scratch/macapps/vlc-open-pause/incoming/copper-signal.wav"
+
+
+def test_desktop_open_receipt_lists_other_running_apps():
+    def fake_windows(**kwargs):
+        return {"windows": [{"title": "scratch", "subrole": "AXStandardWindow", "focused": True, "main": True}]}
+
+    adapter = AXAdapter(
+        opener=lambda app: None,
+        dumper=lambda **kwargs: fixture_page(),
+        action_runner=lambda **kwargs: {"ok": True},
+        window_lister=fake_windows,
+        app_lister=lambda: [
+            {"app": "Stickies", "windows": ["Brass comets tick behind the violet curtain."]},
+            {"app": "Notes", "windows": ["All on My Mac"]},
+        ],
+        open_timeout=0.1,
+    )
+    core = GrounderCore(adapter)
+    out = core.open("Notes", detail="compact")
+    assert "error" not in out, out
+    apps = out["data"].get("apps")
+    assert apps is not None, out["data"].keys()
+    assert [entry["app"] for entry in apps] == ["Stickies", "Notes"]
+    assert apps[0]["target"] == "Stickies"
+    assert apps[0]["windows"] == ["Brass comets tick behind the violet curtain."]
+    core.close()
+
+
+def test_desktop_apps_cache_and_error_fallback():
+    calls = []
+
+    def lister():
+        calls.append(1)
+        if len(calls) > 1:
+            raise RuntimeError("enumeration failed")
+        return [{"app": "Stickies", "windows": ["note"]}]
+
+    adapter = AXAdapter(
+        opener=lambda app: None,
+        dumper=lambda **kwargs: fixture_page(),
+        app_lister=lister,
+        open_timeout=0.1,
+    )
+    first = adapter.desktop_apps()
+    assert first == [{"app": "Stickies", "target": "Stickies", "windows": ["note"]}]
+    # Within the TTL the cached copy is served without re-calling the lister.
+    assert adapter.desktop_apps() == first
+    assert len(calls) == 1
+    # After the TTL a failing enumeration falls back to the last good cache rather than erroring.
+    adapter._desktop_apps_cache = (adapter._desktop_apps_cache[0] - 10.0, adapter._desktop_apps_cache[1])
+    assert adapter.desktop_apps() == first
+    core = GrounderCore(adapter)
+    core.close()
+
+
+def test_desktop_apps_empty_for_fixture_without_lister():
+    adapter = AXAdapter(
+        opener=lambda app: None,
+        dumper=lambda **kwargs: fixture_page(),
+        open_timeout=0.1,
+    )
+    # A fixture adapter must never enumerate real host applications.
+    assert adapter.desktop_apps() == []
+    core = GrounderCore(adapter)
+    core.close()
+
+
+def test_list_running_gui_apps_parses_system_events_output(monkeypatch):
+    from grounder_tool.server import ax as ax_module
+
+    sample = ("Contacts\x1e\x1fContacts\x1dMaps\x1e\x1fMaps\x1d"
+              "Notes\x1e\x1fAll on My Mac – 39 notes\x1d"
+              "Stickies\x1e\x1fBrass comets tick behind the violet curtain.\x1d"
+              "Finder\x1e\x1d")
+
+    class FakeProc:
+        returncode = 0
+        stdout = sample
+        stderr = ""
+
+    monkeypatch.setattr(ax_module.subprocess, "run", lambda *args, **kwargs: FakeProc())
+    apps = ax_module.list_running_gui_apps()
+    assert [entry["app"] for entry in apps] == ["Contacts", "Maps", "Notes", "Stickies", "Finder"]
+    assert apps[2]["windows"] == ["All on My Mac – 39 notes"]
+    assert apps[3]["windows"] == ["Brass comets tick behind the violet curtain."]
+    assert apps[4]["windows"] == []
+
+
+def test_list_running_gui_apps_fails_soft(monkeypatch):
+    from grounder_tool.server import ax as ax_module
+
+    class FakeProc:
+        returncode = 1
+        stdout = ""
+        stderr = "not authorized"
+
+    monkeypatch.setattr(ax_module.subprocess, "run", lambda *args, **kwargs: FakeProc())
+    assert ax_module.list_running_gui_apps() == []

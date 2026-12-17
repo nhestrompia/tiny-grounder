@@ -198,15 +198,34 @@ def check_revision(state: SurfaceState, revision: int, recovery: Callable[[], di
         )
 
 
+VALUE_VISIBLE_ROLES = {"textbox", "searchbox", "combobox", "spinbutton"}
+
+
 def same_element_identity(stale: Element, current: Element) -> bool:
     """Strict visible-entity identity used before a stale ref may be rebound.
 
     Dynamic state (checked/selected/value/expanded) is deliberately excluded: it is the result of interaction.
-    Identity is the stable entity description — role, label, semantic context, tag and route. A group label is
+    Identity is the stable entity description — role, label, semantic context, tag and route. In editable
+    controls the visible text is often the value itself, so context/tag identity must survive a successful edit;
+    ambiguous same-context editables still fail closed because they produce multiple matches. A group label is
     enforced whenever either extraction exposes one, which separates same-labelled size/color/radio options.
     """
-    if (stale.role, stale.text, stale.context, stale.tag, stale.href) != (current.role, current.text, current.context, current.tag, current.href):
+    if (stale.role, stale.context, stale.tag, stale.href) != (current.role, current.context, current.tag, current.href):
         return False
+    if stale.role not in VALUE_VISIBLE_ROLES and stale.text != current.text:
+        return False
+    if stale.role in VALUE_VISIBLE_ROLES and stale.text and current.text:
+        # Editable text is excluded from strict identity because interaction changes it, but the kind of
+        # content is still identity evidence: a one-line filename field never rebinds to a multi-line
+        # document body. Without this guard a dead save-panel ref can rebind into the document editor and
+        # a replace-type rewrites the whole document instead of failing stale.
+        stale_lines = "\n" in stale.text or "\r" in stale.text
+        current_lines = "\n" in current.text or "\r" in current.text
+        if stale_lines != current_lines:
+            return False
+        shorter, longer = sorted((len(stale.text), len(current.text)))
+        if shorter < 40 and longer > max(120, shorter * 4):
+            return False
     if stale.group or current.group:
         return stale.group == current.group
     return True
@@ -351,9 +370,24 @@ def validate_ref(
         # Batch steps must never rebind to a lookalike: exactly one identity match at the original node id,
         # with stable row membership when the control belongs to a collection row.
         matches = identity_candidates(state.page, stale)
+        if len(matches) != 1 and isinstance(adapter, DesktopAdapter) and state.page is not None:
+            # Native sibling/context text often includes the very display value that the previous click
+            # changed (Calculator is the clearest case). The same traversal node with the same role,
+            # label, tag and group is still one visible control; do not force a screenshot/re-snapshot
+            # merely because surrounding state text updated.
+            matches = [
+                element for element in state.page.elements
+                if element.node_id == node
+                and (element.role, element.text, element.tag, element.href) == (stale.role, stale.text, stale.tag, stale.href)
+                and not ((stale.group or element.group) and stale.group != element.group)
+            ]
         if len(matches) == 1:
             fresh_metadata = identity_metadata(state.page, matches[0])
-            strict_ok = matches[0].node_id == node and _strict_row_identity_match(metadata.get("row"), fresh_metadata.get("row"))
+            # Native AX node ids are traversal positions and commonly shift when one display row is
+            # inserted. Exact unique visible identity is stronger than that positional shell on desktop;
+            # DOM/web refs keep the stricter original-node requirement.
+            node_matches = matches[0].node_id == node or isinstance(adapter, DesktopAdapter)
+            strict_ok = node_matches and _strict_row_identity_match(metadata.get("row"), fresh_metadata.get("row"))
         else:
             strict_ok = False
         if not strict_ok:

@@ -9,15 +9,17 @@ from grounder_tool.server.errors import ServerError
 # Canonical public operations. `fill` is the batch form operation; a single-field fill/input alias is
 # rewritten to `type` before validation. `hover` is public only where the adapter declares it.
 ACTION_KEYS = {
-    "click", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
-    "key", "back", "scroll", "click_at", "hover",
+    "click", "context_menu", "adjust", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
+    "key", "back", "scroll", "click_at", "drag", "hover",
 }
-REF_ACTION_KEYS = {"click", "type", "select_option", "set_checked", "select", "expand", "hover"}
+REF_ACTION_KEYS = {"click", "context_menu", "adjust", "type", "select_option", "set_checked", "select", "expand", "hover"}
 ALIAS_OPERATION_KEYS = {"input", "press"}
 
 # The public discriminated union. Host-only safety modifiers are explicit rather than invisible pass-throughs.
 ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "click": {"ref": (str,)},
+    "context_menu": {"ref": (str,)},
+    "adjust": {"ref": (str,), "amount": (int,)},
     "type": {"ref": (str,), "text": (str,)},
     "fill": {"fields": (list,)},
     "select_option": {"ref": (str,), "values": (list,)},
@@ -30,13 +32,14 @@ ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "back": {},
     "scroll": {},
     "click_at": {"x": (int, float), "y": (int, float)},
+    "drag": {"x": (int, float), "y": (int, float), "to_x": (int, float), "to_y": (int, float)},
     "hover": {"ref": (str,)},
 }
 
 ACTION_OPTIONAL_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "type": {"replace": (bool,), "submit": (bool,)},
     "focus": {"ref": (str,)},
-    "key": {"ref": (str,)},
+    "key": {"ref": (str,), "amount": (int,)},
     "scroll": {"ref": (str,), "direction": (str,), "pages": (int, float)},
     "click_at": {},
 }
@@ -49,6 +52,8 @@ HOST_SAFETY_KEYS: dict[str, tuple[type, ...]] = {
 
 ACTION_EXAMPLES = {
     "click": '{"type":"click","ref":"<ref>"}',
+    "context_menu": '{"type":"context_menu","ref":"<ref>"}',
+    "adjust": '{"type":"adjust","ref":"<ref>","amount":5}',
     "type": '{"type":"type","ref":"<ref>","text":"text","replace":true}',
     "fill": '{"type":"fill","fields":[{"name":"From","value":"01/01/2024"},{"ref":"<ref>","text":"text"}]}',
     "select_option": '{"type":"select_option","ref":"<ref>","values":["value"]}',
@@ -57,10 +62,11 @@ ACTION_EXAMPLES = {
     "expand": '{"type":"expand","ref":"<ref>","expanded":true}',
     "menu": '{"type":"menu","path":["File","Save"]}',
     "focus": '{"type":"focus","ref":"<ref>"} or {"type":"focus"}',
-    "key": '{"type":"key","chord":"ENTER"} or {"type":"key","ref":"<ref>","chord":"ENTER"}',
+    "key": '{"type":"key","chord":"ENTER"} or {"type":"key","chord":"LEFT","amount":27}',
     "back": '{"type":"back"}',
     "scroll": '{"type":"scroll","direction":"down","pages":1} or {"type":"scroll","ref":"<ref>","direction":"down","pages":1}',
     "click_at": '{"type":"click_at","x":100,"y":200}',
+    "drag": '{"type":"drag","x":100,"y":200,"to_x":180,"to_y":260}',
     "hover": '{"type":"hover","ref":"<ref>"}',
 }
 
@@ -218,7 +224,7 @@ def _normalise_aliases(out: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _validate_typed_fields(out: dict[str, Any]) -> None:
+def _validate_typed_fields(out: dict[str, Any], allow_focused_type: bool = False) -> None:
     op = out["op"]
     required = ACTION_SCHEMA[op]
     optional = ACTION_OPTIONAL_SCHEMA.get(op, {})
@@ -229,6 +235,8 @@ def _validate_typed_fields(out: dict[str, Any]) -> None:
         raise _invalid(f"unexpected key action.{key} for operation {op!r}", op)
     for key, types in required.items():
         if key not in out:
+            if allow_focused_type and op == "type" and key == "ref":
+                continue
             raise _invalid(f"missing required field action.{key} ({_type_name(types)})", op)
     for key, types in {**required, **optional, **HOST_SAFETY_KEYS}.items():
         if key not in out:
@@ -262,12 +270,15 @@ def _validate_fill_fields(out: dict[str, Any]) -> None:
             raise _invalid(f"unexpected key action.fields[{index}].{unexpected[0]}", "fill")
 
 
-def _validate_semantics(out: dict[str, Any]) -> None:
+def _validate_semantics(out: dict[str, Any], allow_focused_type: bool = False) -> None:
     op = out["op"]
     if op in REF_ACTION_KEYS and not str(out.get("ref") or "").strip():
-        raise _invalid(f"field action.ref must be a non-empty reference for {op}", op)
+        if not (allow_focused_type and op == "type" and "ref" not in out):
+            raise _invalid(f"field action.ref must be a non-empty reference for {op}", op)
     if op in {"focus", "key"} and "ref" in out and not str(out.get("ref") or "").strip():
         raise _invalid("field action.ref must be a non-empty reference", op)
+    if op == "key" and "amount" in out and (not isinstance(out.get("amount"), int) or isinstance(out.get("amount"), bool) or not 1 <= out["amount"] <= 100):
+        raise _invalid("field action.amount must be an integer between 1 and 100", op)
     if op == "select_option":
         values = out.get("values")
         if not values or not all(isinstance(item, str) and item for item in values):
@@ -291,8 +302,9 @@ def _validate_semantics(out: dict[str, Any]) -> None:
         if isinstance(pages, bool) or not isinstance(pages, (int, float)) or float(pages) <= 0:
             raise _invalid("field action.pages must be a positive number", op)
         out["direction"] = direction
-    if op == "click_at":
-        for key in ("x", "y"):
+    if op in {"click_at", "drag"}:
+        keys = ("x", "y") if op == "click_at" else ("x", "y", "to_x", "to_y")
+        for key in keys:
             if isinstance(out.get(key), bool) or not isinstance(out.get(key), (int, float)):
                 raise _invalid(f"field action.{key} must be a number", op)
 
@@ -308,7 +320,7 @@ def action_alternatives(op: str, state: dict[str, Any] | None = None) -> list[di
         return [{"op": "click", "ref": "<same ref>", "then": "type into the focused editable control"}]
     return [{"op": "snapshot", "why": "inspect fresh target identity and non-default operation hints before choosing a different control"}]
 
-def normalise_action(action: dict[str, Any]) -> dict[str, Any]:
+def normalise_action(action: dict[str, Any], *, allow_focused_type: bool = False) -> dict[str, Any]:
     """Return the canonical typed action or reject it before any dispatch can occur.
 
     Validation is fail-closed: unknown operations, missing required fields and unexpected keys all produce a
@@ -319,6 +331,6 @@ def normalise_action(action: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(action, dict):
         raise ServerError("invalid_argument", "action must be a tagged object")
     out = _normalise_aliases(_compatibility_normalise(action))
-    _validate_typed_fields(out)
-    _validate_semantics(out)
+    _validate_typed_fields(out, allow_focused_type=allow_focused_type)
+    _validate_semantics(out, allow_focused_type=allow_focused_type)
     return out
