@@ -768,3 +768,64 @@ two universally-failed tasks: `v6-libreoffice-writer-note` and `v6-vlc-two-prefs
 `v6-notepad-copy-token` note: tiny-grounder is the only arm that ever passed it (1/3), but at brutal cost — the passing rep and both failures burn 45+ calls/$0.02+ in open-file-dialog flailing, same failure shape first seen in dev-r13 (111 s/52 calls, file content mismatch): the save/open common dialog is a hollow UIA tree with virtualized, non-searchable rows, and no arm has a good primitive for it. Honest verdict: tiny is least-bad here, not good.
 
 **quota-rerun disclosure.** The matrix first "completed" at 300/300 records, but 242 of them were corrupt: the Claude weekly API quota had been exhausted mid-run, agents recorded zero input tokens and zero tool calls (or weekly-limit error text with partial counters) in 1.7 s, and the harness wrote every one as `valid=True`. Only 58 genuine attempts — all in repeat 0 — survived. Bookkeeping fix `6471aff` (symmetric across arms; no task, prompt, checker or tool code touched): `quota_exhausted()` marks any record with usage/weekly/rate/quota-limit error text, or zero input tokens AND zero tool calls, as `valid=False` with reason `quota_exhausted`, and the matrix aborts non-zero on the first such record instead of manufacturing invalid cells for the rest of the schedule. The 242 corrupt originals with their agent/server sidecar logs are preserved in `runs/windows/heldout-v6-matrix/logs/invalid-original/`. All 242 invalid cells were then rerun with the frozen harness `b67f2ba` plus the bookkeeping fix after the quota reset. The final 300/300 were verified quota-free: no limit-text records, no zero-token-zero-call records. Two records — agent-desktop/taskmgr-end-worker rep 1 (300.5 s, 49 calls) and tiny-grounder/eventviewer-event-id rep 1 (420.6 s, 35 calls) — have no API token counts because the agent CLI hit the harness timeout without emitting a result event ("no result event"); both are counted as genuine timeout failures, which is what they are.
+
+## v7 held-out matrix — PARTIAL, stopped by the user at 202/300, suite BURNED
+
+The user stopped the v7 matrix mid-run to go straight to fixes: the partial result already showed
+the gate gap. Coverage at stop: repeats 0+1 complete for all five arms (40-41 records each),
+repeat 2 barely started (2 records). All 202 records are valid (zero limit-text, zero
+zero-token records; verified). Because the suite was seen while tuning, **v7 is burned — it can
+never be a final result.** Numbers below are the honest partial read, not a measurement.
+
+### Per-arm results (partial, attempt level — repeats 0+1 dominate)
+
+| arm | attempt pass | wall median | cost median | timeouts |
+|---|---|---|---|---|
+| agent-desktop | 22/41 | 39.5 s | $0.0138 | 1 |
+| cua-driver | 34/40 | 27.2 s | $0.0136 | 0 |
+| terminator | 28/40 | 65.7 s | $0.0203 | 0 |
+| tiny-grounder | 33/40 | 30.1 s | $0.0077 | 0 |
+| windows-mcp | 36/41 | 27.9 s | $0.0054 | 0 |
+
+### 25% gate vs best competitor — NOT MET (partial)
+
+| metric | best competitor | tiny-grounder | required | verdict |
+|---|---|---|---|---|
+| pass | 36/41 (windows-mcp) | 33/40 | ahead | **FAIL** |
+| wall | 27.2 s (cua-driver) | 30.1 s | ≤ 20.4 s | **FAIL** |
+| cost | $0.0054 (windows-mcp) | $0.0077 | ≤ $0.0041 | **FAIL** |
+
+### Per-task pass matrix (reps passed /2 for all but 2 cells — repeat 2 never ran)
+
+| task | agent-desktop | cua-driver | terminator | tiny-grounder | windows-mcp |
+|---|---|---|---|---|---|
+| v7-7zip-create-archive | 2 | 2 | 1 | 2 | 2 |
+| v7-calc-scientific-note | 0 | 0 | 1 | 0 | 0 |
+| v7-clock-add-alarm | 1 | 0 | 1 | 1 | 1 |
+| v7-control-panel-programs | 2 | 2 | 2 | 2 | 2 |
+| v7-edge-add-favorite | 2 | 2 | 1 | 2 | 2 |
+| v7-eventviewer-event-source | 2 | 1 | 2 | 2 | 2 |
+| v7-explorer-copy-rename-combo | 0 | 2 | 0 | 2 | 3 |
+| v7-explorer-create-structure | 0 | 2 | 0 | 2 | 2 |
+| v7-explorer-move-out-nested | 2 | 2 | 2 | 2 | 2 |
+| v7-libreoffice-writer-saveas | 2 | 1 | 2 | 1 | 1 |
+| v7-notepad-delete-expired | 2 | 2 | 1 | 2 | 1 |
+| v7-notepad-prepend-line | 0 | 2 | 1 | 2 | 2 |
+| v7-notepadpp-append-save | 2 | 2 | 2 | 2 | 2 |
+| v7-paint-save-png | 0 | 2 | 2 | 1 | 2 |
+| v7-regedit-delete-value | 0 | 2 | 2 | 2 | 2 |
+| v7-services-start-w32time | 1 | 2 | 2 | 2 | 2 |
+| v7-taskmgr-memory-page | 1 | 2 | 2 | 2 | 2 |
+| v7-terminal-color-scheme | 2 | 2 | 0 | 1 | 2 |
+| v7-vlc-video-title-pref | 0 | 2 | 2 | 1 | 2 |
+| v7-vscode-font-size | 1 | 2 | 2 | 2 | 2 |
+
+honest read: at frozen `ea6cb03` (pre-round-8), tiny-grounder is close on pass but pays ~40% more
+per attempt than windows-mcp in cost and is slightly slower on wall — the per-turn token mass gap
+quantified in dev-r15 is the whole story, and it is what round 8 (compact desktop refs, example
+dedupe, post_state dedupe, extended coercion) attacks. `v7-explorer-copy-rename-combo` and
+`v7-explorer-create-structure` are the visible pass-gap tasks (tiny 2/2+/2 vs wmcp 3/2 with
+agent-desktop/terminator at 0 — a genuinely discriminating composite); `v7-calc-scientific-note`
+is near-universally failed (only terminator ever passed, 1 rep). tiny's settings-family tasks
+(`terminal-color-scheme`, `vlc-video-title-pref`, `paint-save-png`, `libreoffice-writer-saveas`)
+are its clearest pass losses vs cua-driver/windows-mcp.
