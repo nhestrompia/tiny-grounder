@@ -1118,6 +1118,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             "The target is not a real toggle — re-target (a genuine checkbox/radio control), or use click and verify the readback."
         )
 
+    @staticmethod
     def _action_readback(adapter: SurfaceAdapter, state: SurfaceState, node: str | None, page: Page, surface_closed: bool) -> dict[str, Any]:
         readback: dict[str, Any] = {}
         if node and not surface_closed:

@@ -60,3 +60,12 @@ def test_post_state_controls_skip_treeitem_phantoms():
     labels = [entry["label"] for entry in post.get("controls") or []]
     assert "Show playlist tree" in labels
     assert "Interface" not in labels
+
+
+def test_action_readback_callable_through_instance():
+    # regression: _action_readback was defined without self/@staticmethod, so every desktop act
+    # receipt raised TypeError (arity mismatch) and the whole receipt collapsed to internal_error
+    from grounder_tool.server.core import GrounderCore
+    core = GrounderCore.__new__(GrounderCore)
+    out = core._action_readback(None, None, None, None, True)
+    assert out == {}

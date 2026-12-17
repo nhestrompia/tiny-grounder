@@ -1210,6 +1210,24 @@ def check_service_status(task: dict[str, Any]) -> dict[str, Any]:
     return emit(ok, "service state matched" if ok else "service state mismatch", wanted=wanted, running=running)
 
 
+def check_service_state_answer(task: dict[str, Any], answer: str) -> dict[str, Any]:
+    """Answer check against the service state at check time rather than a frozen expectation.
+
+    Trigger-started services (wuauserv above all) self-revive on a live VM, so a static
+    `expected` goes stale between authoring and measurement and marks truthful answers wrong.
+    """
+    service = str(task.get("service", "wuauserv"))
+    try:
+        out = subprocess.run(["sc.exe", "query", service], capture_output=True, text=True, timeout=8)
+    except Exception as exc:
+        return emit(False, f"service query failed: {exc}")
+    text = (out.stdout or "") + (out.stderr or "")
+    mstate = re.search(r"STATE\s+:\s+(\d)", text)
+    actual = "running" if mstate and mstate.group(1) == "4" else "stopped"
+    got = normalize_answer(answer)
+    return emit(got == actual, "answer matched" if got == actual else "answer mismatch", wanted=actual, got=got)
+
+
 def check_answer_value(task: dict[str, Any], answer: str) -> dict[str, Any]:
     got = normalize_answer(answer)
     wanted = normalize_answer(str(task["expected"]))
@@ -1311,6 +1329,8 @@ def check_task(task: dict[str, Any], answer: str) -> dict[str, Any]:
             return check_clock(task)
         if checker in {"answer_value", "eventviewer_answer"}:
             return check_answer_value(task, answer)
+        if checker == "service_state_answer":
+            return check_service_state_answer(task, answer)
         if checker == "service_status":
             return check_service_status(task)
         if checker == "files_present":

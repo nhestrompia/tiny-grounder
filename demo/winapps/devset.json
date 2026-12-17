@@ -513,7 +513,7 @@
     "column reading"
    ],
    "goal": "The Services management console is open. Determine whether the Windows Update service is running or stopped, and report exactly one word: running or stopped.",
-   "checker": "answer_value",
+   "checker": "service_state_answer",
    "timeout_seconds": 300,
    "max_calls": 50,
    "available": true,
@@ -522,7 +522,8 @@
    "expected": "stopped",
    "n": 19,
    "split": "dev",
-   "held_out": false
+   "held_out": false,
+   "service": "wuauserv"
   },
   {
    "id": "dev-regedit-create-dword",
