@@ -837,6 +837,7 @@ def test_desktop_strict_ref_rebinds_exact_identity_after_positional_renumbering(
 
 
 def test_ax_open_uses_native_activation_without_osascript(monkeypatch):
+    monkeypatch.setattr("grounder_tool.server.ax.sys.platform", "darwin")
     calls = []
 
     def fake_run(target, **kwargs):
@@ -854,6 +855,7 @@ def test_ax_open_uses_native_activation_without_osascript(monkeypatch):
 
 
 def test_ax_open_launches_only_when_process_is_missing(monkeypatch):
+    monkeypatch.setattr("grounder_tool.server.ax.sys.platform", "darwin")
     launched = []
 
     def missing(self, target, **kwargs):

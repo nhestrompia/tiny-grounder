@@ -7,6 +7,7 @@ import plistlib
 import re
 import shutil
 import sqlite3
+import sys
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -1047,6 +1048,7 @@ def test_vscode_font_size_waits_for_settings_file(tmp_path) -> None:
     assert remote.vscode_editor_font_size_after_write(path, 18, timeout=0.05) == 18
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="reads RTF through macOS textutil")
 def test_stickies_clean_verification_ignores_only_blank_autocreated_notes(tmp_path, monkeypatch) -> None:
     root = tmp_path / "Library/Containers/com.apple.Stickies/Data/Library/Stickies"
     blank = root / "blank.rtfd"
