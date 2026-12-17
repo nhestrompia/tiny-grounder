@@ -48,3 +48,32 @@ Controlled A/B probe against the live admin orders grid, same call sequence, cur
 
 - Heldout median wall rose 26.9s -> 31.7s while median cost fell $0.0055 -> $0.0050. The wall shift is consistent with #20's deliberate blank-page settle (median settle 2.34s -> 2.52s per attempt in compare) and #23's deeper traverse behavior (agents scanning more completely); both are main's own intentional changes, present in current main, not merge artifacts. Compare-set wall actually improved (22.4s -> 20.6s).
 - Everything ran headless in benchmark-owned Chromium. No host Chrome, no visible windows, no VM contact, no session MCP tools.
+
+## Confirmation re-run (same day, head b87da4e)
+
+wa-148, wa-332, wa-336, wa-109 x3 rounds each (12 attempts, same harness/headless rules, official scorer):
+
+| task | result | rounds |
+|---|---|---|
+| wa-332 | **3/3 pass** | r1:1 r2:1 r3:1 |
+| wa-336 | **3/3 pass** | r1:1 r2:1 r3:1 |
+| wa-109 | **2/3 pass** | r1:1 r2:1 r3:0 |
+| wa-148 | **0/3 pass** | r1:0 r2:0 r3:0 |
+
+wa-332/wa-336/wa-109 meet the 2-of-3 bar — the guard2 heldout flips on those tasks are confirmed single-shot variance. wa-148 does not; investigation below.
+
+### wa-148 root cause: model-side answer truncation on byte-identical input — not a tool regression
+
+Task: "Get the color of the picture frame I bought Sep 2022." The webarena-verified v1.2.3 dataset (what the official scorer evaluates) expects `retrieved_data: ["Mist 16*24"]` — the full option string exactly as it appears in Magento's Color column (revision 2 of the verified task corrected the upstream legacy gold "Mist" to the full configuration string).
+
+Evidence chain:
+
+1. Every post-merge attempt (guard2 heldout + 3 confirmation rounds = 4/4) answered `"Mist"`; guard1 answered `"Mist 16*24"` and passed. The scorer behavior is consistent: exact full-string match required.
+2. The agent-visible tool output is the same in both eras: transcript comparison shows the identical `Items Ordered` row data `["...Size16\"x24\" Color Mist 16*24","Mist 16*24",...]` in both the passing (guard1) and failing (confirm) runs. The full string is present in the model's input in every era.
+3. Controlled A/B probe on the exact task page (`/sales/order/view/order_id/175/`), current origin/main server vs merged-head server, same call sequence: **`read_rows` byte-identical modulo revision counters** (1,651 chars), both containing the full `"Mist 16*24"` value.
+4. The snapshot probe showed a one-node numbering offset in an elided header region (n9 vs n10 on the first menu item). Proven environmental: re-probing the SAME binary (maincurrent) produced n9 on the second run — identical to branch — after producing n10 on the first. Session-dependent transient header node (cart/welcome region), not a serialization difference. Structure otherwise identical (same omitted counts: navigation 322, other_controls 18, collections 4, fields 14).
+5. Zero tool errors in all wa-148 attempts, all eras.
+
+Conclusion: the merged head emits byte-identical output to current main on this task's data path; the failure is claude-haiku-5-5's current tendency to truncate the option string to just the color word when answering — input-identical model variance, not a merge regression. Because output is byte-identical to current main, current main would produce the same answer distribution on this task. Note the published 27/33 baseline predates #20/#23; current main has never itself been measured on heldout33, so the byte-identity proof is the operative apples-to-apples comparison.
+
+All WebArena runs stopped after the 12 confirmation attempts as instructed (no active harness processes; remaining tiny-grounder processes on the host are the T3 session's own MCP server and the Windows agent's slice runner, neither touched).
