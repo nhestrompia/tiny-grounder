@@ -49,7 +49,7 @@ from grounder_tool.server.snapshot import DEFAULT_SNAPSHOT_BUDGET, collection_ro
 # Larger default projection for native desktop windows; see GrounderCore.snapshot. Native windows pack
 # more actionable controls into one screen than a web page fold. The budget is a cap, not a target:
 # sparse windows stay small while dense windows avoid losing ordinary controls behind truncation.
-DEFAULT_DESKTOP_SNAPSHOT_BUDGET = 1200
+DEFAULT_DESKTOP_SNAPSHOT_BUDGET = 2400
 from grounder_tool.server.sql_collection import resolve_sql_collection
 from grounder_tool.server.sql_translate import needs_sql_translation, translate_plan_to_sql
 from grounder_tool.server.static_population import DEFAULT_POPULATION_TIME_BUDGET_SECONDS

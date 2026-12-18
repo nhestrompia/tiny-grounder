@@ -27,7 +27,7 @@ from grounder_tool.server.snapshot import collection_row_previews, compact_post_
 from grounder_tool.server.snapshot_first import SnapshotOperationsMixin
 from grounder_tool.server.population_cache import StaticPopulationCache
 from grounder_tool.server.query_api import QueryOperationsMixin
-from grounder_tool.server.receipts import compact_desktop_batch_receipt, compact_desktop_error, desktop_inline_detail_actions, receipt_headers
+from grounder_tool.server.receipts import compact_desktop_batch_receipt, compact_desktop_error, desktop_inline_detail_actions, desktop_state_changes, receipt_headers
 from grounder_tool.server.semantic import canonical_label, navigation_edges, semantic_collection_names
 from grounder_tool.server.diff import diff_pages
 from grounder_tool.server.done_check import (
@@ -2130,6 +2130,14 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                         "page_replaced": final_diff.get("page_replaced"),
                     }
                     state.last_diff_entries = final_diff.get("entries")
+                    if state.adapter == "uia":
+                        # uia keeps the r24-measured shape overall, but state_changes is additive
+                        # evidence the receipt otherwise never states: what a display now reads, what
+                        # a toggle flipped to. Without it agents re-find or re-snapshot state the diff
+                        # already knows — the verification-distrust turn sink. Nothing is dropped.
+                        changes = desktop_state_changes(state, last_committed, {"entries": final_diff.get("entries") or []})
+                        if changes:
+                            data["state_changes"] = changes
             # The batch end-state summary single actions already carry: without it agents verify
             # every batch with a screenshot, and a screenshot costs a full model turn plus permanent
             # image tokens in the growing conversation.

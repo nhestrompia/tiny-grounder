@@ -646,7 +646,7 @@ def test_desktop_compact_batch_receipt_is_small_current_and_actionable():
 def test_desktop_snapshot_default_budget_is_larger_and_explicit_budget_wins():
     core, adapter, surface, state, dumps, calls = _cached_ax_core()
 
-    assert core.snapshot(surface)["data"]["budget"]["requested"] == 1200
+    assert core.snapshot(surface)["data"]["budget"]["requested"] == 2400
     assert core.snapshot(surface, budget=300)["data"]["budget"]["requested"] == 300
     core.close()
 

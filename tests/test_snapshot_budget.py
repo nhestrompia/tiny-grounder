@@ -528,7 +528,7 @@ def test_desktop_snapshot_default_budget_is_larger_and_explicit_budget_wins() ->
             pass
 
     core = GrounderCore([FakeDesktop()])
-    assert core.snapshot("uia-1")["data"]["budget"]["requested"] == 1200
+    assert core.snapshot("uia-1")["data"]["budget"]["requested"] == 2400
     assert core.snapshot("uia-1", budget=300)["data"]["budget"]["requested"] == 300
 def test_desktop_snapshot_drops_overlapping_navigation_child_duplicates() -> None:
     backing = Element(
