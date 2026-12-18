@@ -680,9 +680,17 @@ def build_mcp(
     desktop_adapters = [adapter for adapter in core.adapters.values() if isinstance(adapter, DesktopAdapter)]
     if any(getattr(adapter, "capabilities", {}).get("screenshot") for adapter in core.adapters.values()):
         screenshot_tool_description = screenshot_description
+        screenshot_fn = screenshot
         if all_desktop and screenshot_description is SCREENSHOT_DESCRIPTION:
             screenshot_tool_description = DESKTOP_SCREENSHOT_DESCRIPTION + " Keep max_side small: 400-500 px is enough for layout orientation and costs a fraction of full resolution."
-        tools.append((screenshot, "screenshot", screenshot_tool_description))
+            # Image tokens scale with pixels ((w*h)/750), so the 1024px default costs ~2.5x a 640px
+            # capture on every re-read of every later turn, while click_at stays exact at any size —
+            # coordinates are resolution-independent frame math server-side. Desktop agents use
+            # screenshots for orientation, never for pixel-perfect reading, so the desktop default
+            # is smaller; passing max_side explicitly still overrides.
+            def screenshot_fn(surface: str | None = None, ref: str | None = None, max_side: int = 640):  # type: ignore[misc]
+                return screenshot(surface, ref, max_side)
+        tools.append((screenshot_fn, "screenshot", screenshot_tool_description))
     if any(adapter.capabilities.get("ocr") for adapter in desktop_adapters):
         tools.append((ocr, "ocr", "Read desktop text lines with native OCR. Boxes/centers use click_at screen-point coordinates; full-window reads carry the same policy-gated coordinate authority. Example: ocr(ref='ax-app:r2:n5')"))
     if context_enabled:
