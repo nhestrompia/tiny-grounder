@@ -328,6 +328,29 @@ def _popup_window_class(name: str) -> bool:
     return name == "#32768" or "QWindowMenu" in name or "QWindowPopup" in name or "QPopupMenu" in name
 
 
+def _window_combo_values(window: Any) -> dict[str, str]:
+    """label -> displayed value for every combobox in the window; cheap UIA reads used to verify
+    that a popup option select actually committed somewhere."""
+    values: dict[str, str] = {}
+    try:
+        for combo in window.descendants(control_type="ComboBox"):
+            try:
+                label = str(combo.window_text() or getattr(combo.element_info, "name", "") or "")
+            except Exception:
+                label = ""
+            try:
+                value = str(combo.iface_value.CurrentValue or "")
+            except Exception:
+                try:
+                    value = str(combo.window_text() or "")
+                except Exception:
+                    value = ""
+            values[label or f"combo-{len(values)}"] = value
+    except Exception:
+        pass
+    return values
+
+
 def _control_lives_in_popup(control: Any) -> bool:
     """Whether the control's top-level window is a menu/combo popup.
 
@@ -1465,6 +1488,35 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             row_like = str(control.element_info.control_type or "").casefold() in {"listitem", "dataitem", "treeitem"} and "tab" not in str(getattr(control.element_info, "class_name", "") or "").casefold()
         except Exception:
             row_like = False
+        # Combo popup options are the fragile case: Qt above all can show the selection in the list
+        # while the combo's own value never updates, and the discard is invisible until the task
+        # checker fails. Verify honestly — snapshot every combo value in the window before the
+        # dispatch, re-read after, and say exactly what committed.
+        popup_option = _control_lives_in_popup(control)
+        combos_before = _window_combo_values(window) if popup_option else {}
+
+        def _with_combo_verification(outcome: dict[str, Any]) -> dict[str, Any]:
+            if not popup_option:
+                return outcome
+            try:
+                time.sleep(0.2)
+                after = _window_combo_values(window)
+                changed = {label: value for label, value in after.items() if combos_before.get(label) != value}
+                if changed:
+                    label, value = next(iter(changed.items()))
+                    return {**outcome, "verified": True, "verification": f"combo {label!r} now reads {value!r}"}
+                selected_text = ""
+                try:
+                    selected_text = str(control.window_text() or getattr(control.element_info, "name", "") or "")
+                except Exception:
+                    pass
+                if selected_text and any(value.strip().casefold() == selected_text.strip().casefold() for value in after.values()):
+                    label = next(lbl for lbl, value in after.items() if value.strip().casefold() == selected_text.strip().casefold())
+                    return {**outcome, "verified": True, "verification": f"combo {label!r} reads {selected_text!r}"}
+                return {**outcome, "unverified": "no combobox value changed; the selection likely did not commit — try select_option on the combo itself or arrow keys + ENTER"}
+            except Exception:
+                return outcome
+
         input_first = _input_click_control(control, window, additive=additive)
         if input_first is not None:
             # Combo/dropdown popups commit on Enter, not merely on selection: a click that leaves the
@@ -1473,7 +1525,7 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             # continue-playback was the measured case: the value only reached vlcrc when VLC happened
             # to exit with the popup state still in memory. If any popup is still open right after the
             # click, commit it explicitly.
-            if _control_lives_in_popup(control):
+            if popup_option:
                 try:
                     time.sleep(0.15)
                     from grounder.extract.uia import enum_open_popup_menu_hwnds
@@ -1484,16 +1536,16 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                         input_first = {**input_first, "popup_commit": "enter"}
                 except Exception:
                     pass
-            return {**input_first, "method": input_first["method"] + (" additive select" if additive else " select"), "structure_mutating": not row_like}
+            return _with_combo_verification({**input_first, "method": input_first["method"] + (" additive select" if additive else " select"), "structure_mutating": not row_like})
         try:
             iface = _pattern(control, "iface_selection_item")
-            return _guarded_provider_call(window, control, "SelectionItem.Select", iface.Select)
+            return _with_combo_verification(_guarded_provider_call(window, control, "SelectionItem.Select", iface.Select))
         except AdapterError as exc:
             if exc.code != "not_actionable":
                 raise
             fallback = _input_click_control(control, window)
             if fallback is not None:
-                return {**fallback, "method": fallback["method"] + " select"}
+                return _with_combo_verification({**fallback, "method": fallback["method"] + " select"})
             raise
 
     if op == "read_text":
