@@ -1745,13 +1745,27 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                 return ""
 
         def _combo_options() -> list[Any]:
+            # Merge rather than short-circuit: collapsed Qt combos can expose a partial item list
+            # (often only the current value), and returning it early shadows the open popup's real
+            # items — the measured cause of "option did not appear" on VLC preferences combos.
             items: list[Any] = []
+            seen: set[int] = set()
+
+            def _add(candidates: list[Any]) -> None:
+                for item in candidates:
+                    try:
+                        key = int(item.element_info.element.CurrentNativeWindowHandle or 0) or id(item)
+                    except Exception:
+                        key = id(item)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    items.append(item)
+
             try:
-                items.extend(control.descendants(control_type="ListItem"))
+                _add(list(control.descendants(control_type="ListItem")))
             except Exception:
                 pass
-            if items:
-                return items
             # Qt dropdowns live in their own popup top-levels rather than under the combo.
             try:
                 pid = int(control.element_info.element.CurrentProcessId)
@@ -1763,7 +1777,7 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                         cls = str(candidate.class_name() or "")
                         if not _popup_window_class(cls) and "QWindow" not in cls and cls != "#32768":
                             continue
-                        items.extend(candidate.descendants(control_type="ListItem"))
+                        _add(list(candidate.descendants(control_type="ListItem")))
                     except Exception:
                         continue
             except Exception:
