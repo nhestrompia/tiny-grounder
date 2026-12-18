@@ -107,13 +107,53 @@ def measure(paths: list[Path]) -> dict[str, dict[str, int]]:
     return dict(totals)
 
 
+def image_payload_bytes(paths: list[Path]) -> dict[str, dict[str, int]]:
+    """Count image block payloads separately; UIA serialization does not alter image pixels."""
+    totals: dict[str, dict[str, int]] = defaultdict(lambda: {"calls": 0, "bytes": 0})
+    for path in paths:
+        with path.open(encoding="utf-8") as source:
+            for line in source:
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                message = event.get("message")
+                if event.get("type") != "user" or not isinstance(message, dict):
+                    continue
+                for block in message.get("content", []) or []:
+                    if not isinstance(block, dict) or block.get("type") != "tool_result":
+                        continue
+                    kind = "unknown"
+                    image_bytes = 0
+                    for content in block.get("content", []) or []:
+                        if not isinstance(content, dict):
+                            continue
+                        if content.get("type") == "text" and isinstance(content.get("text"), str):
+                            try:
+                                envelope = json.loads(content["text"])
+                            except json.JSONDecodeError:
+                                continue
+                            if isinstance(envelope, dict) and isinstance(envelope.get("kind"), str):
+                                kind = envelope["kind"]
+                        elif content.get("type") == "image":
+                            source_data = (content.get("source") or {}).get("data")
+                            if isinstance(source_data, str):
+                                image_bytes += len(source_data.encode("utf-8"))
+                    if image_bytes:
+                        totals[kind]["calls"] += 1
+                        totals[kind]["bytes"] += image_bytes
+    return dict(totals)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", nargs="+", help="full agent.jsonl transcript paths or shell-expanded globs")
     args = parser.parse_args()
     paths = [Path(match) for pattern in args.logs for match in (glob.glob(pattern) or [pattern])]
     result = measure(paths)
-    print("tool calls before_bytes after_bytes saved_bytes reduction_pct controls_before controls_after")
+    print("tool calls text_before_bytes text_after_bytes saved_bytes reduction_pct controls_before controls_after")
     total = {"calls": 0, "before_bytes": 0, "after_bytes": 0, "controls_before": 0, "controls_after": 0}
     for tool in sorted(result):
         row = result.get(tool, {"calls": 0, "before_bytes": 0, "after_bytes": 0, "controls_before": 0, "controls_after": 0})
@@ -127,7 +167,15 @@ def main() -> int:
             total[key] += row[key]
     saved = total["before_bytes"] - total["after_bytes"]
     pct = 100 * saved / total["before_bytes"] if total["before_bytes"] else 0.0
-    print(f"total {total['calls']} {total['before_bytes']} {total['after_bytes']} {saved} {pct:.2f}% {total['controls_before']} {total['controls_after']}")
+    print(f"text_total {total['calls']} {total['before_bytes']} {total['after_bytes']} {saved} {pct:.2f}% {total['controls_before']} {total['controls_after']}")
+    images = image_payload_bytes(paths)
+    image_total = sum(row["bytes"] for row in images.values())
+    for tool, row in sorted(images.items()):
+        print(f"{tool}_images {row['calls']} {row['bytes']} {row['bytes']} 0 0.00% 0 0")
+    all_before, all_after = total["before_bytes"] + image_total, total["after_bytes"] + image_total
+    all_saved = all_before - all_after
+    all_pct = 100 * all_saved / all_before if all_before else 0.0
+    print(f"all_payloads {total['calls']} {all_before} {all_after} {all_saved} {all_pct:.2f}% {total['controls_before']} {total['controls_after']}")
     return 0
 
 
