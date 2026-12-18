@@ -1057,11 +1057,11 @@ def test_named_empty_list_is_visible_as_element_and_empty_collection():
     state = SurfaceState("uia-test", "uia", "desktop", revision=3)
     state.page = page
     relevant = GrounderCore._relevant_collections(state, page, {"entries": [{"type": "changed", "collection": collection.id}]})
-    assert relevant[0]["ref"] == f"r3:{target.node_id.removeprefix('uia-')}"
+    assert relevant[0]["ref"] == f"r3:{target.node_id}"
 
     from grounder_tool.server.receipts import slim_collection
 
-    assert slim_collection(relevant[0])["ref"] == f"r3:{target.node_id.removeprefix('uia-')}"
+    assert slim_collection(relevant[0])["ref"] == f"r3:{target.node_id}"
 
 
 class FakeRectControl(FakeControl):

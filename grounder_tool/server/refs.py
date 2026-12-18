@@ -20,40 +20,28 @@ REF_RE = re.compile(r"^(?P<surface>[^:\s]+):r(?P<revision>\d+):(?P<node>[^:\s]+)
 COMPACT_REF_RE = re.compile(r"^r(?P<revision>\d+):(?P<node>[^:\s]+)$")
 
 
-COMPRESSED_SURFACE_NODE_RE = re.compile(r"^u(?P<hwnd>\d+):r(?P<revision>\d+):(?P<node>h[0-9a-f]+(?:-\d+)?)$")
+def compress_ref(ref: str) -> str:
+    """Short presentation form: the surface prefix is constant within a session, so refs are
+    emitted as r<revision>:<node>. Resolution expands them back against the target surface.
 
-
-def compress_ref(ref: str, *, keep_surface: bool = False) -> str:
-    """Short presentation form. Node digests lose their redundant inner uia- prefix; surface-qualified
-    refs compress uia-<hwnd> to u<hwnd>; surface-less refs stay r<revision>:<node>. Every transform is
-    a mechanical rewrite reversed by expand_ref — the canonical internal form never changes."""
+    Note: a stronger compression (u<hwnd>/h<digest> without the uia- prefixes) was measured in
+    round 20 and reverted: saving 4.6% of receipt text, it cost far more in agent confusion —
+    haiku improvised malformed hybrid refs (bare nodes, canonical-surface+compressed-node mixes)
+    because receipts display the canonical surface id alongside compressed refs. Uniformity of
+    representation matters more than the character count."""
     match = REF_RE.match(ref)
     if not match:
         return ref
-    node = match.group("node")
-    short_node = node[4:] if re.fullmatch(r"uia-h[0-9a-f]+(?:-\d+)?", node) else node
-    if keep_surface:
-        surface = match.group("surface")
-        surface_match = re.fullmatch(r"uia-(\d+)", surface)
-        if surface_match and short_node != node:
-            return f"u{surface_match.group(1)}:r{match.group('revision')}:{short_node}"
-        return f"{surface}:r{match.group('revision')}:{short_node}"
-    return f"r{match.group('revision')}:{short_node}"
+    return f"r{match.group('revision')}:{match.group('node')}"
 
 
 def expand_ref(ref: str, surface_id: str) -> str:
     """Restore a compressed ref to its canonical form for one surface; canonical refs pass through."""
-    compressed = COMPRESSED_SURFACE_NODE_RE.fullmatch(str(ref or ""))
-    if compressed:
-        return f"uia-{compressed.group('hwnd')}:r{compressed.group('revision')}:uia-{compressed.group('node')}"
     if COMPACT_REF_RE.match(ref) and not REF_RE.match(ref):
-        node = COMPACT_REF_RE.match(ref).group("node")  # type: ignore[union-attr]
-        short = re.fullmatch(r"h[0-9a-f]+(?:-\d+)?", node)
-        # The h<hex> shorthand only exists for uia digest nodes; other adapters' canonical ids pass through.
-        canonical_node = f"uia-{node}" if short and str(surface_id).startswith("uia-") else node
-        revision = COMPACT_REF_RE.match(ref).group("revision")  # type: ignore[union-attr]
-        return f"{surface_id}:r{revision}:{canonical_node}"
+        return f"{surface_id}:{ref}"
     return ref
+
+
 MAX_REF_HISTORY = 2_000
 MAX_RECOVERY_CANDIDATES = 3
 
@@ -122,11 +110,7 @@ def ref_for_element(state: SurfaceState, element: Element | None) -> str:
     # Compression is a uia-only presentation contract, measured on the Windows bench: web snapshots,
     # receipts and refs stay byte-identical to the pre-round-8 shape the published WebArena results were
     # measured with, and ax keeps the canonical form the macOS fixture suite is written against.
-    if state.adapter == "uia":
-        if getattr(state, "multi_window", False):
-            # Multi-window sessions need the surface in every ref, but not its full width:
-            # u<hwnd>:r<rev>:h<digest> carries the same routing information in two thirds the chars.
-            return compress_ref(ref, keep_surface=True)
+    if state.adapter == "uia" and not getattr(state, "multi_window", False):
         return compress_ref(ref)
     return ref
 
