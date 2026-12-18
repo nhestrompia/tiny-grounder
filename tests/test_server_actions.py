@@ -562,3 +562,31 @@ def test_key_repeat_amount_is_accepted_and_bounded():
     for bad in (0, 101, True, "27"):
         with pytest.raises(ServerError, match="amount"):
             normalise_action({"op": "key", "chord": "LEFT", "amount": bad})
+
+
+
+def test_shift_punctuation_char_chords_rewrite_to_focused_type_on_desktop() -> None:
+    # Characters outside the chord key vocabulary (shift-punctuation like ':' or '+') are guaranteed
+    # invalid_argument at dispatch; the only sane reading is "type this character", and any delivery
+    # is strictly better than the certain error.
+    for chord in (":", "+", "*", "(", ")"):
+        out = normalise_action({"op": "key", "chord": chord}, allow_focused_type=True)
+        assert out["op"] == "type", (chord, out)
+        assert out["text"] == chord
+        assert "ref" not in out
+        assert "chord" not in out
+
+
+def test_expressible_chords_keep_the_key_path() -> None:
+    # Alphanumerics, supported punctuation and named keys are valid chords today — rewriting them to
+    # paste-typing would lose typeahead/accelerator semantics in non-editable controls.
+    for chord in ("a", "Z", "5", "=", ",", "ENTER", "CTRL+C", "SHIFT+TAB"):
+        out = normalise_action({"op": "key", "chord": chord}, allow_focused_type=True)
+        assert out["op"] == "key", (chord, out)
+        assert out["chord"] == chord
+
+
+def test_char_chord_rewrite_is_desktop_only() -> None:
+    out = normalise_action({"op": "key", "chord": ":"}, allow_focused_type=False)
+    assert out["op"] == "key"
+    assert out["chord"] == ":"

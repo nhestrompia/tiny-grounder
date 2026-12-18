@@ -439,6 +439,17 @@ def normalise_action(action: dict[str, Any], *, allow_focused_type: bool = False
         dropped_keys = sorted(key for key in out if key not in allowed)
         for key in dropped_keys:
             out.pop(key, None)
+    # A single printable character that key chords cannot express (shift-punctuation like ':' or '+',
+    # anything outside the literal key vocabulary) is a guaranteed invalid_argument as a chord — yet it
+    # unambiguously means "type this character". Rewrite it to focused typing instead of failing closed:
+    # any delivery is strictly better than the certain error. Alphanumerics and supported punctuation keep
+    # the key path so typeahead and accelerator semantics are preserved.
+    if allow_focused_type and out.get("op") == "key" and "ref" not in out:
+        chord = out.get("chord")
+        if isinstance(chord, str) and len(chord) == 1 and chord.isprintable() and not chord.isalnum() and chord not in ",./;'[]-`=\\ ":
+            out = {key: value for key, value in out.items() if key != "chord"}
+            out["op"] = "type"
+            out["text"] = chord
     _validate_typed_fields(out, allow_focused_type=allow_focused_type)
     _validate_semantics(out, allow_focused_type=allow_focused_type)
     if dropped_keys:
