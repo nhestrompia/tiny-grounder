@@ -28,7 +28,7 @@ from pydantic import Field
 from grounder_tool.server.bench import BenchRecorder
 from grounder_tool.server.binder import GoalContext, binder_from_spec
 from grounder_tool.server import compat_v1 as compat_v1_ops
-from grounder_tool.server.adapter import DesktopAdapter
+from grounder_tool.server.adapter import AdapterError, DesktopAdapter
 from grounder_tool.server.completion import normalise_done
 from grounder_tool.server.core import GrounderCore, Safety
 from grounder_tool.server.errors import DONE_ARGUMENT_CONFLICT, ServerError
@@ -55,14 +55,18 @@ INSTRUCTIONS = (
 )
 
 _OMITTED = object()
-DESKTOP_INSTRUCTIONS = (
-    "First call context(goal=<the task goal>), then open(<named native app>); open names only an application, never a file path, URL or document. Receipts are current and readback.value is authoritative: do not snapshot/screenshot/OCR to confirm state or locate a ref already returned. "
-    "Batch dependent act steps (1-16) using latest refs. replace=false appends in document text areas; replace=true already selects existing text, so do not send CMD+A first. After Add/New or a shortcut-opened transient field focuses an editor, batch ref-less type {'op':'type','text':'name'} immediately. In macOS file open/save panels, batch [{'op':'key','chord':'CMD+SHIFT+G'},{'op':'type','text':'<complete file path>','replace':true,'submit':true}] with no type ref; join the goal's folder and filename when both are given. The ref-less type targets the focused Go to field. Panel controls are hosted in a remote process: typing by ref can silently miss them, so to fill the panel name field batch [click the name field ref, {'op':'key','chord':'CMD+A'}, {'op':'type','text':'<name>','replace':true} with no ref] instead of typing on the field ref. Click the panel's Open/Save button if it remains. When next_call shows optional detail placeholders, batch only fields the goal needs and omit the rest. Use key amount for repeats. Existing item/list title fields edit that object; use Add/New or menu commands to create. For row properties use context_menu on the row, then select_option on the submenu ref with values=[\"exact option\"]; do not expand first. "
-    "Type directly on item refs to inline rename/edit with submit=true; never click+Enter first for a rename. For exact text preserve every shown character, including final punctuation; when readback.value already matches it, do not edit again. After the final single-line inline field press Enter/submit; never press Enter just to exit a multi-line notes/body field because that inserts a newline—use the app commit/details control or the owning row instead. Never click blank space just to exit. document=backing file; ordinary Cmd+S is enough—do not batch extra Enter after it. If an editor/dialog remains, commit it before done. Format > Make Plain Text renames the document to .txt immediately at conversion time; when the task requires the original .rtf name, rename the document back afterward (File > Rename or the title bar) and confirm the use-.rtf choice in the extension warning. "
-    "When windows are listed with target values, open the exact target for the window you need. If a needed command has no reliable control ref, use its exact application menu path; do not guess unlabeled window or toolbar buttons. "
-    "When the receipt lists other open apps, the task may span applications: open(<exact app name from the list>) switches to that app as its own surface, and open(<first app>) switches back. Copy/paste across apps is ordinary editing: select and CMD+C inside the source app's surface, open the target app, then CMD+V inside its text area; one batch cannot mix two surfaces, so end the batch before switching. Never type the content manually when the goal says to copy it. "
-    "For canvas/file movement or drawing shapes use drag={x,y,to_x,to_y} after a fresh full-window screenshot; click_at only clicks. Screenshot only for visual layout/errors. Finish with done."
+DESKTOP_SHARED_INSTRUCTIONS = (
+    "Native desktop apps, not web pages. Call context(goal=<task goal>), then open({'app':'exact name'}); never pass a URL. Use only current desktop refs from receipts/snapshot. Receipts are current and readback.value is authoritative: never snapshot/screenshot/OCR to confirm or relocate a ref already returned. Batch dependent act steps (1-16) on one surface. Typing focuses its target; replace=true selects existing text, so do not pre-click/select-all; replace=false appends in document text areas. After Add/New or a focused transient editor, batch ref-less type {'op':'type','text':'name'}. Fill only next_call placeholders the goal needs. "
+    "Inline rename/edit by typing the item ref with submit=true; never click+Enter first. Preserve exact text/punctuation; if readback.value matches, stop. Commit single-line fields with Enter; never use Enter to exit multi-line notes—use the commit/details control or owning row. Never click blank space to exit. Commit editors/dialogs before done. Title fields edit existing items; use Add/New or menus to create. Open exact listed window targets; use exact menu paths when no reliable control ref exists. open({'app':'exact name'}) switches apps; one batch cannot mix surfaces. Screenshot only for visual layout/errors. Advertised drag/click_at coordinates require a fresh full-window screenshot; click_at only clicks. "
 )
+MACOS_DESKTOP_INSTRUCTIONS = DESKTOP_SHARED_INSTRUCTIONS + "\n" + (
+    "macOS AX refs look ax-<app>:r<revision>:<node>; shortcuts use CMD. Use key amount for repeats. open names only an application or window target, never a file path or document. For row properties use context_menu on the row, then select_option on the submenu ref with values=[\"exact option\"]. In file panels use the receipt's next_call: normally CMD+SHIFT+G, then ref-less type the complete path with submit=true. document=backing file; Cmd+S is enough. Format > Make Plain Text renames to .txt; restore a required .rtf name afterward. Copy/paste across apps with CMD+C/CMD+V; never retype copied content. Finish with done."
+)
+WINDOWS_DESKTOP_INSTRUCTIONS = DESKTOP_SHARED_INSTRUCTIONS + "\n" + (
+    "Windows UIA refs look uia-h<handle>:r<revision>:<node>; shortcuts use CTRL/ALT, not CMD. OCR, context_menu, adjust and select_option are not available. Use select for SelectionItem controls. Copy/paste across apps with CTRL+C/CTRL+V; never retype copied content. Finish with done."
+)
+# Keep the established import name for the primary desktop platform.
+DESKTOP_INSTRUCTIONS = MACOS_DESKTOP_INSTRUCTIONS
 
 DONE_DESCRIPTION = "Finish with result tagged exactly once: {'answered': value}, {'completed': true}, {'blocked': reason}, or {'not_found': reason}. Set check=true to self-check once."
 DONE_COMPAT_DESCRIPTION = "Finish with tagged result. Legacy answer/schema are accepted only for compatibility; non-null answer and result must not conflict."
@@ -74,11 +78,125 @@ DESKTOP_ACTION_DESCRIPTION = (
     "Run action or batch of 1-16. Typing focuses its target: do not pre-click it, and replace=true already selects existing text. "
     "Example actions=[{\"op\":\"type\",\"ref\":\"R\",\"text\":\"x\",\"replace\":true},{\"op\":\"key\",\"chord\":\"CMD+S\"}]. Batches stop at first failure."
 )
+WINDOWS_DESKTOP_ACTION_DESCRIPTION = DESKTOP_ACTION_DESCRIPTION.replace("CMD+S", "CTRL+S")
+MIXED_ACTION_DESCRIPTION = (
+    "Run one op or batch of 1-16 on one surface; refs route it. "
+    "fill/back/hover are web-only; context_menu/adjust/expand/menu/click_at/drag are desktop-only when advertised. "
+    "Batches stop at first failure or target change."
+)
+WINDOWS_MIXED_ACTION_DESCRIPTION = MIXED_ACTION_DESCRIPTION.replace(
+    "fill/back/hover are web-only", "fill/select_option/back/hover are web-only"
+)
 
 SNAPSHOT_DESCRIPTION = "Capture initial/stale/missing state; open/act receipts are current."
 DESKTOP_SNAPSHOT_DESCRIPTION = "Capture missing/stale state after open; open/act receipts are current."
+MIXED_SNAPSHOT_DESCRIPTION = "Capture initial/stale/missing state on the active web or desktop surface; open/act receipts are current."
 SCREENSHOT_DESCRIPTION = "Capture a web viewport or desktop window as an image; ref crops one element. Example: screenshot(ref='web-1:r2:n5')"
 DESKTOP_SCREENSHOT_DESCRIPTION = "Capture image for visual layout/errors; act receipts carry state. ref crops one element."
+MIXED_SCREENSHOT_DESCRIPTION = "Capture a web viewport or desktop window; ref crops one element. Full desktop window reads can authorize gated coordinates."
+OPEN_DESCRIPTION = "Open a URL/app/window/path; prefer visible paths over guessed URLs. Optional view applies sort/filter."
+READ_ROWS_DESCRIPTION = "Read/filter/sort/aggregate rows or one read-only SELECT. scope='traverse' reads all pages; row_links expose detail hrefs/next_call."
+RUN_DESCRIPTION = "Run sandboxed async JS with open/snapshot/rows/fetchRows/lookupRows/checkpoint/timeLeft, fill-only act and read-only evaluate. lookupRows('Orders',{scope:'traverse',linked:'item'}) uses the read_rows linked scan, including cursor/coverage."
+MACOS_DESKTOP_OPEN_DESCRIPTION = "Open one native app or listed App::window target by exact name; never a URL, file path or document. Example: open({'app':'TextEdit'})"
+WINDOWS_DESKTOP_OPEN_DESCRIPTION = "Open one native app by exact name, a listed window/surface target, or {'document': path}; never a URL."
+MIXED_OPEN_DESCRIPTION = "Open a web URL/visible path or desktop {'app':'exact name'}/App::window target. view is web-only; desktop targets are never URLs."
+WINDOWS_MIXED_OPEN_DESCRIPTION = "Open a web URL/visible path, desktop {'app':'exact name'}/uia-* target, or {'document': path}. view is web-only; desktop targets are never URLs."
+DESKTOP_READ_ROWS_DESCRIPTION = "Read/filter/sort/aggregate native table rows or one read-only SELECT; scope='traverse' continues incomplete native row coverage."
+MIXED_READ_ROWS_DESCRIPTION = "Read/filter/sort/aggregate rows or one read-only SELECT. Web scope/row_links use pages/detail hrefs; desktop reads use native collections."
+MIXED_RUN_DESCRIPTION = "Web only. " + RUN_DESCRIPTION
+OCR_DESCRIPTION = "Read macOS desktop text lines with native OCR. Boxes/centers use click_at screen-point coordinates; full-window reads carry the same policy-gated coordinate authority. Example: ocr(ref='ax-app:r2:n5')"
+
+
+class UnavailableDesktopAdapter(DesktopAdapter):
+    """Capability-shaped placeholder that lets the server start when the OS desktop backend is missing."""
+
+    platform_unavailable = True
+
+    def __init__(self, name: str, capabilities: dict[str, bool], capability_notes: dict[str, str], detail: str):
+        self.name = name
+        self.capabilities = dict(capabilities)
+        self.capability_notes = dict(capability_notes)
+        self.detail = detail
+
+    def _fail(self) -> None:
+        raise AdapterError("desktop_unavailable", self.detail, pre_dispatch=True)
+
+    def surfaces(self):
+        return []
+
+    def snapshot(self, surface):
+        self._fail()
+
+    def act(self, surface, action, node_id=None):
+        self._fail()
+
+    def open_target(self, kind, target, disposition="current"):
+        self._fail()
+
+    def crop_bounds(self, surface, node_id):
+        self._fail()
+
+
+def desktop_platform_name(core: GrounderCore) -> str | None:
+    """Return the single live desktop adapter platform used to choose model-facing text."""
+    desktop_names = [adapter.name for adapter in core.adapters.values() if isinstance(adapter, DesktopAdapter)]
+    if "ax" in desktop_names:
+        return "macos"
+    if "uia" in desktop_names:
+        return "windows"
+    return "desktop" if desktop_names else None
+
+
+def has_web_adapter(core: GrounderCore) -> bool:
+    return any(not isinstance(adapter, DesktopAdapter) and getattr(adapter, "capabilities", {}).get("open_url") for adapter in core.adapters.values())
+
+
+def desktop_instructions_for(platform: str | None) -> str:
+    if platform == "windows":
+        return WINDOWS_DESKTOP_INSTRUCTIONS
+    return MACOS_DESKTOP_INSTRUCTIONS
+
+
+MIXED_WEB_INSTRUCTIONS = (
+    "Web: Start with snapshot and prefer visible links over guessed URLs. Receipts are current: use first_rows, refs, fields, view state and next; re-snapshot only for stale refs or missing data. "
+    "find(text) greps controls, navigation and rows; prefer next_call. Use read_rows for rows or one read-only SELECT; use scope='traverse' when coverage is incomplete. Ranked retrieval uses sort plus limit. "
+    "Display-only goals finish as navigation outcomes; otherwise finish with done using result={\"answered\": value}."
+)
+MIXED_MACOS_DESKTOP_INSTRUCTIONS = (
+    "macOS desktop: open({'app':'exact name'}) or an exact listed window target, never a URL, file path or document. Receipts are current and readback.value is authoritative; never re-snapshot or OCR to confirm a returned ref. "
+    "Batch 1-16 dependent act steps on one surface. Typing focuses its target; replace=true selects existing text. After Add/New use ref-less type. Inline rename by typing the item ref with submit=true; commit editors/dialogs before done. "
+    "Use CMD shortcuts and key amount for repeats. File panels follow next_call, normally CMD+SHIFT+G then the complete path. For row properties use context_menu then select_option. Copy/paste across apps with CMD+C/CMD+V; never retype copied content. Finish with done."
+)
+MIXED_WINDOWS_DESKTOP_INSTRUCTIONS = (
+    "Windows desktop: open({'app':'exact name'}), a listed uia window/surface target, or {'document': path}; never a URL. Receipts are current and readback.value is authoritative. "
+    "Batch 1-16 dependent act steps on one surface. Typing focuses its target; replace=true selects existing text. Use CTRL/ALT, not CMD. OCR, context_menu, adjust and select_option are unavailable; use select for SelectionItem controls. "
+    "Copy/paste across apps with CTRL+C/CTRL+V; never retype copied content. Commit editors/dialogs and finish with done."
+)
+
+
+def mixed_instructions_for(platform: str | None) -> str:
+    windows = platform == "windows"
+    desktop_ref = "uia-h<handle>:r<revision>:<node>" if windows else "ax-<app>:r<revision>:<node>"
+    web_only_ops = "fill/select_option/back/hover" if windows else "fill/back/hover"
+    routing = (
+        "Platform routing: refs choose their surface and one batch cannot mix surfaces; web refs look web-1:r2:n5, desktop refs look "
+        f"{desktop_ref}. For other calls pass platform='web' or platform='desktop'; else one active or last open/act/snapshot surface wins, then the default platform. "
+        f"{web_only_ops}, open.view, read_rows.linked and run are web-only; context_menu/adjust/expand/menu/click_at/drag/OCR are desktop-only where advertised.\n"
+    )
+    desktop = MIXED_WINDOWS_DESKTOP_INSTRUCTIONS if windows else MIXED_MACOS_DESKTOP_INSTRUCTIONS
+    return routing + MIXED_WEB_INSTRUCTIONS + "\n" + desktop
+
+
+PLATFORM_SCHEMA = {
+    "type": "string",
+    "enum": ["web", "desktop"],
+}
+DEFAULT_PLATFORM_SCHEMA = {
+    "type": "string",
+    "enum": ["web", "desktop"],
+    "description": "session default for ambiguous calls",
+}
+
 ACTION_OPERATIONS = [
     "click", "context_menu", "adjust", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
     "key", "back", "scroll", "click_at", "drag", "hover",
@@ -250,12 +368,47 @@ def build_mcp(
     context_enabled: bool = False,
     startup_open: dict[str, Any] | None = None,
     pool: ThreadPoolExecutor | None = None,
-    instructions: str = INSTRUCTIONS,
-    action_description: str = ACTION_DESCRIPTION,
-    snapshot_description: str = SNAPSHOT_DESCRIPTION,
-    screenshot_description: str = SCREENSHOT_DESCRIPTION,
+    instructions: str | None = None,
+    action_description: str | None = None,
+    snapshot_description: str | None = None,
+    screenshot_description: str | None = None,
 ):
     from mcp.server.fastmcp import FastMCP, Image
+
+    web_enabled = has_web_adapter(core)
+    desktop_platform = getattr(core, "desktop_platform", None) or desktop_platform_name(core)
+    desktop_enabled = bool(getattr(core, "desktop_expected", desktop_platform is not None))
+    mixed = web_enabled and desktop_enabled
+
+    if desktop_platform == "windows":
+        desktop_open_description = WINDOWS_DESKTOP_OPEN_DESCRIPTION
+        mixed_open_description = WINDOWS_MIXED_OPEN_DESCRIPTION
+        desktop_action_description = WINDOWS_DESKTOP_ACTION_DESCRIPTION
+    else:
+        desktop_open_description = MACOS_DESKTOP_OPEN_DESCRIPTION
+        mixed_open_description = MIXED_OPEN_DESCRIPTION
+        desktop_action_description = DESKTOP_ACTION_DESCRIPTION
+
+    if instructions is None:
+        instructions = mixed_instructions_for(desktop_platform) if mixed else desktop_instructions_for(desktop_platform) if desktop_enabled else INSTRUCTIONS
+    if action_description is None:
+        action_description = (WINDOWS_MIXED_ACTION_DESCRIPTION if desktop_platform == "windows" else MIXED_ACTION_DESCRIPTION) if mixed else desktop_action_description if desktop_enabled else ACTION_DESCRIPTION
+    if snapshot_description is None:
+        snapshot_description = MIXED_SNAPSHOT_DESCRIPTION if mixed else DESKTOP_SNAPSHOT_DESCRIPTION if desktop_enabled else SNAPSHOT_DESCRIPTION
+    if screenshot_description is None:
+        screenshot_description = MIXED_SCREENSHOT_DESCRIPTION if mixed else DESKTOP_SCREENSHOT_DESCRIPTION if desktop_enabled else SCREENSHOT_DESCRIPTION
+    if not web_enabled:
+        open_description = desktop_open_description
+        read_rows_description = DESKTOP_READ_ROWS_DESCRIPTION
+        run_description = RUN_DESCRIPTION
+    elif mixed:
+        open_description = mixed_open_description
+        read_rows_description = MIXED_READ_ROWS_DESCRIPTION
+        run_description = MIXED_RUN_DESCRIPTION
+    else:
+        open_description = OPEN_DESCRIPTION
+        read_rows_description = READ_ROWS_DESCRIPTION
+        run_description = RUN_DESCRIPTION
 
     mcp = FastMCP("tiny-grounder", instructions=instructions)
     if pool is None:
@@ -304,9 +457,10 @@ def build_mcp(
         output_schema: dict[str, Any] | None = None,
         current_date: str | None = None,
         clear: bool = False,
+        default_platform: str | None = None,
     ) -> str:
-        args = {"goal": goal, "output_schema": output_schema, "current_date": current_date, "clear": clear}
-        return invoke("context", core.context, args, goal, output_schema, current_date, clear)
+        args = {"goal": goal, "output_schema": output_schema, "current_date": current_date, "clear": clear, "default_platform": default_platform}
+        return invoke("context", core.context, args, goal, output_schema, current_date, clear, default_platform)
 
     def surfaces() -> str:
         return invoke("surfaces", core.surfaces, {})
@@ -314,24 +468,25 @@ def build_mcp(
     def open_(target: Any, disposition: str = "current") -> str:
         return invoke("open", compat_v1_ops.open_target, {"target": target, "disposition": disposition}, core, target, disposition)
 
-    def snapshot_(surface: str | None = None, text: str | None = None, root: str | None = None, budget: int = 500) -> str:
-        args = {"surface": surface, "text": text, "root": root, "budget": budget}
-        return invoke("snapshot", core.snapshot, args, surface, text, root, budget)
+    def snapshot_(surface: str | None = None, text: str | None = None, root: str | None = None, budget: int = 500, platform: str | None = None) -> str:
+        args = {"surface": surface, "text": text, "root": root, "budget": budget, "platform": platform}
+        return invoke("snapshot", core.snapshot, args, surface, text, root, budget, platform)
 
-    def open_destination(destination: Any, view: dict[str, Any] | None = None, detail: str = "compact") -> str:
-        args = {"destination": destination, "view": view, "detail": detail}
-        return invoke("open", core.open, args, destination, view, "current", "standard", detail)
+    def open_destination(destination: Any, view: dict[str, Any] | None = None, detail: str = "compact", platform: str | None = None) -> str:
+        args = {"destination": destination, "view": view, "detail": detail, "platform": platform}
+        return invoke("open", core.open, args, destination, view, "current", "standard", detail, platform)
 
-    def find_text(text: str, surface: str | None = None, k: int = 8, subgoal: str | None = None) -> str:
-        args = {"text": text, "surface": surface, "k": k, "subgoal": subgoal}
-        return invoke("find", core.find_text, args, text, surface, k, subgoal)
+    def find_text(text: str, surface: str | None = None, k: int = 8, subgoal: str | None = None, platform: str | None = None) -> str:
+        args = {"text": text, "surface": surface, "k": k, "subgoal": subgoal, "platform": platform}
+        return invoke("find", core.find_text, args, text, surface, k, subgoal, platform)
 
     def act_inferred_ref(
         action: dict[str, Any] | list[dict[str, Any]] | None = None,
         actions: list[dict[str, Any]] | None = None,
         detail: str = "compact",
+        platform: str | None = None,
     ) -> str:
-        args = {"action": action, "actions": actions, "detail": detail}
+        args = {"action": action, "actions": actions, "detail": detail, "platform": platform}
         if action is not None and actions is not None:
             error = act_shape_error("pass either action or actions, not both")
             return invoke("act", core._error_envelope, args, "", error, tool="act", arguments=args)
@@ -339,13 +494,13 @@ def build_mcp(
             error = act_shape_error("pass one action object or an actions batch")
             return invoke("act", core._error_envelope, args, "", error, tool="act", arguments=args)
         effective = actions if actions is not None else action
-        return invoke("act", core.act, args, effective, detail)
+        return invoke("act", core.act, args, effective, detail, platform)
 
-    def screenshot(surface: str | None = None, ref: str | None = None, max_side: int = 1024):
-        args = {"surface": surface, "ref": ref, "max_side": max_side}
+    def screenshot(surface: str | None = None, ref: str | None = None, max_side: int = 1024, platform: str | None = None):
+        args = {"surface": surface, "ref": ref, "max_side": max_side, "platform": platform}
 
         def capture():
-            out = core.screenshot_image(surface, ref, max_side)
+            out = core.screenshot_image(surface, ref, max_side, platform)
             if isinstance(out, tuple) and len(out) == 3:
                 envelope, image, mime_type = out
                 return ImageToolResult(dumps(envelope), image, mime_type)
@@ -357,9 +512,9 @@ def build_mcp(
             return (result.text, Image(data=result.data, format=result.mime_type.removeprefix("image/")))
         return result
 
-    def ocr(surface: str | None = None, ref: str | None = None) -> str:
-        args = {"surface": surface, "ref": ref}
-        return invoke("ocr", core.ocr, args, surface, ref)
+    def ocr(surface: str | None = None, ref: str | None = None, platform: str | None = None) -> str:
+        args = {"surface": surface, "ref": ref, "platform": platform}
+        return invoke("ocr", core.ocr, args, surface, ref, platform)
 
     def read_rows(
         collection: str,
@@ -378,6 +533,7 @@ def build_mcp(
         population_time_budget_seconds: float = DEFAULT_POPULATION_TIME_BUDGET_SECONDS,
         detail: str = "compact",
         linked: str | None = None,
+        platform: str | None = None,
     ) -> str:
         # One read must not hold the conversation for minutes; a longer scan continues from the returned cursor.
         requested_population_budget = population_time_budget_seconds
@@ -386,12 +542,12 @@ def build_mcp(
             "collection": collection, "surface": surface, "columns": columns, "where": where,
             "group_by": group_by, "measures": measures, "sort": sort, "limit": limit,
             "scope": scope, "cursor": cursor, "max_pages": max_pages, "sql": sql, "subgoal": subgoal,
-            "population_time_budget_seconds": population_time_budget_seconds, "detail": detail, "linked": linked,
+            "population_time_budget_seconds": population_time_budget_seconds, "detail": detail, "linked": linked, "platform": platform,
         }
         return report_read_budget_cap(
             invoke(
                 "read_rows", core.read_rows, args, collection, surface, columns, where, group_by,
-                measures, sort, limit, scope, cursor, max_pages, sql, subgoal, population_time_budget_seconds, detail, linked,
+                measures, sort, limit, scope, cursor, max_pages, sql, subgoal, population_time_budget_seconds, detail, linked, platform,
             ),
             requested_population_budget,
             population_time_budget_seconds,
@@ -516,23 +672,23 @@ def build_mcp(
     else:
         tools = [
             (snapshot_, "snapshot", snapshot_description),
-            (open_destination, "open", "Open a URL/app/window/path; prefer visible paths over guessed URLs. Optional view applies sort/filter."),
+            (open_destination, "open", open_description),
             (find_text, "find", "Grep controls/navigation/rows; returns refs/handles and next call. Example: find(text='orders')"),
             (act_inferred_ref, "act", action_description),
-            (read_rows, "read_rows", "Read/filter/sort/aggregate rows or one read-only SELECT. scope='traverse' reads all pages; row_links expose detail hrefs/next_call."),
-            (run_code, "run", "Run sandboxed async JS with open/snapshot/rows/fetchRows/lookupRows/checkpoint/timeLeft, fill-only act and read-only evaluate. lookupRows('Orders',{scope:'traverse',linked:'item'}) uses the read_rows linked scan, including cursor/coverage."),
+            (read_rows, "read_rows", read_rows_description),
+            (run_code, "run", run_description),
             (done, "done", DONE_DESCRIPTION),
         ]
-    from grounder_tool.server.adapter import DesktopAdapter
-
     desktop_adapters = [adapter for adapter in core.adapters.values() if isinstance(adapter, DesktopAdapter)]
     if any(getattr(adapter, "capabilities", {}).get("screenshot") for adapter in core.adapters.values()):
         tools.append((screenshot, "screenshot", screenshot_description))
     if any(adapter.capabilities.get("ocr") for adapter in desktop_adapters):
-        tools.append((ocr, "ocr", "Read desktop text lines with native OCR. Boxes/centers use click_at screen-point coordinates; full-window reads carry the same policy-gated coordinate authority. Example: ocr(ref='ax-app:r2:n5')"))
+        tools.append((ocr, "ocr", OCR_DESCRIPTION))
     if context_enabled:
         insert_at = 1 if compat_v1 else 1
         tools.insert(insert_at, (context, "context", "Set or echo session goal, output schema/units and current date. Example: context(goal='find exact rows')"))
+    if not web_enabled and not compat_v1:
+        tools = [item for item in tools if item[1] != "run"]
     if profile == "small" and not compat_v1:
         tools = [item for item in tools if item[1] != "run"]
     elif profile != "full":
@@ -543,6 +699,17 @@ def build_mcp(
         tool = mcp._tool_manager.get_tool(name)
         if tool is not None:
             tool.parameters = compact_input_schema(tool.parameters, root=True)
+            properties = tool.parameters.setdefault("properties", {})
+            if fn in {snapshot_, open_destination, find_text, act_inferred_ref, read_rows, screenshot, ocr}:
+                if mixed:
+                    properties["platform"] = copy.deepcopy(PLATFORM_SCHEMA)
+                else:
+                    properties.pop("platform", None)
+            if fn is context:
+                if mixed:
+                    properties["default_platform"] = copy.deepcopy(DEFAULT_PLATFORM_SCHEMA)
+                else:
+                    properties.pop("default_platform", None)
             if fn is act_inferred_ref:
                 operations = [
                     op for op in ACTION_OPERATIONS
@@ -555,6 +722,10 @@ def build_mcp(
                 if not core.safety_policy.allow_desktop_click_at:
                     operations = [op for op in operations if op not in {"click_at", "drag"}]
                 single = action_object_schema(operations)
+                if desktop_platform == "macos" and "key" in operations:
+                    amount = copy.deepcopy(single["properties"].get("amount") or ACTION_PROPERTIES["amount"])
+                    amount["description"] = "desktop adjust delta (-50..50 except 0) or key repeat count (1-100)"
+                    single["properties"]["amount"] = amount
                 properties = tool.parameters.setdefault("properties", {})
                 properties["action"] = dict(single, description="One canonical op object.")
                 properties["actions"] = {
@@ -568,10 +739,21 @@ def build_mcp(
                 tool.parameters.setdefault("properties", {})["result"] = done_result_schema()
                 if fn is done:
                     tool.parameters["required"] = ["result"]
+            elif fn is open_destination:
+                properties = tool.parameters.setdefault("properties", {})
+                if not web_enabled:
+                    properties.pop("view", None)
+                elif mixed and isinstance(properties.get("view"), dict):
+                    properties["view"]["description"] = "web-only sort/filter state; do not use for desktop targets"
             elif fn is read_rows:
                 properties = tool.parameters.setdefault("properties", {})
-                if isinstance(properties.get("linked"), dict):
-                    properties["linked"]["description"] = "linked='text' also checks each row's linked page for that text"
+                if not web_enabled:
+                    properties.pop("linked", None)
+                elif isinstance(properties.get("linked"), dict):
+                    properties["linked"]["description"] = (
+                        "linked='text' also checks each row's linked page for that text" if not mixed
+                        else "web-only: linked='text' also checks each row's linked page for that text"
+                    )
             elif fn is screenshot:
                 properties = tool.parameters.setdefault("properties", {})
                 if isinstance(properties.get("max_side"), dict):
@@ -616,8 +798,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--settle-ms", type=int, default=150, help="post-navigation/input settle time in milliseconds")
     parser.add_argument("--run-timeout-seconds", type=float, default=100.0, help="sandboxed run wall-clock budget in seconds (default 100, below common 120 second client timeouts)")
     parser.add_argument("--timing", action="store_true", help="include observe extract/render/core timing measurements in tool output")
-    parser.add_argument("--no-desktop", action="store_true", help="disable the native AX/UIA adapter and expose only web surfaces")
+    parser.add_argument("--no-desktop", action="store_true", help="web-only kill switch; keep native AX/UIA desktop control off")
+    parser.add_argument("--desktop", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--desktop-only", action="store_true", help="expose only the native desktop adapter; never start or install a browser")
+    parser.add_argument("--default-platform", choices=("web", "desktop"), default="web", help="platform used for ambiguous calls without refs (default web)")
     parser.add_argument("--compat-v1", action="store_true", help="advertise the legacy surfaces/open/observe/find/act/wait_for/query/done tool surface")
     parser.add_argument("--profile", choices=("full", "small"), default="full", help="tool profile; small hides the JavaScript run tool for small local models")
     parser.add_argument("--edge-ranker", default="rules", help="navigation edge ranker: rules or ettin:<model-dir> (default rules)")
@@ -701,6 +885,10 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["install-browser"]:
         return install_browser()
+    if argv[:1] == ["setup"]:
+        from grounder_tool.server.onboarding import setup_main
+
+        return setup_main(argv[1:])
     args = parse_args(argv)
     logging.basicConfig(level=logging.INFO)
     schemes = tuple(part.strip() for part in args.allow_schemes.split(",") if part.strip()) or ("http", "https")
@@ -725,18 +913,55 @@ def main(argv: list[str] | None = None) -> int:
             net_log=args.net_log or None,
         ))
         adapters[0].browser_installer.start_if_missing()
-    if not args.no_desktop:
+    desktop_requested = not args.no_desktop
+    desktop_expected = False
+    desktop_platform = None
+    desktop_unavailable = None
+    if desktop_requested:
         if sys.platform == "darwin":
+            from grounder.extract.ax import AXDUMP
             from grounder_tool.server.ax import AXAdapter
 
-            adapters.append(AXAdapter(safety_policy=safety_policy))
+            desktop_expected = True
+            desktop_platform = "macos"
+            from grounder_tool.server.ax import AX_CAPABILITIES, AX_CAPABILITY_NOTES
+            from grounder_tool.server.onboarding import macos_accessibility_trusted
+
+            if not AXDUMP.exists():
+                detail = f"macOS Accessibility helper is unavailable: {AXDUMP} is not built"
+                desktop_unavailable = {
+                    "detail": detail,
+                    "action": f"build it once with `cd {AXDUMP.parents[2]} && swift build -c release`, then restart the MCP server",
+                }
+                adapters.append(UnavailableDesktopAdapter("ax", AX_CAPABILITIES, AX_CAPABILITY_NOTES, detail))
+            elif macos_accessibility_trusted() is False:
+                detail = "macOS Accessibility permission is not granted to the terminal or MCP client"
+                desktop_unavailable = {
+                    "detail": detail,
+                    "action": "enable it in System Settings > Privacy & Security > Accessibility, then restart the terminal or MCP client; grant Screen Recording too for screenshots/OCR",
+                }
+                adapters.append(UnavailableDesktopAdapter("ax", AX_CAPABILITIES, AX_CAPABILITY_NOTES, detail))
+            else:
+                adapters.append(AXAdapter(safety_policy=safety_policy))
         elif sys.platform == "win32":
+            desktop_expected = True
+            desktop_platform = "windows"
             try:
                 from grounder_tool.server.uia import UIAutomationAdapter
 
                 adapters.append(UIAutomationAdapter(safety_policy=safety_policy))
             except Exception as exc:
+                detail = f"Windows UI Automation is unavailable: {exc}"
+                desktop_unavailable = {
+                    "detail": detail,
+                    "action": 'install the Windows extra and use `uvx --from "tiny-grounder[windows]" tiny-grounder`',
+                }
+                from grounder_tool.server.uia import UIA_CAPABILITIES, UIA_CAPABILITY_NOTES
+
+                adapters.append(UnavailableDesktopAdapter("uia", UIA_CAPABILITIES, UIA_CAPABILITY_NOTES, detail))
                 logging.getLogger(__name__).warning("UIA adapter unavailable: %s", exc)
+        else:
+            logging.getLogger(__name__).warning("native desktop control is not supported on %s; continuing without it", sys.platform)
     pool = ThreadPoolExecutor(max_workers=1)
     if args.start_url:
         web_adapter = next((adapter for adapter in adapters if isinstance(adapter, WebAdapter)), None)
@@ -765,6 +990,10 @@ def main(argv: list[str] | None = None) -> int:
         session_context=initial_context,
         answer_format=args.answer_format == "on",
         relevance_oracle=RelevanceOracle.load(args.relevance_oracle),
+        default_platform=args.default_platform,
+        desktop_expected=desktop_expected,
+        desktop_platform=desktop_platform,
+        desktop_unavailable=desktop_unavailable,
     )
     recorder = None
     if args.log:
@@ -782,11 +1011,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.start_url:
         startup_open["future"] = pool.submit(core.open, args.start_url)
     mcp, pool = build_mcp(core, recorder=recorder, default_done_schema=args.answer_schema, compat_v1=args.compat_v1,
-                          profile=args.profile, context_enabled=args.goal_context == "on", startup_open=startup_open, pool=pool,
-                          instructions=DESKTOP_INSTRUCTIONS if args.desktop_only else INSTRUCTIONS,
-                          action_description=DESKTOP_ACTION_DESCRIPTION if args.desktop_only else ACTION_DESCRIPTION,
-                          snapshot_description=DESKTOP_SNAPSHOT_DESCRIPTION if args.desktop_only else SNAPSHOT_DESCRIPTION,
-                          screenshot_description=DESKTOP_SCREENSHOT_DESCRIPTION if args.desktop_only else SCREENSHOT_DESCRIPTION)
+                          profile=args.profile, context_enabled=args.goal_context == "on", startup_open=startup_open, pool=pool)
     if recorder is not None:
         wait_for_startup_open(startup_open)
         recorder.ready()

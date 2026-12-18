@@ -143,7 +143,11 @@ def _error_from_axdump(exc: AxdumpError) -> AdapterError:
     if sep and prefix in known:
         return AdapterError(prefix, rest.strip() or detail, pre_dispatch=getattr(exc, "pre_dispatch", False))
     if exc.returncode == 2:
-        return AdapterError("permission_denied", detail)
+        remedy = (
+            "grant Accessibility permission to the terminal or MCP client in System Settings > Privacy & Security > Accessibility, "
+            "then restart it; grant Screen Recording too for screenshots/OCR"
+        )
+        return AdapterError("permission_denied", f"{detail}; {remedy}" if detail else remedy)
     if exc.returncode == 3:
         return AdapterError("unavailable", detail)
     return AdapterError("action_failed", detail)

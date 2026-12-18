@@ -32,7 +32,7 @@ from grounder_tool.server.receipts import (
     receipt_headers,
     receipt_label,
 )
-from grounder_tool.server.refs import SurfaceState, fingerprint_page, parse_ref
+from grounder_tool.server.refs import REF_RE, SurfaceState, fingerprint_page, parse_ref
 from grounder_tool.server.row_actions import action_needs_row_resolution, resolve_row_scoped_action
 from grounder_tool.server.semantic import (
     NavigationEdge,
@@ -157,23 +157,97 @@ class SnapshotOperationsMixin:
             for item in self._sync_surfaces()
         ]
 
-    def _resolve_surface(self, surface: str | None = None, *, attach_frontmost: bool = False) -> SurfaceState:
+    def _resolve_surface(
+        self,
+        surface: str | None = None,
+        *,
+        attach_frontmost: bool = False,
+        platform: str | None = None,
+        use_default_platform: bool = True,
+    ) -> SurfaceState:
+        explicit_platform = self._validate_platform(platform)
+        if explicit_platform is None and self._desktop_only():
+            explicit_platform = "desktop"
+        if explicit_platform is not None:
+            self._require_platform_available(explicit_platform)
         surfaces = self._sync_surfaces()
+
+        def info_platform(info: dict[str, Any]) -> str:
+            adapter = self.adapters.get(str(info.get("adapter") or ""))
+            return self._adapter_platform(adapter) if adapter is not None else "web"
+
+        def matching(platform_name: str) -> list[dict[str, Any]]:
+            return [item for item in surfaces if info_platform(item) == platform_name]
+
+        def attach_desktop_frontmost() -> SurfaceState | None:
+            if not attach_frontmost:
+                return None
+            for adapter in self.adapters.values():
+                open_frontmost = getattr(adapter, "open_frontmost", None)
+                if isinstance(adapter, DesktopAdapter) and callable(open_frontmost):
+                    return self._state(open_frontmost())
+            return None
+
+        def choose_platform_surface(platform_name: str, *, attach_missing_desktop: bool = True) -> SurfaceState:
+            candidates = matching(platform_name)
+            active_candidates = [item for item in candidates if item.get("active")]
+            if len(active_candidates) == 1:
+                return self._state(str(active_candidates[0]["id"]))
+            if len(candidates) == 1:
+                return self._state(str(candidates[0]["id"]))
+            if not candidates and platform_name == "desktop" and attach_missing_desktop:
+                attached = attach_desktop_frontmost()
+                if attached is not None:
+                    return attached
+            if not candidates:
+                raise ServerError(
+                    "unknown_surface",
+                    f"no {platform_name} surface is open; call open with platform='{platform_name}' first",
+                    {"surfaces": self._surface_choices(), "platform": platform_name},
+                )
+            raise ServerError(
+                "ambiguous_surface",
+                f"multiple {platform_name} surfaces are open; pass surface",
+                {"surfaces": self._surface_choices(), "platform": platform_name},
+            )
+
         value = str(surface or "").strip()
         if value and value not in {"current", "active"}:
             if urlparse(value).scheme:
                 matches = [item for item in surfaces if item.get("url") and _same_url(str(item["url"]), value)]
                 if len(matches) == 1:
-                    return self._state(str(matches[0]["id"]))
+                    state = self._state(str(matches[0]["id"]))
+                    self._validate_state_platform(state, explicit_platform)
+                    return state
                 if len(matches) > 1:
                     raise ServerError("ambiguous_surface", f"URL {value!r} matches multiple surfaces", {"surfaces": matches})
                 raise ServerError("unknown_surface", f"no open surface is at URL {value!r}", {"surfaces": self._surface_choices()})
-            return self._state(value)
+            state = self._state(value)
+            self._validate_state_platform(state, explicit_platform)
+            return state
+
+        if explicit_platform is not None:
+            return choose_platform_surface(explicit_platform)
+
         active = [item for item in surfaces if item.get("active")]
         if len(active) == 1:
             return self._state(str(active[0]["id"]))
+
+        if self._multi_platform():
+            recent = self._recent_surface
+            if recent and any(item.get("id") == recent for item in surfaces):
+                return self._state(recent)
+            preferred = self.default_platform if use_default_platform else None
+            if preferred is not None:
+                try:
+                    return choose_platform_surface(preferred, attach_missing_desktop=False)
+                except ServerError as exc:
+                    if exc.code not in {"unknown_surface", "ambiguous_surface"}:
+                        raise
+
         if len(surfaces) == 1:
             return self._state(str(surfaces[0]["id"]))
+
         if active:
             raise ServerError("ambiguous_surface", "multiple active surfaces are open; pass surface or use a URL", {"surfaces": self._surface_choices()})
         if surfaces:
@@ -187,9 +261,22 @@ class SnapshotOperationsMixin:
 
     # ---- snapshot --------------------------------------------------------------------
 
-    def snapshot(self, surface: str | None = None, text: str | None = None, root: str | None = None, budget: int = DEFAULT_SNAPSHOT_BUDGET) -> dict[str, Any]:
+    def snapshot(self, surface: str | None = None, text: str | None = None, root: str | None = None, budget: int = DEFAULT_SNAPSHOT_BUDGET, platform: str | None = None) -> dict[str, Any]:
         def impl():
-            state = self._resolve_surface(surface, attach_frontmost=True)
+            validated_platform = self._validate_platform(platform)
+            root_surface = ""
+            if root and REF_RE.fullmatch(str(root)):
+                root_surface, _root_revision, _root_node = parse_ref(str(root))
+                if validated_platform is not None:
+                    root_state = self._state(root_surface)
+                    self._validate_state_platform(root_state, validated_platform, ref=str(root))
+            if root_surface and not self._multi_platform() and not self._desktop_only():
+                try:
+                    state = self._resolve_surface(surface or None, attach_frontmost=True, platform=validated_platform)
+                except ServerError:
+                    state = self._resolve_surface(surface or root_surface or None, attach_frontmost=True, platform=validated_platform)
+            else:
+                state = self._resolve_surface(surface or root_surface or None, attach_frontmost=True, platform=validated_platform)
             page = self._extract(state)
             adapter = self._adapter(state)
             effective_budget = budget
@@ -207,7 +294,10 @@ class SnapshotOperationsMixin:
             return self._envelope(state.id, state.revision, "snapshot", data)
 
         probe = surface if isinstance(surface, str) and surface not in {"current", "active"} and not urlparse(surface).scheme else ""
-        return self._call(probe, impl, tool="snapshot", arguments={"surface": surface, "text": text, "root": root, "budget": budget})
+        arguments = {"surface": surface, "text": text, "root": root, "budget": budget}
+        if platform is not None:
+            arguments["platform"] = platform
+        return self._call(probe, impl, tool="snapshot", arguments=arguments)
 
 
     def _extract_opened_stable(self, state: SurfaceState) -> Any:
@@ -297,11 +387,61 @@ class SnapshotOperationsMixin:
             return len(keys) == 1 and next(iter(keys), "") in {"url", "surface", "app", "document", "window"}
         return False
 
+    def _open_target_platform(self, destination: Any) -> str | None:
+        """Infer the platform named by an explicit open target; bare labels stay ambiguous."""
+        self._sync_surfaces()
+        if isinstance(destination, str):
+            text = destination.strip()
+            if not text:
+                return None
+            if text in self.states:
+                return self._state_platform(self._state(text))
+            if ("::" in text or text.startswith(("ax-", "uia-"))) and "://" not in text:
+                return "desktop"
+            if text.startswith("web-"):
+                return "web"
+            if urlparse(text).scheme or text.startswith("/"):
+                return "web"
+            return None
+        if not isinstance(destination, dict):
+            return None
+        keys = [key for key, value in destination.items() if key != "reload" and value not in (None, "")]
+        if len(keys) != 1:
+            return None
+        key = keys[0]
+        if key == "url":
+            return "web"
+        if key in {"app", "document", "window", "menu"}:
+            return "desktop"
+        if key == "surface":
+            surface_id = str(destination.get(key) or "")
+            if surface_id in self.states:
+                return self._state_platform(self._state(surface_id))
+            if surface_id.startswith(("ax-", "uia-")):
+                return "desktop"
+            if surface_id.startswith("web-"):
+                return "web"
+        return None
+
+    def _validate_open_platform(self, destination: Any, platform: str | None) -> str | None:
+        validated = self._validate_platform(platform)
+        if validated is None:
+            return None
+        inferred = self._open_target_platform(destination)
+        if inferred is not None and inferred != validated:
+            raise ServerError(
+                "platform_mismatch",
+                f"platform='{validated}' contradicts the {inferred} open target",
+                {"surface_platform": inferred, "requested_platform": validated},
+            )
+        self._require_platform_available(validated)
+        return validated
+
     def _resolve_root_relative_destination(self, destination: Any) -> Any:
         """Resolve the root-relative href form exposed in navigation candidates against the current web page."""
         if not isinstance(destination, str) or not destination.startswith("/"):
             return destination
-        state = self._resolve_surface(None)
+        state = self._resolve_surface(None, platform="web" if self._multi_platform() else None)
         base = state.page.url if state.page is not None else ""
         if not base:
             base = next((str(item.get("url") or "") for item in self._sync_surfaces() if item.get("id") == state.id), "")
@@ -338,6 +478,7 @@ class SnapshotOperationsMixin:
         *,
         allow_reuse: bool = True,
         reload: bool = False,
+        platform: str | None = None,
     ) -> tuple[SurfaceState, bool]:
         kind, value = self._target_parts(target)
         if kind == "url" and urlparse(value).scheme not in self.allowed_schemes:
@@ -347,8 +488,10 @@ class SnapshotOperationsMixin:
             adapter = self.adapters[self.states[value].adapter]
         else:
             candidates = [adapter for adapter in self.adapters.values() if adapter.capabilities.get(capability)]
+            if platform is not None:
+                candidates = [adapter for adapter in candidates if self._adapter_platform(adapter) == platform]
             if not candidates:
-                raise ServerError("unsupported", f"no adapter can open {kind} targets")
+                raise ServerError("unsupported", f"no {platform or 'available'} adapter can open {kind} targets")
             adapter = candidates[0]
         if kind == "url" and disposition == "current" and allow_reuse and not reload:
             active = [item for item in self._sync_surfaces() if item.get("active")]
@@ -670,8 +813,8 @@ class SnapshotOperationsMixin:
             return ""
         return text
 
-    def _desktop_app_fallback_target(self, destination: Any) -> Any:
-        """A bare app name is explicit when no surface exists and only native desktop targets can be opened."""
+    def _desktop_app_fallback_target(self, destination: Any, *, prefer_desktop: bool = False) -> Any:
+        """A bare app name is explicit when desktop is the requested target platform."""
         if not isinstance(destination, str) or not destination.strip():
             return destination
         text = destination.strip()
@@ -679,24 +822,43 @@ class SnapshotOperationsMixin:
             if any(adapter.capabilities.get("open_window") for adapter in self.adapters.values()):
                 return {"window": text}
             return destination
-        if self._sync_surfaces():
+        surfaces = self._sync_surfaces()
+        desktop_surface_open = any(
+            isinstance(self.adapters.get(str(item.get("adapter") or "")), DesktopAdapter)
+            for item in surfaces
+        )
+        if surfaces and not (prefer_desktop and not desktop_surface_open):
             return destination
         if not any(adapter.capabilities.get("open_app") for adapter in self.adapters.values()):
             return destination
-        if any(adapter.capabilities.get("open_url") for adapter in self.adapters.values()):
+        if any(adapter.capabilities.get("open_url") for adapter in self.adapters.values()) and not prefer_desktop:
             return destination
         app_name = self._desktop_application_name(text)
         if app_name:
             return {"app": app_name}
         return destination
 
-    def open(self, destination: Any, view: dict[str, Any] | None = None, disposition: str = "current", stability: str = "standard", detail: str = "full") -> dict[str, Any]:
+    def open(self, destination: Any, view: dict[str, Any] | None = None, disposition: str = "current", stability: str = "standard", detail: str = "full", platform: str | None = None) -> dict[str, Any]:
         def impl():
+            validated_platform = self._validate_open_platform(destination, platform)
+            inferred_platform = self._open_target_platform(destination)
+            prefer_desktop = validated_platform == "desktop" or (
+                validated_platform is None
+                and inferred_platform is None
+                and (self._desktop_only() or (self._multi_platform() and self.default_platform == "desktop"))
+            )
+            if prefer_desktop or inferred_platform == "desktop":
+                self._require_platform_available("desktop")
+            if view and (validated_platform == "desktop" or inferred_platform == "desktop" or prefer_desktop):
+                raise ServerError("invalid_argument", "open view sort/filter state is web-only; omit it for desktop targets")
             receipt_detail, detail_note = self._detail_value(detail)
             view_request = parse_view(view)
-            open_target = self._desktop_app_fallback_target(self._resolve_root_relative_destination(destination))
+            open_target = self._desktop_app_fallback_target(
+                self._resolve_root_relative_destination(destination),
+                prefer_desktop=prefer_desktop,
+            )
             menu_path = None
-            if not self._is_explicit_open_target(open_target):
+            if not prefer_desktop and not self._is_explicit_open_target(open_target):
                 observed = self._observed_menu_target(open_target)
                 if observed is not None:
                     open_target, menu_path = observed
@@ -713,6 +875,7 @@ class SnapshotOperationsMixin:
                     stability,
                     allow_reuse=not (view_request.sort or view_request.filters),
                     reload=reload,
+                    platform=validated_platform or inferred_platform,
                 )
                 page = state.page or self._extract(state)
                 explicit_destination = parse_destination(target.get("url") if isinstance(target, dict) and "url" in target else str(target))
@@ -743,7 +906,7 @@ class SnapshotOperationsMixin:
                 return self._open_envelope(state, data, receipt_detail)
 
             parsed = parse_destination(open_target)
-            state = self._resolve_surface(None)
+            state = self._resolve_surface(None, platform=validated_platform)
             if not self._adapter(state).capabilities.get("extract"):
                 raise ServerError("unsupported", f"adapter {state.adapter} cannot extract surfaces for destination search")
             navigator = DestinationNavigator(
@@ -756,13 +919,16 @@ class SnapshotOperationsMixin:
             result = navigator.navigate(state, parsed, view_request)
             fallback_note = None
             fallback_app = self._desktop_application_name(destination)
-            if result.status != "arrived" and fallback_app and len(parsed.path) == 1:
+            web_open_available = any(adapter.capabilities.get("open_url") for adapter in self.adapters.values())
+            allow_desktop_fallback = prefer_desktop or not web_open_available
+            if result.status != "arrived" and fallback_app and len(parsed.path) == 1 and allow_desktop_fallback:
                 try:
                     app_state, _reused_app = self._open_explicit_state(
                         {"app": fallback_app},
                         disposition,
                         stability,
                         allow_reuse=not (view_request.sort or view_request.filters),
+                        platform="desktop",
                     )
                 except (AdapterError, ServerError, RuntimeError, OSError) as exc:
                     result.failures.append(f"desktop application fallback failed: {exc}")
@@ -788,7 +954,10 @@ class SnapshotOperationsMixin:
             self._add_interpretation(data, detail_note)
             return self._open_envelope(state, data, receipt_detail)
 
-        return self._call("", impl, tool="open", arguments={"destination": destination, "view": view, "disposition": disposition, "detail": detail})
+        arguments = {"destination": destination, "view": view, "disposition": disposition, "detail": detail}
+        if platform is not None:
+            arguments["platform"] = platform
+        return self._call("", impl, tool="open", arguments=arguments)
 
     def _observed_menu_target(self, destination: Any) -> tuple[str, tuple[str, ...]] | None:
         """The real link behind a uniquely matched, currently hidden web menu path.
@@ -799,7 +968,7 @@ class SnapshotOperationsMixin:
         parsed = parse_destination(destination)
         if len(parsed.path) < 2:
             return None
-        state = self._resolve_surface(None)
+        state = self._resolve_surface(None, platform="web" if self._multi_platform() else None)
         if state.adapter != "web":
             return None
         page = self._extract(state)
@@ -822,13 +991,13 @@ class SnapshotOperationsMixin:
 
     # ---- grep-like text find -------------------------------------------------------------
 
-    def find_text(self, text: str, surface: str | None = None, k: int = 8, subgoal: str | None = None) -> dict[str, Any]:
+    def find_text(self, text: str, surface: str | None = None, k: int = 8, subgoal: str | None = None, platform: str | None = None) -> dict[str, Any]:
         def impl():
             if isinstance(k, bool) or not isinstance(k, int) or not 1 <= k <= 20:
                 raise ServerError("invalid_argument", "k must be an integer between 1 and 20")
             if not str(text or "").strip():
                 raise ServerError("invalid_argument", "text must be a non-empty search string")
-            state = self._resolve_surface(surface)
+            state = self._resolve_surface(surface, platform=platform)
             page = self._extract(state)
             self.views.remember_handles(state, page, text)
             data = find_text_data(state, page, text, k)
@@ -856,21 +1025,28 @@ class SnapshotOperationsMixin:
             return self._envelope(state.id, state.revision, "find", data)
 
         probe = surface if isinstance(surface, str) and surface not in {"current", "active"} else ""
-        return self._call(probe, impl, tool="find", arguments={"text": text, "surface": surface, "k": k, "subgoal": subgoal})
+        arguments = {"text": text, "surface": surface, "k": k, "subgoal": subgoal}
+        if platform is not None:
+            arguments["platform"] = platform
+        return self._call(probe, impl, tool="find", arguments=arguments)
 
     # ---- inferred-ref act --------------------------------------------------------------
 
-    def _effective_action(self, action: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    def _effective_action(self, action: dict[str, Any], platform: str | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         if not isinstance(action, dict):
             raise ServerError("invalid_argument", "action must be one discriminated-union object")
         if not action_needs_row_resolution(action):
             return action, []
-        state = self._resolve_surface(action.get("surface"))
+        state = self._resolve_surface(action.get("surface"), platform=platform)
         page = self._extract(state)
         rewritten, notes = resolve_row_scoped_action(action, page, state)
         return rewritten, notes
 
-    def _action_target(self, action: dict[str, Any]) -> tuple[dict[str, Any], str, int]:
+    def _action_target(self, action: dict[str, Any], platform: str | None = None) -> tuple[dict[str, Any], str, int]:
+        validated_platform = self._validate_platform(platform)
+        if validated_platform is not None:
+            self._validate_action_refs_platform(action, validated_platform)
+            self._require_platform_available(validated_platform)
         clean = {key: value for key, value in action.items() if key not in {"surface", "revision"}}
         ref = action.get("ref")
         if ref:
@@ -880,19 +1056,36 @@ class SnapshotOperationsMixin:
             if action.get("revision") not in (None, revision):
                 raise ServerError("stale_revision", "action.revision does not match the revision embedded in ref")
             return clean, surface_id, revision
+
+        # Batch fill fields carry the refs even though the operation itself has no top-level ref.
+        field_ref = next(
+            (str(item["ref"]) for item in (action.get("fields") or []) if isinstance(item, dict) and item.get("ref")),
+            "",
+        ) if isinstance(action.get("fields"), list) else ""
+        if field_ref:
+            field_surface, field_revision, _field_node = parse_ref(field_ref)
+            if action.get("surface") not in (None, field_surface):
+                raise ServerError("wrong_surface", "action.surface does not match the surface embedded in a fill field ref")
+            state = self._state(field_surface)
+            self._validate_state_platform(state, validated_platform, ref=field_ref)
+            revision = action.get("revision") if action.get("revision") is not None else field_revision
+            if isinstance(revision, bool) or not isinstance(revision, int):
+                raise ServerError("invalid_argument", "revision must be the integer revision returned by observe/find")
+            return clean, state.id, revision
+
         op = action.get("op") or action.get("type") or next((key for key in clean if key in REF_ACTION_KEYS | {"menu", "focus", "key", "back", "scroll", "click_at"}), "")
         if op in REF_ACTION_KEYS:
             ref_error = ServerError("invalid_argument", f"act operation {op!r} requires a ref from the latest snapshot")
             if op != "type":
                 raise ref_error
             try:
-                state = self._resolve_surface(action.get("surface"))
+                state = self._resolve_surface(action.get("surface"), platform=validated_platform)
             except ServerError:
                 raise ref_error
             if not isinstance(self._adapter(state), DesktopAdapter):
                 raise ref_error
         else:
-            state = self._resolve_surface(action.get("surface"))
+            state = self._resolve_surface(action.get("surface"), platform=validated_platform)
         if op == "click_at" and action.get("revision") is not None:
             # Coordinate tokens are revisioned: never silently substitute the latest revision for an
             # explicit (possibly stale) screenshot revision the caller supplied.
@@ -967,20 +1160,24 @@ class SnapshotOperationsMixin:
             self._add_interpretation(out["data"], note)
         return out
 
-    def act(self, action: dict[str, Any] | list[dict[str, Any]], detail: str = "full") -> dict[str, Any]:
+    def act(self, action: dict[str, Any] | list[dict[str, Any]], detail: str = "full", platform: str | None = None) -> dict[str, Any]:
         def impl():
+            validated_platform = self._validate_platform(platform)
             if isinstance(action, list):
-                return self._act_batch(action, detail=detail)
+                return self._act_batch(action, detail=detail, platform=validated_platform)
             if isinstance(action, dict):
                 sibling = self._sibling_tool_action(action)
                 if sibling is not None:
                     return sibling
-            effective_action, action_notes = self._effective_action(action)
-            clean, surface_id, revision = self._action_target(effective_action)
+            effective_action, action_notes = self._effective_action(action, platform=validated_platform)
+            clean, surface_id, revision = self._action_target(effective_action, platform=validated_platform)
             out = self._act_target(surface_id, revision, clean)
             return self._finish_act_receipt(out, clean, action_notes, detail)
 
-        return self._call("", impl, tool="act", arguments={"action": action, "detail": detail})
+        arguments = {"action": action, "detail": detail}
+        if platform is not None:
+            arguments["platform"] = platform
+        return self._call("", impl, tool="act", arguments=arguments)
 
     def _explicit_sql_plan(self, page: Any, state: SurfaceState, collection: str, columns: Any, where: Any, group_by: Any, measures: Any, sort: Any, scope: Any, sql: str) -> tuple[str, dict[str, Any], str]:
         try:
@@ -1111,16 +1308,19 @@ class SnapshotOperationsMixin:
         population_time_budget_seconds: float = DEFAULT_POPULATION_TIME_BUDGET_SECONDS,
         detail: str = "compact",
         linked: str | None = None,
+        platform: str | None = None,
     ) -> dict[str, Any]:
         arguments = {"collection": collection, "surface": surface, "columns": columns, "where": where, "group_by": group_by,
                      "measures": measures, "sort": sort, "limit": limit, "scope": scope, "cursor": cursor, "max_pages": max_pages, "sql": sql,
                      "subgoal": subgoal, "population_time_budget_seconds": population_time_budget_seconds, "detail": detail, "linked": linked}
+        if platform is not None:
+            arguments["platform"] = platform
 
         def impl():
             detail_value, detail_note = self._detail_value(detail, default="compact")
             arguments["detail"] = detail_value
             arguments["linked"] = validate_linked_input(linked, sql=sql, group_by=group_by, measures=measures)
-            state = self._resolve_surface(surface)
+            state = self._resolve_surface(surface, platform=platform)
             page = self._extract(state)
             self.views.remember_handles(state, page, "")
             request = {key: arguments[key] for key in ("collection", "columns", "where", "group_by", "measures", "sort", "limit", "scope", "sql", "subgoal", "population_time_budget_seconds", "detail", "linked")}
