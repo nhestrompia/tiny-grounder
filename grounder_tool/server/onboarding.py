@@ -152,6 +152,8 @@ def setup_main(
             command = server_command(desktop=False)
         elif status.remedy:
             print_func(status.remedy)
+        if status.supported and not status.available:
+            print_func("The command is still printed so you can install it now; desktop calls will report an error until the setup issue is fixed.")
         if status.needs_windows_extra:
             print_func("The printed command uses the Windows extra so pywinauto is installed.")
     print_func("")

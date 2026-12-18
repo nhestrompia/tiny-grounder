@@ -103,8 +103,8 @@ arguments.
 Web and desktop surfaces are deliberately separate:
 
 - **Web:** `open` accepts URLs and visible page paths; `view` sort/filter state, linked-row reads and the JavaScript `run` tool are web-only. Web refs look like `web-1:r2:n5`.
-- **macOS desktop:** `open` accepts exact application, window and menu targets, never URLs. Refs look like `ax-<app>:r<revision>:<node>`; shortcuts use `CMD`. macOS exposes AX-specific `context_menu`, `adjust` and OCR where available.
-- **Windows desktop:** refs look like `uia-h<handle>:r<revision>:<node>`; shortcuts use `CTRL`/`ALT`, not `CMD`. UIA currently has no OCR, `context_menu`, `adjust` or combo-box `select_option`; use `select` for SelectionItem controls.
+- **macOS desktop:** `open` uses explicit targets such as `{"app":"TextEdit"}` or `App::window title`, never URLs. Refs look like `ax-<app>:r<revision>:<node>`; shortcuts use `CMD`. macOS exposes AX-specific `context_menu`, `adjust` and OCR where available.
+- **Windows desktop:** `open` uses explicit application, window, menu or document targets, never URLs. Refs look like `uia-h<handle>:r<revision>:<node>`; shortcuts use `CTRL`/`ALT`, not `CMD`. UIA currently has no OCR, `context_menu`, `adjust` or combo-box `select_option`; use `select` for SelectionItem controls.
 - **Modes:** web-only sessions hide desktop guidance. Desktop-only sessions hide `run`, web `view` state and web linked-row arguments. Combined web+desktop sessions label those arguments web-only and include one short routing section plus separate web and desktop instructions.
 
 ## Tool reference

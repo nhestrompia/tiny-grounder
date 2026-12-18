@@ -111,6 +111,8 @@ def test_mixed_session_routes_without_rewriting_the_pinned_web_section() -> None
     assert "macOS desktop:" in instructions
     assert "web-1:r2:n5" in instructions and "ax-<app>:r<revision>:<node>" in instructions
     assert tools["run"].description.startswith("Web only. ")
+    assert "open({'app':'exact name'})" in instructions
+    assert "{'app':'exact name'}" in tools["open"].description
     assert tools["open"].inputSchema["properties"]["view"]["description"] == "web-only sort/filter state; do not use for desktop targets"
     assert tools["read_rows"].inputSchema["properties"]["linked"]["description"].startswith("web-only:")
     ops = action_ops(tools)
