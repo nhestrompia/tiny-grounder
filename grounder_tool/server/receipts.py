@@ -545,6 +545,66 @@ def desktop_state_changes(state: SurfaceState, page: Page, record_diff: dict[str
     return out
 
 
+def uia_committed_lines(state: SurfaceState, page: Page | None, steps: list[dict[str, Any]], actions: list[dict[str, Any]]) -> list[str]:
+    """One decisive line per mutating batch action, evidence-graded.
+
+    "(committed)" requires a post-act readback of the new value from the final extraction — a
+    settled dispatch is not evidence on Windows, where Qt providers silently discard toggles and
+    combo selections. Without readback the line says "(dispatched, not read back)"; a readback
+    showing the old value says "(not applied: still ...)". Uniform shape, one line per action.
+    """
+    if page is None:
+        return []
+    lines: list[str] = []
+    for step, action in zip(steps, actions):
+        if step.get("status") == "failed":
+            continue
+        op = action.get("op")
+        if op not in {"set_checked", "select_option"}:
+            continue
+        ref = str(action.get("ref") or "")
+        # Agents pass the full canonical ref as displayed; ref_history is keyed by the canonical
+        # surface-prefixed form. Normalize bare forms before lookup so both resolve.
+        if ref and not ref.startswith(f"{state.id}:"):
+            ref = f"{state.id}:{ref}"
+        element = _fresh_identity_element(state, page, "", ref) if ref else None
+        label = str(getattr(element, "text", "") or "").strip() if element is not None else ""
+        if not label:
+            old = state.ref_history.get(ref) if ref else None
+            label = str(getattr(old, "text", "") or getattr(old, "label", "") or "").strip() if old is not None else ""
+        name = f' "{label}"' if label else ""
+        if op == "set_checked":
+            desired = bool(action.get("checked"))
+            word = "on" if desired else "off"
+            if element is None:
+                lines.append(f"checkbox{name} set {word} (dispatched, not read back)")
+                continue
+            actual = getattr(element, "checked", None)
+            if actual is None:
+                lines.append(f"checkbox{name} set {word} (dispatched, not read back)")
+            elif bool(actual) == desired:
+                lines.append(f"checkbox{name} = {word} (committed)")
+            else:
+                still = "on" if actual else "off"
+                lines.append(f"checkbox{name} (not applied: still {still})")
+        elif op == "select_option":
+            values = action.get("values") or ([action["value"]] if action.get("value") else [])
+            wanted = str(values[0]) if values else ""
+            if element is None:
+                lines.append(f"combobox{name} set to \"{wanted}\" (dispatched, not read back)")
+                continue
+            actual = str(getattr(element, "value", "") or getattr(element, "text", "") or "").strip()
+            if not actual:
+                lines.append(f"combobox{name} set to \"{wanted}\" (dispatched, not read back)")
+            elif actual.strip().casefold() == wanted.strip().casefold():
+                lines.append(f"combobox{name} = \"{actual}\" (committed)")
+            else:
+                lines.append(f"combobox{name} (not applied: still \"{actual}\")")
+        if len(lines) >= 6:
+            break
+    return lines
+
+
 def _element_by_node(page: Page) -> dict[str, Element]:
     return {element.node_id or str(element.id): element for element in page.elements}
 

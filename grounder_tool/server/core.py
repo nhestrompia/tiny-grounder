@@ -27,7 +27,7 @@ from grounder_tool.server.snapshot import collection_row_previews, compact_post_
 from grounder_tool.server.snapshot_first import SnapshotOperationsMixin
 from grounder_tool.server.population_cache import StaticPopulationCache
 from grounder_tool.server.query_api import QueryOperationsMixin
-from grounder_tool.server.receipts import compact_desktop_batch_receipt, compact_desktop_error, desktop_inline_detail_actions, desktop_state_changes, receipt_headers
+from grounder_tool.server.receipts import compact_desktop_batch_receipt, compact_desktop_error, desktop_inline_detail_actions, desktop_state_changes, receipt_headers, uia_committed_lines
 from grounder_tool.server.semantic import canonical_label, navigation_edges, semantic_collection_names
 from grounder_tool.server.diff import diff_pages
 from grounder_tool.server.done_check import (
@@ -2118,33 +2118,12 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             "record_diff": final_diff,
         }
         if uia_batch:
-            # Decisive commit lines, one per mutating action: the first thing the agent reads is what
-            # the batch committed, not a reconstruction puzzle across steps/diff/post_state. Dispatch
-            # raises on failure, so a non-failed mutating step IS the committed state — the line is
-            # evidence, not hope. Steps carrying an unreadable-verification caveat stay out unless the
-            # value was positively confirmed.
-            committed_lines: list[str] = []
-            for step, action in zip(steps, actions):
-                if step.get("status") == "failed":
-                    continue
-                op = action.get("op")
-                verification = str(step.get("verification") or "")
-                unverified = "unreadable" in verification and not step.get("value")
-                line = ""
-                if op == "set_checked" and action.get("checked") is not None:
-                    line = f"checkbox set {'on' if action.get('checked') else 'off'} (committed)"
-                elif op == "select_option":
-                    values = action.get("values") or ([action["value"]] if action.get("value") else [])
-                    if step.get("value"):
-                        line = f"combobox = \"{step['value']}\" (committed)"
-                    elif values and not unverified:
-                        line = f"combobox set to \"{values[0]}\" (committed)"
-                elif op in {"type", "set_value"} and step.get("verified") is not False:
-                    line = f"{op} committed"
-                if line:
-                    committed_lines.append(line)
+            # Decisive commit lines, evidence-graded per action: "(committed)" only when the final
+            # extraction reads back the new value — a settled dispatch is not evidence on Windows,
+            # where Qt providers silently discard toggles and combo selections.
+            committed_lines = uia_committed_lines(state, last_committed, steps, actions)
             if committed_lines:
-                data["committed"] = committed_lines[:6]
+                data["committed"] = committed_lines
         if last_committed is not None and isinstance(state.adapter, str) and state.adapter in {"ax", "uia"}:
             # The batch end-state is what the agent would otherwise screenshot to verify: confirm the
             # final mutation step's target plainly against the last extraction.

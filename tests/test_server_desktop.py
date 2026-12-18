@@ -1624,3 +1624,80 @@ def test_list_running_gui_apps_fails_soft(monkeypatch):
 
     monkeypatch.setattr(ax_module.subprocess, "run", lambda *args, **kwargs: FakeProc())
     assert ax_module.list_running_gui_apps() == []
+
+
+def _uia_state_and_page(checked=False, value=""):
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import SurfaceState, commit_page, ref_for_element
+
+    state = SurfaceState("uia-test", adapter="uia", kind="desktop.window")
+    checkbox = Element(0, "checkbox", "Show playlist tree", node_id="n1", source="uia", checked=checked)
+    combo = Element(1, "combobox", "Continue playback", node_id="n2", source="uia", value=value)
+    page = Page("p", "uia://prefs", "prefs", "Simple Preferences", [800, 600], [800, 600], [checkbox, combo])
+    commit_page(state, page)
+    return state, page, ref_for_element(state, checkbox), ref_for_element(state, combo)
+
+
+def test_committed_lines_committed_when_readback_confirms():
+    from grounder_tool.server.receipts import uia_committed_lines
+
+    state, _before, cb_ref, combo_ref = _uia_state_and_page(checked=False, value="Ask")
+    # Post-act extraction: the toggle and the combo both adopted the new values.
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import commit_page
+
+    after = Page("p2", "uia://prefs", "prefs", "Simple Preferences", [800, 600], [800, 600], [
+        Element(0, "checkbox", "Show playlist tree", node_id="n1", source="uia", checked=True),
+        Element(1, "combobox", "Continue playback", node_id="n2", source="uia", value="Always"),
+    ])
+    commit_page(state, after)
+    steps = [{"status": "settled"}, {"status": "settled"}]
+    actions = [
+        {"op": "set_checked", "ref": cb_ref, "checked": True},
+        {"op": "select_option", "ref": combo_ref, "values": ["Always"]},
+    ]
+    lines = uia_committed_lines(state, after, steps, actions)
+    assert any('(committed)' in line and 'on' in line for line in lines), lines
+    assert any('(committed)' in line and 'Always' in line for line in lines), lines
+
+
+def test_committed_lines_not_applied_when_readback_shows_old_value():
+    from grounder_tool.server.receipts import uia_committed_lines
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import commit_page
+
+    state, _before, cb_ref, combo_ref = _uia_state_and_page(checked=False, value="Ask")
+    # Silent discard: the post-act extraction still shows the old state.
+    after = Page("p2", "uia://prefs", "prefs", "Simple Preferences", [800, 600], [800, 600], [
+        Element(0, "checkbox", "Show playlist tree", node_id="n1", source="uia", checked=False),
+        Element(1, "combobox", "Continue playback", node_id="n2", source="uia", value="Ask"),
+    ])
+    commit_page(state, after)
+    steps = [{"status": "settled"}, {"status": "settled"}]
+    actions = [
+        {"op": "set_checked", "ref": cb_ref, "checked": True},
+        {"op": "select_option", "ref": combo_ref, "values": ["Always"]},
+    ]
+    lines = uia_committed_lines(state, after, steps, actions)
+    assert any('(not applied: still off)' in line for line in lines), lines
+    assert any('(not applied: still "Ask")' in line for line in lines), lines
+    assert not any('(committed)' in line for line in lines), lines
+
+
+def test_committed_lines_dispatched_when_no_readback():
+    from grounder_tool.server.receipts import uia_committed_lines
+    from grounder.records import Page
+    from grounder_tool.server.refs import commit_page
+
+    state, _before, cb_ref, combo_ref = _uia_state_and_page(checked=False, value="Ask")
+    # Window recreation / element vanished: post-act extraction has no matching elements.
+    after = Page("p2", "uia://prefs", "prefs", "Simple Preferences", [800, 600], [800, 600], [])
+    commit_page(state, after)
+    steps = [{"status": "settled"}, {"status": "settled"}]
+    actions = [
+        {"op": "set_checked", "ref": cb_ref, "checked": True},
+        {"op": "select_option", "ref": combo_ref, "values": ["Always"]},
+    ]
+    lines = uia_committed_lines(state, after, steps, actions)
+    assert len(lines) == 2, lines
+    assert all('(dispatched, not read back)' in line for line in lines), lines
