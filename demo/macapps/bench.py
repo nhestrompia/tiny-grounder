@@ -21,11 +21,14 @@ import time
 import shlex
 from typing import Any
 
-from demo.cli_bench import AGENT_BACKENDS, Agent, agent_specs, FOREIGN_NOTE, claude_command, foreign, new_launch_id, parse_agent, parse_claude, read_server_log, run_agent, server_ready_at, slug
+from demo.cli_bench import (
+    AGENT_BACKENDS, FOREIGN_NOTE, Agent, agent_specs, claude_command, foreign, new_launch_id, parse_agent,
+    parse_claude, read_server_log, run_agent, run_devin, server_ready_at, slug,
+)
 from demo.macapps.model import interleave, load_tasks, selectable_tasks
 from demo.macapps.tools import DEFAULT_ARMS, install_table, tool_spec
-from tools.devin_agent import blocking_error, cli_error, devin_command, devin_cost, find_devin, model_prices, parse_devin, prepare_devin
 from demo.macapps.vm import VMConfig, deploy, gui_session_ready, keep_awake, remote_helper_command, remote_json, run_vm, VMSSH
+from tools.devin_agent import blocking_error, rate_limited
 
 REPO = Path(__file__).resolve().parents[2]
 LOGS_DIR = "logs"
@@ -74,21 +77,6 @@ def proxy_command(arm: str, task: Any, server_log: Path, vm: VMConfig) -> list[s
     return argv + ["--", *child]
 
 
-def run_devin_arm(agent: Agent, prompt: str, server: dict[str, Any], workdir: Path, timeout: int, server_log: Path):
-    """One Devin print-mode attempt with only the `ui` MCP server (same launch as the claude backend)."""
-    export = server_log.with_name(server_log.name.removesuffix(".server.jsonl") + ".agent.atif")
-    env = dict(os.environ)
-    binary = find_devin(Path(env["HOME"]))
-    argv = [server["command"], *server["args"]]
-    cwd, config, clean_env = prepare_devin(workdir, "ui", argv, REPO, env, server_env=server["env"])
-    cmd = devin_command(binary, agent.model, config, export, prompt)
-    stdout, stderr, code, timed_out = run_agent(cmd, cwd, timeout, clean_env, server_log)
-    parsed = parse_devin(export.read_text(encoding="utf-8") if export.is_file() else "", "ui", agent.model)
-    parsed["cost_usd"] = devin_cost(parsed, model_prices(str(binary)).get(agent.model))
-    parsed["cli_error"] = cli_error(stderr)
-    return stdout, stderr, code, timed_out, parsed
-
-
 def run_record_path(out: Path, rid: str) -> Path:
     return out / LOGS_DIR / f"{rid}.json"
 
@@ -114,7 +102,7 @@ def quota_exhausted(parsed: dict[str, Any], tool_call_count: int, stderr: str) -
 
     Bookkeeping-only detection, uniform across arms: an explicit usage/weekly/rate-limit message in the agent
     error or stderr, or a run that consumed zero API tokens and made zero tool calls."""
-    if QUOTA_ERROR.search(str(parsed.get("agent_error") or "")):
+    if rate_limited(parsed) or QUOTA_ERROR.search(str(parsed.get("agent_error") or "")):
         return True
     if QUOTA_ERROR.search(stderr or ""):
         return True
@@ -126,6 +114,7 @@ def invalid_record(agent: Agent, arm: str, task: Any, repeat: int, reason: str, 
     rid = f"{slug(agent.name)}__{slug(arm)}__{task.id}__{repeat}"
     record = {
         "run_id": rid, "launch_id": "", "agent": agent.name, "agent_kind": agent.kind, "model": agent.model,
+        "agent_model": agent.model,
         "arm": arm, "task_id": task.id, "repeat": repeat, "split": task.split, "held_out": task.held_out,
         "success": False, "valid": False, "invalid_reason": reason, "checker_ok": False, "done_called": False,
         "wall_seconds": 0.0, "tool_calls": 0, "steps": 0, "tool_chars": 0, "tool_tokens_est": 0,
@@ -144,12 +133,11 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
         existing = json.loads(run_record_path(out, rid).read_text(encoding="utf-8"))
         if existing.get("invalid_reason") != "quota_exhausted":
             return existing
-        # Quota-invalid attempts never ran; re-execute them, preserving the original record for provenance.
-        original = run_record_path(out, rid).with_suffix(".json.quota-original")
-        if not original.exists():
-            run_record_path(out, rid).rename(original)
-        else:
-            run_record_path(out, rid).unlink()
+        archive = out / "limited" / existing["launch_id"]
+        archive.mkdir(parents=True, exist_ok=True)
+        for artifact in logs.glob(existing["launch_id"] + ".*"):
+            artifact.rename(archive / artifact.name)
+        run_record_path(out, rid).rename(archive / f"{rid}.json")
 
     if not gui_session_ready(vm):
         raise RuntimeError("the benchmark VM user has no active GUI session; log the VM user in before running or resuming the benchmark")
@@ -169,8 +157,9 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
     with tempfile.TemporaryDirectory(prefix="macapps-bench-") as tmp:
         workdir = Path(tmp)
         if agent.kind == "devin":
-            stdout, stderr, code, timed_out, parsed = run_devin_arm(agent, prompt, mcp_config(argv, vm)["mcpServers"]["ui"],
-                                                                    workdir, timeout, server_log)
+            server = mcp_config(argv, vm)["mcpServers"]["ui"]
+            stdout, stderr, code, timed_out, parsed = run_devin(
+                agent, prompt, [server["command"], *server["args"]], workdir, timeout, server_log, server_env=server["env"])
         elif agent.kind == "claude":
             cfg = workdir.parent / f"{workdir.name}.mcp.json"
             cfg.write_text(json.dumps(mcp_config(argv, vm)), encoding="utf-8")

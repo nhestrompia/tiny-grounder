@@ -4,7 +4,7 @@
 
 Reads OUT/logs/*.json run records (cli_bench or demo.macapps/winapps.bench schema). When OUT/scores.jsonl exists
 (official WebArena scorer), its score decides pass/fail; otherwise the record's `success` does. Writes
-OUT/summary.md (tables + per-task grid + losses with evidence); REPORT.md is written by hand from it.
+OUT/summary.md with local evidence. --report also writes REPORT.md without raw answers or transcripts.
 """
 from __future__ import annotations
 
@@ -91,13 +91,30 @@ def losses(records: list[dict[str, Any]], tiny: str) -> str:
     return "\n".join(rows)
 
 
+def write_report(out: Path, records: list[dict[str, Any]], tiny: str) -> None:
+    notes = out / "findings.md"
+    findings = notes.read_text().strip() if notes.is_file() else "Transcript review pending."
+    scorer = "WebArena Verified" if (out / "scores.jsonl").exists() else "VM final-state checker"
+    text = (f"# {out.name} pilot snapshot\n\n"
+            f"{len(records)} scored attempts. Source: {scorer}. One repeat per cell. "
+            "Missing cells are not failures. Compare only matching tasks across arms. "
+            "Cost estimates use Devin model prices and include cached input.\n\n"
+            f"## Model x arm\n\n{table(records)}\n\n"
+            f"## Tiny-grounder shortcomings\n\n{findings}\n\n"
+            f"## Tasks\n\n`{tiny}` is tiny-grounder. P = pass, . = fail, blank = not scored.\n\n{grid(records)}\n")
+    (out / "REPORT.md").write_text(text)
+
+
 def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("out")
     p.add_argument("--tiny-arm", default="tiny-grounder")
+    p.add_argument("--report", action="store_true")
     a = p.parse_args()
     out = Path(a.out)
     records = load(out)
+    if a.report:
+        write_report(out, records, a.tiny_arm)
     text = (f"# Summary of {out.name} ({len(records)} valid attempts)\n\n## Model x arm\n\n{table(records)}\n\n"
             f"## Per task (P = pass)\n\n{grid(records)}\n\n## Tasks where {a.tiny_arm} lost to another arm\n\n"
             f"{losses(records, a.tiny_arm)}\n")

@@ -585,11 +585,12 @@ def run_path(out: Path, rid: str) -> Path:
     return out / LOGS_DIR / f"{rid}.json"
 
 
-def run_devin(agent: Agent, prompt: str, argv: list[str], workdir: Path, timeout: int, log: Path):
+def run_devin(agent: Agent, prompt: str, argv: list[str], workdir: Path, timeout: int, log: Path,
+              *, server_env: dict[str, str] | None = None):
     export = log.with_name(log.name.removesuffix(".server.jsonl") + ".agent.atif").resolve()
     env = dict(os.environ)
     binary = find_devin(Path(env["HOME"]))
-    cwd, config, clean_env = prepare_devin(workdir, SERVER_NAME, argv, REPO, env)
+    cwd, config, clean_env = prepare_devin(workdir, SERVER_NAME, argv, REPO, env, server_env=server_env)
     # Same task prompt as the other backends: Devin's own system prompt already explains its MCP gateway tools.
     command = devin_command(binary, agent.model, config, export, prompt)
     stdout, stderr, code, timed_out = run_agent(command, cwd, timeout, clean_env, log)
