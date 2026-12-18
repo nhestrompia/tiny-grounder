@@ -1232,9 +1232,17 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     full_data['active_filters'] = list(active_filters)
     full_data['active_sort'] = list(active_sort)
     full_data['collections'] = full_collections
-    full_data['other_controls'] = [candidate.value for candidate in sorted(
-        (c for c in candidates if c.section == 'other_controls'), key=lambda c: c.priority[5]
-    )]
+    if getattr(state, "adapter", "") == "uia":
+        # Goal-relevance ordering: the relevance tuple (tier, bm25, attention, interactive, current)
+        # precedes positional order so goal-matching, focused and selected controls surface first.
+        # Entries keep their exact shape — representation stays uniform, only the order changes.
+        full_data['other_controls'] = [candidate.value for candidate in sorted(
+            (c for c in candidates if c.section == 'other_controls'), key=lambda c: c.priority
+        )]
+    else:
+        full_data['other_controls'] = [candidate.value for candidate in sorted(
+            (c for c in candidates if c.section == 'other_controls'), key=lambda c: c.priority[5]
+        )]
     if text:
         full_data['find']['matches'] = [candidate.value for candidate in ranked if candidate.section == 'find_matches']
     _drop_empty_snapshot_sections(full_data)
@@ -1401,6 +1409,10 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
                 summaries[candidate.collection]['sample_row'] = candidate.value
 
         def ordered(section: str) -> list[Any]:
+            if section == 'other_controls' and getattr(state, "adapter", "") == "uia":
+                return [c.value for c in sorted(
+                    (c for c in accepted if c.section == section), key=lambda c: (not c.boosted, c.priority)
+                )]
             return [c.value for c in sorted(
                 (c for c in accepted if c.section == section), key=lambda c: (not c.boosted, c.priority[5])
             )]

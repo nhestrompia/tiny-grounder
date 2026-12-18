@@ -1734,6 +1734,39 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             except Exception:
                 return False
 
+        def _wanted_option_selected() -> bool:
+            # Qt popup option items expose selection through the SelectionItem pattern even when the
+            # collapsed combo display value is unreadable. After the popup closes the items are gone,
+            # so this reads state captured during the open window — callers use it pre-close only.
+            wanted_cf = " ".join(wanted.split()).casefold()
+            try:
+                for item in _combo_options():
+                    try:
+                        label = " ".join(str(item.window_text() or getattr(item.element_info, "name", "")).split()).casefold()
+                        if label != wanted_cf:
+                            continue
+                        try:
+                            if bool(item.iface_selection_item.CurrentIsSelected):
+                                return True
+                        except Exception:
+                            pass
+                        try:
+                            if int(item.iface_selection_item.CurrentIsSelected) == 1:
+                                return True
+                        except Exception:
+                            pass
+                        # LegacyIAccessible selection state is the fallback some Qt builds expose.
+                        try:
+                            if int(item.legacy_properties().get("State", 0)) & 0x2:  # STATE_SYSTEM_SELECTED
+                                return True
+                        except Exception:
+                            pass
+                    except Exception:
+                        continue
+            except Exception:
+                pass
+            return False
+
         committed = ""
         sent_enter = False
         verify_deadline = time.monotonic() + 1.2
@@ -1764,7 +1797,13 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             outcome["value"] = committed
             return outcome
         if not committed:
-            # The display is unreadable on some Qt builds; report the dispatch honestly rather than fail.
+            # The display is unreadable on some Qt builds. Before degrading, read selection state off
+            # the option items themselves: a selected target option is decisive commit evidence, and
+            # without it agents pay screenshot re-verification loops for state the tree already knows.
+            if _wanted_option_selected():
+                outcome["value"] = wanted
+                outcome["verification"] = "display unreadable; committed value confirmed by option selection state"
+                return outcome
             outcome["verification"] = "combo display unreadable after select; verify before saving"
             return outcome
         # Qt combos frequently reject synthetic clicks and pattern commits alike, while plain

@@ -2117,6 +2117,34 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             "steps": slim_steps,
             "record_diff": final_diff,
         }
+        if uia_batch:
+            # Decisive commit lines, one per mutating action: the first thing the agent reads is what
+            # the batch committed, not a reconstruction puzzle across steps/diff/post_state. Dispatch
+            # raises on failure, so a non-failed mutating step IS the committed state — the line is
+            # evidence, not hope. Steps carrying an unreadable-verification caveat stay out unless the
+            # value was positively confirmed.
+            committed_lines: list[str] = []
+            for step, action in zip(steps, actions):
+                if step.get("status") == "failed":
+                    continue
+                op = action.get("op")
+                verification = str(step.get("verification") or "")
+                unverified = "unreadable" in verification and not step.get("value")
+                line = ""
+                if op == "set_checked" and action.get("checked") is not None:
+                    line = f"checkbox set {'on' if action.get('checked') else 'off'} (committed)"
+                elif op == "select_option":
+                    values = action.get("values") or ([action["value"]] if action.get("value") else [])
+                    if step.get("value"):
+                        line = f"combobox = \"{step['value']}\" (committed)"
+                    elif values and not unverified:
+                        line = f"combobox set to \"{values[0]}\" (committed)"
+                elif op in {"type", "set_value"} and step.get("verified") is not False:
+                    line = f"{op} committed"
+                if line:
+                    committed_lines.append(line)
+            if committed_lines:
+                data["committed"] = committed_lines[:6]
         if last_committed is not None and isinstance(state.adapter, str) and state.adapter in {"ax", "uia"}:
             # The batch end-state is what the agent would otherwise screenshot to verify: confirm the
             # final mutation step's target plainly against the last extraction.
