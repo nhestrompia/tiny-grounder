@@ -1540,3 +1540,108 @@ def test_uia_multiline_type_with_explicit_replace_passes(monkeypatch):
     server_uia.perform_uia_action(FakeWindow(log), FakeEditControl(log), {"op": "type", "text": "one\ntwo", "replace": True})
     keys = [entry[1] for entry in log if entry[0] == "type_keys"]
     assert "^a" in keys, keys
+
+
+class FakeComboItem:
+    def __init__(self, label):
+        self._label = label
+
+    def window_text(self):
+        return self._label
+
+    @property
+    def element_info(self):
+        class Info:
+            control_type = "ListItem"
+            name = ""
+            element = type("E", (), {"CurrentNativeWindowHandle": 0})()
+        info = Info()
+        info.name = self._label
+        return info
+
+
+class FakeQtCombo:
+    """Qt5-style combobox: value readable, items enumerable in the collapsed tree,
+    SelectionItem a no-op, arrows cycle the value — the measured VLC anatomy."""
+
+    def __init__(self, log, labels, index=0):
+        self.log = log
+        self.labels = list(labels)
+        self.index = index
+        self.iface_value = FakeValue(log, self.labels[self.index])
+        self.iface_expand_collapse = FakeExpandCollapse(log)
+        self.iface_selection_item = FakeSelectionItem(log)
+
+    @property
+    def element_info(self):
+        combo = self
+
+        class Info:
+            control_type = "ComboBox"
+            class_name = "Qt5QWindowIcon"
+            name = "Continue playback? Down"
+            element = type("E", (), {"CurrentNativeWindowHandle": 0, "CurrentProcessId": 99})()
+        return Info()
+
+    def set_focus(self):
+        self.log.append("combo focus")
+
+    def window_text(self):
+        return "Continue playback? Down"
+
+    def descendants(self, control_type=None):
+        if control_type == "ListItem":
+            return [FakeComboItem(label) for label in self.labels]
+        return []
+
+    def type_keys(self, keys, pause=None, with_spaces=False, with_tabs=False, set_foreground=True):
+        self.log.append(("combo keys", keys))
+        if "{DOWN}" in keys:
+            self.index = min(self.index + 1, len(self.labels) - 1)
+        elif "{UP}" in keys:
+            self.index = max(self.index - 1, 0)
+        self.iface_value.CurrentValue = self.labels[self.index]
+
+
+def test_uia_qt_combobox_keyboard_first_commits_by_index_delta(monkeypatch):
+    monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
+    monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
+    from grounder_tool.server.uia import perform_uia_action
+
+    log = []
+    window = FakeWindow(log)
+    combo = FakeQtCombo(log, ["Never", "Ask", "Always"], index=1)
+    result = perform_uia_action(window, combo, {"op": "select_option", "values": ["Always"]})
+    assert result["method"] == "combobox keyboard-first select"
+    assert result["value"] == "Always"
+    assert combo.index == 2
+    assert ("combo keys", "{DOWN}") in log
+    # SelectionItem.Select — the silent no-op on Qt5 — must never be the commit path.
+    assert "SelectionItem.Select" not in log
+
+
+def test_uia_qt_combobox_keyboard_first_walks_up(monkeypatch):
+    monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
+    monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
+    from grounder_tool.server.uia import perform_uia_action
+
+    log = []
+    window = FakeWindow(log)
+    combo = FakeQtCombo(log, ["Never", "Ask", "Always"], index=2)
+    result = perform_uia_action(window, combo, {"op": "select_option", "values": ["Never"]})
+    assert result["method"] == "combobox keyboard-first select"
+    assert combo.index == 0
+    assert ("combo keys", "{UP}") in log
+
+
+def test_uia_qt_combobox_already_set_short_circuits(monkeypatch):
+    monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
+    monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
+    from grounder_tool.server.uia import perform_uia_action
+
+    log = []
+    window = FakeWindow(log)
+    combo = FakeQtCombo(log, ["Never", "Ask", "Always"], index=1)
+    result = perform_uia_action(window, combo, {"op": "select_option", "values": ["Ask"]})
+    assert result["method"] == "already-set"
+    assert not [entry for entry in log if isinstance(entry, tuple) and entry[0] == "combo keys"]

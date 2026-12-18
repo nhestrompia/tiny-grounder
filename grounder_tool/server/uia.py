@@ -2063,51 +2063,107 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             ctypes.windll.user32.keybd_event(vk, 0, 2, 0)
 
         def _keyboard_first_commit() -> dict[str, Any] | None:
-            # Index-based keyboard commit: needs no readable current value. Open the popup, Home to
-            # the first entry, step Down to the wanted index, read selection state while the popup is
-            # still open (decisive commit evidence on Qt), then Enter. Qt combos commit every time
-            # with this sequence — it is what agents end up doing by hand.
-            labels = _ordered_option_labels()
+            # Arrow-key commit on the focused collapsed combo — the sequence agents end up performing
+            # by hand on VLC (measured in production transcripts). Qt5 SelectionItem.Select() is a
+            # silent no-op and popup enumeration races the ephemeral surface, but iface_value reads
+            # reliably and the collapsed tree exposes the full item list, so the index delta is
+            # computable up front and every step is verifiable against the display value.
             wanted_cf = " ".join(wanted.split()).casefold()
-            if wanted_cf not in labels:
-                return None
-            index = labels.index(wanted_cf)
-            import ctypes
-            try:
-                ctypes.windll.user32.keybd_event(0x1B, 0, 0, 0)  # ESCAPE: close any half-open popup
-                ctypes.windll.user32.keybd_event(0x1B, 0, 2, 0)
-            except Exception:
-                pass
-            time.sleep(0.1)
+
+            def _read_display() -> str:
+                try:
+                    value = control.iface_value.CurrentValue
+                    if value:
+                        return str(value).strip()
+                except Exception:
+                    pass
+                return ""
+
+            def _popup_open() -> bool:
+                try:
+                    return int(control.iface_expand_collapse.CurrentExpandCollapseState) == 1
+                except Exception:
+                    return False
+
+            handle = _window_handle(window)
             try:
                 control.set_focus()
             except Exception:
                 pass
-            time.sleep(0.05)
-            # Alt+Down opens the dropdown without changing the value.
-            ctypes.windll.user32.keybd_event(0x12, 0, 0, 0)  # ALT down
-            ctypes.windll.user32.keybd_event(0x28, 0, 0, 0)  # DOWN
-            ctypes.windll.user32.keybd_event(0x28, 0, 2, 0)
-            ctypes.windll.user32.keybd_event(0x12, 0, 2, 0)  # ALT up
-            time.sleep(0.25)
-            _send_key(0x24)  # HOME: first entry
-            time.sleep(0.05)
-            for _ in range(min(index, 200)):
-                _send_key(0x28)  # DOWN
-                time.sleep(0.03)
+            if handle is None or foreground_window_handle() != handle:
+                try:
+                    activate_uia_window(window)
+                except Exception:
+                    pass
+            if handle is None or foreground_window_handle() != handle:
+                return None
+            try:
+                control.set_focus()
+            except Exception:
+                pass
             time.sleep(0.1)
-            selected_label = _open_popup_selected_label()
-            _send_key(0x0D)  # ENTER commits
-            time.sleep(0.25)
-            display = _combo_display()
-            if display.strip().casefold() == wanted_cf:
-                return {"method": "combobox keyboard-first select", "value": display}
-            if selected_label.strip().casefold() == wanted_cf:
-                return {"method": "combobox keyboard-first select", "value": wanted,
-                        "verification": "display unreadable; committed value confirmed by popup selection state"}
-            if display and display != before:
-                return {"method": "combobox keyboard-first select", "value": display,
-                        "verification": f"combo moved to {display!r}, not the requested value"}
+
+            def _arrow(vk_token: str) -> None:
+                _send_key_sequence(control, vk_token, vk_packet=False)
+                time.sleep(0.12)
+
+            before_display = _read_display()
+            labels = _ordered_option_labels()
+            moved = False
+            try:
+                for _round in range(3):
+                    display = _read_display()
+                    if display.casefold() == wanted_cf:
+                        return {"method": "combobox keyboard-first select", "value": display}
+                    current_cf = display.casefold()
+                    steps = 0
+                    direction = "{DOWN}"
+                    if labels and wanted_cf in labels and current_cf in labels:
+                        delta = labels.index(wanted_cf) - labels.index(current_cf)
+                        if delta == 0 and display.casefold() == wanted_cf:
+                            return {"method": "combobox keyboard-first select", "value": display}
+                        steps = abs(delta)
+                        direction = "{DOWN}" if delta > 0 else "{UP}"
+                    elif labels and wanted_cf in labels:
+                        steps = len(labels) + 2
+                        direction = "{DOWN}"
+                    else:
+                        steps = 24
+                        direction = "{DOWN}"
+                    if steps == 0:
+                        break
+                    last = display
+                    stall = 0
+                    for _ in range(min(steps, 48)):
+                        _arrow(direction)
+                        now = _read_display()
+                        if now.casefold() == wanted_cf:
+                            return {"method": "combobox keyboard-first select", "value": now}
+                        if now == last:
+                            stall += 1
+                            if stall >= 2 and not _popup_open():
+                                break
+                        else:
+                            stall = 0
+                            moved = True
+                            last = now
+                    if _popup_open():
+                        # A style that opens instead of cycling: the highlight followed the arrows,
+                        # ENTER is the commit. Safe only because the popup is confirmed open — in a
+                        # preferences dialog a collapsed-combo ENTER would hit the default button.
+                        _send_key_sequence(control, "{ENTER}", vk_packet=False)
+                        time.sleep(0.2)
+                        now = _read_display()
+                        if now.casefold() == wanted_cf:
+                            return {"method": "combobox keyboard-first select", "value": now,
+                                    "verification": "committed via popup ENTER"}
+                    if not moved:
+                        break
+            except Exception:
+                return None
+            final = _read_display()
+            if final.casefold() == wanted_cf:
+                return {"method": "combobox keyboard-first select", "value": final}
             return None
 
         if _qt_combo():
