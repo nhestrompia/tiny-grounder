@@ -5,8 +5,11 @@ from contextlib import contextmanager
 import pytest
 
 from demo.cli_bench import agent_specs, foreign, parse_agent
-from tools import canary
-from tools.devin_agent import GATE_REJECTION, NO_FINAL_ANSWER, blocking_error, cli_error, devin_command, devin_cost, find_devin, parse_devin, parse_prices, prepare_devin
+from tools import canary, multimodel_web
+from tools.devin_agent import (
+    GATE_REJECTION, NO_FINAL_ANSWER, blocking_error, cli_error, devin_command, devin_cost, find_devin,
+    parse_devin, parse_prices, prepare_devin, retry_delay,
+)
 
 
 def test_print_command_uses_newest_executable_install(tmp_path):
@@ -252,3 +255,37 @@ def test_rate_limit_from_stderr_is_blocking():
     assert blocking_error({"agent_error": NO_FINAL_ANSWER, "cli_error": err}) == err
     silent = cli_error("Error: Agent error: The model ended its turn without a response.")
     assert blocking_error({"agent_error": NO_FINAL_ANSWER, "cli_error": silent}) == ""
+
+
+def test_gateway_parse_failure_is_not_an_executed_tool(atif):
+    step = atif["steps"][3]
+    step["tool_calls"] = [{"function_name": "mcp_call_tool", "tool_call_id": "bad", "arguments": {}}]
+    step["observation"]["results"] = [{
+        "source_call_id": "bad", "content": "Failed to parse arguments for tool 'mcp_call_tool': missing field `server_name`",
+    }]
+    assert parse_devin(json.dumps(atif), "ui", "test-model")["rejected_tool_names"] == ["mcp_call_tool"]
+    step["tool_calls"].append({"function_name": "mcp_call_tool", "tool_call_id": "other",
+                               "arguments": {"server_name": "other", "tool_name": "read"}})
+    assert not parse_devin(json.dumps(atif), "ui", "test-model")["rejected_tool_names"]
+
+
+def test_resume_archives_only_the_limited_launch(tmp_path, monkeypatch):
+    agent = parse_agent("devin:test")
+    task = multimodel_web.bench.Task(id="wa-1", site="shopping", start_url="", goal="", check={}, max_steps=1)
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    rid = "devin-test__grounder__wa-1__0"
+    launch = rid + "__old"
+    record = logs / (rid + ".json")
+    record.write_text(json.dumps({"launch_id": launch, "mcp_ready": True}))
+    (logs / (launch + ".agent.stderr")).write_text("Error: HTTP 429, reset in 40 seconds\nError: interrupted")
+    other = logs / (rid + "__other.agent.stderr")
+    other.touch()
+    waits = []
+    monkeypatch.setattr(multimodel_web.time, "sleep", waits.append)
+    monkeypatch.setattr(multimodel_web.subprocess, "run", lambda *args, **kwargs: None)
+    valid = {"launch_id": rid + "__new", "mcp_ready": True, "success": True, "wall_seconds": 4}
+    monkeypatch.setattr(multimodel_web.bench, "execute", lambda *args, **kwargs: valid)
+    assert multimodel_web.run_cell(tmp_path, agent, task, "grounder") == valid
+    assert waits == [42] and retry_delay(2, "") > retry_delay(1, "")
+    assert (tmp_path / "limited" / launch / record.name).exists() and other.exists()

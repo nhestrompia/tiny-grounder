@@ -15,7 +15,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
-from tools.devin_agent import NO_FINAL_ANSWER
+from tools.devin_agent import NO_FINAL_ANSWER, rate_limited
 
 
 def load(out: Path) -> list[dict[str, Any]]:
@@ -25,10 +25,13 @@ def load(out: Path) -> list[dict[str, Any]]:
     records = []
     for path in sorted((out / "logs").glob("*.json")):
         rec = json.loads(path.read_text())
-        if "task_id" not in rec or rec.get("valid") is False:
+        if "task_id" not in rec or rec.get("valid") is False or rate_limited(rec):
             continue
-        if scores:
-            rec["pass"] = bool(scores.get(path.stem, {}).get("score", 0.0) >= 1.0)
+        if (out / "scores.jsonl").exists():
+            if path.stem not in scores:
+                continue
+            rec["pass"] = bool(scores[path.stem]["score"] >= 1.0 and not rec.get("foreign_tools")
+                               and not rec.get("timed_out") and rec.get("agent_error") in (None, "", NO_FINAL_ANSWER))
         elif rec.get("agent_error") == NO_FINAL_ANSWER:  # attempts recorded before blocking_error existed
             rec["pass"] = bool(rec.get("checker_ok", rec.get("check_ok")) and rec.get("done_called")
                                and not rec.get("timed_out") and not rec.get("foreign_tools")
@@ -56,7 +59,7 @@ def table(records: list[dict[str, Any]]) -> str:
     for (model, arm), rs in sorted(groups.items()):
         n, ok = len(rs), sum(r["pass"] for r in rs)
         rows.append(f"| {model} | {arm} | {ok}/{n} | {fmt(median([r.get('wall_seconds') for r in rs]), '.1f')} | "
-                    f"{fmt(median([r.get('cost_usd') for r in rs]), '.4f')} | {fmt(median([r.get('turns') for r in rs]), '.0f')} |")
+                    f"{fmt(median([r.get('cost_usd') for r in rs]), '.4f')} | {fmt(median([r.get('turns') for r in rs]), 'g')} |")
     return "\n".join(rows)
 
 

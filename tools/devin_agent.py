@@ -52,16 +52,27 @@ def find_devin(home: Path) -> Path:
 
 
 NO_FINAL_ANSWER = "Devin export did not contain a final answer"
+LIMIT = re.compile(r"\brate[ _-]?limit(?:ed|ing)?\b|\busage limit\b|\bquota\b|\btoo many requests\b|\b429\b", re.I)
 
 
 def cli_error(stderr: str) -> str:
     """The CLI's own last `Error: ...` line (rate limits, silent turn ends), or ''."""
     lines = [line.strip() for line in stderr.splitlines() if line.strip().startswith("Error:")]
-    return lines[-1][:300] if lines else ""
+    return next((line for line in lines if LIMIT.search(line)), lines[-1] if lines else "")[:300]
 
 
 def rate_limited(parsed: dict[str, Any]) -> bool:
-    return bool(re.search(r"rate limit|usage limit|quota", parsed.get("cli_error") or "", re.I))
+    return bool(LIMIT.search(parsed.get("cli_error") or ""))
+
+
+def retry_delay(attempt: int, error: str) -> int:
+    """Honor the CLI's reset time even when it exceeds the exponential backoff."""
+    reset = re.search(r"reset in (\d+) (second|minute|hour)", error, re.I)
+    wait = min(300, 15 * 2 ** attempt)
+    if reset:
+        seconds = int(reset[1]) * {"second": 1, "minute": 60, "hour": 3600}[reset[2].lower()]
+        wait = max(wait, seconds + 2)
+    return wait
 
 
 def blocking_error(parsed: dict[str, Any]) -> str:
@@ -229,7 +240,7 @@ def parse_devin(raw: str, server: str, model: str) -> dict[str, Any]:
             cached_input_tokens=_nonnegative_int(totals.get("total_cached_tokens")),
             output_tokens=_nonnegative_int(totals.get("total_completion_tokens")),
         )
-        tools, models, rejected = [], set(), set()
+        tools, models, rejected, executed = [], set(), set(), set()
         response_bytes = 0
         for step in doc["steps"]:
             if step["source"] != "agent":
@@ -261,20 +272,27 @@ def parse_devin(raw: str, server: str, model: str) -> dict[str, Any]:
                 name = other_calls.get(observation.get("source_call_id"))
                 if name is not None:  # a call the host refused never ran: rejected, not foreign
                     text = str(observation.get("content") or "")
-                    if re.match(rf"Unknown tool '{re.escape(name)}'\.", text) or text.startswith(GATE_REJECTION):
+                    if (text == f"Unknown tool '{name}'. This tool is not available."
+                            or text.startswith(f"Failed to parse arguments for tool '{name}':")
+                            or text.startswith(GATE_REJECTION)):
                         rejected.add(name)
+                        other_calls.pop(observation["source_call_id"])
                 if observation.get("source_call_id") in arm_calls:
                     content = observation.get("content")
                     if content is not None:
                         text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
                         response_bytes += len(text.encode("utf-8"))
+            # A rejection cannot excuse a second call of the same name that actually ran.
+            executed.update(other_calls.values())
             message = step.get("message")
             if not calls and isinstance(message, str) and message.strip():
                 result["final_answer"] = message
         result.update(agent_tools=tools, agent_tool_calls=len(tools), tool_response_bytes=response_bytes,
-                      rejected_tool_names=sorted(rejected))
-        if models == {model} and result["final_answer"] is not None:
+                      rejected_tool_names=sorted(rejected - executed))
+        if context_error:
             result["agent_error"] = context_error
+        elif models == {model} and result["final_answer"] is not None:
+            result["agent_error"] = None
         elif models and models != {model}:
             result["agent_error"] = "Devin export model did not match the requested model"
         else:
