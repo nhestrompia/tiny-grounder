@@ -171,8 +171,21 @@ def _bare_row_key_target(page: Page, key: str) -> tuple[Collection, Row]:
     raise ServerError("ambiguous_row", f"row key {key!r} matches rows in multiple collections: {', '.join(names)}; pass collection= to disambiguate", {"dispatched": False})
 
 
+# Ops that name sibling tools rather than actions. Agents write {"op": "find"} / {"op": "snapshot"}
+# inside act batches constantly; treating the tool name as a control label manufactures a pointless
+# ambiguity sweep plus a page-sized recovery dump, when the answer is one sentence.
+TOOL_NAME_OPS = {"open", "snapshot", "find", "read_rows", "done", "surfaces", "navigate", "observe", "query", "wait_for", "ocr", "run"}
+
+
 def resolve_row_scoped_action(action: dict[str, Any], page: Page, state: SurfaceState) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Rewrite one row/verb-shaped request to a canonical click at a live control ref."""
+    op_name = str(action.get("op") or action.get("type") or "").casefold()
+    if op_name in TOOL_NAME_OPS:
+        raise ServerError(
+            "invalid_argument",
+            f"{op_name!r} is a separate tool, not an act operation; call the {op_name} tool directly between act calls",
+            {"dispatched": False},
+        )
     bare_key = next(
         (str(action.get(field)) for field in ("ref", "product_ref", "row_ref")
          if BARE_ROW_KEY_RE.fullmatch(str(action.get(field) or ""))),
