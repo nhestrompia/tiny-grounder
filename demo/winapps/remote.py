@@ -1231,7 +1231,17 @@ def check_service_state_answer(task: dict[str, Any], answer: str) -> dict[str, A
 def check_answer_value(task: dict[str, Any], answer: str) -> dict[str, Any]:
     got = normalize_answer(answer)
     wanted = normalize_answer(str(task["expected"]))
-    return emit(got == wanted, "answer matched" if got == wanted else "answer mismatch", wanted=wanted, got=got)
+    accepted = {wanted}
+    # Windows genuinely shows different strings for the same startup type: the services list column
+    # decorates trigger-started entries ("Manual (Trigger Start)") while the properties dialog — which
+    # the goal wording names — shows plain "Manual". Both are truthful; the owner decision (round 10)
+    # is to accept either form rather than punish agents for reading the view the goal named.
+    if wanted == "manual (trigger start)":
+        accepted.add("manual")
+    elif wanted == "manual":
+        accepted.add("manual (trigger start)")
+    ok = got in accepted
+    return emit(ok, "answer matched" if ok else "answer mismatch", wanted=wanted, got=got)
 
 
 def check_files_present(task: dict[str, Any]) -> dict[str, Any]:

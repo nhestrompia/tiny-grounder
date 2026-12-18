@@ -762,6 +762,70 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 {"action": "re-observe or find the target and use the fresh revision", "dispatched": False},
             )
 
+    def _dead_surface_rebind(self, ref: str) -> dict[str, Any] | None:
+        """Cross-surface ref survival for recreated windows (round 23).
+
+        Content-digest node ids are deterministic across extractions, so a ref minted on a window
+        that has since been recreated still names its logical control — but only if we can prove
+        where it went. Rebind only when every guard holds: the ref's surface is gone from the live
+        scan, exactly one live surface shares the dead window's title family (exact title equality),
+        and the digest resolves to exactly one element there. Anything less stays the honest error:
+        rebinding to the wrong window is far worse than a stale_ref.
+        """
+        try:
+            surface_id, _revision, node = parse_ref(ref)
+        except Exception:
+            return None
+        if not surface_id or not str(node).startswith("uia-h"):
+            return None
+        adapters = [a for a in (self.adapters or {}).values() if getattr(a, "name", "") == "uia"]
+        if not adapters:
+            return None
+        adapter = adapters[0]
+        live = getattr(self, "_rebind_live_scan", None)
+        if live is None:
+            try:
+                live = adapter.surfaces()
+            except Exception:
+                return None
+        live_ids = {str(item.get("id")) for item in live}
+        if surface_id in live_ids:
+            return None  # surface is alive; ordinary validation governs
+        dead_state = self.states.get(surface_id)
+        dead_title = ""
+        if dead_state is not None and dead_state.page is not None:
+            dead_title = str(dead_state.page.title or "")
+        if not dead_title:
+            try:
+                dead_title = str(adapter._surfaces.get(surface_id, {}).get("title") or "")
+            except Exception:
+                dead_title = ""
+        if not dead_title:
+            return None
+        candidates = [item for item in live if str(item.get("title") or "") == dead_title]
+        if len(candidates) != 1:
+            return None  # zero or several lookalike windows: never guess
+        candidate_id = str(candidates[0]["id"])
+        new_state = self.states.get(candidate_id)
+        if new_state is None:
+            try:
+                self._sync_surfaces()
+                new_state = self.states.get(candidate_id)
+            except Exception:
+                new_state = None
+        if new_state is None:
+            return None
+        page = new_state.page
+        if page is None or not getattr(page, "elements", None):
+            try:
+                page = self._extract(new_state)
+            except Exception:
+                return None
+        matches = [element for element in page.elements if element.node_id == node]
+        if len(matches) != 1:
+            return None  # digest missing or ambiguous on the new window: keep the error
+        return {"surface": candidate_id, "from": surface_id, "node": node}
+
     def _resolve_action_target(
         self,
         state: SurfaceState,
@@ -1829,6 +1893,18 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 explicit_ref_surface = parse_ref(primary_ref)[0]
             except Exception:
                 explicit_ref_surface = None
+        rebound_info = None
+        if explicit_ref_surface is not None and str(explicit_ref_surface).startswith("uia-"):
+            rebound_info = self._dead_surface_rebind(primary_ref)
+            if rebound_info is not None:
+                # Route to the proven recreation target. The ref keeps its uniform shape — only the
+                # dead surface prefix is rewritten to the proven live one — and the step receipt
+                # carries one uniform rebound line so the rewrite is never invisible.
+                routed["surface"] = rebound_info["surface"]
+                rewritten = str(primary_ref).replace(f"{rebound_info['from']}:", f"{rebound_info['surface']}:", 1)
+                routed["ref"] = rewritten
+                clean["ref"] = rewritten
+                clean["_surface_rebound"] = {"from": rebound_info["from"], "to": rebound_info["surface"]}
         if routed.get("surface") is None:
             first_field = (clean.get("fields") or [{}])[0] if clean.get("op") == "fill" else {}
             if isinstance(first_field, dict) and first_field.get("ref"):
@@ -1853,7 +1929,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             surface_id in self.states
             and isinstance(self._adapter(self.states[surface_id]), DesktopAdapter)
         )
-        if pinned_surface is not None and surface_id != pinned_surface and not (cross_surface_desktop and explicit_ref_surface == surface_id):
+        if pinned_surface is not None and surface_id != pinned_surface and not (cross_surface_desktop and explicit_ref_surface == surface_id) and not clean.get("_surface_rebound"):
             raise ServerError(
                 "wrong_surface",
                 f"batch step {index} targets surface {surface_id!r} but the batch is pinned to {pinned_surface!r}",
@@ -1921,9 +1997,12 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         final_extraction_error: dict[str, str] | None = None
 
         try:
-            windows_before = {str(info.get("id") or "") for info in self._sync_surfaces()}
+            sync_out = self._sync_surfaces()
+            windows_before = {str(info.get("id") or "") for info in sync_out}
+            self._rebind_live_scan = [dict(info) for info in sync_out if info.get("adapter") == "uia"]
         except Exception:
             windows_before = set()
+            self._rebind_live_scan = None
 
         for index, raw in enumerate(actions):
             details: dict[str, Any] = {}
@@ -2022,6 +2101,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             def run_step(raw=raw, index=index, details=details, routing=routing):
                 surface_id, revision, clean = self._batch_step_route(raw, pinned_surface, index)
                 routing["surface"] = surface_id
+                if clean.get("_surface_rebound") is not None:
+                    routing["_surface_rebound"] = clean.pop("_surface_rebound")
                 if clean.get("dropped_keys"):
                     routing["dropped_keys"] = clean["dropped_keys"]
                 if index == 0:
@@ -2055,6 +2136,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             steps.append({"index": index, "revision": out.get("revision", 0), **data})
             if data.get("verified") is not None:
                 steps[-1]["verified"] = data["verified"]
+            rebound = routing.pop("_surface_rebound", None)
+            if rebound is not None:
+                steps[-1]["surface_rebound"] = rebound
             ignored = routing.pop("dropped_keys", None)
             if ignored:
                 steps[-1]["ignored_keys"] = ignored

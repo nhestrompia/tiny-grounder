@@ -418,6 +418,14 @@ def validate_ref(
         return element, resolution, node
 
     stale = element or state.ref_history.get(ref)
+    if stale is None and str(node).startswith("uia-h") and state.page is not None:
+        digest_matches = [item for item in state.page.elements if item.node_id == node]
+        if len(digest_matches) == 1:
+            # Content-digest node ids are deterministic identity proofs by design: control type, name
+            # and the nearest ancestor chain. Exactly one match on the live page is the same strength
+            # of evidence the ref catalog would carry — this is the path cross-surface rebinding takes
+            # after window recreation, where the catalog by construction has no record.
+            stale = digest_matches[0]
     if stale is None:
         detail = f"reference {ref!r} is not live at revision {state.revision} and its original identity is unknown"
         raise ServerError("stale_ref", detail, recovery(None))
