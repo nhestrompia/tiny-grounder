@@ -29,6 +29,7 @@ from grounder_tool.server.population_cache import StaticPopulationCache
 from grounder_tool.server.query_api import QueryOperationsMixin
 from grounder_tool.server.receipts import compact_desktop_batch_receipt, compact_desktop_error, desktop_inline_detail_actions, desktop_state_changes, receipt_headers, uia_committed_lines
 from grounder_tool.server.semantic import canonical_label, navigation_edges, semantic_collection_names
+from grounder_tool.server.uia_serialization import compact_uia_data
 from grounder_tool.server.diff import diff_pages
 from grounder_tool.server.done_check import (
     DetailNavigationTracker,
@@ -225,6 +226,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     def _envelope(self, surface: str, revision: int, kind: str, data: Any, next_: Any = None) -> dict[str, Any]:
         if isinstance(data, dict):
             data = {key: value for key, value in data.items() if not str(key).startswith("_")}
+        state = self.states.get(surface) if surface else None
+        if kind in {"snapshot", "find", "act"} and getattr(state, "adapter", "") == "uia" and isinstance(data, dict):
+            data = compact_uia_data(data)
         redacted = self.safety.redact(jsonable(data))
         out = {"surface": surface, "revision": revision, "kind": kind, "data": redacted}
         if next_ is not None:
@@ -1384,16 +1388,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         )
 
     @staticmethod
-    def _desktop_record_diff_summary(record_diff: dict[str, Any], *, omit_false_page_replaced: bool = False) -> dict[str, Any]:
-        summary = {
-            "changed": record_diff.get("changed"),
-            "counts": record_diff.get("counts"),
-        }
-        if not omit_false_page_replaced or record_diff.get("page_replaced") is not False:
-            summary["page_replaced"] = record_diff.get("page_replaced")
-        return summary
-
-    @staticmethod
     def _action_readback(adapter: SurfaceAdapter, state: SurfaceState, node: str | None, page: Page, surface_closed: bool) -> dict[str, Any]:
         readback: dict[str, Any] = {}
         if node and not surface_closed:
@@ -1553,9 +1547,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self._add_outcome_receipts(data, outcome, spec, node)
         self._add_change_receipts(data, before_page, page, before_meta, after_meta, record_diff)
         if isinstance(adapter, DesktopAdapter):
-            data["record_diff"] = self._desktop_record_diff_summary(
-                record_diff, omit_false_page_replaced=adapter.name == "uia"
-            )
+            data["record_diff"] = {
+                "changed": record_diff.get("changed"),
+                "counts": record_diff.get("counts"),
+                "page_replaced": record_diff.get("page_replaced"),
+            }
             # Internal only, never serialized: desktop_state_changes curates the high-signal entries
             # for compact receipts even though the raw entry list stays off the wire.
             state.last_diff_entries = record_diff.get("entries")
@@ -2314,9 +2310,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 # real batch receipts. The counts stay as a change signal; the facts an agent actually
                 # verifies — rows, selection, focus — are carried by post_state below.
                 if isinstance(final_diff, dict):
-                    data["record_diff"] = self._desktop_record_diff_summary(
-                        final_diff, omit_false_page_replaced=state.adapter == "uia"
-                    )
+                    data["record_diff"] = {
+                        "changed": final_diff.get("changed"),
+                        "counts": final_diff.get("counts"),
+                        "page_replaced": final_diff.get("page_replaced"),
+                    }
                     state.last_diff_entries = final_diff.get("entries")
                     if state.adapter == "uia":
                         # uia keeps the r24-measured shape overall, but state_changes is additive
