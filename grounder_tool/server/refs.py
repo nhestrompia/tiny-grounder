@@ -437,6 +437,28 @@ def validate_ref(
             )
         else:
             strict_ok = False
+        if not strict_ok and len(matches) == 0 and isinstance(adapter, DesktopAdapter):
+            # Zero content matches on a freshly extracted page is often a transient rebuild state, not a
+            # destroyed control: Qt/Chromium panels re-render asynchronously after category switches and
+            # window recreation, and an extraction that lands mid-rebuild sees an empty or partial tree.
+            # Settle once inside a tight budget and re-extract before declaring the ref dead — strictly
+            # cheaper than the failure path, which costs the agent a full find/snapshot roundtrip.
+            import time as _settle_time
+            _settle_time.sleep(0.25)
+            try:
+                recandidate = adapter.extract(state.id)
+            except Exception:
+                recandidate = None
+            if recandidate is not None:
+                commit_page(state, recandidate)
+                matches = identity_candidates(state.page, stale)
+                if len(matches) == 1:
+                    fresh_metadata = identity_metadata(state.page, matches[0])
+                    runtime_proven = str(node).startswith("uia-h")
+                    node_matches = matches[0].node_id == node or isinstance(adapter, DesktopAdapter)
+                    strict_ok = (matches[0].node_id == node and runtime_proven) or (
+                        node_matches and _strict_row_identity_match(metadata.get("row"), fresh_metadata.get("row"))
+                    )
         if not strict_ok:
             raise ServerError(
                 "stale_ref",

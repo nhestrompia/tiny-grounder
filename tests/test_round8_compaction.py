@@ -280,3 +280,61 @@ def test_confirmed_survives_compact_receipt():
     }
     out = compact_act_receipt(data, desktop=True)
     assert out.get("confirmed") == ["state confirmed: Enable feature (checkbox) checked=true"], out
+
+
+def test_strict_zero_match_settles_and_reextracts_before_stale():
+    """A zero-match strict validation settles once and re-extracts: transient rebuild states
+    (Qt panel re-renders) must not kill refs whose control reappears moments later."""
+    import grounder_tool.server.refs as refs_mod
+    from grounder.records import Element, Page
+    from grounder_tool.server.adapter import DesktopAdapter
+    from grounder_tool.server.refs import SurfaceState, commit_page, make_ref, validate_ref
+
+    def make_page(with_button: bool):
+        elements = []
+        if with_button:
+            elements.append(Element(id=1, node_id="uia-hdeadbeef01", role="checkbox", text="Display playlist tree", context="Playlist and Instances", tag="checkbox"))
+        return Page(page_id=1, url="", site="", title="", viewport=[1000, 700], doc_size=[1000, 700],
+                    elements=elements, collections=[], lang="en")
+
+    class RebuildAdapter(DesktopAdapter):
+        name = "uia"
+        capabilities = {"click": True}
+
+        def __init__(self):
+            self.extract_calls = 0
+
+        def extract(self, surface_id, **kwargs):
+            self.extract_calls += 1
+            # first re-extraction: mid-rebuild empty panel; subsequent: rebuilt
+            return make_page(self.extract_calls >= 1)
+
+        def resolve(self, surface_id, node, **kwargs):
+            return {"node_id": node, "enabled": True}
+
+        def act(self, *args, **kwargs):
+            return {}
+
+        def crop_bounds(self, *args, **kwargs):
+            return None
+
+        def open_target(self, *args, **kwargs):
+            return {}
+
+        def snapshot(self, *args, **kwargs):
+            return {}
+
+        def surfaces(self, *args, **kwargs):
+            return []
+
+    state = SurfaceState(id="surface-1", kind="desktop.window", adapter="uia")
+    commit_page(state, make_page(True))
+    ref = make_ref(state.id, state.revision, "uia-hdeadbeef01")
+    # simulate the pre-dispatch extraction that caught the panel mid-rebuild
+    commit_page(state, make_page(False))
+
+    adapter = RebuildAdapter()
+    element, resolution, node = validate_ref(state, adapter, ref, lambda stale: {}, strict=True)
+    assert element.text == "Display playlist tree"
+    assert node == "uia-hdeadbeef01"
+    assert adapter.extract_calls >= 1
