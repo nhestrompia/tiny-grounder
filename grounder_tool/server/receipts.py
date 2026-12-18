@@ -8,7 +8,7 @@ from typing import Any, Iterable
 
 from grounder.records import Collection, Element, Page
 from grounder_tool.server.control_ops import semantic_operations
-from grounder_tool.server.uia_serialization import compact_uia_act_receipt, compact_uia_control, default_operations_for_control
+from grounder_tool.server.uia_serialization import compact_uia_control, default_operations_for_control
 from grounder_tool.server.desktop_file_panel import file_panel_next_call, save_panel_rename_state
 from grounder_tool.server.refs import SurfaceState, identity_candidates, ref_for_element
 from grounder_tool.server.semantic import canonical_label
@@ -229,7 +229,7 @@ def _act_changes(data: dict[str, Any]) -> list[str]:
     return changes or [data.get("change_hint") or "no visible change observed"]
 
 
-def compact_act_receipt(data: dict[str, Any], desktop: bool = False, *, uia: bool = False, surface: str = "") -> dict[str, Any]:
+def compact_act_receipt(data: dict[str, Any], desktop: bool = False) -> dict[str, Any]:
     """Keep action outcome, change summary and handles needed for the next step."""
     target = data.get("target") or {}
     verification = data.get("verification")
@@ -299,7 +299,7 @@ def compact_act_receipt(data: dict[str, Any], desktop: bool = False, *, uia: boo
         if post.get("canonical"):
             out["canonical"] = post["canonical"]
     out = _drop_empty(out)
-    return compact_uia_act_receipt(out, surface) if uia else out
+    return out
 
 
 DESKTOP_ACT_HINT = "receipt is current and readback.value is authoritative; do not snapshot/screenshot/OCR just to confirm; batch dependent steps"

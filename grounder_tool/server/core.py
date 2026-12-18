@@ -1794,8 +1794,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             return self._envelope(state.id, state.revision, "act", data)
         receipt_started = _time.perf_counter()
         data = self._act_receipt(state, adapter, spec, node, before_page, page, outcome, surface_closed)
-        if state.adapter == "uia":
-            data = compact_uia_act_receipt(data, state.id)
         if resolution and resolution.get("submit_deferred"):
             data["submit_deferred"] = resolution["submit_deferred"]
         if resolution and resolution.get("re_resolved"):

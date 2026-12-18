@@ -17,6 +17,7 @@ from grounder_tool.server.uia_serialization import (
     compact_uia_act_receipt,
     compact_uia_control,
     compact_uia_data,
+    compact_uia_envelope,
     compact_uia_ocr,
     compact_uia_read_rows,
     default_operations_by_role,
@@ -193,6 +194,29 @@ def test_post_state_keeps_title_and_focus_even_when_they_repeat():
     core._last_post_state_obj = {"uia-1": {"title": "Settings", "focused": "Name"}}
     post = core._slim_post_state_deltas("uia-1", {"title": "Settings", "focused": "Name"})
     assert post == {"title": "Settings", "focused": "Name"}
+
+
+def test_core_uia_result_envelopes_are_idempotent_for_each_tool_path():
+    core = GrounderCore([SimpleNamespace(name="uia")])
+    state = SurfaceState(id="uia-1", adapter="uia", kind="desktop.window")
+    core.states[state.id] = state
+    cases = {
+        "snapshot": compact_uia_data({"navigation": [{"ref": "uia-1:r1:n1", "role": "unknown", "label": "Home"}]}),
+        "find": compact_uia_data({"matches": [{"type": "control", "ref": "uia-1:r1:n2", "text": "Open", "score": 1}]}),
+        "single_act": compact_uia_act_receipt({"status": "settled", "steps": [{"op": "click"}]}, state.id),
+        "batch_act": compact_uia_act_receipt({"status": "completed", "steps": [{"op": "click"}], "record_diff": {"counts": {"total": 0}}}, state.id),
+        "ocr": compact_uia_ocr({"coordinate_frame": {"origin": "window_top_left", "box_origin": "window_top_left"}, "lines": []}),
+    }
+    kinds = {"single_act": "act", "batch_act": "act"}
+    for name, data in cases.items():
+        kind = kinds.get(name, name)
+        envelope = core._envelope(state.id, state.revision, kind, data)
+        assert compact_uia_envelope(envelope) == envelope, name
+    single = core._finish_act_receipt(
+        core._envelope(state.id, state.revision, "act", {"status": "settled", "action": "click"}),
+        {"op": "click"}, [], "full",
+    )
+    assert compact_uia_envelope(single) == single
 
 
 def test_state_changes_omit_only_the_default_addition_type():

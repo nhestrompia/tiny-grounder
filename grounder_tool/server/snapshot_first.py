@@ -45,7 +45,7 @@ from grounder_tool.server.semantic import (
     semantic_collection_names,
 )
 from grounder_tool.server.snapshot import DEFAULT_SNAPSHOT_BUDGET, collection_row_previews, collection_snapshot, compact_post_state, snapshot_data
-from grounder_tool.server.uia_serialization import compact_uia_data, compact_uia_read_rows
+from grounder_tool.server.uia_serialization import compact_uia_act_receipt, compact_uia_data, compact_uia_read_rows
 
 # Larger default projection for native desktop windows; see GrounderCore.snapshot. Native windows pack
 # more actionable controls into one screen than a web page fold. The budget is a cap, not a target:
@@ -1103,8 +1103,6 @@ class SnapshotOperationsMixin:
             compact = compact_act_receipt(
                 full_data,
                 desktop=desktop,
-                uia=surface_state is not None and surface_state.adapter == "uia",
-                surface=str(out.get("surface") or ""),
             )
             state = surface_state
             # Enrichment is the ax receipt contract measured on macOS. On uia the r24 bench rounds
@@ -1114,6 +1112,8 @@ class SnapshotOperationsMixin:
                 compact = enrich_desktop_act_receipt(compact, full_data, state, state.page, self.session_context.goal)
             out["data"] = compact
         state = self.states.get(str(out.get("surface") or ""))
+        if state is not None and state.adapter == "uia" and isinstance(out.get("data"), dict):
+            out["data"] = compact_uia_act_receipt(out["data"], state.id)
         if state is not None and state.page is not None and out.get("next") is None:
             linked_next = self._linked_detail_next_call(state, state.page)
             if linked_next is not None:
