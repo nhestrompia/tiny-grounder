@@ -60,6 +60,7 @@ WINDOWS_DESKTOP_INSTRUCTIONS = (
     "Act receipts are the verified end-state: rows, selection, clipboard, focus, opened windows — never re-snapshot or screenshot to verify. "
     "Typing needs no ref when the target has no element: type without ref types into whatever has focus — "
     "grids, canvases, cell editors — and one type op enters the whole text, never per-character key chords. "
+    "When a window extracts almost nothing (grids, canvases, owner-drawn panels), ocr reads its visible text as lines with click-ready centers — far cheaper than screenshot guessing loops. "
     "Multi-select files: select_files with the file names selects them all in one op. "
     "new_folder creates and names a folder in one composite op — never build it from keystrokes. "
     "In file save/open dialogs type the path straight into the filename field — subpaths like outgoing\\final\\name.txt or a full path — and submit; never navigate folder trees level by level. "

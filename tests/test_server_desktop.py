@@ -1701,3 +1701,25 @@ def test_committed_lines_dispatched_when_no_readback():
     lines = uia_committed_lines(state, after, steps, actions)
     assert len(lines) == 2, lines
     assert all('(dispatched, not read back)' in line for line in lines), lines
+
+
+def test_uia_ocr_result_shape_and_single_line_unwrap() -> None:
+    # The PowerShell ConvertTo-Json output unwraps a single-element lines array into a bare object;
+    # the adapter must re-wrap it and convert boxes into click-ready frame units.
+    from grounder_tool.server.visual import ocr_lines_in_frame_units
+
+    frame = {"backing_scale": [2.0, 2.0], "capture_offset": [100.0, 50.0]}
+    raw = [{"text": "Hello", "box": [20, 40, 60, 10]}]
+    lines = ocr_lines_in_frame_units(raw, frame)
+    assert len(lines) == 1
+    assert lines[0]["text"] == "Hello"
+    # x: 100 + 20/2 = 110, y: 50 + 40/2 = 70, w: 30, h: 5
+    assert lines[0]["box"] == [110.0, 70.0, 30.0, 5.0]
+    assert lines[0]["center"] == [125.0, 72.5]
+
+
+def test_uia_adapter_declares_ocr_capability() -> None:
+    import grounder_tool.server.uia as uia_mod
+
+    assert uia_mod.UIA_CAPABILITIES.get("ocr") is True
+    assert "OcrEngine" in uia_mod.UIA_OCR_POWERSHELL

@@ -8,6 +8,7 @@ pattern-selection logic without importing pywinauto.
 from __future__ import annotations
 
 import inspect
+import json
 import math
 import ntpath
 import os
@@ -41,8 +42,53 @@ from grounder_tool.server.desktop import (
     resolve_declared_app,
 )
 from grounder_tool.server.safety import CreatedDocumentRegistry, SafetyPolicy
-from grounder_tool.server.visual import load_window_png
+from grounder_tool.server.visual import load_window_png, ocr_lines_in_frame_units
 from grounder_tool.server.waits import wait_until
+
+# Windows OCR through the WinRT OcrEngine in inbox PowerShell: zero-install, hardware-accelerated,
+# and the same engine the OS uses for its own text extraction. The async-await incantation is the
+# standard System.Runtime.WindowsRuntime AsTask bridge — PowerShell cannot await WinRT IAsyncOperation
+# directly. Output is one JSON document with line text and image-pixel bounding boxes.
+UIA_OCR_POWERSHELL = r"""
+param([Parameter(Mandatory=$true)][string]$Path)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime | Out-Null
+[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime] | Out-Null
+[Windows.Storage.FileAccessMode,Windows.Storage,ContentType=WindowsRuntime] | Out-Null
+[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime] | Out-Null
+[Windows.Media.Ocr.OcrEngine,Windows.Media.Ocr,ContentType=WindowsRuntime] | Out-Null
+$methods = [System.WindowsRuntimeSystemExtensions].GetMethods()
+$asTask = ($methods | Where-Object { $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 })[0]
+function Await-Op($op, $resultType) {
+    $generic = $asTask.MakeGenericMethod($resultType)
+    $task = $generic.Invoke($null, @($op))
+    $task.Wait()
+    return $task.Result
+}
+$file = Await-Op ([Windows.Storage.StorageFile]::GetFileFromPathAsync($Path)) ([Windows.Storage.StorageFile])
+$stream = Await-Op ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$decoder = Await-Op ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$bitmap = Await-Op ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+if ($null -eq $engine) { throw 'no OCR engine available for the user profile languages' }
+$result = Await-Op ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+$lines = @()
+foreach ($line in $result.Lines) {
+    $text = $line.Text
+    $minX = [double]::MaxValue; $minY = [double]::MaxValue; $maxX = 0.0; $maxY = 0.0
+    foreach ($word in $line.Words) {
+        $r = $word.BoundingRect
+        if ($r.X -lt $minX) { $minX = $r.X }
+        if ($r.Y -lt $minY) { $minY = $r.Y }
+        if (($r.X + $r.Width) -gt $maxX) { $maxX = $r.X + $r.Width }
+        if (($r.Y + $r.Height) -gt $maxY) { $maxY = $r.Y + $r.Height }
+    }
+    if ($minX -lt [double]::MaxValue) {
+        $lines += @{ text = $text; box = @([double]$minX, [double]$minY, [double]($maxX - $minX), [double]($maxY - $minY)) }
+    }
+}
+@{ lines = $lines } | ConvertTo-Json -Depth 4 -Compress
+"""
 
 UIA_CAPABILITIES: dict[str, bool] = {
     "surfaces": True,
@@ -53,6 +99,7 @@ UIA_CAPABILITIES: dict[str, bool] = {
     "open_surface": True,
     "extract": True,
     "screenshot": True,
+    "ocr": True,
     "click": True,
     "type": True,
     "select_option": True,
@@ -3937,6 +3984,56 @@ class UIAutomationAdapter(DesktopAdapter):
                 os.unlink(raw_path)
             except OSError:
                 pass
+
+    def ocr(self, surface: str, node_id: str | None = None) -> dict[str, Any]:
+        """Read visible text lines with the inbox WinRT OCR engine.
+
+        Inaccessible surfaces — LibreOffice's grid, Paint's canvas, owner-drawn panels — are blind
+        spots in the UIA tree where agents otherwise fall back to full screenshot roundtrips: one
+        image token cost per look, permanently resident in context. OCR returns the same reading
+        as text lines with click_at-ready centers for a fraction of the mass.
+        """
+        png, frame = self.screenshot(surface, node_id)
+        fd, ocr_path = tempfile.mkstemp(suffix=".png", prefix="grounder-ocr-")
+        script_path = None
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(png)
+            sfd, script_path = tempfile.mkstemp(suffix=".ps1", prefix="grounder-ocr-")
+            with os.fdopen(sfd, "w", encoding="utf-8") as handle:
+                handle.write(UIA_OCR_POWERSHELL)
+            try:
+                proc = subprocess.run(
+                    ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script_path, "-Path", ocr_path],
+                    capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=25,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise AdapterError("timeout", "the WinRT OCR helper did not finish within 25s") from exc
+            if proc.returncode != 0:
+                raise AdapterError("action_failed", f"WinRT OCR failed: {(proc.stderr or proc.stdout).strip()[:300] or proc.returncode}")
+            try:
+                raw = json.loads(proc.stdout)
+            except json.JSONDecodeError as exc:
+                raise AdapterError("action_failed", "the WinRT OCR helper returned malformed output") from exc
+        finally:
+            for path in (ocr_path, script_path):
+                if path is None:
+                    continue
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+        raw_lines = raw.get("lines", []) if isinstance(raw, dict) and isinstance(raw.get("lines", []), list) else []
+        if isinstance(raw_lines, dict):
+            # ConvertTo-Json unwraps single-element arrays into bare objects.
+            raw_lines = [raw_lines]
+        lines = ocr_lines_in_frame_units(raw_lines, frame)
+        frame = dict(frame, box_origin="window_top_left")
+        return {
+            "coordinate_frame": frame,
+            "lines": lines[:200],
+            "truncated": len(lines) > 200,
+        }
 
 
     def _drag_at(self, window: Any, surface: str, action: dict[str, Any], control: Any) -> dict[str, Any]:
