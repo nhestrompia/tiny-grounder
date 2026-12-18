@@ -697,6 +697,31 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         identity = json.dumps(action, sort_keys=True, default=str)
         return surface, revision, f"validation:{identity}"
 
+    def _repeat_failure_alternative(self, surface: str, action: dict[str, Any], exc: ServerError) -> str:
+        """The one concrete alternative route for a twice-repeated validation failure, named with the
+        target's own label where the server knows it. Generic 're-snapshot' advice is what produced the
+        improvisation cascades in the long-run spirals: agents cycling context_menu/select_option/fill
+        on one target because the receipt never said which single route to take."""
+        op = str(action.get("op") or "").casefold()
+        label = ""
+        ref = action.get("ref")
+        state = self.states.get(surface)
+        if isinstance(ref, str) and state is not None:
+            identity = state.ref_identities.get(ref) or {}
+            label = str(identity.get("label") or identity.get("text") or "").strip()
+        finder = f"find(text='{label}')" if label else "find(text='<the control label>')"
+        if exc.code == "stale_ref":
+            return f"the window was likely recreated: call {finder} and act on the fresh ref it returns — no snapshot needed first"
+        if exc.code in {"unavailable", "surface_closed"}:
+            return f"the window closed or was recreated: call {finder}, which binds the live window, and use refs from that result"
+        if exc.code == "invalid_argument" and op in {"click_at", "drag"}:
+            return "coordinate authority does not survive window changes: click the control by ref instead of click_at"
+        if exc.code == "stale_revision":
+            return f"drop revision pinning: call {finder} and act on its ref in the same call"
+        if exc.code in {"ambiguous_surface", "wrong_surface"}:
+            return "name the window explicitly: pass surface=<id> from the surfaces list on the act call"
+        return ""
+
     def _record_validation_failure(self, surface: str, revision: int, action: dict[str, Any], exc: ServerError) -> ServerError:
         key = self._validation_failure_key(surface, revision, action)
         previous = self._action_failures.get(key)
@@ -705,11 +730,13 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if count < 2 or not previous or previous.get("code") != exc.code:
             return exc
         recovery = dict(exc.recovery) if isinstance(exc.recovery, dict) else {}
-        base_action = str(recovery.get("action") or "change strategy or report the step blocked")
+        alternative = self._repeat_failure_alternative(surface, action, exc)
+        if not alternative:
+            alternative = "do not retry this action unchanged; use a different route or report the step blocked"
         recovery.update({
             "repeated_failure": True,
             "failure_count": count,
-            "action": f"{base_action}; the same validated action has already failed without dispatch, so do not retry it unchanged",
+            "action": alternative,
         })
         return ServerError(exc.code, exc.detail, recovery)
 
