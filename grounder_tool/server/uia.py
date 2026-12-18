@@ -1646,18 +1646,23 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             raise AdapterError("not_found", f"combobox option {wanted!r} did not appear in the open dropdown")
         # Click the item directly at its own frame: activating the owning window first would dismiss
         # the dropdown before input lands (the Qt commit failure measured on VLC).
+        # SelectionItem.Select() before coordinate clicking: the pattern is what agents use
+        # successfully through the manual popup path on Qt combos (measured on VLC preferences),
+        # while a synthetic click at the UIA-reported item rectangle misses on popups whose frames
+        # do not match their rendering. The click remains as the fallback for items with no pattern.
         clicked = False
         try:
-            rect = item.rectangle()
-            if int(rect.right) > int(rect.left) and int(rect.bottom) > int(rect.top):
-                from pywinauto import mouse
-                mouse.click(coords=(int((int(rect.left) + int(rect.right)) / 2), int((int(rect.top) + int(rect.bottom)) / 2)))
-                clicked = True
+            item.iface_selection_item.Select()
+            clicked = True
         except Exception:
             clicked = False
         if not clicked:
             try:
-                item.iface_selection_item.Select()
+                rect = item.rectangle()
+                if int(rect.right) > int(rect.left) and int(rect.bottom) > int(rect.top):
+                    from pywinauto import mouse
+                    mouse.click(coords=(int((int(rect.left) + int(rect.right)) / 2), int((int(rect.top) + int(rect.bottom)) / 2)))
+                    clicked = True
             except Exception:
                 pass
         # Qt dropdowns commit on Enter, not on the selection click alone: if the display has not
