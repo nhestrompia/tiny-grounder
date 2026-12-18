@@ -15,6 +15,8 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+from tools.devin_agent import NO_FINAL_ANSWER
+
 
 def load(out: Path) -> list[dict[str, Any]]:
     scores = {}
@@ -27,6 +29,10 @@ def load(out: Path) -> list[dict[str, Any]]:
             continue
         if scores:
             rec["pass"] = bool(scores.get(path.stem, {}).get("score", 0.0) >= 1.0)
+        elif rec.get("agent_error") == NO_FINAL_ANSWER:  # attempts recorded before blocking_error existed
+            rec["pass"] = bool(rec.get("checker_ok", rec.get("check_ok")) and rec.get("done_called")
+                               and not rec.get("timed_out") and not rec.get("foreign_tools")
+                               and not rec.get("policy_violations") and rec.get("answer_ok", True))
         else:
             rec["pass"] = bool(rec.get("success"))
         records.append(rec)

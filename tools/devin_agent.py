@@ -51,6 +51,16 @@ def find_devin(home: Path) -> Path:
     return max(installs, key=lambda path: tuple(map(int, path.parents[2].name.split("."))))
 
 
+NO_FINAL_ANSWER = "Devin export did not contain a final answer"
+
+
+def blocking_error(parsed: dict[str, Any]) -> str:
+    """Errors that invalidate a Devin attempt. A model that calls done and then ends its turn silently (Devin then
+    exits 1) is scored by the server's check like any other backend; audit and export errors are not."""
+    error = parsed.get("agent_error") or ""
+    return "" if error == NO_FINAL_ANSWER else error
+
+
 GATE_REJECTION = "Tool rejected: blocked by benchmark tool gate"
 GATE_SCRIPT = """import json, sys
 data = json.load(sys.stdin)
@@ -256,7 +266,7 @@ def parse_devin(raw: str, server: str, model: str) -> dict[str, Any]:
         elif models and models != {model}:
             result["agent_error"] = "Devin export model did not match the requested model"
         else:
-            result["agent_error"] = "Devin export did not contain a final answer"
+            result["agent_error"] = NO_FINAL_ANSWER
     except (AttributeError, KeyError, StopIteration, TypeError, ValueError):
         pass
     return result

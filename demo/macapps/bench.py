@@ -24,7 +24,7 @@ from typing import Any
 from demo.cli_bench import AGENT_BACKENDS, Agent, agent_specs, FOREIGN_NOTE, claude_command, foreign, new_launch_id, parse_agent, parse_claude, read_server_log, run_agent, server_ready_at, slug
 from demo.macapps.model import interleave, load_tasks, selectable_tasks
 from demo.macapps.tools import DEFAULT_ARMS, install_table, tool_spec
-from tools.devin_agent import devin_command, devin_cost, find_devin, model_prices, parse_devin, prepare_devin
+from tools.devin_agent import blocking_error, devin_command, devin_cost, find_devin, model_prices, parse_devin, prepare_devin
 from demo.macapps.vm import VMConfig, deploy, gui_session_ready, keep_awake, remote_helper_command, remote_json, run_vm, VMSSH
 
 REPO = Path(__file__).resolve().parents[2]
@@ -205,7 +205,7 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
         tokens["model_visible_tokens_est"] = -(-parsed["model_visible_chars"] // 4) + image_tokens
     success = bool(
         checker_ok and summary.get("done_called") and not timed_out and not foreign_tools and not policy_violations
-        and not parsed.get("agent_error")
+        and not (blocking_error(parsed) if agent.kind == "devin" else parsed.get("agent_error"))
     )
     record = {
         "run_id": rid, "launch_id": launch_id, "agent": agent.name, "agent_kind": agent.kind, "model": agent.model,

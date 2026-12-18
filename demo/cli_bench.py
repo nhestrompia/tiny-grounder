@@ -53,7 +53,7 @@ from typing import Any
 
 from demo.browser import Task, load_tasks
 from demo.mcp_server import BENCH_CONFIGS, CONFIG_HINTS, SERVER_NAME, tools_for
-from tools.devin_agent import devin_command, devin_cost, find_devin, model_prices, parse_devin, prepare_devin
+from tools.devin_agent import blocking_error, devin_command, devin_cost, find_devin, model_prices, parse_devin, prepare_devin
 
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_TIMEOUT_S = 360
@@ -650,7 +650,7 @@ def execute(agent: Agent, task: Task, config: str, repeat: int, out: Path, ranke
     foreign_tools = foreign(tools_used, parsed.get("rejected_tool_names", []))
     success = bool(summary["success"])
     if agent.kind == "devin":
-        success = success and code == 0 and not (timed_out or foreign_tools or parsed.get("agent_error"))
+        success = success and not (timed_out or foreign_tools or blocking_error(parsed))
     tool_chars = summary["tool_chars"]
     image_tokens = summary.get("image_tokens_est") or sum(
         -(-c["width"] * c["height"] // 750) for c in calls if c.get("width") and c.get("height"))

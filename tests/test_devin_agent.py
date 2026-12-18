@@ -6,7 +6,7 @@ import pytest
 
 from demo.cli_bench import agent_specs, foreign, parse_agent
 from tools import canary
-from tools.devin_agent import GATE_REJECTION, devin_command, devin_cost, find_devin, parse_devin, parse_prices, prepare_devin
+from tools.devin_agent import GATE_REJECTION, NO_FINAL_ANSWER, blocking_error, devin_command, devin_cost, find_devin, parse_devin, parse_prices, prepare_devin
 
 
 def test_print_command_uses_newest_executable_install(tmp_path):
@@ -238,3 +238,9 @@ def test_agent_backend_flags():
         agent_specs(["claude:x"], "devin", "m1")
     with pytest.raises(ValueError):
         agent_specs(None, "devin", None)
+
+
+def test_silent_end_after_done_is_not_blocking():
+    assert blocking_error({"agent_error": NO_FINAL_ANSWER}) == ""
+    assert blocking_error({"agent_error": None}) == ""
+    assert blocking_error({"agent_error": "Devin offered tools outside the MCP gateway: ['exec']"})
