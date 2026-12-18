@@ -1670,6 +1670,124 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
         before = _combo_display()
         if before.strip().casefold() == wanted.strip().casefold():
             return {"method": "already-set", "value": before}
+
+        def _qt_combo() -> bool:
+            # Qt popups live in their own QWindow-class top-levels; the process scan doubles as the
+            # Qt detector. Keyboard-first applies to Qt combos everywhere — VLC measured — because
+            # their synthetic-click commits silently discard.
+            try:
+                cls = str(getattr(control.element_info, "class_name", "") or "")
+                if "QWindow" in cls or cls.startswith("Qt"):
+                    return True
+            except Exception:
+                pass
+            try:
+                pid = int(control.element_info.element.CurrentProcessId)
+                from pywinauto import Desktop
+                for candidate in Desktop(backend="uia").windows():
+                    try:
+                        if int(candidate.process_id()) == pid and "QWindow" in str(candidate.class_name() or ""):
+                            return True
+                    except Exception:
+                        continue
+            except Exception:
+                pass
+            return False
+
+        def _ordered_option_labels() -> list[str]:
+            labels: list[str] = []
+            for item in _combo_options():
+                try:
+                    label = " ".join(str(item.window_text() or getattr(item.element_info, "name", "")).split()).casefold()
+                except Exception:
+                    continue
+                if label and label not in labels:
+                    labels.append(label)
+            return labels
+
+        def _open_popup_selected_label() -> str:
+            # While the popup is open, the current item exposes selection state even on Qt builds
+            # whose collapsed display value is unreadable. This readback is the commit evidence.
+            try:
+                for item in _combo_options():
+                    try:
+                        selected = False
+                        try:
+                            selected = bool(item.iface_selection_item.CurrentIsSelected)
+                        except Exception:
+                            pass
+                        if not selected:
+                            try:
+                                selected = bool(int(item.legacy_properties().get("State", 0)) & 0x2)
+                            except Exception:
+                                pass
+                        if selected:
+                            return " ".join(str(item.window_text() or getattr(item.element_info, "name", "")).split())
+                    except Exception:
+                        continue
+            except Exception:
+                pass
+            return ""
+
+        def _send_key(vk: int) -> None:
+            import ctypes
+            ctypes.windll.user32.keybd_event(vk, 0, 0, 0)
+            ctypes.windll.user32.keybd_event(vk, 0, 2, 0)
+
+        def _keyboard_first_commit() -> dict[str, Any] | None:
+            # Index-based keyboard commit: needs no readable current value. Open the popup, Home to
+            # the first entry, step Down to the wanted index, read selection state while the popup is
+            # still open (decisive commit evidence on Qt), then Enter. Qt combos commit every time
+            # with this sequence — it is what agents end up doing by hand.
+            labels = _ordered_option_labels()
+            wanted_cf = " ".join(wanted.split()).casefold()
+            if wanted_cf not in labels:
+                return None
+            index = labels.index(wanted_cf)
+            import ctypes
+            try:
+                ctypes.windll.user32.keybd_event(0x1B, 0, 0, 0)  # ESCAPE: close any half-open popup
+                ctypes.windll.user32.keybd_event(0x1B, 0, 2, 0)
+            except Exception:
+                pass
+            time.sleep(0.1)
+            try:
+                control.set_focus()
+            except Exception:
+                pass
+            time.sleep(0.05)
+            # Alt+Down opens the dropdown without changing the value.
+            ctypes.windll.user32.keybd_event(0x12, 0, 0, 0)  # ALT down
+            ctypes.windll.user32.keybd_event(0x28, 0, 0, 0)  # DOWN
+            ctypes.windll.user32.keybd_event(0x28, 0, 2, 0)
+            ctypes.windll.user32.keybd_event(0x12, 0, 2, 0)  # ALT up
+            time.sleep(0.25)
+            _send_key(0x24)  # HOME: first entry
+            time.sleep(0.05)
+            for _ in range(min(index, 200)):
+                _send_key(0x28)  # DOWN
+                time.sleep(0.03)
+            time.sleep(0.1)
+            selected_label = _open_popup_selected_label()
+            _send_key(0x0D)  # ENTER commits
+            time.sleep(0.25)
+            display = _combo_display()
+            if display.strip().casefold() == wanted_cf:
+                return {"method": "combobox keyboard-first select", "value": display}
+            if selected_label.strip().casefold() == wanted_cf:
+                return {"method": "combobox keyboard-first select", "value": wanted,
+                        "verification": "display unreadable; committed value confirmed by popup selection state"}
+            if display and display != before:
+                return {"method": "combobox keyboard-first select", "value": display,
+                        "verification": f"combo moved to {display!r}, not the requested value"}
+            return None
+
+        if _qt_combo():
+            outcome = _keyboard_first_commit()
+            if outcome is not None:
+                return outcome
+            # fall through to the click path if keyboard-first could not verify
+
         expanded = False
         try:
             iface = control.iface_expand_collapse
