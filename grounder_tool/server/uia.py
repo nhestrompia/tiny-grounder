@@ -503,7 +503,21 @@ def _control_lives_in_popup(control: Any) -> bool:
         return False
 
 
-def _input_click_control(control: Any, window: Any = None, additive: bool = False) -> dict[str, Any] | None:
+def _mouse_click_at_point(center: tuple[int, int], *, button: str = "left", clicks: int = 1) -> None:
+    """Physical mouse click of the requested flavor at one screen point."""
+    from pywinauto import mouse
+
+    if clicks >= 2:
+        mouse.double_click(button=button, coords=center)
+    elif button == "right":
+        mouse.right_click(coords=center)
+    elif button == "middle":
+        mouse.click(button="middle", coords=center)
+    else:
+        mouse.click(button="left", coords=center)
+
+
+def _input_click_control(control: Any, window: Any = None, additive: bool = False, button: str = "left", clicks: int = 1) -> dict[str, Any] | None:
     """Occlusion-guarded physical click for a visible element.
 
     The reference has already been re-resolved and label-safety checked by the adapter. This is not the
@@ -520,6 +534,12 @@ def _input_click_control(control: Any, window: Any = None, additive: bool = Fals
                 activate_uia_window(window)
             except Exception:
                 pass
+        if button != "left" or clicks != 1:
+            x = int((int(rect.left) + int(rect.right)) / 2)
+            y = int((int(rect.top) + int(rect.bottom)) / 2)
+            _mouse_click_at_point((x, y), button=button, clicks=clicks)
+            flavor = ("double " if clicks >= 2 else "") + (button + " " if button != "left" else "")
+            return {"method": f"SendInput element {flavor}click".replace("  ", " ")}
         if additive:
             try:
                 control.click_input(pressed="ctrl")
@@ -754,11 +774,12 @@ def _perform_uia_context_menu(window: Any, control: Any, path: list[Any]) -> dic
                     continue
                 if label and label not in items:
                     items.append(label)
-        try:
-            _send_key_sequence(window, "{ESC}")
-        except Exception:
-            pass
-        return {"method": "right-click context menu open", "menu_items": items[:24], "structure_mutating": False}
+        # The menu stays open on purpose: extraction grafts open popup trees into the snapshot, so
+        # the items arrive as ordinary clickable refs in the post-state — no second right-click, no
+        # path guessing. Windows dismisses the menu itself if the agent clicks elsewhere instead.
+        return {"method": "right-click context menu open", "menu_items": items[:24],
+                "note": "the menu is open and its items carry refs in the post-state; click one by ref or act elsewhere to dismiss",
+                "structure_mutating": False}
     traversed: list[str] = []
     try:
         for depth, part in enumerate(parts):
@@ -1679,7 +1700,15 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                 row_like = str(control.element_info.control_type or "").casefold() in {"listitem", "dataitem", "treeitem"}
             except Exception:
                 row_like = False
-        input_click = _input_click_control(control, window, additive=additive)
+        button = str(action.get("button", "left") or "left").casefold()
+        if button not in {"left", "right", "middle"}:
+            raise AdapterError("invalid_argument", f"click button must be left, right or middle, not {button!r}")
+        try:
+            clicks = int(action.get("clicks", 1) or 1)
+        except (TypeError, ValueError):
+            clicks = 1
+        clicks = max(1, min(clicks, 3))
+        input_click = _input_click_control(control, window, additive=additive, button=button, clicks=clicks)
         if input_click is not None:
             out = {**input_click, "method": input_click["method"] + (" additive" if additive else "") + (" menuitem" if is_menuitem else "")}
             if additive:
@@ -1852,7 +1881,29 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
     if op == "expand":
         if control is None:
             raise AdapterError("invalid_argument", "expand requires a node reference")
-        iface = _pattern(control, "iface_expand_collapse")
+        # Leaf nodes carry no expandable content: ExpandCollapseState.LeafNode (3) — or the pattern
+        # itself being absent on a leaf — is a truthful answer, not a COM error. Agents were burning
+        # recovery turns on the raw -2146233079 failure the provider raises here.
+        try:
+            iface_probe = control.iface_expand_collapse
+            try:
+                state_value = int(iface_probe.CurrentExpandCollapseState)
+            except Exception:
+                state_value = -1
+            if state_value == 3:
+                return {"method": "already a leaf", "structure_mutating": False}
+        except Exception:
+            pass
+        try:
+            iface = _pattern(control, "iface_expand_collapse")
+        except AdapterError as exc:
+            try:
+                children = control.children()
+            except Exception:
+                children = []
+            if not children:
+                return {"method": "already a leaf", "structure_mutating": False}
+            raise exc
         if action.get("expanded"):
             return _guarded_provider_call(window, control, "ExpandCollapse.Expand", iface.Expand)
         return _guarded_provider_call(window, control, "ExpandCollapse.Collapse", iface.Collapse)
@@ -2090,7 +2141,22 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                 break
             time.sleep(0.05)
         if item is None:
-            raise AdapterError("not_found", f"combobox option {wanted!r} did not appear in the open dropdown")
+            # The scan evidence is the diagnosis: whether the popup exists at all, what class it
+            # carries and which labels were seen. Qt popups failing to open and partial closed-combo
+            # lists are indistinguishable without it, and the distinction decides the fix.
+            seen_labels: list[str] = []
+            try:
+                for option in _combo_options()[:8]:
+                    try:
+                        label = " ".join(str(option.window_text() or getattr(option.element_info, "name", "")).split())
+                        if label:
+                            seen_labels.append(label[:30])
+                    except Exception:
+                        continue
+            except Exception:
+                pass
+            evidence = f"; scan saw {len(seen_labels)} items: {seen_labels!r}" if seen_labels else "; scan saw no list items in the combo or any same-process popup window"
+            raise AdapterError("not_found", f"combobox option {wanted!r} did not appear in the open dropdown{evidence}")
         # Click the item directly at its own frame: activating the owning window first would dismiss
         # the dropdown before input lands (the Qt commit failure measured on VLC).
         # SelectionItem.Select() before coordinate clicking: the pattern is what agents use
@@ -2261,8 +2327,8 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
         if control is None:
             raise AdapterError("invalid_argument", "context_menu requires a node reference")
         path = action.get("path") or []
-        if not isinstance(path, list) or not path:
-            raise AdapterError("invalid_argument", "context_menu requires a non-empty item path")
+        if not isinstance(path, list):
+            raise AdapterError("invalid_argument", "context_menu path must be a list when given")
         return _perform_uia_context_menu(window, control, path)
 
     if op == "focus":
@@ -4364,12 +4430,19 @@ class UIAutomationAdapter(DesktopAdapter):
             raise AdapterError("unavailable", "the captured window is not the foreground window")
         if window_from_point_ancestor((int_x, int_y)) != handle:
             raise AdapterError("invalid_bounds", "the target pixel is covered by another window")
+        button = str(action.get("button", "left") or "left").casefold()
+        if button not in {"left", "right", "middle"}:
+            raise AdapterError("invalid_argument", f"click_at button must be left, right or middle, not {button!r}")
         try:
-            from pywinauto import mouse
-
-            mouse.click(coords=(int_x, int_y))
+            clicks = int(action.get("clicks", 1) or 1)
+        except (TypeError, ValueError):
+            clicks = 1
+        clicks = max(1, min(clicks, 3))
+        try:
+            _mouse_click_at_point((int_x, int_y), button=button, clicks=clicks)
         except AdapterError:
             raise
         except Exception as exc:
             raise AdapterError("action_failed", str(exc)) from exc
-        return {"method": "SendInput click"}
+        flavor = ("double " if clicks >= 2 else "") + (button + " " if button != "left" else "")
+        return {"method": f"SendInput {flavor}click".replace("  ", " ")}

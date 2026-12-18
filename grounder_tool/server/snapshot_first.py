@@ -240,10 +240,33 @@ class SnapshotOperationsMixin:
                 capabilities=adapter.capabilities, redact=self.safety.redact,
                 ranking_text=self.session_context.goal if isinstance(adapter, DesktopAdapter) else "",
             )
-            if str(getattr(state, "adapter", "") or "") == "uia" and "next_call" not in data:
-                panel_call = windows_file_dialog_next_call(state, page, self.session_context.goal)
-                if panel_call is not None:
-                    data["next_call"] = panel_call
+            if str(getattr(state, "adapter", "") or "") == "uia":
+                # Location observability: titles show leaf names only, so the displayed folder/key
+                # path is otherwise invisible — and file dialogs are one-step navigable once the
+                # current folder is known. Shell-hosted surfaces carry it from the Shell.Application
+                # enumeration; regedit/explorer address bars expose it as an edit control's value.
+                try:
+                    surface_info = getattr(adapter, "_surfaces", {}).get(state.id) or {}
+                    folder = str(surface_info.get("path") or "")
+                    if folder:
+                        data["current_folder"] = folder
+                except Exception:
+                    pass
+                if "current_folder" not in data and "location" not in data:
+                    try:
+                        for element in page.elements:
+                            if element.role not in {"edit", "combobox"} or not element.value:
+                                continue
+                            value = str(element.value)
+                            if value.startswith(("Computer\\", "HKEY_")) or (len(value) > 3 and value[1] == ":" and "\\" in value):
+                                data["location"] = value[:200]
+                                break
+                    except Exception:
+                        pass
+                if "next_call" not in data:
+                    panel_call = windows_file_dialog_next_call(state, page, self.session_context.goal)
+                    if panel_call is not None:
+                        data["next_call"] = panel_call
             if data.get("collections"):
                 hint = page_linked_read_hint(page, safety_policy=self.safety_policy)
                 if hint is not None:

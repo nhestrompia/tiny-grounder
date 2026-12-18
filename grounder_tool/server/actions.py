@@ -45,11 +45,11 @@ ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
 ACTION_OPTIONAL_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "type": {"replace": (bool,), "submit": (bool,)},
     "select": {"additive": (bool,)},
-    "click": {"additive": (bool,)},
+    "click": {"additive": (bool,), "clicks": (int,), "button": (str,)},
     "focus": {"ref": (str,)},
     "key": {"ref": (str,), "amount": (int,)},
     "scroll": {"ref": (str,), "direction": (str,), "pages": (int, float)},
-    "click_at": {},
+    "click_at": {"clicks": (int,), "button": (str,)},
     "context_menu": {"path": (list,)},
     "drag": {"ref": (str,), "to_ref": (str,), "x": (int, float), "y": (int, float), "to_x": (int, float), "to_y": (int, float)},
     "read_text": {"ref": (str,)},
@@ -63,7 +63,7 @@ HOST_SAFETY_KEYS: dict[str, tuple[type, ...]] = {
 }
 
 ACTION_EXAMPLES = {
-    "click": '{"type":"click","ref":"<ref>"}',
+    "click": '{"type":"click","ref":"<ref>"} — add "clicks":2 for a double-click or "button":"right" for a right-click',
     "context_menu": '{"type":"context_menu","ref":"<ref>"}',
     "adjust": '{"type":"adjust","ref":"<ref>","amount":5}',
     "type": '{"type":"type","ref":"<ref>","text":"text","replace":true}',

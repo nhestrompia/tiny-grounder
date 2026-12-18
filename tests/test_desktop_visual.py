@@ -722,7 +722,9 @@ def install_uia_fakes(monkeypatch, info, *, foreground=55, ancestor=55, clicks=N
     monkeypatch.setattr(uia_module, "foreground_window_handle", lambda: foreground)
     monkeypatch.setattr(uia_module, "window_from_point_ancestor", lambda point: ancestor)
     fake_mouse = type(sys.modules[__name__])("fake_mouse")
-    fake_mouse.click = lambda coords: (clicks.append(coords) if clicks is not None else None)
+    fake_mouse.click = lambda coords, button="left": (clicks.append(coords) if clicks is not None else None)
+    fake_mouse.double_click = lambda button="left", coords=None: (clicks.extend([coords, coords]) if clicks is not None else None)
+    fake_mouse.right_click = lambda coords: (clicks.append(coords) if clicks is not None else None)
     fake_pywinauto = type(sys.modules[__name__])("pywinauto")
     fake_pywinauto.mouse = fake_mouse
     monkeypatch.setitem(sys.modules, "pywinauto", fake_pywinauto)
@@ -965,3 +967,25 @@ def test_cropped_ocr_burns_prior_full_window_coordinate_token():
         assert adapter.acts == []
     finally:
         core.close()
+
+
+def test_click_at_frame_survives_within_batch_and_is_consumed_outside():
+    """Round B9: several click_at steps in one act batch share the capture's coordinate authority —
+    the per-step dispatch still re-proves foreground and unchanged bounds — while a single act keeps
+    the original one-shot semantics."""
+    from grounder.records import Page
+    from grounder_tool.server.core import GrounderCore
+    from grounder_tool.server.refs import SurfaceState
+
+    state = SurfaceState(id="uia-1", adapter="uia", kind="window")
+    state.revision = 7
+    state.image_revision = 7
+    state.image_frame = {"viewport": [100, 100], "scope": "window", "window_bounds": [0, 0, 100, 100]}
+
+    spec = {"op": "click_at", "x": 10, "y": 10}
+    GrounderCore._validate_click_at(state, 7, spec, in_batch=True)
+    assert state.image_frame is not None, "batch click_at must not burn the frame at validation"
+
+    spec_single = {"op": "click_at", "x": 10, "y": 10}
+    GrounderCore._validate_click_at(state, 7, spec_single)
+    assert state.image_frame is None, "single click_at keeps one-shot semantics"

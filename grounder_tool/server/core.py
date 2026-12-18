@@ -909,7 +909,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         return spec, node, resolution
 
     @staticmethod
-    def _validate_click_at(state: SurfaceState, revision: int, spec: dict[str, Any]) -> None:
+    def _validate_click_at(state: SurfaceState, revision: int, spec: dict[str, Any], *, in_batch: bool = False) -> None:
         if state.revision != revision:
             raise ServerError(
                 "stale_revision",
@@ -948,11 +948,14 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     f"coordinates ({key}={value:g}) are outside the image viewport {viewport}",
                     {"action": "capture a fresh image and choose coordinates inside its viewport"},
                 )
-        # One coordinate attempt per full image, whether adapter validation or dispatch later fails.
-        state.image_frame = None
-        state.image_revision = None
+        # One coordinate attempt per full image, whether adapter validation or dispatch later fails —
+        # except inside an act batch, where the frame survives across the batch's coordinate steps
+        # (each still re-proves foreground and unchanged bounds at dispatch) and is revoked at batch end.
+        if not in_batch:
+            state.image_frame = None
+            state.image_revision = None
 
-    def _validate_desktop_click_at(self, state: SurfaceState, revision: int, spec: dict[str, Any]) -> None:
+    def _validate_desktop_click_at(self, state: SurfaceState, revision: int, spec: dict[str, Any], *, in_batch: bool = False) -> None:
         """One-shot coordinate token: policy first, exact current revision, full-window frame, then geometry."""
         if not self.safety_policy.allow_desktop_click_at:
             raise ServerError("risky_action", f"desktop {spec.get('op', 'click_at')} is disabled by policy")
@@ -971,7 +974,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             )
         if spec.get("app") or spec.get("target_app"):
             raise ServerError("invalid_argument", f"{spec.get('op', 'click_at')} does not accept app overrides; act on the captured window's own surface")
-        self._validate_click_at(state, revision, spec)
+        self._validate_click_at(state, revision, spec, in_batch=in_batch)
         spec["_coordinate_frame"] = dict(frame)
 
     def _validate_action_target(self, spec: dict[str, Any], resolution: dict[str, Any] | None) -> None:
@@ -1043,6 +1046,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         strict_refs: bool = False,
         window_identity: tuple[str, str] | None = None,
         use_cache: bool = True,
+        in_batch: bool = False,
     ):
         state = self._state(surface)
         adapter = self._adapter(state)
@@ -1057,7 +1061,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if spec["op"] in {"click_at", "drag"} and not desktop_click_at:
             raise ServerError("unsupported", spec["op"] + " is desktop-only; use a ref from snapshot/find")
         if desktop_click_at:
-            self._validate_desktop_click_at(state, revision, spec)
+            self._validate_desktop_click_at(state, revision, spec, in_batch=in_batch)
         cached_node = self._cached_action_node(state, adapter, spec, revision, strict_refs=strict_refs) if use_cache else None
         refless_fast = (
             use_cache
@@ -1682,7 +1686,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         try:
             state, spec, before_page, adapter, node, resolution, used_cached = self._prepare_action(
                 surface, revision, action, strict_refs=step is not None, window_identity=window_identity,
-                use_cache=use_cache,
+                use_cache=use_cache, in_batch=step is not None,
             )
         except ServerError as exc:
             undispatched = self._undispatched_error(exc)
@@ -2222,6 +2226,12 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     diff_complete = False
                     final_extraction_error = {"code": exc.code, "detail": exc.detail}
 
+        # Coordinate authority is a per-capture token: whatever survives of it dies with the batch.
+        for touched in {str(step.get("surface") or "") for step in steps if isinstance(step, dict)}:
+            touched_state = self.states.get(touched) if touched else None
+            if touched_state is not None:
+                touched_state.image_frame = None
+                touched_state.image_revision = None
         state = self.states.get(pinned_surface) if pinned_surface else None
         last_committed = state.page if state is not None else None
         base_page = first_before if first_before is not None else initial_page
@@ -2247,6 +2257,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             committed_lines = uia_committed_lines(state, last_committed, steps, actions)
             if committed_lines:
                 data["committed"] = committed_lines
+                unapplied = [line for line in committed_lines if "(not applied" in line]
+                # The desktop done self-check reads exactly this: the most recent mutation evidence
+                # either still reports a discarded write or it does not. A later clean commit clears it.
+                self._last_unapplied_mutations = unapplied
         if last_committed is not None and isinstance(state.adapter, str) and state.adapter in {"ax", "uia"}:
             # The batch end-state is what the agent would otherwise screenshot to verify: confirm the
             # final mutation step's target plainly against the last extraction.
@@ -2408,6 +2422,36 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
     # ---- typed completion --------------------------------------------------------------------
 
+    def _desktop_uncommitted_issues(self, state: SurfaceState, active: dict[str, Any] | None) -> list[dict[str, Any]]:
+        """Observable uncommitted state at done time, in what the GUI itself already shows.
+
+        Three honest signals, all visible facts rather than task knowledge: the document carries a
+        dirty marker, a confirmation prompt is still open, or the most recent mutation evidence
+        reported the write discarded with no recovery since. Blocking at most once is enforced by
+        the caller's _done_check_blocked latch, exactly like the web checks.
+        """
+        issues: list[dict[str, Any]] = []
+        page = state.page
+        title = str((active or {}).get("title") or (page.title if page else "") or "")
+        if page is not None and getattr(page, "document_edited", None) is True:
+            issues.append({"kind": "dirty_document", "detail": "the document is marked edited; save or deliberately discard it before finishing"})
+        elif title.lstrip().startswith(("*", "\u2022")):
+            issues.append({"kind": "dirty_document", "detail": f"the window title {title[:60]!r} carries a dirty marker; save or deliberately discard before finishing"})
+        if page is not None:
+            confirm_labels = {"save", "don't save", "dont save", "yes", "no", "cancel", "discard", "keep"}
+            buttons = [str(el.text or "").strip().casefold() for el in page.elements if el.role == "button"]
+            hits = sorted({label for label in buttons if label in confirm_labels})
+            edits = [el for el in page.elements if el.role in {"edit", "document", "combobox"}]
+            # A small dialog whose entire content is a prompt plus confirmation buttons is an
+            # unanswered commit decision — the classic unsaved-changes modal. File save/open dialogs
+            # carry edit fields and are ordinary workflow, never this.
+            if len(hits) >= 2 and not edits:
+                issues.append({"kind": "modal_open", "detail": f"a confirmation prompt is still open ({', '.join(hits[:4])}); answer it before finishing"})
+        unapplied = getattr(self, "_last_unapplied_mutations", None) or []
+        if unapplied:
+            issues.append({"kind": "mutation_not_applied", "detail": f"the last mutation evidence reported the write did not land: {unapplied[0][:120]}"})
+        return issues[:3]
+
     def done(self, result: dict[str, Any], schema: dict[str, Any] | None = None, check: bool = False) -> dict[str, Any]:
         def impl():
             if not isinstance(check, bool):
@@ -2457,6 +2501,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             surface = active["id"] if active else ""
             state = self.states.get(surface) if active else None
             check_payload = None
+            if state is not None and isinstance(self._adapter(state), DesktopAdapter):
+                desktop_issues = self._desktop_uncommitted_issues(state, active)
+                if desktop_issues:
+                    check_payload = {"ok": False, "issues": desktop_issues, "desktop": True}
             if check:
                 page = state.page if state is not None else None
                 if page is None and state is not None:
