@@ -1806,6 +1806,15 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                     time.sleep(0.06)
         except Exception:
             pass
+        # The keyboard fallback re-reads the display and can leave `committed` empty or moved; the
+        # honest-degradation branches above ran before it. Re-apply them so the receipt never reports
+        # a phantom empty value as a hard failure.
+        if committed.strip().casefold() == wanted.strip().casefold():
+            return {"method": "combobox keyboard select", "value": committed}
+        if committed and committed != before:
+            return {"method": "combobox option select", "value": committed, "verification": f"combo moved to {committed!r}, not the requested value"}
+        if not committed:
+            return {"method": "combobox option select", "verification": "combo display unreadable after select; verify before saving"}
         raise AdapterError("action_failed", f"combobox still reads {committed!r} after selecting {wanted!r}")
 
     if op == "menu":
