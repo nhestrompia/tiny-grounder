@@ -1306,6 +1306,33 @@ def _focused_control_type_name() -> str:
         return ""
 
 
+def _focused_text_content() -> str:
+    """Text content of the element currently holding keyboard focus, or "" when unreadable.
+
+    Refless type targets the focused control; without this readback the verification block —
+    including the ends_with_newline evidence — never fires on the dominant refless path.
+    """
+    try:
+        from pywinauto import uia_defines
+        iuia = uia_defines.IUIA()
+        focused = iuia.iuia.GetFocusedElement()
+        if focused is None:
+            return ""
+        try:
+            pattern = focused.GetCurrentPattern(10002)  # UIA_ValuePatternId
+            value = pattern.CurrentValue
+            if value is not None:
+                return str(value)
+        except Exception:
+            pass
+        try:
+            return str(focused.CurrentName or "")
+        except Exception:
+            return ""
+    except Exception:
+        return ""
+
+
 _EDIT_LIKE_CONTROL_TYPES = {"edit", "document", "combobox"}
 
 
@@ -1424,10 +1451,10 @@ def _type_text_with_input(window: Any, control: Any | None, text: str, replace: 
     # Typed input is otherwise blind: agents paid a verification screenshot after writes because the
     # receipt proved nothing. Reading the control back costs milliseconds and makes dropped input
     # visible in the step evidence instead of the final checker.
-    if control is not None and text:
+    if text and (control is not None or positive_edit):
         time.sleep(min(1.0, 0.1 + 0.01 * len(text)))
         try:
-            content = _control_text_content(control)
+            content = _control_text_content(control) if control is not None else _focused_text_content()
             tail = text[-80:] if len(text) > 80 else text
             receipt["verified"] = tail in content
             if tail in content:
