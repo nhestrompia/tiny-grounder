@@ -1715,6 +1715,45 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             # The display is unreadable on some Qt builds; report the dispatch honestly rather than fail.
             outcome["verification"] = "combo display unreadable after select; verify before saving"
             return outcome
+        # Qt combos frequently reject synthetic clicks and pattern commits alike, while plain
+        # arrow-key navigation on the focused closed combo commits every time (this is the sequence
+        # agents end up using by hand). Order the options as the tree reports them and step from the
+        # current value to the wanted one.
+        try:
+            labels: list[str] = []
+            for item in _combo_options():
+                try:
+                    label = " ".join(str(item.window_text() or getattr(item.element_info, "name", "")).split()).casefold()
+                except Exception:
+                    continue
+                if label and label not in labels:
+                    labels.append(label)
+            wanted_cf = " ".join(wanted.split()).casefold()
+            committed_cf = " ".join(str(committed or "").split()).casefold()
+            if wanted_cf in labels and committed_cf in labels and wanted_cf != committed_cf:
+                import ctypes
+                ctypes.windll.user32.keybd_event(0x1B, 0, 0, 0)  # VK_ESCAPE: close any popup
+                ctypes.windll.user32.keybd_event(0x1B, 0, 2, 0)
+                time.sleep(0.1)
+                try:
+                    control.set_focus()
+                except Exception:
+                    pass
+                delta = labels.index(wanted_cf) - labels.index(committed_cf)
+                vk = 0x28 if delta > 0 else 0x26  # DOWN / UP
+                for _ in range(min(abs(delta), 40)):
+                    ctypes.windll.user32.keybd_event(vk, 0, 0, 0)
+                    ctypes.windll.user32.keybd_event(vk, 0, 2, 0)
+                    time.sleep(0.05)
+                key_deadline = time.monotonic() + 0.8
+                while time.monotonic() < key_deadline:
+                    committed = _combo_display()
+                    if committed.strip().casefold() == wanted.strip().casefold():
+                        outcome = {"method": "combobox keyboard select", "value": committed}
+                        return outcome
+                    time.sleep(0.06)
+        except Exception:
+            pass
         raise AdapterError("action_failed", f"combobox still reads {committed!r} after selecting {wanted!r}")
 
     if op == "menu":
