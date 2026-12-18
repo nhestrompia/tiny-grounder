@@ -2067,6 +2067,9 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             ctypes.windll.user32.keybd_event(vk, 0, 0, 0)
             ctypes.windll.user32.keybd_event(vk, 0, 2, 0)
 
+        _kbd_first_bailed = [False]
+        _kbd_diag: list[str] = []
+
         def _keyboard_first_commit() -> dict[str, Any] | None:
             # Arrow-key commit on the focused collapsed combo — the sequence agents end up performing
             # by hand on VLC (measured in production transcripts). Qt5 SelectionItem.Select() is a
@@ -2101,6 +2104,7 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                 except Exception:
                     pass
             if handle is None or foreground_window_handle() != handle:
+                _kbd_diag.append("foreground-unreachable")
                 return None
             try:
                 control.set_focus()
@@ -2114,6 +2118,7 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
 
             before_display = _read_display()
             labels = _ordered_option_labels()
+            _kbd_diag.append(f"display={before_display!r} labels={len(labels)}")
             moved = False
             try:
                 for _round in range(3):
@@ -2163,12 +2168,15 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                             return {"method": "combobox keyboard-first select", "value": now,
                                     "verification": "committed via popup ENTER"}
                     if not moved:
+                        _kbd_diag.append("no-movement")
                         break
-            except Exception:
+            except Exception as exc:
+                _kbd_diag.append(f"exception:{type(exc).__name__}")
                 return None
             final = _read_display()
             if final.casefold() == wanted_cf:
                 return {"method": "combobox keyboard-first select", "value": final}
+            _kbd_diag.append(f"final={final!r}")
             return None
 
         if _qt_combo():
@@ -2176,6 +2184,7 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             if outcome is not None:
                 return outcome
             # fall through to the click path if keyboard-first could not verify
+            _kbd_first_bailed[0] = True
 
         expanded = False
         try:
@@ -2312,6 +2321,8 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                     break
                 time.sleep(0.06)
         outcome = {"method": "combobox option select" + ("+enter" if sent_enter else "")}
+        if _kbd_first_bailed[0]:
+            outcome["kbd_first"] = "bailed: " + (";".join(_kbd_diag) or "no-commit-verify")
         if committed.strip().casefold() == wanted.strip().casefold():
             outcome["value"] = committed
             return outcome
@@ -2344,10 +2355,14 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             wanted_cf = " ".join(wanted.split()).casefold()
             committed_cf = " ".join(str(committed or "").split()).casefold()
             if wanted_cf in labels and committed_cf in labels and wanted_cf != committed_cf:
-                import ctypes
-                ctypes.windll.user32.keybd_event(0x1B, 0, 0, 0)  # VK_ESCAPE: close any popup
-                ctypes.windll.user32.keybd_event(0x1B, 0, 2, 0)
-                time.sleep(0.1)
+                if _combo_still_open():
+                    # ESC while a popup is open closes only the popup; without that proof it lands on
+                    # the hosting dialog as Cancel — the measured VLC preferences-dismissal churn —
+                    # so the keypress is withheld whenever the popup state is unverifiable.
+                    import ctypes
+                    ctypes.windll.user32.keybd_event(0x1B, 0, 0, 0)  # VK_ESCAPE: close any popup
+                    ctypes.windll.user32.keybd_event(0x1B, 0, 2, 0)
+                    time.sleep(0.1)
                 try:
                     control.set_focus()
                 except Exception:
