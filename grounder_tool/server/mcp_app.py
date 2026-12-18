@@ -180,7 +180,7 @@ def mixed_instructions_for(platform: str | None) -> str:
     web_only_ops = "fill/select_option/back/hover" if windows else "fill/back/hover"
     routing = (
         "Platform routing: refs choose their surface and one batch cannot mix surfaces; web refs look web-1:r2:n5, desktop refs look "
-        f"{desktop_ref}. For calls without a decisive ref pass platform='web' or platform='desktop'; otherwise the server default platform decides. "
+        f"{desktop_ref}. For other calls pass platform='web' or platform='desktop'; else one active or last open/act/snapshot surface wins, then the default platform. "
         f"{web_only_ops}, open.view, read_rows.linked and run are web-only; context_menu/adjust/expand/menu/click_at/drag/OCR are desktop-only where advertised.\n"
     )
     desktop = MIXED_WINDOWS_DESKTOP_INSTRUCTIONS if windows else MIXED_MACOS_DESKTOP_INSTRUCTIONS

@@ -118,6 +118,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self.relevance_oracle = relevance_oracle
         self.code_timeout_seconds = None if code_timeout_seconds is None else float(code_timeout_seconds)
         self.states: dict[str, SurfaceState] = {}
+        self._recent_surface: str | None = None
         self.cursors = CursorStore(max_size=max_cursors)
         self.population_captures: dict[str, tuple[Collection, dict[str, Any], dict[str, Any]]] = {}
         self.static_population_cache = StaticPopulationCache()
@@ -301,6 +302,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             adapter.close()
 
     def _envelope(self, surface: str, revision: int, kind: str, data: Any, next_: Any = None) -> dict[str, Any]:
+        if kind in {"open", "act", "snapshot"} and surface:
+            self._recent_surface = surface
         redacted = self.safety.redact(jsonable(data))
         out = {"surface": surface, "revision": revision, "kind": kind, "data": redacted}
         if next_ is not None:

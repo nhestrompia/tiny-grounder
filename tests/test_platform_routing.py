@@ -18,7 +18,8 @@ class FakeWebAdapter:
     capabilities = dict(WEB_CAPABILITIES)
     capability_notes = {}
 
-    def __init__(self):
+    def __init__(self, active=True):
+        self.active = active
         self.page = Page(
             "web-1", "https://web.test/", "web", "Web", [800, 600], [800, 600],
             [Element(1, "textbox", "Web field", node_id="n1", enabled=True)],
@@ -27,7 +28,7 @@ class FakeWebAdapter:
         self.opened = []
 
     def list_surfaces(self):
-        return [{"id": "web-1", "kind": "browser.page", "title": "Web", "active": True, "url": "https://web.test/"}]
+        return [{"id": "web-1", "kind": "browser.page", "title": "Web", "active": self.active, "url": "https://web.test/"}]
 
     def supported_operations(self):
         return sorted(key for key, enabled in self.capabilities.items() if enabled)
@@ -103,18 +104,86 @@ def test_explicit_platform_and_default_platform_resolve_ambiguous_surfaceless_ca
         open_both(core)
         assert core.snapshot(platform="web")["surface"] == "web-1"
         assert core.snapshot(platform="desktop")["surface"] == "ax-finder"
+        core._recent_surface = None
         assert core.snapshot()["surface"] == "web-1"
     finally:
         core.close()
 
-    desktop_default, _web, desktop, _opened = mixed_core(default_platform="desktop")
+    desktop_default, web, desktop, _opened = mixed_core(default_platform="desktop")
     try:
         open_both(desktop_default)
+        desktop_default._recent_surface = None
+        web.active = False
         for info in desktop._surfaces.values():
             info["active"] = False
         assert desktop_default.snapshot()["surface"] == "ax-finder"
     finally:
         desktop_default.close()
+
+
+def test_open_app_then_bare_snapshot_targets_the_recent_desktop_surface():
+    core, _web, _desktop, _opened = mixed_core()
+    try:
+        opened = core.open({"app": "TextEdit"})
+        assert "error" not in opened, opened
+        assert core.snapshot()["surface"] == "ax-textedit"
+    finally:
+        core.close()
+
+
+def test_open_url_then_bare_snapshot_targets_the_recent_web_surface():
+    core, _web, _desktop, _opened = mixed_core()
+    try:
+        desktop_open = core.open({"app": "TextEdit"})
+        web_open = core.open({"url": "https://web.test/"})
+        assert "error" not in desktop_open, desktop_open
+        assert "error" not in web_open, web_open
+        assert core.snapshot()["surface"] == "web-1"
+    finally:
+        core.close()
+
+
+def test_both_active_with_no_recent_interaction_uses_default_platform():
+    core, _web, _desktop, _opened = mixed_core(default_platform="desktop")
+    try:
+        open_both(core)
+        core._recent_surface = None
+        assert core.snapshot()["surface"] == "ax-finder"
+    finally:
+        core.close()
+
+
+def test_default_desktop_falls_back_to_one_web_surface_instead_of_erroring():
+    web = FakeWebAdapter(active=False)
+    desktop, _opened = desktop_fixture()
+    core = GrounderCore([web, desktop], default_platform="desktop")
+    try:
+        out = core.snapshot()
+        assert "error" not in out, out
+        assert out["surface"] == "web-1"
+    finally:
+        core.close()
+
+
+def test_snapshot_and_act_update_the_recent_surface_for_bare_calls():
+    desktop_actions = []
+    core, web, _desktop, _opened = mixed_core(desktop_actions=desktop_actions)
+    try:
+        open_both(core)
+        assert core.snapshot(platform="web")["surface"] == "web-1"
+        web_before = len(web.actions)
+        web_key = core.act({"op": "key", "chord": "ENTER"})
+        assert "error" not in web_key, web_key
+        assert web_key["surface"] == "web-1"
+        assert len(web.actions) == web_before + 1
+
+        assert core.snapshot(platform="desktop")["surface"] == "ax-finder"
+        desktop_key = core.act({"op": "key", "chord": "ENTER"})
+        assert "error" not in desktop_key, desktop_key
+        assert desktop_key["surface"] == "ax-finder"
+        assert desktop_actions
+    finally:
+        core.close()
 
 
 def test_refs_infer_their_platform_even_when_the_default_is_the_other_platform():
@@ -195,10 +264,12 @@ def test_context_can_change_the_session_default_platform():
         changed = core.context(default_platform="desktop")
         assert "error" not in changed, changed
         assert changed["data"]["default_platform"] == "desktop"
+        core._recent_surface = None
         assert core.snapshot()["surface"] == "ax-finder"
         cleared = core.context(clear=True)
         assert "error" not in cleared, cleared
         assert cleared["data"]["default_platform"] == "web"
+        core._recent_surface = None
         assert core.snapshot()["surface"] == "web-1"
     finally:
         core.close()
@@ -292,6 +363,62 @@ def test_unavailable_desktop_only_backend_still_returns_the_remedy():
             assert out["error"]["code"] == "desktop_unavailable"
             assert out["error"]["detail"] == detail
             assert out["error"]["recovery"]["action"] == "build axdump"
+    finally:
+        core.close()
+
+
+class TwoPageWebAdapter(FakeWebAdapter):
+    def __init__(self):
+        super().__init__()
+        self.pages = {
+            "web-1": Page(
+                "web-1", "https://one.test/", "web", "One", [800, 600], [800, 600],
+                [Element(1, "textbox", "One field", node_id="n1", enabled=True)],
+            ),
+            "web-2": Page(
+                "web-2", "https://two.test/", "web", "Two", [800, 600], [800, 600],
+                [Element(1, "textbox", "Two field", node_id="n1", enabled=True)],
+            ),
+        }
+        self.active = {"web-1": True, "web-2": False}
+
+    def list_surfaces(self):
+        return [
+            {"id": surface, "kind": "browser.page", "title": self.pages[surface].title, "active": self.active[surface], "url": self.pages[surface].url}
+            for surface in ("web-1", "web-2")
+        ]
+
+    def extract(self, surface):
+        return self.pages[surface]
+
+
+def test_web_only_snapshot_root_keeps_active_surface_resolution():
+    core = GrounderCore([TwoPageWebAdapter()])
+    try:
+        assert "error" not in core.snapshot(surface="web-1")
+        web_two = core.snapshot(surface="web-2")
+        assert "error" not in web_two, web_two
+        root = next(iter(core.states["web-2"].refs))
+        out = core.snapshot(root=root)
+        assert out["error"]["code"] == "unknown_root"
+        valid_refs = [item["ref"] for item in out["error"]["recovery"]["valid_options"]]
+        assert valid_refs and all(ref.startswith("web-1:") for ref in valid_refs)
+    finally:
+        core.close()
+
+
+def test_web_only_snapshot_root_infers_surface_only_when_legacy_resolution_raises():
+    adapter = TwoPageWebAdapter()
+    core = GrounderCore([adapter])
+    try:
+        assert "error" not in core.snapshot(surface="web-1")
+        web_two = core.snapshot(surface="web-2")
+        assert "error" not in web_two, web_two
+        root = next(iter(core.states["web-2"].refs))
+        adapter.active["web-1"] = False
+        out = core.snapshot(root=root)
+        assert "error" not in out, out
+        assert out["surface"] == "web-2"
     finally:
         core.close()
 

@@ -188,14 +188,14 @@ class SnapshotOperationsMixin:
                     return self._state(open_frontmost())
             return None
 
-        def choose_platform_surface(platform_name: str) -> SurfaceState:
+        def choose_platform_surface(platform_name: str, *, attach_missing_desktop: bool = True) -> SurfaceState:
             candidates = matching(platform_name)
             active_candidates = [item for item in candidates if item.get("active")]
             if len(active_candidates) == 1:
                 return self._state(str(active_candidates[0]["id"]))
             if len(candidates) == 1:
                 return self._state(str(candidates[0]["id"]))
-            if not candidates and platform_name == "desktop":
+            if not candidates and platform_name == "desktop" and attach_missing_desktop:
                 attached = attach_desktop_frontmost()
                 if attached is not None:
                     return attached
@@ -229,14 +229,22 @@ class SnapshotOperationsMixin:
         if explicit_platform is not None:
             return choose_platform_surface(explicit_platform)
 
-        preferred = self.default_platform if use_default_platform and self._multi_platform() else None
-        if preferred is not None:
-            self._require_platform_available(preferred)
-            return choose_platform_surface(preferred)
-
         active = [item for item in surfaces if item.get("active")]
         if len(active) == 1:
             return self._state(str(active[0]["id"]))
+
+        if self._multi_platform():
+            recent = self._recent_surface
+            if recent and any(item.get("id") == recent for item in surfaces):
+                return self._state(recent)
+            preferred = self.default_platform if use_default_platform else None
+            if preferred is not None:
+                try:
+                    return choose_platform_surface(preferred, attach_missing_desktop=False)
+                except ServerError as exc:
+                    if exc.code not in {"unknown_surface", "ambiguous_surface"}:
+                        raise
+
         if len(surfaces) == 1:
             return self._state(str(surfaces[0]["id"]))
 
@@ -259,9 +267,16 @@ class SnapshotOperationsMixin:
             root_surface = ""
             if root and REF_RE.fullmatch(str(root)):
                 root_surface, _root_revision, _root_node = parse_ref(str(root))
-                root_state = self._state(root_surface)
-                self._validate_state_platform(root_state, validated_platform, ref=str(root))
-            state = self._resolve_surface(surface or root_surface or None, attach_frontmost=True, platform=validated_platform)
+                if validated_platform is not None:
+                    root_state = self._state(root_surface)
+                    self._validate_state_platform(root_state, validated_platform, ref=str(root))
+            if root_surface and not self._multi_platform() and not self._desktop_only():
+                try:
+                    state = self._resolve_surface(surface or None, attach_frontmost=True, platform=validated_platform)
+                except ServerError:
+                    state = self._resolve_surface(surface or root_surface or None, attach_frontmost=True, platform=validated_platform)
+            else:
+                state = self._resolve_surface(surface or root_surface or None, attach_frontmost=True, platform=validated_platform)
             page = self._extract(state)
             adapter = self._adapter(state)
             effective_budget = budget

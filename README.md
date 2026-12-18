@@ -96,8 +96,9 @@ arguments.
 One server can use web and desktop surfaces in the same session. Refs choose their platform: web refs look like
 `web-1:r2:n5`, macOS desktop refs like `ax-<app>:r<revision>:<node>`, and Windows desktop refs like
 `uia-h<handle>:r<revision>:<node>`. Calls without a decisive ref accept `platform: "web"` or `platform: "desktop"` on
-`open`, `snapshot`, `find`, `act`, `read_rows`, `screenshot` and `ocr`. Without that argument, `--default-platform web|desktop`
-(default `web`) decides ambiguous calls; `context` can change the session default. A platform argument that contradicts a ref or explicit target returns `platform_mismatch` before dispatch.
+`open`, `snapshot`, `find`, `act`, `read_rows`, `screenshot` and `ocr`. Without that argument, a single active surface wins, then the
+surface of the most recent `open`, `act` or `snapshot`; `--default-platform web|desktop` (default `web`) breaks remaining ties, and
+`context` can change the session default. A platform argument that contradicts a ref or explicit target returns `platform_mismatch` before dispatch.
 
 - **Web:** `open` accepts URLs and visible page paths; `view` sort/filter state, linked-row reads and the JavaScript `run` tool are web-only.
 - **macOS desktop:** `open` uses explicit targets such as `{"app":"TextEdit"}` or `App::window title`, never URLs. Shortcuts use `CMD`. macOS exposes AX-specific `context_menu`, `adjust` and OCR where available.
