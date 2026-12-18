@@ -803,3 +803,7 @@ The failure was symmetric: no arm in any locked baseline ever passed these tasks
 ## startup-type checker decision (round 10, final)
 
 Windows genuinely shows different strings for the same state — "Manual (Trigger Start)" in the services list column, plain "Manual" in the properties dialog — so both answers are truthful. Per the owner's decision the checker accepts either form; after dev-r28-merge-3x3 completes, all three arms are rescored from their recorded answers under this rule. v8 tasks must name the exact view to read from in their goal wording.
+
+## Uniform representation beats a few % of text (round 20 lesson, measured)
+
+r39 compressed refs in receipts (canonical surface id + compressed `u…:rN:h…` ref forms coexisting) and measured a strict regression: pass rate 14/16 → 10/16, cost median 1.08x → 2.67x, turns 0.79x → 1.82x — while the predicted ~5% text saving materialized exactly. Mechanism visible in transcripts: faced with two representations of the same object, haiku improvises hybrids (bare node digests with no surface/revision, canonical-surface+compressed-node mixes) that defeat the lookup fast path; each malformed ref costs an invalid_ref/stale_ref recovery cycle and the loops cascade. Reverted in round20b. The general rule for any future receipt compression: the saving must come without introducing a second representation of anything, because the model treats format inconsistency as license to improvise.
