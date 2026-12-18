@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from typing import Any, Iterable
 
 from grounder.records import Element
@@ -63,6 +65,9 @@ def operation_example(op: str, ref: str, element: Element | None = None) -> dict
     return {"op": op, "ref": ref}
 
 
+_CELL_REFERENCE_RE = re.compile(r"[A-Z]{1,3}[0-9]{1,5}(:[A-Z]{1,3}[0-9]{1,5})?")
+
+
 def control_descriptor(
     element: Element,
     ref: str,
@@ -89,6 +94,14 @@ def control_descriptor(
         out["selected"] = element.selected
     if element.expanded is not None:
         out["expanded"] = element.expanded
+    if element.role in {"textbox", "combobox", "searchbox", "spinbutton"}:
+        # Spreadsheet name boxes are editable controls whose live value is a cell reference (Excel and
+        # LibreOffice share the pattern). They look identical to data-entry fields in flat control lists,
+        # and mistaking one for the input line silently types data into a navigation control. The hint is
+        # informational and only emitted on positive detection, so it costs nothing on ordinary controls.
+        display = element.value if element.value not in (None, "") else element.text
+        if isinstance(display, str) and _CELL_REFERENCE_RE.fullmatch(display.strip()):
+            out["hint"] = "cell navigator: typing here jumps to a cell instead of entering data"
     if include_examples and ops:
         out["example"] = operation_example(ops[0], ref, element)
     return out
