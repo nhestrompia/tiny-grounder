@@ -13,7 +13,7 @@ from grounder_tool.server.actions import REF_ACTION_KEYS
 from grounder_tool.server.collection_identity import unique_collection_source
 from grounder_tool.server.adapter import AdapterError, DesktopAdapter
 from grounder_tool.server.destination_match import choose_path_match, discover_paths
-from grounder_tool.server.desktop_file_panel import file_panel_next_call
+from grounder_tool.server.desktop_file_panel import file_panel_next_call, windows_file_dialog_next_call
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.find_text import find_text_data, text_matches
 from grounder_tool.server.inputs import normalize_max_pages, normalize_read_rows_plan, resolve_collection_name
@@ -240,6 +240,10 @@ class SnapshotOperationsMixin:
                 capabilities=adapter.capabilities, redact=self.safety.redact,
                 ranking_text=self.session_context.goal if isinstance(adapter, DesktopAdapter) else "",
             )
+            if str(getattr(state, "adapter", "") or "") == "uia" and "next_call" not in data:
+                panel_call = windows_file_dialog_next_call(state, page, self.session_context.goal)
+                if panel_call is not None:
+                    data["next_call"] = panel_call
             if data.get("collections"):
                 hint = page_linked_read_hint(page, safety_policy=self.safety_policy)
                 if hint is not None:

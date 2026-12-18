@@ -182,3 +182,115 @@ def file_panel_next_call(page: Page, goal: str) -> dict[str, Any] | None:
         "reason": reason,
         "then": "set the file name if the task renames it, then click the panel's Open/Save button if it remains",
     }
+
+
+# ---- Windows common file dialogs -----------------------------------------------------------
+
+_WIN_ABS_PATH_RE = re.compile(r"[A-Za-z]:\\[^\s\";<>|]+")
+_WIN_QUOTED_PATH_RE = re.compile(r"[`'\"](?P<path>[A-Za-z]:\\[^`'\"<>|]+)[`'\"]")
+_WIN_SAVE_COMMIT = {"save", "open"}
+_CANCEL_LABELS = {"cancel"}
+
+
+_WIN_SAVE_NAME_RE = re.compile(r"\b(?:as|named?)\s+(?P<name>[^\s,;\\/]+\.[A-Za-z0-9]{1,8})\b", re.IGNORECASE)
+_WIN_SUBFOLDER_RE = re.compile(r"\bfolder\s+(?P<folder>[A-Za-z0-9_.\-]+(?:\\[A-Za-z0-9_.\-]+)+)", re.IGNORECASE)
+
+
+def windows_goal_file_path(goal: str) -> str:
+    """Best-effort path a Windows file dialog accepts, extracted conservatively from a goal.
+
+    Absolute paths win verbatim. Failing that, bench-style goals name a basename and a nested
+    subfolder separately ("save a copy as waybill.txt inside the nested folder outgoing\\final"):
+    the joined relative subpath is exactly what comdlg32 resolves against the shown folder, which
+    for Save As is the document's own — the correct destination by construction. Never invents
+    missing components.
+    """
+    text = str(goal or "")
+    quoted = _WIN_QUOTED_PATH_RE.search(text)
+    if quoted:
+        return quoted.group("path").rstrip(".")
+    match = _WIN_ABS_PATH_RE.search(text)
+    if match:
+        return match.group(0).rstrip(".")
+    name_match = _WIN_SAVE_NAME_RE.search(text)
+    if not name_match:
+        return ""
+    name = name_match.group("name")
+    folder_match = _WIN_SUBFOLDER_RE.search(text)
+    if folder_match:
+        return folder_match.group("folder").rstrip("\\") + "\\" + name
+    return name
+
+
+def windows_file_dialog_field(page: Page) -> tuple[Any, Any] | None:
+    """(name field, commit button) of a standard Windows common file dialog, or None.
+
+    Structural, not app-specific: an editable field labelled 'File name' plus Save/Open and Cancel
+    buttons is the common-dialog contract every Windows save/open panel satisfies (comdlg32). The
+    label match is prefix-tolerant because UIA names carry the trailing colon and access keys.
+    """
+    if not str(page.url or "").startswith("uia://"):
+        return None
+    field = None
+    for element in page.elements:
+        if element.role not in {"textbox", "searchbox", "combobox"}:
+            continue
+        label = _canonical(element.text)
+        if label.startswith("file name") or label.startswith("filename"):
+            field = element
+            break
+    if field is None:
+        return None
+    buttons = {
+        _canonical(element.text)
+        for element in page.elements
+        if element.role == "button" and element.enabled
+    }
+    if not buttons.intersection(_WIN_SAVE_COMMIT) or not buttons.intersection(_CANCEL_LABELS):
+        return None
+    commit = next(
+        (
+            element
+            for element in page.elements
+            if element.role == "button" and element.enabled and _canonical(element.text) in _WIN_SAVE_COMMIT
+        ),
+        None,
+    )
+    return (field, commit) if commit is not None else None
+
+
+def windows_file_dialog_next_call(state: Any, page: Page, goal: str) -> dict[str, Any] | None:
+    """Copyable one-call path entry for a Windows common file dialog, or None when not applicable.
+
+    Typing a full or relative path into the filename field and submitting is the comdlg32 contract:
+    it navigates, creates missing subpaths relative to the shown folder, and never requires the
+    folder-tree navigation agents otherwise pay one act per level for.
+    """
+    pair = windows_file_dialog_field(page)
+    if pair is None:
+        return None
+    field, commit = pair
+    from grounder_tool.server.refs import ref_for_element
+
+    ref = ref_for_element(state, field)
+    if not ref:
+        return None
+    path = windows_goal_file_path(goal)
+    actions: list[dict[str, Any]] = []
+    if path:
+        actions = [
+            {"op": "replace_text", "ref": ref, "text": path, "replace": True},
+            {"op": "key", "chord": "ENTER"},
+        ]
+        reason = "Windows file dialog: the filename field accepts full paths directly — no tree navigation"
+    else:
+        actions = [
+            {"op": "replace_text", "ref": ref, "text": "<full path or subpath\\\\filename from the goal>", "replace": True},
+            {"op": "key", "chord": "ENTER"},
+        ]
+        reason = "Windows file dialog: type the goal's path straight into the filename field — no tree navigation"
+    return {
+        "tool": "act",
+        "arguments": {"actions": actions},
+        "reason": reason,
+    }
