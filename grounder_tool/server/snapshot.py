@@ -968,12 +968,30 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         context = str(getattr(element, "context", "") or "").casefold()
         return context.endswith(" · vertical") or context.endswith(" · horizontal") or "scrollbar" in context
 
+    # Long enumerated dropdown option lists (VLC's 100+ language list is the measured extreme) serialize
+    # at dozens of chars per entry in every snapshot of the dialog, yet the agent needs at most the one
+    # option it will select — and find(text=...) already searches the full set, capped entries included.
+    # Keep the first few per parent group plus every selected one; drop the overflow entirely. Uniform
+    # representation is untouched: entries keep their exact shape, there are simply fewer of them.
+    option_counts: dict[str, int] = {}
+    OPTION_ENTRIES_PER_PARENT = 8
+
+    def is_overflow_option(element: Any) -> bool:
+        if getattr(element, "role", "") != "option":
+            return False
+        if getattr(element, "selected", None):
+            return False
+        key = str(getattr(element, "context", "") or "")
+        count = option_counts.get(key, 0)
+        option_counts[key] = count + 1
+        return count >= OPTION_ENTRIES_PER_PARENT
+
     # Ordinary controls are every non-navigation, non-static element. Disabled controls remain visible but
     # receive no interactive weight.
     for order, element in enumerate(elements):
         if not element.node_id or element.node_id in edge_nodes or element.role in static_roles:
             continue
-        if is_row_cell_chrome(element) or is_scrollbar_chrome(element):
+        if is_row_cell_chrome(element) or is_scrollbar_chrome(element) or is_overflow_option(element):
             continue
         score = element_scores.get(element.id, Relevance())
         payload = _compact_control_payload(
