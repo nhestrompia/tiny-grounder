@@ -56,11 +56,11 @@ INSTRUCTIONS = (
 
 _OMITTED = object()
 DESKTOP_SHARED_INSTRUCTIONS = (
-    "Native desktop apps, not web pages. Call context(goal=<task goal>), then open({'app':'exact name'}); never pass a URL. Use only current desktop refs from receipts/snapshot. Receipts are current and readback.value is authoritative: never snapshot/screenshot/OCR to confirm or relocate a ref already returned. Batch dependent act steps (1-16) on one surface. Typing focuses its target; replace=true selects existing text, so do not pre-click/select-all; replace=false appends in document text areas. After Add/New or a focused transient editor, batch ref-less type {'op':'type','text':'name'}. Fill only next_call placeholders the goal needs. Use key amount for repeats. "
+    "Native desktop apps, not web pages. Call context(goal=<task goal>), then open({'app':'exact name'}); never pass a URL. Use only current desktop refs from receipts/snapshot. Receipts are current and readback.value is authoritative: never snapshot/screenshot/OCR to confirm or relocate a ref already returned. Batch dependent act steps (1-16) on one surface. Typing focuses its target; replace=true selects existing text, so do not pre-click/select-all; replace=false appends in document text areas. After Add/New or a focused transient editor, batch ref-less type {'op':'type','text':'name'}. Fill only next_call placeholders the goal needs. "
     "Inline rename/edit by typing the item ref with submit=true; never click+Enter first. Preserve exact text/punctuation; if readback.value matches, stop. Commit single-line fields with Enter; never use Enter to exit multi-line notes—use the commit/details control or owning row. Never click blank space to exit. Commit editors/dialogs before done. Title fields edit existing items; use Add/New or menus to create. Open exact listed window targets; use exact menu paths when no reliable control ref exists. open({'app':'exact name'}) switches apps; one batch cannot mix surfaces. Screenshot only for visual layout/errors. Advertised drag/click_at coordinates require a fresh full-window screenshot; click_at only clicks. "
 )
 MACOS_DESKTOP_INSTRUCTIONS = DESKTOP_SHARED_INSTRUCTIONS + "\n" + (
-    "macOS AX refs look ax-<app>:r<revision>:<node>; shortcuts use CMD. open names only an application/window/menu path, never a file path or document. For row properties use context_menu on the row, then select_option on the submenu ref with values=[\"exact option\"]. In file panels use the receipt's next_call: normally CMD+SHIFT+G, then ref-less type the complete path with submit=true. document=backing file; Cmd+S is enough. Format > Make Plain Text renames to .txt; restore a required .rtf name afterward. Copy/paste across apps with CMD+C/CMD+V; never retype copied content. Finish with done."
+    "macOS AX refs look ax-<app>:r<revision>:<node>; shortcuts use CMD. Use key amount for repeats. open names only an application or window target, never a file path or document. For row properties use context_menu on the row, then select_option on the submenu ref with values=[\"exact option\"]. In file panels use the receipt's next_call: normally CMD+SHIFT+G, then ref-less type the complete path with submit=true. document=backing file; Cmd+S is enough. Format > Make Plain Text renames to .txt; restore a required .rtf name afterward. Copy/paste across apps with CMD+C/CMD+V; never retype copied content. Finish with done."
 )
 WINDOWS_DESKTOP_INSTRUCTIONS = DESKTOP_SHARED_INSTRUCTIONS + "\n" + (
     "Windows UIA refs look uia-h<handle>:r<revision>:<node>; shortcuts use CTRL/ALT, not CMD. OCR, context_menu and adjust are not available. Use select for SelectionItem controls. Copy/paste across apps with CTRL+C/CTRL+V; never retype copied content. Finish with done."
@@ -84,6 +84,9 @@ MIXED_ACTION_DESCRIPTION = (
     "fill/back/hover are web-only; context_menu/adjust/expand/menu/click_at/drag are desktop-only when advertised. "
     "Desktop typing focuses its target. Batches stop at first failure or target change."
 )
+WINDOWS_MIXED_ACTION_DESCRIPTION = MIXED_ACTION_DESCRIPTION.replace(
+    "fill/back/hover are web-only", "fill/select_option/back/hover are web-only"
+)
 
 SNAPSHOT_DESCRIPTION = "Capture initial/stale/missing state; open/act receipts are current."
 DESKTOP_SNAPSHOT_DESCRIPTION = "Capture missing/stale state after open; open/act receipts are current."
@@ -94,9 +97,10 @@ MIXED_SCREENSHOT_DESCRIPTION = "Web: capture the viewport for visual reading onl
 OPEN_DESCRIPTION = "Open a URL/app/window/path; prefer visible paths over guessed URLs. Optional view applies sort/filter."
 READ_ROWS_DESCRIPTION = "Read/filter/sort/aggregate rows or one read-only SELECT. scope='traverse' reads all pages; row_links expose detail hrefs/next_call."
 RUN_DESCRIPTION = "Run sandboxed async JS with open/snapshot/rows/fetchRows/lookupRows/checkpoint/timeLeft, fill-only act and read-only evaluate. lookupRows('Orders',{scope:'traverse',linked:'item'}) uses the read_rows linked scan, including cursor/coverage."
-MACOS_DESKTOP_OPEN_DESCRIPTION = "Open one native app/window/menu target by exact name; never a URL, file path or document. Example: open('TextEdit')"
-WINDOWS_DESKTOP_OPEN_DESCRIPTION = "Open one native app/window/menu target by exact name, or {'document': path}; never a URL."
-MIXED_OPEN_DESCRIPTION = "Web: open a URL/visible path; optional view sort/filter is web-only. Desktop: use {'app':'exact name'} or an App::window target; never a URL."
+MACOS_DESKTOP_OPEN_DESCRIPTION = "Open one native app or listed App::window target by exact name; never a URL, file path or document. Example: open({'app':'TextEdit'})"
+WINDOWS_DESKTOP_OPEN_DESCRIPTION = "Open one native app by exact name, a listed window/surface target, or {'document': path}; never a URL."
+MIXED_OPEN_DESCRIPTION = "Web: open a URL/visible path; optional view sort/filter is web-only. Desktop: use {'app':'exact name'} or a listed App::window target; never a URL."
+WINDOWS_MIXED_OPEN_DESCRIPTION = "Web: open a URL/visible path; optional view sort/filter is web-only. Desktop: use {'app':'exact name'}, a listed uia-* window/surface target, or {'document': path}; never a URL."
 DESKTOP_READ_ROWS_DESCRIPTION = "Read/filter/sort/aggregate native table rows or one read-only SELECT; scope='traverse' continues incomplete native row coverage."
 MIXED_READ_ROWS_DESCRIPTION = "Read/filter/sort/aggregate rows or one read-only SELECT. Web scope/row_links use pages/detail hrefs; desktop reads use native collections."
 MIXED_RUN_DESCRIPTION = "Web only. " + RUN_DESCRIPTION
@@ -322,15 +326,17 @@ def build_mcp(
 
     if desktop_platform == "windows":
         desktop_open_description = WINDOWS_DESKTOP_OPEN_DESCRIPTION
+        mixed_open_description = WINDOWS_MIXED_OPEN_DESCRIPTION
         desktop_action_description = WINDOWS_DESKTOP_ACTION_DESCRIPTION
     else:
         desktop_open_description = MACOS_DESKTOP_OPEN_DESCRIPTION
+        mixed_open_description = MIXED_OPEN_DESCRIPTION
         desktop_action_description = DESKTOP_ACTION_DESCRIPTION
 
     if instructions is None:
         instructions = mixed_instructions_for(desktop_platform) if mixed else desktop_instructions_for(desktop_platform) if desktop_enabled else INSTRUCTIONS
     if action_description is None:
-        action_description = MIXED_ACTION_DESCRIPTION if mixed else desktop_action_description if desktop_enabled else ACTION_DESCRIPTION
+        action_description = (WINDOWS_MIXED_ACTION_DESCRIPTION if desktop_platform == "windows" else MIXED_ACTION_DESCRIPTION) if mixed else desktop_action_description if desktop_enabled else ACTION_DESCRIPTION
     if snapshot_description is None:
         snapshot_description = MIXED_SNAPSHOT_DESCRIPTION if mixed else DESKTOP_SNAPSHOT_DESCRIPTION if desktop_enabled else SNAPSHOT_DESCRIPTION
     if screenshot_description is None:
@@ -340,7 +346,7 @@ def build_mcp(
         read_rows_description = DESKTOP_READ_ROWS_DESCRIPTION
         run_description = RUN_DESCRIPTION
     elif mixed:
-        open_description = MIXED_OPEN_DESCRIPTION
+        open_description = mixed_open_description
         read_rows_description = MIXED_READ_ROWS_DESCRIPTION
         run_description = MIXED_RUN_DESCRIPTION
     else:
@@ -646,9 +652,9 @@ def build_mcp(
                 if not core.safety_policy.allow_desktop_click_at:
                     operations = [op for op in operations if op not in {"click_at", "drag"}]
                 single = action_object_schema(operations)
-                if desktop_enabled and "key" in operations:
+                if desktop_platform == "macos" and "key" in operations:
                     amount = copy.deepcopy(single["properties"].get("amount") or ACTION_PROPERTIES["amount"])
-                    amount["description"] = "desktop key repeat count (1-100)"
+                    amount["description"] = "desktop adjust delta (-50..50 except 0) or key repeat count (1-100)"
                     single["properties"]["amount"] = amount
                 properties = tool.parameters.setdefault("properties", {})
                 properties["action"] = dict(single, description="One canonical op object.")

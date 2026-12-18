@@ -83,7 +83,7 @@ def test_macos_desktop_only_hides_web_surface_and_uses_ax_text() -> None:
     assert "context_menu" in ops and "adjust" in ops
     assert "back" not in ops and "fill" not in ops and "hover" not in ops
     action = tools["act"].inputSchema["properties"]["action"]
-    assert action["properties"]["amount"]["description"] == "desktop key repeat count (1-100)"
+    assert action["properties"]["amount"]["description"] == "desktop adjust delta (-50..50 except 0) or key repeat count (1-100)"
     assert "view" not in tools["open"].inputSchema["properties"]
     assert "linked" not in tools["read_rows"].inputSchema["properties"]
     assert "never a URL" in tools["open"].description
@@ -99,9 +99,10 @@ def test_windows_desktop_only_hides_web_and_macos_only_surface() -> None:
     assert "context_menu" not in ops and "adjust" not in ops and "select_option" not in ops
     assert "menu" in ops and "key" in ops
     action = tools["act"].inputSchema["properties"]["action"]
-    assert action["properties"]["amount"]["description"] == "desktop key repeat count (1-100)"
+    assert "amount" not in action["properties"]
     assert "view" not in tools["open"].inputSchema["properties"]
     assert "linked" not in tools["read_rows"].inputSchema["properties"]
+    assert "Use key amount" not in instructions
 
 
 def test_mixed_session_routes_without_rewriting_the_pinned_web_section() -> None:
@@ -119,6 +120,17 @@ def test_mixed_session_routes_without_rewriting_the_pinned_web_section() -> None
     assert "back" in ops and "fill" in ops and "context_menu" in ops
     assert "fill/back/hover are web-only" in tools["act"].description
     assert "context_menu/adjust/expand/menu/click_at/drag are desktop-only when advertised" in tools["act"].description
+
+
+def test_windows_mixed_session_marks_select_option_web_only() -> None:
+    instructions, tools = advertised([WebDummy(), DesktopDummy("uia", UIA_CAPABILITIES)])
+    assert "Windows desktop:" in instructions
+    assert "fill/select_option/back/hover are web-only" in tools["act"].description
+    assert "uia-* window/surface" in tools["open"].description
+    assert "App::window" not in tools["open"].description
+    ops = action_ops(tools)
+    assert "select_option" in ops, "the web half still advertises its own select_option"
+    assert "context_menu" not in ops and "adjust" not in ops
 
 
 def test_desktop_only_advertised_surface_is_smaller_than_baseline() -> None:
