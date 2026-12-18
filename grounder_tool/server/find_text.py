@@ -95,17 +95,21 @@ def _navigation_match(state: SurfaceState, entry: DiscoveredPath, score: float, 
     path = " > ".join(entry.path)
     parent = " > ".join(entry.path[:-1])
     direct_control = _direct_control_entry(entry)
+    call = (_control_call(element, ref) if element is not None else {"tool": "act", "arguments": {"action": {"op": "click", "ref": ref}}}) if direct_control and ref else {"tool": "open", "arguments": {"destination": path}}
+    # On uia the destination string in `call` already carries the full lineage; serializing it twice
+    # more as `parent` and `path` tripled the per-match cost of navigation finds.
+    drop_lineage = getattr(state, "adapter", "") == "uia" and not direct_control
     return {
         "type": "view_control" if direct_control else "navigation",
         "text": entry.path[-1],
-        **({"parent": parent} if parent else {}),
-        **({"path": list(entry.path)} if len(entry.path) > 1 else {}),
+        **({"parent": parent} if parent and not drop_lineage else {}),
+        **({"path": list(entry.path)} if len(entry.path) > 1 and not drop_lineage else {}),
         **({"hidden": True} if entry.edge.hidden else {}),
         **({"ref": ref} if ref else {}),
         **({"selected": element.selected} if element is not None and element.selected is not None else {}),
         **({"checked": element.checked} if element is not None and element.checked is not None else {}),
         "score": round(score, 2),
-        "call": (_control_call(element, ref) if element is not None else {"tool": "act", "arguments": {"action": {"op": "click", "ref": ref}}}) if direct_control and ref else {"tool": "open", "arguments": {"destination": path}},
+        "call": call,
     }
 
 

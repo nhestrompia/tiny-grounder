@@ -906,6 +906,8 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         payload = _compact_navigation_payload(edge_public(edge))
         if desktop_projection and payload.get("parent") == page.title:
             payload.pop("parent", None)
+        if getattr(state, "adapter", "") == "uia" and edge.kind != "tree":
+            payload.pop("openable", None)
         candidate = _Candidate(
             _priority(score.tier, score.bm25, attention, 1, current, order, 1),
             'navigation',

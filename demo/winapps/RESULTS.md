@@ -787,3 +787,19 @@ The "manual vs manual (trigger start)" mismatch is not a receipt truncation prob
 ## v2-regedit-create-value environmental flake (round 10)
 
 r27 regedit failed in a way that indicts the environment, not the agent: extraction genuinely showed `mode REG_SZ lattice` rows (the key pre-existed from earlier state — setup's DeleteKey either failed silently or the write/read hives diverged), while the checker's winreg lookup in the same HKCU path reported the key absent minutes later. Suspect profile/hive virtualization on the VM (temporary-profile logon) or setup deletion failure. Watching for recurrence in the confirmation matrix before investing in a fix.
+
+## Held-out vlc tasks and the impossible `continue-playback` key (round 10, final)
+
+The vlcrc key `continue-playback` exists in no VLC release: VLC 3.0.x (the VM's 3.0.24) writes `qt-continue` (0=Never/1=Ask/2=Always), VLC 4.x writes `restore-playback-pos`. Every held-out vlc task that expected `continue-playback` was therefore impossible regardless of agent quality:
+
+- `heldout_v2.json` v2-vlc-two-prefs — `continue-playback=1` (doubly impossible: 1=Ask is also the factory default, which VLC never writes uncommented)
+- `heldout_v3.json` v3-vlc-two-prefs — `continue-playback=0`
+- `heldout_v4.json` v4-vlc-two-prefs — `continue-playback=0`
+- `heldout_v5.json` v5-vlc-two-prefs — `continue-playback=0`
+- `heldout_v6.json` v6-vlc-two-prefs — `continue-playback=0`
+
+The failure was symmetric: no arm in any locked baseline ever passed these tasks, so no competitive conclusion is affected and the suites are not rescored or rerun. (`playlist-tree` expectations in the same tasks are correct as-is — VLC really writes `playlist-tree`.) Any v8 vlc task must key on `qt-continue`, verified against the VM's installed VLC, and must avoid default-equal expectations.
+
+## startup-type checker decision (round 10, final)
+
+Windows genuinely shows different strings for the same state — "Manual (Trigger Start)" in the services list column, plain "Manual" in the properties dialog — so both answers are truthful. Per the owner's decision the checker accepts either form; after dev-r28-merge-3x3 completes, all three arms are rescored from their recorded answers under this rule. v8 tasks must name the exact view to read from in their goal wording.

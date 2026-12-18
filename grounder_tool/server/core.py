@@ -1801,11 +1801,14 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         return any(element.id in row.actions for collection in page.collections for row in collection.rows)
 
     @staticmethod
-    def _slim_batch_step(step: dict[str, Any]) -> dict[str, Any]:
+    def _slim_batch_step(step: dict[str, Any], uia: bool = False) -> dict[str, Any]:
         """Strip per-step receipt noise that echoes the input or restates defaults. What survives is
         what an agent cannot already know: failures, closures, readback facts and evidence outcomes."""
-        slim: dict[str, Any] = {"index": step.get("index"), "op": step.get("action")}
-        if step.get("status") is not None:
+        slim: dict[str, Any] = {}
+        if not uia:
+            slim["index"] = step.get("index")
+        slim["op"] = step.get("action")
+        if step.get("status") is not None and (not uia or step["status"] != "settled"):
             slim["status"] = step["status"]
         if step.get("error") is not None:
             slim["error"] = step["error"]
@@ -2029,7 +2032,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 before_meta=first_before_meta, after_meta=last_after_meta,
                 semantic_elements=getattr(adapter_for_diff, "name", "") == "ax",
             )
-        slim_steps = [self._slim_batch_step(step) for step in steps]
+        uia_batch = bool(state is not None and state.adapter == "uia")
+        slim_steps = [self._slim_batch_step(step, uia=uia_batch) for step in steps]
         data: dict[str, Any] = {
             "status": "stopped" if stopped_at is not None else "completed",
             "steps": slim_steps,
