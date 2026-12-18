@@ -265,14 +265,18 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             recovery = {"available_columns": exc.available_columns} if exc.available_columns else None
             return self._error_envelope(surface, ServerError(exc.code, exc.detail, recovery), tool=tool, arguments=arguments)
         except Exception as exc:  # keep one bad tool call from killing the stdio server
-            # Bench rounds surface internal_error with no way back to the failing frame; capture the
-            # traceback server-side so postmortems do not need a live reproduction.
+            # Bench rounds surface internal_error with no way back to the failing frame; embed the
+            # innermost frames in the detail so postmortems do not need a live reproduction.
+            detail = f"{type(exc).__name__}: {exc}"
             try:
                 import traceback as _tb
-                _tb.print_exc()
+                frames = _tb.extract_tb(exc.__traceback__)
+                if frames:
+                    tail = "; ".join(f"{fr.filename.rsplit('/',1)[-1]}:{fr.lineno} in {fr.name}" for fr in frames[-3:])
+                    detail = f"{detail} [{tail}]"
             except Exception:
                 pass
-            return self._error_envelope(surface, ServerError("internal_error", f"{type(exc).__name__}: {exc}"), tool=tool, arguments=arguments)
+            return self._error_envelope(surface, ServerError("internal_error", detail), tool=tool, arguments=arguments)
 
     # ---- surfaces and revisions ------------------------------------------------------
 
