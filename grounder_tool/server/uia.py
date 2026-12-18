@@ -2774,6 +2774,21 @@ class UIAutomationAdapter(DesktopAdapter):
                     continue
         raise AdapterError("unknown_surface", "no active UIA window")
 
+    def surface_alive(self, surface: str) -> bool:
+        """Cheap liveness probe for cache validation — no extraction, just the handle."""
+        if surface in {"uia-active", "uia-focused"}:
+            return True
+        try:
+            handle = int(str(self.canonical_surface(surface)).removeprefix("uia-"))
+        except (ValueError, AttributeError):
+            return True
+        try:
+            import win32gui
+
+            return bool(win32gui.IsWindow(handle))
+        except Exception:
+            return True
+
     def _window_for(self, surface: str):
         if surface in {"uia-active", "uia-focused"}:
             return self._active_window()

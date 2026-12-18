@@ -95,7 +95,9 @@ WINDOWS_DESKTOP_ACTION_DESCRIPTION = (
     "Settle without screenshots: {\"op\":\"wait\",\"ms\":500} or {\"op\":\"wait\",\"text\":\"Save\"} polls until text appears (\"gone\":true for disappearance). "
     "read_text reads editors; replace_text rewrites exact text incl. line breaks. "
     "Batched row clicks multi-select (ctrl+click). "
-    "select_files multi-selects named files in one op; move_files/copy_files do the whole transfer in one op — select, cut/copy, enter destination, paste; the receipt reports what arrived."
+    "select_files multi-selects named files in one op; move_files/copy_files do the whole transfer in one op — select, cut/copy, enter destination, paste; the receipt reports what arrived. "
+    "Comboboxes: select_option on the combo ref with values=[\"exact option\"] opens, picks and commits in one op — never click the combo and hunt the popup item. "
+    "set_checked on a checkbox ref sets or clears it directly regardless of current state."
 )
 MACOS_DESKTOP_ACTION_DESCRIPTION = (
     "Run action or batch of 1-16. Typing focuses its target: do not pre-click it, and replace=true already selects existing text. "

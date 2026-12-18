@@ -249,12 +249,17 @@ class SnapshotOperationsMixin:
                 if len(surfaces) > 1:
                     windows = []
                     seen = set()
+                    uia_snapshot = str(getattr(state, "adapter", "") or "") == "uia"
+                    shell_noise = {"Program Manager", "Windows Input Experience"}
                     for info in surfaces:
                         sid = str(info.get("id") or "")
                         surface_adapter = self.adapters.get(str(info.get("adapter") or ""))
                         replacement_for = getattr(surface_adapter, "replacement_for", None)
                         canonical = str(replacement_for(sid) or sid) if replacement_for is not None else sid
                         if canonical in seen or not str(info.get("title") or "").strip():
+                            continue
+                        # Shell pseudo-windows are never an act target and appear in every enumeration.
+                        if uia_snapshot and str(info.get("title") or "").strip() in shell_noise and canonical != str(getattr(state, "id", "")):
                             continue
                         seen.add(canonical)
                         windows.append({

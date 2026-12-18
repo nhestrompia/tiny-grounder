@@ -362,8 +362,17 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
     def _extract(self, state: SurfaceState, *, commit: bool = True, allow_cache: bool = True) -> Page:
         adapter = self._adapter(state)
+        alive = True
+        if isinstance(adapter, DesktopAdapter) and state.page is not None:
+            probe = getattr(adapter, "surface_alive", None)
+            if callable(probe):
+                try:
+                    alive = probe(state.id) is not False
+                except Exception:
+                    alive = True
         if (
             allow_cache
+            and alive
             and isinstance(adapter, DesktopAdapter)
             and state.page is not None
             and state.extracted_at_mutation == state.mutations
