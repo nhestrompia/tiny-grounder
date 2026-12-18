@@ -80,7 +80,8 @@ DESKTOP_ACTION_DESCRIPTION = (
 )
 WINDOWS_DESKTOP_ACTION_DESCRIPTION = DESKTOP_ACTION_DESCRIPTION.replace("CMD+S", "CTRL+S")
 MIXED_ACTION_DESCRIPTION = (
-    "Run one op or batch of 1-16 on one surface. Web actions use web-* refs; desktop actions use ax-*/uia-* refs. "
+    "Run one op or batch of 1-16 on one surface. Use refs from that surface: web-* for web, ax-*/uia-* for desktop. "
+    "fill/back/hover are web-only; context_menu/adjust/expand/menu/click_at/drag are desktop-only when advertised. "
     "Desktop typing focuses its target. Batches stop at first failure or target change."
 )
 

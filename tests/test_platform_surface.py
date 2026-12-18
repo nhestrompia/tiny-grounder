@@ -117,6 +117,8 @@ def test_mixed_session_routes_without_rewriting_the_pinned_web_section() -> None
     assert tools["read_rows"].inputSchema["properties"]["linked"]["description"].startswith("web-only:")
     ops = action_ops(tools)
     assert "back" in ops and "fill" in ops and "context_menu" in ops
+    assert "fill/back/hover are web-only" in tools["act"].description
+    assert "context_menu/adjust/expand/menu/click_at/drag are desktop-only when advertised" in tools["act"].description
 
 
 def test_desktop_only_advertised_surface_is_smaller_than_baseline() -> None:
