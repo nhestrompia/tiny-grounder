@@ -24,7 +24,7 @@ from typing import Any
 from demo.cli_bench import AGENT_BACKENDS, Agent, agent_specs, FOREIGN_NOTE, claude_command, foreign, new_launch_id, parse_agent, parse_claude, read_server_log, run_agent, server_ready_at, slug
 from demo.macapps.model import interleave, load_tasks, selectable_tasks
 from demo.macapps.tools import DEFAULT_ARMS, install_table, tool_spec
-from tools.devin_agent import blocking_error, devin_command, devin_cost, find_devin, model_prices, parse_devin, prepare_devin
+from tools.devin_agent import blocking_error, cli_error, devin_command, devin_cost, find_devin, model_prices, parse_devin, prepare_devin
 from demo.macapps.vm import VMConfig, deploy, gui_session_ready, keep_awake, remote_helper_command, remote_json, run_vm, VMSSH
 
 REPO = Path(__file__).resolve().parents[2]
@@ -85,6 +85,7 @@ def run_devin_arm(agent: Agent, prompt: str, server: dict[str, Any], workdir: Pa
     stdout, stderr, code, timed_out = run_agent(cmd, cwd, timeout, clean_env, server_log)
     parsed = parse_devin(export.read_text(encoding="utf-8") if export.is_file() else "", "ui", agent.model)
     parsed["cost_usd"] = devin_cost(parsed, model_prices(str(binary)).get(agent.model))
+    parsed["cli_error"] = cli_error(stderr)
     return stdout, stderr, code, timed_out, parsed
 
 

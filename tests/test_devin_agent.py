@@ -6,7 +6,7 @@ import pytest
 
 from demo.cli_bench import agent_specs, foreign, parse_agent
 from tools import canary
-from tools.devin_agent import GATE_REJECTION, NO_FINAL_ANSWER, blocking_error, devin_command, devin_cost, find_devin, parse_devin, parse_prices, prepare_devin
+from tools.devin_agent import GATE_REJECTION, NO_FINAL_ANSWER, blocking_error, cli_error, devin_command, devin_cost, find_devin, parse_devin, parse_prices, prepare_devin
 
 
 def test_print_command_uses_newest_executable_install(tmp_path):
@@ -244,3 +244,11 @@ def test_silent_end_after_done_is_not_blocking():
     assert blocking_error({"agent_error": NO_FINAL_ANSWER}) == ""
     assert blocking_error({"agent_error": None}) == ""
     assert blocking_error({"agent_error": "Devin offered tools outside the MCP gateway: ['exec']"})
+
+
+def test_rate_limit_from_stderr_is_blocking():
+    err = cli_error(" ✓ Logged in\nError: Agent error: Reached request rate limit. Please switch models.\n")
+    assert err.startswith("Error: Agent error: Reached request rate limit")
+    assert blocking_error({"agent_error": NO_FINAL_ANSWER, "cli_error": err}) == err
+    silent = cli_error("Error: Agent error: The model ended its turn without a response.")
+    assert blocking_error({"agent_error": NO_FINAL_ANSWER, "cli_error": silent}) == ""

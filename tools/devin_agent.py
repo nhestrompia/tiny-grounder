@@ -54,9 +54,21 @@ def find_devin(home: Path) -> Path:
 NO_FINAL_ANSWER = "Devin export did not contain a final answer"
 
 
+def cli_error(stderr: str) -> str:
+    """The CLI's own last `Error: ...` line (rate limits, silent turn ends), or ''."""
+    lines = [line.strip() for line in stderr.splitlines() if line.strip().startswith("Error:")]
+    return lines[-1][:300] if lines else ""
+
+
+def rate_limited(parsed: dict[str, Any]) -> bool:
+    return bool(re.search(r"rate limit|usage limit|quota", parsed.get("cli_error") or "", re.I))
+
+
 def blocking_error(parsed: dict[str, Any]) -> str:
     """Errors that invalidate a Devin attempt. A model that calls done and then ends its turn silently (Devin then
-    exits 1) is scored by the server's check like any other backend; audit and export errors are not."""
+    exits 1) is scored by the server's check like any other backend; audit, export and rate-limit errors are not."""
+    if rate_limited(parsed):
+        return parsed["cli_error"]
     error = parsed.get("agent_error") or ""
     return "" if error == NO_FINAL_ANSWER else error
 

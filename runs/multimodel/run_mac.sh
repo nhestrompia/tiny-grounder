@@ -36,12 +36,17 @@ for task in $TASKS; do
       echo "EARLY_STOP $model 0 passes on first $EARLY_STOP_TASKS tasks across all arms $(date)" >> "$LOG"
       continue
     fi
-    # shellcheck disable=SC2086
-    .venv/bin/python -m demo.macapps.bench --out "$OUT" --agent-backend devin --agent-model "$model" \
-      --tools $ARMS --tasks "$task" --repeats 1 $deploy > "$OUT/.last.log" 2>&1
-    rc=$?
-    cat "$OUT/.last.log" >> "$LOG"
-    grep -q Traceback "$OUT/.last.log" && rc=9
+    for retry in $(seq 1 20); do  # bench exits 2 on a rate/quota-invalid attempt and re-runs it on resume
+      # shellcheck disable=SC2086
+      .venv/bin/python -m demo.macapps.bench --out "$OUT" --agent-backend devin --agent-model "$model" \
+        --tools $ARMS --tasks "$task" --repeats 1 $deploy > "$OUT/.last.log" 2>&1
+      rc=$?
+      cat "$OUT/.last.log" >> "$LOG"
+      grep -q Traceback "$OUT/.last.log" && rc=9
+      [ $rc = 2 ] || break
+      echo "LIMIT_HIT $model $task retry $retry $(date)" >> "$LOG"
+      sleep 60
+    done
     [ $rc = 2 ] && { echo "QUOTA_STOP $model $(date)" >> "$LOG"; stopped="$stopped$model "; }
     [ $rc -gt 2 ] && { echo "BENCH_FAILED rc=$rc $model $task $(date)" >> "$LOG"; exit 1; }
     deploy="--no-deploy"

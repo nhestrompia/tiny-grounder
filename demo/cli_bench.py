@@ -53,7 +53,7 @@ from typing import Any
 
 from demo.browser import Task, load_tasks
 from demo.mcp_server import BENCH_CONFIGS, CONFIG_HINTS, SERVER_NAME, tools_for
-from tools.devin_agent import blocking_error, devin_command, devin_cost, find_devin, model_prices, parse_devin, prepare_devin
+from tools.devin_agent import blocking_error, cli_error, devin_command, devin_cost, find_devin, model_prices, parse_devin, prepare_devin
 
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_TIMEOUT_S = 360
@@ -593,6 +593,7 @@ def run_devin(agent: Agent, prompt: str, argv: list[str], workdir: Path, timeout
     stdout, stderr, code, timed_out = run_agent(command, cwd, timeout, clean_env, log)
     parsed = parse_devin(export.read_text(encoding="utf-8") if export.is_file() else "", SERVER_NAME, agent.model)
     parsed["cost_usd"] = devin_cost(parsed, model_prices(str(binary)).get(agent.model))
+    parsed["cli_error"] = cli_error(stderr)
     (export.parent / export.name.replace(".atif", ".stderr")).write_text(stderr, encoding="utf-8")
     return stdout, stderr, code, timed_out, parsed
 

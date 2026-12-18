@@ -37,6 +37,14 @@ print(sum(json.load(open(p)).get("success", False) for p in glob.glob(f"{sys.arg
 PY
 }
 
+rate_limited() {
+  .venv/bin/python - "$OUT/logs/$1.json" <<'PY'
+import json, re, sys
+rec = json.load(open(sys.argv[1]))
+sys.exit(0 if re.search(r"rate limit|usage limit|quota", rec.get("cli_error") or "", re.I) else 1)
+PY
+}
+
 echo "START $AGENT arms=${ARMS[*]} $(date)" >> "$LOG"
 task_index=-1
 for task in $TASKS; do
@@ -49,12 +57,22 @@ for task in $TASKS; do
     arm=${ARMS[$(( (task_index + position) % ${#ARMS[@]} ))]}
     rid=$(rid_for "$task" "$arm")
     [ -f "$OUT/logs/$rid.json" ] && { echo "SKIP_EXISTING $rid" >> "$LOG"; continue; }
+    for retry in $(seq 1 20); do
     ensure_state || { echo "RESET_FAILED $rid" >> "$LOG"; exit 1; }
     .venv/bin/python -m demo.cli_bench --out "$OUT" --tasks-file "$TASKS_FILE" --tasks "$task" \
       --agent-backend "$BACKEND" --agent-model "$MODEL" --arms "$(arm_spec "$arm")" --grounder-profile full \
       --grounder-binder none --grounder-context off --parallel 1 --live \
       --repeats 1 --timeout 900 --max-calls 80 >> "$LOG" 2>&1 || { echo "CLI_FAILED $rid" >> "$LOG"; exit 1; }
+    if rate_limited "$rid"; then  # the attempt never got a fair run: archive it and retry after a pause
+      mkdir -p "$OUT/limited"
+      for f in "$OUT/logs/$rid".json "$OUT/logs/$rid"__*; do [ -e "$f" ] && mv "$f" "$OUT/limited/"; done
+      echo "LIMIT_HIT $rid retry $retry $(date)" >> "$LOG"
+      sleep 60
+      continue
+    fi
     echo "DONE $rid $(date)" >> "$LOG"
+    break
+    done
   done
 done
 echo "ALL_DONE $AGENT $(date)" >> "$LOG"
