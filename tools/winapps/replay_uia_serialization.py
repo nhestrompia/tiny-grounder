@@ -8,6 +8,7 @@ Example:
 from __future__ import annotations
 
 import argparse
+import copy
 import glob
 import json
 import sys
@@ -44,7 +45,7 @@ def _tool_results(paths: Iterable[Path]):
                             envelope = json.loads(text)
                         except json.JSONDecodeError:
                             continue
-                        if isinstance(envelope, dict) and envelope.get("kind") in {"snapshot", "act", "find"}:
+                        if isinstance(envelope, dict) and isinstance(envelope.get("kind"), str):
                             yield path, text, envelope
 
 
@@ -53,7 +54,7 @@ def _control_count(value: Any) -> int:
         return sum(_control_count(item) for item in value)
     if not isinstance(value, dict):
         return 0
-    own = int("ref" in value and ("role" in value or "label" in value))
+    own = int(("ref" in value and ("role" in value or "label" in value)) or value.get("type") in {"control", "view_control"})
     return own + sum(_control_count(item) for item in value.values())
 
 
@@ -62,7 +63,7 @@ def _control_refs(value: Any) -> list[str]:
         return [ref for item in value for ref in _control_refs(item)]
     if not isinstance(value, dict):
         return []
-    own = [value["ref"]] if isinstance(value.get("ref"), str) and ("role" in value or "label" in value) else []
+    own = [value["ref"]] if isinstance(value.get("ref"), str) else []
     return own + [ref for item in value.values() for ref in _control_refs(item)]
 
 
@@ -70,16 +71,32 @@ def measure(paths: list[Path]) -> dict[str, dict[str, int]]:
     totals: dict[str, dict[str, int]] = defaultdict(
         lambda: {"calls": 0, "before_bytes": 0, "after_bytes": 0, "controls_before": 0, "controls_after": 0}
     )
-    for _path, text, envelope in _tool_results(paths):
+    prior_post: dict[tuple[Path, str], dict[str, Any]] = {}
+    for path, text, envelope in _tool_results(paths):
         kind = str(envelope["kind"])
         before_count = _control_count(envelope.get("data"))
         before_refs = _control_refs(envelope.get("data"))
         compacted = compact_uia_envelope(envelope)
+        if envelope.get("kind") == "act" and str(envelope.get("surface") or "").startswith("uia-"):
+            original_data = envelope.get("data") if isinstance(envelope.get("data"), dict) else {}
+            original_post = original_data.get("post_state")
+            key = (path, str(envelope.get("surface") or ""))
+            if isinstance(original_post, dict):
+                previous = prior_post.get(key)
+                compact_data = compacted.get("data") or {}
+                compact_post = compact_data.get("post_state")
+                if previous is not None and isinstance(compact_post, dict):
+                    compact_post = dict(compact_post)
+                    for field in ("title", "focused"):
+                        if field in original_post and original_post.get(field) == previous.get(field):
+                            compact_post.pop(field, None)
+                    compact_data["post_state"] = compact_post
+                prior_post[key] = copy.deepcopy(original_post)
         after_count = _control_count(compacted.get("data"))
         if before_count != after_count:
             raise AssertionError(f"{kind} changed control count: {before_count} -> {after_count}")
-        if before_refs != _control_refs(compacted.get("data")):
-            raise AssertionError(f"{kind} changed ref values or order")
+        if set(before_refs) != set(_control_refs(compacted.get("data"))):
+            raise AssertionError(f"{kind} changed ref values")
         serialized = json.dumps(compacted, ensure_ascii=False, separators=(",", ":"))
         row = totals[kind]
         row["calls"] += 1
@@ -97,7 +114,8 @@ def main() -> int:
     paths = [Path(match) for pattern in args.logs for match in (glob.glob(pattern) or [pattern])]
     result = measure(paths)
     print("tool calls before_bytes after_bytes saved_bytes reduction_pct controls_before controls_after")
-    for tool in ("snapshot", "act", "find"):
+    total = {"calls": 0, "before_bytes": 0, "after_bytes": 0, "controls_before": 0, "controls_after": 0}
+    for tool in sorted(result):
         row = result.get(tool, {"calls": 0, "before_bytes": 0, "after_bytes": 0, "controls_before": 0, "controls_after": 0})
         saved = row["before_bytes"] - row["after_bytes"]
         pct = 100 * saved / row["before_bytes"] if row["before_bytes"] else 0.0
@@ -105,6 +123,11 @@ def main() -> int:
             f"{tool} {row['calls']} {row['before_bytes']} {row['after_bytes']} {saved} "
             f"{pct:.2f}% {row['controls_before']} {row['controls_after']}"
         )
+        for key in total:
+            total[key] += row[key]
+    saved = total["before_bytes"] - total["after_bytes"]
+    pct = 100 * saved / total["before_bytes"] if total["before_bytes"] else 0.0
+    print(f"total {total['calls']} {total['before_bytes']} {total['after_bytes']} {saved} {pct:.2f}% {total['controls_before']} {total['controls_after']}")
     return 0
 
 

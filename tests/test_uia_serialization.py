@@ -10,7 +10,17 @@ from grounder_tool.server.mcp_app import (
     SNAPSHOT_DESCRIPTION,
     WINDOWS_DESKTOP_ACTION_DESCRIPTION,
 )
-from grounder_tool.server.uia_serialization import compact_uia_control, compact_uia_data
+from grounder.records import Element, ROLE_TO_ID
+from grounder_tool.server.control_ops import semantic_operations
+from grounder_tool.server.uia_serialization import (
+    compact_uia_act_receipt,
+    compact_uia_control,
+    compact_uia_data,
+    compact_uia_ocr,
+    compact_uia_read_rows,
+    default_operations_by_role,
+    default_operations_description,
+)
 from grounder_tool.server.refs import SurfaceState
 
 
@@ -22,24 +32,32 @@ def test_unknown_role_is_omitted_but_control_identity_remains():
 
 def test_false_control_state_defaults_are_omitted_and_true_state_survives():
     compact = compact_uia_control({
-        "label": "Remember", "checked": False, "selected": False, "expanded": False,
+        "label": "Remember", "role": "button", "checked": False, "selected": False, "expanded": False,
         "other": False,
     })
-    assert compact == {"label": "Remember", "other": False}
+    assert compact == {"label": "Remember", "role": "button", "other": False}
     assert compact_uia_control({"checked": True, "selected": True, "expanded": True}) == {
         "checked": True, "selected": True, "expanded": True
     }
+    assert compact_uia_control({"role": "unknown", "checked": False})["checked"] is False
+    assert compact_uia_control({"role": "checkbox", "checked": False, "operations": ["set_checked"]})["checked"] is False
+    assert compact_uia_control({"role": "button", "checked": False}, default_operations=("set_checked",))["checked"] is False
 
 
-def test_operations_are_omitted_only_when_equal_to_role_or_kind_default():
-    assert "operations" not in compact_uia_control({"kind": "tree", "operations": ["select"]})
-    assert "operations" not in compact_uia_control({"role": "textbox", "operations": ["type"]})
-    assert compact_uia_control({"kind": "tree", "operations": ["select", "expand"]})["operations"] == ["select", "expand"]
-    assert compact_uia_control({"role": "menuitem", "operations": ["expand"]})["operations"] == ["expand"]
+def test_role_defaults_are_derived_from_semantic_operations_for_every_role():
+    defaults = default_operations_by_role()
+    assert set(defaults) == set(ROLE_TO_ID)
+    for role in ROLE_TO_ID:
+        expected = tuple(op for op in semantic_operations(Element(id=0, role=role, text=""), role_defaults=True) if op not in {"click", "hover", "focus"})
+        assert defaults[role] == expected
+    assert "operations" not in compact_uia_control({"role": "textbox", "operations": ["type"]}, default_operations=defaults["textbox"])
+    assert compact_uia_control({"kind": "tree", "operations": ["select"]})["operations"] == ["select"]
+    assert compact_uia_control({"role": "textbox", "operations": ["fill"]}, default_operations=defaults["textbox"])["operations"] == ["fill"]
+    assert "kind" not in compact_uia_data({"navigation": [{"kind": "tree", "label": "Documents"}]})["navigation"][0]
 
 
 def test_examples_for_obvious_operations_are_omitted():
-    for op in ("click", "select", "expand"):
+    for op in ("click", "select", "expand", "set_checked"):
         assert "example" not in compact_uia_control({"example": {"op": op, "ref": "r1:n1"}})
     assert compact_uia_control({"example": {"op": "type", "ref": "r1:n1", "text": "text"}})["example"]["op"] == "type"
 
@@ -62,6 +80,34 @@ def test_parent_and_openable_paths_survive_only_for_duplicate_labels():
          "operations": ["select"]},
     ]})["navigation"]
     assert [item["openable"] for item in duplicate] == ["Quick Access > Home", "This PC > Home"]
+
+
+def test_unique_path_is_kept_when_next_call_uses_it_and_nested_child_label_resolves():
+    data = compact_uia_data({
+        "navigation": [{"ref": "r1:n1", "kind": "tree", "role": "unknown", "label": "Documents",
+                        "openable": "This PC > Documents"}],
+        "next_call": {"tool": "open", "arguments": {"destination": "This PC > Documents"}},
+    })
+    assert data["navigation"][0]["openable"] == data["next_call"]["arguments"]["destination"]
+
+    duplicated_path = compact_uia_data({"navigation": [{
+        "label": "Documents", "hidden": True, "openable": "This PC > Documents",
+        "next_call": {"tool": "open", "arguments": {"destination": "This PC > Documents"}},
+    }]})["navigation"][0]
+    assert "openable" not in duplicated_path
+    assert duplicated_path["next_call"]["arguments"]["destination"] == "This PC > Documents"
+
+    from grounder_tool.server.navigation import DestinationNavigator
+    from grounder_tool.server.semantic import NavigationEdge
+    from grounder_tool.server.safety import SafetyPolicy
+
+    navigator = DestinationNavigator(extract=lambda _state: None, adapter_for=lambda _state: None,
+                                     safety_policy=SafetyPolicy.default(), allowed_schemes=set())
+    edge = NavigationEdge(1, "node-documents", "Documents", "documents", "other", "TreeItem",
+                          ("This PC",), kind="tree", ref="r1:n1")
+    chosen, ambiguous, _suggestions = navigator._choose_edge("Documents", [edge], (), set())
+    assert chosen is not None and chosen.edge is edge
+    assert not ambiguous
 
 
 def test_other_control_parent_is_kept_for_duplicate_labels():
@@ -87,11 +133,93 @@ def test_unique_other_control_label_drops_redundant_parent():
 
 def test_same_defaults_are_compacted_in_nested_act_receipts():
     receipt = {"state_changes": [{"ref": "r1:n2", "role": "unknown", "label": "Home", "expanded": False}],
-               "post_state": {"controls": [{"label": "Remember", "checked": False}]}}
+               "post_state": {"controls": [{"ref": "r1:n3", "role": "button", "label": "Remember", "selected": False}]}}
     assert compact_uia_data(receipt) == {
         "state_changes": [{"ref": "r1:n2", "label": "Home"}],
-        "post_state": {"controls": [{"label": "Remember"}]},
+        "post_state": {"controls": [{"ref": "r1:n3", "role": "button", "label": "Remember"}]},
     }
+
+
+def test_compaction_does_not_rewrite_unlisted_nested_payloads():
+    data = {"surface_switch": {"role": "unknown", "checked": False, "openable": "A > B"},
+            "resolution": {"operations": ["select"], "selected": False}}
+    assert compact_uia_data(data) == data
+
+
+def test_uia_act_drops_only_repeated_receipt_facts():
+    receipt = compact_uia_act_receipt({
+        "url": "uia://Example%20App", "title": "Example App",
+        "action": {"op": "click", "ref": "r1:n1"}, "target_ref": "uia-1:r1:n1",
+        "changed": ["same revision content; no record changes observed"],
+        "resolution": {"identity_match": "exact_role_label_context"},
+        "no_progress": {"warning": "keep this warning"},
+    }, "uia-1")
+    assert "url" not in receipt and "target_ref" not in receipt
+    assert "changed" not in receipt and "resolution" not in receipt
+    assert receipt["no_progress"]["warning"] == "keep this warning"
+
+
+def test_find_drops_a_call_repeated_by_next_call():
+    call = {"tool": "act", "arguments": {"action": {"op": "click", "ref": "uia-1:r1:n1"}}}
+    result = compact_uia_data({"matches": [
+        {"type": "control", "text": "Open", "role": "button", "ref": "uia-1:r1:n1", "call": call},
+        {"type": "control", "text": "Save", "role": "button", "ref": "uia-1:r1:n2", "call": {"tool": "act"}},
+    ], "next_call": call})
+    assert "call" not in result["matches"][0]
+    assert result["matches"][1]["call"] == {"tool": "act"}
+
+
+def test_record_diff_omits_zero_counts_and_false_page_replaced():
+    receipt = compact_uia_act_receipt({"record_diff": {
+        "changed": False, "counts": {"elements_added": 0, "elements_removed": 0, "total": 0},
+        "page_replaced": False,
+    }})
+    assert receipt["record_diff"] == {"changed": False}
+
+
+def test_completed_steps_drop_only_echoed_operations():
+    receipt = compact_uia_act_receipt({
+        "status": "completed", "steps": [{"op": "click"}, {"op": "type", "readback": {"value": "x"}}],
+    })
+    assert receipt["steps"] == [{}, {"readback": {"value": "x"}}]
+    stopped = compact_uia_act_receipt({"status": "stopped", "steps": [{"op": "click"}]})
+    assert stopped["steps"] == [{"op": "click"}]
+
+
+def test_state_changes_omit_only_the_default_addition_type():
+    compact = compact_uia_data({"state_changes": [
+        {"type": "element_added", "ref": "r1:n1", "role": "button", "label": "New"},
+        {"type": "element_removed", "ref": "r1:n2", "role": "button", "label": "Old"},
+    ]})["state_changes"]
+    assert compact == [
+        {"ref": "r1:n1", "role": "button", "label": "New"},
+        {"type": "element_removed", "ref": "r1:n2", "role": "button", "label": "Old"},
+    ]
+
+
+def test_ocr_omits_only_midpoint_and_duplicate_frame_fields():
+    source = {"coordinate_frame": {"origin": "window_top_left", "box_origin": "window_top_left",
+                                   "viewport": [100, 80], "image_size": [100, 80], "window_id": 9},
+              "lines": [{"text": "OK", "box": [10, 20, 20, 10], "center": [20, 25]},
+                        {"text": "Other", "box": [0, 0, 4, 4], "center": [3, 3]}]}
+    assert compact_uia_ocr(source) == {
+        "coordinate_frame": {"origin": "window_top_left", "viewport": [100, 80], "window_id": 9},
+        "lines": [{"text": "OK", "box": [10, 20, 20, 10]},
+                  {"text": "Other", "box": [0, 0, 4, 4], "center": [3, 3]}],
+    }
+
+
+def test_read_rows_drops_examples_only_when_rows_are_present_and_coverage_complete():
+    result = compact_uia_read_rows({
+        "answer_format": {"columns": {"name": {"id": "name", "kind": "string", "examples": ["a"], "example_count": 1}}},
+        "rows": [["a"]], "coverage": {"complete": True}, "coverage_guidance": "all rows were read",
+    })
+    assert result["answer_format"]["columns"]["name"] == {"id": "name", "kind": "string"}
+    assert "coverage_guidance" not in result
+    partial = compact_uia_read_rows({"answer_format": {"columns": {"name": {"examples": ["a"]}}},
+                                     "rows": [], "coverage": {"complete": False}, "coverage_guidance": "partial"})
+    assert partial["answer_format"]["columns"]["name"]["examples"] == ["a"]
+    assert partial["coverage_guidance"] == "partial"
 
 
 def test_web_and_macos_advertised_text_and_receipts_remain_unchanged():
@@ -105,10 +233,8 @@ def test_web_and_macos_advertised_text_and_receipts_remain_unchanged():
         'Example actions=[{"op":"type","ref":"R","text":"x","replace":true},{"op":"key","chord":"CMD+S"}]. Batches stop at first failure.'
     )
     assert DESKTOP_SNAPSHOT_DESCRIPTION == "Capture missing/stale state after open; open/act receipts are current."
-    assert WINDOWS_DESKTOP_ACTION_DESCRIPTION.endswith(
-        "In Windows control lists, absent booleans mean false; absent operations mean defaults for the role or kind. "
-        "Unique labels omit parent paths; duplicate labels keep them."
-    )
+    assert "UIA defaults: absent role=unknown, booleans=false; absent ops use role/kind/state defaults (" in WINDOWS_DESKTOP_ACTION_DESCRIPTION
+    assert default_operations_description() in WINDOWS_DESKTOP_ACTION_DESCRIPTION
     original = {"surface": "ax-window", "revision": 1, "kind": "act", "data": {
         "state_changes": [{"role": "unknown", "checked": False}],
         "record_diff": {"page_replaced": False},

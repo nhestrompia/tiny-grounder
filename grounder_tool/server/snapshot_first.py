@@ -45,6 +45,7 @@ from grounder_tool.server.semantic import (
     semantic_collection_names,
 )
 from grounder_tool.server.snapshot import DEFAULT_SNAPSHOT_BUDGET, collection_row_previews, collection_snapshot, compact_post_state, snapshot_data
+from grounder_tool.server.uia_serialization import compact_uia_data, compact_uia_read_rows
 
 # Larger default projection for native desktop windows; see GrounderCore.snapshot. Native windows pack
 # more actionable controls into one screen than a web page fold. The budget is a cap, not a target:
@@ -982,6 +983,8 @@ class SnapshotOperationsMixin:
             hint = page_linked_read_hint(page, safety_policy=self.safety_policy)
             if hint is not None and any(item.get("type") == "row" for item in data.get("matches") or []):
                 data["link_hint"] = hint
+            if state.adapter == "uia":
+                data = compact_uia_data(data)
             return self._envelope(state.id, state.revision, "find", data)
 
         probe = surface if isinstance(surface, str) and surface not in {"current", "active"} else ""
@@ -1097,7 +1100,12 @@ class SnapshotOperationsMixin:
             full_data = out["data"]
             surface_state = self.states.get(str(out.get("surface") or ""))
             desktop = surface_state is not None and surface_state.adapter in {"ax", "uia"}
-            compact = compact_act_receipt(full_data, desktop=desktop)
+            compact = compact_act_receipt(
+                full_data,
+                desktop=desktop,
+                uia=surface_state is not None and surface_state.adapter == "uia",
+                surface=str(out.get("surface") or ""),
+            )
             state = surface_state
             # Enrichment is the ax receipt contract measured on macOS. On uia the r24 bench rounds
             # measured the slimmer branch shape: agents given the enriched variant lost the plain
@@ -1356,6 +1364,8 @@ class SnapshotOperationsMixin:
             else:
                 out["kind"] = "read_rows"
                 self._merge_read_rows_notes(out, normalized)
+                if state.adapter == "uia" and isinstance(out.get("data"), dict):
+                    out["data"] = compact_uia_read_rows(out["data"])
             return out
 
         probe = surface if isinstance(surface, str) and surface not in {"current", "active"} and not urlparse(surface).scheme else ""

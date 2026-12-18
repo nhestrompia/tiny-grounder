@@ -19,6 +19,7 @@ from grounder_tool.relevance import (
     rerank_relevance,
 )
 from grounder_tool.server.control_ops import control_descriptor
+from grounder_tool.server.uia_serialization import compact_uia_data
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.records_view import row_search_text
 from grounder_tool.server.refs import SurfaceState, ref_for_element
@@ -1246,6 +1247,8 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     if text:
         full_data['find']['matches'] = [candidate.value for candidate in ranked if candidate.section == 'find_matches']
     _drop_empty_snapshot_sections(full_data)
+    if getattr(state, "adapter", "") == "uia":
+        full_data = compact_uia_data(full_data)
     full_tokens = _estimate(state, full_data, redact)
     if full_tokens <= budget:
         return full_data
@@ -1462,6 +1465,8 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     rebuild_output()
     refresh_omitted()
     _drop_empty_snapshot_sections(data)
+    if getattr(state, "adapter", "") == "uia":
+        data = compact_uia_data(data)
     tokens = sizer.tokens(account, omitted_counts())
     exceeded = tokens > budget
     data['budget']['estimated_tokens'] = tokens

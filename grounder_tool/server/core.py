@@ -24,12 +24,12 @@ from grounder_tool.server.collection_identity import remember_collection_aliases
 from grounder_tool.server.code_mode import run_script
 from grounder_tool.server.completion import corrected_answer_example, interpret_common_done_shape, lenient_answer_value, normalise_done, validate_answer_schema
 from grounder_tool.server.snapshot import collection_row_previews, compact_post_state, desktop_post_state
+from grounder_tool.server.uia_serialization import compact_uia_act_receipt, compact_uia_data, compact_uia_ocr
 from grounder_tool.server.snapshot_first import SnapshotOperationsMixin
 from grounder_tool.server.population_cache import StaticPopulationCache
 from grounder_tool.server.query_api import QueryOperationsMixin
 from grounder_tool.server.receipts import compact_desktop_batch_receipt, compact_desktop_error, desktop_inline_detail_actions, desktop_state_changes, receipt_headers, uia_committed_lines
 from grounder_tool.server.semantic import canonical_label, navigation_edges, semantic_collection_names
-from grounder_tool.server.uia_serialization import compact_uia_data
 from grounder_tool.server.diff import diff_pages
 from grounder_tool.server.done_check import (
     DetailNavigationTracker,
@@ -226,9 +226,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     def _envelope(self, surface: str, revision: int, kind: str, data: Any, next_: Any = None) -> dict[str, Any]:
         if isinstance(data, dict):
             data = {key: value for key, value in data.items() if not str(key).startswith("_")}
-        state = self.states.get(surface) if surface else None
-        if kind in {"snapshot", "find", "act"} and getattr(state, "adapter", "") == "uia" and isinstance(data, dict):
-            data = compact_uia_data(data)
         redacted = self.safety.redact(jsonable(data))
         out = {"surface": surface, "revision": revision, "kind": kind, "data": redacted}
         if next_ is not None:
@@ -506,6 +503,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         def impl():
             state = self._state(surface)
             data = self.finder.find_data(state, self._adapter(state), subgoal, root, k)
+            if state.adapter == "uia":
+                data = compact_uia_data(data)
             return self._envelope(surface, state.revision, "find", data)
 
         return self._call(surface, impl)
@@ -684,6 +683,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             if node is None and isinstance(frame, dict) and frame.get("scope") == "window":
                 state.image_revision = state.revision
                 state.image_frame = frame
+            if state.adapter == "uia":
+                data = compact_uia_ocr(data)
             return self._envelope(state.id, state.revision, "ocr", data)
 
         return self._call(str(surface or ""), impl, tool="ocr", arguments={"surface": surface, "ref": ref})
@@ -1617,7 +1618,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             return f"{row.get('label') or ''}|{tail}"
         return str(row)
 
-    def _slim_post_state_deltas(self, surface_id: str, post: dict[str, Any]) -> dict[str, Any]:
+    def _slim_post_state_deltas(self, surface_id: str, post: dict[str, Any], *, uia: bool = False) -> dict[str, Any]:
         """Drop collection rows and control entries byte-identical to the previous emission's.
 
         Focus and selection shift on nearly every act, so whole-blob dedupe almost never fires on
@@ -1630,6 +1631,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             self._last_post_state_obj = {}
         prev = self._last_post_state_obj.get(surface_id)
         if prev is not None:
+            if uia:
+                for key in ("title", "focused"):
+                    if key in post and post.get(key) == prev.get(key):
+                        post.pop(key, None)
             prev_cols = {col.get("name"): col for col in prev.get("collections") or [] if isinstance(col, dict)}
             for col in post.get("collections") or []:
                 if not isinstance(col, dict):
@@ -1660,7 +1665,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if not hasattr(self, "_last_post_state_blob"):
             self._last_post_state_blob = {}
         baseline = _copy.deepcopy(post)
-        post = self._slim_post_state_deltas(state.id, post)
+        post = self._slim_post_state_deltas(state.id, post, uia=state.adapter == "uia")
         blob = json.dumps(post, sort_keys=True, separators=(",", ":"), default=str)
         if self._last_post_state_blob.get(state.id) == blob:
             return {"unchanged": "same as previous receipt"}
@@ -1793,6 +1798,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             return self._envelope(state.id, state.revision, "act", data)
         receipt_started = _time.perf_counter()
         data = self._act_receipt(state, adapter, spec, node, before_page, page, outcome, surface_closed)
+        if state.adapter == "uia":
+            data = compact_uia_act_receipt(data, state.id)
         if resolution and resolution.get("submit_deferred"):
             data["submit_deferred"] = resolution["submit_deferred"]
         if resolution and resolution.get("re_resolved"):
@@ -2365,6 +2372,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         opened = self.windows_opened_since(windows_before)
         if opened:
             data["windows_opened"] = opened
+        if state is not None and state.adapter == "uia":
+            data = compact_uia_act_receipt(data, state.id)
         return self._envelope(
             pinned_surface or "",
             state.revision if state is not None else 0,

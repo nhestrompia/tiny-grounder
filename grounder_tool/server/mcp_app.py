@@ -41,6 +41,7 @@ from grounder_tool.server.traverse import (
 )
 from grounder_tool.server.web import WebAdapter
 from grounder_tool.server.visual import ImageToolResult
+from grounder_tool.server.uia_serialization import default_operations_description
 
 INSTRUCTIONS = (
     "Start with snapshot. Prefer visible links over guessed URLs. "
@@ -60,7 +61,7 @@ WINDOWS_DESKTOP_INSTRUCTIONS = (
     "Act receipts are the verified end-state: rows, selection, clipboard, focus, opened windows — never re-snapshot or screenshot to verify. "
     "Typing needs no ref when the target has no element: type without ref types into whatever has focus — "
     "grids, canvases, cell editors — and one type op enters the whole text, never per-character key chords. "
-    "When a window extracts almost nothing (grids, canvases, owner-drawn panels), ocr reads its visible text as lines with click-ready centers — far cheaper than screenshot guessing loops. "
+    "When a window extracts almost nothing (grids, canvases, owner-drawn panels), ocr returns text boxes; center is the box midpoint. "
     "Multi-select files: select_files with the file names selects them all in one op. "
     "new_folder creates and names a folder in one composite op — never build it from keystrokes. "
     "In file save/open dialogs type the path straight into the filename field — subpaths like outgoing\\final\\name.txt or a full path — and submit; never navigate folder trees level by level. "
@@ -103,8 +104,8 @@ WINDOWS_DESKTOP_ACTION_DESCRIPTION = (
     "select_files multi-selects named files in one op; move_files/copy_files do the whole transfer in one op — select, cut/copy, enter destination, paste; the receipt reports what arrived. "
     "Comboboxes: select_option on the combo ref with values=[\"exact option\"] opens, picks and commits in one op — never click the combo and hunt the popup item. "
     "set_checked on a checkbox ref sets or clears it directly regardless of current state. "
-    "In Windows control lists, absent booleans mean false; absent operations mean defaults for the role or kind. "
-    "Unique labels omit parent paths; duplicate labels keep them."
+    f"UIA defaults: absent role=unknown, booleans=false; absent ops use role/kind/state defaults ({default_operations_description()}). "
+    "Nav kind defaults to tree; additions omit type; completed steps inherit submitted ops; absent status=settled, diff counts=0, page_replaced=false; post_state title/focus carry forward; unique labels omit paths, duplicates keep them."
 )
 MACOS_DESKTOP_ACTION_DESCRIPTION = (
     "Run action or batch of 1-16. Typing focuses its target: do not pre-click it, and replace=true already selects existing text. "

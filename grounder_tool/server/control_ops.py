@@ -11,10 +11,17 @@ from grounder.records import Element
 _OPERATION_ORDER = ("type", "fill", "select_option", "set_checked", "select", "expand", "adjust", "click", "hover", "focus", "key")
 
 
-def semantic_operations(element: Element) -> list[str]:
+def semantic_operations(element: Element, *, kind: str = "", role_defaults: bool = False) -> list[str]:
     """Operations implied by one extracted control's role/state, before adapter capability filtering."""
     role = element.role
     tag = element.tag.casefold()
+    checked = element.checked
+    selected = element.selected
+    if role_defaults:
+        if checked is None and role in {"checkbox", "radio", "switch"}:
+            checked = False
+        if selected is None and role in {"option", "tab", "menuitem"}:
+            selected = False
     ops: list[str] = []
     if role in {"textbox", "searchbox"}:
         ops.append("type")
@@ -22,14 +29,16 @@ def semantic_operations(element: Element) -> list[str]:
         ops.append("adjust")
     if tag == "select" or role == "combobox" or element.submenu:
         ops.append("select_option")
-    if role in {"checkbox", "radio", "switch"} or element.checked is not None:
+    if role in {"checkbox", "radio", "switch"} or checked is not None:
         ops.append("set_checked")
-    if role in {"option", "tab", "menuitem"} or element.selected is not None:
+    if role in {"option", "tab", "menuitem"} or selected is not None:
         ops.append("select")
     if element.expanded is not None:
         ops.append("expand")
     if role in {"button", "link", "checkbox", "radio", "switch", "option", "tab", "menuitem", "image", "other", "unknown"}:
         ops.append("click")
+    if kind in {"tree", "menu", "tab"}:
+        ops.append("select")
     ops.extend(["hover", "focus"])
     return [op for op in _OPERATION_ORDER if op in ops]
 
