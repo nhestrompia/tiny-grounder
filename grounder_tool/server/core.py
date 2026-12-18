@@ -790,7 +790,19 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 return None
         live_ids = {str(item.get("id")) for item in live}
         if surface_id in live_ids:
-            return None  # surface is alive; ordinary validation governs
+            # The scan may be the batch-start cache: a window recreated mid-batch is dead in reality
+            # but alive in the cache, which is exactly the case rebinding exists for. Refresh once
+            # before concluding the surface is genuinely alive.
+            try:
+                fresh = adapter.surfaces()
+            except Exception:
+                fresh = None
+            if fresh is not None:
+                live = fresh
+                self._rebind_live_scan = fresh
+                live_ids = {str(item.get("id")) for item in live}
+        if surface_id in live_ids:
+            return None  # surface is verifiably alive; ordinary validation governs
         dead_state = self.states.get(surface_id)
         dead_title = ""
         if dead_state is not None and dead_state.page is not None:
@@ -802,7 +814,29 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 dead_title = ""
         if not dead_title:
             return None
-        candidates = [item for item in live if str(item.get("title") or "") == dead_title]
+        dead_proc = getattr(self, "_surface_process_index", {}).get(surface_id) or {}
+        candidates = []
+        for item in live:
+            if str(item.get("title") or "") != dead_title:
+                continue
+            # Process-image guard: never rebind into another app's same-titled window. Same PID is
+            # decisive (the process simply recreated its window); otherwise the exe image name must
+            # match. When the dead window's process record is unknown there is nothing safe to
+            # compare — fail closed.
+            if dead_proc:
+                dead_pid = str(dead_proc.get("pid") or "")
+                item_pid = str(item.get("pid") or item.get("app") or "")
+                dead_exe = str(dead_proc.get("exe_base") or "").casefold()
+                item_exe = str(item.get("exe_base") or "").casefold()
+                if dead_pid and item_pid and dead_pid == item_pid:
+                    candidates.append(item)
+                    continue
+                if dead_exe and item_exe and dead_exe == item_exe:
+                    candidates.append(item)
+                    continue
+                continue
+            # No process record for the dead window: nothing safe to compare, fail closed.
+            continue
         if len(candidates) != 1:
             return None  # zero or several lookalike windows: never guess
         candidate_id = str(candidates[0]["id"])
@@ -2000,6 +2034,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             sync_out = self._sync_surfaces()
             windows_before = {str(info.get("id") or "") for info in sync_out}
             self._rebind_live_scan = [dict(info) for info in sync_out if info.get("adapter") == "uia"]
+            proc_index = getattr(self, "_surface_process_index", None)
+            if proc_index is None:
+                proc_index = self._surface_process_index = {}
+            for info in self._rebind_live_scan:
+                proc_index[str(info.get("id"))] = {key: info.get(key) for key in ("pid", "app", "exe_base") if info.get(key)}
         except Exception:
             windows_before = set()
             self._rebind_live_scan = None

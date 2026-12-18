@@ -58,7 +58,12 @@ def test_recreated_window_rebinds():
     dead = SurfaceState("uia-100", adapter="uia", kind="desktop.window")
     commit_page(dead, make_page("Simple Preferences", [Element(0, "checkbox", "Show playlist tree", node_id="uia-habc12345", source="uia")]))
     core.states["uia-100"] = dead
-    core._rebind_live_scan = adapter.surfaces()
+    scan = adapter.surfaces()
+    for item in scan:
+        item["pid"] = 42
+        item["exe_base"] = "vlc.exe"
+    core._rebind_live_scan = scan
+    core._surface_process_index = {"uia-100": {"pid": 42, "exe_base": "vlc.exe"}}
     out = core._dead_surface_rebind("uia-100:r1:uia-habc12345")
     assert out is not None and out["surface"] == "uia-200", out
 
@@ -72,7 +77,12 @@ def test_two_lookalike_windows_do_not_rebind():
     dead = SurfaceState("uia-100", adapter="uia", kind="desktop.window")
     commit_page(dead, make_page("Simple Preferences", [cb]))
     core.states["uia-100"] = dead
-    core._rebind_live_scan = adapter.surfaces()
+    scan = adapter.surfaces()
+    for item in scan:
+        item["pid"] = 42
+        item["exe_base"] = "vlc.exe"
+    core._rebind_live_scan = scan
+    core._surface_process_index = {"uia-100": {"pid": 42, "exe_base": "vlc.exe"}}
     assert core._dead_surface_rebind("uia-100:r1:uia-habc12345") is None
 
 
@@ -113,4 +123,57 @@ def test_alive_surface_does_not_rebind():
     cb = Element(0, "checkbox", "Show playlist tree", node_id="uia-habc12345", source="uia")
     core, adapter = core_with({100: {"title": "Simple Preferences", "elements": [cb]}})
     core._rebind_live_scan = adapter.surfaces()
+    assert core._dead_surface_rebind("uia-100:r1:uia-habc12345") is None
+
+
+def test_same_title_different_process_does_not_rebind():
+    # Same window title, but the candidate belongs to a different process image: never rebind.
+    cb = Element(0, "checkbox", "Show playlist tree", node_id="uia-habc12345", source="uia")
+    core, adapter = core_with({200: {"title": "Simple Preferences", "elements": [cb]}})
+    live = SurfaceState("uia-200", adapter="uia", kind="desktop.window")
+    commit_page(live, make_page("Simple Preferences", [cb]))
+    core.states["uia-200"] = live
+    dead = SurfaceState("uia-100", adapter="uia", kind="desktop.window")
+    commit_page(dead, make_page("Simple Preferences", [Element(0, "checkbox", "Show playlist tree", node_id="uia-habc12345", source="uia")]))
+    core.states["uia-100"] = dead
+    scan = adapter.surfaces()
+    for item in scan:
+        item["pid"] = 999
+        item["exe_base"] = "evil twin.exe"
+    core._rebind_live_scan = scan
+    core._surface_process_index = {"uia-100": {"pid": 42, "exe_base": "vlc.exe"}}
+    assert core._dead_surface_rebind("uia-100:r1:uia-habc12345") is None
+
+
+def test_same_process_image_rebinds_after_pid_change():
+    # Process restarted (new PID) but the exe image matches: rebind is still safe.
+    cb = Element(0, "checkbox", "Show playlist tree", node_id="uia-habc12345", source="uia")
+    core, adapter = core_with({200: {"title": "Simple Preferences", "elements": [cb]}})
+    live = SurfaceState("uia-200", adapter="uia", kind="desktop.window")
+    commit_page(live, make_page("Simple Preferences", [cb]))
+    core.states["uia-200"] = live
+    dead = SurfaceState("uia-100", adapter="uia", kind="desktop.window")
+    commit_page(dead, make_page("Simple Preferences", [Element(0, "checkbox", "Show playlist tree", node_id="uia-habc12345", source="uia")]))
+    core.states["uia-100"] = dead
+    scan = adapter.surfaces()
+    for item in scan:
+        item["pid"] = 777
+        item["exe_base"] = "vlc.exe"
+    core._rebind_live_scan = scan
+    core._surface_process_index = {"uia-100": {"pid": 42, "exe_base": "vlc.exe"}}
+    out = core._dead_surface_rebind("uia-100:r1:uia-habc12345")
+    assert out is not None and out["surface"] == "uia-200", out
+
+
+def test_unknown_process_record_fails_closed():
+    cb = Element(0, "checkbox", "Show playlist tree", node_id="uia-habc12345", source="uia")
+    core, adapter = core_with({200: {"title": "Simple Preferences", "elements": [cb]}})
+    live = SurfaceState("uia-200", adapter="uia", kind="desktop.window")
+    commit_page(live, make_page("Simple Preferences", [cb]))
+    core.states["uia-200"] = live
+    dead = SurfaceState("uia-100", adapter="uia", kind="desktop.window")
+    commit_page(dead, make_page("Simple Preferences", [Element(0, "checkbox", "Show playlist tree", node_id="uia-habc12345", source="uia")]))
+    core.states["uia-100"] = dead
+    core._rebind_live_scan = adapter.surfaces()
+    core._surface_process_index = {}  # no record for the dead window
     assert core._dead_surface_rebind("uia-100:r1:uia-habc12345") is None

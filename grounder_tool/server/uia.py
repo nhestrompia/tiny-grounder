@@ -2997,7 +2997,8 @@ class UIAutomationAdapter(DesktopAdapter):
             seen.add(sid)
             info = self._surfaces.setdefault(sid, {"id": sid, "kind": "desktop.window", "parent": None, "adapter": self.name})
             self.declared_apps.add(process)
-            info.update({"title": str(surface_info.get("title") or ""), "active": active, "handle": handle, "app": process})
+            info.update({"title": str(surface_info.get("title") or ""), "active": active, "handle": handle, "app": process,
+                         "pid": surface_info.get("pid"), "exe_base": str(surface_info.get("exe_base") or "")})
             try:
                 folder_paths = getattr(self, "_surface_folder_paths", None)
                 if folder_paths is None or time.monotonic() - getattr(self, "_surface_folder_paths_at", 0.0) > 5.0:
