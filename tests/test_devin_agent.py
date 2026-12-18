@@ -4,9 +4,9 @@ from contextlib import contextmanager
 
 import pytest
 
-from demo.cli_bench import foreign, parse_agent
+from demo.cli_bench import agent_specs, foreign, parse_agent
 from tools import canary
-from tools.devin_agent import devin_command, find_devin, parse_devin, prepare_devin
+from tools.devin_agent import GATE_REJECTION, devin_command, devin_cost, find_devin, parse_devin, parse_prices, prepare_devin
 
 
 def test_print_command_uses_newest_executable_install(tmp_path):
@@ -26,7 +26,7 @@ def test_print_command_uses_newest_executable_install(tmp_path):
     config, export = tmp_path / "temp config.json", tmp_path / "trace.json"
     assert devin_command(latest, agent.model, config, export, "prompt") == [
         str(latest), "--config", str(config), "--process-model", "in-process", "--model", "example-model",
-        "--respect-workspace-trust", "false", "--permission-mode", "auto", "--sandbox",
+        "--respect-workspace-trust", "false", "--permission-mode", "autonomous", "--sandbox",
         "--export", str(export), "--verbosity", "0", "-p", "prompt",
     ]
 
@@ -68,8 +68,10 @@ def atif():
     def call(name, call_id, args=None):
         return {"function_name": name, "tool_call_id": call_id, "arguments": args or {}}
 
+    offered = ["mcp_call_tool", "mcp_list_servers", "mcp_list_tools", "skill"]
     return {
         "schema_version": "ATIF-v1.7",
+        "agent": {"tool_definitions": [{"type": "function", "function": {"name": n}} for n in offered]},
         "steps": [
             {"source": "system", "message": '## Available MCP Servers\n\n{"servers":[{"name":"ui"}]}'},
             {"source": "system", "message": '<available_skills>\n- **devin-cli**: Docs. (source: /test/share/devin/docs)'},
@@ -175,3 +177,64 @@ def test_atif_rejects_context_markers_in_user_steps(atif):
     assert parse_devin(json.dumps(atif), "ui", "test-model")["agent_error"]
     atif["steps"][2]["message"] = "prefix <available_skills>"
     assert parse_devin(json.dumps(atif), "ui", "test-model")["agent_error"]
+
+
+def test_config_disables_builtins_and_gates_calls(tmp_path):
+    import subprocess
+    import sys
+
+    env = {"HOME": str(tmp_path / "home"), "XDG_DATA_HOME": str(tmp_path / "data")}
+    _cwd, config, _env = prepare_devin(tmp_path / "attempt", "ui", ["server"], tmp_path, env)
+    settings = json.loads(config.read_text())
+    assert {"exec", "write", "edit", "webfetch", "web_search", "browser_preview", "apply_patch"} <= set(settings["disabled_tools"])
+    command = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    gate = config.with_name("tool_gate.py")
+    assert str(gate) in command
+
+    def allowed(name, args):
+        payload = json.dumps({"tool_name": name, "tool_input": args})
+        return subprocess.run([sys.executable, str(gate), "ui"], input=payload, text=True,
+                              capture_output=True).returncode == 0
+
+    assert allowed("mcp_call_tool", {"server_name": "ui", "tool_name": "open"})
+    assert allowed("mcp_list_tools", {"server_name": "ui"})
+    assert not allowed("mcp_call_tool", {"server_name": "other", "tool_name": "x"})
+    assert not any(allowed(n, {}) for n in ("skill", "mcp_read_resource", "exec", "webfetch", "read_page_content"))
+
+
+def test_atif_flags_extra_offered_tools_and_records_rejections(atif):
+    step = atif["steps"][3]
+    step["tool_calls"].append({"function_name": "done", "tool_call_id": "x", "arguments": {}})
+    step["tool_calls"].append({"function_name": "skill", "tool_call_id": "y", "arguments": {}})
+    step["observation"]["results"] += [
+        {"source_call_id": "x", "content": "Unknown tool 'done'. This tool is not available."},
+        {"source_call_id": "y", "content": GATE_REJECTION + ": only the ui MCP server's tools are allowed"},
+    ]
+    parsed = parse_devin(json.dumps(atif), "ui", "test-model")
+    assert parsed["rejected_tool_names"] == ["done", "skill"]
+    assert "done" not in foreign(parsed["agent_tools"], parsed["rejected_tool_names"])
+    atif["agent"]["tool_definitions"].append({"type": "function", "function": {"name": "exec"}})
+    assert "exec" in parse_devin(json.dumps(atif), "ui", "test-model")["agent_error"]
+
+
+def test_prices_and_cost():
+    text = (
+        "Claude Haiku 5.5 (claude-haiku-5.5)\n"
+        "  claude-haiku-5-5-low     Claude Haiku 5.5 Low     [1M context, $0.1 / 1M Input · $0.01 / 1M Cached input · $0.5 / 1M Output]\n"
+        "  swe-2-1-low               SWE-2.1 Low               [262K context, Free]\n"
+    )
+    prices = parse_prices(text)
+    assert prices == {"claude-haiku-5-5-low": (0.1, 0.01, 0.5)}
+    usage = {"input_tokens": 1_000_000, "cached_input_tokens": 600_000, "output_tokens": 100_000}
+    assert devin_cost(usage, prices["claude-haiku-5-5-low"]) == pytest.approx(0.04 + 0.006 + 0.05)
+    assert devin_cost(usage, None) is None
+
+
+def test_agent_backend_flags():
+    assert agent_specs(None, "devin", "m1") == ["devin:m1"]
+    assert agent_specs(None, None, "claude-haiku-5-5") == ["claude:claude-haiku-5-5"]
+    assert agent_specs(["claude:x"], None, None) == ["claude:x"]
+    with pytest.raises(ValueError):
+        agent_specs(["claude:x"], "devin", "m1")
+    with pytest.raises(ValueError):
+        agent_specs(None, "devin", None)

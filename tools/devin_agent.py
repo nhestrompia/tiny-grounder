@@ -1,10 +1,12 @@
 """Config and ATIF parser for an isolated Devin print-mode attempt."""
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -16,10 +18,25 @@ IMPORT_SOURCES = (
 DENY_TOOLS = (
     "exec", "get_output", "kill_shell", "write_to_process", "read", "edit", "write", "grep", "glob",
     "find_file_by_name", "notebook_read", "notebook_edit", "Read(/**)", "Write(/**)",
-    "web_search", "webfetch", "Fetch(*)", "browser_preview", "close_browser_preview", "read_page_content",
+    "web_search", "webfetch", "Fetch(*)", "Fetch(http://*)", "Fetch(https://*)", "browser_preview", "close_browser_preview", "read_page_content",
     "request_scope", "skill", "run_subagent", "read_subagent", "ask_user_question", "todo_write",
     "computer", "computer_use", "screenshot", "click", "type", "mcp_read_resource", "browser", "browser_*", "preview_*",
     "html_preview", "html_render", "shell_*", "filesystem_*", "delegate_task", "t3_*",
+)
+
+
+# The only tools the agent may be offered: Devin's MCP gateway. Everything else is removed with `disabled_tools`
+# (hidden from the model and rejected at call time); the deny rules above stay as a second layer. Permission
+# rules alone do not block `webfetch` (probed on 3000.17.20), so the offered list is audited per run.
+ALLOWED_TOOLS = frozenset({"mcp_list_servers", "mcp_list_tools", "mcp_call_tool"})
+# Offered even when listed in `disabled_tools`; the PreToolUse gate (GATE_SCRIPT) refuses them at call time.
+GATED_TOOLS = frozenset({"mcp_read_resource", "read_page_content", "skill"})
+DISABLED_TOOLS = (
+    "add_workspace_directory", "ask_user_question", "browser_preview", "close_browser_preview", "edit", "exec",
+    "find_file_by_name", "get_output", "grep", "glob", "kill_shell", "mcp_read_resource", "notebook_edit",
+    "notebook_read", "read", "read_page_content", "request_scope", "skill", "todo_write", "web_search", "webfetch",
+    "write", "write_to_process", "run_subagent", "read_subagent", "html_preview", "html_render", "apply_patch",
+    "view_image",
 )
 
 
@@ -34,12 +51,31 @@ def find_devin(home: Path) -> Path:
     return max(installs, key=lambda path: tuple(map(int, path.parents[2].name.split("."))))
 
 
-def devin_config(server: str) -> dict[str, Any]:
-    return {
+GATE_REJECTION = "Tool rejected: blocked by benchmark tool gate"
+GATE_SCRIPT = """import json, sys
+data = json.load(sys.stdin)
+name = str(data.get("tool_name") or "")
+args = data.get("tool_input") or {}
+server = sys.argv[1]
+ok = name in ("mcp_list_servers", "mcp_list_tools", "mcp_call_tool") and args.get("server_name") in (None, server)
+ok = ok or name.startswith("mcp__" + server + "__")
+if not ok:
+    print("blocked by benchmark tool gate: only the " + server + " MCP server's tools are allowed", file=sys.stderr)
+sys.exit(0 if ok else 2)
+"""
+
+
+def devin_config(server: str, gate: Path | None = None) -> dict[str, Any]:
+    config: dict[str, Any] = {
         "read_config_from": dict.fromkeys(IMPORT_SOURCES, False),
         "subagents_enabled": False,
+        "disabled_tools": list(DISABLED_TOOLS),
         "permissions": {"deny": list(DENY_TOOLS), "allow": [f"mcp__{server}__*"]},
     }
+    if gate is not None:  # call-time allowlist for the few tools `disabled_tools` cannot remove (skill, ...)
+        command = f"{json.dumps(sys.executable)} {json.dumps(str(gate))} {json.dumps(server)}"
+        config["hooks"] = {"PreToolUse": [{"matcher": "", "hooks": [{"type": "command", "command": command, "timeout": 10}]}]}
+    return config
 
 
 def prepare_devin(
@@ -64,7 +100,9 @@ def prepare_devin(
             dest.chmod(0o600)
             shutil.copyfileobj(src, dst)
     config_path = config / "config.json"
-    config_path.write_text(json.dumps(devin_config(server)), encoding="utf-8")
+    gate = config / "tool_gate.py"
+    gate.write_text(GATE_SCRIPT, encoding="utf-8")
+    config_path.write_text(json.dumps(devin_config(server, gate)), encoding="utf-8")
     mcp = {server: {"command": argv[0], "args": argv[1:], "env": {"PYTHONPATH": str(repo)}}}
     (config / "mcp_config.json").write_text(json.dumps({"mcpServers": mcp}), encoding="utf-8")
     browser_cache = source_home / ("Library/Caches" if sys.platform == "darwin" else ".cache") / "ms-playwright"
@@ -81,9 +119,36 @@ def prepare_devin(
 def devin_command(binary: Path, model: str, config: Path, export: Path, prompt: str) -> list[str]:
     return [
         str(binary), "--config", str(config), "--process-model", "in-process", "--model", model,
-        "--respect-workspace-trust", "false", "--permission-mode", "auto", "--sandbox",
+        "--respect-workspace-trust", "false", "--permission-mode", "autonomous", "--sandbox",
         "--export", str(export), "--verbosity", "0", "-p", prompt,
     ]
+
+
+PRICE_LINE = re.compile(
+    r"^\s+(?P<uid>\S+)\s+.*\[.*?\$(?P<input>[\d.]+) / 1M Input · \$(?P<cached>[\d.]+) / 1M Cached input · "
+    r"\$(?P<output>[\d.]+) / 1M Output\]\s*$"
+)
+
+
+def parse_prices(text: str) -> dict[str, tuple[float, float, float]]:
+    """`devin models` lines -> {uid: (input, cached input, output) USD per 1M tokens}; free models are absent."""
+    return {m["uid"]: (float(m["input"]), float(m["cached"]), float(m["output"]))
+            for m in map(PRICE_LINE.match, text.splitlines()) if m}
+
+
+@functools.lru_cache(maxsize=None)
+def model_prices(binary: str) -> dict[str, tuple[float, float, float]]:
+    out = subprocess.run([binary, "models"], capture_output=True, text=True, timeout=60, check=False)
+    return parse_prices(out.stdout)
+
+
+def devin_cost(parsed: dict[str, Any], price: tuple[float, float, float] | None) -> float | None:
+    """USD from ATIF totals; Devin's prompt-token total includes the cached part."""
+    prompt, cached, output = (parsed.get(k) for k in ("input_tokens", "cached_input_tokens", "output_tokens"))
+    if price is None or prompt is None or output is None:
+        return None
+    cached = min(cached or 0, prompt)
+    return round(((prompt - cached) * price[0] + cached * price[1] + output * price[2]) / 1e6, 6)
 
 
 def _nonnegative_int(value: Any) -> int | None:
@@ -130,13 +195,18 @@ def parse_devin(raw: str, server: str, model: str) -> dict[str, Any]:
         if not doc["schema_version"].startswith("ATIF-v") or not isinstance(doc["steps"], list):
             return result
         context_error = _audit_context(doc["steps"], server)
+        offered = sorted(t["function"]["name"] for t in (doc.get("agent") or {}).get("tool_definitions") or [])
+        result["tools_offered"] = offered
+        extra_tools = sorted(set(offered) - ALLOWED_TOOLS - GATED_TOOLS)
+        if not offered or extra_tools:
+            context_error = context_error or f"Devin offered tools outside the MCP gateway: {extra_tools or 'none listed'}"
         totals = doc.get("final_metrics") or {}
         result.update(
             input_tokens=_nonnegative_int(totals.get("total_prompt_tokens")),
             cached_input_tokens=_nonnegative_int(totals.get("total_cached_tokens")),
             output_tokens=_nonnegative_int(totals.get("total_completion_tokens")),
         )
-        tools, models = [], set()
+        tools, models, rejected = [], set(), set()
         response_bytes = 0
         for step in doc["steps"]:
             if step["source"] != "agent":
@@ -146,7 +216,7 @@ def parse_devin(raw: str, server: str, model: str) -> dict[str, Any]:
             calls = step["tool_calls"]
             if not isinstance(calls, list):
                 return result
-            arm_calls = set()
+            arm_calls, other_calls = set(), {}
             for call in calls:
                 name = call["function_name"]
                 if not isinstance(name, str) or not name:
@@ -161,8 +231,15 @@ def parse_devin(raw: str, server: str, model: str) -> dict[str, Any]:
                         name = f"mcp__{server}__{name.removeprefix('mcp_')}"
                 if name.startswith(f"mcp__{server}__"):
                     arm_calls.add(call["tool_call_id"])
+                else:
+                    other_calls[call["tool_call_id"]] = name
                 tools.append(name)
             for observation in (step.get("observation") or {}).get("results", []):
+                name = other_calls.get(observation.get("source_call_id"))
+                if name is not None:  # a call the host refused never ran: rejected, not foreign
+                    text = str(observation.get("content") or "")
+                    if re.match(rf"Unknown tool '{re.escape(name)}'\.", text) or text.startswith(GATE_REJECTION):
+                        rejected.add(name)
                 if observation.get("source_call_id") in arm_calls:
                     content = observation.get("content")
                     if content is not None:
@@ -171,7 +248,8 @@ def parse_devin(raw: str, server: str, model: str) -> dict[str, Any]:
             message = step.get("message")
             if not calls and isinstance(message, str) and message.strip():
                 result["final_answer"] = message
-        result.update(agent_tools=tools, agent_tool_calls=len(tools), tool_response_bytes=response_bytes)
+        result.update(agent_tools=tools, agent_tool_calls=len(tools), tool_response_bytes=response_bytes,
+                      rejected_tool_names=sorted(rejected))
         if models == {model} and result["final_answer"] is not None:
             result["agent_error"] = context_error
         elif models and models != {model}:

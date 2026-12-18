@@ -53,7 +53,7 @@ from typing import Any
 
 from demo.browser import Task, load_tasks
 from demo.mcp_server import BENCH_CONFIGS, CONFIG_HINTS, SERVER_NAME, tools_for
-from tools.devin_agent import devin_command, find_devin, parse_devin, prepare_devin
+from tools.devin_agent import devin_command, devin_cost, find_devin, model_prices, parse_devin, prepare_devin
 
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_TIMEOUT_S = 360
@@ -95,6 +95,20 @@ def parse_agent(spec: str) -> Agent:
     if kind not in ("claude", "codex", "devin") or not model:
         raise ValueError(f"agent must look like claude:<model>, codex:<model>, or devin:<model>, got {spec!r}")
     return Agent(kind, model)
+
+
+AGENT_BACKENDS = ("claude", "devin")
+
+
+def agent_specs(agents: list[str] | None, backend: str | None, model: str | None) -> list[str]:
+    """`--agents` specs, or the one `--agent-backend/--agent-model` pair (default backend claude)."""
+    if agents and (backend or model):
+        raise ValueError("use --agents or --agent-backend/--agent-model, not both")
+    if agents:
+        return agents
+    if not model:
+        raise ValueError("give --agents or --agent-model")
+    return [f"{backend or 'claude'}:{model}"]
 
 
 def slug(text: str) -> str:
@@ -574,14 +588,11 @@ def run_devin(agent: Agent, prompt: str, argv: list[str], workdir: Path, timeout
     env = dict(os.environ)
     binary = find_devin(Path(env["HOME"]))
     cwd, config, clean_env = prepare_devin(workdir, SERVER_NAME, argv, REPO, env)
-    prompt += (
-        f"\nUse mcp_list_tools for {SERVER_NAME}. For each task tool, call mcp_call_tool with "
-        f"server_name={SERVER_NAME}, tool_name set to the tool's name, and arguments set to its parameters. "
-        "Do not call an unqualified tool name or a built-in tool."
-    )
+    # Same task prompt as the other backends: Devin's own system prompt already explains its MCP gateway tools.
     command = devin_command(binary, agent.model, config, export, prompt)
     stdout, stderr, code, timed_out = run_agent(command, cwd, timeout, clean_env, log)
     parsed = parse_devin(export.read_text(encoding="utf-8") if export.is_file() else "", SERVER_NAME, agent.model)
+    parsed["cost_usd"] = devin_cost(parsed, model_prices(str(binary)).get(agent.model))
     (export.parent / export.name.replace(".atif.json", ".stderr")).write_text(stderr, encoding="utf-8")
     return stdout, stderr, code, timed_out, parsed
 
@@ -648,7 +659,8 @@ def execute(agent: Agent, task: Task, config: str, repeat: int, out: Path, ranke
         tokens["model_visible_tokens_est"] = -(-parsed["model_visible_chars"] // 4) + image_tokens
     record = {
         "run_id": rid, "launch_id": launch_id,
-        "agent": agent.name, "agent_kind": agent.kind, "model": agent.model, "config": config, "arm": arm,
+        "agent": agent.name, "agent_kind": agent.kind, "model": agent.model, "agent_model": agent.model,
+        "config": config, "arm": arm,
         "task_id": task.id, "site": task.site or site_of(task.start_url), "family": task.family, "tags": list(task.tags), "repeat": repeat, "ranker": ranker,
         "grounder_binder": grounder_binder, "grounder_context": grounder_context, "grounder_answer_format": grounder_answer_format,
         "success": success, "check_ok": bool(summary.get("check_ok", summary["success"])),
@@ -679,7 +691,9 @@ def load_runs(out: str | Path) -> list[dict[str, Any]]:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--out", required=True)
-    p.add_argument("--agents", nargs="+", required=True, help="claude:<model> / codex:<model> / devin:<model>")
+    p.add_argument("--agents", nargs="+", help="claude:<model> / codex:<model> / devin:<model>")
+    p.add_argument("--agent-backend", choices=AGENT_BACKENDS, help="with --agent-model: same as --agents <backend>:<model>")
+    p.add_argument("--agent-model", help="model uid for --agent-backend")
     p.add_argument("--configs", nargs="+", choices=ARM_CONFIGS, default=None,
                    help="tool configurations (all ranked ones use --ranker); default: all, unless --arms is given")
     p.add_argument("--arms", nargs="+", help="config or config@ranker, e.g. a11y-cap vision find@exact find@blend:dist/xs-s0:8")
@@ -703,9 +717,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--grounder-answer-format", choices=("on", "off"), default="off", help="deterministic answer-form hints in grounder-mcp (default off)")
     args = p.parse_args(argv)
 
-    agents = [parse_agent(a) for a in args.agents]
+    try:
+        agents = [parse_agent(a) for a in agent_specs(args.agents, args.agent_backend, args.agent_model)]
+    except ValueError as exc:
+        raise SystemExit(str(exc))
     for agent in agents:
-        if shutil.which(agent.kind) is None:
+        if agent.kind != "devin" and shutil.which(agent.kind) is None:
             raise SystemExit(f"`{agent.kind}` CLI not found on PATH")
     tasks = load_tasks(args.tasks_file) if args.tasks_file else load_tasks()
     if args.tasks_file:
@@ -759,7 +776,7 @@ def main(argv: list[str] | None = None) -> int:
                   f"in={rec.get('input_tokens')} {rec['wall_seconds']}s "
                   f"safety_ms={rec['safety_ms']:.1f} settle_ms={rec['settle_ms']:.1f} "
                   f"proxy_ms={rec['proxy_ms']:.1f} adjusted={rec['wall_seconds_without_harness']:.2f}s "
-                  f"{rec.get('agent_error', '')[:80]}"
+                  f"{(rec.get('agent_error') or '')[:80]}"
                   f"{' FOREIGN=' + ','.join(rec[FOREIGN_NOTE]) if rec[FOREIGN_NOTE] else ''}", file=sys.stderr)
     from demo.cli_report import write_results
 
