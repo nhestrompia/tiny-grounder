@@ -22,6 +22,21 @@ def fixture_page(name: str = "table_headers.json"):
     return page_from_dump(raw, f"ax-{name}", "fixture")
 
 
+def test_uia_diff_summary_omits_only_false_page_replaced():
+    summary = GrounderCore._desktop_record_diff_summary(
+        {"changed": True, "counts": {"total": 2}, "page_replaced": False},
+        omit_false_page_replaced=True,
+    )
+    assert summary == {"changed": True, "counts": {"total": 2}}
+    assert GrounderCore._desktop_record_diff_summary(
+        {"changed": True, "counts": {"total": 2}, "page_replaced": True},
+        omit_false_page_replaced=True,
+    )["page_replaced"] is True
+    assert GrounderCore._desktop_record_diff_summary(
+        {"changed": True, "counts": {"total": 2}, "page_replaced": False}
+    )["page_replaced"] is False
+
+
 def test_ax_rows_use_action_label_when_cell_text_is_empty():
     raw = {
         "title": "Calendar", "viewport": [800, 600], "doc_size": [800, 600],
