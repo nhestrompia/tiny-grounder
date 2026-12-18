@@ -49,3 +49,31 @@ def test_different_parents_give_different_ids():
     a = uia_element_node_id(_node("Enable", "checkbox"), "0.0", set(), (p1,))
     b = uia_element_node_id(_node("Enable", "checkbox"), "0.0", set(), (p2,))
     assert a != b
+
+
+def test_value_displaying_combo_survives_value_change_in_identity_score():
+    # Qt comboboxes serialize as '<label> <current value>': the selection mutation the control exists
+    # to perform rewrites its own accessible name. Identity scoring must tolerate a short divergent
+    # tail on a long shared stem or every committed selection orphans the agent's refs.
+    from grounder_tool.server.ref_identity import identity_score
+
+    class E:
+        def __init__(self, role, text, context="", group="", node_id="n1"):
+            self.role, self.text, self.context, self.group, self.node_id = role, text, context, group, node_id
+            self.href = None
+            self.tag = None
+            self.id = node_id
+
+    stale = E("combobox", "Continue playback? Never Down", "Playlist and Instances", "Playlist and Instances")
+    after = E("combobox", "Continue playback? Ask Down", "Playlist and Instances", "Playlist and Instances")
+    assert identity_score(None, stale, {"row": None}, after) >= 78.0
+
+    unrelated = E("combobox", "Video output Never Down", "Playlist and Instances", "Playlist and Instances")
+    assert identity_score(None, stale, {"row": None}, unrelated) == 0.0
+
+    divergent = E("combobox", "Continue watching Ask Down", "Playlist and Instances", "Playlist and Instances")
+    assert identity_score(None, stale, {"row": None}, divergent) == 0.0
+
+    button = E("button", "Continue playback? Never Down", "Playlist and Instances", "Playlist and Instances")
+    button_after = E("button", "Continue playback? Ask Down", "Playlist and Instances", "Playlist and Instances")
+    assert identity_score(None, button, {"row": None}, button_after) < 78.0
