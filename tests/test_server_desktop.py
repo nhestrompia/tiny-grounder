@@ -1723,3 +1723,27 @@ def test_uia_adapter_declares_ocr_capability() -> None:
 
     assert uia_mod.UIA_CAPABILITIES.get("ocr") is True
     assert "OcrEngine" in uia_mod.UIA_OCR_POWERSHELL
+
+
+def test_uia_ocr_blank_capture_detection() -> None:
+    import io
+
+    from grounder_tool.server.uia import _capture_is_uniform, _upscale_png
+    from PIL import Image
+
+    black = Image.new("RGB", (200, 100), (0, 0, 0))
+    buf = io.BytesIO()
+    black.save(buf, "PNG")
+    assert _capture_is_uniform(buf.getvalue()) is True
+
+    noisy = Image.new("RGB", (200, 100), (255, 255, 255))
+    for x in range(50, 150):
+        noisy.putpixel((x, 50), (0, 0, 0))
+    buf2 = io.BytesIO()
+    noisy.save(buf2, "PNG")
+    assert _capture_is_uniform(buf2.getvalue()) is False
+
+    scaled = _upscale_png(buf2.getvalue(), 2.0)
+    assert scaled is not None
+    with Image.open(io.BytesIO(scaled)) as image:
+        assert image.size == (400, 200)

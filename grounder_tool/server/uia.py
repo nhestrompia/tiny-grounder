@@ -90,6 +90,73 @@ foreach ($line in $result.Lines) {
 @{ lines = $lines } | ConvertTo-Json -Depth 4 -Compress
 """
 
+def _capture_is_uniform(png: bytes) -> bool:
+    """A GPU-composited or protected window captures as one flat color; a uniform capture means no
+    text will ever read out of it, however often the engine retries."""
+    try:
+        from io import BytesIO
+
+        from PIL import Image
+
+        with Image.open(BytesIO(png)) as image:
+            gray = image.convert("L").resize((64, 64))
+            extrema = gray.getextrema()
+        return bool(extrema) and (extrema[1] - extrema[0]) <= 4
+    except Exception:
+        return False
+
+
+def _upscale_png(png: bytes, factor: float) -> bytes | None:
+    """Small UI text sits under the OCR engine's legibility floor at native pixels; one Lanczos
+    upscale is cheap and rescues borderline sizes. Returns None when the image cannot be decoded."""
+    try:
+        from io import BytesIO
+
+        from PIL import Image
+
+        with Image.open(BytesIO(png)) as image:
+            rgb = image.convert("RGB")
+            scaled = rgb.resize((max(1, int(rgb.width * factor)), max(1, int(rgb.height * factor))), Image.Resampling.LANCZOS)
+            out = BytesIO()
+            scaled.save(out, format="PNG")
+            return out.getvalue()
+    except Exception:
+        return None
+
+
+def _run_winrt_ocr(png: bytes) -> dict[str, Any]:
+    """One PowerShell WinRT OCR pass over in-memory image bytes; errors raise AdapterError."""
+    fd, ocr_path = tempfile.mkstemp(suffix=".png", prefix="grounder-ocr-")
+    script_path = None
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(png)
+        sfd, script_path = tempfile.mkstemp(suffix=".ps1", prefix="grounder-ocr-")
+        with os.fdopen(sfd, "w", encoding="utf-8") as handle:
+            handle.write(UIA_OCR_POWERSHELL)
+        try:
+            proc = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script_path, "-Path", ocr_path],
+                capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=25,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise AdapterError("timeout", "the WinRT OCR helper did not finish within 25s") from exc
+        if proc.returncode != 0:
+            raise AdapterError("action_failed", f"WinRT OCR failed: {(proc.stderr or proc.stdout).strip()[:300] or proc.returncode}")
+        try:
+            return json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            raise AdapterError("action_failed", "the WinRT OCR helper returned malformed output") from exc
+    finally:
+        for path in (ocr_path, script_path):
+            if path is None:
+                continue
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+
 UIA_CAPABILITIES: dict[str, bool] = {
     "surfaces": True,
     "open_app": True,
@@ -3994,39 +4061,41 @@ class UIAutomationAdapter(DesktopAdapter):
         as text lines with click_at-ready centers for a fraction of the mass.
         """
         png, frame = self.screenshot(surface, node_id)
-        fd, ocr_path = tempfile.mkstemp(suffix=".png", prefix="grounder-ocr-")
-        script_path = None
-        try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(png)
-            sfd, script_path = tempfile.mkstemp(suffix=".ps1", prefix="grounder-ocr-")
-            with os.fdopen(sfd, "w", encoding="utf-8") as handle:
-                handle.write(UIA_OCR_POWERSHELL)
-            try:
-                proc = subprocess.run(
-                    ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script_path, "-Path", ocr_path],
-                    capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=25,
-                )
-            except subprocess.TimeoutExpired as exc:
-                raise AdapterError("timeout", "the WinRT OCR helper did not finish within 25s") from exc
-            if proc.returncode != 0:
-                raise AdapterError("action_failed", f"WinRT OCR failed: {(proc.stderr or proc.stdout).strip()[:300] or proc.returncode}")
-            try:
-                raw = json.loads(proc.stdout)
-            except json.JSONDecodeError as exc:
-                raise AdapterError("action_failed", "the WinRT OCR helper returned malformed output") from exc
-        finally:
-            for path in (ocr_path, script_path):
-                if path is None:
-                    continue
-                try:
-                    os.unlink(path)
-                except OSError:
-                    pass
+        raw = _run_winrt_ocr(png)
         raw_lines = raw.get("lines", []) if isinstance(raw, dict) and isinstance(raw.get("lines", []), list) else []
         if isinstance(raw_lines, dict):
             # ConvertTo-Json unwraps single-element arrays into bare objects.
             raw_lines = [raw_lines]
+        if not raw_lines:
+            # Two structurally different silent failures, one disclosure each:
+            # 1. A uniform capture means the window does not render into the capture path at all
+            #    (GPU-composited content) — no amount of retrying reads pixels that never arrive.
+            # 2. A content-bearing capture with zero lines means the text is below the engine's
+            #    legibility floor; a 2x upscale rescues borderline sizes often enough to be worth
+            #    one retry, and the rescale constant rescales the boxes back below.
+            uniform, scaled_png = _capture_is_uniform(png), None
+            if uniform:
+                raise AdapterError(
+                    "unavailable",
+                    "the window capture is uniform — this window does not render into static captures "
+                    "(GPU-composited or protected content); screenshots of it are equally blank, so drive "
+                    "it keyboard-first and verify through readable surfaces or the task's own end state",
+                )
+            scaled_png = _upscale_png(png, 2.0)
+            if scaled_png is not None and scaled_png != png:
+                retry = _run_winrt_ocr(scaled_png)
+                retry_lines = retry.get("lines", []) if isinstance(retry, dict) and isinstance(retry.get("lines", []), list) else []
+                if isinstance(retry_lines, dict):
+                    retry_lines = [retry_lines]
+                if retry_lines:
+                    # Boxes come back in the upscaled image's pixel space; the frame conversion divides
+                    # by the backing scale, so pre-scaling the boxes by the upscale factor keeps the
+                    # arithmetic exact.
+                    raw_lines = [
+                        {**line, "box": [v / 2.0 for v in line["box"]]}
+                        if isinstance(line.get("box"), list) else line
+                        for line in retry_lines
+                    ]
         lines = ocr_lines_in_frame_units(raw_lines, frame)
         frame = dict(frame, box_origin="window_top_left")
         return {
