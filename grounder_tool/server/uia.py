@@ -1435,6 +1435,11 @@ def _type_text_with_input(window: Any, control: Any | None, text: str, replace: 
                 receipt["context"] = content[max(0, at - 30): at + len(tail) + 30]
             else:
                 receipt["content_tail"] = content[-120:]
+            if positive_edit:
+                # POSIX final-newline state is invisible in every GUI editor yet decides exact-file
+                # checkers: three of four merge-lines failures were a silently missing trailing
+                # newline. The fact costs two tokens inside a receipt the agent already reads.
+                receipt["ends_with_newline"] = content.endswith("\n") or content.endswith("\r")
         except Exception:
             pass
     return receipt
