@@ -1,0 +1,128 @@
+"""Platform-gated MCP advertising tests."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+from grounder_tool.server.adapter import DesktopAdapter
+from grounder_tool.server.ax import AX_CAPABILITIES
+from grounder_tool.server.core import GrounderCore
+from grounder_tool.server.mcp_app import INSTRUCTIONS, build_mcp
+from grounder_tool.server.uia import UIA_CAPABILITIES
+from grounder_tool.server.web import WEB_CAPABILITIES
+
+
+class WebDummy:
+    name = "web"
+    capabilities = dict(WEB_CAPABILITIES)
+    capability_notes = {}
+
+    def list_surfaces(self):
+        return []
+
+    def close(self):
+        return None
+
+    def extract(self):
+        raise NotImplementedError
+
+
+class DesktopDummy(DesktopAdapter):
+    def __init__(self, name, capabilities):
+        self.name = name
+        self.capabilities = dict(capabilities)
+        self.capability_notes = {}
+
+    def surfaces(self):
+        return []
+
+    def snapshot(self, surface):
+        raise NotImplementedError
+
+    def act(self, surface, action, node_id=None):
+        raise NotImplementedError
+
+    def open_target(self, kind, target, disposition="current"):
+        raise NotImplementedError
+
+    def crop_bounds(self, surface, node_id):
+        return None
+
+
+def advertised(adapters):
+    core = GrounderCore(adapters)
+    mcp, pool = build_mcp(core, profile="full")
+    try:
+        tools = asyncio.run(mcp.list_tools())
+    finally:
+        pool.shutdown()
+    return (mcp._mcp_server.instructions or ""), {tool.name: tool for tool in tools}
+
+
+def action_ops(tools):
+    return tools["act"].inputSchema["properties"]["action"]["properties"]["op"]["enum"]
+
+
+def test_web_instructions_are_byte_identical_to_main() -> None:
+    from pathlib import Path
+
+    assert INSTRUCTIONS == Path("tests/fixtures/mcp_instructions_main.txt").read_text(encoding="utf-8")
+
+
+def test_macos_desktop_only_hides_web_surface_and_uses_ax_text() -> None:
+    instructions, tools = advertised([DesktopDummy("ax", AX_CAPABILITIES)])
+    assert "Native desktop apps" in instructions
+    assert "macOS AX refs" in instructions
+    assert "Windows UIA" not in instructions
+    assert "Prefer visible links" not in instructions
+    assert "sort='-price'" not in instructions
+    assert "run" not in tools
+    assert "ocr" in tools
+    ops = action_ops(tools)
+    assert "context_menu" in ops and "adjust" in ops
+    assert "back" not in ops and "fill" not in ops and "hover" not in ops
+    action = tools["act"].inputSchema["properties"]["action"]
+    assert action["properties"]["amount"]["description"] == "desktop key repeat count (1-100)"
+    assert "view" not in tools["open"].inputSchema["properties"]
+    assert "linked" not in tools["read_rows"].inputSchema["properties"]
+    assert "never a URL" in tools["open"].description
+
+
+def test_windows_desktop_only_hides_web_and_macos_only_surface() -> None:
+    instructions, tools = advertised([DesktopDummy("uia", UIA_CAPABILITIES)])
+    assert "Windows UIA refs" in instructions
+    assert "macOS AX" not in instructions
+    assert "CTRL/ALT" in instructions
+    assert "run" not in tools and "ocr" not in tools
+    ops = action_ops(tools)
+    assert "context_menu" not in ops and "adjust" not in ops and "select_option" not in ops
+    assert "menu" in ops and "key" in ops
+    action = tools["act"].inputSchema["properties"]["action"]
+    assert action["properties"]["amount"]["description"] == "desktop key repeat count (1-100)"
+    assert "view" not in tools["open"].inputSchema["properties"]
+    assert "linked" not in tools["read_rows"].inputSchema["properties"]
+
+
+def test_mixed_session_routes_without_rewriting_the_pinned_web_section() -> None:
+    instructions, tools = advertised([WebDummy(), DesktopDummy("ax", AX_CAPABILITIES)])
+    assert instructions.startswith("This session has web and macOS desktop surfaces.")
+    assert INSTRUCTIONS in instructions
+    assert "macOS desktop:" in instructions
+    assert "web-1:r2:n5" in instructions and "ax-<app>:r<revision>:<node>" in instructions
+    assert tools["run"].description.startswith("Web only. ")
+    assert tools["open"].inputSchema["properties"]["view"]["description"] == "web-only sort/filter state; do not use for desktop targets"
+    assert tools["read_rows"].inputSchema["properties"]["linked"]["description"].startswith("web-only:")
+    ops = action_ops(tools)
+    assert "back" in ops and "fill" in ops and "context_menu" in ops
+
+
+def test_desktop_only_advertised_surface_is_smaller_than_baseline() -> None:
+    # Regression budget for the mode split: desktop no longer pays for the web-only run tool,
+    # linked-web argument, or view argument.
+    instructions, tools = advertised([DesktopDummy("ax", AX_CAPABILITIES)])
+    payload = instructions + json.dumps(
+        [{"name": tool.name, "description": tool.description, "inputSchema": tool.inputSchema} for tool in tools.values()],
+        ensure_ascii=False, separators=(",", ":"),
+    )
+    assert len(payload.encode()) < 7_000
