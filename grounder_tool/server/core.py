@@ -912,6 +912,16 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         adapter = self._adapter(state)
         spec = normalise_action(action, allow_focused_type=isinstance(adapter, DesktopAdapter))
         self._validate_revision_type(revision)
+        # Coordinate validation runs before the generic capability check so a policy-disabled
+        # click_at reports risky_action rather than a bare unsupported. It must also run before any
+        # pre-dispatch extraction: extraction commits a new revision, which would invalidate the very
+        # screenshot revision the one-shot coordinate token authorizes. Coordinate targeting resolves
+        # against the captured frame rather than fresh structure, so nothing is lost by validating early.
+        desktop_click_at = spec["op"] in {"click_at", "drag"} and isinstance(adapter, DesktopAdapter)
+        if spec["op"] in {"click_at", "drag"} and not desktop_click_at:
+            raise ServerError("unsupported", spec["op"] + " is desktop-only; use a ref from snapshot/find")
+        if desktop_click_at:
+            self._validate_desktop_click_at(state, revision, spec)
         cached_node = self._cached_action_node(state, adapter, spec, revision, strict_refs=strict_refs) if use_cache else None
         refless_fast = (
             use_cache
@@ -921,7 +931,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             and not isinstance(spec.get("ref"), str)
             and spec["op"] in {"key", "type", "scroll", "back", "wait", "focus"}
         )
-        if cached_node is not None and state.page is not None:
+        if desktop_click_at and state.page is not None:
+            # Coordinate steps target pixels from the captured frame; a pre-dispatch re-walk buys no
+            # targeting correctness and costs seconds on large trees.
+            before_page = state.page
+        elif cached_node is not None and state.page is not None:
             before_page = state.page
         elif refless_fast:
             # Refless keyboard/pointer strokes dispatch to whatever holds focus at input time regardless
@@ -954,15 +968,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 {"action": "capture a fresh snapshot before continuing", "dispatched": False},
             )
         self._validate_committed_revision(revision, state)
-        # Coordinate validation runs before the generic capability check so a policy-disabled
-        # click_at reports risky_action rather than a bare unsupported.
-        desktop_click_at = spec["op"] in {"click_at", "drag"} and isinstance(adapter, DesktopAdapter)
-        if spec["op"] in {"click_at", "drag"} and not desktop_click_at:
-            raise ServerError("unsupported", spec["op"] + " is desktop-only; use a ref from snapshot/find")
-        if desktop_click_at:
-            self._validate_desktop_click_at(state, revision, spec)
-        elif spec["op"] == "drag" and "x" in spec and isinstance(adapter, DesktopAdapter):
-            self._validate_desktop_click_at(state, revision, spec)
         if not adapter.capabilities.get(spec["op"]):
             raise ServerError("unsupported", f"adapter {adapter.name} does not implement {spec['op']}")
         spec, node, resolution = self._resolve_action_target(state, adapter, before_page, spec, strict_refs=strict_refs)
@@ -1779,16 +1784,38 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         for key in ("surface", "revision"):
             if raw.get(key) is not None:
                 routed[key] = raw[key]
+        explicit_ref_surface = None
+        primary_ref = clean.get("ref")
+        if isinstance(primary_ref, str) and primary_ref:
+            try:
+                explicit_ref_surface = parse_ref(primary_ref)[0]
+            except Exception:
+                explicit_ref_surface = None
         if routed.get("surface") is None:
             first_field = (clean.get("fields") or [{}])[0] if clean.get("op") == "fill" else {}
             if isinstance(first_field, dict) and first_field.get("ref"):
                 field_surface, _field_revision, _field_node = parse_ref(str(first_field["ref"]))
                 routed["surface"] = field_surface
+            elif (
+                explicit_ref_surface is not None
+                and pinned_surface is not None
+                and explicit_ref_surface != pinned_surface
+                and explicit_ref_surface in self.states
+                and isinstance(self._adapter(self.states[explicit_ref_surface]), DesktopAdapter)
+            ):
+                # Multi-window workflows legitimately batch steps across surfaces (copy in the source
+                # window, paste in the target). The pin exists to keep ref-less steps coherent, not to
+                # reject refs that explicitly name their window — route those where they point.
+                routed["surface"] = explicit_ref_surface
             elif pinned_surface is not None:
                 routed["surface"] = pinned_surface
         if surface_id is None or revision is None:
             _payload, surface_id, revision = self._action_target(routed)
-        if pinned_surface is not None and surface_id != pinned_surface:
+        cross_surface_desktop = (
+            surface_id in self.states
+            and isinstance(self._adapter(self.states[surface_id]), DesktopAdapter)
+        )
+        if pinned_surface is not None and surface_id != pinned_surface and not (cross_surface_desktop and explicit_ref_surface == surface_id):
             raise ServerError(
                 "wrong_surface",
                 f"batch step {index} targets surface {surface_id!r} but the batch is pinned to {pinned_surface!r}",

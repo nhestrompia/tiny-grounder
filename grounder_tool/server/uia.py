@@ -1302,6 +1302,13 @@ def _replace_text_in_control(window: Any, control: Any, find: str, text: str) ->
     """
     document = _text_pattern_document_range(control)
     if document is None:
+        if not find:
+            # Plain dialog edit controls (the 7-Zip destination field and kin) expose only the Value
+            # pattern, never the Text pattern. Whole-content replacement degrades cleanly to select-all
+            # typing — exactly what agents hand-roll at the cost of an error turn plus a retry cycle.
+            outcome = _type_text_with_input(window, control, text, True, False)
+            return {"method": "select-all keyboard replacement", "structure_mutating": False,
+                    **{key: value for key, value in outcome.items() if key not in {"method", "structure_mutating"}}}
         raise AdapterError("not_actionable", "the target exposes no UIA text pattern; use find-and-replace or manual selection")
     if not find:
         # Whole-document rewrite: agents reach for replace_text with only the new content when the
