@@ -947,13 +947,24 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         return bool(tail) and tail in row_labels
 
     scrollbar_labels = {"line up", "line down", "page up", "page down"}
+    # Explorer ListView steppers serialize under their own localized names; window frame buttons are
+    # never a task-relevant act target (window management has key/menu routes), yet every desktop
+    # snapshot paid them per turn. uia-only: ax projections keep their exact legacy control set.
+    uia_stepper_labels = {"column left", "column right", "page left", "page right", "line left", "line right"}
+    uia_frame_labels = {"minimize", "maximize", "restore down"}
+    uia_chrome = getattr(state, "adapter", "") == "uia"
 
     def is_scrollbar_chrome(element: Any) -> bool:
         # Scrollbar repeat-buttons serialize as ordinary controls (parent "<pane> · Vertical/Horizontal")
         # and are never a ref-click target — scroll handles scrolling — yet every Explorer snapshot paid
         # several hundred noise tokens for them.
-        if str(getattr(element, "text", "") or "").strip().casefold() not in scrollbar_labels:
-            return False
+        label = str(getattr(element, "text", "") or "").strip().casefold()
+        if uia_chrome and label in uia_stepper_labels:
+            return True
+        if label not in scrollbar_labels:
+            if not (uia_chrome and label in uia_frame_labels and getattr(element, "role", "") == "button"):
+                return False
+            return True
         context = str(getattr(element, "context", "") or "").casefold()
         return context.endswith(" · vertical") or context.endswith(" · horizontal") or "scrollbar" in context
 

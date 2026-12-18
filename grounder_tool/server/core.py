@@ -315,7 +315,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     self.states[sid] = SurfaceState(
                         sid, adapter.name, str(info.get("kind", "surface")), relevance_oracle=self.relevance_oracle,
                     )
+        adapter_window_counts: dict[str, int] = {}
+        for info in out:
+            adapter_window_counts[info["adapter"]] = adapter_window_counts.get(info["adapter"], 0) + 1
         for state in list(self.states.values()):
+            state.multi_window = adapter_window_counts.get(state.adapter, 0) > 1
             self._migrate_surface_state(state)
         return out
 

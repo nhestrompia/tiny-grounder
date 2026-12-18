@@ -44,6 +44,9 @@ class SurfaceState:
     adapter: str
     kind: str
     revision: int = 0
+    # True while more than one top-level window of this adapter is open; uia refs stay
+    # surface-qualified in that case so cross-window batches cannot silently misbind.
+    multi_window: bool = False
     page: Page | None = None
     fingerprint: str = ""
     refs: dict[str, Element] = field(default_factory=dict)
@@ -99,7 +102,7 @@ def ref_for_element(state: SurfaceState, element: Element | None) -> str:
     # Compression is a uia-only presentation contract, measured on the Windows bench: web snapshots,
     # receipts and refs stay byte-identical to the pre-round-8 shape the published WebArena results were
     # measured with, and ax keeps the canonical form the macOS fixture suite is written against.
-    if state.adapter == "uia":
+    if state.adapter == "uia" and not getattr(state, "multi_window", False):
         return compress_ref(ref)
     return ref
 

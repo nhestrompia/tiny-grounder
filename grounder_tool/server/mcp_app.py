@@ -60,6 +60,7 @@ WINDOWS_DESKTOP_INSTRUCTIONS = (
     "Act receipts are the verified end-state: rows, selection, clipboard, focus, opened windows — never re-snapshot or screenshot to verify. "
     "Multi-select files: select_files with the file names selects them all in one op. "
     "new_folder creates and names a folder in one composite op — never build it from keystrokes. "
+    "In file save/open dialogs type the path straight into the filename field — subpaths like outgoing\\final\\name.txt or a full path — and submit; never navigate folder trees level by level. "
     "read_text and replace_text are act ops, not tools: read_text reads editor content, replace_text rewrites exact text incl. line breaks. "
     "For counts/aggregates use read_rows aggregate or SELECT, never full row reads. "
     "Finish with the done tool using result={\"answered\": value} or {\"completed\": true}; tags blocked, not_found."
