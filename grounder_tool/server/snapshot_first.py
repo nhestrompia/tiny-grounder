@@ -202,6 +202,17 @@ class SnapshotOperationsMixin:
                     return self._state(str(item["id"]))
         if active:
             raise ServerError("ambiguous_surface", "multiple active surfaces are open; pass surface or use a URL", {"surfaces": self._surface_choices()})
+        # Mutations deliberately never guess z-order — except when the foreground query missed every
+        # enumerated surface entirely (a transient system overlay like Windows Input Experience stole
+        # foreground, or the cross-session query read zero). Then the surface the agent has been acting
+        # in is overwhelmingly what it means: the r27 explorer transcript burned 8+ calls on
+        # ambiguous_surface refusals in exactly that state while the working window sat unchanged.
+        # Identity is stable per desktop adapter and the pin expires with the surface itself.
+        if not active:
+            pinned = getattr(self, "_last_resolved_surface_id", "") or ""
+            pinned_item = next((item for item in surfaces if str(item.get("id")) == pinned), None)
+            if pinned_item is not None and str(pinned_item.get("adapter") or "") == "uia":
+                return self._state(pinned)
         if surfaces:
             raise ServerError("ambiguous_surface", "the active surface is ambiguous; pass surface or use a URL", {"surfaces": self._surface_choices()})
         if len(self.adapters) == 1:
