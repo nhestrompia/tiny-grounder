@@ -50,9 +50,9 @@ class DesktopDummy(DesktopAdapter):
         return None
 
 
-def advertised(adapters):
+def advertised(adapters, *, context_enabled=False):
     core = GrounderCore(adapters)
-    mcp, pool = build_mcp(core, profile="full")
+    mcp, pool = build_mcp(core, profile="full", context_enabled=context_enabled)
     try:
         tools = asyncio.run(mcp.list_tools())
     finally:
@@ -86,6 +86,7 @@ def test_macos_desktop_only_hides_web_surface_and_uses_ax_text() -> None:
     assert action["properties"]["amount"]["description"] == "desktop adjust delta (-50..50 except 0) or key repeat count (1-100)"
     assert "view" not in tools["open"].inputSchema["properties"]
     assert "linked" not in tools["read_rows"].inputSchema["properties"]
+    assert "platform" not in tools["snapshot"].inputSchema["properties"]
     assert "never a URL" in tools["open"].description
 
 
@@ -105,17 +106,22 @@ def test_windows_desktop_only_hides_web_and_macos_only_surface() -> None:
     assert "Use key amount" not in instructions
 
 
-def test_mixed_session_routes_without_rewriting_the_pinned_web_section() -> None:
-    instructions, tools = advertised([WebDummy(), DesktopDummy("ax", AX_CAPABILITIES)])
-    assert instructions.startswith("This session has web and macOS desktop surfaces.")
-    assert INSTRUCTIONS in instructions
+def test_mixed_session_has_compact_routing_and_platform_arguments() -> None:
+    instructions, tools = advertised([WebDummy(), DesktopDummy("ax", AX_CAPABILITIES)], context_enabled=True)
+    assert instructions.startswith("Platform routing:")
+    assert "Web: Start with snapshot" in instructions
     assert "macOS desktop:" in instructions
+    assert "platform='web' or platform='desktop'" in instructions
     assert "web-1:r2:n5" in instructions and "ax-<app>:r<revision>:<node>" in instructions
+    assert INSTRUCTIONS not in instructions, "mixed mode uses a compact web section rather than duplicating the pinned web instructions"
     assert tools["run"].description.startswith("Web only. ")
     assert "open({'app':'exact name'})" in instructions
     assert "{'app':'exact name'}" in tools["open"].description
     assert tools["open"].inputSchema["properties"]["view"]["description"] == "web-only sort/filter state; do not use for desktop targets"
     assert tools["read_rows"].inputSchema["properties"]["linked"]["description"].startswith("web-only:")
+    for name in {"open", "snapshot", "find", "act", "read_rows", "screenshot"}:
+        assert tools[name].inputSchema["properties"]["platform"]["enum"] == ["web", "desktop"]
+    assert tools["context"].inputSchema["properties"]["default_platform"]["enum"] == ["web", "desktop"]
     ops = action_ops(tools)
     assert "back" in ops and "fill" in ops and "context_menu" in ops
     assert "fill/back/hover are web-only" in tools["act"].description
@@ -126,7 +132,7 @@ def test_windows_mixed_session_marks_select_option_web_only() -> None:
     instructions, tools = advertised([WebDummy(), DesktopDummy("uia", UIA_CAPABILITIES)])
     assert "Windows desktop:" in instructions
     assert "fill/select_option/back/hover are web-only" in tools["act"].description
-    assert "uia-* window/surface" in tools["open"].description
+    assert "uia-* target" in tools["open"].description
     assert "App::window" not in tools["open"].description
     ops = action_ops(tools)
     assert "select_option" in ops, "the web half still advertises its own select_option"
@@ -142,3 +148,15 @@ def test_desktop_only_advertised_surface_is_smaller_than_baseline() -> None:
         ensure_ascii=False, separators=(",", ":"),
     )
     assert len(payload.encode()) < 7_000
+
+
+def test_mixed_advertised_surface_stays_under_the_combined_mode_budget() -> None:
+    # Combined mode pays for per-call platform routing, but it must stay below the pre-routing
+    # concatenated-instruction surface measured before the single-server redesign.
+    for desktop in (DesktopDummy("ax", AX_CAPABILITIES), DesktopDummy("uia", UIA_CAPABILITIES)):
+        instructions, tools = advertised([WebDummy(), desktop], context_enabled=True)
+        payload = instructions + json.dumps(
+            [{"name": tool.name, "description": tool.description, "inputSchema": tool.inputSchema} for tool in tools.values()],
+            ensure_ascii=False, separators=(",", ":"),
+        )
+        assert len(payload.encode()) < 8_400

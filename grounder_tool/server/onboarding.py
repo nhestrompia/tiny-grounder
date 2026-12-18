@@ -1,4 +1,4 @@
-"""Interactive first-run setup for web-only versus consented native desktop control.
+"""First-run setup for the single web+desktop MCP configuration.
 
 This module is intentionally separate from the stdio MCP server: setup owns stdin/stdout, while the server protocol owns
 them after startup. It never opens an app, window or browser tab; permission checks are read-only.
@@ -94,12 +94,10 @@ def detect_desktop(platform: str | None = None) -> DesktopStatus:
     return DesktopStatus(False, False, f"native desktop control is not supported on {platform}")
 
 
-def server_command(*, desktop: bool, windows_extra: bool = False) -> str:
+def server_command(*, windows_extra: bool = False) -> str:
     if windows_extra:
-        base = 'uvx --from "tiny-grounder[windows]" tiny-grounder'
-    else:
-        base = "uvx tiny-grounder@latest"
-    return base + (" --desktop" if desktop else "")
+        return 'uvx --from "tiny-grounder[windows]" tiny-grounder'
+    return "uvx tiny-grounder@latest"
 
 
 def client_snippets(command: str) -> list[str]:
@@ -112,60 +110,39 @@ def client_snippets(command: str) -> list[str]:
     ]
 
 
-def ask_desktop_consent(input_func: Callable[[str], str] = input) -> bool:
-    try:
-        answer = input_func(
-            "Enable native desktop control too? It can read, click and type in your real macOS/Windows apps. [y/N] "
-        )
-    except (EOFError, KeyboardInterrupt):
-        return False
-    return answer.strip().casefold() in {"y", "yes"}
-
-
 def setup_main(
     argv: list[str] | None = None,
     *,
     input_func: Callable[[str], str] = input,
     print_func: Callable[[str], None] = print,
 ) -> int:
-    parser = argparse.ArgumentParser(prog="tiny-grounder setup", description="choose a web-only or consented web+desktop MCP configuration")
-    group = parser.add_mutually_exclusive_group()
-    group.add_argument("--desktop", action="store_true", help="non-interactively consent to web plus native desktop control")
-    group.add_argument("--no-desktop", action="store_true", help="non-interactively choose the default web-only configuration")
-    args = parser.parse_args(argv)
+    parser = argparse.ArgumentParser(prog="tiny-grounder setup", description="check this machine and print the MCP client configuration")
+    parser.parse_args(argv)
 
-    desktop = args.desktop or (not args.no_desktop and ask_desktop_consent(input_func))
-    status = detect_desktop() if desktop else None
-    windows_extra = bool(status and status.needs_windows_extra)
-    command = server_command(desktop=desktop, windows_extra=windows_extra)
+    status = detect_desktop()
+    command = server_command(windows_extra=status.needs_windows_extra)
 
     print_func("tiny-grounder setup")
-    print_func("Web control in Chromium is included in this configuration; the first-page Chromium download still runs automatically.")
-    if not desktop:
-        print_func("Selected: web only (the safe default). No native app control is exposed.")
-    else:
-        assert status is not None
-        print_func("Selected: web plus native desktop control. You explicitly consent to control of real apps.")
-        print_func(f"Platform check: {status.summary}.")
-        if not status.supported:
-            print_func("Desktop control is unavailable here, so use the web-only command instead.")
-            command = server_command(desktop=False)
-        elif status.remedy:
-            print_func(status.remedy)
-        if status.supported and not status.available:
-            print_func("The command is still printed so you can install it now; desktop calls will report an error until the setup issue is fixed.")
-        if status.needs_windows_extra:
-            print_func("The printed command uses the Windows extra so pywinauto is installed.")
+    print_func("1. Install: the uvx command below downloads tiny-grounder; Chromium downloads once on first use. To pre-download Chromium, run `uvx tiny-grounder@latest install-browser`.")
+    print_func(f"2. Desktop check: {status.summary}.")
+    if status.remedy:
+        print_func(status.remedy)
+    if status.supported and not status.available:
+        print_func("Install the command now; desktop calls will report this same remedy until the issue is fixed.")
+    if not status.supported:
+        print_func("This machine gets web control only; there is no supported native desktop adapter here.")
+    if status.needs_windows_extra:
+        print_func("The printed command uses the Windows extra so pywinauto is installed.")
     print_func("")
     print_func(f"MCP command: {command}")
     for line in client_snippets(command):
         print_func(line)
     print_func("")
-    print_func("Advanced: --desktop-only exposes native apps alone and never installs or starts Chromium; do not use it when web control is wanted.")
+    print_func("One server exposes web plus this machine's native desktop in the same session. Add --no-desktop for browser-only use; --desktop-only is reserved for benchmarks.")
     return 0
 
 
 __all__ = [
-    "DesktopStatus", "ask_desktop_consent", "client_snippets", "detect_desktop", "macos_accessibility_trusted",
+    "DesktopStatus", "client_snippets", "detect_desktop", "macos_accessibility_trusted",
     "server_command", "setup_main", "windows_uia_available",
 ]

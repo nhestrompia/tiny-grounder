@@ -1,8 +1,8 @@
 # tiny-grounder
 
-A fast, low-cost MCP server that lets AI agents use a web browser. It can also control native macOS or Windows apps after
-explicit opt-in. It works with Claude Code, Codex, Cursor and any other MCP client, and runs on your machine with no extra
-account, API key or telemetry.
+A fast, low-cost MCP server that lets AI agents use a web browser and, on macOS or Windows, this machine's native apps in
+the same session. It works with Claude Code, Codex, Cursor and any other MCP client, and runs on your machine with no
+extra account, API key or telemetry.
 
 Your agent decides what to do, and `tiny-grounder` does it in Chromium: opening pages, clicking, filling in forms and
 reading data. Instead of sending the agent the whole page, it returns a short list of what's there. It can also filter
@@ -24,39 +24,32 @@ Windows:
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
 ```
 
-**2. Choose web only or web plus native desktop control.**
-
-Run the setup helper:
+**2. Run the setup helper.**
 
 ```bash
 uvx tiny-grounder@latest setup
 ```
 
-It asks before enabling native app control. Pressing Enter or answering no keeps the safe default: web only. Answering yes is explicit consent to let the agent read, click and type in real desktop apps. On macOS the helper then makes a read-only Accessibility permission check; on Windows it checks that UI Automation is available. It does not open apps, windows or browser tabs, and it prints the exact MCP command for your machine.
+Setup prints installation guidance, performs a read-only desktop permission probe, and prints the single MCP command plus
+client snippets. It does not open apps, windows or browser tabs. On macOS it checks Accessibility permission and the
+`axdump` helper; on Windows it checks UI Automation. The Windows command is `uvx --from "tiny-grounder[windows]" tiny-grounder` when the UIA dependency is needed.
 
-The choices are:
-
-| Choice | MCP command | When to use it |
-| --- | --- | --- |
-| Web only (default) | `uvx tiny-grounder@latest` | Normal use. Chromium is installed automatically when needed. |
-| Web + desktop | `uvx tiny-grounder@latest --desktop` | Only after consenting in setup. Chromium is still installed automatically. |
-| Web + Windows desktop | `uvx --from "tiny-grounder[windows]" tiny-grounder --desktop` | Windows only; includes the UIA dependency. |
-| Desktop only | `uvx tiny-grounder@latest --desktop-only` | Advanced/benchmark use. This is the one mode that never installs or starts Chromium. |
+The default server exposes web plus this machine's native desktop in one session. Desktop access still depends on the OS
+permission or dependency check; when unavailable, desktop calls return the remedy instead of failing silently. Add
+`--no-desktop` if you want browser control only. `--desktop-only` is reserved for benchmarks.
 
 macOS desktop support is still a preview and uses the Swift `axdump` helper. If setup says the helper is missing, run the
 exact build command it prints. In a source checkout the equivalent is `cd grounder/extract/macos && swift build -c release`.
 Then grant Accessibility to the terminal app that runs your agent. Grant Screen Recording too if you want desktop screenshots
 or OCR. Windows desktop support is experimental.
 
-**3. Add `tiny-grounder` to your agent** with the command printed by setup. For the default web-only choice, the snippets are:
+**3. Add `tiny-grounder` to your agent** with the command printed by setup. For the normal non-Windows command, the snippets are:
 
 ### Claude Code
 
 ```bash
 claude mcp add --scope user grounder -- uvx tiny-grounder@latest
 ```
-
-For consented web+desktop use, add `--desktop` after `tiny-grounder@latest` (or use the exact Windows `uvx --from` command printed by setup).
 
 ### Codex
 
@@ -77,7 +70,7 @@ codex mcp add grounder -- uvx tiny-grounder@latest
 }
 ```
 
-For web+desktop, append `"--desktop"` to `args`; on Windows use the `uvx --from` form printed by setup.
+On Windows, use the exact `uvx --from "tiny-grounder[windows]" tiny-grounder` command printed by setup.
 
 **4. Restart your agent and try it:** "Use grounder to open news.ycombinator.com and list the top five stories."
 
@@ -100,12 +93,16 @@ arguments.
 
 ## Platform surfaces
 
-Web and desktop surfaces are deliberately separate:
+One server can use web and desktop surfaces in the same session. Refs choose their platform: web refs look like
+`web-1:r2:n5`, macOS desktop refs like `ax-<app>:r<revision>:<node>`, and Windows desktop refs like
+`uia-h<handle>:r<revision>:<node>`. Calls without a decisive ref accept `platform: "web"` or `platform: "desktop"` on
+`open`, `snapshot`, `find`, `act`, `read_rows`, `screenshot` and `ocr`. Without that argument, `--default-platform web|desktop`
+(default `web`) decides ambiguous calls; `context` can change the session default. A platform argument that contradicts a ref or explicit target returns `platform_mismatch` before dispatch.
 
-- **Web:** `open` accepts URLs and visible page paths; `view` sort/filter state, linked-row reads and the JavaScript `run` tool are web-only. Web refs look like `web-1:r2:n5`.
-- **macOS desktop:** `open` uses explicit targets such as `{"app":"TextEdit"}` or `App::window title`, never URLs. Refs look like `ax-<app>:r<revision>:<node>`; shortcuts use `CMD`. macOS exposes AX-specific `context_menu`, `adjust` and OCR where available.
-- **Windows desktop:** `open` uses explicit application, listed window/surface, or document targets, never URLs. Refs look like `uia-h<handle>:r<revision>:<node>`; shortcuts use `CTRL`/`ALT`, not `CMD`. UIA currently has no OCR, `context_menu`, `adjust` or combo-box `select_option`; use `select` for SelectionItem controls.
-- **Modes:** web-only sessions hide desktop guidance. Desktop-only sessions hide `run`, web `view` state and web linked-row arguments. Combined web+desktop sessions label those arguments web-only and include one short routing section plus separate web and desktop instructions.
+- **Web:** `open` accepts URLs and visible page paths; `view` sort/filter state, linked-row reads and the JavaScript `run` tool are web-only.
+- **macOS desktop:** `open` uses explicit targets such as `{"app":"TextEdit"}` or `App::window title`, never URLs. Shortcuts use `CMD`. macOS exposes AX-specific `context_menu`, `adjust` and OCR where available.
+- **Windows desktop:** `open` uses explicit application, listed window/surface, or document targets, never URLs. Shortcuts use `CTRL`/`ALT`, not `CMD`. UIA currently has no OCR, `context_menu`, `adjust` or combo-box `select_option`; use `select` for SelectionItem controls.
+- **Restricted modes:** `--no-desktop` is the web-only kill switch and keeps the web schema byte-identical for benchmarks. `--desktop-only` hides `run`, web `view` state and web linked-row arguments for native-app benchmarks.
 
 ## Tool reference
 
@@ -113,7 +110,7 @@ Every successful call returns one compact JSON envelope with `surface`, `revisio
 
 ### `snapshot`
 
-Capture the active page: visible navigation, controls, collection summaries, sample rows and fresh refs.
+Capture the active page or desktop window: visible navigation, controls, collection summaries, sample rows and fresh refs. Pass `platform` when the target is ambiguous.
 
 ```json
 {"text": "orders", "budget": 500}
@@ -123,7 +120,7 @@ Capture the active page: visible navigation, controls, collection summaries, sam
 
 ### `context`
 
-Set session intent once. The answer-format analyzer uses the goal, output schema and current date; no model or network service is involved.
+Set session intent once. The answer-format analyzer uses the goal, output schema and current date; no model or network service is involved. In a combined web+desktop session, `default_platform` can also set the session default for ambiguous calls.
 
 ```json
 {"goal": "Find the exact release date", "output_schema": {"date": "exact source date"}, "current_date": "2026-12-07"}
@@ -133,7 +130,7 @@ Pass `{"clear": true}` to clear the context.
 
 ### `open`
 
-On web surfaces, open a URL or navigate visible UI paths. Destination paths use `A > B`; optional view state can request sort or filters and is web-only. On desktop surfaces, open an exact native application or window target; URLs are refused there.
+On web surfaces, open a URL or navigate visible UI paths. Destination paths use `A > B`; optional view state can request sort or filters and is web-only. On desktop surfaces, open an exact native application or window target; URLs are refused there. Pass `platform` when a bare destination is ambiguous.
 
 ```json
 {"destination": "Beauty & Personal Care > Skin Care", "view": {"sort": {"field": "Price", "direction": "desc"}}}
@@ -228,9 +225,9 @@ User-facing defaults are intentionally conservative and low-cost:
 | `--allow-origins` | empty | Optional comma-separated web origins scope; empty allows every enabled http(s) origin. |
 | `--no-redact-passwords` | off | Disables exact-value redaction for secrets typed through the server. DOM password values are never extracted. |
 | `--storage-state <json>` | unset | Loads a Playwright storage state into the browser context. |
-| `--desktop` | off | Explicit consent: exposes native AX/UIA desktop control alongside web. |
+| `--default-platform web|desktop` | `web` | Platform used for ambiguous calls without refs. |
 | `--desktop-only` | off | Exposes only native desktop surfaces; never installs or starts Chromium. |
-| `--no-desktop` | off | Explicitly keeps the default web-only surface set. |
+| `--no-desktop` | off | Web-only kill switch; keeps native AX/UIA control off and preserves the benchmark web surface exactly. |
 | `--headed` | off | Shows the Chromium window. |
 | `--settle-ms` | `150` | Maximum post-navigation/input DOM-quiescence budget; quiet pages return sooner. Input-started fetch/XHR completion uses a separate 2 s network cap. |
 | `--run-timeout-seconds` | `100` | Wall-clock cap for one `run` script. |

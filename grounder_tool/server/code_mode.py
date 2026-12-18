@@ -376,15 +376,25 @@ class _HostBridge:
         self.effects["checkpoints"] += 1
         return {"surface": "", "revision": 0, "kind": "checkpoint", "data": {"checkpointed": True}}
 
+    def _web_platform(self) -> str | None:
+        return "web" if self.core._multi_platform() else None
+
     def _open_operation(self, args: list[Any]) -> dict[str, Any]:
         destination = args[0] if args else None
         options = args[1] if len(args) > 1 and isinstance(args[1], dict) else {}
-        return self.core.open(destination, view=options.get("view"), disposition=options.get("disposition", "current"), stability=options.get("stability", "quick"))
+        return self.core.open(
+            destination,
+            view=options.get("view"),
+            disposition=options.get("disposition", "current"),
+            stability=options.get("stability", "quick"),
+            platform=self._web_platform(),
+        )
 
     def _snapshot_operation(self, args: list[Any]) -> dict[str, Any]:
         options = args[0] if args and isinstance(args[0], dict) else {}
         return self.core.snapshot(
-            surface=options.get("surface"), text=options.get("text"), root=options.get("root"), budget=int(options.get("budget", 500))
+            surface=options.get("surface"), text=options.get("text"), root=options.get("root"), budget=int(options.get("budget", 500)),
+            platform=self._web_platform(),
         )
 
     def _normalized_fill(self, action: dict[str, Any]) -> dict[str, Any]:
@@ -400,7 +410,7 @@ class _HostBridge:
 
     def _fill_operation(self, args: list[Any]) -> dict[str, Any]:
         action = args[0] if args and isinstance(args[0], dict) else {}
-        return self.core.act(self._normalized_fill(action))
+        return self.core.act(self._normalized_fill(action), platform=self._web_platform())
 
     def _fetch_rows_operation(self, args: list[Any]) -> dict[str, Any]:
         target = args[0] if args else None
@@ -426,6 +436,7 @@ class _HostBridge:
             population_time_budget_seconds=float(options.get("population_time_budget_seconds", DEFAULT_POPULATION_TIME_BUDGET_SECONDS)),
             detail=str(options.get("detail") or "compact"),
             linked=options.get("linked"),
+            platform=self._web_platform(),
         )
         data = envelope.get("data") if isinstance(envelope, dict) else {}
         raw_links = data.get("links") if isinstance(data, dict) else []
@@ -453,7 +464,7 @@ class _HostBridge:
         if op == "page.evaluate":
             return
         try:
-            state = self.core._resolve_surface(self._operation_surface(op, args))
+            state = self.core._resolve_surface(self._operation_surface(op, args), platform=self._web_platform())
         except ServerError as exc:
             if op == "open" and self._operation_surface(op, args) is None and exc.code == "unknown_surface":
                 return
@@ -479,7 +490,7 @@ class _HostBridge:
         return self._finish_operation(op, envelope, (time.monotonic() - started) * 1000)
 
     def _page_evaluate(self, script: str, arg: Any = None) -> dict[str, Any]:
-        state = self.core._resolve_surface(None)
+        state = self.core._resolve_surface(None, platform=self._web_platform())
         adapter = self.core._adapter(state)
         if getattr(adapter, "name", "") != "web" or not hasattr(adapter, "evaluate_readonly"):
             return self.core._error_envelope(state.id, ServerError("unsupported", "page.evaluate is available only on web surfaces"), tool="run")
