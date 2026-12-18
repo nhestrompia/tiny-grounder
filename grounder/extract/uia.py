@@ -148,7 +148,7 @@ def _node_id(node: dict[str, Any], path: str) -> str:
             # Runtime ids are long numeric chains whose discriminating entropy sits in one or two
             # segments; they serialize verbatim into every ref the model reads and writes. A stable
             # 10-hex digest keeps re-resolution deterministic while costing a third of the tokens.
-            digest = hashlib.sha256(str(value).encode("utf-8")).hexdigest()[:10]
+            digest = hashlib.sha256(str(value).encode("utf-8")).hexdigest()[:8]
             return f"uia-h{digest}"
     for key in ("automation_id", "automationId"):
         value = node.get(key)
@@ -170,7 +170,7 @@ def _content_node_digest(node: dict[str, Any], ancestors: tuple[Any, ...]) -> st
         for ancestor in ancestors[-2:]
     )
     content = f"{str(node.get('control_type') or '')}{str(node.get('name') or '')}{chain}"
-    return hashlib.sha256(content.encode("utf-8")).hexdigest()[:10]
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()[:8]
 
 
 def uia_element_node_id(node: dict[str, Any], path: str, used_ids: set[str], ancestors: tuple[Any, ...] = ()) -> str:

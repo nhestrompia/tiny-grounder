@@ -37,7 +37,7 @@ def test_ref_compression_round_trip_and_parse_tolerance():
 
     canonical = "uia-40305654:r2:uia-hde10eac06d"
     compressed = compress_ref(canonical)
-    assert compressed == "r2:uia-hde10eac06d"
+    assert compressed == "r2:hde10eac06d"
     assert COMPACT_REF_RE.fullmatch(compressed)
     assert expand_ref(compressed, "uia-40305654") == canonical
     # canonical refs pass through both transforms unchanged

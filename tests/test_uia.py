@@ -504,7 +504,7 @@ def test_cached_uia_serialization_uses_bulk_properties_and_indexes_live_elements
     assert elements_by_path["0.0"] is child
     by_node = live_uia_elements_by_node_id(serialized, elements_by_path)
     child_key = next(key for key, (element, _node) in by_node.items() if element is child)
-    assert child_key.startswith("uia-h") and len(child_key.split("-")[1]) == 11
+    assert child_key.startswith("uia-h") and len(child_key.split("-")[1]) == 9
 
 
 def test_scroll_prefers_nearest_scrollable_owner_and_menu_timeout_invoke_can_be_verified(monkeypatch):
@@ -1057,11 +1057,11 @@ def test_named_empty_list_is_visible_as_element_and_empty_collection():
     state = SurfaceState("uia-test", "uia", "desktop", revision=3)
     state.page = page
     relevant = GrounderCore._relevant_collections(state, page, {"entries": [{"type": "changed", "collection": collection.id}]})
-    assert relevant[0]["ref"] == f"r3:{target.node_id}"
+    assert relevant[0]["ref"] == f"r3:{target.node_id.removeprefix('uia-')}"
 
     from grounder_tool.server.receipts import slim_collection
 
-    assert slim_collection(relevant[0])["ref"] == f"r3:{target.node_id}"
+    assert slim_collection(relevant[0])["ref"] == f"r3:{target.node_id.removeprefix('uia-')}"
 
 
 class FakeRectControl(FakeControl):
