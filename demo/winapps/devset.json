@@ -426,7 +426,7 @@
     "multi-step",
     "keyboard"
    ],
-   "goal": "LibreOffice Calc is open with a blank spreadsheet. Enter 1285 in cell A1, 473 in cell A2 and 690 in cell A3, then put the formula =SUM(A1:A3) in cell A4, and save the spreadsheet as tally-sheet.ods in the bench scratch folder.",
+   "goal": "LibreOffice Calc is open with a blank spreadsheet. Enter 1285 in cell A1, 473 in cell A2 and 690 in cell A3, then put the formula =SUM(A1:A3) in cell A4, and save the spreadsheet as C:\\tg-scratch\\winapps-state\\v2-calc-sum\\tally-sheet.ods.",
    "split": "dev",
    "held_out": false,
    "checker": "ods_contains",
@@ -471,7 +471,7 @@
     "canvas",
     "numeric input"
    ],
-   "goal": "Paint is open with a blank canvas. Resize the canvas to exactly 640 by 360 pixels using the resize dialog, then save the image as canvas-export.png in the bench scratch folder.",
+   "goal": "Paint is open with a blank canvas. Resize the canvas to exactly 640 by 360 pixels using the resize dialog, then save the image as C:\\tg-scratch\\winapps-state\\v2-paint-resize\\canvas-export.png.",
    "split": "dev",
    "held_out": false,
    "checker": "image_dimensions",

@@ -338,3 +338,49 @@ def test_strict_zero_match_settles_and_reextracts_before_stale():
     assert element.text == "Display playlist tree"
     assert node == "uia-hdeadbeef01"
     assert adapter.extract_calls >= 1
+
+
+def test_compact_receipt_survives_unchanged_sentinel_post_state():
+    """The post-state delta-slimmer replaces an unchanged controls list with the string
+    "unchanged"; iterating that string crashed compact_act_receipt with
+    'str' object has no attribute 'get' in 14-16 logs per round r47-r49."""
+    from grounder_tool.server.receipts import compact_act_receipt
+
+    data = {
+        "status": "settled",
+        "action": {"op": "click", "ref": "r1:n1"},
+        "dispatched": True,
+        "url": "uia://App",
+        "title": "App",
+        "post_state": {
+            "title": "App",
+            "controls": "unchanged",
+            "collections": [{"name": "Items", "rows": "unchanged"}],
+        },
+    }
+    out = compact_act_receipt(data, desktop=True)
+    assert out.get("status") == "settled"
+    handles = out.get("handles") or {}
+    assert not handles.get("controls")
+
+
+def test_compact_receipt_tolerates_string_rows_and_partial_entries():
+    """Desktop post_state rows pair labels with refs only when backing elements resolve; bare
+    string rows and non-dict entries must never crash compaction."""
+    from grounder_tool.server.receipts import compact_act_receipt
+
+    data = {
+        "status": "settled",
+        "action": {"op": "click", "ref": "r1:n1"},
+        "dispatched": True,
+        "url": "uia://App",
+        "title": "App",
+        "post_state": {
+            "title": "App",
+            "controls": [{"label": "Enabled", "checked": True}, "stray"],
+            "collections": [{"name": "Items", "rows": ["a.txt", {"label": "b.txt", "ref": "r1:n9"}]}],
+        },
+        "field_receipts": ["stray", {"field": "x", "ok": True}],
+    }
+    out = compact_act_receipt(data, desktop=True)
+    assert out.get("status") == "settled"

@@ -50,7 +50,7 @@ from grounder_tool.server.waits import wait_until
 # standard System.Runtime.WindowsRuntime AsTask bridge — PowerShell cannot await WinRT IAsyncOperation
 # directly. Output is one JSON document with line text and image-pixel bounding boxes.
 UIA_OCR_POWERSHELL = r"""
-param([Parameter(Mandatory=$true)][string]$Path)
+param([Parameter(Mandatory=$true)][string]$Path, [Parameter(Mandatory=$true)][string]$OutPath)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Runtime.WindowsRuntime | Out-Null
 [Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime] | Out-Null
@@ -87,7 +87,9 @@ foreach ($line in $result.Lines) {
         $lines += @{ text = $text; box = @([double]$minX, [double]$minY, [double]($maxX - $minX), [double]($maxY - $minY)) }
     }
 }
-@{ lines = $lines } | ConvertTo-Json -Depth 4 -Compress
+$json = @{ lines = @($lines) } | ConvertTo-Json -Depth 4 -Compress
+if ($null -eq $json) { $json = '{"lines":[]}' }
+[System.IO.File]::WriteAllText($OutPath, $json, (New-Object System.Text.UTF8Encoding($false)))
 """
 
 def _capture_is_uniform(png: bytes) -> bool:
@@ -134,19 +136,41 @@ def _run_winrt_ocr(png: bytes) -> dict[str, Any]:
         sfd, script_path = tempfile.mkstemp(suffix=".ps1", prefix="grounder-ocr-")
         with os.fdopen(sfd, "w", encoding="utf-8") as handle:
             handle.write(UIA_OCR_POWERSHELL)
+        ofd, json_path = tempfile.mkstemp(suffix=".json", prefix="grounder-ocr-")
+        os.close(ofd)
         try:
-            proc = subprocess.run(
-                ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script_path, "-Path", ocr_path],
-                capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=25,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise AdapterError("timeout", "the WinRT OCR helper did not finish within 25s") from exc
-        if proc.returncode != 0:
-            raise AdapterError("action_failed", f"WinRT OCR failed: {(proc.stderr or proc.stdout).strip()[:300] or proc.returncode}")
-        try:
-            return json.loads(proc.stdout)
-        except json.JSONDecodeError as exc:
-            raise AdapterError("action_failed", "the WinRT OCR helper returned malformed output") from exc
+            os.unlink(json_path)  # the helper creates it atomically; an absent file means failure
+            try:
+                proc = subprocess.run(
+                    ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script_path, "-Path", ocr_path, "-OutPath", json_path],
+                    capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=25,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise AdapterError("timeout", "the WinRT OCR helper did not finish within 25s") from exc
+            if proc.returncode != 0:
+                raise AdapterError("action_failed", f"WinRT OCR failed: {(proc.stderr or proc.stdout).strip()[:300] or proc.returncode}")
+            # The JSON travels by UTF-8 file, not stdout: PowerShell console pipes re-encode and
+            # line-wrap long output, which corrupted roughly one OCR call in six when read here.
+            try:
+                with open(json_path, "r", encoding="utf-8-sig") as handle:
+                    payload = json.loads(handle.read() or "{}")
+            except (OSError, json.JSONDecodeError) as exc:
+                raise AdapterError("action_failed", "the WinRT OCR helper returned malformed output") from exc
+            if not isinstance(payload, dict):
+                payload = {}
+            lines = payload.get("lines")
+            if isinstance(lines, dict):
+                # PowerShell serializes a one-element array as the bare element.
+                lines = [lines]
+            if not isinstance(lines, list):
+                lines = []
+            payload["lines"] = [line for line in lines if isinstance(line, dict)]
+            return payload
+        finally:
+            try:
+                os.unlink(json_path)
+            except OSError:
+                pass
     finally:
         for path in (ocr_path, script_path):
             if path is None:
@@ -1244,6 +1268,80 @@ def _paste_text_preserving_clipboard(target: Any, text: str) -> bool:
     return True
 
 
+def _focused_control_type_name() -> str:
+    """Control type of the element currently holding keyboard focus, or "" when unreadable."""
+    try:
+        from pywinauto import uia_defines
+        iuia = uia_defines.IUIA()
+        focused = iuia.iuia.GetFocusedElement()
+        if focused is None:
+            return ""
+        raw = focused.CurrentControlType
+        try:
+            return str(iuia.known_control_type_ids[int(raw)]).casefold()
+        except Exception:
+            return str(raw).casefold()
+    except Exception:
+        return ""
+
+
+_EDIT_LIKE_CONTROL_TYPES = {"edit", "document", "combobox"}
+
+
+def _control_type_name(control: Any) -> str:
+    try:
+        return str(control.element_info.control_type or "").casefold()
+    except Exception:
+        return ""
+
+
+def _send_unicode_text(text: str) -> None:
+    """Literal text through SendInput KEYEVENTF_UNICODE — no clipboard, no CTRL+V.
+
+    For non-edit targets (grids, canvases) paste semantics are wrong in both directions: CTRL+V
+    pastes clipboard objects the app interprets structurally (cell ranges, image layers), and the
+    clipboard round-trip destroys user content. Unicode key events are what keystrokes mean.
+    """
+    import ctypes
+
+    try:
+        from pywinauto import win32functions, win32structures
+    except Exception:
+        return None
+
+    KEYEVENTF_UNICODE = 0x0004
+    KEYEVENTF_KEYUP = 0x0002
+
+    def key_input(vk: int, scan: int, flags: int) -> Any:
+        ki = win32structures.KEYBDINPUT(vk, scan, flags, 0, 0)
+        inp = win32structures.INPUT(type=1)
+        inp.ki = ki
+        return inp
+
+    def emit(inp: Any) -> None:
+        inserted = win32functions.SendInput(1, ctypes.byref(inp), ctypes.sizeof(inp))
+        if inserted != 1:
+            raise AdapterError("action_failed", "SendInput refused a Unicode keyboard event")
+
+    for char in text:
+        if char in "\r\n":
+            for flag in (0, KEYEVENTF_KEYUP):
+                emit(key_input(0x0D, 0, flag))
+            time.sleep(0.02)
+            continue
+        if char == "\t":
+            for flag in (0, KEYEVENTF_KEYUP):
+                emit(key_input(0x09, 0, flag))
+            time.sleep(0.02)
+            continue
+        units = char.encode("utf-16-le")
+        for offset in range(0, len(units), 2):
+            code = int.from_bytes(units[offset:offset + 2], "little")
+            emit(key_input(0, code, KEYEVENTF_UNICODE))
+            emit(key_input(0, code, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
+        time.sleep(0.02)
+
+
 def _type_text_with_input(window: Any, control: Any | None, text: str, replace: bool, submit: bool) -> dict[str, Any]:
     """Type through the keyboard so applications observe real edit input rather than a UIA value write.
 
@@ -1266,26 +1364,42 @@ def _type_text_with_input(window: Any, control: Any | None, text: str, replace: 
                 pass
         if handle is None or foreground_window_handle() != handle:
             raise AdapterError("unavailable", "the target window did not receive foreground focus; text input is refused")
-        if replace:
+        # Edit-target awareness decides both the select-all and the delivery method. CTRL+A inside a
+        # grid or on a canvas selects all cells/objects — wiping LibreOffice sheets and resetting the
+        # active cell to A1 were measured failures — so it is only ever sent to genuine text editors,
+        # and unicode key events replace clipboard paste everywhere else.
+        if control is not None:
+            target_kind = _control_type_name(control)
+        else:
+            target_kind = _focused_control_type_name()
+        positive_edit = target_kind in _EDIT_LIKE_CONTROL_TYPES
+        # Unknown type inherits the legacy paste delivery, but CTRL+A requires a positively
+        # identified editor: an unreadable target is never proof enough to select-all.
+        edit_like = not target_kind or positive_edit
+        if positive_edit and replace:
             _send_key_sequence(target, "^a")
-        elif control is not None:
+        elif positive_edit and control is not None:
             _send_key_sequence(target, "^{END}")
         pasted = False
         if sequence:
-            # Literal text pastes atomically: per-keystroke SendInput drops or reorders characters in a
-            # measurable fraction of long typings at any pacing (the SCV-for-CSV corruption class), and
-            # every corrupted write costs the agent a verification-and-repair loop of turns. Paste is a
-            # real edit operation — dirty/save state stays truthful — and cannot dysorder characters.
-            pasted = bool(text) and _paste_text_preserving_clipboard(target, text)
-            if not pasted:
-                _send_key_sequence(target, sequence)
+            if not edit_like and text:
+                if _send_unicode_text(text) is None:
+                    _send_key_sequence(target, sequence)
+            else:
+                # Literal text pastes atomically: per-keystroke SendInput drops or reorders characters in a
+                # measurable fraction of long typings at any pacing (the SCV-for-CSV corruption class), and
+                # every corrupted write costs the agent a verification-and-repair loop of turns. Paste is a
+                # real edit operation — dirty/save state stays truthful — and cannot dysorder characters.
+                pasted = bool(text) and _paste_text_preserving_clipboard(target, text)
+                if not pasted:
+                    _send_key_sequence(target, sequence)
         if submit:
             _send_key_sequence(target, "{ENTER}")
     except AdapterError:
         raise
     except Exception as exc:
         raise AdapterError("action_failed", str(exc)) from exc
-    receipt: dict[str, Any] = {"method": "clipboard paste text" if pasted else "SendInput keyboard text"}
+    receipt: dict[str, Any] = {"method": "clipboard paste text" if pasted else ("SendInput unicode text" if sequence and not edit_like and text else "SendInput keyboard text")}
     # Typed input is otherwise blind: agents paid a verification screenshot after writes because the
     # receipt proved nothing. Reading the control back costs milliseconds and makes dropped input
     # visible in the step evidence instead of the final checker.
@@ -1443,14 +1557,33 @@ def _replace_text_in_control(window: Any, control: Any, find: str, text: str) ->
             # Plain dialog edit controls (the 7-Zip destination field and kin) expose only the Value
             # pattern, never the Text pattern. Whole-content replacement degrades cleanly to select-all
             # typing — exactly what agents hand-roll at the cost of an error turn plus a retry cycle.
+            try:
+                current = _control_text_content(control)
+            except Exception:
+                current = ""
+            if current.endswith(("\r", "\n")) and text and not text.endswith(("\r", "\n")):
+                text += "\n"
             outcome = _type_text_with_input(window, control, text, True, False)
             return {"method": "select-all keyboard replacement", "structure_mutating": False,
                     **{key: value for key, value in outcome.items() if key not in {"method", "structure_mutating"}}}
         raise AdapterError("not_actionable", "the target exposes no UIA text pattern; use find-and-replace or manual selection")
+    trailing_note: str | None = None
     if not find:
         # Whole-document rewrite: agents reach for replace_text with only the new content when the
         # intent is replacing everything, and refusing costs them a recoverable-turn detour.
         found = document
+        # A document that ends with a newline must still end with one afterwards: the final-newline
+        # byte is invisible in every readback, and its loss was the measured cause of merge-and-save
+        # checker failures. Preserve it and disclose, never silently drop it.
+        try:
+            current = _control_text_content(control)
+        except Exception:
+            current = ""
+        if current.endswith(("\r", "\n")) and text and not text.endswith(("\r", "\n")):
+            text += "\n"
+            trailing_note = "preserved trailing newline"
+        elif not current.endswith(("\r", "\n")) and text.endswith(("\r", "\n")):
+            trailing_note = "replacement adds a trailing newline the document did not have"
     else:
         found = _text_range_find(document, find)
     if found is None and "\n" in find:
@@ -1513,7 +1646,10 @@ def _replace_text_in_control(window: Any, control: Any, find: str, text: str) ->
             evidence["content_head"] = content[:200]
     except Exception:
         pass
-    return {"method": "UIA TextPattern select + SendInput replacement", "structure_mutating": False, **evidence}
+    receipt: dict[str, Any] = {"method": "UIA TextPattern select + SendInput replacement", "structure_mutating": False, **evidence}
+    if trailing_note:
+        receipt["trailing_newline"] = trailing_note
+    return receipt
 
 
 def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any], element: Element | None = None, target_control: Any | None = None, target_point: tuple[int, int] | None = None) -> dict[str, Any]:
@@ -1584,7 +1720,16 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                 raise
             except Exception:
                 pass
-        return _type_text_with_input(window, control, text, bool(action.get("replace", True)), bool(action.get("submit", False)))
+        # Refless type defaults to insert, never replace: CTRL+A against an unknown focus target is
+        # destructive on grids and canvases, so select-all only fires when replace is explicit AND the
+        # focused control is a genuine text editor (enforced inside _type_text_with_input).
+        if control is not None and "replace" not in action and ("\n" in text or "\r" in text):
+            raise AdapterError(
+                "invalid_argument",
+                "multi-line type requires an explicit replace:true or replace:false; omitting it once silently wiped whole documents — say which you mean",
+            )
+        replace = bool(action.get("replace", control is not None))
+        return _type_text_with_input(window, control, text, replace, bool(action.get("submit", False)))
 
     if op == "select":
         if control is None:
@@ -1667,7 +1812,11 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             control = _surface_document_control(window)
         if control is None:
             raise AdapterError("not_actionable", "the surface exposes no readable text control; pass an explicit ref")
-        return {"method": "UIA text read", "text": _control_text_content(control), "structure_mutating": False}
+        content = _control_text_content(control)
+        # Trailing-newline state decides whether save-and-diff checkers pass; a bare text blob hides
+        # it, and merge-then-save tasks were failing on exactly that invisible difference.
+        return {"method": "UIA text read", "text": content, "structure_mutating": False,
+                "ends_with_newline": content.endswith(("\n", "\r")), "line_count": len(content.splitlines())}
 
     if op == "replace_text":
         if control is None:
@@ -2950,15 +3099,47 @@ class UIAutomationAdapter(DesktopAdapter):
 
         return min((str(item) for item in candidates), key=sort_key)
 
+    @staticmethod
+    def _surface_handle_alive(surface: str) -> bool:
+        """IsWindow probe for a surface id's HWND. Unverifiable off-Windows reads as alive so
+        nothing evicts blindly where the probe cannot run."""
+        try:
+            handle = int(str(surface).removeprefix("uia-"))
+        except Exception:
+            return True
+        try:
+            import win32gui
+        except Exception:
+            return True
+        try:
+            return bool(win32gui.IsWindow(handle))
+        except Exception:
+            return True
+
     def _mapped_replacement(self, surface: str) -> str | None:
+        """Follow the replacement chain, evicting pins whose target HWND is dead.
+
+        Frame-to-core UWP pins are written on every scan while the pair lives but were never
+        removed: after the app closed, the stale pin resolved bare snapshots and opens onto a dead
+        surface — the measured calc cold-start failure. A dead target that itself remaps onward
+        keeps the chain (the rebind case); a dead end evicts the pin entirely.
+        """
         mapping = self._replacement_store()
         target = str(surface)
         seen = {target}
         while target in mapping:
-            target = mapping[target]
-            if target in seen:
+            nxt = mapping[target]
+            if nxt in seen:
+                mapping.pop(target, None)
                 return None
-            seen.add(target)
+            seen.add(nxt)
+            if not self._surface_handle_alive(nxt):
+                mapping.pop(target, None)
+                if nxt in mapping:
+                    target = nxt
+                    continue
+                return None
+            target = nxt
         return target if target != surface else None
 
     def replacement_for(self, surface: str) -> str | None:

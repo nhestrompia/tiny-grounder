@@ -243,7 +243,7 @@ def compact_act_receipt(data: dict[str, Any], desktop: bool = False) -> dict[str
         "collections": [item for item in (slim_collection(collection) for collection in data.get("collections", [])[:3]) if item],
         "detail": "compact",
     }
-    for key in ("interpreted_as", "resolution", "form", "selected", "missing", "clipboard", "surface_switch", "no_progress", "confirmed"):
+    for key in ("interpreted_as", "resolution", "form", "selected", "missing", "clipboard", "surface_switch", "no_progress", "confirmed", "ends_with_newline", "line_count", "trailing_newline"):
         if data.get(key) not in (None, "", [], {}):
             out[key] = data[key]
     if data.get("text") is not None:
@@ -264,20 +264,26 @@ def compact_act_receipt(data: dict[str, Any], desktop: bool = False) -> dict[str
         out["field_receipts"] = [
             {key: item.get(key) for key in ("field", "ok", "value", "error") if item.get(key) not in (None, "", {}, [])}
             for item in data["field_receipts"][:4]
+            if isinstance(item, dict)
         ]
     post = data.get("post_state") or {}
     if post:
-        reported = {str(item.get("handle") or item.get("id")) for item in data.get("collections", [])[:3]}
+        reported = {str(item.get("handle") or item.get("id")) for item in data.get("collections", [])[:3] if isinstance(item, dict)}
+        post_controls = post.get("controls")
+        if not isinstance(post_controls, list):
+            # The post-state delta-slimmer replaces an unchanged control list with the string
+            # "unchanged"; a non-list sentinel means nothing new to report, not rows to iterate.
+            post_controls = []
         if desktop:
             # Form controls already carry ref+label+value; repeating them in handles.controls is pure resubmission cost.
             form_refs = {str(item.get("ref")) for item in data.get("form") or [] if isinstance(item, dict)}
-            controls = [item for item in post.get("controls", []) if str(item.get("ref")) not in form_refs][:4]
+            controls = [item for item in post_controls if isinstance(item, dict) and str(item.get("ref")) not in form_refs][:4]
         else:
-            controls = post.get("controls", [])[:4]
+            controls = [item for item in post_controls if isinstance(item, dict)][:4]
         out["handles"] = _drop_empty({
             "collections": [
                 slimmed for item in post.get("collections", [])
-                if str(item.get("handle") or item.get("id")) not in reported
+                if isinstance(item, dict) and str(item.get("handle") or item.get("id")) not in reported
                 for slimmed in [slim_collection(item)]
                 if slimmed
             ][:3],

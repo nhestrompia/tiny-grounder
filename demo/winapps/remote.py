@@ -377,10 +377,11 @@ def reset_application_state(task: dict[str, Any]) -> None:
         pass
     elif checker == "uia_window_text" and str(task.get("launch_app", "")) == "taskmgr":
         run_hidden(["reg.exe", "delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\TaskManager", "/f"])
-    elif checker == "ods_contains":
+    elif checker in {"ods_contains", "odt_contains"}:
         # soffice.bin is force-killed between attempts, which leaves crash-recovery data behind; the
         # next launch then opens a Document Recovery dialog instead of the spreadsheet, and no arm
-        # can reach the document. The VM is disposable, so the whole user profile is reset.
+        # can reach the document. The VM is disposable, so the whole user profile is reset. Writer
+        # (odt_contains) dies the same death and needs the same wipe.
         remove_tree_or_file(Path(os.environ.get("APPDATA", "")) / "LibreOffice")
 
 
@@ -588,6 +589,15 @@ def prepare_task(task: dict[str, Any]) -> dict[str, Any]:
                     winreg.DeleteKey(winreg.HKEY_CURRENT_USER, str(task["reg_path"]))
                 except OSError:
                     pass
+                # Failed attempts leave the vendor root behind with partial or wrong subkeys, and
+                # agents that navigated the tree incorrectly create same-named keys directly under
+                # HKCU; both confuse later attempts (an apparently pre-existing target tree). Clean
+                # the whole vendor root in both places — winreg.DeleteKey cannot recurse, reg.exe can.
+                parts = [seg for seg in str(task.get("reg_path", "")).split("\\") if seg]
+                if len(parts) > 1 and parts[0].casefold() == "software":
+                    vendor = parts[1]
+                    run_hidden(["reg.exe", "delete", f"HKCU\\Software\\{vendor}", "/f"], timeout=8)
+                    run_hidden(["reg.exe", "delete", f"HKCU\\{vendor}", "/f"], timeout=8)
             launch_executable(REGEDIT_EXE)
             if wait_window(r"Registry Editor", 15) is None:
                 return emit(False, "Registry Editor window did not appear")

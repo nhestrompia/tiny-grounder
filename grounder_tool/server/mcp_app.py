@@ -64,7 +64,8 @@ WINDOWS_DESKTOP_INSTRUCTIONS = (
     "Multi-select files: select_files with the file names selects them all in one op. "
     "new_folder creates and names a folder in one composite op — never build it from keystrokes. "
     "In file save/open dialogs type the path straight into the filename field — subpaths like outgoing\\final\\name.txt or a full path — and submit; never navigate folder trees level by level. "
-    "read_text and replace_text are act ops, not tools: read_text reads editor content, replace_text rewrites exact text incl. line breaks. "
+    "read_text and replace_text are act ops, not tools: read_text reads editor content and reports ends_with_newline/line_count — a saved text file must keep its final newline; replace_text rewrites exact text incl. line breaks. "
+    "Multi-line type on a ref requires explicit replace:true (overwrite) or replace:false (insert); omitting it is an error, never a silent wipe. "
     "For counts/aggregates use read_rows aggregate or SELECT, never full row reads. "
     "Finish with the done tool using result={\"answered\": value} or {\"completed\": true}; tags blocked, not_found."
 )

@@ -1424,3 +1424,119 @@ def test_lazy_uia_serialization_node_budget_stops_expansion(monkeypatch):
     assert meta["nodes"] <= 7
     assert meta["truncated"] >= 1
     assert len(node["children"]) < 20
+
+
+def test_uia_refless_type_never_selects_all_on_non_edit_focus(monkeypatch):
+    """CTRL+A inside a grid or on a canvas selects all cells/objects — the measured wipe of
+    LibreOffice sheets and reset of the active cell to A1. Even with explicit replace:true a
+    non-editor focus target must never see select-all, and delivery must avoid clipboard paste."""
+    monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
+    monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
+    monkeypatch.setattr("grounder_tool.server.uia._focused_control_type_name", lambda: "pane")
+    from grounder_tool.server.uia import perform_uia_action
+
+    log = []
+    perform_uia_action(FakeWindow(log), None, {"op": "type", "text": "42", "replace": True})
+    keys = [entry[1] for entry in log if entry[0] == "window type_keys"]
+    assert "^a" not in keys, keys
+    assert "^v" not in keys, keys
+
+
+def test_uia_refless_type_selects_all_only_on_explicit_edit_focus(monkeypatch):
+    monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
+    monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
+    monkeypatch.setattr("grounder_tool.server.uia._focused_control_type_name", lambda: "edit")
+    monkeypatch.setattr("grounder_tool.server.uia._write_clipboard_text", lambda text: False)
+    from grounder_tool.server.uia import perform_uia_action
+
+    log = []
+    perform_uia_action(FakeWindow(log), None, {"op": "type", "text": "42", "replace": True})
+    keys = [entry[1] for entry in log if entry[0] == "window type_keys"]
+    assert "^a" in keys, keys
+
+    log = []
+    perform_uia_action(FakeWindow(log), None, {"op": "type", "text": "42"})
+    keys = [entry[1] for entry in log if entry[0] == "window type_keys"]
+    assert "^a" not in keys, keys
+
+
+def test_uia_dead_corewindow_pin_is_evicted(monkeypatch):
+    """UWP frame->core pins were never evicted: after the app closed, bare snapshots resolved to a
+    dead surface (measured calc cold-start failure). A dead chain end must drop the pin."""
+    import grounder_tool.server.uia as server_uia
+
+    adapter = object.__new__(server_uia.UIAutomationAdapter)
+    adapter._surface_replacements = {"uia-101": "uia-202"}
+    monkeypatch.setattr(server_uia.UIAutomationAdapter, "_surface_handle_alive", staticmethod(lambda surface: surface != "uia-202"))
+    assert adapter.replacement_for("uia-101") is None
+    assert "uia-101" not in adapter._surface_replacements
+
+
+def test_uia_rebind_chain_survives_through_dead_intermediate(monkeypatch):
+    """A dead intermediate that itself remaps onward keeps the chain: frame -> dead core -> live
+    rebind must resolve to the live end, not drop the pin entirely."""
+    import grounder_tool.server.uia as server_uia
+
+    adapter = object.__new__(server_uia.UIAutomationAdapter)
+    adapter._surface_replacements = {"uia-101": "uia-202", "uia-202": "uia-303"}
+    monkeypatch.setattr(server_uia.UIAutomationAdapter, "_surface_handle_alive", staticmethod(lambda surface: surface != "uia-202"))
+    assert adapter.replacement_for("uia-101") == "uia-303"
+
+
+def test_uia_live_corewindow_pin_is_kept(monkeypatch):
+    import grounder_tool.server.uia as server_uia
+
+    adapter = object.__new__(server_uia.UIAutomationAdapter)
+    adapter._surface_replacements = {"uia-101": "uia-202"}
+    monkeypatch.setattr(server_uia.UIAutomationAdapter, "_surface_handle_alive", staticmethod(lambda surface: True))
+    assert adapter.replacement_for("uia-101") == "uia-202"
+
+
+def test_uia_multiline_type_without_explicit_replace_is_refused():
+    """A ref'd multi-line type with replace omitted once wiped whole documents silently; it must
+    fail loudly instead so the agent says which it means."""
+    import grounder_tool.server.uia as server_uia
+    from grounder_tool.server.adapter import AdapterError
+
+    log = []
+    try:
+        server_uia.perform_uia_action(FakeWindow(log), object(), {"op": "type", "text": "line one\nline two"})
+    except AdapterError as exc:
+        assert exc.code == "invalid_argument"
+        assert "replace" in exc.detail
+    else:
+        raise AssertionError("multi-line type without explicit replace must be refused")
+
+
+
+
+class _EditInfo:
+    control_type = "Edit"
+
+
+class FakeEditControl(FakeControl):
+    element_info = _EditInfo()
+
+def test_uia_singleline_type_keeps_legacy_replace_default(monkeypatch):
+    """Single-line form filling is unchanged: ref'd type defaults to replace with select-all."""
+    monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
+    monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
+    monkeypatch.setattr("grounder_tool.server.uia._write_clipboard_text", lambda text: False)
+    import grounder_tool.server.uia as server_uia
+
+    log = []
+    server_uia.perform_uia_action(FakeWindow(log), FakeEditControl(log), {"op": "type", "text": "abc"})
+    keys = [entry[1] for entry in log if entry[0] == "type_keys"]
+    assert "^a" in keys, keys
+
+
+def test_uia_multiline_type_with_explicit_replace_passes(monkeypatch):
+    monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
+    monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
+    monkeypatch.setattr("grounder_tool.server.uia._write_clipboard_text", lambda text: False)
+    import grounder_tool.server.uia as server_uia
+
+    log = []
+    server_uia.perform_uia_action(FakeWindow(log), FakeEditControl(log), {"op": "type", "text": "one\ntwo", "replace": True})
+    keys = [entry[1] for entry in log if entry[0] == "type_keys"]
+    assert "^a" in keys, keys

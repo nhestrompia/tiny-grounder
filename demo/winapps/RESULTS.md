@@ -811,3 +811,11 @@ r39 compressed refs in receipts (canonical surface id + compressed `u…:rN:h…
 ## services-startup-type checker fix and rescore (round 23)
 
 The round-10 owner decision — accept either "Manual" or "Manual (Trigger Start)" because Windows genuinely shows different strings for the same state in the list column vs the properties dialog — was never implemented in `check_answer_value`; the checker stayed strict-equality against the decorated form while the goal wording names the properties view. Every arm in dev-r43-full and dev-r28-merge-3x3 answered "Manual" truthfully and failed. Fixed in round 23; rescored symmetrically from recorded answers: tiny r43 33/42 → 35/42, windows-mcp r28 30/37 → 31/37, cua 29/36 → 30/36. No competitive conclusion changes; the pass rates are now truthful.
+
+## Dev-set defects fixed in Round A (arm-neutral; old competitor cells for the two tasks void)
+
+Three defects in the dev set itself, confirmed by read-only log review:
+
+1. **v2-libreoffice-calc-sum and v2-paint-resize-canvas never stated the save path.** The goals said "in the bench scratch folder", a path no agent can know (the scratch root `C:\tg-scratch\winapps-state` is harness-internal); the v7 tasks state full paths explicitly. Both goals now name the exact target file (`...\v2-calc-sum\tally-sheet.ods`, `...\v2-paint-resize\canvas-export.png`). Because the task definitions changed, all pre-fix competitor cells for these two tasks are void; round-to-round tallies are reported both with and without them until the 3-arm confirmation reruns every arm.
+2. **remote.py wiped the LibreOffice profile only for ods_contains.** soffice.bin is force-killed between attempts for Writer tasks too, and the same crash-recovery dialog blocked odt_contains launches; the wipe now covers both.
+3. **regedit prepare left stray keys.** Failed attempts left the vendor root (`HKCU\Software\<Vendor>`) populated with partial or wrong subkeys, and tree-navigation mistakes created same-named keys directly under `HKCU`; later attempts then faced a seemingly pre-existing target tree. Prepare now deletes the whole vendor root in both locations.
