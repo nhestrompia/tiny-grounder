@@ -1,7 +1,8 @@
 # tiny-grounder
 
-A fast, low-cost MCP server that lets AI agents use a web browser. It works with Claude Code, Codex, Cursor and any other
-MCP client, and runs on your machine with no extra account, API key or telemetry.
+A fast, low-cost MCP server that lets AI agents use a web browser. It can also control native macOS or Windows apps after
+explicit opt-in. It works with Claude Code, Codex, Cursor and any other MCP client, and runs on your machine with no extra
+account, API key or telemetry.
 
 Your agent decides what to do, and `tiny-grounder` does it in Chromium: opening pages, clicking, filling in forms and
 reading data. Instead of sending the agent the whole page, it returns a short list of what's there. It can also filter
@@ -23,13 +24,39 @@ Windows:
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
 ```
 
-**2. Add `tiny-grounder` to your agent.**
+**2. Choose web only or web plus native desktop control.**
+
+Run the setup helper:
+
+```bash
+uvx tiny-grounder@latest setup
+```
+
+It asks before enabling native app control. Pressing Enter or answering no keeps the safe default: web only. Answering yes is explicit consent to let the agent read, click and type in real desktop apps. On macOS the helper then makes a read-only Accessibility permission check; on Windows it checks that UI Automation is available. It does not open apps, windows or browser tabs, and it prints the exact MCP command for your machine.
+
+The choices are:
+
+| Choice | MCP command | When to use it |
+| --- | --- | --- |
+| Web only (default) | `uvx tiny-grounder@latest` | Normal use. Chromium is installed automatically when needed. |
+| Web + desktop | `uvx tiny-grounder@latest --desktop` | Only after consenting in setup. Chromium is still installed automatically. |
+| Web + Windows desktop | `uvx --from "tiny-grounder[windows]" tiny-grounder --desktop` | Windows only; includes the UIA dependency. |
+| Desktop only | `uvx tiny-grounder@latest --desktop-only` | Advanced/benchmark use. This is the one mode that never installs or starts Chromium. |
+
+macOS desktop support is still a preview and uses the Swift `axdump` helper. If setup says the helper is missing, run the
+exact build command it prints. In a source checkout the equivalent is `cd grounder/extract/macos && swift build -c release`.
+Then grant Accessibility to the terminal app that runs your agent. Grant Screen Recording too if you want desktop screenshots
+or OCR. Windows desktop support is experimental.
+
+**3. Add `tiny-grounder` to your agent** with the command printed by setup. For the default web-only choice, the snippets are:
 
 ### Claude Code
 
 ```bash
 claude mcp add --scope user grounder -- uvx tiny-grounder@latest
 ```
+
+For consented web+desktop use, add `--desktop` after `tiny-grounder@latest` (or use the exact Windows `uvx --from` command printed by setup).
 
 ### Codex
 
@@ -50,7 +77,9 @@ codex mcp add grounder -- uvx tiny-grounder@latest
 }
 ```
 
-**3. Restart your agent and try it:** "Use grounder to open news.ycombinator.com and list the top five stories."
+For web+desktop, append `"--desktop"` to `args`; on Windows use the `uvx --from` form printed by setup.
+
+**4. Restart your agent and try it:** "Use grounder to open news.ycombinator.com and list the top five stories."
 
 The first page can take up to a minute while Chromium (Playwright's build, not Google Chrome) downloads. This happens
 once.
@@ -68,6 +97,15 @@ arguments.
 - **Linux says system libraries are missing:** `sudo uvx playwright install-deps chromium`.
 
 </details>
+
+## Platform surfaces
+
+Web and desktop surfaces are deliberately separate:
+
+- **Web:** `open` accepts URLs and visible page paths; `view` sort/filter state, linked-row reads and the JavaScript `run` tool are web-only. Web refs look like `web-1:r2:n5`.
+- **macOS desktop:** `open` accepts exact application, window and menu targets, never URLs. Refs look like `ax-<app>:r<revision>:<node>`; shortcuts use `CMD`. macOS exposes AX-specific `context_menu`, `adjust` and OCR where available.
+- **Windows desktop:** refs look like `uia-h<handle>:r<revision>:<node>`; shortcuts use `CTRL`/`ALT`, not `CMD`. UIA currently has no OCR, `context_menu`, `adjust` or combo-box `select_option`; use `select` for SelectionItem controls.
+- **Modes:** web-only sessions hide desktop guidance. Desktop-only sessions hide `run`, web `view` state and web linked-row arguments. Combined web+desktop sessions label those arguments web-only and include one short routing section plus separate web and desktop instructions.
 
 ## Tool reference
 
@@ -95,7 +133,7 @@ Pass `{"clear": true}` to clear the context.
 
 ### `open`
 
-Open a URL or navigate visible UI paths. Destination paths use `A > B`; optional view state can request sort or filters.
+On web surfaces, open a URL or navigate visible UI paths. Destination paths use `A > B`; optional view state can request sort or filters and is web-only. On desktop surfaces, open an exact native application, window or menu target; URLs are refused there.
 
 ```json
 {"destination": "Beauty & Personal Care > Skin Care", "view": {"sort": {"field": "Price", "direction": "desc"}}}
@@ -190,7 +228,9 @@ User-facing defaults are intentionally conservative and low-cost:
 | `--allow-origins` | empty | Optional comma-separated web origins scope; empty allows every enabled http(s) origin. |
 | `--no-redact-passwords` | off | Disables exact-value redaction for secrets typed through the server. DOM password values are never extracted. |
 | `--storage-state <json>` | unset | Loads a Playwright storage state into the browser context. |
-| `--no-desktop` | off | Exposes only web surfaces. |
+| `--desktop` | off | Explicit consent: exposes native AX/UIA desktop control alongside web. |
+| `--desktop-only` | off | Exposes only native desktop surfaces; never installs or starts Chromium. |
+| `--no-desktop` | off | Explicitly keeps the default web-only surface set. |
 | `--headed` | off | Shows the Chromium window. |
 | `--settle-ms` | `150` | Maximum post-navigation/input DOM-quiescence budget; quiet pages return sooner. Input-started fetch/XHR completion uses a separate 2 s network cap. |
 | `--run-timeout-seconds` | `100` | Wall-clock cap for one `run` script. |
@@ -200,7 +240,7 @@ Benchmark-only flags such as `--start-url`, `--goal`, `--check`, `--task-id`, `-
 ## Platform support
 
 - Web/Chromium: supported on macOS, Linux and Windows.
-- macOS accessibility surfaces: preview, including scoped window capture, OCR and policy-gated coordinate input.
+- macOS accessibility surfaces: preview, including scoped window capture, OCR and policy-gated coordinate input. Requires the `axdump` helper build and Accessibility permission; Screen Recording is also required for capture/OCR.
 - Windows UI Automation surfaces: experimental; requires the `windows` extra on Windows. Capture and coordinate input are implemented but so far exercised only through fakes, not on a live Windows VM.
 
 ## Security model

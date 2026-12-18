@@ -807,6 +807,10 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["install-browser"]:
         return install_browser()
+    if argv[:1] == ["setup"]:
+        from grounder_tool.server.onboarding import setup_main
+
+        return setup_main(argv[1:])
     args = parse_args(argv)
     logging.basicConfig(level=logging.INFO)
     schemes = tuple(part.strip() for part in args.allow_schemes.split(",") if part.strip()) or ("http", "https")
