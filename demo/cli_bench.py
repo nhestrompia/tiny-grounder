@@ -584,7 +584,7 @@ def run_path(out: Path, rid: str) -> Path:
 
 
 def run_devin(agent: Agent, prompt: str, argv: list[str], workdir: Path, timeout: int, log: Path):
-    export = log.with_name(log.name.removesuffix(".server.jsonl") + ".agent.atif.json").resolve()
+    export = log.with_name(log.name.removesuffix(".server.jsonl") + ".agent.atif").resolve()
     env = dict(os.environ)
     binary = find_devin(Path(env["HOME"]))
     cwd, config, clean_env = prepare_devin(workdir, SERVER_NAME, argv, REPO, env)
@@ -593,7 +593,7 @@ def run_devin(agent: Agent, prompt: str, argv: list[str], workdir: Path, timeout
     stdout, stderr, code, timed_out = run_agent(command, cwd, timeout, clean_env, log)
     parsed = parse_devin(export.read_text(encoding="utf-8") if export.is_file() else "", SERVER_NAME, agent.model)
     parsed["cost_usd"] = devin_cost(parsed, model_prices(str(binary)).get(agent.model))
-    (export.parent / export.name.replace(".atif.json", ".stderr")).write_text(stderr, encoding="utf-8")
+    (export.parent / export.name.replace(".atif", ".stderr")).write_text(stderr, encoding="utf-8")
     return stdout, stderr, code, timed_out, parsed
 
 

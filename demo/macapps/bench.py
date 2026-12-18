@@ -21,9 +21,10 @@ import time
 import shlex
 from typing import Any
 
-from demo.cli_bench import Agent, FOREIGN_NOTE, claude_command, foreign, new_launch_id, parse_agent, parse_claude, read_server_log, run_agent, server_ready_at, slug
+from demo.cli_bench import AGENT_BACKENDS, Agent, agent_specs, FOREIGN_NOTE, claude_command, foreign, new_launch_id, parse_agent, parse_claude, read_server_log, run_agent, server_ready_at, slug
 from demo.macapps.model import interleave, load_tasks, selectable_tasks
 from demo.macapps.tools import DEFAULT_ARMS, install_table, tool_spec
+from tools.devin_agent import devin_command, devin_cost, find_devin, model_prices, parse_devin, prepare_devin
 from demo.macapps.vm import VMConfig, deploy, gui_session_ready, keep_awake, remote_helper_command, remote_json, run_vm, VMSSH
 
 REPO = Path(__file__).resolve().parents[2]
@@ -71,6 +72,20 @@ def proxy_command(arm: str, task: Any, server_log: Path, vm: VMConfig) -> list[s
     for tool_name, keys in spec.argument_denies:
         argv += ["--deny-args", tool_name + ":" + ",".join(keys)]
     return argv + ["--", *child]
+
+
+def run_devin_arm(agent: Agent, prompt: str, server: dict[str, Any], workdir: Path, timeout: int, server_log: Path):
+    """One Devin print-mode attempt with only the `ui` MCP server (same launch as the claude backend)."""
+    export = server_log.with_name(server_log.name.removesuffix(".server.jsonl") + ".agent.atif")
+    env = dict(os.environ)
+    binary = find_devin(Path(env["HOME"]))
+    argv = [server["command"], *server["args"]]
+    cwd, config, clean_env = prepare_devin(workdir, "ui", argv, REPO, env, server_env=server["env"])
+    cmd = devin_command(binary, agent.model, config, export, prompt)
+    stdout, stderr, code, timed_out = run_agent(cmd, cwd, timeout, clean_env, server_log)
+    parsed = parse_devin(export.read_text(encoding="utf-8") if export.is_file() else "", "ui", agent.model)
+    parsed["cost_usd"] = devin_cost(parsed, model_prices(str(binary)).get(agent.model))
+    return stdout, stderr, code, timed_out, parsed
 
 
 def run_record_path(out: Path, rid: str) -> Path:
@@ -152,14 +167,18 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
     started = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="macapps-bench-") as tmp:
         workdir = Path(tmp)
-        cfg = workdir.parent / f"{workdir.name}.mcp.json"
-        cfg.write_text(json.dumps(mcp_config(argv, vm)), encoding="utf-8")
-        if agent.kind != "claude":
-            raise ValueError("the macOS app benchmark currently supports only claude:<model>")
-        cmd = claude_command(agent, prompt, cfg)
-        stdout, stderr, code, timed_out = run_agent(cmd, workdir, timeout, env, server_log)
-        parsed = parse_claude(stdout)
-        cfg.unlink(missing_ok=True)
+        if agent.kind == "devin":
+            stdout, stderr, code, timed_out, parsed = run_devin_arm(agent, prompt, mcp_config(argv, vm)["mcpServers"]["ui"],
+                                                                    workdir, timeout, server_log)
+        elif agent.kind == "claude":
+            cfg = workdir.parent / f"{workdir.name}.mcp.json"
+            cfg.write_text(json.dumps(mcp_config(argv, vm)), encoding="utf-8")
+            cmd = claude_command(agent, prompt, cfg)
+            stdout, stderr, code, timed_out = run_agent(cmd, workdir, timeout, env, server_log)
+            parsed = parse_claude(stdout)
+            cfg.unlink(missing_ok=True)
+        else:
+            raise ValueError("the macOS app benchmark supports claude:<model> and devin:<model>")
     wall = time.perf_counter() - started
     (logs / f"{launch_id}.agent.jsonl").write_text(stdout, encoding="utf-8")
     (logs / f"{launch_id}.agent.stderr").write_text(stderr, encoding="utf-8")
@@ -190,6 +209,7 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
     )
     record = {
         "run_id": rid, "launch_id": launch_id, "agent": agent.name, "agent_kind": agent.kind, "model": agent.model,
+        "agent_model": agent.model,
         "arm": arm, "task_id": task.id, "repeat": repeat, "split": task.split, "held_out": task.held_out,
         "valid": True, "success": success, "checker_ok": checker_ok, "checker_message": checker_message,
         "checker_details": checked.get("details", {}), "done_called": bool(summary.get("done_called")),
@@ -232,7 +252,9 @@ def select_tasks(all_tasks: list[Any], requested: list[str] | None, include_unav
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", required=True)
-    parser.add_argument("--agent", default="claude:claude-haiku-5-5")
+    parser.add_argument("--agent", default=None, help="claude:<model> or devin:<model> (default claude:claude-haiku-5-5)")
+    parser.add_argument("--agent-backend", choices=AGENT_BACKENDS, help="with --agent-model: same as --agent <backend>:<model>")
+    parser.add_argument("--agent-model", help="model uid for --agent-backend")
     parser.add_argument("--tools", nargs="+", choices=DEFAULT_ARMS, default=["tiny-grounder"])
     parser.add_argument("--tasks", nargs="+")
     parser.add_argument("--split", choices=["all", "dev", "held-out"], default="all", help="restrict tasks selected implicitly or by --tasks to one benchmark split")
@@ -264,7 +286,9 @@ def main(argv: list[str] | None = None) -> int:
         tasks = [task for task in tasks if task.held_out == want_held]
     if not tasks:
         raise ValueError("no tasks selected")
-    agent = parse_agent(args.agent)
+    if not (args.agent or args.agent_model):
+        args.agent = "claude:claude-haiku-5-5"
+    agent = parse_agent(agent_specs([args.agent] if args.agent else None, args.agent_backend, args.agent_model)[0])
     vm = VMConfig.from_env_or_args(args.vm_host, args.vm_key, args.vm_known_hosts, args.vm_user)
     out = Path(args.out)
     (out / LOGS_DIR).mkdir(parents=True, exist_ok=True)

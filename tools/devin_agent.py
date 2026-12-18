@@ -80,6 +80,7 @@ def devin_config(server: str, gate: Path | None = None) -> dict[str, Any]:
 
 def prepare_devin(
     attempt_dir: Path, server: str, argv: list[str], repo: Path, env: dict[str, str],
+    server_env: dict[str, str] | None = None,
 ) -> tuple[Path, Path, dict[str, str]]:
     cwd = attempt_dir / "workspace"
     home = attempt_dir / "home"
@@ -103,7 +104,7 @@ def prepare_devin(
     gate = config / "tool_gate.py"
     gate.write_text(GATE_SCRIPT, encoding="utf-8")
     config_path.write_text(json.dumps(devin_config(server, gate)), encoding="utf-8")
-    mcp = {server: {"command": argv[0], "args": argv[1:], "env": {"PYTHONPATH": str(repo)}}}
+    mcp = {server: {"command": argv[0], "args": argv[1:], "env": server_env or {"PYTHONPATH": str(repo)}}}
     (config / "mcp_config.json").write_text(json.dumps({"mcpServers": mcp}), encoding="utf-8")
     browser_cache = source_home / ("Library/Caches" if sys.platform == "darwin" else ".cache") / "ms-playwright"
     clean = {key: env[key] for key in ("PATH", "TMPDIR", "LANG", "LC_ALL", "WINDSURF_API_KEY") if key in env}
