@@ -8,7 +8,6 @@ Example:
 from __future__ import annotations
 
 import argparse
-import copy
 import glob
 import json
 import sys
@@ -19,6 +18,7 @@ from typing import Any, Iterable
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from grounder_tool.server.mcp_app import WINDOWS_DESKTOP_ACTION_DESCRIPTION  # noqa: E402
 from grounder_tool.server.uia_serialization import compact_uia_envelope  # noqa: E402
 
 
@@ -71,27 +71,11 @@ def measure(paths: list[Path]) -> dict[str, dict[str, int]]:
     totals: dict[str, dict[str, int]] = defaultdict(
         lambda: {"calls": 0, "before_bytes": 0, "after_bytes": 0, "controls_before": 0, "controls_after": 0}
     )
-    prior_post: dict[tuple[Path, str], dict[str, Any]] = {}
     for path, text, envelope in _tool_results(paths):
         kind = str(envelope["kind"])
         before_count = _control_count(envelope.get("data"))
         before_refs = _control_refs(envelope.get("data"))
         compacted = compact_uia_envelope(envelope)
-        if envelope.get("kind") == "act" and str(envelope.get("surface") or "").startswith("uia-"):
-            original_data = envelope.get("data") if isinstance(envelope.get("data"), dict) else {}
-            original_post = original_data.get("post_state")
-            key = (path, str(envelope.get("surface") or ""))
-            if isinstance(original_post, dict):
-                previous = prior_post.get(key)
-                compact_data = compacted.get("data") or {}
-                compact_post = compact_data.get("post_state")
-                if previous is not None and isinstance(compact_post, dict):
-                    compact_post = dict(compact_post)
-                    for field in ("title", "focused"):
-                        if field in original_post and original_post.get(field) == previous.get(field):
-                            compact_post.pop(field, None)
-                    compact_data["post_state"] = compact_post
-                prior_post[key] = copy.deepcopy(original_post)
         after_count = _control_count(compacted.get("data"))
         if before_count != after_count:
             raise AssertionError(f"{kind} changed control count: {before_count} -> {after_count}")
@@ -150,6 +134,8 @@ def image_payload_bytes(paths: list[Path]) -> dict[str, dict[str, int]]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("logs", nargs="+", help="full agent.jsonl transcript paths or shell-expanded globs")
+    parser.add_argument("--prefix-baseline-chars", type=int, default=1142)
+    parser.add_argument("--median-turns", type=int, default=14)
     args = parser.parse_args()
     paths = [Path(match) for pattern in args.logs for match in (glob.glob(pattern) or [pattern])]
     result = measure(paths)
@@ -168,6 +154,24 @@ def main() -> int:
     saved = total["before_bytes"] - total["after_bytes"]
     pct = 100 * saved / total["before_bytes"] if total["before_bytes"] else 0.0
     print(f"text_total {total['calls']} {total['before_bytes']} {total['after_bytes']} {saved} {pct:.2f}% {total['controls_before']} {total['controls_after']}")
+    print("per_task task text_before_bytes text_after_bytes saved_bytes")
+    task_saved = []
+    for path in paths:
+        task_result = measure([path])
+        before = sum(row["before_bytes"] for row in task_result.values())
+        after = sum(row["after_bytes"] for row in task_result.values())
+        task_name = path.stem.split("__tiny-grounder__")[-1].split("__", 1)[0]
+        task_saved.append(before - after)
+        print(f"task {task_name} {before} {after} {before - after}")
+    average_saved = sum(task_saved) / len(task_saved) if task_saved else 0.0
+    prefix_chars = len(WINDOWS_DESKTOP_ACTION_DESCRIPTION)
+    prefix_added = prefix_chars - args.prefix_baseline_chars
+    prefix_overhead = prefix_added * args.median_turns
+    print(
+        f"prefix baseline_chars={args.prefix_baseline_chars} after_chars={prefix_chars} added_chars={prefix_added} "
+        f"median_turns={args.median_turns} added_chars_x_turns={prefix_overhead} "
+        f"avg_text_saved_per_task={average_saved:.1f} net_avg_saved_per_task={average_saved - prefix_overhead:.1f}"
+    )
     images = image_payload_bytes(paths)
     image_total = sum(row["bytes"] for row in images.values())
     for tool, row in sorted(images.items()):

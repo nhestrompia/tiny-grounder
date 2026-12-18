@@ -1618,7 +1618,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             return f"{row.get('label') or ''}|{tail}"
         return str(row)
 
-    def _slim_post_state_deltas(self, surface_id: str, post: dict[str, Any], *, uia: bool = False) -> dict[str, Any]:
+    def _slim_post_state_deltas(self, surface_id: str, post: dict[str, Any]) -> dict[str, Any]:
         """Drop collection rows and control entries byte-identical to the previous emission's.
 
         Focus and selection shift on nearly every act, so whole-blob dedupe almost never fires on
@@ -1631,10 +1631,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             self._last_post_state_obj = {}
         prev = self._last_post_state_obj.get(surface_id)
         if prev is not None:
-            if uia:
-                for key in ("title", "focused"):
-                    if key in post and post.get(key) == prev.get(key):
-                        post.pop(key, None)
             prev_cols = {col.get("name"): col for col in prev.get("collections") or [] if isinstance(col, dict)}
             for col in post.get("collections") or []:
                 if not isinstance(col, dict):
@@ -1665,7 +1661,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if not hasattr(self, "_last_post_state_blob"):
             self._last_post_state_blob = {}
         baseline = _copy.deepcopy(post)
-        post = self._slim_post_state_deltas(state.id, post, uia=state.adapter == "uia")
+        post = self._slim_post_state_deltas(state.id, post)
         blob = json.dumps(post, sort_keys=True, separators=(",", ":"), default=str)
         if self._last_post_state_blob.get(state.id) == blob:
             return {"unchanged": "same as previous receipt"}

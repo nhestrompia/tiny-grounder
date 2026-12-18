@@ -8,6 +8,7 @@ from grounder_tool.server.mcp_app import (
     DESKTOP_SNAPSHOT_DESCRIPTION,
     MACOS_DESKTOP_ACTION_DESCRIPTION,
     SNAPSHOT_DESCRIPTION,
+    WINDOWS_DESKTOP_INSTRUCTIONS,
     WINDOWS_DESKTOP_ACTION_DESCRIPTION,
 )
 from grounder.records import Element, ROLE_TO_ID
@@ -166,6 +167,7 @@ def test_find_drops_a_call_repeated_by_next_call():
         {"type": "control", "text": "Save", "role": "button", "ref": "uia-1:r1:n2", "call": {"tool": "act"}},
     ], "next_call": call})
     assert "call" not in result["matches"][0]
+    assert result["matches"][0]["ref"] == "uia-1:r1:n1"
     assert result["matches"][1]["call"] == {"tool": "act"}
 
 
@@ -177,13 +179,20 @@ def test_record_diff_omits_zero_counts_and_false_page_replaced():
     assert receipt["record_diff"] == {"changed": False}
 
 
-def test_completed_steps_drop_only_echoed_operations():
+def test_completed_steps_keep_the_submitted_operations():
     receipt = compact_uia_act_receipt({
         "status": "completed", "steps": [{"op": "click"}, {"op": "type", "readback": {"value": "x"}}],
     })
-    assert receipt["steps"] == [{}, {"readback": {"value": "x"}}]
+    assert receipt["steps"] == [{"op": "click"}, {"op": "type", "readback": {"value": "x"}}]
     stopped = compact_uia_act_receipt({"status": "stopped", "steps": [{"op": "click"}]})
     assert stopped["steps"] == [{"op": "click"}]
+
+
+def test_post_state_keeps_title_and_focus_even_when_they_repeat():
+    core = GrounderCore([SimpleNamespace(name="uia")])
+    core._last_post_state_obj = {"uia-1": {"title": "Settings", "focused": "Name"}}
+    post = core._slim_post_state_deltas("uia-1", {"title": "Settings", "focused": "Name"})
+    assert post == {"title": "Settings", "focused": "Name"}
 
 
 def test_state_changes_omit_only_the_default_addition_type():
@@ -197,14 +206,14 @@ def test_state_changes_omit_only_the_default_addition_type():
     ]
 
 
-def test_ocr_omits_only_midpoint_and_duplicate_frame_fields():
+def test_ocr_omits_only_duplicate_frame_fields():
     source = {"coordinate_frame": {"origin": "window_top_left", "box_origin": "window_top_left",
                                    "viewport": [100, 80], "image_size": [100, 80], "window_id": 9},
               "lines": [{"text": "OK", "box": [10, 20, 20, 10], "center": [20, 25]},
                         {"text": "Other", "box": [0, 0, 4, 4], "center": [3, 3]}]}
     assert compact_uia_ocr(source) == {
         "coordinate_frame": {"origin": "window_top_left", "viewport": [100, 80], "window_id": 9},
-        "lines": [{"text": "OK", "box": [10, 20, 20, 10]},
+        "lines": [{"text": "OK", "box": [10, 20, 20, 10], "center": [20, 25]},
                   {"text": "Other", "box": [0, 0, 4, 4], "center": [3, 3]}],
     }
 
@@ -233,8 +242,12 @@ def test_web_and_macos_advertised_text_and_receipts_remain_unchanged():
         'Example actions=[{"op":"type","ref":"R","text":"x","replace":true},{"op":"key","chord":"CMD+S"}]. Batches stop at first failure.'
     )
     assert DESKTOP_SNAPSHOT_DESCRIPTION == "Capture missing/stale state after open; open/act receipts are current."
-    assert "UIA defaults: absent role=unknown, booleans=false; absent ops use role/kind/state defaults (" in WINDOWS_DESKTOP_ACTION_DESCRIPTION
+    assert WINDOWS_DESKTOP_ACTION_DESCRIPTION.endswith(
+        f"Absent booleans are false; absent operations use defaults: {default_operations_description()}."
+    )
+    assert len(WINDOWS_DESKTOP_ACTION_DESCRIPTION) - 1142 <= 200
     assert default_operations_description() in WINDOWS_DESKTOP_ACTION_DESCRIPTION
+    assert "ocr reads visible text as lines with click-ready centers, far cheaper than screenshot guessing loops" in WINDOWS_DESKTOP_INSTRUCTIONS
     original = {"surface": "ax-window", "revision": 1, "kind": "act", "data": {
         "state_changes": [{"role": "unknown", "checked": False}],
         "record_diff": {"page_replaced": False},

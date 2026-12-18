@@ -46,13 +46,17 @@ def default_operations_description() -> str:
     defaults = default_operations_by_role()
     groups: dict[tuple[str, ...], list[str]] = {}
     for role, operations in defaults.items():
-        groups.setdefault(operations, []).append(role)
+        if operations:
+            groups.setdefault(operations, []).append(role)
     roles = "; ".join(
-        f"{'/'.join(roles)}={'/'.join(operations) if operations else 'none'}"
+        f"{'/'.join(roles)}={'/'.join(operations)}"
         for operations, roles in groups.items()
     )
-    kinds = "; ".join(f"{kind}={'/'.join(operations)}" for kind, operations in default_operations_by_kind().items())
-    return f"{roles}; kinds: {kinds}"
+    kind_groups: dict[tuple[str, ...], list[str]] = {}
+    for kind, operations in default_operations_by_kind().items():
+        kind_groups.setdefault(operations, []).append(kind)
+    kinds = "; ".join(f"{'/'.join(kinds)}={'/'.join(operations)}" for operations, kinds in kind_groups.items())
+    return f"{roles}; {kinds}"
 
 
 def _compact_control(
@@ -147,11 +151,6 @@ def _compact_find_matches(matches: list[Any]) -> list[Any]:
             continue
         item = dict(item)
         item.pop("score", None)
-        call = item.get("call")
-        args = call.get("arguments") if isinstance(call, dict) else None
-        action = args.get("action") if isinstance(args, dict) else None
-        if item.get("type") in {"control", "view_control"} and isinstance(action, dict) and action.get("ref") == item.get("ref"):
-            item.pop("ref", None)
         compact_matches[index] = item
     return compact_matches
 
@@ -163,11 +162,6 @@ def compact_uia_data(data: dict[str, Any]) -> dict[str, Any]:
         out.pop("status", None)
     if out.get("detail") == "compact":
         out.pop("detail", None)
-    if out.get("status") == "completed" and isinstance(out.get("steps"), list):
-        out["steps"] = [
-            {key: value for key, value in step.items() if key != "op"} if isinstance(step, dict) else step
-            for step in out["steps"]
-        ]
     for key in ("navigation", "other_controls", "state_changes"):
         if isinstance(out.get(key), list):
             next_call = out.get("next_call")
@@ -253,7 +247,7 @@ def compact_uia_act_receipt(data: dict[str, Any], surface: str = "") -> dict[str
 
 
 def compact_uia_ocr(data: dict[str, Any]) -> dict[str, Any]:
-    """Drop OCR geometry repeated by its box and identical coordinate-frame aliases."""
+    """Drop coordinate-frame aliases repeated verbatim in OCR results."""
     out = dict(data)
     frame = out.get("coordinate_frame")
     if isinstance(frame, dict):
@@ -263,21 +257,6 @@ def compact_uia_ocr(data: dict[str, Any]) -> dict[str, Any]:
         if frame.get("box_origin") == frame.get("origin"):
             frame.pop("box_origin", None)
         out["coordinate_frame"] = frame
-    lines = out.get("lines")
-    if isinstance(lines, list):
-        compact_lines = []
-        for line in lines:
-            if not isinstance(line, dict):
-                compact_lines.append(line)
-                continue
-            item = dict(line)
-            box, center = item.get("box"), item.get("center")
-            if isinstance(box, list) and len(box) == 4 and isinstance(center, list) and len(center) == 2:
-                midpoint = [box[0] + box[2] / 2, box[1] + box[3] / 2]
-                if all(abs(float(a) - float(b)) <= 0.5 for a, b in zip(center, midpoint)):
-                    item.pop("center", None)
-            compact_lines.append(item)
-        out["lines"] = compact_lines
     return out
 
 
