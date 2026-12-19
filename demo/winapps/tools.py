@@ -56,7 +56,7 @@ TOOLS = {
             "use the pinned Python 3.12 ARM64 installation already provisioned in the disposable VM",
         ],
         requirements=["Python 3.12 ARM64", "interactive Windows desktop session", "no API key, account, Node.js or elevation"],
-        launch=[PYTHON, "-m", "grounder_tool.server.mcp_app", "--desktop-only", "--allow-actions", "--allow-desktop-click-at", "--timing"],
+        launch=[PYTHON, "-m", "grounder_tool.server.mcp_app", "--desktop-only", "--allow-actions", "--allow-desktop-click-at", "--timing", "--phase-meta"],
         env={"PYTHONPATH": REMOTE_TG},
         enforcement=(
             "The default full MCP profile is visible, including the QuickJS run tool. That sandbox exposes no host "

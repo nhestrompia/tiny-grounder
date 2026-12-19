@@ -213,21 +213,21 @@ def test_act_phase_timing_is_logged_in_event_metadata_not_result_text(tmp_path):
     from mcp import types
 
     from demo.macapps.proxy import BenchLog, DesktopProxy, strip_phase_timing_meta
+    from grounder_tool.server.core import ACT_PHASE_TIMING
     from grounder_tool.server.mcp_app import _attach_phase_timing_meta
 
-    core = SimpleNamespace(last_phase_timing={
-        "dispatch_ms": 4.0, "settle_ms": 2.0, "extract_ms": 7.0, "receipt_ms": 1.0,
-    })
-
     async def handler(_request):
-        core.last_phase_timing.update({
-            "dispatch_ms": 4.0, "settle_ms": 2.0, "extract_ms": 7.0, "receipt_ms": 1.0,
-        })
+        timing = ACT_PHASE_TIMING.get()
+        if timing is not None:
+            timing.update({"dispatch_ms": 4.0, "settle_ms": 2.0, "extract_ms": 7.0, "receipt_ms": 1.0})
         return types.ServerResult(types.CallToolResult(content=[types.TextContent(type="text", text='{"kind":"act"}')]))
 
     fake_mcp = SimpleNamespace(_mcp_server=SimpleNamespace(request_handlers={types.CallToolRequest: handler}))
-    _attach_phase_timing_meta(fake_mcp, core)
     request = types.CallToolRequest(params=types.CallToolRequestParams(name="act", arguments={}))
+    default_result = asyncio.run(fake_mcp._mcp_server.request_handlers[types.CallToolRequest](request))
+    assert default_result.root.meta is None
+
+    _attach_phase_timing_meta(fake_mcp)
     result = asyncio.run(fake_mcp._mcp_server.request_handlers[types.CallToolRequest](request))
     call_result = result.root
     assert call_result.content[0].text == '{"kind":"act"}'
@@ -246,6 +246,42 @@ def test_act_phase_timing_is_logged_in_event_metadata_not_result_text(tmp_path):
     cleaned = strip_phase_timing_meta(call_result)
     assert cleaned.meta is None
     assert "tiny_grounder_phase_ms" not in cleaned.content[0].text
+
+
+def test_phase_meta_is_opt_in_and_isolated_between_concurrent_requests():
+    import asyncio
+    from types import SimpleNamespace
+
+    from mcp import types
+
+    from demo.winapps.tools import tool_spec
+    from grounder_tool.server.core import ACT_PHASE_TIMING
+    from grounder_tool.server.mcp_app import _attach_phase_timing_meta, parse_args
+
+    assert parse_args(["--desktop-only"]).phase_meta is False
+    assert parse_args(["--desktop-only", "--phase-meta"]).phase_meta is True
+    assert "--phase-meta" in tool_spec("tiny-grounder").launch
+
+    async def handler(request):
+        value = float(request.params.arguments["value"])
+        timing = ACT_PHASE_TIMING.get()
+        assert timing is not None
+        timing["extract_ms"] = value
+        await asyncio.sleep(0)
+        return types.ServerResult(types.CallToolResult(content=[types.TextContent(type="text", text="{}")]))
+
+    fake_mcp = SimpleNamespace(_mcp_server=SimpleNamespace(request_handlers={types.CallToolRequest: handler}))
+    _attach_phase_timing_meta(fake_mcp)
+
+    async def run_pair():
+        calls = [
+            types.CallToolRequest(params=types.CallToolRequestParams(name="act", arguments={"value": value}))
+            for value in (3, 9)
+        ]
+        return await asyncio.gather(*(fake_mcp._mcp_server.request_handlers[types.CallToolRequest](call) for call in calls))
+
+    results = asyncio.run(run_pair())
+    assert [result.root.meta["tiny_grounder_phase_ms"]["extract_ms"] for result in results] == [3, 9]
 
 
 def test_combo_popup_close_does_not_create_dialog_summary():

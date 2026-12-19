@@ -21,6 +21,7 @@ import signal
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
+from contextvars import copy_context
 from typing import Annotated, Any
 
 from pydantic import Field
@@ -30,7 +31,7 @@ from grounder_tool.server.binder import GoalContext, binder_from_spec
 from grounder_tool.server import compat_v1 as compat_v1_ops
 from grounder_tool.server.adapter import DesktopAdapter
 from grounder_tool.server.completion import normalise_done
-from grounder_tool.server.core import GrounderCore, Safety
+from grounder_tool.server.core import ACT_PHASE_TIMING, GrounderCore, Safety
 from grounder_tool.server.errors import DONE_ARGUMENT_CONFLICT, ServerError
 from grounder_tool.server.relevance_oracle import RelevanceOracle
 from grounder_tool.server.safety import SafetyPolicy
@@ -348,6 +349,7 @@ def build_mcp(
     action_description: str = ACTION_DESCRIPTION,
     snapshot_description: str = SNAPSHOT_DESCRIPTION,
     screenshot_description: str = SCREENSHOT_DESCRIPTION,
+    phase_meta: bool = False,
 ):
     from mcp.server.fastmcp import FastMCP, Image
 
@@ -400,7 +402,10 @@ def build_mcp(
         """
         if timeout is None:
             timeout = TOOL_CALL_TIMEOUT_SECONDS
-        future = worker_pool["executor"].submit(execute)
+        if phase_meta:
+            future = worker_pool["executor"].submit(copy_context().run, execute)
+        else:
+            future = worker_pool["executor"].submit(execute)
         try:
             return future.result(timeout=timeout)
         except FutureTimeoutError:
@@ -775,11 +780,12 @@ def build_mcp(
                 properties = tool.parameters.setdefault("properties", {})
                 if isinstance(properties.get("max_side"), dict):
                     properties["max_side"]["description"] = "longest delivered image side in pixels"
-    _attach_phase_timing_meta(mcp, core)
+    if phase_meta:
+        _attach_phase_timing_meta(mcp)
     return mcp, pool
 
 
-def _attach_phase_timing_meta(mcp: Any, core: GrounderCore) -> None:
+def _attach_phase_timing_meta(mcp: Any) -> None:
     """Carry act timings in MCP metadata so the benchmark can log them without exposing them as text."""
     from mcp import types
 
@@ -788,14 +794,18 @@ def _attach_phase_timing_meta(mcp: Any, core: GrounderCore) -> None:
 
     async def with_phase_timing(request):
         tool_name = request.params.name
-        if tool_name == "act":
-            core.last_phase_timing = {}
-        result = await original(request)
-        timings = core.last_phase_timing if tool_name == "act" else {}
+        if tool_name != "act":
+            return await original(request)
+        timings: dict[str, float] = {}
+        token = ACT_PHASE_TIMING.set(timings)
+        try:
+            result = await original(request)
+        finally:
+            ACT_PHASE_TIMING.reset(token)
         if timings and isinstance(result.root, types.CallToolResult):
             call_result = result.root
             meta = dict(call_result.meta or {})
-            meta["tiny_grounder_phase_ms"] = dict(timings)
+            meta["tiny_grounder_phase_ms"] = timings
             return types.ServerResult(call_result.model_copy(update={"meta": meta}))
         return result
 
@@ -839,6 +849,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--settle-ms", type=int, default=150, help="post-navigation/input settle time in milliseconds")
     parser.add_argument("--run-timeout-seconds", type=float, default=100.0, help="sandboxed run wall-clock budget in seconds (default 100, below common 120 second client timeouts)")
     parser.add_argument("--timing", action="store_true", help="include observe extract/render/core timing measurements in tool output")
+    parser.add_argument("--phase-meta", action="store_true", help="attach per-act phase timings as private MCP metadata for the Windows benchmark logger")
     parser.add_argument("--no-desktop", action="store_true", help="disable the native AX/UIA adapter and expose only web surfaces")
     parser.add_argument("--desktop-only", action="store_true", help="expose only the native desktop adapter; never start or install a browser")
     parser.add_argument("--compat-v1", action="store_true", help="advertise the legacy surfaces/open/observe/find/act/wait_for/query/done tool surface")
@@ -1009,7 +1020,8 @@ def main(argv: list[str] | None = None) -> int:
                           instructions=DESKTOP_INSTRUCTIONS if args.desktop_only else INSTRUCTIONS,
                           action_description=DESKTOP_ACTION_DESCRIPTION if args.desktop_only else ACTION_DESCRIPTION,
                           snapshot_description=DESKTOP_SNAPSHOT_DESCRIPTION if args.desktop_only else SNAPSHOT_DESCRIPTION,
-                          screenshot_description=DESKTOP_SCREENSHOT_DESCRIPTION if args.desktop_only else SCREENSHOT_DESCRIPTION)
+                          screenshot_description=DESKTOP_SCREENSHOT_DESCRIPTION if args.desktop_only else SCREENSHOT_DESCRIPTION,
+                          phase_meta=args.phase_meta)
     if recorder is not None:
         wait_for_startup_open(startup_open)
         recorder.ready()

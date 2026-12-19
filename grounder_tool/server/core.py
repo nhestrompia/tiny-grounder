@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from contextvars import ContextVar
 import json
 import logging
 import math
@@ -74,6 +75,7 @@ PRE_DISPATCH_FAILURE_CODES = {"stale_ref", "invalid_bounds", "disabled"}
 # Operations whose effect is a structural tree change; batch deferral is disabled for them.
 BATCH_STRUCTURE_MUTATING_OPS = {"expand", "menu", "context_menu", "select", "select_option"}
 LOGGER = logging.getLogger(__name__)
+ACT_PHASE_TIMING: ContextVar[dict[str, float] | None] = ContextVar("tiny_grounder_act_phase_timing", default=None)
 
 
 def creation_action(spec: dict[str, Any], target: Element | None) -> bool:
@@ -137,7 +139,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self._dialog_control_history: dict[str, dict[str, dict[str, Any]]] = {}
         self._last_live_surface_ids: set[str] = set()
         self._last_live_surfaces: list[dict[str, Any]] = []
-        self.last_phase_timing: dict[str, float] = {}
         self.views = ViewService(self._extract, instrument_timing=instrument_timing)
         self.finder = FindService(self._extract, self.views, self.ranker)
         self.binder = binder
@@ -1530,13 +1531,16 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
     def _record_phase_timing(self, dispatch_ms: float, phase_timing: dict[str, float], receipt_ms: float) -> None:
         """Accumulate phases across the steps of one MCP act call."""
+        timings = ACT_PHASE_TIMING.get()
+        if timings is None:
+            return
         for key, value in {
             "dispatch_ms": dispatch_ms,
             "settle_ms": phase_timing.get("settle", 0.0),
             "extract_ms": phase_timing.get("extract", 0.0),
             "receipt_ms": receipt_ms,
         }.items():
-            self.last_phase_timing[key] = round(self.last_phase_timing.get(key, 0.0) + value, 1)
+            timings[key] = round(timings.get(key, 0.0) + value, 1)
 
     @staticmethod
     def _apply_state_verification(data: dict[str, Any], spec: dict[str, Any], readback: dict[str, Any]) -> None:
