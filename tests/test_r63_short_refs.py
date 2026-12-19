@@ -60,6 +60,34 @@ def test_short_ref_resolves_against_latest_revision():
     assert node == first.node_id
 
 
+def test_inline_renamed_row_keeps_old_short_ref_and_reads_back_new_label():
+    from grounder_tool.server.core import GrounderCore
+
+    state = state_with_registry()
+    collection = Collection(
+        id="values", kind="list", label="Registry values",
+        columns=[{"id": "name", "label": "Name"}],
+        rows=[Row("value-1", cells=[Cell("name", "New Value #1")], actions=[1])],
+    )
+    original = Element(1, "option", "New Value #1", context="Registry values", tag="option", node_id="uia-h11111111")
+    commit_page(state, page(original, collections=[collection]))
+    ref = ref_for_element(state, original)
+
+    renamed_collection = Collection(
+        id="values", kind="list", label="Registry values",
+        columns=[{"id": "name", "label": "Name"}],
+        rows=[Row("value-1", cells=[Cell("name", "SampleRate")], actions=[1])],
+    )
+    renamed = Element(1, "option", "SampleRate", context="Registry values", tag="option", node_id=original.node_id)
+    commit_page(state, page(renamed, collections=[renamed_collection]))
+    assert ref_for_element(state, renamed) == ref
+    resolved, _metadata, node = validate_ref(state, Adapter(), ref, lambda _stale: {})
+    assert resolved.text == "SampleRate"
+    assert node == renamed.node_id
+    readback = GrounderCore._focused_control_readback(page(Element(2, "textbox", "SampleRate", value="SampleRate", focused=True)))
+    assert readback["value"] == "SampleRate"
+
+
 def test_short_ref_rebinds_only_to_one_exact_identity():
     state = state_with_registry()
     original = item("uia-h22222222")

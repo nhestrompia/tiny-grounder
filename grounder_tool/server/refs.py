@@ -85,7 +85,11 @@ class UIARefRegistry:
         aliases = self._node_alias_by_surface_alias.setdefault(surface_alias, {})
         key = (node_id, _stable_uia_identity(identity))
         if key in aliases:
-            return aliases[key]
+            alias = aliases[key]
+            # Textbox names are often their live value. Refresh the saved display identity while
+            # keeping the alias so a ref used to rename an inline item follows its committed label.
+            self._node_identity_by_surface_alias.setdefault(surface_alias, {})[alias] = (node_id, identity)
+            return alias
         next_alias = self._next_node_alias_by_surface_alias.get(surface_alias, 0)
         if next_alias >= _SHORT_NODE_SPACE:
             raise ServerError("resource_exhausted", "UIA short-ref node alias space is exhausted")
@@ -131,9 +135,11 @@ def _stable_uia_identity(identity: UIARefIdentity) -> tuple[Any, ...]:
     role, label, context, _href, _tag, _group, row_identity = identity
     # Value-bearing controls often expose their current contents as their accessible name.
     # Keep one alias as that value changes; identity matching still checks their other fields.
-    if str(role).casefold() in VALUE_VISIBLE_ROLES:
-        label = ""
     row = uia_identity_metadata(identity).get("row")
+    if str(role).casefold() in VALUE_VISIBLE_ROLES or (
+        row and row.get("row_key") and str(role).casefold() in {"listitem", "treeitem", "option", "row"}
+    ):
+        label = ""
     return (
         role,
         label,

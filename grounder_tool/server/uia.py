@@ -2158,11 +2158,7 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                         return True
                 except Exception:
                     pass
-                try:
-                    process_id = int(control.element_info.element.CurrentProcessId)
-                    return bool(process_id and _owned_popup_hwnds(control))
-                except Exception:
-                    return False
+                return _owned_option_popup(control, wanted)
 
             handle = _window_handle(window)
             try:
@@ -2987,6 +2983,42 @@ def _owned_popup_hwnds(control: Any) -> list[int]:
         return [hwnd for hwnd in hwnds if _popup_owned_by_process([hwnd], process_id, owner_process_id)]
     except Exception:
         return []
+
+
+def _owned_option_popup(control: Any, wanted: str, windows: list[Any] | None = None) -> bool:
+    """Prove a combo popup is open by finding its wanted ListItem in a visible same-process window.
+
+    Qt uses popup window classes that are not stable across versions. A matching UIA ListItem in a
+    distinct visible top-level window owned by the combo process is stronger evidence than a class
+    name and prevents ENTER from being sent to a foreign dialog.
+    """
+    try:
+        process_id = int(control.element_info.element.CurrentProcessId)
+        if not process_id:
+            return False
+        if windows is None:
+            windows = Desktop(backend="uia").windows()
+        combo_hwnd = _window_handle(getattr(control, "top_level_parent", lambda: None)())
+        wanted_label = " ".join(str(wanted).split()).casefold()
+        for candidate in windows:
+            try:
+                if not candidate.is_visible():
+                    continue
+                hwnd = _window_handle(candidate)
+                if hwnd is None or hwnd == combo_hwnd:
+                    continue
+                candidate_pid = int(candidate.element_info.element.CurrentProcessId)
+                if candidate_pid != process_id:
+                    continue
+                for item in candidate.descendants(control_type="ListItem"):
+                    label = " ".join(str(item.window_text() or getattr(item.element_info, "name", "")).split()).casefold()
+                    if label == wanted_label:
+                        return True
+            except Exception:
+                continue
+    except Exception:
+        return False
+    return False
 
 
 def activate_uia_window(window: Any) -> bool:

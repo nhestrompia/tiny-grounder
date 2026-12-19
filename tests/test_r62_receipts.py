@@ -29,6 +29,14 @@ def test_ref_less_type_reports_focus_and_verifies_only_matching_value():
     assert GrounderCore._focused_type_verification({"role": "textbox"}, "x") is None
 
 
+def test_document_focus_readback_includes_name_value_and_final_newline():
+    focused = Element(1, "document", "A4", value="1285\n473\n690\n", focused=True, node_id="cell")
+    assert GrounderCore._focused_control_readback(page(focused)) == {
+        "role": "document", "label": "A4", "value": "1285\n473\n690\n",
+        "ends_with_newline": True,
+    }
+
+
 def test_dialog_summary_uses_only_recorded_values_and_replacement_title():
     core = GrounderCore.__new__(GrounderCore)
     core._dialog_control_history = {"uia-dialog": {"r1:n2": {"ref": "r1:n2", "label": "Format", "selected": True}}}
@@ -50,6 +58,54 @@ def test_dialog_summary_uses_only_recorded_values_and_replacement_title():
     assert closed["document_path"] == "C:/docs/report.ods"
     assert closed["replacement_surface"] == {"surface": "uia-main", "title": "report.ods"}
     assert "uia-dialog" not in core._dialog_control_history
+
+
+def test_dialog_summary_states_parent_title_unchanged_after_save_as_close():
+    core = GrounderCore.__new__(GrounderCore)
+    core._dialog_control_history = {}
+    core._sync_surfaces = lambda: []
+    core.adapters = {"uia": type("A", (), {"_surfaces": {}})()}
+    core.states = {}
+    before = page(Element(1, "button", "Save", node_id="save"), title="Untitled 1.ods")
+    closed = GrounderCore._dialog_close_summary(
+        core, SurfaceState("uia-save", "uia", "desktop.window"), before,
+        page(title="Untitled 1.ods"), {"op": "click"}, "save", {"dialog_text": "Save As"}, [],
+    )
+    assert closed["parent_title_unchanged"] is True
+    assert "document_title" not in closed
+    assert "document_path" not in closed
+
+
+def test_batch_step_preserves_dialog_close_summary():
+    summary = {"title": "Preferences", "button": "Save", "parent_title_unchanged": True}
+    step = GrounderCore._slim_batch_step({
+        "action": "click", "status": "settled", "surface_closed": True, "dialog_closed": summary,
+    }, uia=True)
+    assert step["dialog_closed"] == summary
+    newline_step = GrounderCore._slim_batch_step({
+        "action": "replace_text", "status": "settled", "ends_with_newline": True,
+    }, uia=True)
+    assert newline_step["ends_with_newline"] is True
+
+
+def test_surface_closure_creates_dialog_summary_for_single_and_batch_receipts():
+    core = GrounderCore.__new__(GrounderCore)
+    core._dialog_control_history = {"uia-dialog": {}}
+    core._sync_surfaces = lambda: []
+    core.adapters = {"uia": type("A", (), {"_surfaces": {}})()}
+    core.states = {}
+    before = page(Element(1, "button", "Save", node_id="save"), title="Preferences")
+    after = page(title="Preferences")
+    data = {}
+    core._add_dialog_closed_receipt(
+        data, SurfaceState("uia-dialog", "uia", "desktop.window"), before, after,
+        {"op": "click"}, "save", True, {}, {}, [],
+    )
+    assert data["dialog_closed"]["button"] == "Save"
+    batch_step = GrounderCore._slim_batch_step({
+        "action": "click", "status": "settled", **data,
+    }, uia=True)
+    assert batch_step["dialog_closed"] == data["dialog_closed"]
 
 
 def test_surface_id_as_ref_recovers_with_snapshot_call():

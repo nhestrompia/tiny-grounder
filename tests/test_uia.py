@@ -1643,8 +1643,7 @@ def test_uia_qt_combobox_keyboard_first_walks_up_and_verifies(monkeypatch):
 def test_uia_qt_keyboard_first_detects_popup_and_commits_with_enter(monkeypatch):
     monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
     monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
-    monkeypatch.setattr("grounder.extract.uia.enum_open_popup_menu_hwnds", lambda: [77])
-    monkeypatch.setattr("grounder_tool.server.uia._owned_popup_hwnds", lambda _control: [77])
+    monkeypatch.setattr("grounder_tool.server.uia._owned_option_popup", lambda _control, _wanted: True)
     from grounder_tool.server.uia import perform_uia_action
 
     class PopupState:
@@ -1670,6 +1669,27 @@ def test_uia_qt_keyboard_first_detects_popup_and_commits_with_enter(monkeypatch)
     assert outcome["value"] == "Always"
     assert outcome["verified"] is True
     assert ("combo keys", "{ENTER}") in log
+
+
+def test_owned_qt_option_popup_is_detected_by_same_process_list_item():
+    from types import SimpleNamespace
+    from grounder_tool.server.uia import _owned_option_popup
+
+    def window(hwnd, pid, labels, visible=True):
+        return SimpleNamespace(
+            handle=hwnd,
+            is_visible=lambda: visible,
+            element_info=SimpleNamespace(element=SimpleNamespace(CurrentProcessId=pid)),
+            descendants=lambda control_type: [
+                SimpleNamespace(window_text=lambda label=label: label, element_info=SimpleNamespace(name=label))
+                for label in labels
+            ] if control_type == "ListItem" else [],
+        )
+
+    combo = SimpleNamespace(element_info=SimpleNamespace(element=SimpleNamespace(CurrentProcessId=17)))
+    assert _owned_option_popup(combo, "Always", [window(21, 17, ["Ask", "Always"])])
+    assert not _owned_option_popup(combo, "Always", [window(21, 18, ["Always"])])
+    assert not _owned_option_popup(combo, "Always", [])
 
 
 def test_uia_qt_keyboard_first_ignores_foreign_process_popup(monkeypatch):

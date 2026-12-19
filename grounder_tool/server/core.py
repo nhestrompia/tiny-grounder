@@ -1669,7 +1669,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             data["next_call"] = outcome["next_call"]
         if outcome.get("field_receipts") is not None:
             data["field_receipts"] = outcome["field_receipts"]
-        for key in ("text", "clipboard", "selected", "missing", "verified", "context", "window_open", "window_changed"):
+        for key in ("text", "clipboard", "selected", "missing", "verified", "context", "ends_with_newline", "window_open", "window_changed"):
             if outcome.get(key) is not None:
                 data[key] = outcome[key]
         if node:
@@ -1864,10 +1864,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 if form_controls:
                     data["form"] = form_controls
             data["post_state"] = self._desktop_post_state_deduped(state, page)
-            dialog_closed = self._dialog_closed_for_act(surface_closed, before_meta, after_meta, before_page, spec, node)
-            if state.adapter == "uia" and dialog_closed:
-                data["dialog_closed"] = self._dialog_close_summary(
-                    state, before_page, page, spec, node, before_meta, opened_windows,
+            if state.adapter == "uia":
+                self._add_dialog_closed_receipt(
+                    data, state, before_page, page, spec, node, surface_closed,
+                    before_meta, after_meta, opened_windows,
                 )
             return data
         collections = self._relevant_collections(state, page, record_diff)
@@ -1892,14 +1892,18 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if focused is None:
             return None
         value = focused.value
+        ends_with_newline = isinstance(value, str) and value.endswith(("\n", "\r"))
         if value is not None:
             from grounder_tool.server.receipts import receipt_value_text
             value = receipt_value_text(value, 120)
-        return {key: val for key, val in {
+        result = {key: val for key, val in {
             "role": focused.role,
             "label": (focused.text or focused.context or "")[:72],
             "value": value,
         }.items() if val not in (None, "")}
+        if focused.role in {"document", "grid", "cell"} and isinstance(focused.value, str):
+            result["ends_with_newline"] = ends_with_newline
+        return result
 
     @staticmethod
     def _focused_type_verification(focus: dict[str, Any], typed: str) -> tuple[bool, str] | None:
@@ -1978,8 +1982,21 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 final_path = after.document or replacement_path
                 if final_path:
                     out["document_path"] = str(final_path)[:160]
+        if after.title == before.title:
+            out["parent_title_unchanged"] = True
         self._dialog_control_history.pop(state.id, None)
         return {key: value for key, value in out.items() if value not in (None, "", [])}
+
+    def _add_dialog_closed_receipt(
+        self, data: dict[str, Any], state: SurfaceState, before: Page, after: Page,
+        spec: dict[str, Any], node: str | None, surface_closed: bool,
+        before_meta: dict[str, Any], after_meta: dict[str, Any],
+        opened_windows: list[dict[str, Any]] | None = None,
+    ) -> None:
+        if self._dialog_closed_for_act(surface_closed, before_meta, after_meta, before, spec, node):
+            data["dialog_closed"] = self._dialog_close_summary(
+                state, before, after, spec, node, before_meta, opened_windows,
+            )
 
     @staticmethod
     def _dialog_closed_for_act(
@@ -2138,6 +2155,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             and outcome.get("window_open") is not False
             and not structure_mutating
             and not creation_command
+            and not (
+                state.adapter == "uia"
+                and (spec["op"] == "key" or (spec["op"] == "type" and not spec.get("ref")))
+            )
         )
         if defer_extract:
             # Native batch dispatch has just validated the exact target and reported the bound window unchanged.
@@ -2205,6 +2226,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 opened = self.windows_opened_since(windows_before, parent_surface=state.id)
                 if opened:
                     data["window_open"] = opened
+                self._add_dialog_closed_receipt(
+                    data, state, before_page, page, spec, node, surface_closed,
+                    outcome.get("before", {}), outcome.get("after", {}), opened,
+                )
             receipt_elapsed = (_time.perf_counter() - post_started) * 1000.0
             self._record_phase_timing(
                 dispatch_ms, phase_timing,
@@ -2435,7 +2460,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             slim["status"] = step["status"]
         if step.get("error") is not None:
             slim["error"] = step["error"]
-        for key in ("verification", "field_receipts", "text", "readback", "clipboard", "selected", "missing", "verified", "unverified", "transferred", "destination", "no_progress", "surface_switch", "stuck", "wait_matched", "wait_timeout"):
+        for key in ("verification", "field_receipts", "text", "readback", "focus_readback", "clipboard", "selected", "missing", "verified", "unverified", "transferred", "destination", "no_progress", "surface_switch", "stuck", "wait_matched", "wait_timeout", "ends_with_newline", "dialog_closed"):
             value = step.get(key)
             if value:
                 slim[key] = value
@@ -2692,6 +2717,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 # The desktop done self-check reads exactly this: the most recent mutation evidence
                 # either still reports a discarded write or it does not. A later clean commit clears it.
                 self._last_unapplied_mutations = unapplied
+            closed = next((step.get("dialog_closed") for step in reversed(steps) if step.get("dialog_closed")), None)
+            if closed:
+                data["dialog_closed"] = closed
         if last_committed is not None and isinstance(state.adapter, str) and state.adapter in {"ax", "uia"}:
             # The batch end-state is what the agent would otherwise screenshot to verify: confirm the
             # final mutation step's target plainly against the last extraction.
