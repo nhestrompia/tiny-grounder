@@ -35,7 +35,7 @@ from demo.winapps.vm import VMConfig, ensure_remote_dirs, put, remote_ps, source
 root = Path.cwd()
 vm = VMConfig.from_env_or_args(key=sys.argv[1])
 ensure_remote_dirs(vm)
-    with tempfile.TemporaryDirectory(prefix="ab-r63-source-") as temp:
+with tempfile.TemporaryDirectory(prefix="ab-r63-source-") as temp:
     archive = Path(temp) / "tg-upload.tar.gz"
     archive.write_bytes(source_tar_bytes())
     put(vm, archive, "C:/tg-scratch/tg-upload.tar.gz", timeout=60)
