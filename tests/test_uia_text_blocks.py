@@ -165,6 +165,13 @@ def test_ocr_moves_lines_and_keeps_click_at_center_not_box() -> None:
     assert block.endswith("@25,26")
 
 
+def test_read_rows_records_stay_json_instead_of_becoming_control_lists() -> None:
+    env = _envelope("read_rows", {"rows": [{"Name": "Invoice", "Status": "Open"}]})
+    out, block = compact_uia_text_blocks(env)
+    assert block is None
+    assert out == env
+
+
 def test_web_and_ax_envelopes_remain_byte_identical() -> None:
     fixture_dir = Path(__file__).parent / "fixtures" / "uia_text_blocks"
     for fixture in ("web_snapshot.json", "ax_snapshot.json"):

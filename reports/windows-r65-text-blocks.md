@@ -33,6 +33,6 @@ The broader raw total includes small `read_text` and `wait` results that the ear
 
 ## Tests and risks
 
-Added tests cover line parsing for snapshot/find/act lists and collection rows, OCR text/center with quotes/newlines/Unicode, uniform control grammar, unchanged web/AX envelope bytes, FastMCP's two-block result conversion, and proxy multi-block accounting. The relevant host tests passed: 136 passed across the new test and server desktop, action-batch, MCP, and timeout-guard suites. (Those fixture tests required local ephemeral-port access.)
+Added tests cover line parsing for snapshot/find/act lists and collection rows, OCR text/center with quotes/newlines/Unicode, uniform control grammar, unchanged web/AX envelope bytes, unchanged read_rows records, FastMCP's two-block result conversion, and proxy multi-block accounting. The relevant host tests passed: 190 passed across the new test, desktop visual, server desktop, action-batch, MCP, and timeout-guard suites. (Those fixture tests required local ephemeral-port access.)
 
 The second block is a new presentation shape for Haiku. JSON-escaped labels and one line per ref make boundaries explicit, while control metadata remains JSON inside each line. Collection headers repeat only once per collection. OCR points remain clickable because `center` and `coordinate_frame` are unchanged. Risks are Haiku treating the second block as separate evidence, and line attributes being less familiar than JSON objects. No pass-rate claim is made before VM measurement.
