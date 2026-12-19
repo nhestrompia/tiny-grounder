@@ -213,7 +213,16 @@ class SnapshotOperationsMixin:
             pinned = getattr(self, "_last_resolved_surface_id", "") or ""
             pinned_item = next((item for item in surfaces if str(item.get("id")) == pinned), None)
             if pinned_item is not None and str(pinned_item.get("adapter") or "") == "uia":
-                return self._state(pinned)
+                try:
+                    return self._state(pinned)
+                except AdapterError as exc:
+                    if exc.code not in {"unavailable", "surface_closed", "unknown_surface"}:
+                        raise
+                    # UIA enumeration can briefly retain a HWND after its window closed. Drop its
+                    # cached state and pin so the next open resolves against the live window set.
+                    self.states.pop(pinned, None)
+                    self._last_resolved_surface_id = None
+                    surfaces = [item for item in surfaces if str(item.get("id")) != pinned]
         if surfaces:
             raise ServerError("ambiguous_surface", "the active surface is ambiguous; pass surface or use a URL", {"surfaces": self._surface_choices()})
         if len(self.adapters) == 1:
@@ -1104,6 +1113,10 @@ class SnapshotOperationsMixin:
                 full_data,
                 desktop=desktop,
             )
+            if surface_state is not None and surface_state.adapter == "uia" and full_data.get("readback"):
+                # UIA agents use the actual control value to avoid verification screenshots. The
+                # generic compact receipt intentionally omits desktop-only fields for web/macOS.
+                compact["readback"] = full_data["readback"]
             state = surface_state
             # Enrichment is the ax receipt contract measured on macOS. On uia the r24 bench rounds
             # measured the slimmer branch shape: agents given the enriched variant lost the plain

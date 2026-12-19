@@ -320,6 +320,13 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 continue
             for info in surfaces:
                 sid = str(info["id"])
+                alive = getattr(adapter, "surface_alive", None)
+                if adapter.name == "uia" and callable(alive):
+                    try:
+                        if not alive(sid):
+                            continue
+                    except Exception:
+                        pass
                 info = dict(info)
                 info["adapter"] = adapter.name
                 out.append(info)
@@ -331,6 +338,22 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         for info in out:
             adapter_window_counts[info["adapter"]] = adapter_window_counts.get(info["adapter"], 0) + 1
         for state in list(self.states.values()):
+            if state.adapter == "uia" and not any(str(item.get("id")) == state.id for item in out):
+                adapter = self.adapters.get(state.adapter)
+                alive = getattr(adapter, "surface_alive", None)
+                try:
+                    is_alive = bool(alive(state.id)) if callable(alive) else True
+                except Exception:
+                    is_alive = True
+                if is_alive:
+                    state.multi_window = adapter_window_counts.get(state.adapter, 0) > 1
+                    continue
+                self._migrate_surface_state(state)
+                if self.states.get(state.id) is state and not any(str(item.get("id")) == state.id for item in out):
+                    self.states.pop(state.id, None)
+                    if getattr(self, "_last_resolved_surface_id", None) == state.id:
+                        self._last_resolved_surface_id = None
+                    continue
             state.multi_window = adapter_window_counts.get(state.adapter, 0) > 1
             self._migrate_surface_state(state)
         return out
@@ -1479,7 +1502,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             data["page_marker_changed"] = True
 
     @staticmethod
-    def _state_confirmations(spec: dict[str, Any], node: str | None, page: Page) -> list[str]:
+    def _state_confirmations(spec: dict[str, Any], node: str | None, page: Page, *, uia: bool = False) -> list[str]:
         """Plain-language post-act state of the control the step just touched, so agents never
         need a verification screenshot to learn what they already paid to know. Ref-targeted
         steps confirm the target element; coordinate steps hit-test the post-act tree at the
@@ -1492,7 +1515,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 parts.append(f"checked={str(el.checked).lower()}")
             if el.selected_option:
                 parts.append(f"option={el.selected_option[:40]!r}")
-            if el.value not in (None, "") and el.role in {"edit", "document", "textarea", "combobox", "spinbutton", "slider"}:
+            value_roles = {"edit", "document", "textarea", "combobox", "spinbutton", "slider"}
+            if uia:
+                value_roles.update({"textbox", "searchbox"})
+            if el.value not in (None, "") and el.role in value_roles:
                 parts.append(f"value={str(el.value)[:60]!r}")
             if el.expanded is not None:
                 parts.append(f"expanded={str(el.expanded).lower()}")
@@ -1583,7 +1609,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                         "count": stuck,
                         "warning": f"{stuck} consecutive actions on this surface produced no visible state change. The surface is not responding to any input method tried so far — change strategy fundamentally or declare the task blocked.",
                     }
-            confirmations = self._state_confirmations(spec, node, page)
+            confirmations = self._state_confirmations(spec, node, page, uia=state.adapter == "uia")
             if confirmations:
                 data["confirmed"] = confirmations
             if state.adapter == "ax":
@@ -2274,7 +2300,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     continue
                 confirm_spec = step.get("confirm_spec") or {}
                 if confirm_spec.get("op") in {"type", "replace_text", "set_checked", "select_option", "expand", "click", "click_at", "key", "select", "menu", "scroll", "check", "toggle"}:
-                    confirmations = self._state_confirmations(confirm_spec, step.get("confirm_node"), last_committed)
+                    confirmations = self._state_confirmations(
+                        confirm_spec, step.get("confirm_node"), last_committed, uia=state.adapter == "uia",
+                    )
                     if confirmations:
                         data["confirmed"] = confirmations
                     break

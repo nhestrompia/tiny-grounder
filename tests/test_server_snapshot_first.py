@@ -831,6 +831,54 @@ def test_desktop_open_bare_second_app_switches_after_failed_in_surface_navigatio
     core.close()
 
 
+def test_open_evicts_closed_pinned_uia_surface_before_launching_app():
+    from grounder_tool.server.refs import SurfaceState
+
+    page = Page(page_id="live", url="uia://Calculator", site="", title="Calculator",
+                viewport=[800, 600], doc_size=[800, 600], elements=[], collections=[], lang="en")
+
+    class UiaAdapter:
+        name = "uia"
+        capabilities = {"open_app": True}
+
+        def __init__(self):
+            self.opened = False
+
+        def list_surfaces(self):
+            if self.opened:
+                return [{"id": "uia-live", "kind": "desktop.window", "title": "Calculator", "active": True}]
+            return [{"id": "uia-dead", "kind": "desktop.window", "title": "Calculator", "active": True}]
+
+        def surface_alive(self, surface):
+            return surface != "uia-dead"
+
+        def open_target(self, kind, target, disposition="current"):
+            assert (kind, target) == ("app", "Calculator")
+            self.opened = True
+            return "uia-live"
+
+        def extract(self, surface):
+            assert surface == "uia-live"
+            return page
+
+        def close(self):
+            pass
+
+    adapter = UiaAdapter()
+    core = GrounderCore(adapter)
+    stale = SurfaceState("uia-dead", "uia", "desktop.window")
+    core.states[stale.id] = stale
+    core._last_resolved_surface_id = stale.id
+
+    opened = core.open("Calculator")
+
+    assert "error" not in opened, opened
+    assert opened["surface"] == "uia-live"
+    assert "uia-dead" not in core.states
+    assert core._last_resolved_surface_id != "uia-dead"
+    core.close()
+
+
 def test_desktop_open_bare_second_app_switches_after_partial_in_surface_navigation(monkeypatch):
     opened_apps = []
 

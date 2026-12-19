@@ -169,6 +169,11 @@ def test_state_confirmations_cover_ref_coordinate_and_keyboard_steps():
     out = GrounderCore._state_confirmations({"op": "type"}, "n2", page)
     assert any("value='hello'" in c for c in out)
 
+    page.elements[1].role = "textbox"
+    out = GrounderCore._state_confirmations({"op": "type"}, "n2", page, uia=True)
+    assert any("value='hello'" in c for c in out)
+    assert not any("value='hello'" in c for c in GrounderCore._state_confirmations({"op": "type"}, "n2", page))
+
 
 # ---- fix 2: row actionability --------------------------------------------------------
 
@@ -280,6 +285,33 @@ def test_confirmed_survives_compact_receipt():
     }
     out = compact_act_receipt(data, desktop=True)
     assert out.get("confirmed") == ["state confirmed: Enable feature (checkbox) checked=true"], out
+
+
+def test_uia_compact_act_keeps_live_readback_without_changing_other_receipts():
+    from types import SimpleNamespace
+    from grounder_tool.server.core import GrounderCore
+    from grounder_tool.server.receipts import compact_act_receipt
+    from grounder_tool.server.refs import SurfaceState
+
+    adapter = SimpleNamespace(name="uia", capabilities={}, extract=lambda _surface: None, close=lambda: None)
+    core = GrounderCore(adapter)
+    state = SurfaceState("uia-fixture", "uia", "desktop.window")
+    core.states[state.id] = state
+    result = core._finish_act_receipt(
+        core._envelope(state.id, 0, "act", {"status": "settled", "action": "click", "readback": {"value": "typed"}}),
+        {"op": "click"}, [], "compact",
+    )
+    assert result["data"]["readback"] == {"value": "typed"}
+
+    web_data = {"status": "settled", "action": "click", "readback": {"value": "typed"}}
+    assert compact_act_receipt(web_data, desktop=False) == {
+        "status": "settled", "action": "click", "changed": ["no visible change observed"], "detail": "compact"
+    }
+    ax_data = {"status": "settled", "action": "click", "readback": {"value": "typed"}}
+    assert compact_act_receipt(ax_data, desktop=True) == {
+        "status": "settled", "action": "click", "changed": ["no visible change observed"], "detail": "compact"
+    }
+    core.close()
 
 
 def test_strict_zero_match_settles_and_reextracts_before_stale():
