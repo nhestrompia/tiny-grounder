@@ -3228,6 +3228,10 @@ class UIAutomationAdapter(DesktopAdapter):
             rect = list(win32gui.GetWindowRect(handle))
         except Exception:
             rect = []
+        try:
+            owner_handle = int(win32gui.GetWindow(handle, 4) or 0)
+        except Exception:
+            owner_handle = 0
         process = self._process_metadata(pid)
         exe_base = process.get("exe_base", "")
         aumid = process.get("aumid", "")
@@ -3242,6 +3246,7 @@ class UIAutomationAdapter(DesktopAdapter):
             "title": title,
             "class_name": class_name,
             "rect": rect,
+            "owner_handle": owner_handle,
             "exe": process.get("exe", ""),
             "exe_base": exe_base,
             "aumid": aumid,
@@ -3549,7 +3554,9 @@ class UIAutomationAdapter(DesktopAdapter):
             info = self._surfaces.setdefault(sid, {"id": sid, "kind": "desktop.window", "parent": None, "adapter": self.name})
             self.declared_apps.add(process)
             info.update({"title": str(surface_info.get("title") or ""), "active": active, "handle": handle, "app": process,
-                         "pid": surface_info.get("pid"), "exe_base": str(surface_info.get("exe_base") or "")})
+                         "pid": surface_info.get("pid"), "exe_base": str(surface_info.get("exe_base") or ""),
+                         "class_name": str(surface_info.get("class_name") or ""), "rect": list(surface_info.get("rect") or []),
+                         "owner_handle": int(surface_info.get("owner_handle") or 0)})
             try:
                 folder_paths = getattr(self, "_surface_folder_paths", None)
                 if folder_paths is None or time.monotonic() - getattr(self, "_surface_folder_paths_at", 0.0) > 5.0:

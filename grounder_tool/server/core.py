@@ -135,6 +135,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self._no_progress: dict[tuple[str, str], int] = {}
         self._surface_stuck: dict[str, int] = {}
         self._dialog_control_history: dict[str, dict[str, dict[str, Any]]] = {}
+        self._last_live_surface_ids: set[str] = set()
+        self._last_live_surfaces: list[dict[str, Any]] = []
         self.views = ViewService(self._extract, instrument_timing=instrument_timing)
         self.finder = FindService(self._extract, self.views, self.ranker)
         self.binder = binder
@@ -355,6 +357,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     continue
             state.multi_window = adapter_window_counts.get(state.adapter, 0) > 1
             self._migrate_surface_state(state)
+        self._last_live_surfaces = [dict(info) for info in out]
+        self._last_live_surface_ids = {str(info.get("id") or "") for info in out if info.get("id")}
         return out
 
     def _evict_dead_uia_state(self, surface: str) -> bool:
@@ -997,8 +1001,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             except ServerError as exc:
                 if state.adapter != "uia" or exc.code not in {"stale_ref", "stale_revision"}:
                     raise
-                # UIA traversal ids may move after a rebuild. A batch ref can rebind only when its
-                # recorded visible identity matches exactly one live element; ambiguity still fails.
+                # UIA traversal ids may move after a rebuild. Rebinding requires the strict,
+                # non-fuzzy identity path, which already fails closed unless exactly one live node matches.
                 target_element, resolution, node = validate_ref(
                     state,
                     adapter,
@@ -1006,7 +1010,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     lambda stale: self._stale_recovery(state, stale),
                     strict=False,
                 )
-                if resolution.get("identity_match") not in {"exact", "exact_role_label_context", "recorded_visible_identity"}:
+                if resolution.get("identity_match") != "exact_role_label_context":
                     raise exc
             if resolution.get("re_resolved"):
                 spec = dict(spec)
@@ -1433,8 +1437,23 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         op: str,
         node: str | None = None,
         spec: dict[str, Any] | None = None,
+        phase_timing: dict[str, float] | None = None,
     ) -> tuple[Page | None, bool, dict[str, Any] | None]:
         try:
+            def extract_page() -> Page:
+                started = time.perf_counter()
+                try:
+                    return self._extract(state)
+                finally:
+                    if phase_timing is not None:
+                        phase_timing["extract"] = phase_timing.get("extract", 0.0) + (time.perf_counter() - started) * 1000.0
+
+            def settle_sleep(seconds: float) -> None:
+                started = time.perf_counter()
+                time.sleep(seconds)
+                if phase_timing is not None:
+                    phase_timing["settle"] = phase_timing.get("settle", 0.0) + (time.perf_counter() - started) * 1000.0
+
             target = next((element for element in before_page.elements if element.node_id == node), None) if node else None
             menu_item_command = op in {"click", "select", "select_option"} and target is not None and target.role == "menuitem"
             menu_command = op == "menu" or menu_item_command
@@ -1455,8 +1474,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             if asynchronous_command and desktop:
                 # Native menu and creation commands are asynchronous even when AXPress returns successfully.
                 # Give the application one event-loop turn before the authoritative extraction.
-                time.sleep(0.12)
-            page = self._extract(state)
+                settle_sleep(0.12)
+            page = extract_page()
             if asynchronous_command and desktop:
                 # If that first read is byte-identical, the command's model mutation is still in flight
                 # (Font Book collection creation is the common native case). Menu-item commands likewise
@@ -1477,8 +1496,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     # evidence of progress, not a settled creation receipt.
                     if not unchanged and not menu_still_open and (not creation_command or creation_ready):
                         break
-                    time.sleep(0.1)
-                    page = self._extract(state)
+                    settle_sleep(0.1)
+                    page = extract_page()
             chord = str((spec or {}).get("chord") or "").lower().replace(" ", "")
             save_command = desktop and (
                 (op == "key" and chord in {"cmd+s", "command+s", "ctrl+s", "control+s"})
@@ -1490,8 +1509,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 # the backing file has actually been flushed.
                 deadline = time.monotonic() + 1.8
                 while getattr(page, "document_edited", None) is True and time.monotonic() < deadline:
-                    time.sleep(0.12)
-                    page = self._extract(state)
+                    settle_sleep(0.12)
+                    page = extract_page()
             return page, False, None
         except AdapterError as exc:
             if exc.code == "unavailable":
@@ -1508,7 +1527,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             }
             return None, False, self._envelope(surface, state.revision, "act", data)
 
-    @staticmethod
     @staticmethod
     def _apply_state_verification(data: dict[str, Any], spec: dict[str, Any], readback: dict[str, Any]) -> None:
         """Honest state-mutation outcomes: the requested state must actually be present after the act.
@@ -1695,6 +1713,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         page: Page,
         outcome: dict[str, Any],
         surface_closed: bool,
+        opened_windows: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         before_meta, after_meta = outcome.get("before", {}), outcome.get("after", {})
         record_diff = diff_pages(before_page, page, before_meta=before_meta, after_meta=after_meta, semantic_elements=adapter.name == "ax")
@@ -1705,15 +1724,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self._add_change_receipts(data, before_page, page, before_meta, after_meta, record_diff)
         if isinstance(adapter, DesktopAdapter):
             if state.adapter == "uia":
-                focus_readback = self._focused_control_readback(page)
-                if focus_readback and (spec.get("op") == "key" or (spec.get("op") == "type" and not spec.get("ref"))):
-                    data["focus_readback"] = focus_readback
-                    typed = str(spec.get("text") or "") if spec.get("op") == "type" else ""
-                    result = self._focused_type_verification(focus_readback, typed)
-                    if result:
-                        if result[0]:
-                            data["verified"] = True
-                        data["verification"] = result[1]
+                self._add_focus_readback(data, page, spec)
             data["record_diff"] = {
                 "changed": record_diff.get("changed"),
                 "counts": record_diff.get("counts"),
@@ -1787,13 +1798,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 if form_controls:
                     data["form"] = form_controls
             data["post_state"] = self._desktop_post_state_deduped(state, page)
-            dialog_closed = surface_closed or (
-                before_meta.get("dialog_count") is not None
-                and int(before_meta.get("dialog_count") or 0) > int(after_meta.get("dialog_count") or 0)
-            )
+            dialog_closed = self._dialog_closed_for_act(surface_closed, before_meta, after_meta, before_page, spec, node)
             if state.adapter == "uia" and dialog_closed:
                 data["dialog_closed"] = self._dialog_close_summary(
-                    state, before_page, page, spec, node, before_meta,
+                    state, before_page, page, spec, node, before_meta, opened_windows,
                 )
             return data
         collections = self._relevant_collections(state, page, record_diff)
@@ -1834,8 +1842,24 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             return None
         normalize = lambda value: " ".join(value.split())
         contains = "\n" in typed or focus.get("role") in {"document", "grid", "cell"}
+        if contains and len(normalize(typed)) < 3:
+            return None
         verified = normalize(typed) in normalize(observed) if contains else normalize(typed) == normalize(observed)
         return verified, "focused control readback matches typed text" if verified else "focused control readback differs from typed text"
+
+    def _add_focus_readback(self, data: dict[str, Any], page: Page, spec: dict[str, Any]) -> None:
+        if not (spec.get("op") == "key" or (spec.get("op") == "type" and not spec.get("ref"))):
+            return
+        focus = self._focused_control_readback(page)
+        if not focus:
+            return
+        data["focus_readback"] = focus
+        typed = str(spec.get("text") or "") if spec.get("op") == "type" else ""
+        result = self._focused_type_verification(focus, typed)
+        if result:
+            if result[0]:
+                data["verified"] = True
+            data["verification"] = result[1]
 
     def _remember_dialog_control_changes(self, state: SurfaceState, changes: Any) -> None:
         if not isinstance(changes, list):
@@ -1862,38 +1886,23 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     def _dialog_close_summary(
         self, state: SurfaceState, before: Page, after: Page,
         spec: dict[str, Any], node: str | None, before_meta: dict[str, Any] | None = None,
+        opened_windows: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         button = next((item for item in before.elements if item.node_id == node), None) if node else None
-        opened = []
-        replacement_path = ""
-        try:
-            live = self._sync_surfaces()
-            adapter = self.adapters.get(state.adapter)
-            app = getattr(adapter, "_surfaces", {}).get(state.id, {}).get("app") if adapter else None
-            same_process = [
-                info for info in live
-                if info.get("adapter") == state.adapter
-                and (not app or str(info.get("app") or info.get("pid") or "") == str(app))
-                and info.get("id") != state.id and info.get("title")
-            ]
-            chosen = next((info for info in same_process if info.get("active")), None)
-            if chosen is None:
-                chosen = next((info for info in same_process if str(info.get("title") or "") == after.title), None)
-            if chosen is None:
-                chosen = next((info for info in same_process if info.get("title") != before.title), None)
-            if chosen:
-                replacement_path = str(chosen.get("path") or "")
-                opened.append({"surface": str(chosen["id"]), "title": str(chosen["title"])})
-        except Exception:
-            LOGGER.exception("Unable to resolve replacement window after dialog close")
-        replacement = next((item for item in opened if item["title"] == after.title), None) or (opened[0] if opened else None)
+        opened = opened_windows or []
+        replacement_path = next((str(item.get("path") or "") for item in opened if item.get("path")), "")
+        candidate = next((item for item in opened if item["title"] == after.title), None) or (opened[0] if opened else None)
+        replacement = ({"surface": candidate["surface"], "title": candidate["title"]} if candidate else None)
         if replacement is None and after.title:
             replacement = {"surface": state.id, "title": after.title}
         out: dict[str, Any] = {
             "title": str((before_meta or {}).get("dialog_text") or before.title)[:100],
             "button": ((button.text or button.role) if button is not None else spec.get("op"))[:72],
             "last_value_status": "last value before close",
-            "last_values": list(self._dialog_control_history.get(state.id, {}).values()),
+            "last_values": [
+                {key: value for key, value in item.items() if key != "ref"}
+                for item in self._dialog_control_history.get(state.id, {}).values()
+            ],
         }
         if replacement:
             out["replacement_surface"] = replacement
@@ -1905,6 +1914,26 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     out["document_path"] = str(final_path)[:160]
         self._dialog_control_history.pop(state.id, None)
         return {key: value for key, value in out.items() if value not in (None, "", [])}
+
+    @staticmethod
+    def _dialog_closed_for_act(
+        surface_closed: bool, before_meta: dict[str, Any], after_meta: dict[str, Any],
+        before_page: Page, spec: dict[str, Any], node: str | None,
+    ) -> bool:
+        if surface_closed:
+            return True
+        if before_meta.get("dialog_count") is None or int(before_meta.get("dialog_count") or 0) <= int(after_meta.get("dialog_count") or 0):
+            return False
+        target = next((element for element in before_page.elements if element.node_id == node), None) if node else None
+        if spec.get("op") in {"select_option", "menu"} or (target is not None and target.role in {"combobox", "menuitem", "option"}):
+            return False
+        chord = str(spec.get("chord") or "").casefold().replace(" ", "")
+        if spec.get("op") == "key" and chord in {"esc", "escape"}:
+            if any(element.focused and element.role == "combobox" for element in before_page.elements):
+                return False
+            if any(element.role == "menuitem" for element in before_page.elements):
+                return False
+        return True
 
     @staticmethod
     def _post_state_row_identity(row: Any) -> str:
@@ -2002,9 +2031,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             step["confirm_spec"] = {k: spec.get(k) for k in ("op", "x", "y") if spec.get(k) is not None}
             step["confirm_node"] = node
         prepare_ms = (_time.perf_counter() - phase_started) * 1000.0
-        windows_before = {sid for sid, cached in self.states.items() if cached.adapter == "uia"} if state.adapter == "uia" else set()
+        windows_before = set(self._last_live_surface_ids) if state.adapter == "uia" else set()
         self._detail_navigation.observe(before_page)
         dispatch_started = _time.perf_counter()
+        phase_timing: dict[str, float] = {}
         try:
             outcome = self._dispatch_with_failure_accounting(state, adapter, spec, node, resolution)
         except ServerError as exc:
@@ -2052,11 +2082,25 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             step["deferred_extract"] = True
         else:
             post_started = _time.perf_counter()
-            page, surface_closed, pending = self._post_dispatch_page(state.id, state, before_page, spec["op"], node, spec)
+            page, surface_closed, pending = self._post_dispatch_page(
+                state.id, state, before_page, spec["op"], node, spec,
+                phase_timing if self.instrument_timing else None,
+            )
         if step is not None:
             step["before_meta"] = outcome.get("before", {})
             step["after_meta"] = outcome.get("after", {})
         if pending is not None:
+            if self.instrument_timing and isinstance(pending.get("data"), dict):
+                elapsed = (_time.perf_counter() - post_started) * 1000.0
+                pending["data"] = {
+                    "timing_ms": {
+                        "dispatch": round(dispatch_ms, 1),
+                        "settle": round(phase_timing.get("settle", 0.0), 1),
+                        "extract": round(phase_timing.get("extract", 0.0), 1),
+                        "receipt": round(max(0.0, elapsed - phase_timing.get("settle", 0.0) - phase_timing.get("extract", 0.0)), 1),
+                    },
+                    **pending["data"],
+                }
             return pending
         if step is not None:
             data = {
@@ -2077,16 +2121,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 data["readback_deferred"] = True
             else:
                 data["readback"] = self._action_readback(adapter, state, node, page, surface_closed)
-                if state.adapter == "uia" and (spec.get("op") == "key" or (spec.get("op") == "type" and not spec.get("ref"))):
-                    focus_readback = self._focused_control_readback(page)
-                    if focus_readback:
-                        data["focus_readback"] = focus_readback
-                        typed = str(spec.get("text") or "") if spec.get("op") == "type" else ""
-                        result = self._focused_type_verification(focus_readback, typed)
-                        if result:
-                            if result[0]:
-                                data["verified"] = True
-                            data["verification"] = result[1]
+                if state.adapter == "uia":
+                    self._add_focus_readback(data, page, spec)
                 if state.adapter == "uia" and node:
                     target = next((element for element in before_page.elements if element.node_id == node), None)
                     current = next((element for element in page.elements if element.node_id == node), None)
@@ -2100,7 +2136,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     if target and observed:
                         self._remember_dialog_control_changes(state, [{
                             "ref": action.get("ref"), "role": target.role, "label": target.text,
-                            "changes": {key: {"after": value} for key, value in observed.items()},
+                            "changes": {key: {"before": getattr(target, key), "after": value} for key, value in observed.items()},
                         }])
                 if isinstance(adapter, DesktopAdapter):
                     self._apply_state_verification(data, spec, data["readback"])
@@ -2110,20 +2146,21 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 if opened:
                     data["window_open"] = opened
             if self.instrument_timing:
-                step["timing_ms"] = {
-                    "prepare": round(prepare_ms, 1),
+                receipt_elapsed = (_time.perf_counter() - post_started) * 1000.0
+                data["timing_ms"] = {
                     "dispatch": round(dispatch_ms, 1),
-                    "post_extract": round((_time.perf_counter() - post_started) * 1000.0, 1),
-                    "cached_prepare": bool(used_cached),
-                    "deferred_extract": bool(step.get("deferred_extract")),
+                    "settle": round(phase_timing.get("settle", 0.0), 1),
+                    "extract": round(phase_timing.get("extract", 0.0), 1),
+                    "receipt": round(max(0.0, receipt_elapsed - phase_timing.get("settle", 0.0) - phase_timing.get("extract", 0.0)), 1),
                 }
+                data = {"timing_ms": data.pop("timing_ms"), **data}
             if state.id != surface:
                 data["surface_rebound"] = {"from": surface, "to": state.id}
             return self._envelope(state.id, state.revision, "act", data)
         receipt_started = _time.perf_counter()
-        data = self._act_receipt(state, adapter, spec, node, before_page, page, outcome, surface_closed)
+        opened = self.windows_opened_since(windows_before, parent_surface=state.id) if state.adapter == "uia" else []
+        data = self._act_receipt(state, adapter, spec, node, before_page, page, outcome, surface_closed, opened)
         if state.adapter == "uia":
-            opened = self.windows_opened_since(windows_before, parent_surface=state.id)
             if opened:
                 data["window_open"] = opened
         if resolution and resolution.get("submit_deferred"):
@@ -2136,6 +2173,14 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             }
         if state.id != surface:
             data["surface_rebound"] = {"from": surface, "to": state.id}
+        if self.instrument_timing:
+            data["timing_ms"] = {
+                "dispatch": round(dispatch_ms, 1),
+                "settle": round(phase_timing.get("settle", 0.0), 1),
+                "extract": round(phase_timing.get("extract", 0.0), 1),
+                "receipt": round((_time.perf_counter() - receipt_started) * 1000.0, 1),
+            }
+            data = {"timing_ms": data.pop("timing_ms"), **data}
         return self._envelope(state.id, state.revision, "act", data)
 
     def _act_target(self, surface: str, revision: int, action: dict[str, Any]) -> dict[str, Any]:
@@ -2717,22 +2762,47 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             parent_adapter = self.adapters.get(parent.adapter) if parent else None
             parent_info = getattr(parent_adapter, "_surfaces", {}).get(parent_surface, {}) if parent_adapter else {}
             parent_pid = str(parent_info.get("app") or parent_info.get("pid") or "")
+            parent_handle = int(parent_info.get("handle") or 0)
             for info in self._sync_surfaces():
                 sid = str(info.get("id") or "")
                 if sid and sid not in before_ids and str(info.get("title") or "").strip():
-                    if parent_pid and parent and parent.adapter == "uia" and str(info.get("app") or info.get("pid") or "") != parent_pid:
+                    same_process = bool(parent_pid and str(info.get("app") or info.get("pid") or "") == parent_pid)
+                    owner_match = bool(parent_handle and int(info.get("owner_handle") or 0) == parent_handle)
+                    if parent and parent.adapter == "uia" and not (same_process or owner_match):
                         continue
                     item: dict[str, Any] = {"surface": sid, "title": str(info.get("title") or "")}
-                    if parent and parent.adapter == "uia":
+                    if info.get("path"):
+                        item["path"] = str(info["path"])[:160]
+                    rect = info.get("rect") if isinstance(info.get("rect"), list) else []
+                    small_window = len(rect) == 4 and 0 < int(rect[2]) - int(rect[0]) <= 900 and 0 < int(rect[3]) - int(rect[1]) <= 700
+                    small_dialog = small_window and (owner_match or str(info.get("class_name") or "").casefold() == "#32770")
+                    if parent and parent.adapter == "uia" and small_dialog:
                         new_state = self.states.get(sid)
                         if new_state is not None:
-                            page = new_state.page or self._extract(new_state)
-                            buttons = [
-                                {"ref": ref_for_element(new_state, element), "role": element.role, "label": element.text[:72]}
-                                for element in page.elements if element.role == "button" and element.node_id and element.text
-                            ]
-                            if buttons:
-                                item["buttons"] = buttons[:12]
+                            page = new_state.page
+                            if page is None:
+                                result: dict[str, Any] = {}
+                                import threading
+
+                                def extract_dialog_page() -> None:
+                                    try:
+                                        result["page"] = parent_adapter.extract(sid)
+                                    except Exception:
+                                        LOGGER.debug("Bounded UIA dialog extraction failed for %s", sid, exc_info=True)
+
+                                worker = threading.Thread(target=extract_dialog_page, daemon=True)
+                                worker.start()
+                                worker.join(0.35)
+                                page = result.get("page")
+                                if page is not None:
+                                    commit_page(new_state, page)
+                            if page is not None and len(page.elements) <= 100:
+                                buttons = [
+                                    {"ref": ref_for_element(new_state, element), "role": element.role, "label": element.text[:72]}
+                                    for element in page.elements if element.role == "button" and element.node_id and element.text
+                                ]
+                                if buttons:
+                                    item["buttons"] = buttons
                     opened.append(item)
             return opened[:3]
         except Exception:

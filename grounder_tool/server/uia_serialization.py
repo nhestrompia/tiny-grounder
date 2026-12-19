@@ -287,9 +287,7 @@ def compact_uia_act_receipt(data: dict[str, Any], surface: str = "") -> dict[str
     if isinstance(surface, str) and isinstance(action_ref, str) and target_ref == f"{surface}:{action_ref}":
         out.pop("target_ref", None)
     resolution = out.get("resolution")
-    if isinstance(resolution, dict) and not resolution.get("re_resolved") and resolution.get("identity_match") in {
-        "exact", "exact_role_label_context", "recorded_visible_identity"
-    }:
+    if isinstance(resolution, dict) and not resolution.get("re_resolved") and resolution.get("identity_match") == "exact_role_label_context":
         out.pop("resolution", None)
     changes = out.get("changed")
     unchanged_prose = {"same revision content; no record changes observed", "no visible change observed"}

@@ -20,7 +20,10 @@ def test_ref_less_type_reports_focus_and_verifies_only_matching_value():
     assert GrounderCore._focused_type_verification(focus, "A1") == (True, "focused control readback matches typed text")
     assert GrounderCore._focused_type_verification(focus, "B2")[0] is False
     multiline = {"role": "document", "label": "Sheet", "value": "A1\n10"}
-    assert GrounderCore._focused_type_verification(multiline, "10")[0] is True
+    assert GrounderCore._focused_type_verification(multiline, "10") is None
+    assert GrounderCore._focused_type_verification(multiline, "x") is None
+    assert GrounderCore._focused_type_verification(multiline, "xyz")[0] is False
+    assert GrounderCore._focused_type_verification(multiline, "A1\n10")[0] is True
     assert GrounderCore._focused_type_verification({"role": "textbox"}, "x") is None
 
 
@@ -34,11 +37,13 @@ def test_dialog_summary_uses_only_recorded_values_and_replacement_title():
         core, SurfaceState("uia-dialog", "uia", "desktop.window"),
         page(Element(1, "button", "Save", node_id="save")), page(title="report.ods"),
         {"op": "click"}, "save", {"dialog_text": "Save As"},
+        [{"surface": "uia-main", "title": "report.ods", "path": "C:/docs/report.ods"}],
     )
     assert closed["title"] == "Save As"
     assert closed["button"] == "Save"
     assert closed["last_value_status"] == "last value before close"
     assert closed["last_values"][0]["selected"] is True
+    assert "ref" not in closed["last_values"][0]
     assert closed["document_title"] == "report.ods"
     assert closed["document_path"] == "C:/docs/report.ods"
     assert closed["replacement_surface"] == {"surface": "uia-main", "title": "report.ods"}
@@ -70,11 +75,51 @@ def test_stale_revision_rebind_requires_unique_identity(monkeypatch):
 
     monkeypatch.setattr(core_module, "validate_ref", validate)
     spec, node, resolution = core._resolve_action_target(
-        state, object(), page(live), {"op": "click", "ref": "uia-1:r1:n1"}, strict_refs=True,
+        state, object(), page(live), {"op": "click", "ref": "uia-1:r1:n1"}, strict_refs=False,
     )
-    assert calls == [True, False]
+    assert calls == [False, False]
     assert node == "n2" and resolution["re_resolved"]
     assert spec["re_resolved"] is True
+
+
+def test_stale_revision_fuzzy_candidate_returns_original_error(monkeypatch):
+    import grounder_tool.server.core as core_module
+
+    core = GrounderCore.__new__(GrounderCore)
+    state = SurfaceState("uia-1", "uia", "desktop.window")
+    calls = 0
+
+    def validate(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ServerError("stale_revision", "revision changed")
+        return Element(2, "button", "Save", node_id="n2"), {"re_resolved": True, "identity_match": "recorded_visible_identity"}, "n2"
+
+    monkeypatch.setattr(core_module, "validate_ref", validate)
+    with pytest.raises(ServerError, match="revision changed") as err:
+        core._resolve_action_target(state, object(), page(), {"op": "click", "ref": "uia-1:r1:n1"})
+    assert err.value.code == "stale_revision"
+
+
+def test_two_exact_candidates_fail_closed(monkeypatch):
+    import grounder_tool.server.core as core_module
+
+    core = GrounderCore.__new__(GrounderCore)
+    state = SurfaceState("uia-1", "uia", "desktop.window")
+    calls = 0
+
+    def validate(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ServerError("stale_revision", "revision changed")
+        raise ServerError("stale_ref", "two exact candidates remain")
+
+    monkeypatch.setattr(core_module, "validate_ref", validate)
+    with pytest.raises(ServerError, match="two exact candidates") as err:
+        core._resolve_action_target(state, object(), page(), {"op": "click", "ref": "uia-1:r1:n1"})
+    assert err.value.code == "stale_ref"
 
 
 def test_act_compaction_keeps_refs_and_reports_only_current_changed_state():
@@ -98,12 +143,53 @@ def test_new_window_receipt_filters_other_process_and_includes_button_refs():
     parent = SurfaceState("uia-parent", "uia", "desktop.window")
     child = SurfaceState("uia-child", "uia", "desktop.window", page=page(Element(3, "button", "End task", node_id="b1"), title="Confirm"))
     core.states = {"uia-parent": parent, "uia-child": child}
-    core.adapters = {"uia": type("A", (), {"_surfaces": {"uia-parent": {"app": "42"}}})()}
+    core.adapters = {"uia": type("A", (), {"_surfaces": {"uia-parent": {"app": "42", "handle": 11}}})()}
     core._sync_surfaces = lambda: [
-        {"id": "uia-child", "title": "Confirm", "adapter": "uia", "app": "42"},
+        {"id": "uia-child", "title": "Confirm", "adapter": "uia", "app": "42", "rect": [0, 0, 500, 300], "owner_handle": 11},
         {"id": "uia-foreign", "title": "Other", "adapter": "uia", "app": "88"},
     ]
     opened = core.windows_opened_since({"uia-parent"}, parent_surface="uia-parent")
     assert len(opened) == 1 and opened[0]["title"] == "Confirm"
     assert opened[0]["buttons"] == [{"ref": "r0:b1", "role": "button", "label": "End task"}]
+
+
+def test_preexisting_uncached_window_is_not_reported_as_opened():
+    core = GrounderCore.__new__(GrounderCore)
+    core.states = {}
+    core.adapters = {}
+    core._sync_surfaces = lambda: [{"id": "uia-preexisting", "title": "Already open", "adapter": "uia"}]
+    assert core.windows_opened_since({"uia-preexisting"}) == []
+
+
+def test_post_dispatch_timing_records_extraction_phase():
+    core = GrounderCore.__new__(GrounderCore)
+    state = SurfaceState("uia-1", "uia", "desktop.window", page=page())
+    core._extract = lambda _state: page(title="Updated")
+    timing = {}
+    result, surface_closed, pending = core._post_dispatch_page(
+        state.id, state, page(), "click", phase_timing=timing,
+    )
+    assert result.title == "Updated"
+    assert not surface_closed and pending is None
+    assert timing["extract"] >= 0
+
+
+def test_combo_popup_close_does_not_create_dialog_summary():
+    combo = Element(1, "combobox", "Encoding", focused=True, node_id="combo")
+    before = page(combo, title="Preferences")
+    assert not GrounderCore._dialog_closed_for_act(
+        False, {"dialog_count": 1}, {"dialog_count": 0}, before,
+        {"op": "key", "chord": "ESC"}, None,
+    )
+
+
+def test_step_error_compaction_keeps_recovery_next_call():
+    data = {"steps": [{"error": {"code": "stale_ref", "detail": "stale", "recovery": {
+        "next_call": {"tool": "snapshot", "arguments": {"surface": "uia-1"}},
+        "valid_options": {"operations": ["click"]},
+    }}}]}
+    compact = compact_uia_act_receipt(data, "uia-1")
+    assert compact["steps"][0]["error"]["recovery"]["next_call"] == {
+        "tool": "snapshot", "arguments": {"surface": "uia-1"},
+    }
 
