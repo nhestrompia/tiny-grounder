@@ -47,10 +47,9 @@ from grounder_tool.server.semantic import (
 from grounder_tool.server.snapshot import DEFAULT_SNAPSHOT_BUDGET, collection_row_previews, collection_snapshot, compact_post_state, snapshot_data
 from grounder_tool.server.uia_serialization import compact_uia_act_receipt, compact_uia_data, compact_uia_read_rows
 
-# Larger default projection for native desktop windows; see GrounderCore.snapshot. Native windows pack
-# more actionable controls into one screen than a web page fold. The budget is a cap, not a target:
-# sparse windows stay small while dense windows avoid losing ordinary controls behind truncation.
-DEFAULT_DESKTOP_SNAPSHOT_BUDGET = 2400
+# Compact default projection for Windows UIA; see SnapshotOperationsMixin.snapshot. The budget is a
+# cap, not a target: sparse windows stay small while dense windows avoid losing controls too early.
+DEFAULT_UIA_SNAPSHOT_BUDGET = 1000
 from grounder_tool.server.sql_collection import resolve_sql_collection
 from grounder_tool.server.sql_translate import needs_sql_translation, translate_plan_to_sql
 from grounder_tool.server.static_population import DEFAULT_POPULATION_TIME_BUDGET_SECONDS
@@ -240,17 +239,16 @@ class SnapshotOperationsMixin:
 
     # ---- snapshot --------------------------------------------------------------------
 
-    def snapshot(self, surface: str | None = None, text: str | None = None, root: str | None = None, budget: int = DEFAULT_SNAPSHOT_BUDGET) -> dict[str, Any]:
+    def snapshot(self, surface: str | None = None, text: str | None = None, root: str | None = None, budget: int | None = None) -> dict[str, Any]:
         def impl():
             state = self._resolve_surface(surface, read_only=True, attach_frontmost=True)
             page = self._extract(state)
             adapter = self._adapter(state)
-            # Desktop windows pack far more actionable controls into one screen than a web page fold;
-            # at the web-oriented default the digit pad of a calculator was truncated away entirely and
-            # agents burned extra turns fishing with find. Explicit budgets always win, web stays unchanged.
+            # UIA windows pack many actionable controls into one screen. Keep their default compact;
+            # callers that supply a budget (including 500) retain it exactly. Web and AX keep 500.
             effective_budget = budget
-            if budget == DEFAULT_SNAPSHOT_BUDGET and isinstance(adapter, DesktopAdapter):
-                effective_budget = DEFAULT_DESKTOP_SNAPSHOT_BUDGET
+            if effective_budget is None:
+                effective_budget = DEFAULT_UIA_SNAPSHOT_BUDGET if state.adapter == "uia" else DEFAULT_SNAPSHOT_BUDGET
             data = snapshot_data(
                 state, page, text=text, root=root, budget=effective_budget, view_service=self.views,
                 capabilities=adapter.capabilities, redact=self.safety.redact,

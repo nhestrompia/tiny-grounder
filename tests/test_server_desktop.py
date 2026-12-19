@@ -697,12 +697,73 @@ def test_desktop_compact_batch_receipt_is_small_current_and_actionable():
     core.close()
 
 
-def test_desktop_snapshot_default_budget_is_larger_and_explicit_budget_wins():
-    core, adapter, surface, state, dumps, calls = _cached_ax_core()
+def test_snapshot_default_budget_is_uia_only_and_explicit_budget_wins():
+    from grounder.records import Element, Page
+    from grounder_tool.server.adapter import DesktopAdapter
 
-    assert core.snapshot(surface)["data"]["budget"]["requested"] == 2400
-    assert core.snapshot(surface, budget=300)["data"]["budget"]["requested"] == 300
-    core.close()
+    class FakeUIA(DesktopAdapter):
+        name = "uia"
+        capabilities = {"extract": True, "click": True}
+        capability_notes = {}
+
+        def surfaces(self):
+            return [{"id": "uia-budget", "kind": "desktop.window", "title": "Preferences", "active": True}]
+
+        def snapshot(self, surface):
+            return Page(surface, "uia://prefs", "fixture", "Preferences", [800, 600], [800, 600], [
+                Element(0, "button", "Continue", node_id="continue"),
+            ])
+
+        def act(self, surface, action, node_id=None):
+            return {"ok": True}
+
+        def open_target(self, kind, target, disposition="current"):
+            return "uia-budget"
+
+        def crop_bounds(self, surface, node_id):
+            return None
+
+    uia_core = GrounderCore(FakeUIA())
+    assert uia_core.snapshot("uia-budget")["data"]["budget"]["requested"] == 1000
+    assert uia_core.snapshot("uia-budget", budget=500)["data"]["budget"]["requested"] == 500
+    assert uia_core.snapshot("uia-budget", budget=300)["data"]["budget"]["requested"] == 300
+    uia_core.close()
+
+    ax_core, _adapter, surface, *_ = _cached_ax_core()
+    assert ax_core.snapshot(surface)["data"]["budget"]["requested"] == 500
+    assert ax_core.snapshot(surface, budget=300)["data"]["budget"]["requested"] == 300
+    ax_core.close()
+
+
+def test_uia_budget_truncation_keeps_focused_selected_and_dialog_controls():
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import SurfaceState
+    from grounder_tool.server.snapshot import snapshot_data
+
+    elements = [
+        Element(0, "button", "Save", node_id="save", context="Preferences dialog"),
+        Element(1, "button", "Cancel", node_id="cancel", context="Preferences dialog"),
+    ]
+    elements.extend(
+        Element(index + 2, "button", f"Routine command {index}: " + ("x" * 90), node_id=f"button-{index}")
+        for index in range(120)
+    )
+    elements.extend([
+        Element(123, "textbox", "Focused input", node_id="focused", value="active", focused=True),
+        Element(124, "tab", "Selected option", node_id="selected", selected=True),
+    ])
+    page = Page("budget-page", "uia://prefs", "fixture", "Preferences", [800, 600], [800, 600], elements)
+    state = SurfaceState("uia-budget-large", adapter="uia", kind="desktop.window", revision=1, page=page)
+
+    data = snapshot_data(state, page, budget=1000)
+    visible_controls = data.get("other_controls", []) + data.get("navigation", [])
+    labels = {item.get("label") for item in visible_controls}
+    assert data["budget"]["requested"] == 1000
+    assert data.get("omitted")
+    assert "find(text=...)" in data.get("continuation", "")
+    assert "snapshot(budget=...)" in data.get("continuation", "")
+    assert {"Save", "Cancel", "Focused input", "Selected option"} <= labels
+    assert all(item.get("ref") for item in visible_controls if item.get("label") in labels)
 
 
 def test_desktop_open_receipt_carries_enough_controls_for_immediate_batching():

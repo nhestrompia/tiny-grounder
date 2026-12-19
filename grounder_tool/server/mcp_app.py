@@ -507,8 +507,10 @@ def build_mcp(
     def open_(target: Any, disposition: str = "current") -> str:
         return invoke("open", compat_v1_ops.open_target, {"target": target, "disposition": disposition}, core, target, disposition)
 
-    def snapshot_(surface: str | None = None, text: str | None = None, root: str | None = None, budget: int = 500) -> str:
-        args = {"surface": surface, "text": text, "root": root, "budget": budget}
+    def snapshot_(surface: str | None = None, text: str | None = None, root: str | None = None, budget: int | None = None) -> str:
+        args = {"surface": surface, "text": text, "root": root}
+        if budget is not None:
+            args["budget"] = budget
         return invoke("snapshot", core.snapshot, args, surface, text, root, budget)
 
     def open_destination(destination: Any, view: dict[str, Any] | None = None, detail: str = "compact") -> str:
