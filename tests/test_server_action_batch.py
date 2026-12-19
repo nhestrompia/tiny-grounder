@@ -123,6 +123,26 @@ def observe_ref(core: GrounderCore, surface: str, node: str) -> str:
     return f"{surface}:r{out['revision']}:{node}"
 
 
+def test_uia_batch_receipt_reads_back_last_explicit_target():
+    page = make_page([Element(0, "textbox", "Value", node_id="n1", value="before", source="uia")])
+    adapter = BatchDesktopAdapter({"s-1": page})
+    adapter.name = "uia"
+
+    def type_into_target(surface, action, node_id):
+        if action.get("op") == "type" and node_id == "n1":
+            adapter.pages[surface].elements[0].value = action["text"]
+
+    adapter.effect = type_into_target
+    core = GrounderCore(adapter)
+    try:
+        ref = observe_ref(core, "s-1", "n1")
+        out = core.act([{"op": "type", "ref": ref, "text": "after"}])
+        assert "error" not in out, out
+        assert out["data"]["readback"] == {"value": "after", "enabled": True}
+    finally:
+        core.close()
+
+
 def test_two_refs_survive_unrelated_revision_change_in_order():
     adapter = BatchAdapter()
     mutated = []

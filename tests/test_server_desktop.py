@@ -539,6 +539,33 @@ def test_ax_adapter_exposes_native_select_option_and_capture_bounds_use_sheet_un
     adapter.close()
 
 
+def test_windows_uia_screenshot_defaults_smaller_without_changing_shared_desktop_text():
+    import inspect
+
+    pytest.importorskip("mcp")
+    from grounder_tool.server.mcp_app import DESKTOP_SCREENSHOT_DESCRIPTION, SCREENSHOT_DESCRIPTION, build_mcp
+    from grounder_tool.server.core import GrounderCore
+
+    adapter = AXAdapter(opener=lambda app: None, dumper=lambda *, app: fixture_page(), open_timeout=0.1)
+    core = GrounderCore(adapter)
+    try:
+        adapter.name = "uia"
+        mcp, pool = build_mcp(core, screenshot_description=DESKTOP_SCREENSHOT_DESCRIPTION)
+        windows_tool = mcp._tool_manager.get_tool("screenshot")
+        assert inspect.signature(windows_tool.fn).parameters["max_side"].default == 500
+        assert windows_tool.description == DESKTOP_SCREENSHOT_DESCRIPTION + " Defaults to 500 px; use OCR for text."
+        pool.shutdown(wait=False)
+
+        adapter.name = "ax"
+        mcp, pool = build_mcp(core, screenshot_description=SCREENSHOT_DESCRIPTION)
+        shared_tool = mcp._tool_manager.get_tool("screenshot")
+        assert inspect.signature(shared_tool.fn).parameters["max_side"].default == 1024
+        assert shared_tool.description == SCREENSHOT_DESCRIPTION
+        pool.shutdown(wait=False)
+    finally:
+        core.close()
+
+
 def test_desktop_only_server_omits_sandboxed_run_tool():
     pytest.importorskip("mcp")
     from grounder_tool.server.mcp_app import build_mcp

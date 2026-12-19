@@ -2481,7 +2481,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             # branch shape: slim record_diff + post_state + plain confirmations, which is what Windows
             # agents actually trust — the enriched compact shape drops confirmed/windows_opened and
             # pushed agents back to per-act verification screenshots.
-            if state.adapter == "ax":
+            if state.adapter in {"ax", "uia"}:
                 last_node = next(
                     (
                         str((step.get("target") or {}).get("node_id"))
@@ -2494,7 +2494,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     readback = self._action_readback(adapter, state, last_node, last_committed, False)
                     if readback:
                         data["readback"] = readback
-                if detail_value == "compact" and isinstance(adapter, DesktopAdapter):
+                if state.adapter == "ax" and detail_value == "compact" and isinstance(adapter, DesktopAdapter):
                     post = compact_post_state(state, last_committed, base_page)
                     data = compact_desktop_batch_receipt(data, state, last_committed, post, self.session_context.goal)
         elif detail_value == "compact" and self.adapters and all(isinstance(item, DesktopAdapter) and item.name == "ax" for item in self.adapters.values()):

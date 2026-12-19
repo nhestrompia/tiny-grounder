@@ -58,7 +58,7 @@ INSTRUCTIONS = (
 WINDOWS_DESKTOP_INSTRUCTIONS = (
     "Native desktop windows, not web pages. Start with snapshot; act on elements by ref, never coordinates. "
     "Batch up to 16 related actions in one act call; batch stops at failure. "
-    "Act receipts are the verified end-state: rows, selection, clipboard, focus, opened windows — never re-snapshot or screenshot to verify. "
+    "Completed act receipts include the resulting state; trust them, and screenshot only when a target has no UIA ref. "
     "Typing needs no ref when the target has no element: type without ref types into whatever has focus — "
     "grids, canvases, cell editors — and one type op enters the whole text, never per-character key chords. "
     "When extraction misses grids or canvases, ocr reads visible text as lines with click-ready centers, far cheaper than screenshot guessing loops. "
@@ -688,14 +688,12 @@ def build_mcp(
     if any(getattr(adapter, "capabilities", {}).get("screenshot") for adapter in core.adapters.values()):
         screenshot_tool_description = screenshot_description
         screenshot_fn = screenshot
-        if all_desktop and screenshot_description is SCREENSHOT_DESCRIPTION:
-            screenshot_tool_description = DESKTOP_SCREENSHOT_DESCRIPTION + " Keep max_side small: 400-500 px is enough for layout orientation and costs a fraction of full resolution."
-            # Image tokens scale with pixels ((w*h)/750), so the 1024px default costs ~2.5x a 640px
-            # capture on every re-read of every later turn, while click_at stays exact at any size —
-            # coordinates are resolution-independent frame math server-side. Desktop agents use
-            # screenshots for orientation, never for pixel-perfect reading, so the desktop default
-            # is smaller; passing max_side explicitly still overrides.
-            def screenshot_fn(surface: str | None = None, ref: str | None = None, max_side: int = 640):  # type: ignore[misc]
+        windows_uia = all_desktop and any(adapter.name == "uia" for adapter in desktop_adapters)
+        if windows_uia and screenshot_description is DESKTOP_SCREENSHOT_DESCRIPTION:
+            screenshot_tool_description = DESKTOP_SCREENSHOT_DESCRIPTION + " Defaults to 500 px; use OCR for text."
+            # Windows UIA screenshots are for visual orientation; OCR reads text more cheaply.
+            # Explicit max_side remains available for cases that need more detail.
+            def screenshot_fn(surface: str | None = None, ref: str | None = None, max_side: int = 500):  # type: ignore[misc]
                 return screenshot(surface, ref, max_side)
         tools.append((screenshot_fn, "screenshot", screenshot_tool_description))
     if any(adapter.capabilities.get("ocr") for adapter in desktop_adapters):
