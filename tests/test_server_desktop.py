@@ -539,28 +539,36 @@ def test_ax_adapter_exposes_native_select_option_and_capture_bounds_use_sheet_un
     adapter.close()
 
 
-def test_windows_uia_screenshot_defaults_smaller_without_changing_shared_desktop_text():
+@pytest.mark.parametrize("adapter_name", ["ax", "uia"])
+@pytest.mark.parametrize("desktop_only", [True, False])
+def test_desktop_screenshot_profile_by_adapter_and_launch_mode(adapter_name, desktop_only):
     import inspect
 
     pytest.importorskip("mcp")
     from grounder_tool.server.mcp_app import DESKTOP_SCREENSHOT_DESCRIPTION, SCREENSHOT_DESCRIPTION, build_mcp
     from grounder_tool.server.core import GrounderCore
 
+    description = DESKTOP_SCREENSHOT_DESCRIPTION if desktop_only else SCREENSHOT_DESCRIPTION
     adapter = AXAdapter(opener=lambda app: None, dumper=lambda *, app: fixture_page(), open_timeout=0.1)
+    adapter.name = adapter_name
     core = GrounderCore(adapter)
     try:
-        adapter.name = "uia"
-        mcp, pool = build_mcp(core, screenshot_description=DESKTOP_SCREENSHOT_DESCRIPTION)
-        windows_tool = mcp._tool_manager.get_tool("screenshot")
-        assert inspect.signature(windows_tool.fn).parameters["max_side"].default == 500
-        assert windows_tool.description == DESKTOP_SCREENSHOT_DESCRIPTION + " Defaults to 500 px; use OCR for text."
-        pool.shutdown(wait=False)
+        mcp, pool = build_mcp(core, screenshot_description=description)
+        tool = mcp._tool_manager.get_tool("screenshot")
+        max_side = inspect.signature(tool.fn).parameters["max_side"].default
 
-        adapter.name = "ax"
-        mcp, pool = build_mcp(core, screenshot_description=SCREENSHOT_DESCRIPTION)
-        shared_tool = mcp._tool_manager.get_tool("screenshot")
-        assert inspect.signature(shared_tool.fn).parameters["max_side"].default == 1024
-        assert shared_tool.description == SCREENSHOT_DESCRIPTION
+        if adapter_name == "uia":
+            assert max_side == 500
+            assert tool.description == DESKTOP_SCREENSHOT_DESCRIPTION + " Defaults to 500 px; use OCR for text."
+        elif desktop_only:
+            # b84ebc2 desktop-only AX behavior: the explicit desktop description bypasses
+            # the legacy 640px wrapper and retains the 1024px screenshot function default.
+            assert max_side == 1024
+            assert tool.description == DESKTOP_SCREENSHOT_DESCRIPTION
+        else:
+            # b84ebc2 AX-only non-desktop-only behavior remains byte-identical.
+            assert max_side == 640
+            assert tool.description == DESKTOP_SCREENSHOT_DESCRIPTION + " Keep max_side small: 400-500 px is enough for layout orientation and costs a fraction of full resolution."
         pool.shutdown(wait=False)
     finally:
         core.close()

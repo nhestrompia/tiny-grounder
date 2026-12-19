@@ -689,11 +689,17 @@ def build_mcp(
         screenshot_tool_description = screenshot_description
         screenshot_fn = screenshot
         windows_uia = all_desktop and any(adapter.name == "uia" for adapter in desktop_adapters)
-        if windows_uia and screenshot_description is DESKTOP_SCREENSHOT_DESCRIPTION:
+        if windows_uia:
             screenshot_tool_description = DESKTOP_SCREENSHOT_DESCRIPTION + " Defaults to 500 px; use OCR for text."
             # Windows UIA screenshots are for visual orientation; OCR reads text more cheaply.
             # Explicit max_side remains available for cases that need more detail.
             def screenshot_fn(surface: str | None = None, ref: str | None = None, max_side: int = 500):  # type: ignore[misc]
+                return screenshot(surface, ref, max_side)
+        elif all_desktop and screenshot_description is SCREENSHOT_DESCRIPTION:
+            # Preserve the established 640px profile for non-UIA desktop deployments created
+            # without --desktop-only (for example, AX-only macOS). Passing max_side still overrides.
+            screenshot_tool_description = DESKTOP_SCREENSHOT_DESCRIPTION + " Keep max_side small: 400-500 px is enough for layout orientation and costs a fraction of full resolution."
+            def screenshot_fn(surface: str | None = None, ref: str | None = None, max_side: int = 640):  # type: ignore[misc]
                 return screenshot(surface, ref, max_side)
         tools.append((screenshot_fn, "screenshot", screenshot_tool_description))
     if any(adapter.capabilities.get("ocr") for adapter in desktop_adapters):
