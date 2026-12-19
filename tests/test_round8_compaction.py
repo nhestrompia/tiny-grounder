@@ -1,3 +1,6 @@
+import re
+
+
 def test_snapshot_example_dedupe_keeps_first_per_operation():
     from grounder_tool.server.snapshot import _dedupe_control_examples
 
@@ -68,15 +71,16 @@ def test_emitted_refs_compress_on_desktop_but_stay_canonical_on_web():
     assert ref_for_element(web, page.elements[0]) == "web-9:r1:n1"
     assert any(key.startswith("web-9:r") for key in web.refs)
 
-    # Compression is gated to uia: it is battle-tested through the Windows bench rounds, while ax keeps
-    # the canonical shape the macOS fixture corpus was written against. Widening compression to ax is a
-    # future decision that needs the same live measurement uia received.
-    expected = {"uia": "r1:n1", "ax": "desktop-1:r1:n1"}
+    # Short aliases are UIA-only; AX keeps the canonical shape used by the macOS receipt fixtures.
+    expected = {"ax": "desktop-1:r1:n1"}
     for adapter in ("ax", "uia"):
         desktop = SurfaceState("desktop-1", adapter, "window")
         commit_page(desktop, page)
         emitted = ref_for_element(desktop, page.elements[0])
-        assert emitted == expected[adapter], (adapter, emitted)
+        if adapter == "uia":
+            assert re.fullmatch(r"u[0-9a-z]{2}:[0-9a-z]{8}", emitted)
+        else:
+            assert emitted == expected[adapter], (adapter, emitted)
         # internal tables stay canonical so issuance proofs are shape-stable
         assert any(key.startswith("desktop-1:r") for key in desktop.refs)
 

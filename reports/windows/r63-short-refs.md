@@ -20,7 +20,7 @@ The surface part routes an unpinned action to the intended UIA surface and disti
 
 For UIA input, resolve the surface alias first, then the node alias against the latest committed page. If the internal node id is present, use that current control. If it is gone, use the saved identity for that alias and the existing exact `role + label + context` unique rebind. A missing or ambiguous match returns `stale_ref` with `snapshot(surface=<resolved surface>)` as `next_call`. Never guess among duplicates.
 
-Continue accepting revisioned canonical refs (`surface:rN:node`) and the existing compact legacy form (`rN:node`) for act, find and read_rows inputs. Legacy inputs are resolved through the existing validation path. Every UIA response emits only the fixed short form, including when a legacy ref was supplied. Web and AX refs keep their existing parser, serializer and representation.
+Continue accepting revisioned canonical refs (`surface:rN:node`) and the existing compact legacy form (`rN:node`) wherever an existing UIA input consumes an element ref; these remain accepted by act and find. `read_rows` takes collection names/handles rather than element refs, so its established input stays unchanged and every ref in its result is short. Legacy element refs use the existing validation path. Every UIA response emits only the fixed short form, including when a legacy ref was supplied. Web and AX refs keep their existing parser, serializer and representation.
 
 ## Surface and revision contracts
 
@@ -41,3 +41,20 @@ The envelope's full `surface` id and integer `revision` remain unchanged. Revisi
 - Audit every later-used ref against prior tool output after normalizing to the proposed short form.
 
 No tool description change is needed: refs are opaque identifiers and the current instructions already tell the agent to copy refs from receipts.
+
+## Replay and test results
+
+Replayed all 709 text tool results in the 42 r61 N transcripts. The script rewrites reference values only and counts compact JSON character and `cl100k_base` token deltas; the token counts are a tokenizer proxy, not Haiku billing tokens.
+
+| Tool | Calls | Chars before | Chars after | Chars saved | cl100k tokens saved |
+|---|---:|---:|---:|---:|---:|
+| snapshot | 141 | 583,724 | 489,498 | 94,226 | 46,775 |
+| act | 341 | 324,616 | 296,056 | 28,560 | 14,294 |
+| find | 92 | 87,215 | 79,763 | 7,452 | 3,766 |
+| read_rows | 20 | 17,296 | 17,245 | 51 | 27 |
+| other tools | 115 | 98,514 | 98,514 | 0 | 0 |
+| **Total** | **709** | **1,111,365** | **981,076** | **130,289 (11.7%)** | **64,862** |
+
+The lost-ref audit found two later Notepad Save As clicks whose refs were never present in earlier results: `uia-30409490:r1:uia-cancel` and `uia-103678960:r1:uia-h0787f5d1`. Both were already stale/unknown in the recorded responses; they are transcript reference-generation anomalies, not refs this encoding can preserve.
+
+The focused compatibility suite passed 139 tests, including Web schema/output fixtures and macOS advertised text/AX receipt assertions. The broad host suite completed with 1,982 passed, 78 skipped, 58 failures and 326 errors. The recorded failures are dominated by blocked Playwright Chromium startup and local socket setup in this restricted environment; no UIA short-ref test failed.

@@ -49,7 +49,11 @@ from grounder_tool.server.refs import (
     COMPACT_REF_RE,
     REF_RE,
     SurfaceState,
+    SHORT_UIA_REF_RE,
+    UIARefRegistry,
     expand_ref,
+    make_ref,
+    normalize_uia_refs,
     parse_ref,
     ref_for_element,
     commit_page,
@@ -124,6 +128,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self.relevance_oracle = relevance_oracle
         self.code_timeout_seconds = None if code_timeout_seconds is None else float(code_timeout_seconds)
         self.states: dict[str, SurfaceState] = {}
+        self._uia_ref_registry = UIARefRegistry()
         self.cursors = CursorStore(max_size=max_cursors)
         self.population_captures: dict[str, tuple[Collection, dict[str, Any], dict[str, Any]]] = {}
         self.static_population_cache = StaticPopulationCache()
@@ -234,6 +239,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     def _envelope(self, surface: str, revision: int, kind: str, data: Any, next_: Any = None) -> dict[str, Any]:
         if isinstance(data, dict):
             data = {key: value for key, value in data.items() if not str(key).startswith("_")}
+        state = self.states.get(surface)
+        if state is not None and state.adapter == "uia":
+            data = normalize_uia_refs(data, state)
         redacted = self.safety.redact(jsonable(data))
         out = {"surface": surface, "revision": revision, "kind": kind, "data": redacted}
         if next_ is not None:
@@ -250,13 +258,16 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         return out
 
     def _error_envelope(self, surface: str, error: ServerError, *, tool: str = "", arguments: dict[str, Any] | None = None) -> dict[str, Any]:
-        revision = self.states.get(surface, SurfaceState(surface, "", "")).revision if surface else 0
+        state = self.states.get(surface) if surface else None
+        revision = state.revision if state is not None else 0
         payload = {
             "code": error.code,
             "detail": error.detail,
             **({"recovery": error.recovery} if error.recovery is not None else {}),
         }
         payload = enrich_error_payload(payload, tool=tool, arguments=arguments)
+        if state is not None and state.adapter == "uia":
+            payload = normalize_uia_refs(payload, state)
         return {
             "surface": surface,
             "revision": revision,
@@ -326,6 +337,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if not target or target == state.id:
             return None
         original = state.id
+        if state.adapter == "uia":
+            self._uia_ref_registry.migrate_surface(original, target)
         self.states.pop(original, None)
         if self.states.get(target) is not state:
             self.states.pop(target, None)
@@ -349,6 +362,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     self.states[sid] = SurfaceState(
                         sid, adapter.name, str(info.get("kind", "surface")), relevance_oracle=self.relevance_oracle,
                     )
+                if adapter.name == "uia":
+                    self._uia_ref_registry.register_surface(sid)
+                    self.states[sid].uia_ref_registry = self._uia_ref_registry
         adapter_window_counts: dict[str, int] = {}
         for info in out:
             adapter_window_counts[info["adapter"]] = adapter_window_counts.get(info["adapter"], 0) + 1
@@ -359,6 +375,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     continue
             state.multi_window = adapter_window_counts.get(state.adapter, 0) > 1
             self._migrate_surface_state(state)
+            if state.adapter == "uia":
+                self._uia_ref_registry.register_surface(state.id)
+                state.uia_ref_registry = self._uia_ref_registry
         self._last_live_surfaces = [dict(info) for info in out]
         self._last_live_surface_ids = {str(info.get("id") or "") for info in out if info.get("id")}
         return out
@@ -576,15 +595,31 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
         return self._call(surface, impl)
 
-    def find(self, surface: str, subgoal: str, root: str | None = None, k: int = 5) -> dict[str, Any]:
+    def find(self, surface: str | None, subgoal: str, root: str | None = None, k: int = 5) -> dict[str, Any]:
         def impl():
-            state = self._state(surface)
-            data = self.finder.find_data(state, self._adapter(state), subgoal, root, k)
+            target_surface = surface
+            if target_surface in (None, "", "current", "active") and isinstance(root, str):
+                if SHORT_UIA_REF_RE.fullmatch(root):
+                    target_surface = self._uia_ref_registry.surface_for_ref(root)
+                elif REF_RE.fullmatch(root):
+                    ref_surface = parse_ref(root)[0]
+                    known = self.states.get(ref_surface)
+                    if ref_surface.startswith("uia-") or (known is not None and known.adapter == "uia"):
+                        target_surface = ref_surface
+            state = self._state(target_surface) if target_surface not in (None, "", "current", "active") else self._resolve_surface(None, read_only=True)
+            find_root = root
+            if state.adapter == "uia" and isinstance(find_root, str) and SHORT_UIA_REF_RE.fullmatch(find_root):
+                self._extract(state)
+                element, _resolution, node = validate_ref(
+                    state, self._adapter(state), find_root, lambda stale: self._stale_recovery(state, stale),
+                )
+                find_root = make_ref(state.id, state.revision, node)
+            data = self.finder.find_data(state, self._adapter(state), subgoal, find_root, k)
             if state.adapter == "uia":
                 data = compact_uia_data(data)
-            return self._envelope(surface, state.revision, "find", data)
+            return self._envelope(state.id, state.revision, "find", data)
 
-        return self._call(surface, impl)
+        return self._call(surface or "", impl)
 
     # ---- visual reads -----------------------------------------------------------------
 
@@ -598,19 +633,26 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         node = None
         if ref:
             ref_text = str(ref)
-            if COMPACT_REF_RE.fullmatch(ref_text) and not REF_RE.fullmatch(ref_text):
+            if SHORT_UIA_REF_RE.fullmatch(ref_text):
+                ref_surface, node, _old_element = self._uia_ref_registry.resolve(ref_text)
+                ref_revision = None
+            elif COMPACT_REF_RE.fullmatch(ref_text) and not REF_RE.fullmatch(ref_text):
                 explicit = str(surface) if surface not in (None, "current", "active") else None
                 if explicit:
                     ref_text = expand_ref(ref_text, explicit)
                 else:
                     resolved = self._resolve_surface(surface, read_only=True)
                     ref_text = expand_ref(ref_text, resolved.id)
-            ref_surface, ref_revision, node = parse_ref(ref_text)
+            else:
+                ref_surface, ref_revision, node = parse_ref(ref_text)
         else:
             ref_revision = None
-        if surface and ref_surface and str(surface) != ref_surface:
-            raise ServerError("wrong_surface", f"reference {ref!r} belongs to {ref_surface}, not {surface}")
-        state = self._resolve_surface(surface or ref_surface, read_only=True, attach_frontmost=True)
+        surface_hint = None if surface in (None, "", "current", "active") else str(surface)
+        if surface_hint and ref_surface and surface_hint != ref_surface:
+            raise ServerError("wrong_surface", f"reference {ref!r} belongs to {ref_surface}, not {surface_hint}")
+        state = self._resolve_surface(surface_hint or ref_surface, read_only=True, attach_frontmost=True)
+        if ref_surface and state.id != ref_surface:
+            raise ServerError("wrong_surface", f"reference {ref!r} belongs to {ref_surface}, not {state.id}")
         adapter = self._adapter(state)
         if not adapter.capabilities.get(capability):
             raise ServerError("unsupported", f"adapter {adapter.name} does not implement {capability}")
@@ -621,13 +663,19 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             # screenshot after an action priced as a screenshot rather than as a full tree walk.
             self._extract(state)
         if ref:
-            ref = expand_ref(str(ref), state.id)
-            if ref_revision != state.revision or str(ref) not in state.refs:
-                raise ServerError(
-                    "stale_ref",
-                    f"reference {ref!r} is not part of the current revision {state.revision}",
-                    {"action": "capture a fresh snapshot and use a fresh ref"},
+            if SHORT_UIA_REF_RE.fullmatch(str(ref)):
+                element, _resolution, node = validate_ref(
+                    state, adapter, str(ref), lambda stale: self._stale_recovery(state, stale),
                 )
+                node = element.node_id
+            else:
+                ref = expand_ref(str(ref), state.id)
+                if ref_revision != state.revision or str(ref) not in state.refs:
+                    raise ServerError(
+                        "stale_ref",
+                        f"reference {ref!r} is not part of the current revision {state.revision}",
+                        {"action": "capture a fresh snapshot and use a fresh ref"},
+                    )
         return state, adapter, node
 
     @staticmethod
@@ -877,8 +925,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         rebinding to the wrong window is far worse than a stale_ref.
         """
         try:
-            surface_id, _revision, node = parse_ref(ref)
-        except Exception:
+            if SHORT_UIA_REF_RE.fullmatch(str(ref)):
+                surface_id, node, _stale = self._uia_ref_registry.resolve(str(ref))
+            else:
+                surface_id, _revision, node = parse_ref(ref)
+        except ServerError:
             return None
         if not surface_id or not str(node).startswith("uia-h"):
             return None

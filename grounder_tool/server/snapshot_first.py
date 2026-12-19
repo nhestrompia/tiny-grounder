@@ -32,7 +32,7 @@ from grounder_tool.server.receipts import (
     receipt_headers,
     receipt_label,
 )
-from grounder_tool.server.refs import COMPACT_REF_RE, REF_RE, SurfaceState, compress_ref, expand_ref, fingerprint_page, parse_ref
+from grounder_tool.server.refs import COMPACT_REF_RE, REF_RE, SHORT_UIA_REF_RE, SurfaceState, compress_ref, expand_ref, fingerprint_page, normalize_uia_refs, parse_ref
 from grounder_tool.server.row_actions import action_needs_row_resolution, resolve_row_scoped_action
 from grounder_tool.server.semantic import (
     NavigationEdge,
@@ -1028,6 +1028,18 @@ class SnapshotOperationsMixin:
         ref = action.get("ref")
         if ref:
             ref_text = str(ref)
+            if SHORT_UIA_REF_RE.fullmatch(ref_text):
+                surface_id = self._uia_ref_registry.surface_for_ref(ref_text)
+                explicit = action.get("surface")
+                if explicit not in (None, "current", "active", surface_id):
+                    raise ServerError("wrong_surface", "action.surface does not match the surface alias embedded in ref")
+                state = self._state(surface_id)
+                revision = action.get("revision", state.revision)
+                if isinstance(revision, bool) or not isinstance(revision, int):
+                    raise ServerError("invalid_argument", "action.revision must be an integer when supplied")
+                self._last_ref_surface = surface_id
+                clean["ref"] = ref_text
+                return clean, surface_id, revision
             if COMPACT_REF_RE.fullmatch(ref_text) and not REF_RE.fullmatch(ref_text):
                 # Compressed refs carry no surface: expand against the explicit target when given,
                 # otherwise the surface the action would resolve to anyway.
@@ -1137,6 +1149,8 @@ class SnapshotOperationsMixin:
             linked_next = self._linked_detail_next_call(state, state.page)
             if linked_next is not None:
                 out["next"] = linked_next
+        if state is not None and state.adapter == "uia":
+            out = normalize_uia_refs(out, state)
         return out
 
     def _sibling_tool_action(self, action: dict[str, Any]) -> dict[str, Any] | None:
@@ -1385,6 +1399,8 @@ class SnapshotOperationsMixin:
                 self._merge_read_rows_notes(out, normalized)
                 if state.adapter == "uia" and isinstance(out.get("data"), dict):
                     out["data"] = compact_uia_read_rows(out["data"])
+            if state.adapter == "uia":
+                out = normalize_uia_refs(out, state)
             return out
 
         probe = surface if isinstance(surface, str) and surface not in {"current", "active"} and not urlparse(surface).scheme else ""
