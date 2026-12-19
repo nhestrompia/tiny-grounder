@@ -108,6 +108,7 @@ WINDOWS_DESKTOP_ACTION_DESCRIPTION = (
     "Batched row clicks multi-select (ctrl+click). "
     "select_files multi-selects named files in one op; move_files/copy_files do the whole transfer in one op — select, cut/copy, enter destination, paste; the receipt reports what arrived. "
     "new_folder(name) creates and names a folder in one op. For UIA grids, type on the grid ref with 1-based row and column. "
+    "rename(ref,name): select, F2, type and verify in one op. "
     "Comboboxes: select_option on the combo ref with values=[\"exact option\"] opens, picks and commits in one op — never click the combo and hunt the popup item. "
     "set_checked on a checkbox ref sets or clears it directly regardless of current state. "
     f"Absent booleans are false; absent operations use defaults: {default_operations_description()}."
@@ -127,7 +128,7 @@ SCREENSHOT_DESCRIPTION = "Capture a web viewport or desktop window as an image; 
 DESKTOP_SCREENSHOT_DESCRIPTION = "Capture image for visual layout/errors; act receipts carry state. ref crops one element."
 ACTION_OPERATIONS = [
     "click", "context_menu", "adjust", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
-    "key", "back", "scroll", "click_at", "hover", "drag", "replace_text", "read_text", "new_folder", "select_files",
+    "key", "back", "scroll", "click_at", "hover", "drag", "replace_text", "read_text", "rename", "new_folder", "select_files",
     "move_files", "copy_files",
 ]
 ACTION_PROPERTIES = {
@@ -175,6 +176,7 @@ ACTION_OPERATION_PROPERTIES = {
     "back": set(), "scroll": {"ref", "direction", "pages"}, "click_at": {"x", "y"}, "hover": {"ref"}, "drag": {"ref", "to_ref", "x", "y", "to_x", "to_y"},
     "replace_text": {"ref", "find", "text"},
     "read_text": {"ref"},
+    "rename": {"ref", "name"},
     "new_folder": {"name"},
     "select_files": {"names"},
     "move_files": {"names", "destination"},

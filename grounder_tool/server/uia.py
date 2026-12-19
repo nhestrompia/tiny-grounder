@@ -207,6 +207,7 @@ UIA_CAPABILITIES: dict[str, bool] = {
     "drag": True,
     "replace_text": True,
     "read_text": True,
+    "rename": True,
     "new_folder": True,
     "select_files": True,
     "move_files": True,
@@ -1343,6 +1344,159 @@ def _control_type_name(control: Any) -> str:
         return ""
 
 
+def _focused_uia_control() -> Any | None:
+    """Return the control currently holding UIA keyboard focus, if readable."""
+    try:
+        from pywinauto import Desktop
+
+        return Desktop(backend="uia").get_focus()
+    except Exception:
+        return None
+
+
+def _control_label(control: Any) -> str:
+    try:
+        value = str(control.window_text() or getattr(control.element_info, "name", "") or "")
+        if value:
+            return value.strip()
+    except Exception:
+        pass
+    try:
+        return _control_text_content(control).strip()
+    except Exception:
+        return ""
+
+
+def _same_uia_control(left: Any, right: Any) -> bool:
+    if left is right:
+        return True
+    try:
+        return tuple(left.element_info.element.GetRuntimeId()) == tuple(right.element_info.element.GetRuntimeId())
+    except Exception:
+        try:
+            left_handle = int(left.element_info.handle or 0)
+            return left_handle != 0 and left_handle == int(right.element_info.handle or 0)
+        except Exception:
+            return False
+
+
+def _uia_siblings(control: Any) -> list[Any]:
+    try:
+        parent = control.parent()
+        return list(parent.children())
+    except Exception:
+        return []
+
+
+def _rename_inline_item(window: Any, control: Any, action: dict[str, Any], element: Element | None) -> dict[str, Any]:
+    """Select a native list/tree item, enter its F2 editor, rename and verify same-container readback."""
+    requested = str(action.get("name") or "").strip()
+    if not requested:
+        raise AdapterError("invalid_argument", "rename requires a non-empty name", pre_dispatch=True)
+    old_label = str(element.text or "").strip() if element is not None else ""
+    old_label = old_label or _control_label(control)
+    if not old_label:
+        raise AdapterError("invalid_argument", "rename failed at step 0: the existing item label is unreadable (dispatched=false)", pre_dispatch=True)
+    if requested == old_label:
+        return {"method": "already named", "verified": True, "renamed_ref": action.get("ref"), "rename_readback": {"old": old_label, "new": requested}}
+
+    siblings = _uia_siblings(control)
+    old_count = sum(1 for sibling in siblings if not _same_uia_control(sibling, control) and _control_label(sibling).casefold() == old_label.casefold())
+    if any(not _same_uia_control(sibling, control) and _control_label(sibling).casefold() == requested.casefold() for sibling in siblings):
+        raise AdapterError("invalid_argument", f"rename failed at step 0: sibling {requested!r} already exists in this container (dispatched=false)", pre_dispatch=True)
+
+    try:
+        activate_uia_window(window)
+    except Exception:
+        pass
+    focused = _focused_uia_control()
+    focused_type = _control_type_name(focused) if focused is not None else ""
+    focused_value = ""
+    if focused is not None:
+        try:
+            focused_value = _control_text_content(focused)
+        except AdapterError:
+            focused_value = _control_label(focused)
+    already_editing = bool(
+        focused is not None
+        and focused_type in {"edit", "textbox", "combobox"}
+        and focused_value.strip().casefold() == old_label.casefold()
+    )
+    target_role = str(element.role or "").casefold() if element is not None else ""
+    if not already_editing and target_role not in {"listitem", "treeitem", "row"} and _control_type_name(control) not in {"listitem", "treeitem", "dataitem"}:
+        raise AdapterError("invalid_argument", "rename requires a list/tree item ref or its active inline editor", pre_dispatch=True)
+
+    dispatched = False
+    if not already_editing:
+        try:
+            selected = _selected_state(control)
+            if selected is not True:
+                try:
+                    dispatched = True
+                    _pattern(control, "iface_selection_item").Select()
+                except Exception:
+                    pass
+                if _selected_state(control) is not True:
+                    click = getattr(control, "click_input", None)
+                    if not callable(click):
+                        raise AdapterError("action_failed", "SelectionItem.Select did not select the item and click fallback is unavailable")
+                    dispatched = True
+                    click()
+            if _selected_state(control) is not True:
+                raise AdapterError("action_failed", "rename failed at step 1: item did not read back selected (dispatched=true)")
+        except AdapterError as exc:
+            if exc.detail.startswith("rename failed at step 1:"):
+                raise
+            raise AdapterError("action_failed", f"rename failed at step 1: could not select item: {exc.detail} (dispatched={dispatched})", pre_dispatch=not dispatched) from exc
+        except Exception as exc:
+            raise AdapterError("action_failed", f"rename failed at step 1: could not select item: {exc} (dispatched={dispatched})", pre_dispatch=not dispatched) from exc
+        try:
+            _send_key_sequence(control, "{F2}", vk_packet=False)
+            dispatched = True
+        except Exception as exc:
+            raise AdapterError("action_failed", f"rename failed at step 2: F2 could not be dispatched: {exc} (dispatched=false)", pre_dispatch=True) from exc
+        time.sleep(0.1)
+        editor = _focused_uia_control()
+        editor_value = ""
+        if editor is not None:
+            try:
+                editor_value = _control_text_content(editor)
+            except AdapterError:
+                editor_value = _control_label(editor)
+        newly_focused = editor is not None and (focused is None or not _same_uia_control(editor, focused))
+        if (
+            editor is None
+            or _control_type_name(editor) not in {"edit", "textbox", "combobox"}
+            or (editor_value.strip().casefold() != old_label.casefold() and not newly_focused)
+        ):
+            raise AdapterError("action_failed", "rename failed at step 3: F2 opened no editor (dispatched=true)")
+    else:
+        editor = focused
+
+    try:
+        _send_key_sequence(editor, "^a", vk_packet=False)
+        dispatched = True
+        if not _paste_text_preserving_clipboard(editor, requested):
+            _send_key_sequence(editor, _type_keys_literal(requested), vk_packet=False)
+        _send_key_sequence(editor, "{ENTER}", vk_packet=False)
+        time.sleep(0.15)
+    except Exception as exc:
+        raise AdapterError("action_failed", f"rename failed at step 4: could not type and commit the new name: {exc} (dispatched={dispatched})") from exc
+
+    after_siblings = _uia_siblings(control)
+    labels = [_control_label(sibling) for sibling in after_siblings]
+    new_exists = any(label.casefold() == requested.casefold() for label in labels)
+    old_remains = any(label.casefold() == old_label.casefold() for label in labels)
+    if not new_exists or (old_count == 0 and old_remains):
+        raise AdapterError("action_failed", f"rename failed at step 5: readback mismatch (old={old_label!r}, requested={requested!r}, observed={labels!r}) (dispatched=true)")
+    return {
+        "method": "SelectionItem.Select + F2 inline rename",
+        "verified": True,
+        "renamed_ref": action.get("ref"),
+        "rename_readback": {"old": old_label, "new": requested},
+    }
+
+
 def _send_unicode_text(text: str) -> None:
     """Literal text through SendInput KEYEVENTF_UNICODE — no clipboard, no CTRL+V.
 
@@ -1945,6 +2099,11 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
         # it, and merge-then-save tasks were failing on exactly that invisible difference.
         return {"method": "UIA text read", "text": content, "structure_mutating": False,
                 "ends_with_newline": content.endswith(("\n", "\r")), "line_count": len(content.splitlines())}
+
+    if op == "rename":
+        if control is None:
+            raise AdapterError("invalid_argument", "rename requires a node reference", pre_dispatch=True)
+        return _rename_inline_item(window, control, action, element)
 
     if op == "replace_text":
         if control is None:

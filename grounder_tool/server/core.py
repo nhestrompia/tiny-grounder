@@ -75,7 +75,7 @@ from grounder_tool.server.waits import wait_until
 
 
 # axdump error codes thrown before the action is performed; they can never mean "outcome unknown".
-PRE_DISPATCH_FAILURE_CODES = {"stale_ref", "invalid_bounds", "disabled"}
+PRE_DISPATCH_FAILURE_CODES = {"stale_ref", "invalid_bounds", "disabled", "invalid_argument", "action_failed"}
 # Operations whose effect is a structural tree change; batch deferral is disabled for them.
 BATCH_STRUCTURE_MUTATING_OPS = {"expand", "menu", "context_menu", "select", "select_option"}
 LOGGER = logging.getLogger(__name__)
@@ -1668,7 +1668,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             data["next_call"] = outcome["next_call"]
         if outcome.get("field_receipts") is not None:
             data["field_receipts"] = outcome["field_receipts"]
-        for key in ("text", "clipboard", "selected", "missing", "verified", "context", "ends_with_newline", "window_open", "window_changed"):
+        for key in ("text", "clipboard", "selected", "missing", "verified", "context", "ends_with_newline", "window_open", "window_changed", "renamed_ref", "rename_readback"):
             if outcome.get(key) is not None:
                 data[key] = outcome[key]
         if node:

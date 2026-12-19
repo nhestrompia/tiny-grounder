@@ -1952,3 +1952,203 @@ def test_uia_long_replace_uses_bounded_tail_readback(monkeypatch):
         FakeWindow([]), FakeEditControl([]), {"op": "type", "text": text, "replace": True},
     )
     assert result["verified"] is True
+
+
+class RenameParent:
+    def __init__(self, names):
+        self.names = list(names)
+        self.item = None
+
+    def children(self):
+        return [self.item, *[RenameSibling(self, name) for name in self.names if name != self.item.label]]
+
+
+class RenameSibling:
+    def __init__(self, parent, label):
+        self.parent_container = parent
+        self.label = label
+        self.element_info = type("Info", (), {"control_type": "ListItem", "name": label, "handle": 0})()
+
+    def window_text(self):
+        return self.label
+
+    def parent(self):
+        return self.parent_container
+
+
+class RenameSelection:
+    def __init__(self, owner):
+        self.owner = owner
+        self.CurrentIsSelected = False
+
+    def Select(self):
+        self.CurrentIsSelected = True
+
+
+class RenameValue:
+    def __init__(self, owner, value):
+        self.owner = owner
+        self.CurrentValue = value
+        self.CurrentIsReadOnly = False
+
+
+class RenameItem:
+    def __init__(self, parent, label="New Value #1", control_type="ListItem"):
+        self.parent_container = parent
+        self.label = label
+        self.element_info = type("Info", (), {"control_type": control_type, "name": label, "handle": 0})()
+        self.iface_selection_item = RenameSelection(self)
+        self.iface_value = RenameValue(self, label)
+        parent.item = self
+
+    def window_text(self):
+        return self.label if self.element_info.control_type == "ListItem" else self.iface_value.CurrentValue
+
+    def parent(self):
+        return self.parent_container
+
+
+class RenameWindow:
+    def __init__(self, item, open_editor=True, commit=True):
+        self.item = item
+        self.open_editor = open_editor
+        self.commit = commit
+        self.focused = item
+        self.editor = None
+
+
+class RenameEditor:
+    def __init__(self, value):
+        self.element_info = type("Info", (), {"control_type": "Edit", "name": value, "handle": 0})()
+        self.iface_value = RenameValue(self, value)
+
+    def window_text(self):
+        return self.iface_value.CurrentValue
+
+
+def _install_rename_fakes(monkeypatch, window):
+    import grounder_tool.server.uia as server_uia
+
+    monkeypatch.setattr(server_uia, "activate_uia_window", lambda _window: True)
+    monkeypatch.setattr(server_uia, "_focused_uia_control", lambda: window.focused)
+    monkeypatch.setattr(server_uia, "_paste_text_preserving_clipboard", lambda editor, text: setattr(editor.iface_value, "CurrentValue", text) is None)
+
+    def send(target, sequence, **_kwargs):
+        if sequence == "{F2}" and window.open_editor:
+            window.editor = RenameEditor(window.item.label)
+            window.focused = window.editor
+        elif sequence == "^a":
+            target.iface_value.CurrentValue = ""
+        elif sequence == "{ENTER}" and window.commit:
+            window.item.label = target.iface_value.CurrentValue
+            window.item.element_info.name = window.item.label
+            window.item.iface_value.CurrentValue = window.item.label
+            window.focused = window.item
+        else:
+            target.iface_value.CurrentValue += sequence
+
+    monkeypatch.setattr(server_uia, "_send_key_sequence", send)
+
+
+def _rename_fixture(monkeypatch, *, open_editor=True, commit=True, already_editing=False, siblings=()):
+    from grounder.records import Element
+    from grounder_tool.server.uia import perform_uia_action
+
+    parent = RenameParent(siblings)
+    item = RenameItem(parent, control_type="Edit" if already_editing else "ListItem")
+    window = RenameWindow(item, open_editor=open_editor, commit=commit)
+    _install_rename_fakes(monkeypatch, window)
+    element = Element(id=1, node_id="uia-hitem", role="textbox" if already_editing else "listitem", text="New Value #1")
+    result = perform_uia_action(
+        window, item, {"op": "rename", "ref": "u00:000", "name": "SampleRate"}, element,
+    )
+    return result, window
+
+
+def test_uia_rename_selects_f2_types_and_verifies(monkeypatch):
+    from grounder.records import Element
+    from grounder_tool.server.actions import normalise_action
+    from grounder_tool.server.control_ops import semantic_operations
+    from grounder_tool.server.core import GrounderCore
+
+    assert normalise_action({"op": "rename", "ref": "u00:000", "name": "SampleRate"}) == {
+        "op": "rename", "ref": "u00:000", "name": "SampleRate",
+    }
+    assert "rename" not in semantic_operations(Element(id=2, role="treeitem", text="New Key #1"), kind="tree")
+    result, window = _rename_fixture(monkeypatch)
+    assert window.item.label == "SampleRate"
+    assert result["verified"] is True
+    assert result["renamed_ref"] == "u00:000"
+    assert result["rename_readback"] == {"old": "New Value #1", "new": "SampleRate"}
+    receipt = {}
+    GrounderCore._add_outcome_receipts(receipt, result, {"op": "rename", "ref": "u00:000"}, "uia-hitem")
+    assert receipt["renamed_ref"] == "u00:000"
+    assert receipt["rename_readback"] == {"old": "New Value #1", "new": "SampleRate"}
+
+
+def test_uia_rename_clicks_when_selection_pattern_is_a_silent_noop(monkeypatch):
+    from grounder.records import Element
+    from grounder_tool.server.uia import perform_uia_action
+
+    parent = RenameParent(())
+    item = RenameItem(parent)
+    window = RenameWindow(item)
+    item.iface_selection_item.Select = lambda: None
+    clicked = []
+
+    def click_input():
+        clicked.append(True)
+        item.iface_selection_item.CurrentIsSelected = True
+
+    item.click_input = click_input
+    _install_rename_fakes(monkeypatch, window)
+    result = perform_uia_action(window, item, {"op": "rename", "name": "SampleRate"}, Element(id=1, role="listitem", text="New Value #1"))
+    assert clicked == [True]
+    assert result["verified"] is True
+
+
+def test_uia_rename_skips_f2_when_item_is_already_in_edit_mode(monkeypatch):
+    result, window = _rename_fixture(monkeypatch, already_editing=True)
+    assert window.item.iface_value.CurrentValue == "SampleRate"
+    assert result["verified"] is True
+
+
+def test_uia_rename_reports_f2_without_editor(monkeypatch):
+    from grounder_tool.server.adapter import AdapterError
+    from grounder_tool.server.uia import perform_uia_action
+    from grounder.records import Element
+
+    parent = RenameParent(())
+    item = RenameItem(parent)
+    window = RenameWindow(item, open_editor=False)
+    _install_rename_fakes(monkeypatch, window)
+    with pytest.raises(AdapterError, match="step 3: F2 opened no editor") as err:
+        perform_uia_action(window, item, {"op": "rename", "name": "SampleRate"}, Element(id=1, role="listitem", text=item.label))
+    assert "dispatched=true" in err.value.detail
+
+
+def test_uia_rename_rejects_sibling_name_conflict_before_dispatch(monkeypatch):
+    from grounder.records import Element
+    from grounder_tool.server.adapter import AdapterError
+    from grounder_tool.server.uia import perform_uia_action
+
+    parent = RenameParent(("SampleRate",))
+    item = RenameItem(parent)
+    with pytest.raises(AdapterError, match="sibling 'SampleRate' already exists") as err:
+        perform_uia_action(RenameWindow(item), item, {"op": "rename", "name": "SampleRate"}, Element(id=1, role="listitem", text=item.label))
+    assert err.value.code == "invalid_argument"
+    assert err.value.pre_dispatch is True
+
+
+def test_uia_rename_reports_readback_mismatch(monkeypatch):
+    from grounder.records import Element
+    from grounder_tool.server.adapter import AdapterError
+    from grounder_tool.server.uia import perform_uia_action
+
+    parent = RenameParent(())
+    item = RenameItem(parent)
+    window = RenameWindow(item, commit=False)
+    _install_rename_fakes(monkeypatch, window)
+    with pytest.raises(AdapterError, match="step 5: readback mismatch") as err:
+        perform_uia_action(window, item, {"op": "rename", "name": "SampleRate"}, Element(id=1, role="listitem", text=item.label))
+    assert "dispatched=true" in err.value.detail

@@ -22,6 +22,25 @@ def fixture_page(name: str = "table_headers.json"):
     return page_from_dump(raw, f"ax-{name}", "fixture")
 
 
+def test_ax_act_schema_does_not_advertise_windows_rename():
+    import asyncio
+
+    from grounder_tool.server.mcp_app import ACTION_OPERATIONS, build_mcp
+
+    adapter = AXAdapter(dumper=lambda **_kwargs: fixture_page())
+    core = GrounderCore(adapter)
+    mcp, pool = build_mcp(core, profile="full")
+    try:
+        tool = next(item for item in asyncio.run(mcp.list_tools()) if item.name == "act")
+        advertised = tool.inputSchema["properties"]["action"]["properties"]["op"]["enum"]
+        expected = [op for op in ACTION_OPERATIONS if adapter.capabilities.get(op)]
+        assert advertised == expected
+        assert "rename" not in advertised
+    finally:
+        pool.shutdown()
+        core.close()
+
+
 def test_ax_rows_use_action_label_when_cell_text_is_empty():
     raw = {
         "title": "Calendar", "viewport": [800, 600], "doc_size": [800, 600],

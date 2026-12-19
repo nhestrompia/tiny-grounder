@@ -10,9 +10,9 @@ from grounder_tool.server.errors import ServerError
 # rewritten to `type` before validation. `hover` is public only where the adapter declares it.
 ACTION_KEYS = {
     "click", "context_menu", "adjust", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
-    "key", "back", "scroll", "click_at", "hover", "drag", "replace_text", "read_text", "new_folder", "select_files", "move_files", "copy_files",
+    "key", "back", "scroll", "click_at", "hover", "drag", "replace_text", "read_text", "rename", "new_folder", "select_files", "move_files", "copy_files",
 }
-REF_ACTION_KEYS = {"click", "context_menu", "adjust", "type", "select_option", "set_checked", "select", "expand", "hover", "replace_text"}
+REF_ACTION_KEYS = {"click", "context_menu", "adjust", "type", "select_option", "set_checked", "select", "expand", "hover", "replace_text", "rename"}
 ALIAS_OPERATION_KEYS = {"input", "press"}
 
 # The public discriminated union. Host-only safety modifiers are explicit rather than invisible pass-throughs.
@@ -36,6 +36,7 @@ ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "hover": {"ref": (str,)},
     "replace_text": {"ref": (str,), "text": (str,)},
     "read_text": {},
+    "rename": {"ref": (str,), "name": (str,)},
     "new_folder": {"name": (str,)},
     "select_files": {"names": (list,)},
     "move_files": {"names": (list,), "destination": (str,)},
@@ -84,6 +85,7 @@ ACTION_EXAMPLES = {
     "drag": '{"type":"drag","ref":"<source ref>","to_ref":"<target ref>"} or {"type":"drag","ref":"<source ref>","x":100,"y":200}',
     "replace_text": '{"type":"replace_text","ref":"<edit ref>","text":"replacement","find":"exact text to replace (omit for whole document)"}',
     "read_text": '{"type":"read_text"} for the main editor, or {"type":"read_text","ref":"<edit ref>"}',
+    "rename": '{"type":"rename","ref":"<item ref>","name":"new name"}',
     "new_folder": '{"type":"new_folder","name":"folder name"} in a File Explorer window: composite of the standard new-folder chord, name typing and confirmation',
     "select_files": '{"type":"select_files","names":["a.txt","b.txt"]} in a File Explorer window: ctrl+clicks the named file rows into one multi-selection in a single step; rows outside the viewport report as missing so you can scroll and repeat',
     "move_files": '{"type":"move_files","names":["a.txt","b.txt"],"destination":"subfolder"} in a File Explorer window: selects the named files, cuts them, enters the named subfolder and pastes — the whole move in one op; the receipt reports what arrived',

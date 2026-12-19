@@ -308,6 +308,24 @@ def web_core():
     core.close()
 
 
+def test_web_act_schema_keeps_its_existing_operations(web_core):
+    import asyncio
+
+    from grounder_tool.server.mcp_app import ACTION_OPERATIONS, WINDOWS_DESKTOP_ACTION_DESCRIPTION, build_mcp
+
+    mcp, pool = build_mcp(web_core, profile="full")
+    try:
+        tool = next(item for item in asyncio.run(mcp.list_tools()) if item.name == "act")
+        advertised = tool.inputSchema["properties"]["action"]["properties"]["op"]["enum"]
+        expected = [op for op in ACTION_OPERATIONS if web_core.adapters["web"].capabilities.get(op)]
+        assert advertised == expected
+        assert "rename" not in advertised
+        assert len("rename(ref,name): select, F2, type and verify in one op. ") <= 60
+        assert "rename(ref,name): select, F2, type and verify in one op." in WINDOWS_DESKTOP_ACTION_DESCRIPTION
+    finally:
+        pool.shutdown()
+
+
 def open_home(core: GrounderCore, base: str):
     out = core.open(f"{base}/")
     assert "error" not in out, out
