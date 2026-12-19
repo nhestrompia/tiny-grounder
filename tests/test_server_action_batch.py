@@ -567,7 +567,7 @@ def test_uia_batch_ref_does_not_rebind_when_identity_is_ambiguous():
     core.close()
 
 
-def test_coordinate_frame_error_includes_full_screenshot_call():
+def test_stale_uia_coordinate_frame_recovery_uses_snapshot_not_screenshot():
     from grounder_tool.server.core import GrounderCore
     from grounder_tool.server.errors import ServerError
     from grounder_tool.server.refs import SurfaceState
@@ -576,12 +576,13 @@ def test_coordinate_frame_error_includes_full_screenshot_call():
     core = GrounderCore(BatchAdapter())
     core.safety_policy = SafetyPolicy(allow_desktop_click_at=True)
     state = SurfaceState("uia-1", "uia", "desktop.window")
+    state.revision = 2
     try:
-        core._validate_desktop_click_at(state, 0, {"op": "click_at"})
+        core._validate_desktop_click_at(state, 1, {"op": "click_at"})
     except ServerError as exc:
-        assert exc.code == "invalid_argument"
+        assert exc.code == "stale_revision"
         assert exc.recovery["corrected_call"] == {
-            "tool": "screenshot", "arguments": {"surface": "uia-1"}
+            "tool": "snapshot", "arguments": {"surface": "uia-1"}
         }
     else:
         raise AssertionError("missing coordinate frame should fail")

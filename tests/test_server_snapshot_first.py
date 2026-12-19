@@ -878,7 +878,8 @@ def test_open_evicts_closed_pinned_uia_surface_before_launching_app():
     assert opened["surface"] == "uia-live"
     assert "uia-dead" not in core.states
     assert core._last_resolved_surface_id != "uia-dead"
-    assert adapter.probes == ["uia-dead"]
+    assert adapter.probes[0] == "uia-dead"
+    assert all(surface == "uia-live" for surface in adapter.probes[1:])
     core.close()
 
 
@@ -904,7 +905,7 @@ def test_closed_surface_error_offers_certified_replacement_snapshot():
     core.close()
 
 
-def test_ambiguous_uia_surface_error_lists_choices_and_surfaces_next_call():
+def test_ambiguous_uia_surface_error_lists_choices_without_compat_only_tool():
     from types import SimpleNamespace
 
     adapter = SimpleNamespace(
@@ -918,7 +919,7 @@ def test_ambiguous_uia_surface_error_lists_choices_and_surfaces_next_call():
     out = core._call("", lambda: core._resolve_surface(), tool="snapshot")
     assert out["error"]["code"] == "ambiguous_surface"
     assert out["error"]["recovery"]["surfaces"][0]["id"] == "uia-one"
-    assert out["error"]["recovery"]["next_call"] == {"tool": "surfaces", "arguments": {}}
+    assert "next_call" not in out["error"]["recovery"]
     core.close()
 
 
@@ -937,6 +938,65 @@ def test_ambiguous_web_surface_error_keeps_existing_recovery_shape():
     assert out["error"]["code"] == "ambiguous_surface"
     assert "next_call" not in out["error"].get("recovery", {})
     core.close()
+
+
+def test_uia_error_recovery_tool_names_exist_in_v2_profile():
+    from types import SimpleNamespace
+    from grounder_tool.server.adapter import AdapterError
+    from grounder_tool.server.errors import ServerError
+    from grounder_tool.server.refs import SurfaceState
+    from grounder_tool.server.safety import SafetyPolicy
+    from grounder_tool.server.mcp_app import build_mcp
+
+    adapter = SimpleNamespace(
+        name="uia", capabilities={"surfaces": True}, extract=lambda _surface: None, close=lambda: None,
+        resolve_replacement_surface=lambda _surface: "uia-live",
+        list_surfaces=lambda: [
+            {"id": "uia-one", "kind": "desktop.window", "title": "One", "active": True},
+            {"id": "uia-two", "kind": "desktop.window", "title": "Two", "active": True},
+        ],
+    )
+    core = GrounderCore(adapter)
+    mcp, pool = build_mcp(core, profile="full")
+    try:
+        advertised = set(mcp._tool_manager._tools)
+        closed = core._call(
+            "uia-dead",
+            lambda: (_ for _ in ()).throw(AdapterError("unavailable", "closed")),
+            tool="snapshot",
+        )
+        coordinate_state = SurfaceState("uia-one", "uia", "desktop.window")
+        coordinate_state.revision = 2
+        core.safety_policy = SafetyPolicy(allow_desktop_click_at=True)
+        try:
+            core._validate_desktop_click_at(coordinate_state, 1, {"op": "click_at"})
+        except ServerError as exc:
+            stale_recovery = {"error": {"recovery": exc.recovery}}
+        else:
+            raise AssertionError("stale coordinate frame should fail")
+        ambiguous = core._call("", lambda: core._resolve_surface(), tool="snapshot")
+
+        tool_names = set()
+        def find_calls(value):
+            if isinstance(value, dict):
+                for key in ("next_call", "corrected_call"):
+                    call = value.get(key)
+                    if isinstance(call, dict) and call.get("tool"):
+                        tool_names.add(call["tool"])
+                for item in value.values():
+                    find_calls(item)
+            elif isinstance(value, list):
+                for item in value:
+                    find_calls(item)
+
+        for payload in (closed, stale_recovery, ambiguous):
+            find_calls(payload)
+        assert tool_names == {"snapshot"}
+        assert tool_names <= advertised
+        assert "surfaces" not in tool_names
+    finally:
+        pool.shutdown(wait=True)
+        core.close()
 
 
 def test_desktop_open_bare_second_app_switches_after_partial_in_surface_navigation(monkeypatch):

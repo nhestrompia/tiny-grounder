@@ -32,6 +32,7 @@ from grounder_tool.server.query_api import QueryOperationsMixin
 from grounder_tool.server.receipts import compact_desktop_batch_receipt, compact_desktop_error, desktop_inline_detail_actions, desktop_state_changes, receipt_headers, uia_committed_lines
 from grounder_tool.server.semantic import canonical_label, navigation_edges, semantic_collection_names
 from grounder_tool.server.diff import diff_pages
+from grounder_tool.server.desktop import coordinate_target
 from grounder_tool.server.done_check import (
     DetailNavigationTracker,
     EvidenceIndex,
@@ -436,8 +437,24 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
     def _extract(self, state: SurfaceState, *, commit: bool = True, allow_cache: bool = True) -> Page:
         adapter = self._adapter(state)
+        alive = True
+        if allow_cache and state.adapter == "uia" and state.page is not None:
+            probe = getattr(adapter, "surface_alive", None)
+            if callable(probe):
+                try:
+                    alive = probe(state.id) is not False
+                except AdapterError as exc:
+                    if exc.code in {"unavailable", "surface_closed", "unknown_surface"}:
+                        alive = False
+                    else:
+                        LOGGER.warning("UIA cache liveness check failed for %s: %s", state.id, exc)
+                        alive = False
+                except Exception:
+                    LOGGER.exception("UIA cache liveness check failed for %s", state.id)
+                    alive = False
         if (
             allow_cache
+            and alive
             and isinstance(adapter, DesktopAdapter)
             and state.page is not None
             and state.extracted_at_mutation == state.mutations
@@ -606,6 +623,16 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 )
         return state, adapter, node
 
+    @staticmethod
+    def _uia_action_image_frame(frame: dict[str, Any], image_size: list[Any], image_scale: list[Any]) -> dict[str, Any]:
+        """Keep the delivered UIA image's pixel mapping private for the matching revision's action."""
+        return {
+            **frame,
+            "_action_image_coordinates": True,
+            "_action_image_size": list(image_size),
+            "_action_image_scale": list(image_scale),
+        }
+
     def _capture_visual(self, state: SurfaceState, adapter: SurfaceAdapter, node: str | None) -> tuple[bytes, dict[str, Any]]:
         """Capture one full viewport/window or ref crop, burning prior coordinate authority first."""
         # Invalidate any previous coordinate token before attempting the next capture, including crops:
@@ -644,9 +671,14 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     "coordinate_frame": frame,
                 }
             data["revision"] = state.revision
-            if full_window and isinstance(adapter, DesktopAdapter):
+            if isinstance(adapter, DesktopAdapter) and (full_window or state.adapter == "uia"):
                 state.image_revision = state.revision
-                state.image_frame = frame
+                if state.adapter == "uia":
+                    state.image_frame = self._uia_action_image_frame(
+                        frame, frame.get("image_size") or [0, 0], frame.get("backing_scale") or [1, 1]
+                    )
+                else:
+                    state.image_frame = frame
             return self._envelope(state.id, state.revision, "screenshot", data)
 
         return self._call(str(surface or ""), impl, tool="screenshot", arguments={"surface": surface, "ref": ref, "inline": inline})
@@ -672,6 +704,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 coordinate_use = "visual read only; act with refs"
             elif not self.safety_policy.allow_desktop_click_at:
                 coordinate_use = "visual read only; desktop click_at is disabled by policy"
+            elif state.adapter == "uia":
+                coordinate_use = "click_at coordinates use delivered image pixels; scale and crop offset map them to the window"
             elif not full_window:
                 coordinate_use = "cropped element read; does not authorize click_at (take a full screenshot for click_at)"
             else:
@@ -696,9 +730,14 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     data["coordinate_frame"] = "unchanged since previous screenshot of this surface"
                 else:
                     frames[state.id] = key
-            if full_window and isinstance(adapter, DesktopAdapter):
+            if isinstance(adapter, DesktopAdapter) and (full_window or state.adapter == "uia"):
                 state.image_revision = state.revision
-                state.image_frame = coordinate_frame
+                if state.adapter == "uia":
+                    state.image_frame = self._uia_action_image_frame(
+                        coordinate_frame, visual["image"]["size"], visual["image"]["scale"]
+                    )
+                else:
+                    state.image_frame = coordinate_frame
             # Screenshot-cycle governor: repeated full visual reads of a surface whose committed
             # revision never advanced are the verify-screenshot loop in its purest form — each one
             # costs a full model turn plus permanent image tokens and changes nothing. Count shots
@@ -984,18 +1023,33 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     @staticmethod
     def _validate_click_at(state: SurfaceState, revision: int, spec: dict[str, Any], *, in_batch: bool = False) -> None:
         if state.revision != revision:
+            recovery = {"action": "capture a fresh image and click within that revision"}
+            if state.adapter == "uia":
+                recovery["corrected_call"] = {"tool": "snapshot", "arguments": {"surface": state.id}}
             raise ServerError(
                 "stale_revision",
                 f"revision {revision} is stale; current revision is {state.revision}",
-                {"action": "capture a fresh image and click within that revision"},
+                recovery,
             )
         if state.image_revision != revision:
+            recovery = {"action": "capture a fresh image and click within that revision"}
+            if state.adapter == "uia":
+                recovery["corrected_call"] = {"tool": "snapshot", "arguments": {"surface": state.id}}
             raise ServerError(
                 "unsupported",
                 "coordinate actions require the revision returned by a full image capture",
-                {"action": "capture a fresh image and click within that revision"},
+                recovery,
             )
         frame = state.image_frame or {}
+        if state.adapter == "uia" and frame.get("_action_image_coordinates") is True:
+            try:
+                coordinate_target({**spec, "_coordinate_frame": frame})
+            except AdapterError as exc:
+                raise ServerError(exc.code, exc.detail, exc.recovery) from exc
+            if not in_batch:
+                state.image_frame = None
+                state.image_revision = None
+            return
         viewport = frame.get("viewport") or []
         if not isinstance(viewport, list) or len(viewport) != 2 or any(isinstance(item, bool) for item in viewport):
             raise ServerError("invalid_bounds", "the image coordinate frame has no valid positive viewport")
@@ -1029,23 +1083,36 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             state.image_revision = None
 
     def _validate_desktop_click_at(self, state: SurfaceState, revision: int, spec: dict[str, Any], *, in_batch: bool = False) -> None:
-        """One-shot coordinate token: policy first, exact current revision, full-window frame, then geometry."""
+        """One-shot coordinate token: policy first, exact revision and captured frame, then geometry."""
         if not self.safety_policy.allow_desktop_click_at:
             raise ServerError("risky_action", f"desktop {spec.get('op', 'click_at')} is disabled by policy")
         if state.revision != revision:
+            recovery = {"action": "capture a fresh image and use its current revision"}
+            if state.adapter == "uia":
+                recovery["corrected_call"] = {"tool": "snapshot", "arguments": {"surface": state.id}}
             raise ServerError(
                 "stale_revision",
                 f"revision {revision} is stale; current revision is {state.revision}",
-                {"action": "capture a fresh screenshot and click within that revision"},
+                recovery,
             )
         frame = state.image_frame or {}
-        if frame.get("scope") != "window":
-            recovery = {"action": "capture a full-window screenshot and click within that revision"}
+        valid_frame = frame.get("scope") == "window" or (
+            state.adapter == "uia" and frame.get("scope") == "element"
+            and frame.get("_action_image_coordinates") is True
+        )
+        if not valid_frame:
             if state.adapter == "uia":
-                recovery["corrected_call"] = {"tool": "screenshot", "arguments": {"surface": state.id}}
+                recovery = {
+                    "action": "re-observe and act on a fresh ref",
+                    "corrected_call": {"tool": "snapshot", "arguments": {"surface": state.id}},
+                }
+                detail = "desktop click_at requires a current screenshot coordinate frame"
+            else:
+                recovery = {"action": "capture a full-window screenshot and click within that revision"}
+                detail = "desktop click_at requires the coordinate frame of a full-window screenshot; cropped reads never authorize coordinates"
             raise ServerError(
                 "invalid_argument",
-                "desktop click_at requires the coordinate frame of a full-window screenshot; cropped reads never authorize coordinates",
+                detail,
                 recovery,
             )
         if spec.get("app") or spec.get("target_app"):

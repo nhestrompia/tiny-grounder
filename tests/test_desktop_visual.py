@@ -225,8 +225,36 @@ def test_core_screenshot_stores_private_file_and_frame_by_default():
         store = adapter.__dict__.get("_screenshot_store")
         files = list(store["files"]) if store else []
         core.close()
-    for name in files:
-        assert not os.path.exists(name)
+        for name in files:
+            assert not os.path.exists(name)
+
+
+def test_uia_extract_does_not_reuse_cached_page_when_window_is_closed():
+    adapter = FakeDesktopAdapter(fake_page())
+    adapter.name = "uia"
+    core = GrounderCore(adapter)
+    try:
+        surface = open_surface(core)
+        core.snapshot(surface)
+        state = core.states[surface]
+        cached_page = state.page
+        fresh_page = Page(
+            page_id="fresh", url="app://fake", site="fake", title="Fresh Window",
+            viewport=[160, 90], doc_size=[160, 90], elements=[],
+        )
+        adapter.page = fresh_page
+        extractions = []
+        original_snapshot = adapter.snapshot
+        adapter.snapshot = lambda current: (extractions.append(current), original_snapshot(current))[1]
+        adapter.surface_alive = lambda _surface: False
+
+        result = core._extract(state)
+
+        assert extractions == [surface]
+        assert result is fresh_page
+        assert result is not cached_page
+    finally:
+        core.close()
 
 
 def test_core_screenshot_inline_small_image():
@@ -446,6 +474,63 @@ def test_click_at_enabled_dispatches_with_coordinate_frame():
         second = core.act({"op": "click_at", "x": 20, "y": 20, "surface": surface, "revision": revision})
         assert "error" in second
         assert len(adapter.acts) == 1
+    finally:
+        core.close()
+
+
+def test_uia_click_at_maps_scaled_image_pixels_to_window_coordinates():
+    frame = {
+        "scope": "window", "viewport": [100.0, 50.0],
+        "window_bounds": [10.0, 20.0, 100.0, 50.0], "capture_offset": [0.0, 0.0],
+        "_action_image_coordinates": True, "_action_image_size": [60, 30],
+        "_action_image_scale": [0.6, 0.6],
+    }
+    mapped_frame, x, y = coordinate_target({"op": "click_at", "x": 30, "y": 15, "_coordinate_frame": frame})
+
+    assert mapped_frame["scope"] == "window"
+    assert mapped_frame["viewport"] == [100.0, 50.0]
+    assert frame_screen_point(mapped_frame, x, y) == (60.0, 45.0)
+
+
+def test_uia_click_at_maps_cropped_image_pixels_through_crop_offset():
+    frame = {
+        "scope": "element", "viewport": [20.0, 10.0],
+        "window_bounds": [10.0, 20.0, 100.0, 50.0], "capture_offset": [30.0, 15.0],
+        "_action_image_coordinates": True, "_action_image_size": [40, 20],
+        "_action_image_scale": [2.0, 2.0],
+    }
+    mapped_frame, x, y = coordinate_target({"op": "click_at", "x": 20, "y": 10, "_coordinate_frame": frame})
+
+    assert mapped_frame["scope"] == "window"
+    assert mapped_frame["viewport"] == [100.0, 50.0]
+    assert frame_screen_point(mapped_frame, x, y) == (50.0, 40.0)
+
+
+def test_uia_cropped_mcp_screenshot_authorizes_click_using_delivered_image_pixels():
+    adapter = FakeDesktopAdapter(fake_page())
+    adapter.name = "uia"
+    core = GrounderCore(adapter, safety_policy=dataclasses.replace(SafetyPolicy.default(), allow_desktop_click_at=True))
+    try:
+        surface = open_surface(core)
+        core.snapshot(surface)
+        ref = ref_for_node(core, surface, "n1")
+        envelope, image, _mime_type = core.screenshot_image(surface, ref=ref, max_side=20)
+        image_size = envelope["data"]["image"]["size"]
+        frame = core.states[surface].image_frame
+        assert frame["scope"] == "element"
+        assert frame["_action_image_size"] == image_size
+        assert frame["_action_image_scale"] != [1, 1]
+
+        result = core.act({
+            "op": "click_at", "x": image_size[0] / 2, "y": image_size[1] / 2,
+            "surface": surface, "revision": envelope["revision"],
+        })
+
+        assert "error" not in result, result
+        mapped_frame, x, y = coordinate_target(adapter.acts[-1])
+        screen_x, screen_y = frame_screen_point(mapped_frame, x, y)
+        assert 110 <= screen_x < 170
+        assert 110 <= screen_y < 130
     finally:
         core.close()
 

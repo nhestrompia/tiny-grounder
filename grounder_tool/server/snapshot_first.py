@@ -160,11 +160,7 @@ class SnapshotOperationsMixin:
         ]
 
     def _ambiguous_surface_recovery(self) -> dict[str, Any]:
-        choices = self._surface_choices()
-        recovery = {"surfaces": choices}
-        if choices and all(item.get("adapter") == "uia" for item in choices):
-            recovery["next_call"] = {"tool": "surfaces", "arguments": {}}
-        return recovery
+        return {"surfaces": self._surface_choices()}
 
     def _resolve_surface(self, surface: str | None = None, *, read_only: bool = False, attach_frontmost: bool = False) -> SurfaceState:
         surfaces = self._sync_surfaces()
