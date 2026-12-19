@@ -150,6 +150,9 @@ def test_find_and_act_receipt_control_lists_use_identical_grammar() -> None:
     ]
     assert parsed[3]["checked"] is False
     assert parsed[4]["enabled"] is True
+    assert parse_control_line('u00:00e button "Continue Enter"') == {
+        "ref": "u00:00e", "role": "button", "label": "Continue Enter",
+    }
 
 
 def test_ocr_moves_lines_and_keeps_click_at_center_not_box() -> None:
@@ -185,7 +188,7 @@ def test_web_and_ax_envelopes_remain_byte_identical() -> None:
 
 def test_multi_block_result_is_counted_and_logged_by_desktop_proxy(tmp_path) -> None:
     first = '{"surface":"uia-12","kind":"snapshot","data":{"navigation":"text_block"}}'
-    second = 'navigation:\nu00:001 button "Save" {}'
+    second = 'navigation:\nu00:001 button "Save"'
     result = types.CallToolResult(content=[
         types.TextContent(type="text", text=first),
         types.TextContent(type="text", text=second),
@@ -210,4 +213,4 @@ def test_fastmcp_forwards_each_text_content_block() -> None:
     result = asyncio.run(server.call_tool("snapshot", {}))
     assert len(result) == 2
     assert json.loads(result[0].text)["data"]["navigation"] == "text_block"
-    assert result[1].text == 'navigation:\nu00:001 button "Save" {}'
+    assert result[1].text == 'navigation:\nu00:001 button "Save"'

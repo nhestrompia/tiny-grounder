@@ -4,7 +4,7 @@
 
 Windows UIA snapshot, find, act, and OCR calls now return two `TextContent` blocks when they contain moved data. The first is the compact JSON envelope; moved JSON fields contain the string `text_block`. The second block has one named section per control list or OCR list, with real newlines. Empty lists remain in JSON.
 
-Control lines use one grammar everywhere: `ref role "JSON-escaped label" {attributes}`. The final JSON object carries checked/selected/expanded/focused/enabled/value state, non-default operations, and any remaining control metadata. Collection sections print column names once, then one row per line with the row ref and cells in fixed column order. Cells and row actions use the same control-line grammar. OCR sections print `"text" @x,y`; `center` is preserved in the existing coordinate frame and the redundant `box` is omitted.
+Control lines use one grammar everywhere: `ref role "JSON-escaped label"` with optional ` {json}` attributes. Empty attributes are omitted. The optional JSON carries checked/selected/expanded/focused/enabled/value state, non-default operations, and remaining control metadata. Collection sections print column names once, then one row per line with the row ref and cells in fixed column order. Cells and row actions use the same control-line grammar. OCR sections print `"text" @x,y`; `center` is preserved in the existing coordinate frame and the redundant `box` is omitted.
 
 The Windows desktop instruction adds 56 characters: `UIA JSON then lines: ref role "label"; OCR: "text" @x,y.` Web and AX envelopes bypass the serializer unchanged. No tool schema or W-arm behavior changed.
 
@@ -20,14 +20,14 @@ FastMCP's result conversion accepts a list of `TextContent` objects and emits ea
 
 | Tool | Calls | Before chars | After chars | Char change | Before cl100k | After cl100k | Token change |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| snapshot | 163 | 664,577 | 541,037 | −18.6% | 199,578 | 167,978 | −15.8% |
-| act | 321 | 251,053 | 240,618 | −4.2% | 69,984 | 67,875 | −3.0% |
+| snapshot | 163 | 664,577 | 522,488 | −21.4% | 199,578 | 161,808 | −18.9% |
+| act | 321 | 251,053 | 236,745 | −5.7% | 69,984 | 66,584 | −4.9% |
 | find | 64 | 61,873 | 48,932 | −20.9% | 16,545 | 13,291 | −19.7% |
 | ocr | 37 | 94,855 | 41,001 | −56.8% | 42,274 | 17,299 | −59.1% |
 | read_rows | 25 | 22,115 | 22,115 | 0.0% | 5,852 | 5,852 | 0.0% |
 | screenshot | 34 | 16,965 | 16,965 | 0.0% | 4,546 | 4,546 | 0.0% |
 | other tools | 46 | 1,070 | 1,070 | 0.0% | 346 | 346 | 0.0% |
-| **Total** | **690** | **1,112,508** | **911,738** | **−18.1%** | **339,125** | **277,187** | **−18.3%** |
+| **Total** | **690** | **1,112,508** | **889,316** | **−20.1%** | **339,125** | **269,726** | **−20.5%** |
 
 The broader raw total includes small `read_text` and `wait` results that the earlier r63 summary did not count. The serializer removed no ref later used by the agent. Two refs used without appearing in a prior result (`u00:019` in Paint and `u00:03d` in Regedit) were already agent-invented in r63.
 

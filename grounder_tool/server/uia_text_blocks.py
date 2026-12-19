@@ -10,7 +10,7 @@ from typing import Any
 
 
 POINTER = "text_block"
-_CONTROL_LINE = re.compile(r'^(\S+) (\S+) ("(?:\\.|[^"\\])*") (\{.*\})$')
+_CONTROL_LINE = re.compile(r'^(\S+) (\S+) ("(?:\\.|[^"\\])*")(?: (\{.*\}))?$')
 
 
 def _json(value: Any) -> str:
@@ -40,7 +40,8 @@ def _control_parts(item: Any, *, role_default: str = "unknown") -> tuple[str, st
 
 def _control_line(item: Any, *, role_default: str = "unknown") -> str:
     ref, role, label, attrs = _control_parts(item, role_default=role_default)
-    parts = [f"{ref} {role} {_json(label)} {_json(attrs)}"]
+    base = f"{ref} {role} {_json(label)}"
+    parts = [base + (f" {_json(attrs)}" if attrs else "")]
     if isinstance(item, dict):
         cells = item.get("cells")
         if isinstance(cells, dict):
@@ -57,7 +58,7 @@ def parse_control_line(line: str) -> dict[str, Any]:
     if not match:
         raise ValueError(f"not a UIA control line: {line!r}")
     ref, role, label, attrs = match.groups()
-    value = json.loads(attrs)
+    value = json.loads(attrs) if attrs else {}
     if not isinstance(value, dict):
         raise ValueError("control attributes must be a JSON object")
     return {"ref": None if ref == "-" else ref, "role": role, "label": json.loads(label), **value}
@@ -92,7 +93,7 @@ def _row_line(row: Any, columns: list[str], *, sample: bool = False) -> str:
     for column in columns:
         cell = cells.get(column)
         if cell is None:
-            parts.append(f"{_json(column)} - cell {_json('')} {{}}")
+            parts.append(f"{_json(column)} - cell {_json('')}")
         else:
             parts.append(f"{_json(column)} " + _control_line(cell, role_default="cell"))
     actions = row.get("actions") if isinstance(row.get("actions"), list) else []
