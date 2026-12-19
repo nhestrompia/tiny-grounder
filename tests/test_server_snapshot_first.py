@@ -843,13 +843,15 @@ def test_open_evicts_closed_pinned_uia_surface_before_launching_app():
 
         def __init__(self):
             self.opened = False
+            self.probes = []
 
         def list_surfaces(self):
             if self.opened:
                 return [{"id": "uia-live", "kind": "desktop.window", "title": "Calculator", "active": True}]
-            return [{"id": "uia-dead", "kind": "desktop.window", "title": "Calculator", "active": True}]
+            return []
 
         def surface_alive(self, surface):
+            self.probes.append(surface)
             return surface != "uia-dead"
 
         def open_target(self, kind, target, disposition="current"):
@@ -876,6 +878,64 @@ def test_open_evicts_closed_pinned_uia_surface_before_launching_app():
     assert opened["surface"] == "uia-live"
     assert "uia-dead" not in core.states
     assert core._last_resolved_surface_id != "uia-dead"
+    assert adapter.probes == ["uia-dead"]
+    core.close()
+
+
+def test_closed_surface_error_offers_certified_replacement_snapshot():
+    from types import SimpleNamespace
+    from grounder_tool.server.adapter import AdapterError
+
+    adapter = SimpleNamespace(
+        name="uia", capabilities={}, extract=lambda _surface: None, close=lambda: None,
+        resolve_replacement_surface=lambda _surface: "uia-live",
+    )
+    core = GrounderCore(adapter)
+    out = core._call(
+        "uia-dead",
+        lambda: (_ for _ in ()).throw(AdapterError("unavailable", "surface closed")),
+        tool="snapshot",
+    )
+    assert out["error"]["code"] == "unavailable"
+    assert out["error"]["recovery"]["replacement_surface"] == "uia-live"
+    assert out["error"]["recovery"]["next_call"] == {
+        "tool": "snapshot", "arguments": {"surface": "uia-live"}
+    }
+    core.close()
+
+
+def test_ambiguous_uia_surface_error_lists_choices_and_surfaces_next_call():
+    from types import SimpleNamespace
+
+    adapter = SimpleNamespace(
+        name="uia", capabilities={}, extract=lambda _surface: None, close=lambda: None,
+        list_surfaces=lambda: [
+            {"id": "uia-one", "kind": "desktop.window", "title": "One", "active": True},
+            {"id": "uia-two", "kind": "desktop.window", "title": "Two", "active": True},
+        ],
+    )
+    core = GrounderCore(adapter)
+    out = core._call("", lambda: core._resolve_surface(), tool="snapshot")
+    assert out["error"]["code"] == "ambiguous_surface"
+    assert out["error"]["recovery"]["surfaces"][0]["id"] == "uia-one"
+    assert out["error"]["recovery"]["next_call"] == {"tool": "surfaces", "arguments": {}}
+    core.close()
+
+
+def test_ambiguous_web_surface_error_keeps_existing_recovery_shape():
+    from types import SimpleNamespace
+
+    adapter = SimpleNamespace(
+        name="web", capabilities={}, extract=lambda _surface: None, close=lambda: None,
+        list_surfaces=lambda: [
+            {"id": "web-one", "kind": "browser.tab", "title": "One", "active": True},
+            {"id": "web-two", "kind": "browser.tab", "title": "Two", "active": True},
+        ],
+    )
+    core = GrounderCore(adapter)
+    out = core._call("", lambda: core._resolve_surface(), tool="snapshot")
+    assert out["error"]["code"] == "ambiguous_surface"
+    assert "next_call" not in out["error"].get("recovery", {})
     core.close()
 
 

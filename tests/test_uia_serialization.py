@@ -255,6 +255,13 @@ def test_read_rows_drops_examples_only_when_rows_are_present_and_coverage_comple
     assert partial["coverage_guidance"] == "partial"
 
 
+def test_uia_act_readback_value_is_bounded_like_other_receipt_values():
+    value = "line\n" * 2000
+    result = compact_uia_act_receipt({"readback": {"value": value, "checked": True}})
+    assert result["readback"]["value"] == value[:97] + "..."
+    assert result["readback"]["checked"] is True
+
+
 def test_web_and_macos_advertised_text_and_receipts_remain_unchanged():
     assert ACTION_DESCRIPTION == (
         'Run action as one op object or actions as a batch of 1-16; batches stop at the first failure or target change. '

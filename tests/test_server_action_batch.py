@@ -480,3 +480,128 @@ def test_batch_wait_invalid_shape_stops_batch():
     assert out["data"]["steps"][0]["error"]["code"] == "invalid_argument"
     assert out["data"]["steps"][0]["op"] == "wait"
     core.close()
+
+
+def test_uia_batch_ref_rebinds_only_to_one_exact_identity_after_node_change():
+    from grounder.records import Element, Page
+    from grounder_tool.server.core import GrounderCore
+    from grounder_tool.server.refs import SurfaceState, commit_page, make_ref, ref_for_element
+
+    def page(node_id):
+        return Page(
+            page_id=node_id, url="uia://Fixture", site="", title="Fixture",
+            viewport=[800, 600], doc_size=[800, 600],
+            elements=[Element(1, "button", "Apply", node_id=node_id, context="Settings", tag="Button")],
+            collections=[], lang="en",
+        )
+
+    class Adapter:
+        name = "uia"
+        capabilities = {"click": True}
+
+        def extract(self, surface):
+            return None
+
+        def close(self):
+            pass
+
+        def resolve(self, surface, node):
+            return {"enabled": True}
+
+    state = SurfaceState("uia-1", "uia", "desktop.window")
+    commit_page(state, page("uia-h1"))
+    ref = make_ref(state.id, state.revision, "uia-h1")
+    commit_page(state, page("uia-h2"))
+    adapter = Adapter()
+    core = GrounderCore(adapter)
+    core.states[state.id] = state
+
+    spec, node, resolution = core._resolve_action_target(state, adapter, state.page, {"op": "click", "ref": ref}, strict_refs=True)
+
+    assert node == "uia-h2"
+    assert spec["ref"] == ref_for_element(state, state.page.elements[0])
+    assert resolution["re_resolved"] is True
+    assert resolution["identity_match"] == "exact_role_label_context"
+    core.close()
+
+
+def test_uia_batch_ref_does_not_rebind_when_identity_is_ambiguous():
+    from grounder.records import Element, Page
+    from grounder_tool.server.core import GrounderCore
+    from grounder_tool.server.errors import ServerError
+    from grounder_tool.server.refs import SurfaceState, commit_page, make_ref
+
+    def page(elements):
+        return Page(
+            page_id="fixture", url="uia://Fixture", site="", title="Fixture",
+            viewport=[800, 600], doc_size=[800, 600], elements=elements, collections=[], lang="en",
+        )
+
+    class Adapter:
+        name = "uia"
+        capabilities = {"click": True}
+
+        def extract(self, surface):
+            return None
+
+        def close(self):
+            pass
+
+        def resolve(self, surface, node):
+            return {"enabled": True}
+
+    old = Element(1, "button", "Apply", node_id="uia-h1", context="Settings", tag="Button")
+    state = SurfaceState("uia-1", "uia", "desktop.window")
+    commit_page(state, page([old]))
+    ref = make_ref(state.id, state.revision, old.node_id)
+    commit_page(state, page([
+        Element(1, "button", "Apply", node_id="uia-h2", context="Settings", tag="Button"),
+        Element(2, "button", "Apply", node_id="uia-h3", context="Settings", tag="Button"),
+    ]))
+    adapter = Adapter()
+    core = GrounderCore(adapter)
+    core.states[state.id] = state
+    with pytest.raises(ServerError, match="ambiguous") as caught:
+        core._resolve_action_target(state, adapter, state.page, {"op": "click", "ref": ref}, strict_refs=True)
+    assert caught.value.code == "stale_revision"
+    core.close()
+
+
+def test_coordinate_frame_error_includes_full_screenshot_call():
+    from grounder_tool.server.core import GrounderCore
+    from grounder_tool.server.errors import ServerError
+    from grounder_tool.server.refs import SurfaceState
+    from grounder_tool.server.safety import SafetyPolicy
+
+    core = GrounderCore(BatchAdapter())
+    core.safety_policy = SafetyPolicy(allow_desktop_click_at=True)
+    state = SurfaceState("uia-1", "uia", "desktop.window")
+    try:
+        core._validate_desktop_click_at(state, 0, {"op": "click_at"})
+    except ServerError as exc:
+        assert exc.code == "invalid_argument"
+        assert exc.recovery["corrected_call"] == {
+            "tool": "screenshot", "arguments": {"surface": "uia-1"}
+        }
+    else:
+        raise AssertionError("missing coordinate frame should fail")
+    core.close()
+
+
+def test_ax_coordinate_frame_error_keeps_existing_recovery_shape():
+    from grounder_tool.server.core import GrounderCore
+    from grounder_tool.server.errors import ServerError
+    from grounder_tool.server.refs import SurfaceState
+    from grounder_tool.server.safety import SafetyPolicy
+
+    core = GrounderCore(BatchAdapter())
+    core.safety_policy = SafetyPolicy(allow_desktop_click_at=True)
+    state = SurfaceState("ax-1", "ax", "desktop.window")
+    try:
+        core._validate_desktop_click_at(state, 0, {"op": "click_at"})
+    except ServerError as exc:
+        assert exc.code == "invalid_argument"
+        assert "corrected_call" not in exc.recovery
+    else:
+        raise AssertionError("missing coordinate frame should fail")
+    core.close()

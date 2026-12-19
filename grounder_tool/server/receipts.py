@@ -1176,7 +1176,7 @@ def _slim_recovery_control(item: Any) -> dict[str, Any]:
     })
 
 
-def compact_desktop_error(error: dict[str, Any]) -> dict[str, Any]:
+def compact_desktop_error(error: dict[str, Any], *, uia: bool = False) -> dict[str, Any]:
     """One actionable desktop error copy; static operation schemas and duplicate reasons stay out."""
     out = {
         "code": error.get("code"),
@@ -1193,6 +1193,17 @@ def compact_desktop_error(error: dict[str, Any]) -> dict[str, Any]:
         "repeated_failure": recovery.get("repeated_failure"),
         "failure_count": recovery.get("failure_count"),
     })
+    if uia:
+        slim_recovery.update(_drop_empty({
+            "replacement_surface": recovery.get("replacement_surface"),
+            "next_call": recovery.get("next_call"),
+        }))
+        surfaces = recovery.get("surfaces")
+        if isinstance(surfaces, list) and surfaces:
+            slim_recovery["surfaces"] = [
+                _drop_empty({key: item.get(key) for key in ("id", "adapter", "kind", "title", "url")})
+                for item in surfaces if isinstance(item, dict)
+            ]
     for source_key in ("alternatives", "candidates"):
         items = recovery.get(source_key) or error.get(source_key)
         if isinstance(items, list) and items:
@@ -1209,7 +1220,7 @@ def compact_desktop_error(error: dict[str, Any]) -> dict[str, Any]:
     return _drop_empty(out)
 
 
-def _compact_desktop_batch_step(step: dict[str, Any]) -> dict[str, Any]:
+def _compact_desktop_batch_step(step: dict[str, Any], *, uia: bool = False) -> dict[str, Any]:
     out = {
         "index": step.get("index"),
         "status": step.get("status"),
@@ -1221,7 +1232,7 @@ def _compact_desktop_batch_step(step: dict[str, Any]) -> dict[str, Any]:
         out["readback"] = readback
     error = step.get("error")
     if isinstance(error, dict):
-        out["error"] = compact_desktop_error(error)
+        out["error"] = compact_desktop_error(error, uia=uia)
     return _drop_empty(out)
 
 
@@ -1229,7 +1240,7 @@ def compact_desktop_batch_receipt(data: dict[str, Any], state: SurfaceState, pag
     """Compact native batch outcome while preserving every fact needed to continue without re-observation."""
     form = data.get("form") if isinstance(data.get("form"), list) else []
     record_diff = data.get("record_diff")
-    compact_steps = [_compact_desktop_batch_step(step) for step in data.get("steps", [])]
+    compact_steps = [_compact_desktop_batch_step(step, uia=state.adapter == "uia") for step in data.get("steps", [])]
     simple_steps = all(set(step) <= {"index", "status", "action"} and step.get("status") == "settled" for step in compact_steps)
     out: dict[str, Any] = {"status": data.get("status")}
     if compact_steps and simple_steps:

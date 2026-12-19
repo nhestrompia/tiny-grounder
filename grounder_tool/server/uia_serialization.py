@@ -207,6 +207,10 @@ def compact_uia_data(data: dict[str, Any]) -> dict[str, Any]:
 def compact_uia_act_receipt(data: dict[str, Any], surface: str = "") -> dict[str, Any]:
     """Remove repeated UIA act facts whose source fields are already present in the receipt."""
     out = dict(data)
+    readback = out.get("readback")
+    if isinstance(readback, dict) and isinstance(readback.get("value"), str):
+        from grounder_tool.server.receipts import receipt_value_text
+        out["readback"] = {**readback, "value": receipt_value_text(readback["value"], 100)}
     url, title = out.get("url"), out.get("title")
     if isinstance(url, str) and isinstance(title, str) and url.startswith("uia://") and unquote(url[6:]) == title:
         out.pop("url", None)

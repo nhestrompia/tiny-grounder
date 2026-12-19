@@ -159,6 +159,13 @@ class SnapshotOperationsMixin:
             for item in self._sync_surfaces()
         ]
 
+    def _ambiguous_surface_recovery(self) -> dict[str, Any]:
+        choices = self._surface_choices()
+        recovery = {"surfaces": choices}
+        if choices and all(item.get("adapter") == "uia" for item in choices):
+            recovery["next_call"] = {"tool": "surfaces", "arguments": {}}
+        return recovery
+
     def _resolve_surface(self, surface: str | None = None, *, read_only: bool = False, attach_frontmost: bool = False) -> SurfaceState:
         surfaces = self._sync_surfaces()
         value = str(surface or "").strip()
@@ -202,7 +209,9 @@ class SnapshotOperationsMixin:
                 if isinstance(self.adapters.get(str(item.get("adapter") or "")), DesktopAdapter):
                     return self._state(str(item["id"]))
         if active:
-            raise ServerError("ambiguous_surface", "multiple active surfaces are open; pass surface or use a URL", {"surfaces": self._surface_choices()})
+            raise ServerError("ambiguous_surface", "multiple active surfaces are open; pass surface or use a URL", {
+                **self._ambiguous_surface_recovery(),
+            })
         # Mutations deliberately never guess z-order — except when the foreground query missed every
         # enumerated surface entirely (a transient system overlay like Windows Input Experience stole
         # foreground, or the cross-session query read zero). Then the surface the agent has been acting
@@ -218,13 +227,14 @@ class SnapshotOperationsMixin:
                 except AdapterError as exc:
                     if exc.code not in {"unavailable", "surface_closed", "unknown_surface"}:
                         raise
-                    # UIA enumeration can briefly retain a HWND after its window closed. Drop its
-                    # cached state and pin so the next open resolves against the live window set.
-                    self.states.pop(pinned, None)
-                    self._last_resolved_surface_id = None
+                    # UIA enumeration can briefly retain a HWND after its window closed. Evict the
+                    # dead cached state (or migrate it if the adapter certified a replacement).
+                    self._evict_dead_uia_state(pinned)
                     surfaces = [item for item in surfaces if str(item.get("id")) != pinned]
         if surfaces:
-            raise ServerError("ambiguous_surface", "the active surface is ambiguous; pass surface or use a URL", {"surfaces": self._surface_choices()})
+            raise ServerError("ambiguous_surface", "the active surface is ambiguous; pass surface or use a URL", {
+                **self._ambiguous_surface_recovery(),
+            })
         if len(self.adapters) == 1:
             adapter = next(iter(self.adapters.values()))
             open_frontmost = getattr(adapter, "open_frontmost", None)
@@ -1089,7 +1099,7 @@ class SnapshotOperationsMixin:
             if state is None and self.adapters:
                 desktop_error = all(isinstance(adapter, DesktopAdapter) for adapter in self.adapters.values())
             if detail_value == "compact" and desktop_error and isinstance(out.get("error"), dict):
-                out["error"] = compact_desktop_error(out["error"])
+                out["error"] = compact_desktop_error(out["error"], uia=state is not None and state.adapter == "uia")
             return out
         normalized = dict(clean)
         target = out["data"].get("target") if isinstance(out["data"].get("target"), dict) else {}

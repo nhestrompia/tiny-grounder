@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import math
 import re
 import time
@@ -71,6 +72,7 @@ from grounder_tool.server.waits import wait_until
 PRE_DISPATCH_FAILURE_CODES = {"stale_ref", "invalid_bounds", "disabled"}
 # Operations whose effect is a structural tree change; batch deferral is disabled for them.
 BATCH_STRUCTURE_MUTATING_OPS = {"expand", "menu", "context_menu", "select", "select_option"}
+LOGGER = logging.getLogger(__name__)
 
 
 def creation_action(spec: dict[str, Any], target: Element | None) -> bool:
@@ -255,13 +257,27 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             "error": self.safety.redact(jsonable(payload)),
         }
 
+    def _with_replacement_surface(self, surface: str, error: ServerError) -> ServerError:
+        if error.code not in {"unavailable", "surface_closed"}:
+            return error
+        replacement = self._certified_replacement_surface(surface)
+        if not replacement:
+            return error
+        recovery = dict(error.recovery) if isinstance(error.recovery, dict) else {}
+        recovery.update({
+            "replacement_surface": replacement,
+            "next_call": {"tool": "snapshot", "arguments": {"surface": replacement}},
+        })
+        return ServerError(error.code, error.detail, recovery)
+
     def _call(self, surface: str, fn, *, tool: str = "", arguments: dict[str, Any] | None = None):
         try:
             return fn()
         except ServerError as exc:
-            return self._error_envelope(surface, exc, tool=tool, arguments=arguments)
+            return self._error_envelope(surface, self._with_replacement_surface(surface, exc), tool=tool, arguments=arguments)
         except AdapterError as exc:
-            return self._error_envelope(surface, ServerError(exc.code, exc.detail), tool=tool, arguments=arguments)
+            error = ServerError(exc.code, exc.detail)
+            return self._error_envelope(surface, self._with_replacement_surface(surface, error), tool=tool, arguments=arguments)
         except QueryError as exc:
             recovery = {"available_columns": exc.available_columns} if exc.available_columns else None
             return self._error_envelope(surface, ServerError(exc.code, exc.detail, recovery), tool=tool, arguments=arguments)
@@ -320,13 +336,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 continue
             for info in surfaces:
                 sid = str(info["id"])
-                alive = getattr(adapter, "surface_alive", None)
-                if adapter.name == "uia" and callable(alive):
-                    try:
-                        if not alive(sid):
-                            continue
-                    except Exception:
-                        pass
                 info = dict(info)
                 info["adapter"] = adapter.name
                 out.append(info)
@@ -339,24 +348,71 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             adapter_window_counts[info["adapter"]] = adapter_window_counts.get(info["adapter"], 0) + 1
         for state in list(self.states.values()):
             if state.adapter == "uia" and not any(str(item.get("id")) == state.id for item in out):
-                adapter = self.adapters.get(state.adapter)
-                alive = getattr(adapter, "surface_alive", None)
-                try:
-                    is_alive = bool(alive(state.id)) if callable(alive) else True
-                except Exception:
-                    is_alive = True
-                if is_alive:
-                    state.multi_window = adapter_window_counts.get(state.adapter, 0) > 1
-                    continue
-                self._migrate_surface_state(state)
-                if self.states.get(state.id) is state and not any(str(item.get("id")) == state.id for item in out):
-                    self.states.pop(state.id, None)
-                    if getattr(self, "_last_resolved_surface_id", None) == state.id:
-                        self._last_resolved_surface_id = None
+                self._evict_dead_uia_state(state.id)
+                if self.states.get(state.id) is not state:
                     continue
             state.multi_window = adapter_window_counts.get(state.adapter, 0) > 1
             self._migrate_surface_state(state)
         return out
+
+    def _evict_dead_uia_state(self, surface: str) -> bool:
+        """Evict a cached UIA surface only after its HWND liveness probe confirms closure."""
+        state = self.states.get(surface)
+        adapter = self.adapters.get("uia")
+        probe = getattr(adapter, "surface_alive", None)
+        if state is None or state.adapter != "uia" or not callable(probe):
+            return False
+        try:
+            alive = probe(surface)
+        except AdapterError as exc:
+            if exc.code not in {"unavailable", "surface_closed", "unknown_surface"}:
+                LOGGER.warning("UIA liveness check failed for %s: %s", surface, exc)
+                return False
+            alive = False
+        except Exception:
+            LOGGER.exception("UIA liveness check failed for %s", surface)
+            return False
+        if alive is not False:
+            return False
+        migrated = self._migrate_surface_state(state)
+        if migrated:
+            if getattr(self, "_last_resolved_surface_id", None) == surface:
+                self._last_resolved_surface_id = state.id
+            return True
+        self.states.pop(surface, None)
+        if getattr(self, "_last_resolved_surface_id", None) == surface:
+            self._last_resolved_surface_id = None
+        return True
+
+    def _certified_replacement_surface(self, surface: str, *, all_adapters: bool = False) -> str | None:
+        state = self.states.get(surface)
+        if all_adapters:
+            adapters = list(self.adapters.values())
+        else:
+            adapter = self.adapters.get(state.adapter) if state is not None else self.adapters.get("uia")
+            adapters = [adapter] if adapter is not None and getattr(adapter, "name", "") == "uia" else []
+        for adapter in adapters:
+            method_names = ("resolve_replacement_surface", "canonical_surface", "replacement_for")
+            if all_adapters:
+                method = next((getattr(adapter, name, None) for name in method_names if callable(getattr(adapter, name, None))), None)
+                methods = [method] if method is not None else []
+            else:
+                methods = [getattr(adapter, name, None) for name in method_names]
+            for method in methods:
+                if not callable(method):
+                    continue
+                try:
+                    replacement = str(method(surface) or "")
+                except AdapterError as exc:
+                    if exc.code not in {"unavailable", "surface_closed", "unknown_surface"}:
+                        LOGGER.warning("Surface replacement lookup failed for %s: %s", surface, exc)
+                    continue
+                except Exception:
+                    LOGGER.exception("Surface replacement lookup failed for %s", surface)
+                    continue
+                if replacement and replacement != surface:
+                    return replacement
+        return None
 
     def _state(self, surface: str) -> SurfaceState:
         self._sync_surfaces()
@@ -365,24 +421,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             # A replacement can be certified while core is between operations (for example immediately
             # after open returns but before the opened state is first resolved). The old id remains an
             # alias for the same logical surface; refs minted on it still keep strict revision semantics.
-            resolved_target = ""
-            for adapter in self.adapters.values():
-                resolver = getattr(adapter, "resolve_replacement_surface", None)
-                canonical = getattr(adapter, "canonical_surface", None)
-                replacement_for = getattr(adapter, "replacement_for", None)
-                target = ""
-                try:
-                    if callable(resolver):
-                        target = str(resolver(surface) or "")
-                    elif callable(canonical):
-                        target = str(canonical(surface) or "")
-                    elif callable(replacement_for):
-                        target = str(replacement_for(surface) or "")
-                except Exception:
-                    target = ""
-                if target:
-                    resolved_target = target
-                    break
+            resolved_target = self._certified_replacement_surface(surface, all_adapters=True) or ""
             if resolved_target:
                 if resolved_target not in self.states:
                     self._sync_surfaces()
@@ -397,17 +436,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
     def _extract(self, state: SurfaceState, *, commit: bool = True, allow_cache: bool = True) -> Page:
         adapter = self._adapter(state)
-        alive = True
-        if isinstance(adapter, DesktopAdapter) and state.page is not None:
-            probe = getattr(adapter, "surface_alive", None)
-            if callable(probe):
-                try:
-                    alive = probe(state.id) is not False
-                except Exception:
-                    alive = True
         if (
             allow_cache
-            and alive
             and isinstance(adapter, DesktopAdapter)
             and state.page is not None
             and state.extracted_at_mutation == state.mutations
@@ -911,13 +941,28 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             spec = dict(spec)
             spec["fields"] = resolved_fields
         elif spec.get("ref"):
-            target_element, resolution, node = validate_ref(
-                state,
-                adapter,
-                str(spec["ref"]),
-                lambda stale: self._stale_recovery(state, stale),
-                strict=strict_refs,
-            )
+            try:
+                target_element, resolution, node = validate_ref(
+                    state,
+                    adapter,
+                    str(spec["ref"]),
+                    lambda stale: self._stale_recovery(state, stale),
+                    strict=strict_refs,
+                )
+            except ServerError as exc:
+                if not strict_refs or state.adapter != "uia" or exc.code != "stale_ref":
+                    raise
+                # UIA traversal ids may move after a rebuild. A batch ref can rebind only when its
+                # recorded visible identity matches exactly one live element; ambiguity still fails.
+                target_element, resolution, node = validate_ref(
+                    state,
+                    adapter,
+                    str(spec["ref"]),
+                    lambda stale: self._stale_recovery(state, stale),
+                    strict=False,
+                )
+                if resolution.get("identity_match") != "exact_role_label_context":
+                    raise exc
             if resolution.get("re_resolved"):
                 spec = dict(spec)
                 spec["ref"] = ref_for_element(state, target_element)
@@ -995,10 +1040,13 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             )
         frame = state.image_frame or {}
         if frame.get("scope") != "window":
+            recovery = {"action": "capture a full-window screenshot and click within that revision"}
+            if state.adapter == "uia":
+                recovery["corrected_call"] = {"tool": "screenshot", "arguments": {"surface": state.id}}
             raise ServerError(
                 "invalid_argument",
                 "desktop click_at requires the coordinate frame of a full-window screenshot; cropped reads never authorize coordinates",
-                {"action": "capture a full-window screenshot and click within that revision"},
+                recovery,
             )
         if spec.get("app") or spec.get("target_app"):
             raise ServerError("invalid_argument", f"{spec.get('op', 'click_at')} does not accept app overrides; act on the captured window's own surface")
