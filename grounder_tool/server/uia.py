@@ -2997,6 +2997,8 @@ def _owned_option_popup(control: Any, wanted: str, windows: list[Any] | None = N
         if not process_id:
             return False
         if windows is None:
+            from pywinauto import Desktop
+
             windows = Desktop(backend="uia").windows()
         combo_hwnd = _window_handle(getattr(control, "top_level_parent", lambda: None)())
         wanted_label = " ".join(str(wanted).split()).casefold()
@@ -3010,6 +3012,8 @@ def _owned_option_popup(control: Any, wanted: str, windows: list[Any] | None = N
                 candidate_pid = int(candidate.element_info.element.CurrentProcessId)
                 if candidate_pid != process_id:
                     continue
+                if not _is_popup_shaped_window(candidate):
+                    continue
                 for item in candidate.descendants(control_type="ListItem"):
                     label = " ".join(str(item.window_text() or getattr(item.element_info, "name", "")).split()).casefold()
                     if label == wanted_label:
@@ -3019,6 +3023,23 @@ def _owned_option_popup(control: Any, wanted: str, windows: list[Any] | None = N
     except Exception:
         return False
     return False
+
+
+def _is_popup_shaped_window(window: Any) -> bool:
+    """Reject titled app windows before walking their UIA descendants."""
+    try:
+        if str(window.window_text() or "").strip():
+            return False
+        rect = window.rectangle()
+        width = int(rect.right) - int(rect.left)
+        height = int(rect.bottom) - int(rect.top)
+        if 0 < width < 600 and 0 < height < 800:
+            return True
+        style = int(window.get_style())
+        exstyle = int(window.get_exstyle())
+        return bool(style & 0x80000000 or exstyle & 0x00000080)  # WS_POPUP or WS_EX_TOOLWINDOW
+    except Exception:
+        return False
 
 
 def activate_uia_window(window: Any) -> bool:

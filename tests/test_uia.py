@@ -1671,14 +1671,19 @@ def test_uia_qt_keyboard_first_detects_popup_and_commits_with_enter(monkeypatch)
     assert ("combo keys", "{ENTER}") in log
 
 
-def test_owned_qt_option_popup_is_detected_by_same_process_list_item():
+def test_owned_qt_option_popup_uses_imported_desktop_and_popup_shape(monkeypatch):
+    import sys
     from types import SimpleNamespace
     from grounder_tool.server.uia import _owned_option_popup
 
-    def window(hwnd, pid, labels, visible=True):
+    def window(hwnd, pid, labels, *, title="", visible=True, rect=(0, 0, 320, 420)):
         return SimpleNamespace(
             handle=hwnd,
             is_visible=lambda: visible,
+            window_text=lambda: title,
+            rectangle=lambda: SimpleNamespace(left=rect[0], top=rect[1], right=rect[2], bottom=rect[3]),
+            get_style=lambda: 0,
+            get_exstyle=lambda: 0,
             element_info=SimpleNamespace(element=SimpleNamespace(CurrentProcessId=pid)),
             descendants=lambda control_type: [
                 SimpleNamespace(window_text=lambda label=label: label, element_info=SimpleNamespace(name=label))
@@ -1687,9 +1692,30 @@ def test_owned_qt_option_popup_is_detected_by_same_process_list_item():
         )
 
     combo = SimpleNamespace(element_info=SimpleNamespace(element=SimpleNamespace(CurrentProcessId=17)))
-    assert _owned_option_popup(combo, "Always", [window(21, 17, ["Ask", "Always"])])
-    assert not _owned_option_popup(combo, "Always", [window(21, 18, ["Always"])])
+    popup = window(21, 17, ["Ask", "Always"])
+    monkeypatch.setitem(sys.modules, "pywinauto", SimpleNamespace(Desktop=lambda backend: SimpleNamespace(windows=lambda: [popup])))
+    assert _owned_option_popup(combo, "Always")
+    assert not _owned_option_popup(combo, "Always", [window(22, 18, ["Always"])])
     assert not _owned_option_popup(combo, "Always", [])
+
+
+def test_owned_qt_option_popup_rejects_titled_main_window_before_descendant_walk():
+    from types import SimpleNamespace
+    from grounder_tool.server.uia import _owned_option_popup
+
+    calls = []
+    main_window = SimpleNamespace(
+        handle=21, is_visible=lambda: True, window_text=lambda: "VLC media player",
+        rectangle=lambda: SimpleNamespace(left=0, top=0, right=900, bottom=700),
+        get_style=lambda: 0, get_exstyle=lambda: 0,
+        element_info=SimpleNamespace(element=SimpleNamespace(CurrentProcessId=17)),
+        descendants=lambda **_kwargs: calls.append("walk") or [
+            SimpleNamespace(window_text=lambda: "Always", element_info=SimpleNamespace(name="Always")),
+        ],
+    )
+    combo = SimpleNamespace(element_info=SimpleNamespace(element=SimpleNamespace(CurrentProcessId=17)))
+    assert not _owned_option_popup(combo, "Always", [main_window])
+    assert calls == []
 
 
 def test_uia_qt_keyboard_first_ignores_foreign_process_popup(monkeypatch):
