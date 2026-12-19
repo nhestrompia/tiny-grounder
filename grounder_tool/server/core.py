@@ -1748,8 +1748,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     data["next_call"] = {
                         "tool": "act",
                         "arguments": {
-                            "surface": state.id,
-                            "revision": state.revision,
                             "action": {"op": "expand", "ref": spec.get("ref"), "expanded": True},
                         },
                     }
@@ -1762,8 +1760,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     data["next_call"] = {
                         "tool": "act",
                         "arguments": {
-                            "surface": state.id,
-                            "revision": state.revision,
                             "action": {"op": "select", "ref": spec.get("ref")},
                         },
                     }

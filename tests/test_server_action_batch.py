@@ -351,6 +351,67 @@ def test_adapter_next_call_is_preserved_in_act_receipt():
     assert data["next_call"] == next_call
 
 
+def test_uia_next_calls_fit_registered_v2_tool_schemas():
+    import asyncio
+
+    from grounder_tool.server.mcp_app import build_mcp
+
+    page = make_page([Element(0, "treeitem", "Target", node_id="n1", expanded=False, selected=False, source="uia")])
+    adapter = BatchDesktopAdapter({"s-1": page})
+    adapter.name = "uia"
+    adapter.resolve_replacement_surface = lambda _surface: "s-1"
+    core = GrounderCore(adapter)
+    mcp, pool = build_mcp(core, profile="full")
+    try:
+        tools = asyncio.run(mcp.list_tools())
+        schemas = {tool.name: tool.inputSchema for tool in tools}
+
+        ref = observe_ref(core, "s-1", "n1")
+        click_receipt = core.act({"op": "click", "ref": ref})
+        assert click_receipt["data"]["next_call"]["tool"] == "act"
+        assert set(click_receipt["data"]["next_call"]["arguments"]) == {"action"}
+
+        combo_hint = {"tool": "act", "arguments": {"action": {"op": "read_text", "ref": ref}}}
+        adapter.dispatch = lambda *_args, **_kwargs: {"next_call": combo_hint}
+        ref = observe_ref(core, "s-1", "n1")
+        combo_receipt = core.act({"op": "key", "chord": "ENTER"})
+        assert combo_receipt["data"]["next_call"] == combo_hint
+
+        from grounder_tool.server.adapter import AdapterError
+        stale_snapshot = core._call(
+            "closed", lambda: (_ for _ in ()).throw(AdapterError("unavailable", "closed")), tool="snapshot",
+        )
+        assert stale_snapshot["error"]["recovery"]["next_call"] == {
+            "tool": "snapshot", "arguments": {"surface": "s-1"},
+        }
+        find_receipt = core.find("s-1", "Target")
+
+        calls = []
+
+        def collect(value):
+            if isinstance(value, dict):
+                for key in ("next_call", "corrected_call"):
+                    call = value.get(key)
+                    if isinstance(call, dict) and call.get("tool"):
+                        calls.append(call)
+                for child in value.values():
+                    collect(child)
+            elif isinstance(value, list):
+                for child in value:
+                    collect(child)
+
+        for payload in (click_receipt, combo_receipt, stale_snapshot, find_receipt):
+            collect(payload)
+        assert calls
+        for call in calls:
+            assert call["tool"] in schemas
+            schema_properties = schemas[call["tool"]]["properties"]
+            assert set(call.get("arguments", {})) <= set(schema_properties), call
+    finally:
+        pool.shutdown(wait=True)
+        core.close()
+
+
 def test_clicking_collapsed_uia_tree_node_offers_expand_action():
     page = make_page([Element(0, "treeitem", "Application", node_id="n1", expanded=False, source="uia")])
     adapter = BatchDesktopAdapter({"s-1": page})
@@ -363,7 +424,6 @@ def test_clicking_collapsed_uia_tree_node_offers_expand_action():
         assert out["data"]["next_call"] == {
             "tool": "act",
             "arguments": {
-                "surface": "s-1", "revision": out["revision"],
                 "action": {"op": "expand", "ref": ref, "expanded": True},
             },
         }

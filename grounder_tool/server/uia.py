@@ -2159,8 +2159,8 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                 except Exception:
                     pass
                 try:
-                    from grounder.extract.uia import enum_open_popup_menu_hwnds
-                    return bool(enum_open_popup_menu_hwnds())
+                    process_id = int(control.element_info.element.CurrentProcessId)
+                    return bool(process_id and _owned_popup_hwnds(control))
                 except Exception:
                     return False
 
@@ -2329,8 +2329,7 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             except Exception:
                 pass
             try:
-                from grounder.extract.uia import enum_open_popup_menu_hwnds
-                return bool(enum_open_popup_menu_hwnds())
+                return bool(_owned_popup_hwnds(control))
             except Exception:
                 return False
 
@@ -2961,6 +2960,33 @@ def _window_handle(window: Any) -> int | None:
             return int(window.element_info.handle)
         except Exception:
             return None
+
+
+def _popup_owned_by_process(hwnds: list[int], process_id: int, owner_process_id: Any) -> bool:
+    """Return true only for a currently enumerated popup owned by the combo's process."""
+    return bool(process_id and any(owner_process_id(hwnd) == process_id for hwnd in hwnds))
+
+
+def _owned_popup_hwnds(control: Any) -> list[int]:
+    try:
+        process_id = int(control.element_info.element.CurrentProcessId)
+        if not process_id:
+            return []
+        from grounder.extract.uia import enum_open_popup_menu_hwnds
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+
+        def owner_process_id(hwnd: int) -> int:
+            owner = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+            return int(owner.value)
+
+        hwnds = enum_open_popup_menu_hwnds()
+        return [hwnd for hwnd in hwnds if _popup_owned_by_process([hwnd], process_id, owner_process_id)]
+    except Exception:
+        return []
 
 
 def activate_uia_window(window: Any) -> bool:

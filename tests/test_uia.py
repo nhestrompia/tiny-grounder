@@ -1643,6 +1643,7 @@ def test_uia_qt_keyboard_first_detects_popup_and_commits_with_enter(monkeypatch)
     monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
     monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
     monkeypatch.setattr("grounder.extract.uia.enum_open_popup_menu_hwnds", lambda: [77])
+    monkeypatch.setattr("grounder_tool.server.uia._owned_popup_hwnds", lambda _control: [77])
     from grounder_tool.server.uia import perform_uia_action
 
     class PopupState:
@@ -1668,6 +1669,17 @@ def test_uia_qt_keyboard_first_detects_popup_and_commits_with_enter(monkeypatch)
     assert outcome["value"] == "Always"
     assert outcome["verified"] is True
     assert ("combo keys", "{ENTER}") in log
+
+
+def test_uia_qt_keyboard_first_ignores_foreign_process_popup(monkeypatch):
+    from grounder_tool.server.uia import _popup_owned_by_process
+
+    foreign_popup = 77
+    combo_process = 123
+    owners = {foreign_popup: 456}
+    assert _popup_owned_by_process([foreign_popup], combo_process, owners.__getitem__) is False
+    owners[foreign_popup] = combo_process
+    assert _popup_owned_by_process([foreign_popup], combo_process, owners.__getitem__) is True
 
 
 def test_uia_qt_combobox_fails_when_readback_does_not_match(monkeypatch):

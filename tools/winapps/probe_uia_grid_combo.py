@@ -7,6 +7,7 @@ but does not edit spreadsheet cells or preference values.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -15,31 +16,34 @@ import sys
 import time
 
 
-def _guest_probe() -> dict:
+def _guest_probe_inspect(cleanup: dict) -> dict:
     from pywinauto import Desktop
 
     def app_window(pattern: str, launch_paths: list[str]):
         desktop = Desktop(backend="uia")
+        launched = False
         for _ in range(40):
             for window in desktop.windows():
                 try:
                     if __import__("re").search(pattern, window.window_text(), __import__("re").I):
-                        return window
+                        return window, launched
                 except Exception:
                     continue
             for path in launch_paths:
                 if os.path.exists(path):
                     subprocess.Popen([path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     launch_paths.remove(path)
+                    launched = True
                     break
             time.sleep(0.5)
-        return None
+        return None, launched
 
-    calc = app_window(
+    calc, calc_launched = app_window(
         r"LibreOffice Calc",
         [r"C:\Program Files\LibreOffice\program\scalc.exe"],
     )
     calc_result: dict = {"window_found": calc is not None}
+    cleanup["calc"] = calc if calc_launched else None
     if calc is not None:
         calc_result["title"] = calc.window_text()
         controls = []
@@ -84,16 +88,18 @@ def _guest_probe() -> dict:
                 continue
         calc_result["sheet_and_grid_controls"] = controls
 
-    vlc = app_window(
+    vlc, _vlc_launched = app_window(
         r"VLC media player",
         [r"C:\Program Files\VideoLAN\VLC\vlc.exe"],
     )
     vlc_result: dict = {"window_found": vlc is not None}
+    cleanup["vlc"] = vlc
     if vlc is not None:
         vlc_result["title"] = vlc.window_text()
         try:
             vlc.set_focus()
             vlc.menu_select("Tools->Preferences")
+            cleanup["vlc_preferences_opened"] = True
         except Exception as exc:
             vlc_result["open_preferences_error"] = f"{type(exc).__name__}: {exc}"
         preferences = None
@@ -111,6 +117,7 @@ def _guest_probe() -> dict:
             time.sleep(0.25)
         vlc_result["preferences_found"] = preferences is not None
         if preferences is not None:
+            cleanup["vlc_preferences"] = preferences
             combos = []
             try:
                 candidates = preferences.descendants(control_type="ComboBox")
@@ -140,31 +147,85 @@ def _guest_probe() -> dict:
     return {"calc": calc_result, "vlc": vlc_result}
 
 
+def _close_calc_without_saving(window) -> None:
+    from pywinauto import Desktop
+
+    try:
+        window.set_focus()
+        window.type_keys("^w", set_foreground=True)
+    except Exception:
+        try:
+            window.close()
+        except Exception:
+            return
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        for dialog in Desktop(backend="uia").windows():
+            try:
+                for button in dialog.descendants(control_type="Button"):
+                    label = str(button.window_text() or getattr(button.element_info, "name", ""))
+                    if label.strip().casefold() in {"don't save", "do not save", "discard"}:
+                        button.click_input()
+                        return
+            except Exception:
+                continue
+        time.sleep(0.1)
+    try:
+        if window.is_visible():
+            window.close()
+    except Exception:
+        pass
+
+
+def _guest_probe() -> dict:
+    cleanup: dict = {}
+    try:
+        return _guest_probe_inspect(cleanup)
+    finally:
+        if cleanup.get("vlc_preferences_opened") and cleanup.get("vlc_preferences") is not None:
+            try:
+                cleanup["vlc_preferences"].type_keys("{ESC}", set_foreground=True)
+            except Exception:
+                pass
+        if cleanup.get("calc") is not None:
+            _close_calc_without_saving(cleanup["calc"])
+
+
 def _host_main() -> int:
+    parser = argparse.ArgumentParser(description="Read-only Windows UIA grid/combo probe")
+    parser.add_argument("--vm-key", default="", help="SSH private key for the Windows VM")
+    args = parser.parse_args()
     from demo.winapps.vm import (
         PYTHON_CANDIDATES, REMOTE_BENCH, REMOTE_TG, VMConfig, put, run_interactive,
     )
 
     main = Path("/Users/nhestrompia/Projects/tiny-grounder")
     busy = main / "runs/windows/VM_BUSY.txt"
-    if not busy.exists() or busy.read_text(encoding="utf-8").splitlines()[-1].strip() != "idle":
+    lines = busy.read_text(encoding="utf-8").splitlines() if busy.exists() else []
+    if not lines or not lines[-1].strip() or lines[-1].strip() != "idle":
         print("VM_BUSY.txt must say idle before running this probe", file=sys.stderr)
         return 2
-    vm = VMConfig.from_env_or_args()
-    remote_script = REMOTE_BENCH + r"\probe_uia_grid_combo.py"
-    put(vm, Path(__file__), remote_script.replace("\\", "/"), timeout=30)
-    spec = {
-        "command": [PYTHON_CANDIDATES[0], remote_script, "--guest"],
-        "cwd": REMOTE_BENCH,
-        "env": {"PYTHONPATH": REMOTE_TG},
-    }
-    job = run_interactive(vm, "probe-uia-grid-combo", spec, timeout=120)
-    output = str(job.get("stdout") or "").strip()
-    if job.get("returncode") not in (0, None):
-        print(json.dumps({"job": job}, ensure_ascii=False, indent=2))
-        return int(job["returncode"])
-    print(output or json.dumps(job, ensure_ascii=False, indent=2))
-    return 0
+    with busy.open("a", encoding="utf-8") as handle:
+        handle.write("busy: probe-uia\n")
+    try:
+        vm = VMConfig.from_env_or_args(key=args.vm_key)
+        remote_script = REMOTE_BENCH + r"\probe_uia_grid_combo.py"
+        put(vm, Path(__file__), remote_script.replace("\\", "/"), timeout=30)
+        spec = {
+            "command": [PYTHON_CANDIDATES[0], remote_script, "--guest"],
+            "cwd": REMOTE_BENCH,
+            "env": {"PYTHONPATH": REMOTE_TG},
+        }
+        job = run_interactive(vm, "probe-uia-grid-combo", spec, timeout=120)
+        output = str(job.get("stdout") or "").strip()
+        if job.get("returncode") not in (0, None):
+            print(json.dumps({"job": job}, ensure_ascii=False, indent=2))
+            return int(job["returncode"])
+        print(output or json.dumps(job, ensure_ascii=False, indent=2))
+        return 0
+    finally:
+        with busy.open("a", encoding="utf-8") as handle:
+            handle.write("idle\n")
 
 
 if __name__ == "__main__":
