@@ -224,10 +224,11 @@ def test_act_phase_timing_is_logged_in_event_metadata_not_result_text(tmp_path):
 
     fake_mcp = SimpleNamespace(_mcp_server=SimpleNamespace(request_handlers={types.CallToolRequest: handler}))
     request = types.CallToolRequest(params=types.CallToolRequestParams(name="act", arguments={}))
+    _attach_phase_timing_meta(fake_mcp)
     default_result = asyncio.run(fake_mcp._mcp_server.request_handlers[types.CallToolRequest](request))
     assert default_result.root.meta is None
 
-    _attach_phase_timing_meta(fake_mcp)
+    _attach_phase_timing_meta(fake_mcp, enabled=True)
     result = asyncio.run(fake_mcp._mcp_server.request_handlers[types.CallToolRequest](request))
     call_result = result.root
     assert call_result.content[0].text == '{"kind":"act"}'
@@ -271,7 +272,7 @@ def test_phase_meta_is_opt_in_and_isolated_between_concurrent_requests():
         return types.ServerResult(types.CallToolResult(content=[types.TextContent(type="text", text="{}")]))
 
     fake_mcp = SimpleNamespace(_mcp_server=SimpleNamespace(request_handlers={types.CallToolRequest: handler}))
-    _attach_phase_timing_meta(fake_mcp)
+    _attach_phase_timing_meta(fake_mcp, enabled=True)
 
     async def run_pair():
         calls = [

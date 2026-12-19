@@ -780,13 +780,14 @@ def build_mcp(
                 properties = tool.parameters.setdefault("properties", {})
                 if isinstance(properties.get("max_side"), dict):
                     properties["max_side"]["description"] = "longest delivered image side in pixels"
-    if phase_meta:
-        _attach_phase_timing_meta(mcp)
+    _attach_phase_timing_meta(mcp, enabled=phase_meta)
     return mcp, pool
 
 
-def _attach_phase_timing_meta(mcp: Any) -> None:
+def _attach_phase_timing_meta(mcp: Any, *, enabled: bool = False) -> None:
     """Carry act timings in MCP metadata so the benchmark can log them without exposing them as text."""
+    if not enabled:
+        return
     from mcp import types
 
     handlers = mcp._mcp_server.request_handlers
