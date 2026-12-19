@@ -344,6 +344,13 @@ def test_dispatched_action_error_offers_advertised_snapshot_recovery():
         core.close()
 
 
+def test_adapter_next_call_is_preserved_in_act_receipt():
+    next_call = {"tool": "act", "arguments": {"action": {"op": "read_text", "ref": "r1"}}}
+    data = {}
+    GrounderCore._add_outcome_receipts(data, {"next_call": next_call}, {}, None)
+    assert data["next_call"] == next_call
+
+
 def test_clicking_collapsed_uia_tree_node_offers_expand_action():
     page = make_page([Element(0, "treeitem", "Application", node_id="n1", expanded=False, source="uia")])
     adapter = BatchDesktopAdapter({"s-1": page})
@@ -374,6 +381,35 @@ def test_clicking_unselected_uia_row_offers_select_action():
         out = core.act({"op": "click", "ref": ref})
         assert "error" not in out, out
         assert out["data"]["next_call"]["arguments"]["action"] == {"op": "select", "ref": ref}
+    finally:
+        core.close()
+
+
+@pytest.mark.parametrize(
+    ("role", "before_state", "changed_state"),
+    [
+        ("treeitem", {"expanded": False, "selected": False}, {"selected": True}),
+        ("listitem", {"selected": False}, {"selected": True}),
+    ],
+)
+def test_click_state_change_suppresses_ui_action_hint(role, before_state, changed_state):
+    page = make_page([Element(0, role, "Target", node_id="n1", source="uia", **before_state)])
+    adapter = BatchDesktopAdapter({"s-1": page})
+    adapter.name = "uia"
+
+    def effect(surface, action, node_id):
+        after_state = {**before_state, **changed_state}
+        adapter.pages[surface] = make_page([
+            Element(0, role, "Target", node_id="n1", source="uia", **after_state),
+        ])
+
+    adapter.effect = effect
+    core = GrounderCore(adapter)
+    try:
+        ref = observe_ref(core, "s-1", "n1")
+        out = core.act({"op": "click", "ref": ref})
+        assert "error" not in out, out
+        assert "next_call" not in out["data"]
     finally:
         core.close()
 

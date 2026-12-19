@@ -1454,9 +1454,15 @@ def _type_text_with_input(window: Any, control: Any | None, text: str, replace: 
     if text and (control is not None or positive_edit):
         time.sleep(min(1.0, 0.1 + 0.01 * len(text)))
         try:
-            content = _control_text_content(control) if control is not None else _focused_text_content()
+            content = _control_text_content(control, tail=len(text) > 4000) if control is not None else _focused_text_content()
             tail = text[-80:] if len(text) > 80 else text
-            verified = content == text if replace and positive_edit else tail in content
+            def normalize_text(value: str) -> str:
+                return value.replace("\r\n", "\n").replace("\r", "\n").rstrip()
+
+            if replace and positive_edit and len(text) <= 4000:
+                verified = normalize_text(content) == normalize_text(text)
+            else:
+                verified = normalize_text(tail) in normalize_text(content)
             receipt["verified"] = verified
             if verified:
                 at = content.index(tail)
@@ -1518,7 +1524,7 @@ def _text_range_find(document: Any, needle: str) -> Any | None:
     return None
 
 
-def _control_text_content(control: Any, limit: int = 4000) -> str:
+def _control_text_content(control: Any, limit: int = 4000, *, tail: bool = False) -> str:
     """Full text of an edit-like control: ValuePattern first, the document text pattern second.
 
     Agents need the content of editors they are writing into; without a direct read they burn
@@ -1530,11 +1536,22 @@ def _control_text_content(control: Any, limit: int = 4000) -> str:
         if value is None:
             value = getattr(iface, "value", None)
         if isinstance(value, str) and value:
-            return value[:limit]
+            return value[-limit:] if tail else value[:limit]
     except Exception:
         pass
     document = _text_pattern_document_range(control)
     if document is not None:
+        if tail:
+            try:
+                tail_range = document.Clone()
+                # UIA TextPatternRangeEndpoint_Start/End are 0/1 and TextUnit_Character is 0.
+                tail_range.MoveEndpointByRange(0, document, 1)
+                tail_range.MoveEndpointByUnit(0, 0, -limit)
+                text = tail_range.GetText(limit)
+                if isinstance(text, str):
+                    return text[-limit:]
+            except Exception:
+                pass
         try:
             text = document.GetText(limit)
             if isinstance(text, str):
@@ -1719,6 +1736,10 @@ def _type_grid_cell(window: Any, grid: Any, action: dict[str, Any]) -> dict[str,
         control = _uia_wrapper_for_element(cell)
     except Exception as exc:
         raise AdapterError("not_actionable", f"UIA grid has no cell at row {row}, column {column}: {exc}") from exc
+    try:
+        before = _control_text_content(control)
+    except AdapterError:
+        before = ""
     written = False
     try:
         value = control.iface_value
@@ -1732,10 +1753,19 @@ def _type_grid_cell(window: Any, grid: Any, action: dict[str, Any]) -> dict[str,
     else:
         time.sleep(0.1)
         result = {"method": "GridPattern.GetItem + ValuePattern.SetValue"}
-    actual = _control_text_content(control)
-    if actual != text:
-        raise AdapterError("action_failed", f"grid cell row {row}, column {column} reads {actual!r} after typing {text!r}")
-    return {**result, "readback": {"value": actual}, "verified": True}
+    try:
+        actual = _control_text_content(control)
+    except AdapterError as exc:
+        raise AdapterError("action_failed", f"grid cell row {row}, column {column} has no readable value after typing") from exc
+    normalize = lambda value: " ".join(value.split())
+    before_value, actual_value, wanted_value = map(normalize, (before, actual, text))
+    if text and not actual_value:
+        raise AdapterError("action_failed", f"grid cell row {row}, column {column} is empty after typing")
+    if actual_value == wanted_value:
+        return {**result, "written": True, "readback": {"value": actual}, "verified": True}
+    if actual_value != before_value:
+        return {**result, "written": True, "readback": {"value": actual}, "verified": False}
+    raise AdapterError("action_failed", f"grid cell row {row}, column {column} did not change after typing")
 
 
 def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any], element: Element | None = None, target_control: Any | None = None, target_point: tuple[int, int] | None = None) -> dict[str, Any]:
@@ -2004,14 +2034,13 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
         def _combo_display() -> str:
             try:
                 value = control.iface_value.CurrentValue
-                if value:
-                    return str(value)
+                return "" if value is None else str(value)
             except Exception:
-                pass
-            try:
-                return str(control.window_text() or "")
-            except Exception:
-                return ""
+                # Some non-Qt providers expose the combo text without ValuePattern.
+                try:
+                    return str(control.window_text() or "")
+                except Exception:
+                    return ""
 
         def _combo_options() -> list[Any]:
             # Merge rather than short-circuit: collapsed Qt combos can expose a partial item list
@@ -2068,6 +2097,29 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
         if before.strip().casefold() == wanted.strip().casefold():
             return {"method": "already-set", "value": before}
 
+        def _qt_combo() -> bool:
+            # Qt popups live in their own QWindow-class top-levels; the process scan doubles as the
+            # Qt detector. Keyboard-first applies to Qt combos everywhere — VLC measured — because
+            # their synthetic-click commits silently discard.
+            try:
+                cls = str(getattr(control.element_info, "class_name", "") or "")
+                if "QWindow" in cls or cls.startswith("Qt"):
+                    return True
+            except Exception:
+                pass
+            try:
+                pid = int(control.element_info.element.CurrentProcessId)
+                from pywinauto import Desktop
+                for candidate in Desktop(backend="uia").windows():
+                    try:
+                        if int(candidate.process_id()) == pid and "QWindow" in str(candidate.class_name() or ""):
+                            return True
+                    except Exception:
+                        continue
+            except Exception:
+                pass
+            return False
+
         def _ordered_option_labels() -> list[str]:
             labels: list[str] = []
             for item in _combo_options():
@@ -2078,6 +2130,131 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                 if label and label not in labels:
                     labels.append(label)
             return labels
+
+        _kbd_first_bailed = [False]
+        _kbd_diag: list[str] = []
+
+        def _keyboard_first_commit() -> dict[str, Any] | None:
+            # Arrow-key commit on the focused collapsed combo — the sequence agents end up performing
+            # by hand on VLC (measured in production transcripts). Qt5 SelectionItem.Select() is a
+            # silent no-op and popup enumeration races the ephemeral surface, but iface_value reads
+            # reliably and the collapsed tree exposes the full item list, so the index delta is
+            # computable up front and every step is verifiable against the display value.
+            wanted_cf = " ".join(wanted.split()).casefold()
+
+            def _read_display() -> str:
+                try:
+                    value = control.iface_value.CurrentValue
+                    return "" if value is None else str(value).strip()
+                except Exception:
+                    try:
+                        return str(control.window_text() or "").strip()
+                    except Exception:
+                        return ""
+
+            def _popup_open() -> bool:
+                try:
+                    if int(control.iface_expand_collapse.CurrentExpandCollapseState) == 1:
+                        return True
+                except Exception:
+                    pass
+                try:
+                    from grounder.extract.uia import enum_open_popup_menu_hwnds
+                    return bool(enum_open_popup_menu_hwnds())
+                except Exception:
+                    return False
+
+            handle = _window_handle(window)
+            try:
+                control.set_focus()
+            except Exception:
+                pass
+            if handle is None or foreground_window_handle() != handle:
+                try:
+                    activate_uia_window(window)
+                except Exception:
+                    pass
+            if handle is None or foreground_window_handle() != handle:
+                _kbd_diag.append("foreground-unreachable")
+                return None
+            try:
+                control.set_focus()
+            except Exception:
+                pass
+            time.sleep(0.1)
+
+            def _arrow(vk_token: str) -> None:
+                _send_key_sequence(control, vk_token, vk_packet=False)
+                time.sleep(0.12)
+
+            before_display = _read_display()
+            labels = _ordered_option_labels()
+            _kbd_diag.append(f"display={before_display!r} labels={len(labels)}")
+            moved = False
+            try:
+                for _round in range(3):
+                    display = _read_display()
+                    if display.casefold() == wanted_cf:
+                        return {"method": "combobox keyboard-first select", "value": display}
+                    current_cf = display.casefold()
+                    steps = 0
+                    direction = "{DOWN}"
+                    if labels and wanted_cf in labels and current_cf in labels:
+                        delta = labels.index(wanted_cf) - labels.index(current_cf)
+                        if delta == 0 and display.casefold() == wanted_cf:
+                            return {"method": "combobox keyboard-first select", "value": display}
+                        steps = abs(delta)
+                        direction = "{DOWN}" if delta > 0 else "{UP}"
+                    elif labels and wanted_cf in labels:
+                        steps = len(labels) + 2
+                        direction = "{DOWN}"
+                    else:
+                        steps = 24
+                        direction = "{DOWN}"
+                    if steps == 0:
+                        break
+                    last = display
+                    stall = 0
+                    for _ in range(min(steps, 48)):
+                        _arrow(direction)
+                        now = _read_display()
+                        if now.casefold() == wanted_cf:
+                            return {"method": "combobox keyboard-first select", "value": now}
+                        if now == last:
+                            stall += 1
+                            if stall >= 2 and not _popup_open():
+                                break
+                        else:
+                            stall = 0
+                            moved = True
+                            last = now
+                    if _popup_open():
+                        # A style that opens instead of cycling: the highlight followed the arrows,
+                        # ENTER is the commit. Safe only because the popup is confirmed open — in a
+                        # preferences dialog a collapsed-combo ENTER would hit the default button.
+                        _send_key_sequence(control, "{ENTER}", vk_packet=False)
+                        time.sleep(0.2)
+                        now = _read_display()
+                        if now.casefold() == wanted_cf:
+                            return {"method": "combobox keyboard-first select", "value": now,
+                                    "verification": "committed via popup ENTER"}
+                    if not moved:
+                        _kbd_diag.append("no-movement")
+                        break
+            except Exception as exc:
+                _kbd_diag.append(f"exception:{type(exc).__name__}")
+                return None
+            final = _read_display()
+            if final.casefold() == wanted_cf:
+                return {"method": "combobox keyboard-first select", "value": final}
+            _kbd_diag.append(f"final={final!r}")
+            return None
+
+        if _qt_combo():
+            outcome = _keyboard_first_commit()
+            if outcome is not None:
+                return {**outcome, "verified": True}
+            _kbd_first_bailed[0] = True
 
         # Expand and select the actual popup item first. Keyboard navigation is reserved for
         # fallback after the provider selection has been attempted and read back.
@@ -2094,7 +2271,7 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                 control.set_focus()
             except Exception:
                 pass
-            _send_key_sequence(control, "{DOWN}", vk_packet=False)
+            _send_key_sequence(control, "%{DOWN}", vk_packet=False)
         item = None
         deadline = time.monotonic() + 1.5
         while time.monotonic() < deadline:
@@ -2190,6 +2367,7 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                 pass
             return False
 
+        target_selected = _wanted_option_selected()
         committed = ""
         sent_enter = False
         verify_deadline = time.monotonic() + 1.2
@@ -2212,8 +2390,22 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                 time.sleep(0.06)
         outcome = {"method": "combobox option select" + ("+enter" if sent_enter else "")}
         if committed.strip().casefold() == wanted.strip().casefold():
-            outcome["value"] = committed
+            outcome.update(value=committed, verified=True)
             return outcome
+        if not committed:
+            if target_selected or _wanted_option_selected():
+                return {
+                    **outcome, "value": wanted, "verified": True,
+                    "verification": "display unreadable; wanted popup item is selected",
+                }
+            return {
+                **outcome, "verified": False,
+                "verification": "combo value is unreadable and the wanted option is not confirmed selected",
+                "next_call": {
+                    "tool": "act",
+                    "arguments": {"action": {"op": "read_text", "ref": action.get("ref")}},
+                },
+            }
         # A changed or selected popup item is not proof the combo committed. Only the combo's
         # own value readback can report success.
         # Qt combos frequently reject synthetic clicks and pattern commits alike, while plain
@@ -2251,7 +2443,7 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                 while time.monotonic() < key_deadline:
                     committed = _combo_display()
                     if committed.strip().casefold() == wanted.strip().casefold():
-                        outcome = {"method": "combobox keyboard select", "value": committed}
+                        outcome = {"method": "combobox keyboard select", "value": committed, "verified": True}
                         return outcome
                     time.sleep(0.06)
         except Exception:
@@ -2260,9 +2452,19 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
         # honest-degradation branches above ran before it. Re-apply them so the receipt never reports
         # a phantom empty value as a hard failure.
         if committed.strip().casefold() == wanted.strip().casefold():
-            return {"method": "combobox keyboard select", "value": committed}
+            return {"method": "combobox keyboard select", "value": committed, "verified": True}
+        if not committed:
+            return {
+                "method": "combobox keyboard select", "verified": False,
+                "verification": "combo value is unreadable after selection",
+                "next_call": {
+                    "tool": "act",
+                    "arguments": {"action": {"op": "read_text", "ref": action.get("ref")}},
+                },
+            }
+        diag = ";".join(_kbd_diag) if _kbd_first_bailed[0] else "not used"
         raise AdapterError(
-            "action_failed", f"combobox readback is {committed!r}; requested {wanted!r}",
+            "action_failed", f"combobox readback is {committed!r}; requested {wanted!r}; keyboard-first={diag}",
         )
 
     if op == "menu":

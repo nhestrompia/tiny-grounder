@@ -102,7 +102,7 @@ WINDOWS_DESKTOP_ACTION_DESCRIPTION = (
     "type without ref types into whatever has focus (grids, canvases) — one op for the whole text. "
     "Batched row clicks multi-select (ctrl+click). "
     "select_files multi-selects named files in one op; move_files/copy_files do the whole transfer in one op — select, cut/copy, enter destination, paste; the receipt reports what arrived. "
-    "new_folder(name) creates and names a folder in one op. For UIA grids, type with 1-based row and column. "
+    "new_folder(name) creates and names a folder in one op. For UIA grids, type on the grid ref with 1-based row and column. "
     "Comboboxes: select_option on the combo ref with values=[\"exact option\"] opens, picks and commits in one op — never click the combo and hunt the popup item. "
     "set_checked on a checkbox ref sets or clears it directly regardless of current state. "
     f"Absent booleans are false; absent operations use defaults: {default_operations_description()}."

@@ -1575,6 +1575,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     def _add_outcome_receipts(data: dict[str, Any], outcome: dict[str, Any], spec: dict[str, Any], node: str | None) -> None:
         if outcome.get("verification") is not None:
             data["verification"] = outcome["verification"]
+        if outcome.get("next_call") is not None:
+            data["next_call"] = outcome["next_call"]
         if outcome.get("field_receipts") is not None:
             data["field_receipts"] = outcome["field_receipts"]
         for key in ("text", "clipboard", "selected", "missing", "verified", "context", "window_open", "window_changed"):
@@ -1735,8 +1737,14 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             if confirmations:
                 data["confirmed"] = confirmations
             if state.adapter == "uia" and spec.get("op") == "click" and node:
+                previous = next((element for element in before_page.elements if element.node_id == node), None)
                 clicked = next((element for element in page.elements if element.node_id == node), None)
-                if clicked is not None and clicked.expanded is False:
+                state_unchanged = (
+                    previous is not None and clicked is not None
+                    and previous.selected == clicked.selected
+                    and previous.expanded == clicked.expanded
+                )
+                if state_unchanged and clicked is not None and clicked.expanded is False:
                     data["next_call"] = {
                         "tool": "act",
                         "arguments": {
@@ -1747,6 +1755,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     }
                 elif (
                     clicked is not None
+                    and state_unchanged
                     and clicked.selected is False
                     and clicked.role in {"listitem", "dataitem", "row", "option"}
                 ):

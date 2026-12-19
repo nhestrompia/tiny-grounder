@@ -277,12 +277,12 @@ def test_web_and_macos_advertised_text_and_receipts_remain_unchanged():
     assert WINDOWS_DESKTOP_ACTION_DESCRIPTION.endswith(
         f"Absent booleans are false; absent operations use defaults: {default_operations_description()}."
     )
-    # addc845's Windows action text was 1,324 chars; this round adds 104 chars.
+    # addc845's Windows action text was 1,324 chars; this round adds 120 chars.
     assert len(WINDOWS_DESKTOP_ACTION_DESCRIPTION) - 1324 <= 150
     assert default_operations_description() in WINDOWS_DESKTOP_ACTION_DESCRIPTION
     assert "ocr reads visible text as lines with click-ready centers, far cheaper than screenshot guessing loops" in WINDOWS_DESKTOP_INSTRUCTIONS
     assert "new_folder(name) creates and names a folder in one op" in WINDOWS_DESKTOP_ACTION_DESCRIPTION
-    assert "1-based row and column" in WINDOWS_DESKTOP_ACTION_DESCRIPTION
+    assert "For UIA grids, type on the grid ref with 1-based row and column." in WINDOWS_DESKTOP_ACTION_DESCRIPTION
 
 
 def test_grid_cell_arguments_are_advertised_only_on_uia():
