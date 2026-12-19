@@ -5,7 +5,8 @@
 
 Every tool returns one compact JSON envelope as text: `{surface,revision,kind,data,next?}` on success
 or `{surface,revision,error:{code,detail,recovery?}}` on failure. The server does not return parallel
-structured content and prose copies of the same payload.
+structured content and prose copies of the same payload. Windows UIA tools may place control/OCR
+lists in a second plain-text content block, with pointers in the JSON envelope.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from contextvars import copy_context
 from typing import Annotated, Any
 
 from pydantic import Field
+from mcp import types
 
 from grounder_tool.server.bench import BenchRecorder
 from grounder_tool.server.binder import GoalContext, binder_from_spec
@@ -43,6 +45,7 @@ from grounder_tool.server.traverse import (
 from grounder_tool.server.web import WebAdapter
 from grounder_tool.server.visual import ImageToolResult
 from grounder_tool.server.uia_serialization import default_operations_description
+from grounder_tool.server.uia_text_blocks import compact_uia_text_blocks
 
 INSTRUCTIONS = (
     "Start with snapshot. Prefer visible links over guessed URLs. "
@@ -58,6 +61,7 @@ INSTRUCTIONS = (
 
 WINDOWS_DESKTOP_INSTRUCTIONS = (
     "Native desktop windows, not web pages. Start with snapshot; act on elements by ref, never coordinates. "
+    'UIA JSON then lines: ref role "label"; OCR: "text" @x,y. '
     "Batch up to 16 related actions in one act call; batch stops at failure. "
     "Completed act receipts include the resulting state; trust them, and screenshot only when a target has no UIA ref. "
     "Typing needs no ref when the target has no element: type without ref types into whatever has focus — "
@@ -268,6 +272,25 @@ def dumps(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
+def _format_tool_result(text: Any) -> Any:
+    """Keep JSON as the first block and append UIA line data as a plain-text block."""
+    if not isinstance(text, str):
+        return text
+    try:
+        envelope = json.loads(text)
+    except json.JSONDecodeError:
+        return text
+    if not isinstance(envelope, dict):
+        return text
+    compacted, plain_text = compact_uia_text_blocks(envelope)
+    if plain_text is None:
+        return text
+    return [
+        types.TextContent(type="text", text=dumps(compacted)),
+        types.TextContent(type="text", text=plain_text),
+    ]
+
+
 def report_read_budget_cap(result: str, requested: float, effective: float) -> str:
     """Expose a boundary cap in the same interpreted_as channel used for other argument normalization."""
     if not isinstance(requested, (int, float)) or isinstance(requested, bool) or requested <= effective:
@@ -462,11 +485,10 @@ def build_mcp(
 
         return submit_guarded(execute)
 
-    def invoke(name: str, fn, args: dict[str, Any], *fn_args, **fn_kwargs) -> str:
+    def invoke(name: str, fn, args: dict[str, Any], *fn_args, **fn_kwargs):
         operation = lambda: run(fn, *fn_args, _tool_name=name, **fn_kwargs)
-        if recorder is None:
-            return operation()
-        return recorder.invoke(name, operation, args)
+        result = operation() if recorder is None else recorder.invoke(name, operation, args)
+        return _format_tool_result(result)
 
     def context(
         goal: str | None = None,

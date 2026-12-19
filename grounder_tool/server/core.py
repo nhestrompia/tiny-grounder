@@ -1535,7 +1535,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 # keep polling while the transient menu is still open so the receipt observes the mutation
                 # after dismissal; visible settled changes and failures return immediately.
                 before_selected = {(element.role, element.text) for element in before_page.elements if element.selected is True}
-                before_rows = {collection.id: len(collection.rows) for collection in before_page.collections}
                 deadline = time.monotonic() + (1.1 if creation_command else 0.7)
                 while time.monotonic() < deadline:
                     unchanged = fingerprint_page(page) == before_fingerprint
@@ -2113,7 +2112,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             step["dispatch_started"] = True
             step["confirm_spec"] = {k: spec.get(k) for k in ("op", "x", "y") if spec.get(k) is not None}
             step["confirm_node"] = node
-        prepare_ms = (_time.perf_counter() - phase_started) * 1000.0
         windows_before = set(self._last_live_surface_ids) if state.adapter == "uia" else set()
         self._detail_navigation.observe(before_page)
         dispatch_started = _time.perf_counter()
@@ -2560,8 +2558,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                         gone = bool(raw.get("gone"))
                         pred = {"type": "text_gone" if gone else "text_present", "text": text}
                         initial_page = state.page or self._extract(state)
-                        initial_fp = fingerprint_page(initial_page)
-                        initial_surfaces = {item["id"] for item in self._sync_surfaces()}
                         last_page = initial_page
 
                         def matched_now() -> bool:
