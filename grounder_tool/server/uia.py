@@ -1388,6 +1388,28 @@ def _uia_siblings(control: Any) -> list[Any]:
         return []
 
 
+def _uia_is_descendant(control: Any, ancestor: Any, *, max_depth: int = 32) -> bool:
+    current = control
+    visited: set[int] = set()
+    for _ in range(max_depth):
+        if current is None:
+            return False
+        if _same_uia_control(current, ancestor):
+            return True
+        marker = id(current)
+        if marker in visited:
+            return False
+        visited.add(marker)
+        try:
+            parent = current.parent()
+        except Exception:
+            return False
+        if parent is None or _same_uia_control(parent, current):
+            return False
+        current = parent
+    return False
+
+
 def _rename_inline_item(window: Any, control: Any, action: dict[str, Any], element: Element | None) -> dict[str, Any]:
     """Select a native list/tree item, enter its F2 editor, rename and verify same-container readback."""
     requested = str(action.get("name") or "").strip()
@@ -1451,6 +1473,22 @@ def _rename_inline_item(window: Any, control: Any, action: dict[str, Any], eleme
         except Exception as exc:
             raise AdapterError("action_failed", f"rename failed at step 1: could not select item: {exc} (dispatched={dispatched})", pre_dispatch=not dispatched) from exc
         try:
+            control.set_focus()
+        except Exception:
+            pass
+        current_focus = _focused_uia_control()
+        if current_focus is None or not _uia_is_descendant(current_focus, control):
+            click = getattr(control, "click_input", None)
+            if callable(click):
+                try:
+                    dispatched = True
+                    click()
+                except Exception as exc:
+                    raise AdapterError("action_failed", f"rename failed at step 2: focus not on item; click fallback failed: {exc} (dispatched=true)") from exc
+            current_focus = _focused_uia_control()
+        if current_focus is None or not _uia_is_descendant(current_focus, control):
+            raise AdapterError("action_failed", f"rename failed at step 2: focus not on item (dispatched={dispatched})", pre_dispatch=not dispatched)
+        try:
             _send_key_sequence(control, "{F2}", vk_packet=False)
             dispatched = True
         except Exception as exc:
@@ -1485,7 +1523,12 @@ def _rename_inline_item(window: Any, control: Any, action: dict[str, Any], eleme
 
     after_siblings = _uia_siblings(control)
     labels = [_control_label(sibling) for sibling in after_siblings]
-    new_exists = any(label.casefold() == requested.casefold() for label in labels)
+    new_readback = next((label for label in labels if label.casefold() == requested.casefold()), None)
+    requested_stem, requested_extension = ntpath.splitext(requested)
+    old_extension = ntpath.splitext(old_label)[1]
+    if new_readback is None and requested_extension and not old_extension:
+        new_readback = next((label for label in labels if label.casefold() == requested_stem.casefold()), None)
+    new_exists = new_readback is not None
     old_remains = any(label.casefold() == old_label.casefold() for label in labels)
     if not new_exists or (old_count == 0 and old_remains):
         raise AdapterError("action_failed", f"rename failed at step 5: readback mismatch (old={old_label!r}, requested={requested!r}, observed={labels!r}) (dispatched=true)")
@@ -1493,7 +1536,7 @@ def _rename_inline_item(window: Any, control: Any, action: dict[str, Any], eleme
         "method": "SelectionItem.Select + F2 inline rename",
         "verified": True,
         "renamed_ref": action.get("ref"),
-        "rename_readback": {"old": old_label, "new": requested},
+        "rename_readback": {"old": old_label, "new": new_readback},
     }
 
 

@@ -2013,6 +2013,7 @@ class RenameWindow:
         self.item = item
         self.open_editor = open_editor
         self.commit = commit
+        self.display_rename_as = None
         self.focused = item
         self.editor = None
 
@@ -2040,7 +2041,7 @@ def _install_rename_fakes(monkeypatch, window):
         elif sequence == "^a":
             target.iface_value.CurrentValue = ""
         elif sequence == "{ENTER}" and window.commit:
-            window.item.label = target.iface_value.CurrentValue
+            window.item.label = window.display_rename_as or target.iface_value.CurrentValue
             window.item.element_info.name = window.item.label
             window.item.iface_value.CurrentValue = window.item.label
             window.focused = window.item
@@ -2050,17 +2051,18 @@ def _install_rename_fakes(monkeypatch, window):
     monkeypatch.setattr(server_uia, "_send_key_sequence", send)
 
 
-def _rename_fixture(monkeypatch, *, open_editor=True, commit=True, already_editing=False, siblings=()):
+def _rename_fixture(monkeypatch, *, open_editor=True, commit=True, already_editing=False, siblings=(), old_label="New Value #1", name="SampleRate", display_rename_as=None):
     from grounder.records import Element
     from grounder_tool.server.uia import perform_uia_action
 
     parent = RenameParent(siblings)
-    item = RenameItem(parent, control_type="Edit" if already_editing else "ListItem")
+    item = RenameItem(parent, label=old_label, control_type="Edit" if already_editing else "ListItem")
     window = RenameWindow(item, open_editor=open_editor, commit=commit)
+    window.display_rename_as = display_rename_as
     _install_rename_fakes(monkeypatch, window)
-    element = Element(id=1, node_id="uia-hitem", role="textbox" if already_editing else "listitem", text="New Value #1")
+    element = Element(id=1, node_id="uia-hitem", role="textbox" if already_editing else "listitem", text=old_label)
     result = perform_uia_action(
-        window, item, {"op": "rename", "ref": "u00:000", "name": "SampleRate"}, element,
+        window, item, {"op": "rename", "ref": "u00:000", "name": name}, element,
     )
     return result, window
 
@@ -2104,6 +2106,41 @@ def test_uia_rename_clicks_when_selection_pattern_is_a_silent_noop(monkeypatch):
     _install_rename_fakes(monkeypatch, window)
     result = perform_uia_action(window, item, {"op": "rename", "name": "SampleRate"}, Element(id=1, role="listitem", text="New Value #1"))
     assert clicked == [True]
+    assert result["verified"] is True
+
+
+def test_uia_rename_moves_focus_out_of_another_pane_before_f2(monkeypatch):
+    from grounder.records import Element
+    from grounder_tool.server.uia import perform_uia_action
+
+    parent = RenameParent(())
+    item = RenameItem(parent)
+    window = RenameWindow(item)
+    other_pane = type("OtherPane", (), {"element_info": type("Info", (), {"control_type": "Tree", "name": "Registry tree", "handle": 0})()})()
+    window.focused = other_pane
+    item.set_focus = lambda: None
+    focus_clicks = []
+
+    def click_input():
+        focus_clicks.append(True)
+        window.focused = item
+
+    item.click_input = click_input
+    _install_rename_fakes(monkeypatch, window)
+    import grounder_tool.server.uia as server_uia
+
+    original_send = server_uia._send_key_sequence
+    f2_focus = []
+
+    def assert_focus_at_f2(target, sequence, **kwargs):
+        if sequence == "{F2}":
+            f2_focus.append(window.focused)
+        return original_send(target, sequence, **kwargs)
+
+    monkeypatch.setattr(server_uia, "_send_key_sequence", assert_focus_at_f2)
+    result = perform_uia_action(window, item, {"op": "rename", "name": "SampleRate"}, Element(id=1, role="listitem", text=item.label))
+    assert focus_clicks == [True]
+    assert f2_focus == [item]
     assert result["verified"] is True
 
 
@@ -2152,3 +2189,12 @@ def test_uia_rename_reports_readback_mismatch(monkeypatch):
     with pytest.raises(AdapterError, match="step 5: readback mismatch") as err:
         perform_uia_action(window, item, {"op": "rename", "name": "SampleRate"}, Element(id=1, role="listitem", text=item.label))
     assert "dispatched=true" in err.value.detail
+
+
+def test_uia_rename_accepts_hidden_extension_stem_readback(monkeypatch):
+    result, window = _rename_fixture(
+        monkeypatch, old_label="a", name="b.txt", display_rename_as="b",
+    )
+    assert window.item.label == "b"
+    assert result["verified"] is True
+    assert result["rename_readback"] == {"old": "a", "new": "b"}
