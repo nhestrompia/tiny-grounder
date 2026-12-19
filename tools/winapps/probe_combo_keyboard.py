@@ -14,11 +14,15 @@ import subprocess
 import sys
 
 
+GUEST_HELPER_SOURCE = Path(__file__).with_name("probe_combo_guest_helpers.py").read_text(encoding="utf-8")
+
 GUEST_SOURCE = r'''
 import json, os, re, subprocess, time
 from pywinauto import Desktop
 from grounder_tool.server.core import GrounderCore
 from grounder_tool.server.uia import UIAutomationAdapter, _send_key_sequence
+
+# __SNAPSHOT_HELPERS__
 
 VLC_EXE = r"C:\bench-tools\vlc\vlc.exe"
 
@@ -89,13 +93,13 @@ def _wait_preferences(desktop, timeout=15):
 
 def _combo_from_tiny(core, adapter, prefs_sid):
     receipt = core.snapshot(surface=prefs_sid)
-    payload = receipt.get("data", {})
+    payload = envelope_data(receipt)
     # Use tiny-grounder's extraction and receipt fields to identify the control.
     listed = [x for key in ("navigation", "other_controls", "find") for x in payload.get(key, []) if isinstance(x, dict)]
     choices = [(x, x.get("ref")) for x in listed if x.get("role") in {"combobox", "combo box"}]
     if not choices:
         try:
-            found = core.find(text="Always", surface=prefs_sid)
+            found = core.find(surface=prefs_sid, subgoal="Always")
             choices = [(x, x.get("ref")) for x in found.get("data", {}).get("matches", []) if x.get("role") in {"combobox", "combo box"}]
         except Exception:
             pass
@@ -170,18 +174,18 @@ def run_probe():
         if main is None: raise RuntimeError("benchmark VLC window did not appear")
         # Match the benchmark's first-run path: use tiny-grounder extraction to dismiss VLC's
         # optional Privacy and Network Access Policy window before opening Preferences.
-        for surface in core.surfaces():
+        for surface in surface_rows(core.surfaces()):
             if "privacy and network access policy" not in str(surface.get("title", "")).casefold():
                 continue
             receipt = core.snapshot(surface=str(surface["id"]))
-            controls = receipt.get("data", {}).get("other_controls", [])
-            button = next((x for x in controls if x.get("role") == "button" and x.get("label", "").strip().casefold() == "close"), None)
-            if button is None:
-                button = next((x for x in controls if x.get("role") == "button" and "continue" in x.get("label", "").casefold()), None)
-            if button is not None:
-                core.act({"op": "click", "ref": button["ref"]})
+            button_ref = privacy_continue_ref(receipt)
+            if button_ref is not None:
+                # Match benchmark transcripts: Continue with the displayed defaults, without
+                # toggling either policy checkbox or saving any VLC preferences.
+                core.act({"op": "click", "ref": button_ref})
                 time.sleep(.4)
-        main_sid = next((x["id"] for x in core.surfaces() if int(x.get("handle") or 0) == int(main.element_info.handle)), None)
+        current_surfaces = surface_rows(core.surfaces())
+        main_sid = next((x["id"] for x in current_surfaces if int(x.get("handle") or 0) == int(main.element_info.handle)), None)
         if not main_sid: raise RuntimeError("tiny-grounder could not resolve VLC surface")
         core.snapshot(surface=main_sid)
         # The benchmark opens the same Preferences dialog with VLC's Ctrl+P shortcut.
@@ -189,7 +193,7 @@ def run_probe():
         _send_key_sequence(main, "^{P}", vk_packet=False)
         prefs = _wait_preferences(desktop)
         if prefs is None: raise RuntimeError("VLC Preferences dialog did not appear")
-        prefs_sid = next((x["id"] for x in core.surfaces() if int(x.get("handle") or 0) == int(prefs.element_info.handle)), None)
+        prefs_sid = next((x["id"] for x in surface_rows(core.surfaces()) if int(x.get("handle") or 0) == int(prefs.element_info.handle)), None)
         if not prefs_sid: raise RuntimeError("tiny-grounder could not resolve Preferences surface")
         candidates = _combo_from_tiny(core, adapter, prefs_sid)
         if not candidates: raise RuntimeError("tiny-grounder extraction found no Ask/Always/Never combo")
@@ -241,6 +245,8 @@ def run_probe():
 
 print(json.dumps(run_probe(), ensure_ascii=False))
 '''
+
+GUEST_SOURCE = GUEST_SOURCE.replace("# __SNAPSHOT_HELPERS__", GUEST_HELPER_SOURCE)
 
 
 def _host_main() -> int:

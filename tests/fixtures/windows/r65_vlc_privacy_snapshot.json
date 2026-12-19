@@ -1,0 +1,24 @@
+{
+  "envelope": {
+    "surface": "uia-125502612",
+    "revision": 1,
+    "kind": "snapshot",
+    "data": {
+      "surface": {
+        "id": "uia-125502612",
+        "adapter": "uia",
+        "kind": "desktop.window",
+        "title": "Privacy and Network Access Policy",
+        "url": "uia://Privacy%20and%20Network%20Access%20Policy"
+      },
+      "navigation": "text_block",
+      "other_controls": "text_block",
+      "budget": {"requested": 2400, "estimated_tokens": 219},
+      "windows": [
+        {"surface": "uia-125502612", "title": "Privacy and Network Access Policy", "active": true},
+        {"surface": "uia-123601928", "title": "VLC media player"}
+      ]
+    }
+  },
+  "text_block": "navigation:\nu00:000 menuitem \"System\" {\"kind\":\"menu\",\"operations\":[\"expand\"]}\n\nother_controls:\nu00:005 button \"Continue Enter\"\nu00:003 checkbox \"Allow metadata network access\" {\"checked\":true}\nu00:004 checkbox \"Regularly check for VLC updates\" {\"checked\":true}\nu00:001 button \"Context help\"\nu00:002 button \"Close\""
+}
