@@ -16,7 +16,7 @@ from grounder_tool.server.destination_match import choose_path_match, discover_p
 from grounder_tool.server.desktop_file_panel import file_panel_next_call, windows_file_dialog_next_call
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.find_text import find_text_data, text_matches
-from grounder_tool.server.inputs import normalize_max_pages, normalize_read_rows_plan, resolve_collection_name
+from grounder_tool.server.inputs import collection_candidates, normalize_max_pages, normalize_read_rows_plan, resolve_collection_name
 from grounder_tool.server.linked_reads import page_linked_read_hint, validate_linked_input
 from grounder_tool.server.navigation import DestinationNavigator, NavigationResult
 from grounder_tool.server.navigation_model import Arrival, Destination, classify_menu_path, parse_destination, parse_view
@@ -32,7 +32,7 @@ from grounder_tool.server.receipts import (
     receipt_headers,
     receipt_label,
 )
-from grounder_tool.server.refs import COMPACT_REF_RE, REF_RE, SHORT_UIA_REF_RE, SurfaceState, compress_ref, expand_ref, fingerprint_page, normalize_uia_refs, parse_ref
+from grounder_tool.server.refs import COMPACT_REF_RE, REF_RE, SHORT_UIA_REF_RE, SurfaceState, compress_ref, expand_ref, fingerprint_page, normalize_uia_refs, parse_ref, validate_ref
 from grounder_tool.server.row_actions import action_needs_row_resolution, resolve_row_scoped_action
 from grounder_tool.server.semantic import (
     NavigationEdge,
@@ -1370,10 +1370,41 @@ class SnapshotOperationsMixin:
             detail_value, detail_note = self._detail_value(detail, default="compact")
             arguments["detail"] = detail_value
             arguments["linked"] = validate_linked_input(linked, sql=sql, group_by=group_by, measures=measures)
-            state = self._resolve_surface(surface, read_only=True)
+            requested_collection = collection
+            ref_text = str(collection or "")
+            ref_surface = None
+            if SHORT_UIA_REF_RE.fullmatch(ref_text):
+                ref_surface = self._uia_ref_registry.surface_for_ref(ref_text)
+            elif REF_RE.fullmatch(ref_text):
+                candidate_surface = parse_ref(ref_text)[0]
+                known = self.states.get(candidate_surface)
+                if candidate_surface.startswith("uia-") or (known is not None and known.adapter == "uia"):
+                    ref_surface = candidate_surface
+            elif COMPACT_REF_RE.fullmatch(ref_text):
+                ref_surface = surface
+            if ref_surface:
+                if surface not in (None, "", "current", "active", ref_surface):
+                    raise ServerError("wrong_surface", f"collection ref belongs to {ref_surface}, not {surface}")
+                state = self._resolve_surface(ref_surface, read_only=True)
+            else:
+                state = self._resolve_surface(surface, read_only=True)
             page = self._extract(state)
+            if state.adapter == "uia" and (SHORT_UIA_REF_RE.fullmatch(ref_text) or REF_RE.fullmatch(ref_text) or COMPACT_REF_RE.fullmatch(ref_text)):
+                target, _resolution, _node = validate_ref(
+                    state, self._adapter(state), ref_text, lambda stale: self._stale_recovery(state, stale),
+                )
+                target_label = canonical_label(target.text)
+                matches = [item for item in page.collections if target_label and canonical_label(item.label) == target_label]
+                if len(matches) != 1:
+                    raise ServerError(
+                        "unknown_collection",
+                        f"element ref {collection!r} does not name one visible collection",
+                        {"available_collections": collection_candidates(page, state)},
+                    )
+                requested_collection = matches[0].id
             self.views.remember_handles(state, page, "")
             request = {key: arguments[key] for key in ("collection", "columns", "where", "group_by", "measures", "sort", "limit", "scope", "sql", "subgoal", "population_time_budget_seconds", "detail", "linked")}
+            request["collection"] = requested_collection
             try:
                 out, normalized = self._execute_read_rows(state, page, request, cursor, max_pages)
             except ServerError as exc:

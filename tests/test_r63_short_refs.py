@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from grounder.records import Element, Page
+from grounder.records import Cell, Collection, Element, Page, Row
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.refs import (
     SHORT_UIA_REF_RE,
@@ -26,11 +26,11 @@ class Adapter:
         return {"node_id": node, "enabled": True}
 
 
-def page(*elements: Element) -> Page:
+def page(*elements: Element, collections: list[Collection] | None = None) -> Page:
     return Page(
         page_id="fixture", url="uia://Fixture", site="fixture", title="Fixture",
         viewport=[800, 600], doc_size=[800, 600], elements=list(elements),
-        collections=[], lang="en",
+        collections=list(collections or []), lang="en",
     )
 
 
@@ -182,6 +182,43 @@ def test_legacy_long_ref_remains_accepted_by_act_target_and_find_root():
     short_ref = ref_for_element(state, target)
     routed = core.find(None, "Open", root=short_ref)
     assert routed["surface"] == state.id and "error" not in routed
+    core.close()
+
+
+def test_read_rows_accepts_legacy_long_collection_anchor_ref():
+    from grounder_tool.server.core import GrounderCore
+
+    anchor = item("uia-hab123456", text="Rows", role="list")
+    collection = Collection(
+        id="collection-rows", kind="list", label="Rows",
+        columns=[{"id": "name", "label": "Name"}],
+        rows=[Row("row-1", cells=[Cell("name", "Alpha")])],
+    )
+    fixture_page = page(anchor, collections=[collection])
+
+    class FixtureAdapter:
+        name = "uia"
+        capabilities = {"extract": True}
+
+        def list_surfaces(self):
+            return [{"id": "uia-fixture", "kind": "desktop.window"}]
+
+        def extract(self, _surface):
+            return fixture_page
+
+        def resolve(self, _surface, node, **_kwargs):
+            return {"node_id": node, "enabled": True}
+
+        def close(self):
+            pass
+
+    core = GrounderCore([FixtureAdapter()])
+    state = core._state("uia-fixture")
+    core._extract(state)
+    long_ref = make_ref(state.id, state.revision, anchor.node_id)
+    result = core.read_rows(long_ref, surface=state.id)
+    assert "error" not in result, result
+    assert result["data"]["rows"] == [["Alpha"]]
     core.close()
 
 
