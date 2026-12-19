@@ -66,6 +66,7 @@ def _compact_control(
     default_operations: tuple[str, ...] | None = None,
     keep_openable: bool = False,
     default_kind: str | None = None,
+    redundant_parent: bool = False,
 ) -> dict[str, Any]:
     out = dict(payload)
     role = str(out.get("role") or "")
@@ -88,6 +89,8 @@ def _compact_control(
     if isinstance(example, dict) and example.get("op") in _OBVIOUS_EXAMPLE_OPS:
         out.pop("example", None)
     group, parent = out.get("group"), out.get("parent")
+    if redundant_parent:
+        out.pop("parent", None)
     if isinstance(group, str) and isinstance(parent, str) and group.casefold() in parent.casefold():
         out.pop("group", None)
     item_next = out.get("next_call")
@@ -122,6 +125,10 @@ def compact_control_list(
         for item in controls
         if isinstance(item, dict) and item.get(label_key) is not None
     )
+    parents_by_label: dict[str, set[str]] = {}
+    for item in controls:
+        if isinstance(item, dict) and item.get(label_key) and item.get("parent"):
+            parents_by_label.setdefault(str(item[label_key]).casefold(), set()).add(str(item["parent"]))
     out: list[Any] = []
     for item in controls:
         if not isinstance(item, dict):
@@ -136,6 +143,11 @@ def compact_control_list(
             default_operations=default,
             keep_openable=str(item.get("openable") or "") in (preserve_paths or set()),
             default_kind=default_kind,
+            redundant_parent=bool(
+                item.get(label_key)
+                and labels[str(item.get(label_key) or "").casefold()] > 1
+                and len(parents_by_label.get(str(item.get(label_key) or "").casefold(), set())) == 1
+            ),
         ))
     return out
 
@@ -173,11 +185,23 @@ def compact_uia_data(data: dict[str, Any]) -> dict[str, Any]:
                 default_kind="tree" if key == "navigation" else None,
             )
             if key == "state_changes":
-                out[key] = [
-                    {field: value for field, value in item.items() if not (field == "type" and value == "element_added")}
-                    if isinstance(item, dict) else item
-                    for item in out[key]
-                ]
+                compact_changes = []
+                for item in out[key]:
+                    if not isinstance(item, dict):
+                        compact_changes.append(item)
+                        continue
+                    item = {field: value for field, value in item.items() if not (field == "type" and value == "element_added")}
+                    changes = item.get("changes")
+                    if isinstance(changes, dict):
+                        # The receipt is a current-state confirmation. Before values are already in
+                        # the prior UI state and add no action guidance for these state properties.
+                        changes = {
+                            field: ({"after": pair.get("after")} if isinstance(pair, dict) and field in {"value", "checked", "selected", "expanded"} else pair)
+                            for field, pair in changes.items()
+                        }
+                        item["changes"] = changes
+                    compact_changes.append(item)
+                out[key] = compact_changes
     find = out.get("find")
     if isinstance(find, dict) and isinstance(find.get("matches"), list):
         out["find"] = dict(find, matches=_compact_find_matches(find["matches"]))
@@ -192,8 +216,35 @@ def compact_uia_data(data: dict[str, Any]) -> dict[str, Any]:
         if isinstance(matches, list) and matches and isinstance(matches[0], dict) and matches[0].get("call") == next_call:
             matches[0] = {key: value for key, value in matches[0].items() if key != "call"}
     post_state = out.get("post_state")
-    if isinstance(post_state, dict) and isinstance(post_state.get("controls"), list):
-        out["post_state"] = dict(post_state, controls=compact_control_list(post_state["controls"]))
+    if isinstance(post_state, dict):
+        post_state = dict(post_state)
+        if post_state.get("title") == out.get("title"):
+            post_state.pop("title", None)
+        if isinstance(post_state.get("controls"), list):
+            post_state["controls"] = compact_control_list(post_state["controls"])
+        for collection in post_state.get("collections", []) if isinstance(post_state.get("collections"), list) else []:
+            if not isinstance(collection, dict):
+                continue
+            rows = collection.get("rows")
+            if isinstance(rows, list):
+                unique, indexes = [], {}
+                for row in rows:
+                    marker = row.get("ref") if isinstance(row, dict) else None
+                    if marker and marker in indexes:
+                        previous = unique[indexes[marker]]
+                        previous["repeated"] = int(previous.get("repeated") or 0) + 1
+                        continue
+                    if marker:
+                        indexes[marker] = len(unique)
+                    unique.append(row)
+                collection["rows"] = unique
+            selected = collection.get("selected")
+            if isinstance(selected, list):
+                distinct = list(dict.fromkeys(selected))
+                if len(distinct) != len(selected):
+                    collection["selected_count"] = len(selected)
+                    collection["selected"] = distinct
+        out["post_state"] = post_state
     handles = out.get("handles")
     if isinstance(handles, dict):
         compact_handles = dict(handles)
@@ -207,6 +258,22 @@ def compact_uia_data(data: dict[str, Any]) -> dict[str, Any]:
 def compact_uia_act_receipt(data: dict[str, Any], surface: str = "") -> dict[str, Any]:
     """Remove repeated UIA act facts whose source fields are already present in the receipt."""
     out = dict(data)
+    # Batch errors otherwise repeat the complete desktop operation schema on each failed step.
+    # Keep the specific code, recovery and actionable candidate refs through the existing desktop
+    # error formatter, which is shared by non-UIA receipts.
+    steps = out.get("steps")
+    if isinstance(steps, list):
+        from grounder_tool.server.receipts import compact_desktop_error
+        compact_steps = []
+        for step in steps:
+            if not isinstance(step, dict):
+                compact_steps.append(step)
+                continue
+            compact_step = dict(step)
+            if isinstance(compact_step.get("error"), dict):
+                compact_step["error"] = compact_desktop_error(compact_step["error"], uia=True)
+            compact_steps.append(compact_step)
+        out["steps"] = compact_steps
     readback = out.get("readback")
     if isinstance(readback, dict) and isinstance(readback.get("value"), str):
         from grounder_tool.server.receipts import receipt_value_text

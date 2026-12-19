@@ -11,7 +11,7 @@ import argparse
 import glob
 import json
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -55,6 +55,7 @@ def _control_count(value: Any) -> int:
     if not isinstance(value, dict):
         return 0
     own = int(("ref" in value and ("role" in value or "label" in value)) or value.get("type") in {"control", "view_control"})
+    own += int(value.get("repeated") or 0) if own else 0
     return own + sum(_control_count(item) for item in value.values())
 
 
@@ -65,6 +66,53 @@ def _control_refs(value: Any) -> list[str]:
         return []
     own = [value["ref"]] if isinstance(value.get("ref"), str) else []
     return own + [ref for item in value.values() for ref in _control_refs(item)]
+
+
+def _named_refs(value: Any):
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "ref" and isinstance(item, str) and item.startswith("uia-"):
+                yield item
+            yield from _named_refs(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _named_refs(item)
+
+
+def audit_later_used_refs(paths: list[Path]) -> tuple[int, int]:
+    """Check that transcript-used refs remain represented after receipt compaction."""
+    available: set[str] = set()
+    original: set[str] = set()
+    used: set[str] = set()
+    for path in paths:
+        with path.open(encoding="utf-8") as source:
+            for line in source:
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                message = event.get("message") if isinstance(event, dict) else None
+                if not isinstance(message, dict):
+                    continue
+                for block in message.get("content", []) or []:
+                    if not isinstance(block, dict):
+                        continue
+                    if block.get("type") == "tool_result":
+                        for item in block.get("content", []) or []:
+                            if not isinstance(item, dict) or item.get("type") != "text":
+                                continue
+                            try:
+                                envelope = json.loads(item.get("text") or "")
+                            except (json.JSONDecodeError, TypeError):
+                                continue
+                            if isinstance(envelope, dict) and isinstance(envelope.get("data"), dict):
+                                compacted = compact_uia_envelope(envelope)
+                                available.update(_control_refs(compacted.get("data")))
+                                original.update(_control_refs(envelope.get("data")))
+                    elif block.get("type") == "tool_use":
+                        used.update(_named_refs(block.get("input")))
+    previously_present_and_used = used & original
+    return len(previously_present_and_used), len(previously_present_and_used - available)
 
 
 def measure(paths: list[Path]) -> dict[str, dict[str, int]]:
@@ -139,6 +187,9 @@ def main() -> int:
     args = parser.parse_args()
     paths = [Path(match) for pattern in args.logs for match in (glob.glob(pattern) or [pattern])]
     result = measure(paths)
+    used_checked, used_missing = audit_later_used_refs(paths)
+    if used_missing:
+        raise AssertionError(f"{used_missing}/{used_checked} later-used refs were absent from earlier receipts")
     print("tool calls text_before_bytes text_after_bytes saved_bytes reduction_pct controls_before controls_after")
     total = {"calls": 0, "before_bytes": 0, "after_bytes": 0, "controls_before": 0, "controls_after": 0}
     for tool in sorted(result):
@@ -154,6 +205,15 @@ def main() -> int:
     saved = total["before_bytes"] - total["after_bytes"]
     pct = 100 * saved / total["before_bytes"] if total["before_bytes"] else 0.0
     print(f"text_total {total['calls']} {total['before_bytes']} {total['after_bytes']} {saved} {pct:.2f}% {total['controls_before']} {total['controls_after']}")
+    field_totals: dict[str, Counter[str]] = defaultdict(Counter)
+    for _path, _text, envelope in _tool_results(paths):
+        if envelope.get("kind") in {"act", "snapshot"}:
+            kind = envelope["kind"]
+            for key, value in (envelope.get("data") or {}).items():
+                field_totals[kind][key] += len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    for kind in ("act", "snapshot"):
+        print(f"largest_{kind}_fields " + ", ".join(f"{key}={value}" for key, value in field_totals[kind].most_common(3)))
+    print(f"later_used_refs checked={used_checked} missing={used_missing}")
     print("per_task task text_before_bytes text_after_bytes saved_bytes")
     task_saved = []
     for path in paths:
