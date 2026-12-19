@@ -83,8 +83,9 @@ if (-not (Test-Path -LiteralPath $root)) { throw 'windows-mcp install directory 
 $files = Get-ChildItem -LiteralPath $root -Recurse -File | Sort-Object FullName
 $manifest = @($files | ForEach-Object { $_.FullName.Substring($root.Length).TrimStart('\') + '=' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }) -join "`n"
 $bytes = [System.Text.Encoding]::UTF8.GetBytes($manifest)
-$sha = [System.Security.Cryptography.SHA256]::HashData($bytes)
-$digest = [Convert]::ToHexString($sha)
+$hasher = [System.Security.Cryptography.SHA256]::Create()
+$sha = $hasher.ComputeHash($bytes)
+$digest = ([System.BitConverter]::ToString($sha)).Replace('-', '')
 $python = 'C:\Users\claudee\AppData\Local\Programs\Python\Python314\python.exe'
 $version = & $python -c "import site,importlib.metadata as m; site.addsitedir(r'C:\bench-tools\windows-mcp'); print(m.version('windows-mcp'))"
 Write-Output ('VERSION=' + $version)
@@ -96,7 +97,7 @@ if proc.returncode:
     raise SystemExit(proc.returncode)
 text = proc.stdout.decode(errors="replace") + proc.stderr.decode(errors="replace")
 version = re.search(r"(?m)^VERSION=(.+)$", text)
-digest = re.search(r"(?m)^PACKAGE_TREE_SHA256=([0-9A-F]{64})$", text)
+digest = re.search(r"(?m)^PACKAGE_TREE_SHA256=([0-9A-F]{64})\s*$", text)
 if not version or version.group(1).strip() != "0.9.1" or not digest:
     print(text[-1000:], file=sys.stderr)
     raise SystemExit(9)
