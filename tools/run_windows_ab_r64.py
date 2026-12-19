@@ -13,8 +13,8 @@ import sys
 
 MAIN = Path("/Users/nhestrompia/Projects/tiny-grounder")
 PINNED = Path("/Users/nhestrompia/Projects/tiny-grounder-ab-r64")
-PINNED_SHA = "TO_BE_FILLED_AFTER_COMMIT"
-ARMS = {"W-windows-mcp": "windows-mcp", "N-r64": "tiny-grounder"}
+PINNED_SHA = "6f417d7d77691eeff1b69e22b82147ab7faddb4e"
+ARMS = {"W-windows-mcp": "windows-mcp", "N-6f417d7": "tiny-grounder"}
 OUT = MAIN / "runs/windows/ab-r64"
 BUSY = MAIN / "runs/windows/VM_BUSY.txt"
 VM_KEY = MAIN / "runs/windows/utm/ssh/id_ed25519"
@@ -149,7 +149,7 @@ def make_schedule() -> list[tuple[str, str]]:
     random.Random(64).shuffle(tasks)
     schedule = []
     for i, task in enumerate(tasks):
-        first, second = (("W-windows-mcp", "N-r64") if i % 2 == 0 else ("N-r64", "W-windows-mcp"))
+        first, second = (("W-windows-mcp", "N-6f417d7") if i % 2 == 0 else ("N-6f417d7", "W-windows-mcp"))
         schedule.extend((task, arm) for arm in (first, second))
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "schedule.json").write_text(json.dumps({
@@ -159,7 +159,7 @@ def make_schedule() -> list[tuple[str, str]]:
             {"task": task, "arm": arm, "repeat_indices": [0, 1]}
             for task, arm in schedule
         ],
-        "arm_commits": {"W-windows-mcp": "windows-mcp==0.9.1 wheel sha256 2decd3274276211490c52042ec59b2bd35dd3bc9b43416dff304502df92b4d29", "N-r64": PINNED_SHA},
+        "arm_commits": {"W-windows-mcp": "windows-mcp==0.9.1 wheel sha256 2decd3274276211490c52042ec59b2bd35dd3bc9b43416dff304502df92b4d29", "N-6f417d7": PINNED_SHA},
     }, indent=2) + "\n", encoding="utf-8")
     return schedule
 
@@ -212,7 +212,7 @@ def main() -> int:
         if complete(arm, task):
             print(f"SKIP {arm}/{task} already recorded", flush=True)
             continue
-        if arm == "N-r64":
+        if arm == "N-6f417d7":
             proof_proc = run([str(py), "-c", DEPLOY_N, str(VM_KEY)], cwd=PINNED, env=env, capture=True)
         else:
             verify_w = r'''
@@ -228,7 +228,7 @@ from demo.winapps.vm import VMConfig
         except (json.JSONDecodeError, IndexError):
             print(f"could not parse {arm} deploy proof: {proof_proc.stdout[-500:]}", file=sys.stderr, flush=True)
             return 3
-        if arm == "N-r64":
+        if arm == "N-6f417d7":
             if proof.get("git_sha") != PINNED_SHA or proof.get("local_hashes") != proof.get("remote_hashes"):
                 print(f"N deployment proof mismatch: {proof}", file=sys.stderr, flush=True)
                 return 3
