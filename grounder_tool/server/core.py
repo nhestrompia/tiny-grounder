@@ -1388,10 +1388,15 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 # The helper tagged this as raised before any mutation: the action deterministically
                 # did not dispatch, so this is a validation failure, not an unknown outcome. Mid-action
                 # failures (partial fills, menu traversal) never carry the flag and stay unknown.
+                recovery = {
+                    "dispatched": False, "pre_dispatch": True,
+                    "action": "capture a fresh snapshot and retry with a current ref",
+                }
+                if state.adapter == "uia":
+                    recovery["next_call"] = {"tool": "snapshot", "arguments": {"surface": state.id}}
                 raise ServerError(
                     exc.code, exc.detail,
-                    {"dispatched": False, "pre_dispatch": True,
-                     "action": "capture a fresh snapshot and retry with a current ref"},
+                    recovery,
                 ) from exc
             previous = self._action_failures.get(failure_key)
             count = int((previous or {}).get("count", 0)) + 1
@@ -1400,6 +1405,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 "dispatched": "unknown",
                 "outcome": "outcome unknown; refresh the surface without repeating the action",
             }
+            if state.adapter == "uia":
+                recovery["next_call"] = {"tool": "snapshot", "arguments": {"surface": state.id}}
             if count >= 2 and previous and previous.get("code") == exc.code:
                 recovery.update({
                     "repeated_failure": True,
@@ -1727,6 +1734,30 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             confirmations = self._state_confirmations(spec, node, page, uia=state.adapter == "uia")
             if confirmations:
                 data["confirmed"] = confirmations
+            if state.adapter == "uia" and spec.get("op") == "click" and node:
+                clicked = next((element for element in page.elements if element.node_id == node), None)
+                if clicked is not None and clicked.expanded is False:
+                    data["next_call"] = {
+                        "tool": "act",
+                        "arguments": {
+                            "surface": state.id,
+                            "revision": state.revision,
+                            "action": {"op": "expand", "ref": spec.get("ref"), "expanded": True},
+                        },
+                    }
+                elif (
+                    clicked is not None
+                    and clicked.selected is False
+                    and clicked.role in {"listitem", "dataitem", "row", "option"}
+                ):
+                    data["next_call"] = {
+                        "tool": "act",
+                        "arguments": {
+                            "surface": state.id,
+                            "revision": state.revision,
+                            "action": {"op": "select", "ref": spec.get("ref")},
+                        },
+                    }
             if state.adapter == "ax":
                 form_controls = receipt_form_controls(state, page)
                 if form_controls:

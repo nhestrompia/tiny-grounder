@@ -1603,7 +1603,7 @@ class FakeQtCombo:
         self.iface_value.CurrentValue = self.labels[self.index]
 
 
-def test_uia_qt_combobox_keyboard_first_commits_by_index_delta(monkeypatch):
+def test_uia_qt_combobox_expands_then_verifies_keyboard_fallback(monkeypatch):
     monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
     monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
     from grounder_tool.server.uia import perform_uia_action
@@ -1612,7 +1612,7 @@ def test_uia_qt_combobox_keyboard_first_commits_by_index_delta(monkeypatch):
     window = FakeWindow(log)
     combo = FakeQtCombo(log, ["Never", "Ask", "Always"], index=1)
     result = perform_uia_action(window, combo, {"op": "select_option", "values": ["Always"]})
-    assert result["method"] == "combobox keyboard-first select"
+    assert result["method"] == "combobox keyboard select"
     assert result["value"] == "Always"
     assert combo.index == 2
     assert ("combo keys", "{DOWN}") in log
@@ -1620,7 +1620,7 @@ def test_uia_qt_combobox_keyboard_first_commits_by_index_delta(monkeypatch):
     assert "SelectionItem.Select" not in log
 
 
-def test_uia_qt_combobox_keyboard_first_walks_up(monkeypatch):
+def test_uia_qt_combobox_uses_keyboard_fallback_for_upward_selection(monkeypatch):
     monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
     monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
     from grounder_tool.server.uia import perform_uia_action
@@ -1629,9 +1629,26 @@ def test_uia_qt_combobox_keyboard_first_walks_up(monkeypatch):
     window = FakeWindow(log)
     combo = FakeQtCombo(log, ["Never", "Ask", "Always"], index=2)
     result = perform_uia_action(window, combo, {"op": "select_option", "values": ["Never"]})
-    assert result["method"] == "combobox keyboard-first select"
+    assert result["method"] == "combobox keyboard select"
     assert combo.index == 0
     assert ("combo keys", "{UP}") in log
+
+
+def test_uia_qt_combobox_fails_when_readback_does_not_match(monkeypatch):
+    import pytest
+    from grounder_tool.server.adapter import AdapterError
+    from grounder_tool.server.uia import perform_uia_action
+
+    monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
+    monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
+
+    class StuckCombo(FakeQtCombo):
+        def type_keys(self, keys, **kwargs):
+            self.log.append(("combo keys", keys))
+
+    combo = StuckCombo([], ["Never", "Ask", "Always"], index=1)
+    with pytest.raises(AdapterError, match="readback is 'Ask'"):
+        perform_uia_action(FakeWindow([]), combo, {"op": "select_option", "values": ["Never"]})
 
 
 def test_uia_qt_combobox_already_set_short_circuits(monkeypatch):
@@ -1645,3 +1662,55 @@ def test_uia_qt_combobox_already_set_short_circuits(monkeypatch):
     result = perform_uia_action(window, combo, {"op": "select_option", "values": ["Ask"]})
     assert result["method"] == "already-set"
     assert not [entry for entry in log if isinstance(entry, tuple) and entry[0] == "combo keys"]
+
+
+def test_uia_grid_cell_type_uses_one_based_grid_pattern_and_readback(monkeypatch):
+    from grounder_tool.server import uia
+
+    class Cell(FakeControl):
+        pass
+
+    cell = Cell([])
+    class Grid:
+        def __init__(self):
+            self.iface_grid = type("GridPattern", (), {"GetItem": lambda _self, row, column: (row, column)})()
+
+    grid = Grid()
+    calls = []
+    monkeypatch.setattr(uia, "_uia_wrapper_for_element", lambda raw: calls.append(raw) or cell)
+    result = uia.perform_uia_action(FakeWindow([]), grid, {
+        "op": "type", "ref": "grid-ref", "row": 2, "column": 3, "text": "42",
+    })
+    assert calls == [(1, 2)]
+    assert cell.iface_value.CurrentValue == "42"
+    assert result["verified"] is True
+    assert result["readback"] == {"value": "42"}
+
+
+def test_uia_grid_cell_type_requires_positive_one_based_coordinates():
+    import pytest
+    from grounder_tool.server.adapter import AdapterError
+    from grounder_tool.server.uia import _type_grid_cell
+
+    with pytest.raises(AdapterError, match="positive 1-based"):
+        _type_grid_cell(FakeWindow([]), object(), {"row": 0, "column": 1, "text": "x"})
+
+
+def test_uia_replace_type_does_not_verify_only_a_matching_tail(monkeypatch):
+    import grounder_tool.server.uia as server_uia
+
+    class BrokenReplace(FakeEditControl):
+        def type_keys(self, keys, *args, **kwargs):
+            if keys != "^a":
+                super().type_keys(keys, *args, **kwargs)
+
+    monkeypatch.setattr(server_uia, "foreground_window_handle", lambda: 1)
+    monkeypatch.setattr(server_uia, "activate_uia_window", lambda window: True)
+    monkeypatch.setattr(server_uia, "_write_clipboard_text", lambda text: False)
+    control = BrokenReplace([])
+    control.iface_value.CurrentValue = "previous value"
+    result = server_uia.perform_uia_action(
+        FakeWindow([]), control, {"op": "type", "text": "value", "replace": True},
+    )
+    assert control.iface_value.CurrentValue == "previous valuevalue"
+    assert result["verified"] is False

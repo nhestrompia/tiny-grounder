@@ -43,7 +43,7 @@ ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
 }
 
 ACTION_OPTIONAL_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
-    "type": {"replace": (bool,), "submit": (bool,)},
+    "type": {"replace": (bool,), "submit": (bool,), "row": (int,), "column": (int,)},
     "select": {"additive": (bool,)},
     "click": {"additive": (bool,), "clicks": (int,), "button": (str,)},
     "focus": {"ref": (str,)},

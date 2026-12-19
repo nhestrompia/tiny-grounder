@@ -102,6 +102,7 @@ WINDOWS_DESKTOP_ACTION_DESCRIPTION = (
     "type without ref types into whatever has focus (grids, canvases) — one op for the whole text. "
     "Batched row clicks multi-select (ctrl+click). "
     "select_files multi-selects named files in one op; move_files/copy_files do the whole transfer in one op — select, cut/copy, enter destination, paste; the receipt reports what arrived. "
+    "new_folder(name) creates and names a folder in one op. For UIA grids, type with 1-based row and column. "
     "Comboboxes: select_option on the combo ref with values=[\"exact option\"] opens, picks and commits in one op — never click the combo and hunt the popup item. "
     "set_checked on a checkbox ref sets or clears it directly regardless of current state. "
     f"Absent booleans are false; absent operations use defaults: {default_operations_description()}."
@@ -145,6 +146,8 @@ ACTION_PROPERTIES = {
     "values": {"type": "array", "items": {"type": "string"}},
     "checked": {"type": "boolean"},
     "amount": {"type": "integer"},
+    "row": {"type": "integer"},
+    "column": {"type": "integer"},
     "expanded": {"type": "boolean"},
     "path": {"type": "array", "items": {"type": "string"}},
     "chord": {"type": "string"},
@@ -183,6 +186,14 @@ def action_object_schema(operations: list[str]) -> dict[str, Any]:
     needed = set().union(*(ACTION_OPERATION_PROPERTIES.get(op_name, set()) for op_name in operations)) if operations else set()
     properties.update({key: copy.deepcopy(ACTION_PROPERTIES[key]) for key in ACTION_PROPERTIES if key != "op" and key in needed})
     return {"type": "object", "properties": properties, "required": ["op"]}
+
+
+def adapter_action_schema(operations: list[str], *, uia_grid: bool = False) -> dict[str, Any]:
+    schema = action_object_schema(operations)
+    if uia_grid and "type" in operations:
+        schema["properties"]["row"] = copy.deepcopy(ACTION_PROPERTIES["row"])
+        schema["properties"]["column"] = copy.deepcopy(ACTION_PROPERTIES["column"])
+    return schema
 
 
 def done_result_schema() -> dict[str, Any]:
@@ -739,7 +750,10 @@ def build_mcp(
                 ]
                 if not core.safety_policy.allow_desktop_click_at:
                     operations = [op for op in operations if op not in {"click_at", "drag"}]
-                single = action_object_schema(operations)
+                single = adapter_action_schema(
+                    operations,
+                    uia_grid=any(getattr(adapter, "name", "") == "uia" for adapter in core.adapters.values()),
+                )
                 properties = tool.parameters.setdefault("properties", {})
                 properties["action"] = dict(single, description="One canonical op object.")
                 properties["actions"] = {

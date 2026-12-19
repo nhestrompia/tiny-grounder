@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from grounder_tool.server.core import GrounderCore
 from grounder_tool.server.mcp_app import (
     ACTION_DESCRIPTION,
+    adapter_action_schema,
     DESKTOP_SNAPSHOT_DESCRIPTION,
     MACOS_DESKTOP_ACTION_DESCRIPTION,
     SNAPSHOT_DESCRIPTION,
@@ -276,9 +277,22 @@ def test_web_and_macos_advertised_text_and_receipts_remain_unchanged():
     assert WINDOWS_DESKTOP_ACTION_DESCRIPTION.endswith(
         f"Absent booleans are false; absent operations use defaults: {default_operations_description()}."
     )
-    assert len(WINDOWS_DESKTOP_ACTION_DESCRIPTION) - 1142 <= 200
+    # addc845's Windows action text was 1,324 chars; this round adds 104 chars.
+    assert len(WINDOWS_DESKTOP_ACTION_DESCRIPTION) - 1324 <= 150
     assert default_operations_description() in WINDOWS_DESKTOP_ACTION_DESCRIPTION
     assert "ocr reads visible text as lines with click-ready centers, far cheaper than screenshot guessing loops" in WINDOWS_DESKTOP_INSTRUCTIONS
+    assert "new_folder(name) creates and names a folder in one op" in WINDOWS_DESKTOP_ACTION_DESCRIPTION
+    assert "1-based row and column" in WINDOWS_DESKTOP_ACTION_DESCRIPTION
+
+
+def test_grid_cell_arguments_are_advertised_only_on_uia():
+    operations = ["type", "click"]
+    web_or_mac = adapter_action_schema(operations)
+    uia = adapter_action_schema(operations, uia_grid=True)
+    assert "row" not in web_or_mac["properties"]
+    assert "column" not in web_or_mac["properties"]
+    assert uia["properties"]["row"] == {"type": "integer"}
+    assert uia["properties"]["column"] == {"type": "integer"}
     original = {"surface": "ax-window", "revision": 1, "kind": "act", "data": {
         "state_changes": [{"role": "unknown", "checked": False}],
         "record_diff": {"page_replaced": False},

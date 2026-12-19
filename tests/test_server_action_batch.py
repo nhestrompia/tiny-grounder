@@ -329,6 +329,55 @@ def test_dispatch_error_marks_diff_incomplete_and_stops():
     core.close()
 
 
+def test_dispatched_action_error_offers_advertised_snapshot_recovery():
+    adapter = BatchAdapter()
+    adapter.name = "uia"
+    adapter.dispatch_error = AdapterError("action_failed", "provider rejected the action")
+    core = GrounderCore(adapter)
+    ref = observe_ref(core, "s-1", "n1")
+    try:
+        out = core.act({"op": "click", "ref": ref})
+        assert out["error"]["recovery"]["next_call"] == {
+            "tool": "snapshot", "arguments": {"surface": "s-1"},
+        }
+    finally:
+        core.close()
+
+
+def test_clicking_collapsed_uia_tree_node_offers_expand_action():
+    page = make_page([Element(0, "treeitem", "Application", node_id="n1", expanded=False, source="uia")])
+    adapter = BatchDesktopAdapter({"s-1": page})
+    adapter.name = "uia"
+    core = GrounderCore(adapter)
+    try:
+        ref = observe_ref(core, "s-1", "n1")
+        out = core.act({"op": "click", "ref": ref})
+        assert "error" not in out, out
+        assert out["data"]["next_call"] == {
+            "tool": "act",
+            "arguments": {
+                "surface": "s-1", "revision": out["revision"],
+                "action": {"op": "expand", "ref": ref, "expanded": True},
+            },
+        }
+    finally:
+        core.close()
+
+
+def test_clicking_unselected_uia_row_offers_select_action():
+    page = make_page([Element(0, "listitem", "convoy-bundle.zip", node_id="n1", selected=False, source="uia")])
+    adapter = BatchDesktopAdapter({"s-1": page})
+    adapter.name = "uia"
+    core = GrounderCore(adapter)
+    try:
+        ref = observe_ref(core, "s-1", "n1")
+        out = core.act({"op": "click", "ref": ref})
+        assert "error" not in out, out
+        assert out["data"]["next_call"]["arguments"]["action"] == {"op": "select", "ref": ref}
+    finally:
+        core.close()
+
+
 def test_pending_post_extract_stops_with_partial_diff():
     adapter = BatchAdapter()
     adapter.fail_extract_after_dispatch = True
