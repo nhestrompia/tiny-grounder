@@ -775,7 +775,31 @@ def build_mcp(
                 properties = tool.parameters.setdefault("properties", {})
                 if isinstance(properties.get("max_side"), dict):
                     properties["max_side"]["description"] = "longest delivered image side in pixels"
+    _attach_phase_timing_meta(mcp, core)
     return mcp, pool
+
+
+def _attach_phase_timing_meta(mcp: Any, core: GrounderCore) -> None:
+    """Carry act timings in MCP metadata so the benchmark can log them without exposing them as text."""
+    from mcp import types
+
+    handlers = mcp._mcp_server.request_handlers
+    original = handlers[types.CallToolRequest]
+
+    async def with_phase_timing(request):
+        tool_name = request.params.name
+        if tool_name == "act":
+            core.last_phase_timing = {}
+        result = await original(request)
+        timings = core.last_phase_timing if tool_name == "act" else {}
+        if timings and isinstance(result.root, types.CallToolResult):
+            call_result = result.root
+            meta = dict(call_result.meta or {})
+            meta["tiny_grounder_phase_ms"] = dict(timings)
+            return types.ServerResult(call_result.model_copy(update={"meta": meta}))
+        return result
+
+    handlers[types.CallToolRequest] = with_phase_timing
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

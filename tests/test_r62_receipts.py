@@ -157,8 +157,39 @@ def test_preexisting_uncached_window_is_not_reported_as_opened():
     core = GrounderCore.__new__(GrounderCore)
     core.states = {}
     core.adapters = {}
+    core._sync_surfaces = lambda: pytest.fail("empty before-set must skip detection")
+    assert core.windows_opened_since(set()) == []
+
     core._sync_surfaces = lambda: [{"id": "uia-preexisting", "title": "Already open", "adapter": "uia"}]
     assert core.windows_opened_since({"uia-preexisting"}) == []
+
+
+def test_new_small_dialog_extracts_synchronously_on_calling_thread():
+    import threading
+
+    core = GrounderCore.__new__(GrounderCore)
+    parent = SurfaceState("uia-parent", "uia", "desktop.window")
+    child = SurfaceState("uia-child", "uia", "desktop.window")
+    core.states = {"uia-parent": parent, "uia-child": child}
+    caller_thread = threading.get_ident()
+    extract_threads = []
+
+    class Adapter:
+        _surfaces = {"uia-parent": {"app": "42", "handle": 11}}
+
+        def extract(self, surface):
+            extract_threads.append(threading.get_ident())
+            return page(Element(3, "button", "Confirm", node_id="b1"), title="Confirm")
+
+    adapter = Adapter()
+    core.adapters = {"uia": adapter}
+    core._sync_surfaces = lambda: [{
+        "id": "uia-child", "title": "Confirm", "adapter": "uia", "app": "42",
+        "rect": [0, 0, 500, 300], "owner_handle": 11,
+    }]
+    opened = core.windows_opened_since({"uia-parent"}, parent_surface="uia-parent")
+    assert extract_threads == [caller_thread]
+    assert opened[0]["buttons"][0]["label"] == "Confirm"
 
 
 def test_post_dispatch_timing_records_extraction_phase():
@@ -172,6 +203,49 @@ def test_post_dispatch_timing_records_extraction_phase():
     assert result.title == "Updated"
     assert not surface_closed and pending is None
     assert timing["extract"] >= 0
+
+
+def test_act_phase_timing_is_logged_in_event_metadata_not_result_text(tmp_path):
+    import asyncio
+    import json
+    from types import SimpleNamespace
+
+    from mcp import types
+
+    from demo.macapps.proxy import BenchLog, DesktopProxy, strip_phase_timing_meta
+    from grounder_tool.server.mcp_app import _attach_phase_timing_meta
+
+    core = SimpleNamespace(last_phase_timing={
+        "dispatch_ms": 4.0, "settle_ms": 2.0, "extract_ms": 7.0, "receipt_ms": 1.0,
+    })
+
+    async def handler(_request):
+        core.last_phase_timing.update({
+            "dispatch_ms": 4.0, "settle_ms": 2.0, "extract_ms": 7.0, "receipt_ms": 1.0,
+        })
+        return types.ServerResult(types.CallToolResult(content=[types.TextContent(type="text", text='{"kind":"act"}')]))
+
+    fake_mcp = SimpleNamespace(_mcp_server=SimpleNamespace(request_handlers={types.CallToolRequest: handler}))
+    _attach_phase_timing_meta(fake_mcp, core)
+    request = types.CallToolRequest(params=types.CallToolRequestParams(name="act", arguments={}))
+    result = asyncio.run(fake_mcp._mcp_server.request_handlers[types.CallToolRequest](request))
+    call_result = result.root
+    assert call_result.content[0].text == '{"kind":"act"}'
+    assert call_result.meta["tiny_grounder_phase_ms"]["extract_ms"] == 7.0
+
+    log = BenchLog(tmp_path / "server.jsonl", "task", "goal", "tiny", 10)
+    log.calls = 1
+    proxy = DesktopProxy(child=None, log=log, forbidden=[])
+    proxy.record("act", {}, call_result, 20.0)
+    log.fh.close()
+    event = json.loads((tmp_path / "server.jsonl").read_text().splitlines()[0])
+    assert event["dispatch_ms"] == 4.0
+    assert event["settle_ms"] == 2.0
+    assert event["extract_ms"] == 7.0
+    assert event["receipt_ms"] == 1.0
+    cleaned = strip_phase_timing_meta(call_result)
+    assert cleaned.meta is None
+    assert "tiny_grounder_phase_ms" not in cleaned.content[0].text
 
 
 def test_combo_popup_close_does_not_create_dialog_summary():

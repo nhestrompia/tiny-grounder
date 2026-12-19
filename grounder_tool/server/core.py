@@ -137,6 +137,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self._dialog_control_history: dict[str, dict[str, dict[str, Any]]] = {}
         self._last_live_surface_ids: set[str] = set()
         self._last_live_surfaces: list[dict[str, Any]] = []
+        self.last_phase_timing: dict[str, float] = {}
         self.views = ViewService(self._extract, instrument_timing=instrument_timing)
         self.finder = FindService(self._extract, self.views, self.ranker)
         self.binder = binder
@@ -1527,6 +1528,16 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             }
             return None, False, self._envelope(surface, state.revision, "act", data)
 
+    def _record_phase_timing(self, dispatch_ms: float, phase_timing: dict[str, float], receipt_ms: float) -> None:
+        """Accumulate phases across the steps of one MCP act call."""
+        for key, value in {
+            "dispatch_ms": dispatch_ms,
+            "settle_ms": phase_timing.get("settle", 0.0),
+            "extract_ms": phase_timing.get("extract", 0.0),
+            "receipt_ms": receipt_ms,
+        }.items():
+            self.last_phase_timing[key] = round(self.last_phase_timing.get(key, 0.0) + value, 1)
+
     @staticmethod
     def _apply_state_verification(data: dict[str, Any], spec: dict[str, Any], readback: dict[str, Any]) -> None:
         """Honest state-mutation outcomes: the requested state must actually be present after the act.
@@ -2084,23 +2095,17 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             post_started = _time.perf_counter()
             page, surface_closed, pending = self._post_dispatch_page(
                 state.id, state, before_page, spec["op"], node, spec,
-                phase_timing if self.instrument_timing else None,
+                phase_timing,
             )
         if step is not None:
             step["before_meta"] = outcome.get("before", {})
             step["after_meta"] = outcome.get("after", {})
         if pending is not None:
-            if self.instrument_timing and isinstance(pending.get("data"), dict):
-                elapsed = (_time.perf_counter() - post_started) * 1000.0
-                pending["data"] = {
-                    "timing_ms": {
-                        "dispatch": round(dispatch_ms, 1),
-                        "settle": round(phase_timing.get("settle", 0.0), 1),
-                        "extract": round(phase_timing.get("extract", 0.0), 1),
-                        "receipt": round(max(0.0, elapsed - phase_timing.get("settle", 0.0) - phase_timing.get("extract", 0.0)), 1),
-                    },
-                    **pending["data"],
-                }
+            elapsed = (_time.perf_counter() - post_started) * 1000.0
+            self._record_phase_timing(
+                dispatch_ms, phase_timing,
+                max(0.0, elapsed - phase_timing.get("settle", 0.0) - phase_timing.get("extract", 0.0)),
+            )
             return pending
         if step is not None:
             data = {
@@ -2145,15 +2150,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 opened = self.windows_opened_since(windows_before, parent_surface=state.id)
                 if opened:
                     data["window_open"] = opened
-            if self.instrument_timing:
-                receipt_elapsed = (_time.perf_counter() - post_started) * 1000.0
-                data["timing_ms"] = {
-                    "dispatch": round(dispatch_ms, 1),
-                    "settle": round(phase_timing.get("settle", 0.0), 1),
-                    "extract": round(phase_timing.get("extract", 0.0), 1),
-                    "receipt": round(max(0.0, receipt_elapsed - phase_timing.get("settle", 0.0) - phase_timing.get("extract", 0.0)), 1),
-                }
-                data = {"timing_ms": data.pop("timing_ms"), **data}
+            receipt_elapsed = (_time.perf_counter() - post_started) * 1000.0
+            self._record_phase_timing(
+                dispatch_ms, phase_timing,
+                max(0.0, receipt_elapsed - phase_timing.get("settle", 0.0) - phase_timing.get("extract", 0.0)),
+            )
             if state.id != surface:
                 data["surface_rebound"] = {"from": surface, "to": state.id}
             return self._envelope(state.id, state.revision, "act", data)
@@ -2173,14 +2174,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             }
         if state.id != surface:
             data["surface_rebound"] = {"from": surface, "to": state.id}
-        if self.instrument_timing:
-            data["timing_ms"] = {
-                "dispatch": round(dispatch_ms, 1),
-                "settle": round(phase_timing.get("settle", 0.0), 1),
-                "extract": round(phase_timing.get("extract", 0.0), 1),
-                "receipt": round((_time.perf_counter() - receipt_started) * 1000.0, 1),
-            }
-            data = {"timing_ms": data.pop("timing_ms"), **data}
+        self._record_phase_timing(dispatch_ms, phase_timing, (_time.perf_counter() - receipt_started) * 1000.0)
         return self._envelope(state.id, state.revision, "act", data)
 
     def _act_target(self, surface: str, revision: int, action: dict[str, Any]) -> dict[str, Any]:
@@ -2756,6 +2750,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
     def windows_opened_since(self, before_ids: set[str], *, parent_surface: str | None = None) -> list[dict[str, Any]]:
         """Titled surfaces present now that were absent when the caller captured `before_ids`."""
+        if not before_ids:
+            return []
         try:
             opened = []
             parent = self.states.get(str(parent_surface or ""))
@@ -2781,19 +2777,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                         if new_state is not None:
                             page = new_state.page
                             if page is None:
-                                result: dict[str, Any] = {}
-                                import threading
-
-                                def extract_dialog_page() -> None:
-                                    try:
-                                        result["page"] = parent_adapter.extract(sid)
-                                    except Exception:
-                                        LOGGER.debug("Bounded UIA dialog extraction failed for %s", sid, exc_info=True)
-
-                                worker = threading.Thread(target=extract_dialog_page, daemon=True)
-                                worker.start()
-                                worker.join(0.35)
-                                page = result.get("page")
+                                try:
+                                    page = parent_adapter.extract(sid)
+                                except Exception:
+                                    LOGGER.debug("UIA dialog extraction failed for %s", sid, exc_info=True)
                                 if page is not None:
                                     commit_page(new_state, page)
                             if page is not None and len(page.elements) <= 100:

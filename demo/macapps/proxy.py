@@ -74,6 +74,14 @@ def text_result(text: str, is_error: bool = False) -> types.CallToolResult:
     return types.CallToolResult(content=[types.TextContent(type="text", text=text)], isError=is_error)
 
 
+def strip_phase_timing_meta(result: types.CallToolResult) -> types.CallToolResult:
+    """Keep private server timings in the benchmark log, not in the agent-facing MCP metadata."""
+    if not result.meta or "tiny_grounder_phase_ms" not in result.meta:
+        return result
+    clean_meta = {key: value for key, value in result.meta.items() if key != "tiny_grounder_phase_ms"}
+    return result.model_copy(update={"meta": clean_meta or None})
+
+
 def answer_from_result(result: Any) -> str:
     if isinstance(result, dict) and "answered" in result:
         value = result["answered"]
@@ -627,10 +635,17 @@ class DesktopProxy:
         self.log.image_tokens += facts["image_tokens_est"]
         self.log.errors += bool(result.isError)
         text = "\n".join(block.text for block in result.content if block.type == "text")
+        phases = (result.meta or {}).get("tiny_grounder_phase_ms", {})
+        phases = phases if isinstance(phases, dict) else {}
         self.log.log({
             "type": "call", "n": self.log.calls, "name": name, "args": args, "is_error": bool(result.isError),
             "chars": facts["chars"], "result": text[:RESULT_LOG_CHARS], "ms": round(elapsed_ms),
-            "extract_ms": 0.0, "rank_ms": 0.0, "safety_ms": 0.0, "settle_ms": 0.0, "proxy_ms": round(elapsed_ms),
+            "extract_ms": float(phases.get("extract_ms", 0.0)), "rank_ms": 0.0,
+            "dispatch_ms": float(phases.get("dispatch_ms", 0.0)),
+            "receipt_ms": float(phases.get("receipt_ms", 0.0)),
+            "safety_ms": 0.0,
+            "settle_ms": float(phases.get("settle_ms", 0.0)),
+            "proxy_ms": round(elapsed_ms),
             "policy_blocked": policy_blocked,
             **{key: facts[key] for key in ("image_bytes", "images") if facts[key]},
         })
@@ -685,7 +700,7 @@ class DesktopProxy:
             except Exception as exc:
                 result = text_result(f"{type(exc).__name__}: {exc}", True)
         self.record(name, args, result, (time.perf_counter() - start) * 1000, policy_blocked)
-        return result
+        return strip_phase_timing_meta(result)
 
     @staticmethod
     def actionish(name: str, args: dict[str, Any] | None = None) -> int:
