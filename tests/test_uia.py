@@ -1060,7 +1060,7 @@ def test_named_empty_list_is_visible_as_element_and_empty_collection():
     state.page = page
     relevant = GrounderCore._relevant_collections(state, page, {"entries": [{"type": "changed", "collection": collection.id}]})
     import re
-    assert re.fullmatch(r"u[0-9a-z]{2}:[0-9a-z]{8}", relevant[0]["ref"])
+    assert re.fullmatch(r"u[0-9a-z]{2}:[0-9a-z]{3}", relevant[0]["ref"])
 
     from grounder_tool.server.receipts import slim_collection
 

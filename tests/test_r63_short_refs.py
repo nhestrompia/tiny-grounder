@@ -51,10 +51,12 @@ def test_short_ref_resolves_against_latest_revision():
     commit_page(state, page(first))
     ref = ref_for_element(state, first)
     old_revision = state.revision
-    commit_page(state, page(item(first.node_id, context="File menu > Recent")))
+    changed = page(item(first.node_id))
+    changed.title = "Fixture window updated"
+    commit_page(state, changed)
     assert state.revision > old_revision
     resolved, _metadata, node = validate_ref(state, Adapter(), ref, lambda _stale: {})
-    assert resolved.context == "File menu > Recent"
+    assert resolved.context == first.context
     assert node == first.node_id
 
 
@@ -95,33 +97,57 @@ def test_same_node_hash_on_two_surfaces_has_uniform_distinct_refs():
     commit_page(two, page(b))
     ref_a, ref_b = ref_for_element(one, a), ref_for_element(two, b)
     assert ref_a != ref_b
-    assert len(ref_a) == len(ref_b) == 12
+    assert len(ref_a) == len(ref_b) == 7
     assert SHORT_UIA_REF_RE.fullmatch(ref_a) and SHORT_UIA_REF_RE.fullmatch(ref_b)
     assert registry.resolve(ref_a)[:2] == ("uia-one", a.node_id)
     assert registry.resolve(ref_b)[:2] == ("uia-two", b.node_id)
 
 
-def test_hash_collision_keeps_one_ref_shape_and_distinct_node_aliases(monkeypatch):
+def test_node_aliases_are_sequential_fixed_width_and_exhaustion_fails_closed():
     import grounder_tool.server.refs as refs_module
 
-    class SameDigest:
-        def __init__(self, _value):
-            pass
-
-        def digest(self):
-            return b"x" * 32
-
-        def hexdigest(self):
-            return (b"x" * 32).hex()
-
-    monkeypatch.setattr(refs_module.hashlib, "sha256", SameDigest)
     state = state_with_registry()
     first, second = item("node-a"), item("node-b", text="Close")
     commit_page(state, page(first, second))
     refs = [ref_for_element(state, element) for element in (first, second)]
-    assert refs[0] != refs[1]
+    assert refs == ["u00:000", "u00:001"]
     assert all(SHORT_UIA_REF_RE.fullmatch(ref) for ref in refs)
     assert refs[0][:4] == refs[1][:4]
+    state.uia_ref_registry._next_node_alias_by_surface_alias["00"] = refs_module._SHORT_NODE_SPACE
+    with pytest.raises(ServerError, match="alias space is exhausted"):
+        ref_for_element(state, item("node-c"))
+
+
+def test_500_control_ref_serialization_adds_less_than_five_ms_over_legacy_path():
+    import statistics
+    import time
+
+    from grounder_tool.server.refs import _remember_identity
+
+    elements = [
+        Element(index, "button", f"Button {index}", node_id=f"uia-h{index:08x}", source="uia")
+        for index in range(500)
+    ]
+    fixture = page(*elements)
+
+    def measure(short: bool) -> float:
+        samples = []
+        for _iteration in range(8):
+            state = state_with_registry()
+            commit_page(state, fixture)
+            started = time.perf_counter()
+            for element in elements:
+                if short:
+                    ref_for_element(state, element)
+                else:
+                    old_ref = make_ref(state.id, state.revision, element.node_id)
+                    _remember_identity(state, old_ref, element)
+                    state.ref_history.setdefault(old_ref, element)
+            samples.append((time.perf_counter() - started) * 1000)
+        return statistics.median(samples[2:])
+
+    delta_ms = measure(True) - measure(False)
+    assert delta_ms < 5.0, f"short-ref metadata added {delta_ms:.3f} ms for 500 controls"
 
 
 def test_surface_migration_keeps_both_old_and_preseen_target_aliases_resolvable():
@@ -252,7 +278,36 @@ def test_all_receipt_reference_positions_normalize_to_one_shape():
     assert len(refs) == 8
     assert len(set(refs)) == 1
     assert all(SHORT_UIA_REF_RE.fullmatch(ref) for ref in refs)
-    assert all(len(ref) <= 12 for ref in refs)
+    assert all(len(ref) == 7 for ref in refs)
+
+
+def test_recycled_positional_node_alias_does_not_target_a_different_row():
+    state = state_with_registry()
+    old_page = page(
+        Element(0, "listitem", "same", context="Items", node_id="uia-hsame-1", source="uia"),
+        Element(1, "listitem", "same", context="Items", node_id="uia-hsame-2", source="uia"),
+        collections=[
+            Collection("items", "list", label="Items", rows=[
+                Row("row-A", actions=[0]), Row("row-B", actions=[1]),
+            ]),
+        ],
+    )
+    commit_page(state, old_page)
+    ref = ref_for_element(state, old_page.elements[1])
+    new_page = page(
+        Element(0, "listitem", "same", context="Items", node_id="uia-hsame-1", source="uia"),
+        Element(1, "listitem", "same", context="Items", node_id="uia-hsame-2", source="uia"),
+        collections=[
+            Collection("items", "list", label="Items", rows=[
+                Row("row-B", actions=[0]), Row("row-A", actions=[1]),
+            ]),
+        ],
+    )
+    commit_page(state, new_page)
+    resolved, metadata, node = validate_ref(state, Adapter(), ref, lambda _stale: {})
+    assert node == "uia-hsame-1"
+    assert resolved.id == 0
+    assert metadata["identity_match"] == "exact_role_label_context"
 
 
 def test_web_and_ax_refs_are_unchanged_by_uia_normalizer():

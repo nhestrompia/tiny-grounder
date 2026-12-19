@@ -78,7 +78,7 @@ def test_emitted_refs_compress_on_desktop_but_stay_canonical_on_web():
         commit_page(desktop, page)
         emitted = ref_for_element(desktop, page.elements[0])
         if adapter == "uia":
-            assert re.fullmatch(r"u[0-9a-z]{2}:[0-9a-z]{8}", emitted)
+            assert re.fullmatch(r"u[0-9a-z]{2}:[0-9a-z]{3}", emitted)
         else:
             assert emitted == expected[adapter], (adapter, emitted)
         # internal tables stay canonical so issuance proofs are shape-stable

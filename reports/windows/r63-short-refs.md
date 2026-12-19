@@ -2,23 +2,23 @@
 
 ## Decision
 
-Use one fixed 12-character format for every emitted Windows UIA element reference:
+Use one fixed 7-character format for every emitted Windows UIA element reference:
 
 ```text
-uSS:NNNNNNNN
+uSS:NNN
 ```
 
-`SS` is a two-character lowercase base36 alias for the UIA surface. `NNNNNNNN` is an eight-character lowercase base36 alias for a node on that surface. The colon and `u` marker are always present. References never include the surface id or revision, and single-window and multi-window sessions use the same shape.
+`SS` is a two-character lowercase base36 alias for the UIA surface. `NNN` is a three-character lowercase base36 alias for one saved node identity on that surface. The colon and `u` marker are always present. References never include the surface id or revision, and single-window and multi-window sessions use the same shape.
 
 ## Alias allocation and collisions
 
-One registry belongs to each `GrounderCore` session. Surface aliases are allocated monotonically from `00` through `zz`; node aliases are allocated per surface from a deterministic hash of the internal node id, with linear probing when a code is occupied by a different node id. Once allocated, mappings are retained for the session, including after a control or surface disappears. Therefore a collision changes only the alias mapping, never the printed form. If either fixed-width space is exhausted, fail closed with an error; do not emit a longer or alternate reference.
+One registry belongs to each `GrounderCore` session. Surface aliases are allocated monotonically from `00` through `zz`; node identity aliases are allocated sequentially per surface from `000` through `zzz` (46,656 identities). The registry keys them by internal node id plus the saved role, label, context, and row identity. If the identity at a reused node id changes, allocate a new alias and retain the old mapping for prior refs. Exhaustion fails closed; the server never changes the printed form to handle a collision or capacity limit.
 
 The surface part routes an unpinned action to the intended UIA surface and distinguishes identical node ids on different windows. The node part names an internal UIA node within that surface. Alias lookup is performed by the same registry used to emit refs, so serialized and accepted refs share one mapping.
 
 ## Resolution and compatibility
 
-For UIA input, resolve the surface alias first, then the node alias against the latest committed page. If the internal node id is present, use that current control. If it is gone, use the saved identity for that alias and the existing exact `role + label + context` unique rebind. A missing or ambiguous match returns `stale_ref` with `snapshot(surface=<resolved surface>)` as `next_call`. Never guess among duplicates.
+For UIA input, resolve the surface alias first, then compare the saved identity with the latest committed page. A current node id is accepted only when identity and row membership still match. If it was recycled or disappeared, resolve only to one exact identity match; otherwise return `stale_ref` with `snapshot(surface=<resolved surface>)` as `next_call`. Never guess among duplicates.
 
 Continue accepting revisioned canonical refs (`surface:rN:node`) and the existing compact legacy form (`rN:node`) wherever an existing UIA input consumes an element ref; these remain accepted by act and find. For `read_rows`, a legacy or short ref may identify a collection anchor by its exact visible label, and only a unique collection match is accepted; collection names and handles keep their established path. Every ref in a read_rows result is short. Legacy element refs use the existing validation path. Every UIA response emits only the fixed short form, including when a legacy ref was supplied. Web and AX refs keep their existing parser, serializer and representation.
 
@@ -28,14 +28,14 @@ The envelope's full `surface` id and integer `revision` remain unchanged. Revisi
 
 ## Serialization coverage
 
-`ref_for_element` is the output boundary for UIA refs. All snapshot, find, act, state_changes, post_state, window_open, read_rows, error candidate, and next_call references must pass through it or the common UIA ref normalizer. A generic receipt walker will reject any UIA ref outside `^u[0-9a-z]{2}:[0-9a-z]{8}$`. It will also assert that refs across those receipt kinds use the same representation.
+`ref_for_element` is the output boundary for UIA refs. All snapshot, find, act, state_changes, post_state, window_open, read_rows, error candidate, and next_call references must pass through it or the common UIA ref normalizer. A generic receipt walker rejects any UIA ref outside `^u[0-9a-z]{2}:[0-9a-z]{3}$`. It also asserts that refs across those receipt kinds use the same representation.
 
 ## Regression protection and measurement
 
 - Confirm cross-revision resolution while a node remains present.
 - Confirm a missing node rebinds only to one exact identity; ambiguous matches fail with snapshot recovery.
 - Confirm the same node hash on two surfaces produces different refs and routes correctly.
-- Confirm old long-ref input still works.
+- Confirm old long-ref input still works for act, find and collection-anchor read_rows.
 - Assert Web schemas and output fixtures are byte-identical and the macOS AX receipt remains unchanged.
 - Re-serialize the r61 N transcripts and report chars plus cl100k token estimates by tool. `tiktoken` is a proxy for Haiku tokenization, not a billing estimate.
 - Audit every later-used ref against prior tool output after normalizing to the proposed short form.
@@ -44,17 +44,21 @@ No tool description change is needed: refs are opaque identifiers and the curren
 
 ## Replay and test results
 
-Replayed all 709 text tool results in the 42 r61 N transcripts. The script rewrites reference values only and counts compact JSON character and `cl100k_base` token deltas; the token counts are a tokenizer proxy, not Haiku billing tokens.
+Replayed all 709 text tool results in the 42 r61 N transcripts for both widths. The script rewrites reference values only and counts compact JSON character and `cl100k_base` token deltas; token counts are a tokenizer proxy, not Haiku billing tokens.
 
-| Tool | Calls | Chars before | Chars after | Chars saved | cl100k tokens saved |
-|---|---:|---:|---:|---:|---:|
-| snapshot | 141 | 583,724 | 489,498 | 94,226 | 46,775 |
-| act | 341 | 324,616 | 296,056 | 28,560 | 14,294 |
-| find | 92 | 87,215 | 79,763 | 7,452 | 3,766 |
-| read_rows | 20 | 17,296 | 17,245 | 51 | 27 |
-| other tools | 115 | 98,514 | 98,514 | 0 | 0 |
-| **Total** | **709** | **1,111,365** | **981,076** | **130,289 (11.7%)** | **64,862** |
+| Tool | Calls | 12-char saved chars / tokens | 7-char saved chars / tokens |
+|---|---:|---:|---:|
+| snapshot | 141 | 94,226 / 46,775 | 121,081 / 65,272 |
+| act | 341 | 28,560 / 14,294 | 36,695 / 19,712 |
+| find | 92 | 7,452 / 3,766 | 9,582 / 5,260 |
+| read_rows | 20 | 51 / 27 | 66 / 39 |
+| other tools | 115 | 0 / 0 | 0 / 0 |
+| **Total** | **709** | **130,289 (11.7%) / 64,862** | **167,424 (15.1%) / 90,283** |
 
-The lost-ref audit found two later Notepad Save As clicks whose refs were never present in earlier results: `uia-30409490:r1:uia-cancel` and `uia-103678960:r1:uia-h0787f5d1`. Both were already stale/unknown in the recorded responses; they are transcript reference-generation anomalies, not refs this encoding can preserve.
+The 7-character refs save 37,135 additional characters over the 12-character version, a 3.3 percentage-point reduction in total tool-result text. This exceeds the 2% selection threshold.
 
-The focused compatibility suite passed 140 tests, including Web schema/output fixtures and macOS advertised text/AX receipt assertions. The final broad host suite completed with 1,984 passed, 78 skipped, 57 failures and 326 errors. The recorded failures are dominated by blocked Playwright Chromium startup and local socket setup in this restricted environment; no UIA short-ref test failed.
+The 500-control emission microbenchmark measured 0.148 ms for the legacy path and 0.542 ms for UIA aliases, or 0.394 ms added. The test asserts the added overhead stays under 5 ms. The registry stores identity tuples rather than deep-copied `Element` objects.
+
+The lost-ref audit found two later Notepad Save As clicks whose refs were never present in earlier results. `uia-30409490:r1:uia-cancel` was an agent fabrication (the agent guessed “Cancel”); `uia-103678960:r1:uia-h0787f5d1` was also already stale/unknown in its recorded response.
+
+The focused suite over the touched files and UIA receipt/serialization importers passed **243 tests**; two `test_server_action_batch.py` MCP stdio tests were deselected because the sandbox cannot bind their local socket. This includes the web schema/output fixtures and macOS advertised text/AX receipt assertions. A broader importer sweep completed with **618 passed, 3 skipped, 13 failed, and 236 errors**. Those failures/errors were environmental: Chromium launch ended with `bootstrap_check_in ... Permission denied`, and local HTTP fixture servers failed with `PermissionError: Operation not permitted` on socket bind. The targeted short-ref, action-batch, and committed-lines cases all passed. The review-reported relevance-latency p95 was not rerun while the r62 host run was active.

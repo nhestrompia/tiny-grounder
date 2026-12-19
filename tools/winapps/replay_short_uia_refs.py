@@ -17,7 +17,7 @@ from typing import Any
 
 LONG_REF = re.compile(r"^(?P<surface>[^:\s]+):r(?P<revision>\d+):(?P<node>[^:\s]+)$")
 COMPACT_REF = re.compile(r"^r(?P<revision>\d+):(?P<node>[^:\s]+)$")
-SHORT_REF = re.compile(r"^u[0-9a-z]{2}:[0-9a-z]{8}$")
+SHORT_REF = re.compile(r"^u[0-9a-z]{2}:[0-9a-z]{3}$")
 BASE36 = "0123456789abcdefghijklmnopqrstuvwxyz"
 
 
@@ -32,10 +32,12 @@ def base36(value: int, width: int) -> str:
 
 
 class AliasMap:
-    def __init__(self) -> None:
+    def __init__(self, node_width: int) -> None:
+        self.node_width = node_width
         self.surface_alias: dict[str, str] = {}
         self.node_alias: dict[tuple[str, str], str] = {}
         self.node_owner: dict[str, dict[str, str]] = defaultdict(dict)
+        self.next_node: dict[str, int] = defaultdict(int)
         self.next_surface = 0
 
     def short(self, surface: str, node: str) -> str:
@@ -44,15 +46,25 @@ class AliasMap:
             self.next_surface += 1
         key = (surface, node)
         if key not in self.node_alias:
-            seed = int.from_bytes(hashlib.sha256(node.encode()).digest()[:8], "big") % (36**8)
-            for offset in range(36**8):
-                candidate = base36((seed + offset) % (36**8), 8)
-                owner = self.node_owner[surface].get(candidate)
-                if owner in (None, node):
-                    self.node_owner[surface][candidate] = node
-                    self.node_alias[key] = candidate
-                    break
+            capacity = 36**self.node_width
+            if self.node_width == 3:
+                ordinal = self.next_node[surface]
+                if ordinal >= capacity:
+                    raise ValueError("node alias space exhausted")
+                self.next_node[surface] = ordinal + 1
+                self.node_alias[key] = base36(ordinal, self.node_width)
             else:
+                seed = int.from_bytes(hashlib.sha256(node.encode()).digest()[:8], "big") % capacity
+                for offset in range(capacity):
+                    candidate = base36((seed + offset) % capacity, self.node_width)
+                    owner = self.node_owner[surface].get(candidate)
+                    if owner in (None, node):
+                        self.node_owner[surface][candidate] = node
+                        self.node_alias[key] = candidate
+                        break
+                else:
+                    raise ValueError("node alias space exhausted")
+            if key not in self.node_alias:
                 raise ValueError("node alias space exhausted")
         return f"u{self.surface_alias[surface]}:{self.node_alias[key]}"
 
@@ -121,11 +133,6 @@ def main() -> int:
     parser.add_argument("root", type=Path, help="directory containing N-29c805a/logs/*.agent.jsonl")
     args = parser.parse_args()
     logs = args.root / "logs" if (args.root / "logs").is_dir() else args.root
-    totals: dict[str, Counter[str]] = defaultdict(Counter)
-    lost: list[tuple[str, str, str]] = []
-    parsed_ok = 0
-    session_count = 0
-
     try:
         import tiktoken
         encoder = tiktoken.get_encoding("cl100k_base")
@@ -134,81 +141,87 @@ def main() -> int:
     except Exception:
         token_note = "unavailable"
         token_count = None
-
-    # Process each transcript in order, auditing inputs against preceding result refs.
-    for path in sorted(logs.glob("*.agent.jsonl")):
-        session_count += 1
-        aliases = AliasMap()
-        available: set[tuple[str, str]] = set()
-        current_surface: str | None = None
-        pending: dict[str, tuple[str, dict[str, Any]]] = {}
-        for line in path.read_text(errors="replace").splitlines():
-            try:
-                row = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if row.get("type") == "assistant":
-                for item in (row.get("message") or {}).get("content") or []:
-                    if item.get("type") == "tool_use":
+    lost: list[tuple[str, str, str]] = []
+    variants = {}
+    for width in (8, 3):
+        totals: dict[str, Counter[str]] = defaultdict(Counter)
+        parsed_ok = 0
+        paths = sorted(logs.glob("*.agent.jsonl"))
+        for path in paths:
+            aliases = AliasMap(width)
+            available: set[tuple[str, str]] = set()
+            current_surface: str | None = None
+            pending: dict[str, tuple[str, dict[str, Any]]] = {}
+            for line in path.read_text(errors="replace").splitlines():
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if row.get("type") == "assistant":
+                    for item in (row.get("message") or {}).get("content") or []:
+                        if item.get("type") != "tool_use":
+                            continue
                         name = str(item.get("name", "")).split("__")[-1]
                         tool_input = item.get("input") or {}
                         pending[str(item.get("id"))] = (name, tool_input)
-                        for raw, surface, node in input_refs(tool_input, current_surface):
-                            if (surface, node) not in available:
-                                lost.append((path.name, name, raw))
-            if row.get("type") != "user":
-                continue
-            for item in (row.get("message") or {}).get("content") or []:
-                if item.get("type") != "tool_result":
+                        if width == 3:
+                            for raw, surface, node in input_refs(tool_input, current_surface):
+                                if (surface, node) not in available:
+                                    lost.append((path.name, name, raw))
+                if row.get("type") != "user":
                     continue
-                pending_row = pending.pop(str(item.get("tool_use_id", "")), None)
-                if pending_row is None:
-                    continue
-                name, _ = pending_row
-                for block in item.get("content") or []:
-                    if not isinstance(block, dict) or block.get("type") != "text":
+                for item in (row.get("message") or {}).get("content") or []:
+                    if item.get("type") != "tool_result":
                         continue
-                    text = block.get("text", "")
-                    try:
-                        parsed = json.loads(text)
-                    except (TypeError, json.JSONDecodeError):
-                        totals[name]["before_chars"] += len(text)
-                        totals[name]["after_chars"] += len(text)
+                    pending_row = pending.pop(str(item.get("tool_use_id", "")), None)
+                    if pending_row is None:
+                        continue
+                    name, _tool_input = pending_row
+                    for block in item.get("content") or []:
+                        if not isinstance(block, dict) or block.get("type") != "text":
+                            continue
+                        text = block.get("text", "")
+                        try:
+                            parsed = json.loads(text)
+                        except (TypeError, json.JSONDecodeError):
+                            before = after = text
+                        else:
+                            parsed_ok += 1
+                            if isinstance(parsed, dict):
+                                current_surface = str(parsed.get("surface") or current_surface or "") or None
+                            rewritten = rewrite_refs(parsed, aliases, current_surface)
+                            before = json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
+                            after = json.dumps(rewritten, ensure_ascii=False, separators=(",", ":"))
+                            for surface, node in walk_refs(parsed, current_surface):
+                                available.add((surface, node))
+                        totals[name]["calls"] += 1
+                        totals[name]["before_chars"] += len(before)
+                        totals[name]["after_chars"] += len(after)
                         if token_count:
-                            totals[name]["before_tokens"] += token_count(text)
-                            totals[name]["after_tokens"] += token_count(text)
-                        continue
-                    parsed_ok += 1
-                    if isinstance(parsed, dict):
-                        current_surface = str(parsed.get("surface") or current_surface or "") or None
-                    rewritten = rewrite_refs(parsed, aliases, current_surface)
-                    before = json.dumps(parsed, ensure_ascii=False, separators=(",", ":"))
-                    after = json.dumps(rewritten, ensure_ascii=False, separators=(",", ":"))
-                    totals[name]["calls"] += 1
-                    totals[name]["before_chars"] += len(before)
-                    totals[name]["after_chars"] += len(after)
-                    if token_count:
-                        totals[name]["before_tokens"] += token_count(before)
-                        totals[name]["after_tokens"] += token_count(after)
-                    for surface, node in walk_refs(parsed, current_surface):
-                        available.add((surface, node))
+                            totals[name]["before_tokens"] += token_count(before)
+                            totals[name]["after_tokens"] += token_count(after)
+        variants[width] = (totals, parsed_ok, len(paths))
 
-    print(f"source={logs}")
-    print(f"transcripts={session_count}; parsed tool results={parsed_ok}; token estimate={token_note}")
-    print("tool,calls,before_chars,after_chars,saved_chars,before_tokens,after_tokens,saved_tokens")
-    all_counts = Counter()
-    for tool in sorted(totals):
-        row = totals[tool]
-        before_t = row.get("before_tokens", 0)
-        after_t = row.get("after_tokens", 0)
-        print(f"{tool},{row['calls']},{row['before_chars']},{row['after_chars']},"
-              f"{row['before_chars']-row['after_chars']},{before_t},{after_t},{before_t-after_t}")
-        all_counts.update(row)
-    print(f"TOTAL,{all_counts['calls']},{all_counts['before_chars']},{all_counts['after_chars']},"
-          f"{all_counts['before_chars']-all_counts['after_chars']},{all_counts['before_tokens']},"
-          f"{all_counts['after_tokens']},{all_counts['before_tokens']-all_counts['after_tokens']}")
-    print(f"lost-ref audit: {len(lost)} ref uses lacked an earlier tool-result ref")
-    for filename, tool, ref in lost[:25]:
+    print(f"source={logs}; token estimate={token_note}")
+    for width in (8, 3):
+        totals, parsed_ok, session_count = variants[width]
+        label = "12-char refs" if width == 8 else "7-char refs"
+        print(f"\n{label}: transcripts={session_count}; parsed tool results={parsed_ok}")
+        print("tool,calls,before_chars,after_chars,saved_chars,before_tokens,after_tokens,saved_tokens")
+        all_counts = Counter()
+        for tool in sorted(totals):
+            row = totals[tool]
+            before_t = row.get("before_tokens", 0)
+            after_t = row.get("after_tokens", 0)
+            print(f"{tool},{row['calls']},{row['before_chars']},{row['after_chars']},"
+                  f"{row['before_chars']-row['after_chars']},{before_t},{after_t},{before_t-after_t}")
+            all_counts.update(row)
+        print(f"TOTAL,{all_counts['calls']},{all_counts['before_chars']},{all_counts['after_chars']},"
+              f"{all_counts['before_chars']-all_counts['after_chars']},{all_counts['before_tokens']},"
+              f"{all_counts['after_tokens']},{all_counts['before_tokens']-all_counts['after_tokens']}")
+    unique_lost = list(dict.fromkeys(lost))
+    print(f"\nlost-ref audit: {len(unique_lost)} ref uses lacked an earlier tool-result ref")
+    for filename, tool, ref in unique_lost[:25]:
         print(f"  {filename} {tool}: {ref}")
     return 0
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from copy import deepcopy
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -19,10 +18,11 @@ from grounder_tool.server.relevance_oracle import RelevanceOracle
 
 REF_RE = re.compile(r"^(?P<surface>[^:\s]+):r(?P<revision>\d+):(?P<node>[^:\s]+)$")
 COMPACT_REF_RE = re.compile(r"^r(?P<revision>\d+):(?P<node>[^:\s]+)$")
-SHORT_UIA_REF_RE = re.compile(r"^u(?P<surface>[0-9a-z]{2}):(?P<node>[0-9a-z]{8})$")
+SHORT_UIA_REF_RE = re.compile(r"^u(?P<surface>[0-9a-z]{2}):(?P<node>[0-9a-z]{3})$")
 _BASE36 = "0123456789abcdefghijklmnopqrstuvwxyz"
 _SHORT_SURFACE_SPACE = 36**2
-_SHORT_NODE_SPACE = 36**8
+_SHORT_NODE_SPACE = 36**3
+UIARefIdentity = tuple[str, str, str, str, str, str, tuple[Any, ...] | None]
 
 
 def _base36(value: int, width: int) -> str:
@@ -42,9 +42,9 @@ class UIARefRegistry:
         self._surface_alias_by_id: dict[str, str] = {}
         self._surface_id_by_alias: dict[str, str] = {}
         self._next_surface_alias = 0
-        self._node_alias_by_surface_alias: dict[str, dict[str, str]] = {}
-        self._node_id_by_surface_alias: dict[str, dict[str, str]] = {}
-        self._element_by_ref: dict[str, Element] = {}
+        self._node_alias_by_surface_alias: dict[str, dict[tuple[str, UIARefIdentity], str]] = {}
+        self._node_identity_by_surface_alias: dict[str, dict[str, tuple[str, UIARefIdentity]]] = {}
+        self._next_node_alias_by_surface_alias: dict[str, int] = {}
 
     def register_surface(self, surface_id: str) -> str:
         if surface_id in self._surface_alias_by_id:
@@ -71,10 +71,6 @@ class UIARefRegistry:
         if previous is not None:
             self._surface_id_by_alias[previous] = new_id
             self._surface_alias_by_id.pop(old_id, None)
-        for ref, element in list(self._element_by_ref.items()):
-            match = SHORT_UIA_REF_RE.fullmatch(ref)
-            if match and match.group("surface") == alias:
-                self._element_by_ref[ref] = deepcopy(element)
 
     def surface_for_ref(self, ref: str) -> str:
         match = SHORT_UIA_REF_RE.fullmatch(str(ref))
@@ -85,40 +81,83 @@ class UIARefRegistry:
             raise ServerError("invalid_ref", f"unknown UIA surface alias in reference {ref!r}")
         return surface
 
-    def _node_alias(self, surface_alias: str, node_id: str) -> str:
+    def _node_alias(self, surface_alias: str, node_id: str, identity: UIARefIdentity) -> str:
         aliases = self._node_alias_by_surface_alias.setdefault(surface_alias, {})
-        reverse = self._node_id_by_surface_alias.setdefault(surface_alias, {})
-        if node_id in aliases:
-            return aliases[node_id]
-        seed = int.from_bytes(hashlib.sha256(node_id.encode("utf-8")).digest()[:8], "big") % _SHORT_NODE_SPACE
-        for offset in range(_SHORT_NODE_SPACE):
-            value = (seed + offset) % _SHORT_NODE_SPACE
-            alias = _base36(value, 8)
-            owner = reverse.get(alias)
-            if owner is None or owner == node_id:
-                aliases[node_id] = alias
-                reverse[alias] = node_id
-                return alias
-        raise ServerError("resource_exhausted", "UIA short-ref node alias space is exhausted")
+        key = (node_id, identity)
+        if key in aliases:
+            return aliases[key]
+        next_alias = self._next_node_alias_by_surface_alias.get(surface_alias, 0)
+        if next_alias >= _SHORT_NODE_SPACE:
+            raise ServerError("resource_exhausted", "UIA short-ref node alias space is exhausted")
+        alias = _base36(next_alias, 3)
+        self._next_node_alias_by_surface_alias[surface_alias] = next_alias + 1
+        aliases[key] = alias
+        self._node_identity_by_surface_alias.setdefault(surface_alias, {})[alias] = key
+        return alias
 
-    def ref_for(self, surface_id: str, node_id: str, element: Element) -> str:
+    def ref_for(self, surface_id: str, node_id: str, element: Element, page: Page | None = None) -> str:
         surface_alias = self.register_surface(surface_id)
-        node_alias = self._node_alias(surface_alias, node_id)
+        identity = _uia_identity_for_element(page, element)
+        node_alias = self._node_alias(surface_alias, node_id, identity)
         ref = f"u{surface_alias}:{node_alias}"
-        self._element_by_ref[ref] = deepcopy(element)
         return ref
 
-    def resolve(self, ref: str) -> tuple[str, str, Element | None]:
+    def resolve(self, ref: str) -> tuple[str, str, UIARefIdentity | None]:
         match = SHORT_UIA_REF_RE.fullmatch(str(ref))
         if match is None:
             raise ServerError("invalid_ref", f"malformed UIA short reference {ref!r}")
         surface_id = self._surface_id_by_alias.get(match.group("surface"))
         if surface_id is None:
             raise ServerError("invalid_ref", f"unknown UIA surface alias in reference {ref!r}")
-        node_id = self._node_id_by_surface_alias.get(match.group("surface"), {}).get(match.group("node"))
-        if node_id is None:
+        identity_entry = self._node_identity_by_surface_alias.get(match.group("surface"), {}).get(match.group("node"))
+        if identity_entry is None:
             raise ServerError("invalid_ref", f"unknown UIA node alias in reference {ref!r}")
-        return surface_id, node_id, deepcopy(self._element_by_ref.get(ref))
+        node_id, identity = identity_entry
+        return surface_id, node_id, identity
+
+
+def _uia_identity_for_element(page: Page | None, element: Element) -> UIARefIdentity:
+    metadata = identity_metadata(page, element)
+    row = metadata.get("row")
+    row_identity = None
+    if isinstance(row, dict):
+        row_identity = tuple(row.get(key) for key in ("collection", "collection_label", "row_key", "row_text", "row"))
+    return (
+        element.role, element.text, element.context, element.href, element.tag, element.group, row_identity,
+    )
+
+
+def uia_identity_metadata(identity: UIARefIdentity) -> dict[str, Any]:
+    role, label, context, href, tag, group, row_identity = identity
+    metadata: dict[str, Any] = {
+        "role": role, "label": label, "context": context, "href": href, "tag": tag, "group": group,
+    }
+    if row_identity is not None:
+        metadata["row"] = dict(zip(("collection", "collection_label", "row_key", "row_text", "row"), row_identity))
+    return metadata
+
+
+def element_from_uia_identity(node_id: str, identity: UIARefIdentity) -> Element:
+    role, label, context, href, tag, group, _row_identity = identity
+    return Element(id=-1, node_id=node_id, role=role, text=label, context=context, href=href, tag=tag, group=group, source="uia")
+
+
+def uia_identity_matches(identity: UIARefIdentity, page: Page | None, element: Element) -> bool:
+    """Check stable control identity and row membership for a revision-free UIA alias."""
+    stale = element_from_uia_identity(element.node_id, identity)
+    if not same_element_identity(stale, element):
+        return False
+    saved_row = uia_identity_metadata(identity).get("row")
+    current_row = identity_metadata(page, element).get("row")
+    if saved_row is None or current_row is None:
+        return saved_row is current_row
+    if saved_row.get("collection_label") != current_row.get("collection_label"):
+        return False
+    if saved_row.get("row_key") or current_row.get("row_key"):
+        return saved_row.get("row_key") == current_row.get("row_key")
+    if saved_row.get("row_text") or current_row.get("row_text"):
+        return saved_row.get("row_text") == current_row.get("row_text")
+    return saved_row.get("row") == current_row.get("row")
 
 
 def compress_ref(ref: str) -> str:
@@ -213,7 +252,7 @@ def ref_for_element(state: SurfaceState, element: Element | None) -> str:
         registry = state.uia_ref_registry
         if registry is None:
             registry = state.uia_ref_registry = UIARefRegistry()
-        return registry.ref_for(state.id, element.node_id, element)
+        return registry.ref_for(state.id, element.node_id, element, state.page)
     return ref
 
 
@@ -488,16 +527,17 @@ def _stale_rebind_candidates(
 def _raise_stale_rebind_error(
     state: SurfaceState,
     stale: Element,
-    ref_revision: int,
+    ref_revision: int | None,
     candidates: list[Element],
     ranked: list[tuple[float, Element]],
     payloads: list[dict[str, Any]],
     recovery: Callable[[Element | None], dict[str, Any]],
 ) -> None:
+    status = "ambiguous" if candidates or ranked else "gone"
     detail = (
-        f"reference revision {ref_revision} is stale and its original target is ambiguous"
-        if candidates or ranked else
-        f"reference revision {ref_revision} is stale and its original target is gone"
+        f"the short reference identity is {status}"
+        if ref_revision is None else
+        f"reference revision {ref_revision} is stale and its original target is {status}"
     )
     raise ServerError(
         "stale_revision",
@@ -543,20 +583,22 @@ def validate_ref(
     group. Zero matches means gone; multiple matches means ambiguous. Both cases fail with fresh candidate refs.
     """
     short_ref = SHORT_UIA_REF_RE.fullmatch(str(ref)) is not None
+    short_identity: UIARefIdentity | None = None
     if short_ref:
         registry = state.uia_ref_registry
         if state.adapter != "uia" or registry is None:
             raise ServerError("invalid_ref", f"UIA short reference {ref!r} cannot be resolved on this surface")
-        ref_surface, node, stale = registry.resolve(str(ref))
+        ref_surface, node, short_identity = registry.resolve(str(ref))
         if ref_surface != state.id:
             raise ServerError("wrong_surface", f"reference {ref!r} belongs to {ref_surface}, not {state.id}")
         ref = str(ref)
         ref_revision = state.revision
         current_ref = make_ref(state.id, state.revision, node)
         element = state.refs.get(current_ref)
-        if element is not None:
+        if element is not None and short_identity is not None and uia_identity_matches(short_identity, state.page, element):
             resolution = _validate_resolution(state, adapter, node, element, recovery)
             return element, resolution, node
+        stale = element_from_uia_identity(node, short_identity) if short_identity is not None else None
     else:
         ref = expand_ref(ref, state.id)
         _surface, ref_revision, node = parse_ref(ref, state)
@@ -580,7 +622,11 @@ def validate_ref(
             recovery_data = dict(recovery_data or {})
             recovery_data["next_call"] = {"tool": "snapshot", "arguments": {"surface": state.id}}
         raise ServerError("stale_ref", detail, recovery_data)
-    metadata = state.ref_identities.get(ref) or identity_metadata(None, stale)
+    metadata = (
+        uia_identity_metadata(short_identity)
+        if short_ref and short_identity is not None
+        else state.ref_identities.get(ref) or identity_metadata(None, stale)
+    )
     if strict:
         # Batch steps must never rebind to a lookalike: exactly one identity match at the original node id,
         # with stable row membership when the control belongs to a collection row.
@@ -648,6 +694,14 @@ def validate_ref(
     else:
         try:
             candidates, fuzzy, ranked, candidate_payloads = _stale_rebind_candidates(state, adapter, stale, metadata)
+            if short_ref and short_identity is not None:
+                candidates = [
+                    candidate for candidate in candidates
+                    if uia_identity_matches(short_identity, state.page, candidate)
+                ]
+                if len(candidates) == 1:
+                    fuzzy, ranked = None, []
+                    candidate_payloads = _candidate_payloads(state, candidates, getattr(adapter, "capabilities", None))
         except ServerError as exc:
             if not short_ref:
                 raise
@@ -656,7 +710,9 @@ def validate_ref(
             raise ServerError("stale_ref", exc.detail, recovery_data) from exc
     if len(candidates) != 1:
         try:
-            _raise_stale_rebind_error(state, stale, ref_revision, candidates, ranked, candidate_payloads, recovery)
+            _raise_stale_rebind_error(
+                state, stale, None if short_ref else ref_revision, candidates, ranked, candidate_payloads, recovery,
+            )
         except ServerError as exc:
             if not short_ref:
                 raise

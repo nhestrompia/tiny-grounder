@@ -152,7 +152,7 @@ def test_new_window_receipt_filters_other_process_and_includes_button_refs():
     ]
     opened = core.windows_opened_since({"uia-parent"}, parent_surface="uia-parent")
     assert len(opened) == 1 and opened[0]["title"] == "Confirm"
-    assert re.fullmatch(r"u[0-9a-z]{2}:[0-9a-z]{8}", opened[0]["buttons"][0]["ref"])
+    assert re.fullmatch(r"u[0-9a-z]{2}:[0-9a-z]{3}", opened[0]["buttons"][0]["ref"])
     assert {key: value for key, value in opened[0]["buttons"][0].items() if key != "ref"} == {
         "role": "button", "label": "End task",
     }

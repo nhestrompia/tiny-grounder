@@ -123,6 +123,18 @@ def observe_ref(core: GrounderCore, surface: str, node: str) -> str:
     return f"{surface}:r{out['revision']}:{node}"
 
 
+def assert_same_uia_target(core: GrounderCore, actual_ref: str, expected_ref: str, surface: str = "s-1") -> None:
+    from grounder_tool.server.refs import expand_ref, uia_identity_matches
+
+    state = core.states[surface]
+    actual_surface, _node, identity = core._uia_ref_registry.resolve(actual_ref)
+    expected = expand_ref(expected_ref, surface)
+    expected_element = state.refs.get(expected) or state.ref_history.get(expected)
+    assert actual_surface == surface
+    assert expected_element is not None
+    assert identity is not None and uia_identity_matches(identity, state.page, expected_element)
+
+
 def test_uia_batch_receipt_reads_back_last_explicit_target():
     page = make_page([Element(0, "textbox", "Value", node_id="n1", value="before", source="uia")])
     adapter = BatchDesktopAdapter({"s-1": page})
@@ -370,12 +382,15 @@ def test_uia_next_calls_fit_registered_v2_tool_schemas():
         click_receipt = core.act({"op": "click", "ref": ref})
         assert click_receipt["data"]["next_call"]["tool"] == "act"
         assert set(click_receipt["data"]["next_call"]["arguments"]) == {"action"}
+        assert_same_uia_target(core, click_receipt["data"]["next_call"]["arguments"]["action"]["ref"], ref)
 
         combo_hint = {"tool": "act", "arguments": {"action": {"op": "read_text", "ref": ref}}}
         adapter.dispatch = lambda *_args, **_kwargs: {"next_call": combo_hint}
         ref = observe_ref(core, "s-1", "n1")
         combo_receipt = core.act({"op": "key", "chord": "ENTER"})
-        assert combo_receipt["data"]["next_call"] == combo_hint
+        combo_action = combo_receipt["data"]["next_call"]["arguments"]["action"]
+        assert combo_action["op"] == "read_text"
+        assert_same_uia_target(core, combo_action["ref"], ref)
 
         from grounder_tool.server.adapter import AdapterError
         stale_snapshot = core._call(
@@ -421,12 +436,10 @@ def test_clicking_collapsed_uia_tree_node_offers_expand_action():
         ref = observe_ref(core, "s-1", "n1")
         out = core.act({"op": "click", "ref": ref})
         assert "error" not in out, out
-        assert out["data"]["next_call"] == {
-            "tool": "act",
-            "arguments": {
-                "action": {"op": "expand", "ref": ref, "expanded": True},
-            },
-        }
+        action = out["data"]["next_call"]["arguments"]["action"]
+        assert out["data"]["next_call"]["tool"] == "act"
+        assert {key: value for key, value in action.items() if key != "ref"} == {"op": "expand", "expanded": True}
+        assert_same_uia_target(core, action["ref"], ref)
     finally:
         core.close()
 
@@ -440,7 +453,9 @@ def test_clicking_unselected_uia_row_offers_select_action():
         ref = observe_ref(core, "s-1", "n1")
         out = core.act({"op": "click", "ref": ref})
         assert "error" not in out, out
-        assert out["data"]["next_call"]["arguments"]["action"] == {"op": "select", "ref": ref}
+        action = out["data"]["next_call"]["arguments"]["action"]
+        assert action["op"] == "select"
+        assert_same_uia_target(core, action["ref"], ref)
     finally:
         core.close()
 

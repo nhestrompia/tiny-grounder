@@ -10,7 +10,15 @@ from grounder.records import Collection, Element, Page
 from grounder_tool.server.control_ops import semantic_operations
 from grounder_tool.server.uia_serialization import compact_uia_control, default_operations_for_control
 from grounder_tool.server.desktop_file_panel import file_panel_next_call, save_panel_rename_state
-from grounder_tool.server.refs import SurfaceState, identity_candidates, ref_for_element
+from grounder_tool.server.refs import (
+    SHORT_UIA_REF_RE,
+    SurfaceState,
+    element_from_uia_identity,
+    identity_candidates,
+    ref_for_element,
+    uia_identity_matches,
+    uia_identity_metadata,
+)
 from grounder_tool.server.semantic import canonical_label
 
 
@@ -579,12 +587,17 @@ def uia_committed_lines(state: SurfaceState, page: Page | None, steps: list[dict
         ref = str(action.get("ref") or "")
         # Agents pass the full canonical ref as displayed; ref_history is keyed by the canonical
         # surface-prefixed form. Normalize bare forms before lookup so both resolve.
-        if ref and not ref.startswith(f"{state.id}:"):
+        short_identity = None
+        if SHORT_UIA_REF_RE.fullmatch(ref) and state.uia_ref_registry is not None:
+            ref_surface, _node, short_identity = state.uia_ref_registry.resolve(ref)
+            if ref_surface != state.id:
+                short_identity = None
+        elif ref and not ref.startswith(f"{state.id}:"):
             ref = f"{state.id}:{ref}"
         element = _fresh_identity_element(state, page, "", ref) if ref else None
         label = str(getattr(element, "text", "") or "").strip() if element is not None else ""
         if not label:
-            old = state.ref_history.get(ref) if ref else None
+            old = element_from_uia_identity("", short_identity) if short_identity is not None else state.ref_history.get(ref) if ref else None
             label = str(getattr(old, "text", "") or getattr(old, "label", "") or "").strip() if old is not None else ""
         name = f' "{label}"' if label else ""
         if op == "set_checked":
@@ -625,6 +638,16 @@ def _element_by_node(page: Page) -> dict[str, Element]:
 
 def _fresh_identity_element(state: SurfaceState, page: Page, node_id: str, old_ref: str) -> Element | None:
     """Resolve an old ref's logical target in the new page, never just the same positional AX index."""
+    if SHORT_UIA_REF_RE.fullmatch(old_ref) and state.uia_ref_registry is not None:
+        ref_surface, _short_node, identity = state.uia_ref_registry.resolve(old_ref)
+        if ref_surface != state.id or identity is None:
+            return None
+        matches = [
+            element for element in page.elements
+            if uia_identity_matches(identity, page, element)
+        ]
+        unique = {element.node_id: element for element in matches}
+        return next(iter(unique.values())) if len(unique) == 1 else None
     old = state.ref_history.get(old_ref)
     if old is not None:
         matches = identity_candidates(page, old)
