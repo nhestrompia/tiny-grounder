@@ -310,6 +310,44 @@ def test_recycled_positional_node_alias_does_not_target_a_different_row():
     assert metadata["identity_match"] == "exact_role_label_context"
 
 
+def test_row_non_key_cell_change_keeps_short_ref_and_resolves_current_control():
+    state = state_with_registry()
+    control = Element(0, "button", "Open", context="Files", node_id="uia-hfile-1", source="uia")
+    before = Collection(
+        "files", "table", label="Files",
+        rows=[Row("stable-file", cells=[Cell("name", "Report"), Cell("size", "1 KB")], actions=[0])],
+    )
+    commit_page(state, page(control, collections=[before]))
+    ref = ref_for_element(state, control)
+
+    changed_control = Element(0, "button", "Open", context="Files", node_id="uia-hfile-1", source="uia")
+    after = Collection(
+        "files", "table", label="Files",
+        rows=[Row("stable-file", cells=[Cell("name", "Report"), Cell("size", "2 KB")], actions=[0])],
+    )
+    commit_page(state, page(changed_control, collections=[after]))
+
+    assert ref_for_element(state, changed_control) == ref
+    resolved, _metadata, node = validate_ref(state, Adapter(), ref, lambda _stale: {})
+    assert resolved is changed_control
+    assert node == changed_control.node_id
+
+
+def test_textbox_value_change_keeps_short_ref_when_value_is_accessible_name():
+    state = state_with_registry()
+    before = Element(0, "textbox", "old value", context="File name", node_id="uia-hedit-1", source="uia")
+    commit_page(state, page(before))
+    ref = ref_for_element(state, before)
+
+    after = Element(0, "textbox", "new value", context="File name", node_id="uia-hedit-1", source="uia")
+    commit_page(state, page(after))
+
+    assert ref_for_element(state, after) == ref
+    resolved, _metadata, node = validate_ref(state, Adapter(), ref, lambda _stale: {})
+    assert resolved is after
+    assert node == after.node_id
+
+
 def test_web_and_ax_refs_are_unchanged_by_uia_normalizer():
     value = {"ref": "web-1:r3:n1", "nested": {"ref": "ax-1:r3:n2"}}
     raw = json.dumps(value, separators=(",", ":"))

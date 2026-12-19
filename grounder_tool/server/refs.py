@@ -42,7 +42,7 @@ class UIARefRegistry:
         self._surface_alias_by_id: dict[str, str] = {}
         self._surface_id_by_alias: dict[str, str] = {}
         self._next_surface_alias = 0
-        self._node_alias_by_surface_alias: dict[str, dict[tuple[str, UIARefIdentity], str]] = {}
+        self._node_alias_by_surface_alias: dict[str, dict[tuple[str, tuple[Any, ...]], str]] = {}
         self._node_identity_by_surface_alias: dict[str, dict[str, tuple[str, UIARefIdentity]]] = {}
         self._next_node_alias_by_surface_alias: dict[str, int] = {}
 
@@ -83,7 +83,7 @@ class UIARefRegistry:
 
     def _node_alias(self, surface_alias: str, node_id: str, identity: UIARefIdentity) -> str:
         aliases = self._node_alias_by_surface_alias.setdefault(surface_alias, {})
-        key = (node_id, identity)
+        key = (node_id, _stable_uia_identity(identity))
         if key in aliases:
             return aliases[key]
         next_alias = self._next_node_alias_by_surface_alias.get(surface_alias, 0)
@@ -92,7 +92,7 @@ class UIARefRegistry:
         alias = _base36(next_alias, 3)
         self._next_node_alias_by_surface_alias[surface_alias] = next_alias + 1
         aliases[key] = alias
-        self._node_identity_by_surface_alias.setdefault(surface_alias, {})[alias] = key
+        self._node_identity_by_surface_alias.setdefault(surface_alias, {})[alias] = (node_id, identity)
         return alias
 
     def ref_for(self, surface_id: str, node_id: str, element: Element, page: Page | None = None) -> str:
@@ -127,6 +127,22 @@ def _uia_identity_for_element(page: Page | None, element: Element) -> UIARefIden
     )
 
 
+def _stable_uia_identity(identity: UIARefIdentity) -> tuple[Any, ...]:
+    role, label, context, _href, _tag, _group, row_identity = identity
+    # Value-bearing controls often expose their current contents as their accessible name.
+    # Keep one alias as that value changes; identity matching still checks their other fields.
+    if str(role).casefold() in VALUE_VISIBLE_ROLES:
+        label = ""
+    row = uia_identity_metadata(identity).get("row")
+    return (
+        role,
+        label,
+        context,
+        row.get("collection_label") if row else None,
+        row.get("row_key") if row else None,
+    )
+
+
 def uia_identity_metadata(identity: UIARefIdentity) -> dict[str, Any]:
     role, label, context, href, tag, group, row_identity = identity
     metadata: dict[str, Any] = {
@@ -154,10 +170,18 @@ def uia_identity_matches(identity: UIARefIdentity, page: Page | None, element: E
     if saved_row.get("collection_label") != current_row.get("collection_label"):
         return False
     if saved_row.get("row_key") or current_row.get("row_key"):
-        return saved_row.get("row_key") == current_row.get("row_key")
-    if saved_row.get("row_text") or current_row.get("row_text"):
+        return bool(saved_row.get("row_key")) and saved_row.get("row_key") == current_row.get("row_key")
+    # Without a row key, label and collection identity normally suffice. Row text only
+    # breaks ties when multiple same-label controls are present in that collection.
+    peers = [
+        candidate for candidate in (page.elements if page is not None else [])
+        if same_element_identity(stale, candidate)
+        and (candidate_row := identity_metadata(page, candidate).get("row")) is not None
+        and candidate_row.get("collection_label") == current_row.get("collection_label")
+    ]
+    if len(peers) > 1 and (saved_row.get("row_text") or current_row.get("row_text")):
         return saved_row.get("row_text") == current_row.get("row_text")
-    return saved_row.get("row") == current_row.get("row")
+    return True
 
 
 def compress_ref(ref: str) -> str:
