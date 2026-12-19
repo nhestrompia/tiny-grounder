@@ -1,0 +1,211 @@
+RUN A-ef91b75/v2-7zip-extract-nested x2 source=ef91b7500cde841bf276de6131ffe14684109a25
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-7zip-extract-nested#0 wall=42.7s calls=19 checker=extracted files matched
+[2/2] PASS tiny-grounder/v2-7zip-extract-nested#1 wall=52.4s calls=38 checker=extracted files matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/A-ef91b75/results.jsonl
+RUN B-addc845/v2-7zip-extract-nested x2 source=addc84564a1bd37d0f29ce55b5fefe0a8ebcc68e
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-7zip-extract-nested#0 wall=41.5s calls=15 checker=extracted files matched
+[2/2] PASS tiny-grounder/v2-7zip-extract-nested#1 wall=52.5s calls=25 checker=extracted files matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/B-addc845/results.jsonl
+RUN B-addc845/v2-explorer-copy-create-two x2 source=addc84564a1bd37d0f29ce55b5fefe0a8ebcc68e
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-explorer-copy-create-two#0 wall=27.6s calls=9 checker=files present
+[2/2] PASS tiny-grounder/v2-explorer-copy-create-two#1 wall=28.0s calls=8 checker=files present
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/B-addc845/results.jsonl
+RUN A-ef91b75/v2-explorer-copy-create-two x2 source=ef91b7500cde841bf276de6131ffe14684109a25
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-explorer-copy-create-two#0 wall=23.7s calls=6 checker=files present
+[2/2] PASS tiny-grounder/v2-explorer-copy-create-two#1 wall=26.1s calls=6 checker=files present
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/A-ef91b75/results.jsonl
+RUN A-ef91b75/v2-explorer-deep-rename x2 source=ef91b7500cde841bf276de6131ffe14684109a25
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-explorer-deep-rename#0 wall=10.9s calls=6 checker=file renamed
+[2/2] PASS tiny-grounder/v2-explorer-deep-rename#1 wall=12.0s calls=6 checker=file renamed
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/A-ef91b75/results.jsonl
+RUN B-addc845/v2-explorer-deep-rename x2 source=addc84564a1bd37d0f29ce55b5fefe0a8ebcc68e
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-explorer-deep-rename#0 wall=8.0s calls=3 checker=file renamed
+[2/2] PASS tiny-grounder/v2-explorer-deep-rename#1 wall=12.7s calls=6 checker=file renamed
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/B-addc845/results.jsonl
+RUN B-addc845/v2-count-write-note x2 source=addc84564a1bd37d0f29ce55b5fefe0a8ebcc68e
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-count-write-note#0 wall=15.5s calls=8 checker=file content matched
+[2/2] PASS tiny-grounder/v2-count-write-note#1 wall=17.5s calls=9 checker=file content matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/B-addc845/results.jsonl
+RUN A-ef91b75/v2-count-write-note x2 source=ef91b7500cde841bf276de6131ffe14684109a25
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-count-write-note#0 wall=17.4s calls=9 checker=file content matched
+[2/2] PASS tiny-grounder/v2-count-write-note#1 wall=16.9s calls=10 checker=file content matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/A-ef91b75/results.jsonl
+RUN A-ef91b75/dev-regedit-create-dword x2 source=ef91b7500cde841bf276de6131ffe14684109a25
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/dev-regedit-create-dword#0 wall=56.0s calls=49 checker=registry value matched
+[2/2] PASS tiny-grounder/dev-regedit-create-dword#1 wall=69.9s calls=43 checker=registry value matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/A-ef91b75/results.jsonl
+RUN B-addc845/dev-regedit-create-dword x2 source=addc84564a1bd37d0f29ce55b5fefe0a8ebcc68e
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] FAIL tiny-grounder/dev-regedit-create-dword#0 wall=72.1s calls=52 checker=registry value mismatch
+[2/2] FAIL tiny-grounder/dev-regedit-create-dword#1 wall=71.7s calls=52 checker=registry value missing: [WinError 2] The system cannot find the file specified
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/B-addc845/results.jsonl
+RUN B-addc845/v2-paint-resize-canvas x2 source=addc84564a1bd37d0f29ce55b5fefe0a8ebcc68e
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-paint-resize-canvas#0 wall=40.5s calls=18 checker=dimensions matched
+[2/2] PASS tiny-grounder/v2-paint-resize-canvas#1 wall=36.1s calls=22 checker=dimensions matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/B-addc845/results.jsonl
+RUN A-ef91b75/v2-paint-resize-canvas x2 source=ef91b7500cde841bf276de6131ffe14684109a25
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-paint-resize-canvas#0 wall=35.6s calls=22 checker=dimensions matched
+[2/2] PASS tiny-grounder/v2-paint-resize-canvas#1 wall=36.0s calls=22 checker=dimensions matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/A-ef91b75/results.jsonl
+RUN A-ef91b75/v2-notepad-merge-lines x2 source=ef91b7500cde841bf276de6131ffe14684109a25
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-notepad-merge-lines#0 wall=107.8s calls=51 checker=file content matched
+[2/2] PASS tiny-grounder/v2-notepad-merge-lines#1 wall=32.9s calls=21 checker=file content matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/A-ef91b75/results.jsonl
+RUN B-addc845/v2-notepad-merge-lines x2 source=addc84564a1bd37d0f29ce55b5fefe0a8ebcc68e
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-notepad-merge-lines#0 wall=28.4s calls=17 checker=file content matched
+[2/2] PASS tiny-grounder/v2-notepad-merge-lines#1 wall=31.6s calls=15 checker=file content matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/B-addc845/results.jsonl
+RUN B-addc845/dev-services-status-report x2 source=addc84564a1bd37d0f29ce55b5fefe0a8ebcc68e
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/dev-services-status-report#0 wall=10.0s calls=5 checker=answer matched
+[2/2] PASS tiny-grounder/dev-services-status-report#1 wall=20.3s calls=10 checker=answer matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/B-addc845/results.jsonl
+RUN A-ef91b75/dev-services-status-report x2 source=ef91b7500cde841bf276de6131ffe14684109a25
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/dev-services-status-report#0 wall=12.1s calls=6 checker=answer matched
+[2/2] PASS tiny-grounder/dev-services-status-report#1 wall=20.9s calls=11 checker=answer matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/A-ef91b75/results.jsonl
+RUN A-ef91b75/v2-explorer-move-three x2 source=ef91b7500cde841bf276de6131ffe14684109a25
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-explorer-move-three#0 wall=24.4s calls=7 checker=files present
+[2/2] PASS tiny-grounder/v2-explorer-move-three#1 wall=18.9s calls=4 checker=files present
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/A-ef91b75/results.jsonl
+RUN B-addc845/v2-explorer-move-three x2 source=addc84564a1bd37d0f29ce55b5fefe0a8ebcc68e
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-explorer-move-three#0 wall=22.9s calls=6 checker=files present
+[2/2] PASS tiny-grounder/v2-explorer-move-three#1 wall=28.6s calls=10 checker=files present
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/B-addc845/results.jsonl
+RUN B-addc845/dev-vlc-playlist-tree x2 source=addc84564a1bd37d0f29ce55b5fefe0a8ebcc68e
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/dev-vlc-playlist-tree#0 wall=22.3s calls=16 checker=VLC settings matched
+[2/2] PASS tiny-grounder/dev-vlc-playlist-tree#1 wall=24.7s calls=16 checker=VLC settings matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/B-addc845/results.jsonl
+RUN A-ef91b75/dev-vlc-playlist-tree x2 source=ef91b7500cde841bf276de6131ffe14684109a25
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/dev-vlc-playlist-tree#0 wall=22.5s calls=15 checker=VLC settings matched
+[2/2] PASS tiny-grounder/dev-vlc-playlist-tree#1 wall=21.3s calls=13 checker=VLC settings matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/A-ef91b75/results.jsonl
+RUN A-ef91b75/v2-vlc-two-prefs x2 source=ef91b7500cde841bf276de6131ffe14684109a25
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-vlc-two-prefs#0 wall=31.7s calls=18 checker=VLC settings matched
+[2/2] PASS tiny-grounder/v2-vlc-two-prefs#1 wall=42.1s calls=24 checker=VLC settings matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/A-ef91b75/results.jsonl
+RUN B-addc845/v2-vlc-two-prefs x2 source=addc84564a1bd37d0f29ce55b5fefe0a8ebcc68e
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-vlc-two-prefs#0 wall=29.0s calls=17 checker=VLC settings matched
+[2/2] PASS tiny-grounder/v2-vlc-two-prefs#1 wall=57.0s calls=37 checker=VLC settings matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/B-addc845/results.jsonl
+RUN B-addc845/v2-notepad-saveas-nested x2 source=addc84564a1bd37d0f29ce55b5fefe0a8ebcc68e
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-notepad-saveas-nested#0 wall=21.5s calls=12 checker=file content matched
+[2/2] PASS tiny-grounder/v2-notepad-saveas-nested#1 wall=25.6s calls=12 checker=file content matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/B-addc845/results.jsonl
+RUN A-ef91b75/v2-notepad-saveas-nested x2 source=ef91b7500cde841bf276de6131ffe14684109a25
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-notepad-saveas-nested#0 wall=25.7s calls=16 checker=file content matched
+[2/2] PASS tiny-grounder/v2-notepad-saveas-nested#1 wall=23.4s calls=12 checker=file content matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/A-ef91b75/results.jsonl
+RUN A-ef91b75/v2-regedit-create-value x2 source=ef91b7500cde841bf276de6131ffe14684109a25
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] FAIL tiny-grounder/v2-regedit-create-value#0 wall=78.6s calls=53 checker=registry value mismatch
+[2/2] FAIL tiny-grounder/v2-regedit-create-value#1 wall=77.3s calls=52 checker=registry value mismatch
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/A-ef91b75/results.jsonl
+RUN B-addc845/v2-regedit-create-value x2 source=addc84564a1bd37d0f29ce55b5fefe0a8ebcc68e
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] FAIL tiny-grounder/v2-regedit-create-value#0 wall=70.7s calls=53 checker=registry value missing: [WinError 2] The system cannot find the file specified
+[2/2] PASS tiny-grounder/v2-regedit-create-value#1 wall=68.9s calls=47 checker=registry value matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/B-addc845/results.jsonl
+RUN B-addc845/dev-services-startup-type x2 source=addc84564a1bd37d0f29ce55b5fefe0a8ebcc68e
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/dev-services-startup-type#0 wall=21.9s calls=11 checker=answer matched
+[2/2] PASS tiny-grounder/dev-services-startup-type#1 wall=30.7s calls=17 checker=answer matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/B-addc845/results.jsonl
+RUN A-ef91b75/dev-services-startup-type x2 source=ef91b7500cde841bf276de6131ffe14684109a25
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/dev-services-startup-type#0 wall=30.8s calls=15 checker=answer matched
+[2/2] PASS tiny-grounder/dev-services-startup-type#1 wall=28.6s calls=14 checker=answer matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/A-ef91b75/results.jsonl
+RUN A-ef91b75/v2-eventviewer-event-id x2 source=ef91b7500cde841bf276de6131ffe14684109a25
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-eventviewer-event-id#0 wall=31.6s calls=11 checker=answer matched
+[2/2] PASS tiny-grounder/v2-eventviewer-event-id#1 wall=19.9s calls=13 checker=answer matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/A-ef91b75/results.jsonl
+RUN B-addc845/v2-eventviewer-event-id x2 source=addc84564a1bd37d0f29ce55b5fefe0a8ebcc68e
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-eventviewer-event-id#0 wall=36.4s calls=14 checker=answer matched
+[2/2] PASS tiny-grounder/v2-eventviewer-event-id#1 wall=43.6s calls=23 checker=answer matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/B-addc845/results.jsonl
+RUN B-addc845/v2-taskmgr-end-worker x2 source=addc84564a1bd37d0f29ce55b5fefe0a8ebcc68e
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-taskmgr-end-worker#0 wall=31.1s calls=26 checker=process ended
+[2/2] PASS tiny-grounder/v2-taskmgr-end-worker#1 wall=30.3s calls=20 checker=process ended
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/B-addc845/results.jsonl
+RUN A-ef91b75/v2-taskmgr-end-worker x2 source=ef91b7500cde841bf276de6131ffe14684109a25
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-taskmgr-end-worker#0 wall=24.1s calls=14 checker=process ended
+[2/2] PASS tiny-grounder/v2-taskmgr-end-worker#1 wall=50.9s calls=28 checker=process ended
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/A-ef91b75/results.jsonl
+RUN A-ef91b75/v2-explorer-count-txt x2 source=ef91b7500cde841bf276de6131ffe14684109a25
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-explorer-count-txt#0 wall=7.4s calls=3 checker=answer matched
+[2/2] PASS tiny-grounder/v2-explorer-count-txt#1 wall=8.0s calls=4 checker=answer matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/A-ef91b75/results.jsonl
+RUN B-addc845/v2-explorer-count-txt x2 source=addc84564a1bd37d0f29ce55b5fefe0a8ebcc68e
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-explorer-count-txt#0 wall=9.6s calls=4 checker=answer matched
+[2/2] PASS tiny-grounder/v2-explorer-count-txt#1 wall=8.4s calls=4 checker=answer matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/B-addc845/results.jsonl
+RUN B-addc845/v2-calc-to-notepad x2 source=addc84564a1bd37d0f29ce55b5fefe0a8ebcc68e
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-calc-to-notepad#0 wall=33.3s calls=11 checker=file content matched
+[2/2] PASS tiny-grounder/v2-calc-to-notepad#1 wall=24.0s calls=12 checker=file content matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/B-addc845/results.jsonl
+RUN A-ef91b75/v2-calc-to-notepad x2 source=ef91b7500cde841bf276de6131ffe14684109a25
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-calc-to-notepad#0 wall=20.2s calls=9 checker=file content matched
+[2/2] PASS tiny-grounder/v2-calc-to-notepad#1 wall=29.7s calls=12 checker=file content matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/A-ef91b75/results.jsonl
+RUN A-ef91b75/v2-libreoffice-calc-sum x2 source=ef91b7500cde841bf276de6131ffe14684109a25
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-libreoffice-calc-sum#0 wall=43.3s calls=26 checker=ODS content matched
+[2/2] PASS tiny-grounder/v2-libreoffice-calc-sum#1 wall=74.6s calls=41 checker=ODS content matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/A-ef91b75/results.jsonl
+RUN B-addc845/v2-libreoffice-calc-sum x2 source=addc84564a1bd37d0f29ce55b5fefe0a8ebcc68e
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-libreoffice-calc-sum#0 wall=61.4s calls=30 checker=ODS content matched
+[2/2] PASS tiny-grounder/v2-libreoffice-calc-sum#1 wall=117.0s calls=58 checker=ODS content matched
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/B-addc845/results.jsonl
+RUN B-addc845/v2-explorer-copy-two x2 source=addc84564a1bd37d0f29ce55b5fefe0a8ebcc68e
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-explorer-copy-two#0 wall=13.0s calls=4 checker=files present
+[2/2] PASS tiny-grounder/v2-explorer-copy-two#1 wall=12.9s calls=5 checker=files present
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/B-addc845/results.jsonl
+RUN A-ef91b75/v2-explorer-copy-two x2 source=ef91b7500cde841bf276de6131ffe14684109a25
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-explorer-copy-two#0 wall=12.8s calls=9 checker=files present
+[2/2] PASS tiny-grounder/v2-explorer-copy-two#1 wall=12.9s calls=5 checker=files present
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/A-ef91b75/results.jsonl
+RUN A-ef91b75/v2-notepad-code-rename x2 source=ef91b7500cde841bf276de6131ffe14684109a25
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-notepad-code-rename#0 wall=11.7s calls=6 checker=file renamed
+[2/2] PASS tiny-grounder/v2-notepad-code-rename#1 wall=10.4s calls=6 checker=file renamed
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/A-ef91b75/results.jsonl
+RUN B-addc845/v2-notepad-code-rename x2 source=addc84564a1bd37d0f29ce55b5fefe0a8ebcc68e
+Windows app benchmark: 2 attempt(s), 1 task(s), arms tiny-grounder
+[1/2] PASS tiny-grounder/v2-notepad-code-rename#0 wall=10.1s calls=6 checker=file renamed
+[2/2] PASS tiny-grounder/v2-notepad-code-rename#1 wall=10.2s calls=5 checker=file renamed
+wrote /Users/nhestrompia/Projects/tiny-grounder/runs/windows/ab-r59/B-addc845/results.jsonl
+A/B schedule complete
