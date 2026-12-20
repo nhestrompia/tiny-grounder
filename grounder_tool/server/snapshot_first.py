@@ -50,6 +50,7 @@ from grounder_tool.server.uia_serialization import compact_uia_act_receipt, comp
 # Compact default projection for Windows UIA; see SnapshotOperationsMixin.snapshot. The budget is a
 # cap, not a target: sparse windows stay small while dense windows avoid losing controls too early.
 DEFAULT_UIA_SNAPSHOT_BUDGET = 1000
+DEFAULT_DESKTOP_SNAPSHOT_BUDGET = 2400
 from grounder_tool.server.sql_collection import resolve_sql_collection
 from grounder_tool.server.sql_translate import needs_sql_translation, translate_plan_to_sql
 from grounder_tool.server.static_population import DEFAULT_POPULATION_TIME_BUDGET_SECONDS
@@ -244,11 +245,16 @@ class SnapshotOperationsMixin:
             state = self._resolve_surface(surface, read_only=True, attach_frontmost=True)
             page = self._extract(state)
             adapter = self._adapter(state)
-            # UIA windows pack many actionable controls into one screen. Keep their default compact;
-            # callers that supply a budget (including 500) retain it exactly. Web and AX keep 500.
+            # UIA windows pack many actionable controls into one screen. AX keeps its pre-r67 desktop
+            # default; web keeps the shared default. Callers that supply a budget (including 500) win.
             effective_budget = budget
             if effective_budget is None:
-                effective_budget = DEFAULT_UIA_SNAPSHOT_BUDGET if state.adapter == "uia" else DEFAULT_SNAPSHOT_BUDGET
+                if state.adapter == "uia":
+                    effective_budget = DEFAULT_UIA_SNAPSHOT_BUDGET
+                elif isinstance(adapter, DesktopAdapter):
+                    effective_budget = DEFAULT_DESKTOP_SNAPSHOT_BUDGET
+                else:
+                    effective_budget = DEFAULT_SNAPSHOT_BUDGET
             data = snapshot_data(
                 state, page, text=text, root=root, budget=effective_budget, view_service=self.views,
                 capabilities=adapter.capabilities, redact=self.safety.redact,

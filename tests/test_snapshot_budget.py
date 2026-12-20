@@ -244,6 +244,45 @@ def test_no_query_attention_and_current_state_win_limited_budget():
     assert data.get("omitted", {})
 
 
+@pytest.mark.parametrize(
+    ("adapter_name", "page_factory", "expected_default"),
+    [("uia", uia_page, 1000), ("ax", ax_page, 2400)],
+    ids=["uia-default-changed", "ax-default-preserved"],
+)
+def test_desktop_snapshot_default_budget_is_adapter_specific_and_explicit_wins(adapter_name, page_factory, expected_default):
+    from grounder_tool.server.adapter import DesktopAdapter
+    from grounder_tool.server.core import GrounderCore
+
+    page = page_factory()
+
+    class FakeDesktop(DesktopAdapter):
+        name = adapter_name
+        capabilities = {"extract": True, "click": True}
+        capability_notes = {}
+
+        def surfaces(self):
+            return [{"id": "desktop-budget", "kind": "desktop.window", "title": page.title, "active": True}]
+
+        def snapshot(self, surface):
+            return page
+
+        def act(self, surface, action, node_id=None):
+            return {"ok": True}
+
+        def open_target(self, kind, target, disposition="current"):
+            return "desktop-budget"
+
+        def crop_bounds(self, surface, node_id):
+            return None
+
+    core = GrounderCore(FakeDesktop())
+    try:
+        assert core.snapshot("desktop-budget")["data"]["budget"]["requested"] == expected_default
+        assert core.snapshot("desktop-budget", budget=500)["data"]["budget"]["requested"] == 500
+    finally:
+        core.close()
+
+
 def test_row_tail_match_remains_visible_in_projected_snippet():
     filler = "filler " * 80
     row = Row(key="r1", cells=[Cell(column="a", text=filler), Cell(column="b", text=f"tail {EXACT}")])
@@ -494,7 +533,7 @@ def test_uia_extraction_marks_titlebar_descendants_chrome() -> None:
     assert by_text["Save"].chrome is False
 
 
-def test_desktop_snapshot_default_budget_is_larger_and_explicit_budget_wins() -> None:
+def test_uia_snapshot_default_budget_is_1000_and_explicit_budget_wins() -> None:
     from grounder_tool.server.adapter import DesktopAdapter
     from grounder_tool.server.core import GrounderCore
 
@@ -528,7 +567,7 @@ def test_desktop_snapshot_default_budget_is_larger_and_explicit_budget_wins() ->
             pass
 
     core = GrounderCore([FakeDesktop()])
-    assert core.snapshot("uia-1")["data"]["budget"]["requested"] == 2400
+    assert core.snapshot("uia-1")["data"]["budget"]["requested"] == 1000
     assert core.snapshot("uia-1", budget=300)["data"]["budget"]["requested"] == 300
 def test_desktop_snapshot_drops_overlapping_navigation_child_duplicates() -> None:
     backing = Element(

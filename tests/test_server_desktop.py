@@ -730,7 +730,7 @@ def test_snapshot_default_budget_is_uia_only_and_explicit_budget_wins():
     uia_core.close()
 
     ax_core, _adapter, surface, *_ = _cached_ax_core()
-    assert ax_core.snapshot(surface)["data"]["budget"]["requested"] == 500
+    assert ax_core.snapshot(surface)["data"]["budget"]["requested"] == 2400
     assert ax_core.snapshot(surface, budget=300)["data"]["budget"]["requested"] == 300
     ax_core.close()
 
