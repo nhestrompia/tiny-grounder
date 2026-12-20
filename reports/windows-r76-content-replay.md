@@ -9,7 +9,7 @@ For each arm, I selected valid N attempts with cost in that run's inclusive 35th
 | r74 N | $0.00404–$0.00631 | $0.00479 | 11,398 | 14 |
 | r75 N | $0.00487–$0.00701 | $0.00588 | 14,056 | 17 |
 
-Selected attempt IDs are printed by the replay script. The largest per-attempt receipt sections are:
+Selected attempt IDs, each attempt's per-tool character totals, and its five largest receipt sections are printed by the replay script. Aggregate section averages for the selected attempts are:
 
 | Section | r74 avg chars | r75 avg chars | Later-used refs (r74 / r75) |
 |---|---:|---:|---:|

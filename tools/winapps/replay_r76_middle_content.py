@@ -142,6 +142,30 @@ def main() -> None:
         for attempt in middle:
             result = attempt["result"]
             print(f"  {result['task_id']}#{result['repeat']}: ${float(result['cost_usd']):.5f}, {result.get('tool_calls')} calls, {result.get('tool_chars')} chars")
+            per_tool: Counter[str] = Counter()
+            per_section: Counter[str] = Counter()
+            for event in attempt["events"]:
+                if event["type"] != "tool_result":
+                    continue
+                for part in event["parts"]:
+                    per_tool[event["tool"]] += len(part)
+                    if part.startswith("{"):
+                        try:
+                            data = json.loads(part).get("data", {})
+                        except json.JSONDecodeError:
+                            continue
+                        if isinstance(data, dict):
+                            for field, value in data.items():
+                                per_section[f"{event['tool']}.{field}"] += len(
+                                    json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+                                )
+                    else:
+                        for section, size in _section_lengths(part).items():
+                            per_section[f"{event['tool']}.{section}"] += size
+            tools_text = ", ".join(f"{tool}={count}" for tool, count in per_tool.most_common())
+            sections_text = ", ".join(f"{name}={count}" for name, count in per_section.most_common(5))
+            print(f"    tools chars: {tools_text}")
+            print(f"    largest sections: {sections_text}")
         mid_savings = sorted(
             savings_by_attempt[f"{run}:{a['result'].get('task_id')}:{a['result'].get('repeat')}"]
             for a in selected[run]
