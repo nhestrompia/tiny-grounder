@@ -79,6 +79,8 @@ def main() -> None:
         a_snapshot_prefix_chars = 0
         a_snapshot_prefix_tokens = 0
         a_snapshot_full_chars = 0
+        a_snapshot_covered_prefix_chars = 0
+        a_snapshot_covered_full_chars = 0
         chars = 0
         calls = 0
         for attempt in attempts:
@@ -133,6 +135,7 @@ def main() -> None:
                 category, detail = _classify(act_data, newly_exposed_used, receipt_refs)
                 if category == "a" and next_call["tool"] == "snapshot":
                     a_snapshot_full_chars += len(snap_text)
+                    prefix_text = snap_text
                     if tiktoken is not None:
                         encoding = tiktoken.get_encoding("cl100k_base")
                         prefix_tokens = encoding.encode(snap_text)[:400]
@@ -140,16 +143,13 @@ def main() -> None:
                         a_snapshot_prefix_chars += len(prefix_text)
                         a_snapshot_prefix_tokens += len(prefix_tokens)
                     a_snapshot_refs += len(newly_exposed_used)
-                    pair_covered = True
-                    for ref in newly_exposed_used:
-                        position = snap_text.find(ref)
-                        in_400 = position >= 0 and tiktoken is not None and len(
-                            tiktoken.get_encoding("cl100k_base").encode(snap_text[:position])
-                        ) < 400
-                        a_snapshot_refs_in_400 += bool(in_400)
-                        pair_covered = pair_covered and bool(in_400)
+                    prefix_refs = set(REF_RE.findall(prefix_text))
+                    a_snapshot_refs_in_400 += len(newly_exposed_used & prefix_refs)
+                    pair_covered = bool(newly_exposed_used) and newly_exposed_used <= prefix_refs
                     if used and pair_covered:
                         a_snapshot_pairs_fully_covered += 1
+                        a_snapshot_covered_prefix_chars += len(prefix_text)
+                        a_snapshot_covered_full_chars += len(snap_text)
                 census[(next_call["tool"], category)] += 1
                 aggregate[(next_call["tool"], category)] += 1
                 by_task[(str(attempt["result"].get("task_id") or "?"), next_call["tool"], category)] += 1
@@ -168,6 +168,8 @@ def main() -> None:
               f"pairs fully covered={a_snapshot_pairs_fully_covered}")
         print(f"  embedding proxy: first-400-token snapshot prefix totals {a_snapshot_prefix_tokens} tokens/{a_snapshot_prefix_chars} chars "
               f"across class-a snapshot transitions; recorded full follow-up snapshots were {a_snapshot_full_chars} chars")
+        print(f"  fully-covered pairs: embedded prefix={a_snapshot_covered_prefix_chars} chars; "
+              f"recorded follow-up snapshot={a_snapshot_covered_full_chars} chars")
         for key, count in sorted(census.items()):
             print(f"  {key[0]:10s} class {key[1]}: {count}")
         print("  task/tool/category:")

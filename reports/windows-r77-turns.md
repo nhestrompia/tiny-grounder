@@ -40,10 +40,11 @@ This next-call census supports the turn count above: the useful preview is the
 control list for the following action, not an instruction to re-check state.
 
 For snapshot pairs, 31 later-used refs followed a class `a` transition (16 in
-r74, 15 in r75). A conservative 400-token prefix of the observed snapshot text
-contained 26 of them and contained every later-used ref for 20 pairs (10 in
-each run). Thus at most 20 of the 236 snapshot turns are directly supported as
-removable by the ref audit: 20 / 84 attempts = **0.24 turns per attempt**.
+r74, 15 in r75). A conservative 400-token decoded prefix of the observed
+snapshot text contained 21 of them and contained every later-used ref for 15
+pairs (8 in r74, 7 in r75). Thus at most 15 of the 236 snapshot turns are
+directly supported as removable by the ref audit: 15 / 84 attempts = **0.18
+turns per attempt**.
 Other snapshot turns in class `a` may still be useful for state fields that
 this ref-based audit cannot observe.
 
@@ -89,15 +90,15 @@ without showing that it prevents the observed verification loops.
 
 Across all class `a` act→snapshot pairs, the first-400-token proxy prefix was
 13,218 cl100k tokens / 47,145 chars. The recorded full follow-up snapshots for
-those pairs totalled 56,012 chars. The gross preview is therefore about 561
-chars per attempt; where it replaces the recorded follow-up snapshot, the
-observed text delta is about **−106 chars per attempt** before the small JSON
-pointer/envelope overhead. This is a conservative prefix proxy over existing
-600-budget snapshots, not a rerun of the server's 400-budget candidate
-selection. Some of the 38 previews will not remove a snapshot turn, so their
-preview adds context until a later snapshot supersedes it. The expected turn
-reduction is consequently an upper bound from refs, not a measured benchmark
-result.
+those pairs totalled 56,012 chars. Only the 15 fully covered pairs support
+removing a call: their recorded snapshots total 15,956 chars and the embedded
+prefixes total 14,236 chars, a **1,720-char reduction over 84 attempts** (about
+20 chars per attempt) before JSON pointer/envelope overhead. The gross preview
+is about 561 chars per attempt across all 38 class `a` snapshots; previews on
+the other 23 class `a` pairs may remain in context alongside a later snapshot.
+This is a conservative prefix proxy over existing 600-budget snapshots, not a
+rerun of the server's 400-budget candidate selection. The expected turn
+reduction is an upper bound from refs, not a measured benchmark result.
 
 ## Compatibility and tests
 
