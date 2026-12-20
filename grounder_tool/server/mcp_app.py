@@ -101,12 +101,12 @@ WINDOWS_DESKTOP_ACTION_DESCRIPTION = (
     "Use 1-16 actions; stop on failure. "
     "Click: {\"op\":\"click\",\"ref\":\"R\"}. "
     "Act result line is the verified outcome; snapshot or screenshot again only if it says not applied or unverified. "
-    "End a batch with {\"op\":\"snapshot\"} or {\"op\":\"find\",\"text\":\"…\"} to get the new state in the same call. "
+    "End a batch with {\"op\":\"snapshot\"}, {\"op\":\"find\",\"text\":\"…\"}, {\"op\":\"screenshot\"} or {\"op\":\"ocr\"} to read in one call. "
     "Menus in one op: {\"op\":\"context_menu\",\"ref\":\"R\",\"path\":[\"New\",\"Key\"]} or {\"op\":\"menu\",\"path\":[\"Edit\",\"New\",\"Key\"]}; batch a ref-less type after it to name the new item. "
     "Key {\"op\":\"key\",\"chord\":\"CTRL+S\"} saves; prefer key chords over menus. "
     "Wait: {\"op\":\"wait\",\"ms\":500} or {\"op\":\"wait\",\"text\":\"Save\"} polls for text; gone=true waits for disappearance. "
     "read_text reads editors; replace_text rewrites exact text; omit replace. "
-    "type without ref types into whatever has focus (grids, canvases) — one op for the whole text. "
+    "type without ref types into whatever has focus (grids, canvases) — one op for the text. "
     "Batched row clicks multi-select (ctrl+click). "
     "select_files selects; move_files/copy_files transfer. "
     "new_folder(name) creates and names a folder in one op. "
@@ -476,8 +476,18 @@ def build_mcp(
         return {"code": "startup_open_failed", "detail": f"could not open --start-url: {error.get('code')}: {error.get('detail')}", "source_error": error}
 
     def run(fn, *args, _tool_name: str = "", **kwargs):
-        def execute() -> str:
-            text = dumps(fn(*args, **kwargs))
+        def execute() -> Any:
+            value = fn(*args, **kwargs)
+            if isinstance(value, ImageToolResult):
+                startup_error = consume_startup_error(_tool_name)
+                if startup_error is None:
+                    return value
+                payload = json.loads(value.text)
+                if isinstance(payload, dict):
+                    payload["startup_error"] = startup_error
+                    return ImageToolResult(dumps(payload), value.data, value.mime_type)
+                return value
+            text = dumps(value)
             startup_error = consume_startup_error(_tool_name)
             if startup_error is None:
                 return text
@@ -527,21 +537,41 @@ def build_mcp(
         action: dict[str, Any] | list[dict[str, Any]] | None = None,
         actions: list[dict[str, Any]] | None = None,
         detail: str = "compact",
-    ) -> str:
+    ) -> Any:
         args = {"action": action, "actions": actions, "detail": detail}
         if action is not None and actions is not None:
-            # Agents copy the documented shapes and pass both keys with the same payload; when the batch is
-            # exactly the single action there is no ambiguity worth a round-trip, so the duplicate drops.
-            if isinstance(actions, list) and len(actions) == 1 and isinstance(action, dict) and actions[0] == action:
-                actions = None
+            if isinstance(action, dict) and isinstance(actions, list):
+                merged = actions if actions and actions[0] == action else [action, *actions]
+                resolved_adapter = core._batch_read_adapter(merged)
+            else:
+                merged = []
+                resolved_adapter = None
+            if resolved_adapter == "uia" and isinstance(action, dict) and isinstance(actions, list):
+                if len(merged) > 16:
+                    error = act_shape_error("combined action list must contain at most 16 steps")
+                    return invoke("act", core._error_envelope, args, "", error, tool="act", arguments=args)
+                effective = merged
             else:
                 error = act_shape_error("pass either action or actions, not both")
                 return invoke("act", core._error_envelope, args, "", error, tool="act", arguments=args)
+        else:
+            effective = actions if actions is not None else action
         if action is None and actions is None:
             error = act_shape_error("pass one action object or an actions batch")
             return invoke("act", core._error_envelope, args, "", error, tool="act", arguments=args)
-        effective = actions if actions is not None else action
-        return invoke("act", core.act, args, effective, detail)
+        def act_with_image(action_value: Any, detail_value: str):
+            out = core.act(action_value, detail_value)
+            image_payload = out.pop("_then_image_payload", None) if isinstance(out, dict) else None
+            if isinstance(image_payload, dict) and isinstance(image_payload.get("data"), bytes):
+                return ImageToolResult(dumps(out), image_payload["data"], str(image_payload.get("mime_type") or "image/png"))
+            return out
+
+        result = invoke("act", act_with_image, args, effective, detail)
+        if isinstance(result, ImageToolResult):
+            formatted = _format_tool_result(result.text)
+            blocks = formatted if isinstance(formatted, list) else [types.TextContent(type="text", text=str(formatted))]
+            return [*blocks, Image(data=result.data, format=result.mime_type.removeprefix("image/"))]
+        return result
 
     def screenshot(surface: str | None = None, ref: str | None = None, max_side: int = 1024):
         args = {"surface": surface, "ref": ref, "max_side": max_side}

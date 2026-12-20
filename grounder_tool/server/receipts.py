@@ -232,15 +232,17 @@ def _act_changes(data: dict[str, Any]) -> list[str]:
     changes = [label for key, label in labels.items() if data.get(key)]
     if data.get("new_alerts"):
         changes.append("new alert")
-    if not changes and data.get("record_diff", {}).get("changed"):
+    record_diff = data.get("record_diff")
+    if not changes and isinstance(record_diff, dict) and record_diff.get("changed"):
         changes.append("records changed")
     return changes or [data.get("change_hint") or "no visible change observed"]
 
 
 def compact_act_receipt(data: dict[str, Any], desktop: bool = False) -> dict[str, Any]:
     """Keep action outcome, change summary and handles needed for the next step."""
-    target = data.get("target") or {}
+    target = data.get("target") if isinstance(data.get("target"), dict) else {}
     verification = data.get("verification")
+    collections = data.get("collections") if isinstance(data.get("collections"), list) else []
     out = {
         "status": data.get("status"),
         "action": data.get("normalized_action") or data.get("action"),
@@ -249,7 +251,7 @@ def compact_act_receipt(data: dict[str, Any], desktop: bool = False) -> dict[str
         "title": data.get("title"),
         "changed": _act_changes(data),
         "target_ref": target.get("ref"),
-        "collections": [item for item in (slim_collection(collection) for collection in data.get("collections", [])[:3]) if item],
+        "collections": [item for item in (slim_collection(collection) for collection in collections[:3] if isinstance(collection, dict)) if item],
         "detail": "compact",
     }
     for key in ("interpreted_as", "resolution", "form", "selected", "missing", "clipboard", "surface_switch", "no_progress", "confirmed", "ends_with_newline", "line_count", "trailing_newline"):
@@ -265,19 +267,20 @@ def compact_act_receipt(data: dict[str, Any], desktop: bool = False) -> dict[str
             out["evidence"] = data["context"]
         if data["verified"]:
             out["readback"] = "content verified by control readback; no verification screenshot needed"
-    if verification:
+    if isinstance(verification, dict) and verification:
         out["verification"] = {
             key: verification.get(key) for key in ("ok", "status", "reason", "observed") if verification.get(key) not in (None, "", {}, [])
         }
-    if data.get("field_receipts"):
+    field_receipts = data.get("field_receipts") if isinstance(data.get("field_receipts"), list) else []
+    if field_receipts:
         out["field_receipts"] = [
             {key: item.get(key) for key in ("field", "ok", "value", "error") if item.get(key) not in (None, "", {}, [])}
-            for item in data["field_receipts"][:4]
+            for item in field_receipts[:4]
             if isinstance(item, dict)
         ]
-    post = data.get("post_state") or {}
+    post = data.get("post_state") if isinstance(data.get("post_state"), dict) else {}
     if post:
-        reported = {str(item.get("handle") or item.get("id")) for item in data.get("collections", [])[:3] if isinstance(item, dict)}
+        reported = {str(item.get("handle") or item.get("id")) for item in collections[:3] if isinstance(item, dict)}
         post_controls = post.get("controls")
         if not isinstance(post_controls, list):
             # The post-state delta-slimmer replaces an unchanged control list with the string
@@ -289,17 +292,20 @@ def compact_act_receipt(data: dict[str, Any], desktop: bool = False) -> dict[str
             controls = [item for item in post_controls if isinstance(item, dict) and str(item.get("ref")) not in form_refs][:4]
         else:
             controls = [item for item in post_controls if isinstance(item, dict)][:4]
+        navigation = post.get("navigation") if isinstance(post.get("navigation"), list) else []
+        post_collections = post.get("collections") if isinstance(post.get("collections"), list) else []
         out["handles"] = _drop_empty({
             "collections": [
-                slimmed for item in post.get("collections", [])
+                slimmed for item in post_collections
                 if isinstance(item, dict) and str(item.get("handle") or item.get("id")) not in reported
                 for slimmed in [slim_collection(item)]
                 if slimmed
             ][:3],
-            "navigation": post.get("navigation", [])[:4],
+            "navigation": [item for item in navigation[:4] if isinstance(item, dict)],
             "controls": controls,
         })
-        view = dict(post.get("view_state") or {})
+        view_state = post.get("view_state")
+        view = dict(view_state) if isinstance(view_state, dict) else {}
         if post.get("active_filters") or post.get("active_sort"):
             view.update({"active_filters": post.get("active_filters", [])[:3], "active_sort": post.get("active_sort", [])[:3]})
         if view:

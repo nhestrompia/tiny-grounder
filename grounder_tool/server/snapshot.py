@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from math import ceil
 from typing import Any, Callable
@@ -41,6 +42,38 @@ from grounder_tool.views import TOKEN_CHARS, est_tokens
 DEFAULT_SNAPSHOT_BUDGET = 500
 # Window chrome remains visible when budget allows, but never crowds task controls out of a desktop projection.
 CHROME_ORDER_PENALTY = 100_000
+_CELL_ADDRESS = re.compile(r"^[A-Z]{1,3}[0-9]+$", re.IGNORECASE)
+
+
+def _uia_grid_context(page: Page) -> tuple[Any | None, Any | None]:
+    """Return the spreadsheet name box and its exposed grid control, when present."""
+    if not any(
+        element.role in {"edit", "textbox", "combobox"}
+        and (str(element.text or "").strip().casefold() == "name box"
+             or bool(_CELL_ADDRESS.fullmatch(str(element.text or "").strip())))
+        for element in page.elements
+    ):
+        return None, None
+    name_box = next((element for element in page.elements
+                     if element.role in {"edit", "textbox", "combobox"}
+                     and (str(element.text or "").strip().casefold() == "name box"
+                          or _CELL_ADDRESS.fullmatch(str(element.text or "").strip()))), None)
+    cells = [element for element in page.elements
+             if element.role in {"cell", "gridcell", "dataitem"}
+             and _CELL_ADDRESS.fullmatch(str(element.text or "").strip())]
+    grid = None
+    if cells:
+        contexts = [str(cell.context or "") for cell in cells]
+        grid = next((element for element in page.elements
+                     if element.role in {"grid", "table", "document", "textbox"}
+                     and element.text and any(element.text in context for context in contexts)), None)
+    if grid is None:
+        title = str(page.title or "").strip().casefold()
+        grid = next((element for element in page.elements
+                     if element.role in {"grid", "table", "document", "textbox"}
+                     and (str(element.text or "").strip().casefold() in {"spreadsheet", "sheet"}
+                          or (title and str(element.text or "").strip().casefold() == title))), None)
+    return name_box, grid
 
 
 def _desktop_projection(state: SurfaceState) -> bool:
@@ -361,12 +394,18 @@ def _slim_controls(state: SurfaceState, page: Page, limit: int = 4) -> list[dict
             seen_editable_frames.append((element.role, element.text, list(element.abs_box)))
         item = {"label": element.text, "ref": ref, "role": element.role}
         active = 0 if element.focused else (0.5 if element.active_region else 1)
+        is_name_box = element.role in {"edit", "textbox", "combobox"} and (
+            element.text.strip().casefold() == "name box"
+            or bool(_CELL_ADDRESS.fullmatch(element.text.strip()))
+        )
+        if state.adapter == "uia" and is_name_box:
+            active = -1
         if desktop and element.collection_row and element.role in {"textbox", "searchbox", "combobox"} and element.value in (None, ""):
             # Empty per-row detail fields (Notes/Add Date/Add Location) are part of the active creation
             # editor even when the native row itself does not expose AX focus geometry for them. They must
             # outrank nearby completion/detail buttons, or agents commit the title before filling them.
             active = min(active, 0.2)
-        role_priority = priority.get(element.role, 2)
+        role_priority = -1 if state.adapter == "uia" and is_name_box else priority.get(element.role, 2)
         creation_label = element.text.strip().casefold()
         if desktop and element.role == "button" and (
             creation_label in {"add", "new", "create", "+"}
@@ -563,12 +602,15 @@ def compact_post_state(
             if element is None:
                 kept_controls.append(control)
                 continue
+            is_name_box = str(control.get("label") or "").strip().casefold() == "name box" or bool(
+                _CELL_ADDRESS.fullmatch(str(control.get("label") or "").strip())
+            )
             unchanged = any(
                 (prior.role, prior.text, prior.tag, prior.href, prior.group) == (element.role, element.text, element.tag, element.href, element.group)
                 and (prior.value, prior.checked, prior.selected, prior.expanded, prior.enabled) == (element.value, element.checked, element.selected, element.expanded, element.enabled)
                 for prior in before_controls
             )
-            if not unchanged:
+            if not unchanged or (state.adapter == "uia" and is_name_box):
                 kept_controls.append(control)
         controls = kept_controls
         before_navigation = navigation_edges(before, state)
@@ -863,6 +905,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     active_filters, active_sort = active_view_state(scoped)
     full_collections = [collection_snapshot(state, scoped, collection, names[collection.id]) for collection in scoped.collections]
     elements = list(scoped.elements)
+    grid_name_box, grid_control = _uia_grid_context(scoped) if state.adapter == "uia" else (None, None)
     by_id = {element.id: element for element in elements}
     query = RelevanceQuery(text or ranking_text or '')
     row_inputs = [
@@ -1006,6 +1049,18 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
             },
             element,
         )
+        if element is grid_name_box:
+            # The Name Box is needed to address cells even when a small snapshot budget is
+            # otherwise spent on the application's much larger control tree.
+            payload = {**payload, "example": {
+                "op": "type", "ref": ref_for_element(state, element), "text": "A1", "submit": True,
+            }}
+        elif element is grid_control:
+            payload.pop("example", None)
+            payload["example"] = [
+                {"op": "type", "ref": ref_for_element(state, grid_name_box), "text": "A1", "submit": True},
+                {"op": "type", "text": "1285\n473\n"},
+            ]
         if desktop_projection and payload.get("parent") == page.title:
             payload.pop("parent", None)
         if desktop_projection and _desktop_navigation_duplicate(element, navigation_backings, set(payload.get("operations") or [])):
@@ -1015,10 +1070,12 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         if getattr(element, "chrome", False):
             order += CHROME_ORDER_PENALTY
         candidate = _Candidate(
-            _priority(score.tier, score.bm25, _attention(element), int(bool(element.enabled)), _current_signal(element), order, 2),
+            ((-5, -1, -_attention(element), -int(bool(element.enabled)), _current_signal(element), order, 2)
+             if element is grid_name_box else
+             _priority(score.tier, score.bm25, _attention(element), int(bool(element.enabled)), _current_signal(element), order, 2)),
             'other_controls',
             payload,
-            boosted=bool(oracle and oracle.element(element)),
+            boosted=element is grid_name_box or bool(oracle and oracle.element(element)),
         )
         projections[id(candidate)] = node_key(element)
         candidates.append(candidate)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import queue
+import re
 import threading
 from typing import Any
 
@@ -120,16 +121,17 @@ def _read_focused_uia_control(include_cell: bool = False) -> dict[str, Any] | No
             info = control.element_info
             label = str(control.window_text() or getattr(info, "name", "") or "").strip().casefold()
             kind = str(getattr(info, "control_type", "") or "").strip().casefold()
-            if label not in {"name box", "input line", "formula bar", "formula"}:
+            name_box_label = label == "name box" or bool(re.fullmatch(r"[a-z]{1,3}[0-9]+", label, re.IGNORECASE))
+            if not name_box_label and label not in {"input line", "formula bar", "formula"}:
                 continue
-            if (label == "name box" and kind not in {"edit", "combobox"}) or (label != "name box" and kind not in {"edit", "document"}):
+            if (name_box_label and kind not in {"edit", "textbox", "combobox"}) or (not name_box_label and kind not in {"edit", "document"}):
                 continue
             try:
                 value = control.iface_value.CurrentValue
             except Exception:
                 continue
             if value is not None:
-                values[label] = str(value)
+                values["name box" if name_box_label else label] = str(value)
         name_box = values.get("name box")
         formula = next((values[label] for label in ("input line", "formula bar", "formula") if label in values), None)
         if name_box is not None and formula is not None:

@@ -129,10 +129,12 @@ def _where_sql(item: Any, collection: Collection, mapping: dict[str, str]) -> st
         return f"{target} BETWEEN {_literal(value[0])} AND {_literal(value[1])}"
     if op == "date_in_period" and isinstance(value, (list, tuple)) and len(value) == 2:
         return f"({target} >= {_literal(value[0])} AND {target} < {_literal(value[1])})"
-    if op in {"contains", "not_contains"}:
+    if op in {"contains", "not_contains", "starts_with", "ends_with"}:
         text = str(value).replace("%", "\\%").replace("_", "\\_").replace("'", "''")
+        pattern = text + "%" if op == "starts_with" else "%" + text if op == "ends_with" else "%" + text + "%"
         negate = "NOT " if op == "not_contains" else ""
-        return f"{target} {negate}LIKE '%{text}%' ESCAPE '\\'"
+        comparison = f"LOWER({target}) {negate}LIKE LOWER('{pattern}')" if op in {"starts_with", "ends_with"} else f"{target} {negate}LIKE '{pattern}'"
+        return f"{comparison} ESCAPE '\\'"
     if op == "in" and isinstance(value, (list, tuple)):
         return f"{target} IN ({','.join(_literal(item) for item in value)})"
     raise ServerError("invalid_argument", f"operator {op!r} cannot be translated to SQL")

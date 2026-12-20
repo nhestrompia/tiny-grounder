@@ -208,7 +208,7 @@ def test_uia_read_step_in_middle_is_rejected_with_batch_order_message():
         ref = ref_for_element(state, state.page.elements[0])
         out = core.act([{"op": "click", "ref": ref}, {"op": "snapshot"}, {"op": "click", "ref": ref}])
         assert out["error"]["code"] == "invalid_argument"
-        assert out["error"]["detail"] == "read steps (snapshot/find) are allowed only as the last step of a batch"
+        assert out["error"]["detail"] == "read steps (snapshot/find/screenshot/ocr) are allowed only as the last step of a batch"
         assert adapter.dispatched == []
     finally:
         core.close()

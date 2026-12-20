@@ -25,7 +25,7 @@ from grounder_tool.server.binder import BINDER_ROW_BATCH, Binder, BindingRequest
 from grounder_tool.server.collection_identity import remember_collection_aliases
 from grounder_tool.server.code_mode import run_script
 from grounder_tool.server.completion import corrected_answer_example, interpret_common_done_shape, lenient_answer_value, normalise_done, validate_answer_schema
-from grounder_tool.server.snapshot import collection_row_previews, compact_post_state, desktop_post_state
+from grounder_tool.server.snapshot import _uia_grid_context, collection_row_previews, compact_post_state, desktop_post_state
 from grounder_tool.server.uia_serialization import compact_uia_act_receipt, compact_uia_data, compact_uia_ocr
 from grounder_tool.server.snapshot_first import SnapshotOperationsMixin
 from grounder_tool.server.population_cache import StaticPopulationCache
@@ -1185,7 +1185,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             try:
                 coordinate_target({**spec, "_coordinate_frame": frame})
             except AdapterError as exc:
-                raise ServerError(exc.code, exc.detail, exc.recovery) from exc
+                raise ServerError(exc.code, exc.detail, {"action": "choose coordinates inside the captured viewport"}) from exc
             if not in_batch:
                 state.image_frame = None
                 state.image_revision = None
@@ -1223,7 +1223,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             state.image_revision = None
 
     def _validate_desktop_click_at(self, state: SurfaceState, revision: int, spec: dict[str, Any], *, in_batch: bool = False) -> None:
-        """One-shot coordinate token: policy first, exact revision and captured frame, then geometry."""
+        """Coordinate token: policy, current revision, live frame identity/bounds, then geometry."""
         if not self.safety_policy.allow_desktop_click_at:
             raise ServerError("risky_action", f"desktop {spec.get('op', 'click_at')} is disabled by policy")
         if state.revision != revision:
@@ -1255,6 +1255,17 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 detail,
                 recovery,
             )
+        if state.adapter == "uia" and state.image_revision != revision:
+            same_window = getattr(self._adapter(state), "screenshot_frame_unchanged", None)
+            if not callable(same_window) or not same_window(state.id, frame):
+                raise ServerError(
+                    "unsupported",
+                    "desktop click_at requires a current screenshot coordinate frame",
+                    {"action": "take a fresh screenshot", "corrected_call": {"tool": "snapshot", "arguments": {"surface": state.id}}},
+                )
+            # A later tree revision does not invalidate pixels when the captured window geometry
+            # and identity are unchanged. Reuse the one-shot frame for this validation only.
+            state.image_revision = revision
         if spec.get("app") or spec.get("target_app"):
             raise ServerError("invalid_argument", f"{spec.get('op', 'click_at')} does not accept app overrides; act on the captured window's own surface")
         self._validate_click_at(state, revision, spec, in_batch=in_batch)
@@ -1394,6 +1405,20 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if not adapter.capabilities.get(spec["op"]):
             raise ServerError("unsupported", f"adapter {adapter.name} does not implement {spec['op']}")
         spec, node, resolution = self._resolve_action_target(state, adapter, before_page, spec, strict_refs=strict_refs)
+        if state.adapter == "uia" and spec.get("op") == "click" and node:
+            name_box, grid = _uia_grid_context(before_page)
+            target = next((element for element in before_page.elements if element.node_id == node), None)
+            if target is not None and grid is not None and target.node_id == grid.node_id and name_box is not None:
+                name_ref = ref_for_element(state, name_box)
+                actions = [
+                    {"op": "type", "ref": name_ref, "text": "A1", "submit": True},
+                    {"op": "type", "text": "1285\n473\n"},
+                ]
+                raise ServerError(
+                    "not_applied",
+                    "grid center clicks cannot choose a cell; address it through the Name Box",
+                    {"next_call": {"tool": "act", "arguments": {"actions": actions}}},
+                )
         if isinstance(adapter, DesktopAdapter) and spec["op"] == "type" and spec.get("submit") is True:
             target = next((element for element in before_page.elements if element.node_id == node), None) if node else None
             if target is None:
@@ -1515,9 +1540,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         op = spec["op"]
         failure_key = self._failure_key(state, spec, node)
         # Any action that reaches dispatch invalidates prior image-coordinate authority, even if the
-        # adapter then reports an unknown/failed outcome.
+        # adapter then reports an unknown/failed outcome. UIA keeps the pixels so a later coordinate
+        # call can revalidate the captured HWND and geometry against the current window.
         state.image_revision = None
-        state.image_frame = None
+        if state.adapter != "uia":
+            state.image_frame = None
         state.content_dirty = True
         state.interacted_since_open = True
         state.mutations += 1
@@ -2098,15 +2125,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             return
         has_name_box = any(
             element.role in {"edit", "textbox", "combobox"}
-            and str(element.text or "").strip().casefold() == "name box"
+            and (str(element.text or "").strip().casefold() == "name box"
+                 or re.fullmatch(r"[A-Z]{1,3}[0-9]+", str(element.text or "").strip(), re.IGNORECASE))
             for element in page.elements
         )
-        has_formula = any(
-            element.role in {"edit", "textbox", "document"}
-            and str(element.text or "").strip().casefold() in {"input line", "formula bar", "formula"}
-            for element in page.elements
-        )
-        focus = self._focused_control_readback(page, include_cell=has_name_box and has_formula)
+        focus = self._focused_control_readback(page, include_cell=has_name_box)
         if not focus:
             return
         if focus.get("focus_window"):
@@ -2776,14 +2799,14 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
         read_indices = [
             index for index, item in enumerate(actions)
-            if str(item.get("op") or item.get("type") or "").casefold() in {"snapshot", "find"}
+            if str(item.get("op") or item.get("type") or "").casefold() in {"snapshot", "find", "screenshot", "ocr"}
         ]
         trailing_read: dict[str, Any] | None = None
         if read_indices and self._batch_read_adapter(actions) == "uia":
             if len(read_indices) != 1 or read_indices[0] != len(actions) - 1:
                 raise ServerError(
                     "invalid_argument",
-                    "read steps (snapshot/find) are allowed only as the last step of a batch",
+                    "read steps (snapshot/find/screenshot/ocr) are allowed only as the last step of a batch",
                     {"dispatched": False},
                 )
             trailing_read = dict(actions[-1])
@@ -2792,12 +2815,17 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             if read_op == "snapshot":
                 if set(trailing_read) - {"op", "type", "budget", "surface"}:
                     raise ServerError("invalid_argument", "snapshot read step accepts only budget and surface", {"dispatched": False})
-            else:
+            elif read_op == "find":
                 if set(trailing_read) - {"op", "type", "text", "query", "surface"}:
                     raise ServerError("invalid_argument", "find read step accepts text/query and surface", {"dispatched": False})
                 query = trailing_read.get("text", trailing_read.get("query"))
                 if not isinstance(query, str) or not query.strip():
                     raise ServerError("invalid_argument", "find read step requires non-empty text or query", {"dispatched": False})
+            elif read_op == "screenshot":
+                if set(trailing_read) - {"op", "type", "surface"}:
+                    raise ServerError("invalid_argument", "screenshot read step accepts only surface", {"dispatched": False})
+            elif set(trailing_read) - {"op", "type", "surface"}:
+                raise ServerError("invalid_argument", "ocr read step accepts only surface", {"dispatched": False})
 
         steps: list[dict[str, Any]] = []
         pinned_surface: str | None = None
@@ -3006,12 +3034,14 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     diff_complete = False
                     final_extraction_error = {"code": exc.code, "detail": exc.detail}
 
-        # Coordinate authority is a per-capture token: whatever survives of it dies with the batch.
+        # Non-UIA coordinate tokens die with the batch. UIA retains the pixel frame only; a later
+        # click_at must revalidate its captured HWND, process and bounds before using those pixels.
         for touched in {str(step.get("surface") or "") for step in steps if isinstance(step, dict)}:
             touched_state = self.states.get(touched) if touched else None
             if touched_state is not None:
-                touched_state.image_frame = None
                 touched_state.image_revision = None
+                if touched_state.adapter != "uia":
+                    touched_state.image_frame = None
         state = self.states.get(pinned_surface) if pinned_surface else None
         last_committed = state.page if state is not None else None
         base_page = first_before if first_before is not None else initial_page
@@ -3160,14 +3190,33 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 data["then"] = {"skipped": "batch stopped"}
             else:
                 read_surface = str(trailing_read.get("surface") or result_surface or "") or None
+                if not trailing_read.get("surface"):
+                    opened_windows = data.get("windows_opened")
+                    if isinstance(opened_windows, list) and opened_windows:
+                        target = next((item for item in opened_windows if isinstance(item, dict) and item.get("active") is True), None)
+                        target = target or next((item for item in reversed(opened_windows) if isinstance(item, dict) and item.get("surface")), None)
+                        if target is not None:
+                            read_surface = str(target.get("surface") or target.get("id") or read_surface)
+                    if not read_surface:
+                        read_surface = self._resolve_surface(None, read_only=True, attach_frontmost=True).id
                 read_op = str(trailing_read.get("op") or trailing_read.get("type") or "").casefold()
                 if read_op == "snapshot":
                     kwargs: dict[str, Any] = {"surface": read_surface}
                     if "budget" in trailing_read:
                         kwargs["budget"] = trailing_read["budget"]
                     read_envelope = self.snapshot(**kwargs)
-                else:
+                elif read_op == "find":
                     read_envelope = self.find(read_surface, str(trailing_read.get("text", trailing_read.get("query"))))
+                elif read_op == "ocr":
+                    read_envelope = self.ocr(read_surface)
+                else:
+                    capture = self.screenshot_image(read_surface, max_side=1024)
+                    if isinstance(capture, tuple) and len(capture) == 3:
+                        screenshot_envelope, image_bytes, mime_type = capture
+                        read_envelope = screenshot_envelope
+                        data["_then_image_payload"] = {"data": image_bytes, "mime_type": mime_type}
+                    else:
+                        read_envelope = capture
                 if read_envelope.get("kind") == "error":
                     data["then"] = {"kind": read_op, "error": read_envelope.get("error")}
                 else:
@@ -3179,7 +3228,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     }
                     result_surface = str(read_envelope.get("surface") or result_surface)
                     result_revision = int(read_envelope.get("revision") or result_revision)
-        return self._envelope(result_surface, result_revision, "act", data)
+        image_payload = data.pop("_then_image_payload", None)
+        envelope = self._envelope(result_surface, result_revision, "act", data)
+        if isinstance(image_payload, dict):
+            envelope["_then_image_payload"] = image_payload
+        return envelope
 
     def _batch_read_adapter(self, actions: list[dict[str, Any]]) -> str | None:
         """Resolve a batch's starting adapter without dispatching a step."""
@@ -3220,6 +3273,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     if parent and parent.adapter == "uia" and not (same_process or owner_match):
                         continue
                     item: dict[str, Any] = {"surface": sid, "title": str(info.get("title") or "")}
+                    if info.get("active") is True:
+                        item["active"] = True
                     if info.get("path"):
                         item["path"] = str(info["path"])[:160]
                     rect = info.get("rect") if isinstance(info.get("rect"), list) else []

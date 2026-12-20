@@ -244,12 +244,14 @@ UIA_KEY_MODIFIERS = {
 
 UIA_NAMED_KEYS = {
     "ENTER": "{ENTER}",
+    "RETURN": "{ENTER}",
     "TAB": "{TAB}",
     "ESC": "{ESC}",
     "ESCAPE": "{ESC}",
     "SPACE": "{SPACE}",
     "BACKSPACE": "{BACKSPACE}",
     "DELETE": "{DELETE}",
+    "DEL": "{DELETE}",
     "INSERT": "{INSERT}",
     "HOME": "{HOME}",
     "END": "{END}",
@@ -5313,6 +5315,21 @@ class UIAutomationAdapter(DesktopAdapter):
         )
         if not same:
             raise AdapterError("stale_ref", "the window changed while it was being captured")
+
+    def screenshot_frame_unchanged(self, surface: str, frame: dict[str, Any]) -> bool:
+        """Whether a prior image still maps to the same visible window geometry."""
+        try:
+            window = self._window_for(surface)
+            current = self._uia_window_info(window)
+            bounds = frame.get("window_bounds")
+            return (
+                isinstance(bounds, list) and len(bounds) == 4
+                and int(frame.get("window_id") or 0) == int(current["handle"])
+                and int(frame.get("pid") or 0) == int(current["pid"])
+                and all(abs(float(left) - float(right)) <= 1.0 for left, right in zip(bounds, current["bounds"]))
+            )
+        except (AdapterError, TypeError, ValueError, OverflowError):
+            return False
 
     def _crop_for_window(self, surface: str, window: Any, node_id: str) -> list[float]:
         """The exact screen-space rectangle of one live crop element, revalidated against the snapshot."""

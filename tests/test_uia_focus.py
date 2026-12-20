@@ -89,6 +89,27 @@ def test_focused_uia_readback_reads_name_box_and_formula_bar_live(monkeypatch):
     assert result["_cell_readback"] == {"ref": "A4", "content": "=SUM(A1:A3)"}
 
 
+def test_focused_uia_readback_accepts_cell_address_name_box_label(monkeypatch):
+    from grounder_tool.server import uia_focus
+
+    class Control:
+        def __init__(self, kind, name, value):
+            self.element_info = types.SimpleNamespace(control_type=kind, name=name)
+            self.iface_value = types.SimpleNamespace(CurrentValue=value)
+
+        def window_text(self):
+            return self.element_info.name
+
+    name_box = Control("TextBox", "A4", "A4")
+    formula = Control("Edit", "Formula", "=SUM(A1:A3)")
+    focused = types.SimpleNamespace(top_level_parent=lambda: types.SimpleNamespace(descendants=lambda: [name_box, formula]))
+    monkeypatch.setattr(uia_focus, "_focused_uia_wrapper", lambda: focused)
+    monkeypatch.setattr(uia_focus, "_describe_focused_control", lambda _focused: {"role": "window", "value_unavailable": True})
+
+    result = uia_focus._read_focused_uia_control(include_cell=True)
+    assert result["_cell_readback"] == {"ref": "A4", "content": "=SUM(A1:A3)"}
+
+
 def test_focused_uia_readback_carries_private_element_identity_for_safe_key_routing():
     class RawElement:
         CurrentNativeWindowHandle = 22

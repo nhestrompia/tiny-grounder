@@ -465,7 +465,7 @@ def compact_uia_text_blocks(envelope: dict[str, Any]) -> tuple[dict[str, Any], s
     block = blocks.render()
     then_blocks = None
     then = data.get("then") if out.get("kind") == "act" else None
-    if isinstance(then, dict) and then.get("kind") in {"snapshot", "find"} and isinstance(then.get("data"), dict):
+    if isinstance(then, dict) and then.get("kind") in {"snapshot", "find", "ocr"} and isinstance(then.get("data"), dict):
         nested, then_blocks = compact_uia_text_blocks({
             "surface": str(then.get("surface") or out.get("surface") or ""),
             "revision": then.get("revision", out.get("revision", 0)),
