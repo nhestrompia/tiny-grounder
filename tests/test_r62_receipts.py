@@ -351,9 +351,10 @@ def test_act_compaction_keeps_refs_and_reports_only_current_changed_state():
     assert compact["state_changes"][0]["changes"]["checked"] == {"after": True}
     assert compact["state_changes"][0]["ref"] == ref
     assert "title" not in compact["post_state"]
-    assert len(compact["post_state"]["collections"][0]["rows"]) == 1
-    assert compact["post_state"]["collections"][0]["rows"][0]["repeated"] == 1
-    assert compact["post_state"]["collections"][0]["rows"][0]["ref"] == ref
+    # Act receipts no longer copy collection rows; read_rows returns them on demand.
+    collection = compact["post_state"]["collections"][0]
+    assert collection["rows"] == "changed"
+    assert collection["next_call"]["tool"] == "read_rows"
 
 
 def test_new_window_receipt_filters_other_process_and_includes_button_refs():
