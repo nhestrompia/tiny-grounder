@@ -1214,6 +1214,15 @@ class SnapshotOperationsMixin:
             if isinstance(action, list):
                 return self._act_batch(action, detail=detail)
             if isinstance(action, dict):
+                if str(action.get("op") or action.get("type") or "").casefold() in {"snapshot", "find"}:
+                    try:
+                        target = self._resolve_surface(action.get("surface"), read_only=True, attach_frontmost=True)
+                    except ServerError:
+                        if any(getattr(adapter, "name", "") == "uia" for adapter in self.adapters.values()):
+                            raise
+                        target = None
+                    if target is not None and target.adapter == "uia":
+                        return self._act_batch([action], detail=detail)
                 if str(action.get("op") or "").casefold() == "expand" and not action.get("ref"):
                     label = str(action.get("name") or action.get("label") or action.get("text") or "").strip()
                     if label:

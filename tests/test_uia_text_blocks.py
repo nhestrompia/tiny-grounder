@@ -219,6 +219,28 @@ def test_act_result_lines_cover_done_readback_surface_change_and_explicit_failur
         assert block.splitlines()[0] == expected
 
 
+def test_trailing_snapshot_control_lists_render_after_act_with_then_prefix():
+    out, block = compact_uia_text_blocks(_envelope("act", {
+        "steps": [{"op": "click", "verified": True}],
+        "then": {
+            "kind": "snapshot", "surface": "uia-12", "revision": 5,
+            "data": {"other_controls": [{"ref": "u00:004", "role": "button", "label": "Continue"}]},
+        },
+    }))
+    assert block is not None
+    assert block.splitlines()[0] == "result: verified — click"
+    assert "then.other_controls:\nu00:004 button \"Continue\"" in block
+    assert out["data"]["then"]["data"]["other_controls"] == "text_block"
+
+    find_out, find_block = compact_uia_text_blocks(_envelope("act", {
+        "steps": [{"op": "click"}],
+        "then": {"kind": "find", "surface": "uia-12", "revision": 5,
+                 "data": {"results": [{"ref": "u00:005", "role": "textbox", "label": "Name"}]}},
+    }))
+    assert find_block is not None and "then.matches:\nu00:005 textbox \"Name\"" in find_block
+    assert find_out["data"]["then"]["data"]["results"] == "text_block"
+
+
 def test_ocr_moves_lines_and_keeps_click_at_center_not_box() -> None:
     env = _envelope("ocr", {"coordinate_frame": {"scope": "window"}, "lines": [
         {"text": 'Open "recent"\nΕλληνικά', "box": [10, 20, 30, 12], "center": [25.0, 26.0]},

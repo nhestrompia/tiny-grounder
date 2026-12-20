@@ -155,6 +155,144 @@ def test_uia_batch_receipt_reads_back_last_explicit_target():
         core.close()
 
 
+def _uia_batch_core(page: Page | None = None):
+    adapter = BatchDesktopAdapter({"uia-1": page or make_page([
+        Element(0, "button", "Save draft", node_id="n1", source="uia"),
+        Element(1, "textbox", "Name", node_id="n2", value="draft", source="uia"),
+    ])})
+    adapter.name = "uia"
+    core = GrounderCore(adapter)
+    core._extract(core._state("uia-1"))
+    return core, adapter
+
+
+def test_uia_batch_click_then_snapshot_returns_usable_refs():
+    from grounder_tool.server.refs import ref_for_element
+
+    core, _adapter = _uia_batch_core()
+    try:
+        state = core._state("uia-1")
+        ref = ref_for_element(state, state.page.elements[0])
+        out = core.act([{"op": "click", "ref": ref}, {"op": "snapshot"}])
+        assert "error" not in out, out
+        assert out["data"]["then"]["kind"] == "snapshot"
+        assert out["data"]["then"]["data"]["other_controls"]
+        next_ref = out["data"]["then"]["data"]["other_controls"][0]["ref"]
+        again = core.act([{"op": "click", "ref": next_ref}])
+        assert "error" not in again, again
+    finally:
+        core.close()
+
+
+def test_uia_batch_click_then_find_returns_find_data():
+    from grounder_tool.server.refs import ref_for_element
+
+    core, _adapter = _uia_batch_core()
+    try:
+        state = core._state("uia-1")
+        ref = ref_for_element(state, state.page.elements[0])
+        out = core.act([{"op": "click", "ref": ref}, {"op": "find", "query": "Name"}])
+        assert "error" not in out, out
+        assert out["data"]["then"]["kind"] == "find"
+        assert out["data"]["then"]["data"]["results"]
+    finally:
+        core.close()
+
+
+def test_uia_read_step_in_middle_is_rejected_with_batch_order_message():
+    from grounder_tool.server.refs import ref_for_element
+
+    core, adapter = _uia_batch_core()
+    try:
+        state = core._state("uia-1")
+        ref = ref_for_element(state, state.page.elements[0])
+        out = core.act([{"op": "click", "ref": ref}, {"op": "snapshot"}, {"op": "click", "ref": ref}])
+        assert out["error"]["code"] == "invalid_argument"
+        assert out["error"]["detail"] == "read steps (snapshot/find) are allowed only as the last step of a batch"
+        assert adapter.dispatched == []
+    finally:
+        core.close()
+
+
+def test_uia_failed_batch_skips_trailing_read():
+    from grounder_tool.server.refs import ref_for_element
+
+    core, adapter = _uia_batch_core()
+    try:
+        state = core._state("uia-1")
+        ref = ref_for_element(state, state.page.elements[0])
+        adapter.dispatch_error = AdapterError("action_failed", "click failed")
+        out = core.act([{"op": "click", "ref": ref}, {"op": "snapshot"}])
+        assert "error" not in out, out
+        assert out["data"]["then"] == {"skipped": "batch stopped"}
+    finally:
+        core.close()
+
+
+def test_uia_single_action_snapshot_uses_standalone_read_path():
+    core, _adapter = _uia_batch_core()
+    try:
+        out = core.act({"op": "snapshot", "surface": "uia-1", "budget": 180})
+        assert "error" not in out, out
+        assert out["data"]["then"]["kind"] == "snapshot"
+        assert out["data"]["then"]["data"]["budget"]["requested"] == 180
+        assert out["revision"] == out["data"]["then"]["revision"]
+    finally:
+        core.close()
+
+
+def test_uia_trailing_read_targets_surface_replaced_by_batch_action():
+    from grounder_tool.server.refs import ref_for_element
+
+    class SwitchingAdapter(BatchDesktopAdapter):
+        def __init__(self):
+            super().__init__({
+                "uia-1": make_page([Element(0, "button", "Switch", node_id="n1", source="uia")]),
+                "uia-2": make_page([Element(0, "button", "New window control", node_id="n2", source="uia")], title="New window"),
+            })
+            self.name = "uia"
+            self.current = "uia-1"
+
+        def list_surfaces(self):
+            return [{"id": self.current, "kind": "desktop.window", "title": self.current, "active": True}]
+
+        def dispatch(self, surface, action, node_id=None):
+            result = super().dispatch(surface, action, node_id)
+            if action.get("op") == "click":
+                self.current = "uia-2"
+            return result
+
+        def canonical_surface(self, surface):
+            return "uia-2" if surface == "uia-1" and self.current == "uia-2" else surface
+
+    adapter = SwitchingAdapter()
+    core = GrounderCore(adapter)
+    try:
+        state = core._state("uia-1")
+        core._extract(state)
+        ref = ref_for_element(state, state.page.elements[0])
+        out = core.act([{"op": "click", "ref": ref}, {"op": "snapshot"}])
+        assert "error" not in out, out
+        assert out["surface"] == "uia-2"
+        assert out["data"]["then"]["surface"] == "uia-2"
+        assert out["data"]["then"]["data"]["other_controls"][0]["label"] == "New window control"
+    finally:
+        core.close()
+
+
+def test_web_batch_read_error_remains_byte_identical():
+    adapter = BatchAdapter({"s-1": make_page(base_elements())})
+    adapter.name = "web"
+    core = GrounderCore(adapter)
+    try:
+        out = core.act([{"op": "find", "text": "Save draft", "surface": "s-1"}])
+        error = out["data"]["steps"][0]["error"]
+        assert error["code"] == "invalid_argument"
+        assert error["detail"] == "'find' is a separate tool, not an act operation; call the find tool directly between act calls"
+    finally:
+        core.close()
+
+
 def test_two_refs_survive_unrelated_revision_change_in_order():
     adapter = BatchAdapter()
     mutated = []

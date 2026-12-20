@@ -415,6 +415,7 @@ def compact_uia_text_blocks(envelope: dict[str, Any]) -> tuple[dict[str, Any], s
         result_line = _act_result_line(data) if out.get("kind") == "act" else None
         for key in ("navigation", "other_controls", "state_changes", "matches"):
             blocks.controls(data, key)
+        blocks.controls(data, "results", "matches")
         find = data.get("find")
         if isinstance(find, dict):
             blocks.controls(find, "matches", "find.matches")
@@ -446,6 +447,24 @@ def compact_uia_text_blocks(envelope: dict[str, Any]) -> tuple[dict[str, Any], s
                 if isinstance(window, dict):
                     blocks.controls(window, "buttons", f"{field}[{index}].buttons")
     block = blocks.render()
+    then_blocks = None
+    then = data.get("then") if out.get("kind") == "act" else None
+    if isinstance(then, dict) and then.get("kind") in {"snapshot", "find"} and isinstance(then.get("data"), dict):
+        nested, then_blocks = compact_uia_text_blocks({
+            "surface": str(then.get("surface") or out.get("surface") or ""),
+            "revision": then.get("revision", out.get("revision", 0)),
+            "kind": then["kind"],
+            "data": then["data"],
+        })
+        then["data"] = nested["data"]
+        if then_blocks:
+            then_blocks = "\n\n".join(
+                f"then.{section.splitlines()[0]}\n" + "\n".join(section.splitlines()[1:])
+                for section in then_blocks.split("\n\n")
+                if section.splitlines()
+            )
+    if then_blocks:
+        block = "\n\n".join(part for part in (block, then_blocks) if part)
     if result_line:
         block = result_line + ("\n\n" + block if block else "")
     return (out, block or None)

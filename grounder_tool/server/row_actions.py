@@ -181,9 +181,14 @@ def resolve_row_scoped_action(action: dict[str, Any], page: Page, state: Surface
     """Rewrite one row/verb-shaped request to a canonical click at a live control ref."""
     op_name = str(action.get("op") or action.get("type") or "").casefold()
     if op_name in TOOL_NAME_OPS:
+        detail = (
+            "read steps (snapshot/find) are allowed only as the last step of a batch"
+            if op_name in {"snapshot", "find"} and state.adapter == "uia"
+            else f"{op_name!r} is a separate tool, not an act operation; call the {op_name} tool directly between act calls"
+        )
         raise ServerError(
             "invalid_argument",
-            f"{op_name!r} is a separate tool, not an act operation; call the {op_name} tool directly between act calls",
+            detail,
             {"dispatched": False},
         )
     bare_key = next(

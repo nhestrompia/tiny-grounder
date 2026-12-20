@@ -2727,6 +2727,21 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if not 1 <= len(actions) <= 16 or any(not isinstance(item, dict) for item in actions):
             raise ServerError("invalid_argument", "action list must contain 1 to 16 action objects")
 
+        read_indices = [
+            index for index, item in enumerate(actions)
+            if str(item.get("op") or item.get("type") or "").casefold() in {"snapshot", "find"}
+        ]
+        trailing_read: dict[str, Any] | None = None
+        if read_indices and self._batch_read_adapter(actions) == "uia":
+            if len(read_indices) != 1 or read_indices[0] != len(actions) - 1:
+                raise ServerError(
+                    "invalid_argument",
+                    "read steps (snapshot/find) are allowed only as the last step of a batch",
+                    {"dispatched": False},
+                )
+            trailing_read = dict(actions[-1])
+            actions = actions[:-1]
+
         steps: list[dict[str, Any]] = []
         pinned_surface: str | None = None
         identity: tuple[str, str] | None = None
@@ -2882,6 +2897,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 break
 
             data = out["data"]
+            if out.get("surface"):
+                pinned_surface = str(out["surface"])
             steps.append({"index": index, "revision": out.get("revision", 0), **data})
             if data.get("verified") is not None:
                 steps[-1]["verified"] = data["verified"]
@@ -3079,12 +3096,62 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 if pending_dialog is not None:
                     data["pending_dialog"] = pending_dialog
             data = compact_uia_act_receipt(data, state.id)
-        return self._envelope(
-            pinned_surface or "",
-            state.revision if state is not None else 0,
-            "act",
-            data,
-        )
+        result_surface = state.id if state is not None else (pinned_surface or "")
+        result_revision = state.revision if state is not None else 0
+        if trailing_read is not None:
+            if stopped_at is not None:
+                data["then"] = {"skipped": "batch stopped"}
+            else:
+                read_surface = str(trailing_read.get("surface") or result_surface or "") or None
+                read_op = str(trailing_read.get("op") or trailing_read.get("type") or "").casefold()
+                if read_op == "snapshot":
+                    allowed = {"op", "type", "budget", "surface"}
+                    if set(trailing_read) - allowed:
+                        raise ServerError("invalid_argument", "snapshot read step accepts only budget and surface")
+                    kwargs: dict[str, Any] = {"surface": read_surface}
+                    if "budget" in trailing_read:
+                        kwargs["budget"] = trailing_read["budget"]
+                    read_envelope = self.snapshot(**kwargs)
+                else:
+                    allowed = {"op", "type", "text", "query", "surface"}
+                    if set(trailing_read) - allowed:
+                        raise ServerError("invalid_argument", "find read step accepts text/query and surface")
+                    query = trailing_read.get("text", trailing_read.get("query"))
+                    if not isinstance(query, str) or not query.strip():
+                        raise ServerError("invalid_argument", "find read step requires non-empty text or query")
+                    read_envelope = self.find(read_surface, query)
+                if read_envelope.get("kind") == "error":
+                    data["then"] = {"kind": read_op, "error": read_envelope.get("error")}
+                else:
+                    data["then"] = {
+                        "kind": read_envelope.get("kind"),
+                        "surface": read_envelope.get("surface"),
+                        "revision": read_envelope.get("revision"),
+                        "data": read_envelope.get("data"),
+                    }
+                    result_surface = str(read_envelope.get("surface") or result_surface)
+                    result_revision = int(read_envelope.get("revision") or result_revision)
+        return self._envelope(result_surface, result_revision, "act", data)
+
+    def _batch_read_adapter(self, actions: list[dict[str, Any]]) -> str | None:
+        """Resolve a batch's starting adapter without dispatching a step."""
+        if not actions:
+            return None
+        first = actions[0]
+        hint = first.get("surface")
+        ref = first.get("ref")
+        if not isinstance(ref, str):
+            fields = first.get("fields") if isinstance(first.get("fields"), list) else []
+            ref = next((item.get("ref") for item in fields if isinstance(item, dict) and isinstance(item.get("ref"), str)), None)
+        if isinstance(ref, str):
+            try:
+                hint = self._uia_ref_registry.surface_for_ref(ref) if SHORT_UIA_REF_RE.fullmatch(ref) else parse_ref(ref)[0]
+            except Exception:
+                pass
+        try:
+            return self._resolve_surface(str(hint) if hint else None, read_only=True, attach_frontmost=True).adapter
+        except ServerError:
+            return None
 
     def windows_opened_since(self, before_ids: set[str], *, parent_surface: str | None = None) -> list[dict[str, Any]]:
         """Titled surfaces present now that were absent when the caller captured `before_ids`."""
