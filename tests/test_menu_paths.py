@@ -201,3 +201,16 @@ def test_uia_open_recovery_never_offers_context_menu_destination():
         "tool": "open", "arguments": {"destination": "Registry Editor > Context > New > Key"},
     }
 
+
+
+def test_find_submenu_item_drops_window_title_from_context_path():
+    page = make_page([Element(0, "menuitem", "Key", context="Registry Editor · New", node_id="n1", source="uia")], title="Registry Editor")
+    adapter = BatchDesktopAdapter({"s-1": page})
+    adapter.name = "uia"
+    core = GrounderCore(adapter)
+    core._last_context_menu_ref["s-1"] = "u00:004"
+    try:
+        found = core.find("s-1", "Key")
+        assert found["data"]["next_call"]["arguments"]["action"]["path"] == ["New", "Key"]
+    finally:
+        core.close()

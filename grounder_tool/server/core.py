@@ -640,6 +640,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                             continue
                         label = str(item.get("label") or "")
                         parts = [part.strip() for part in str(item.get("parent") or "").split(" · ") if part.strip()]
+                        window_title = str(getattr(state.page, "title", "") or "").strip().casefold()
+                        while parts and window_title and parts[0].casefold() == window_title:
+                            parts.pop(0)
                         folded = [part.casefold() for part in parts]
                         context_root = next((index for index, part in enumerate(folded) if "context" in part or "popup" in part), None)
                         bar_root = next((index for index, part in enumerate(folded) if "menubar" in part or "menu bar" in part), None)
