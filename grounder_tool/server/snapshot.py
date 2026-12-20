@@ -489,6 +489,10 @@ def desktop_post_state(state: SurfaceState, page: Page, *, max_rows: int = 15) -
         elif el.value and el.role in {"edit", "document", "textarea", "combobox"}:
             entry = {"label": label, "value": str(el.value)[:80]}
         if entry is not None and entry not in controls:
+            if state.adapter == "uia":
+                # The state-only projection used to drop the known UIA role, making the same
+                # checkbox/radio controls appear as "unknown" in act receipts.
+                entry["role"] = el.role or "unknown"
             controls.append(entry)
     if controls:
         out["controls"] = controls

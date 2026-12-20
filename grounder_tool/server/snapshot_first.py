@@ -32,7 +32,19 @@ from grounder_tool.server.receipts import (
     receipt_headers,
     receipt_label,
 )
-from grounder_tool.server.refs import COMPACT_REF_RE, REF_RE, SHORT_UIA_REF_RE, SurfaceState, compress_ref, expand_ref, fingerprint_page, normalize_uia_refs, parse_ref, validate_ref
+from grounder_tool.server.refs import (
+    COMPACT_REF_RE,
+    REF_RE,
+    SHORT_UIA_REF_RE,
+    SurfaceState,
+    compress_ref,
+    expand_ref,
+    fingerprint_page,
+    normalize_uia_refs,
+    parse_ref,
+    ref_for_element,
+    validate_ref,
+)
 from grounder_tool.server.row_actions import action_needs_row_resolution, resolve_row_scoped_action
 from grounder_tool.server.semantic import (
     NavigationEdge,
@@ -148,6 +160,50 @@ def _target_without_reload(target: Any) -> Any:
     return out if len(out) != 1 or "url" not in out else out["url"]
 
 
+def _blocking_modal_hint(
+    state: SurfaceState, surfaces: list[dict[str, Any]], states: dict[str, Any]
+) -> dict[str, Any] | None:
+    """Point a hidden UIA document at its active, owned modal and a cached dismiss button."""
+    target = next((item for item in surfaces if str(item.get("id") or "") == state.id), None)
+    if not target or state.adapter != "uia":
+        return None
+    target_pid = target.get("pid")
+    target_handle = int(target.get("handle") or 0)
+    for blocker in surfaces:
+        blocker_id = str(blocker.get("id") or "")
+        if blocker_id == state.id or not blocker.get("active") or blocker.get("adapter") != "uia":
+            continue
+        if not target_pid or blocker.get("pid") != target_pid:
+            continue
+        owner = int(blocker.get("owner_handle") or 0)
+        target_owner = int(target.get("owner_handle") or 0)
+        is_owned_modal = (target_handle and owner == target_handle) or (
+            target_owner and int(blocker.get("handle") or 0) == target_owner
+        )
+        if not is_owned_modal and str(blocker.get("class_name") or "") != "#32770":
+            continue
+        blocker_state = states.get(blocker_id)
+        page = getattr(blocker_state, "page", None)
+        controls = [
+            element for element in (page.elements if page is not None else [])
+            if element.role == "button"
+        ]
+        priority = ("continue", "close", "ok", "next", "finish")
+        button = next(
+            (element for word in priority for element in controls if word in element.text.casefold()), None
+        )
+        ref = ref_for_element(blocker_state, button) if blocker_state is not None and button is not None else ""
+        hint: dict[str, Any] = {"title": str(blocker.get("title") or "modal dialog")}
+        if button is not None and ref:
+            hint["button"] = {"label": button.text, "ref": ref}
+            hint["next_call"] = {"tool": "act", "arguments": {"action": {"op": "click", "ref": ref}}}
+        else:
+            hint["surface"] = blocker_id
+            hint["next_call"] = {"tool": "snapshot", "arguments": {"surface": blocker_id}}
+        return hint
+    return None
+
+
 class SnapshotOperationsMixin:
     """Primary five-tool API. These methods share storage, revision and traversal invariants with the core."""
 
@@ -161,6 +217,9 @@ class SnapshotOperationsMixin:
 
     def _ambiguous_surface_recovery(self) -> dict[str, Any]:
         return {"surfaces": self._surface_choices()}
+
+    def _blocking_modal_hint_for_state(self, state: SurfaceState) -> dict[str, Any] | None:
+        return _blocking_modal_hint(state, self._last_live_surfaces, self.states)
 
     def _resolve_surface(self, surface: str | None = None, *, read_only: bool = False, attach_frontmost: bool = False) -> SurfaceState:
         surfaces = self._sync_surfaces()
@@ -319,6 +378,9 @@ class SnapshotOperationsMixin:
                         data["windows"] = sorted(windows[:12], key=lambda item: (not item.get("active"), str(item.get("title") or "").casefold()))
                         if len(windows) > 12:
                             data["windows_omitted"] = len(windows) - 12
+                blocked_by = self._blocking_modal_hint_for_state(state)
+                if blocked_by is not None:
+                    data["blocked_by"] = blocked_by
             return self._envelope(state.id, state.revision, "snapshot", data)
 
         probe = surface if isinstance(surface, str) and surface not in {"current", "active"} and not urlparse(surface).scheme else ""
