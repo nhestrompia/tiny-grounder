@@ -13,8 +13,8 @@ import sys
 
 MAIN = Path("/Users/nhestrompia/Projects/tiny-grounder")
 PINNED = Path("/Users/nhestrompia/Projects/tiny-grounder-ab-r67-repin")
-PINNED_SHA = "c5324ce15fb165cf12ec9d525663d47bbdbf1858"
-ARMS = {"W-windows-mcp": "windows-mcp", "N-c5324ce": "tiny-grounder"}
+PINNED_SHA = "8ee1eb41baf89b3dd458ef7b7e1526a29fd53c73"
+ARMS = {"W-windows-mcp": "windows-mcp", "N-8ee1eb4": "tiny-grounder"}
 OUT = MAIN / "runs/windows/ab-r67"
 BUSY = MAIN / "runs/windows/VM_BUSY.txt"
 VM_KEY = MAIN / "runs/windows/utm/ssh/id_ed25519"
@@ -151,7 +151,7 @@ def make_schedule() -> list[tuple[str, str]]:
     random.Random(67).shuffle(tasks)
     schedule = []
     for i, task in enumerate(tasks):
-        first, second = (("W-windows-mcp", "N-c5324ce") if i % 2 == 0 else ("N-c5324ce", "W-windows-mcp"))
+        first, second = (("W-windows-mcp", "N-8ee1eb4") if i % 2 == 0 else ("N-8ee1eb4", "W-windows-mcp"))
         schedule.extend((task, arm) for arm in (first, second))
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "schedule.json").write_text(json.dumps({
@@ -161,7 +161,7 @@ def make_schedule() -> list[tuple[str, str]]:
             {"task": task, "arm": arm, "repeat_indices": [0, 1]}
             for task, arm in schedule
         ],
-        "arm_commits": {"W-windows-mcp": "windows-mcp==0.9.1 wheel sha256 2decd3274276211490c52042ec59b2bd35dd3bc9b43416dff304502df92b4d29", "N-c5324ce": PINNED_SHA},
+        "arm_commits": {"W-windows-mcp": "windows-mcp==0.9.1 wheel sha256 2decd3274276211490c52042ec59b2bd35dd3bc9b43416dff304502df92b4d29", "N-8ee1eb4": PINNED_SHA},
     }, indent=2) + "\n", encoding="utf-8")
     return schedule
 
@@ -214,7 +214,7 @@ def main() -> int:
         if complete(arm, task):
             print(f"SKIP {arm}/{task} already recorded", flush=True)
             continue
-        if arm == "N-c5324ce":
+        if arm == "N-8ee1eb4":
             proof_proc = run([str(py), "-c", DEPLOY_N, str(VM_KEY)], cwd=PINNED, env=env, capture=True)
         else:
             verify_w = r'''
@@ -230,7 +230,7 @@ from demo.winapps.vm import VMConfig
         except (json.JSONDecodeError, IndexError):
             print(f"could not parse {arm} deploy proof: {proof_proc.stdout[-500:]}", file=sys.stderr, flush=True)
             return 3
-        if arm == "N-c5324ce":
+        if arm == "N-8ee1eb4":
             if proof.get("git_sha") != PINNED_SHA or proof.get("local_hashes") != proof.get("remote_hashes"):
                 print(f"N deployment proof mismatch: {proof}", file=sys.stderr, flush=True)
                 return 3
