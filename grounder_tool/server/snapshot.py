@@ -1146,6 +1146,11 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
                 break
         order = backing_order if backing_order is not None else after_elements + collection_index
         tier = max(query.exact_tier(full['name']), query.exact_tier(full.get('label') or ''))
+        # A compact collection schema is the entry point to read_rows. Keep it ahead of generic
+        # UIA navigation/control inventories so a small UIA budget does not hide the listing itself;
+        # full row traversal remains available through read_rows and is not copied into snapshots.
+        if getattr(state, "adapter", "") == "uia":
+            tier = max(tier, 1)
         summary = {**full, 'fields': [], 'sample_row': None}
         summaries[collection_index] = summary
         collection_boost = bool(oracle and oracle.collection(collection))
@@ -1204,6 +1209,13 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         metadata_order += 100
 
     ranked = sorted(candidates, key=lambda candidate: candidate.priority)
+    if getattr(state, "adapter", "") == "uia":
+        # Preserve focused/selected/current controls at any budget, then put the promoted collection
+        # metadata before generic inventories. Relevance still orders candidates inside each group.
+        ranked.sort(key=lambda candidate: (
+            0 if candidate.priority[2] < 0 or candidate.priority[4] <= -2 else 1,
+            candidate.priority,
+        ))
 
     def base_data() -> dict[str, Any]:
         data: dict[str, Any] = {

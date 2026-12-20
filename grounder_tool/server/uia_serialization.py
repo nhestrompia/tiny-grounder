@@ -170,6 +170,13 @@ def _compact_find_matches(matches: list[Any]) -> list[Any]:
 def compact_uia_data(data: dict[str, Any]) -> dict[str, Any]:
     """Compact only the enumerated control-list fields; leave unrelated nested data untouched."""
     out = dict(data)
+    surface = out.get("surface")
+    if isinstance(surface, dict):
+        compact_surface = dict(surface)
+        url, title = compact_surface.get("url"), compact_surface.get("title")
+        if isinstance(url, str) and isinstance(title, str) and url.startswith("uia://") and unquote(url[6:]) == title:
+            compact_surface.pop("url", None)
+        out["surface"] = compact_surface
     if out.get("status") == "settled":
         out.pop("status", None)
     if out.get("detail") == "compact":

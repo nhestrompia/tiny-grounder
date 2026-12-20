@@ -149,6 +149,15 @@ def test_compaction_does_not_rewrite_unlisted_nested_payloads():
     assert compact_uia_data(data) == data
 
 
+def test_synthetic_uia_surface_url_is_omitted_when_title_is_identical():
+    surface = {"id": "uia-1", "title": "Save as", "url": "uia://Save%20as", "adapter": "uia"}
+    assert compact_uia_data({"surface": surface}) == {
+        "surface": {"id": "uia-1", "title": "Save as", "adapter": "uia"}
+    }
+    custom = {"surface": {**surface, "url": "uia://document-path"}}
+    assert compact_uia_data(custom)["surface"]["url"] == "uia://document-path"
+
+
 def test_uia_act_drops_only_repeated_receipt_facts():
     receipt = compact_uia_act_receipt({
         "url": "uia://Example%20App", "title": "Example App",

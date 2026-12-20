@@ -244,6 +244,41 @@ def test_no_query_attention_and_current_state_win_limited_budget():
     assert data.get("omitted", {})
 
 
+def test_uia_budget_preserves_collection_schema_before_generic_controls():
+    elements = [
+        Element(index, "button", f"Unrelated action {index}", node_id=f"button-{index}")
+        for index in range(118)
+    ]
+    elements.extend([
+        Element(118, "button", "Focused control", node_id="focused", focused=True),
+        Element(119, "tab", "Selected control", node_id="selected", selected=True),
+    ])
+    collection = Collection(
+        id="files", kind="table", label="Files",
+        columns=[{"id": "name", "label": "Name"}, {"id": "size", "label": "Size"}],
+        rows=[Row("file-1", cells=[Cell("name", "alpha.txt"), Cell("size", "2 KB")])],
+        coverage={"seen": 460, "total": 460, "complete": True},
+    )
+    page = Page(
+        page_id="uia-listing", url="uia://Files", site="windows", title="Files",
+        viewport=[900, 600], doc_size=[900, 600], elements=elements, collections=[collection],
+    )
+    state = SurfaceState("uia-listing", "uia", "desktop.window")
+    commit_page(state, page)
+
+    data = snapshot_data(state, page, budget=600)
+
+    assert data["collections"]
+    assert data["collections"][0]["coverage"]["seen"] == 460
+    assert data["collections"][0]["fields"]
+    assert data["collections"][0]["sample_row"] is not None
+    assert data["omitted"].get("other_controls", 0) > 0
+    labels = {item["label"] for item in data.get("other_controls", [])}
+    navigation = {item["label"] for item in data.get("navigation", [])}
+    assert "Focused control" in labels
+    assert "Selected control" in navigation
+
+
 @pytest.mark.parametrize(
     ("adapter_name", "page_factory", "expected_default"),
     [("uia", uia_page, 600), ("ax", ax_page, 2400)],
