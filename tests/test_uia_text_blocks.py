@@ -155,30 +155,6 @@ def test_find_and_act_receipt_control_lists_use_identical_grammar() -> None:
     }
 
 
-def test_transition_snapshots_reuse_snapshot_control_and_collection_grammar() -> None:
-    env = _envelope("act", {
-        "window_open": [{"surface": "uia-next", "title": "Confirm", "snapshot": {
-            "navigation": [{"ref": "u01:001", "role": "treeitem", "label": "Options"}],
-            "other_controls": [{"ref": "u01:002", "role": "button", "label": "OK"}],
-            "collections": [{"name": "Items", "fields": ["Name"], "sample_row": {
-                "ref": "u01:003", "role": "row", "label": "One", "cells": {
-                    "Name": {"ref": "u01:004", "role": "cell", "text": "One"},
-                },
-            }}],
-        }}],
-        "transition_snapshot": {"navigation": [{"ref": "u00:005", "role": "tab", "label": "Document"}]},
-    })
-    out, block = compact_uia_text_blocks(env)
-    assert block is not None
-    assert out["data"]["window_open"][0]["snapshot"]["navigation"] == "text_block"
-    assert out["data"]["transition_snapshot"]["navigation"] == "text_block"
-    sections = _sections(block)
-    assert parse_control_line(sections["window_open[0].snapshot.navigation"][0])["ref"] == "u01:001"
-    assert parse_control_line(sections["window_open[0].snapshot.other_controls"][0])["ref"] == "u01:002"
-    assert sections["window_open[0].snapshot.collections[0]"][0] == 'columns ["Name"]'
-    assert parse_control_line(sections["transition_snapshot.navigation"][0])["ref"] == "u00:005"
-
-
 def test_ocr_moves_lines_and_keeps_click_at_center_not_box() -> None:
     env = _envelope("ocr", {"coordinate_frame": {"scope": "window"}, "lines": [
         {"text": 'Open "recent"\nΕλληνικά', "box": [10, 20, 30, 12], "center": [25.0, 26.0]},

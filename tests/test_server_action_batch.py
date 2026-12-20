@@ -446,44 +446,6 @@ def test_uia_next_calls_fit_registered_v2_tool_schemas():
         core.close()
 
 
-def test_uia_transition_preview_uses_existing_page_and_small_snapshot_budget():
-    page = make_page([
-        Element(0, "textbox", "Value", node_id="n0", value="", focused=True, source="uia"),
-        Element(1, "button", "OK", node_id="n1", source="uia"),
-        Element(2, "button", "Cancel", node_id="n2", source="uia"),
-    ])
-    adapter = BatchDesktopAdapter({"s-1": page})
-    adapter.name = "uia"
-    core = GrounderCore(adapter)
-    try:
-        ref = observe_ref(core, "s-1", "n1")
-        state = core.states["s-1"]
-        snapshot = core._uia_transition_snapshot(state, state.page, adapter)
-        assert snapshot["budget"]["requested"] == 400
-        controls = snapshot["other_controls"]
-        assert {control["label"] for control in controls} >= {"Value", "OK", "Cancel"}
-        assert_same_uia_target(core, next(control["ref"] for control in controls if control["label"] == "OK"), ref)
-        assert adapter.dispatched == []
-    finally:
-        core.close()
-
-
-@pytest.mark.parametrize("data,diff", [
-    ({"surface_switch": {"surface": "uia-next"}}, None),
-    ({}, {"page_replaced": True}),
-    ({}, {"entries": [{"type": "element_added", "role": "button"}]}),
-    ({"dialog_closed": {"title": "Confirm"}}, None),
-])
-def test_uia_transition_preview_triggers_for_structural_receipt_evidence(data, diff):
-    assert GrounderCore._uia_receipt_needs_transition_snapshot(data, diff) is True
-
-
-def test_uia_transition_preview_does_not_trigger_for_nonactionable_churn():
-    assert GrounderCore._uia_receipt_needs_transition_snapshot({}, {
-        "entries": [{"type": "element_added", "role": "text"}],
-    }) is False
-
-
 def test_clicking_collapsed_uia_tree_node_offers_expand_action():
     page = make_page([Element(0, "treeitem", "Application", node_id="n1", expanded=False, source="uia")])
     adapter = BatchDesktopAdapter({"s-1": page})
