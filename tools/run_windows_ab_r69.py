@@ -48,6 +48,7 @@ $paths = @{
   UIA_SERIALIZATION = 'C:\tg\grounder_tool\server\uia_serialization.py'
   UIA_TEXT_BLOCKS = 'C:\tg\grounder_tool\server\uia_text_blocks.py'
   UIA = 'C:\tg\grounder_tool\server\uia.py'
+  UIA_FOCUS = 'C:\tg\grounder_tool\server\uia_focus.py'
 }
 foreach ($name in $paths.Keys) {
   $hash = (Get-FileHash -LiteralPath $paths[$name] -Algorithm SHA256).Hash
@@ -59,7 +60,7 @@ if proc.returncode:
     print(proc.stderr.decode(errors="replace"), file=sys.stderr)
     raise SystemExit(proc.returncode)
 remote_text = proc.stdout.decode(errors="replace") + proc.stderr.decode(errors="replace")
-remote_hashes = {k.lower(): v.upper() for k, v in re.findall(r"(?im)^(CORE|MCP_APP|UIA_SERIALIZATION|UIA_TEXT_BLOCKS|UIA)=([0-9a-f]{64})\s*$", remote_text)}
+remote_hashes = {k.lower(): v.upper() for k, v in re.findall(r"(?im)^(CORE|MCP_APP|UIA_SERIALIZATION|UIA_TEXT_BLOCKS|UIA_FOCUS|UIA)=([0-9a-f]{64})\s*$", remote_text)}
 local_hashes = {
     name: hashlib.sha256((root / relative).read_bytes()).hexdigest().upper()
     for name, relative in {
@@ -68,6 +69,7 @@ local_hashes = {
         "uia_serialization": "grounder_tool/server/uia_serialization.py",
         "uia_text_blocks": "grounder_tool/server/uia_text_blocks.py",
         "uia": "grounder_tool/server/uia.py",
+        "uia_focus": "grounder_tool/server/uia_focus.py",
     }.items()
 }
 if remote_hashes != local_hashes:
