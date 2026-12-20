@@ -214,6 +214,21 @@ def test_uia_read_step_in_middle_is_rejected_with_batch_order_message():
         core.close()
 
 
+def test_uia_invalid_trailing_read_is_rejected_before_dispatch():
+    from grounder_tool.server.refs import ref_for_element
+
+    core, adapter = _uia_batch_core()
+    try:
+        state = core._state("uia-1")
+        ref = ref_for_element(state, state.page.elements[0])
+        for read in ({"op": "find", "text": "  "}, {"op": "snapshot", "ref": ref}):
+            out = core.act([{"op": "click", "ref": ref}, read])
+            assert out["error"]["code"] == "invalid_argument", out
+            assert adapter.dispatched == []
+    finally:
+        core.close()
+
+
 def test_uia_failed_batch_skips_trailing_read():
     from grounder_tool.server.refs import ref_for_element
 

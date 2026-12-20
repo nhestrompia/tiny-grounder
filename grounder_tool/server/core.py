@@ -2741,6 +2741,16 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 )
             trailing_read = dict(actions[-1])
             actions = actions[:-1]
+            read_op = str(trailing_read.get("op") or trailing_read.get("type") or "").casefold()
+            if read_op == "snapshot":
+                if set(trailing_read) - {"op", "type", "budget", "surface"}:
+                    raise ServerError("invalid_argument", "snapshot read step accepts only budget and surface", {"dispatched": False})
+            else:
+                if set(trailing_read) - {"op", "type", "text", "query", "surface"}:
+                    raise ServerError("invalid_argument", "find read step accepts text/query and surface", {"dispatched": False})
+                query = trailing_read.get("text", trailing_read.get("query"))
+                if not isinstance(query, str) or not query.strip():
+                    raise ServerError("invalid_argument", "find read step requires non-empty text or query", {"dispatched": False})
 
         steps: list[dict[str, Any]] = []
         pinned_surface: str | None = None
@@ -2897,7 +2907,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 break
 
             data = out["data"]
-            if out.get("surface"):
+            if trailing_read is not None and out.get("surface"):
                 pinned_surface = str(out["surface"])
             steps.append({"index": index, "revision": out.get("revision", 0), **data})
             if data.get("verified") is not None:
@@ -3105,21 +3115,12 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 read_surface = str(trailing_read.get("surface") or result_surface or "") or None
                 read_op = str(trailing_read.get("op") or trailing_read.get("type") or "").casefold()
                 if read_op == "snapshot":
-                    allowed = {"op", "type", "budget", "surface"}
-                    if set(trailing_read) - allowed:
-                        raise ServerError("invalid_argument", "snapshot read step accepts only budget and surface")
                     kwargs: dict[str, Any] = {"surface": read_surface}
                     if "budget" in trailing_read:
                         kwargs["budget"] = trailing_read["budget"]
                     read_envelope = self.snapshot(**kwargs)
                 else:
-                    allowed = {"op", "type", "text", "query", "surface"}
-                    if set(trailing_read) - allowed:
-                        raise ServerError("invalid_argument", "find read step accepts text/query and surface")
-                    query = trailing_read.get("text", trailing_read.get("query"))
-                    if not isinstance(query, str) or not query.strip():
-                        raise ServerError("invalid_argument", "find read step requires non-empty text or query")
-                    read_envelope = self.find(read_surface, query)
+                    read_envelope = self.find(read_surface, str(trailing_read.get("text", trailing_read.get("query"))))
                 if read_envelope.get("kind") == "error":
                     data["then"] = {"kind": read_op, "error": read_envelope.get("error")}
                 else:
