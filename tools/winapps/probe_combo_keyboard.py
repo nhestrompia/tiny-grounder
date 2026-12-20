@@ -11,11 +11,13 @@ import sys
 
 GUEST_SOURCE = r'''import asyncio, json, os, sys
 from pywinauto import Desktop
+from pywinauto.uia_defines import IUIA
+from pywinauto.uia_element_info import UIAElementInfo
+from pywinauto.controls.uiawrapper import UIAWrapper
 import win32gui
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from probe_combo_guest_helpers import run_mcp_probe
-from grounder_tool.server.uia_focus import focused_uia_control
 
 SERVER_LAUNCH = json.loads(sys.argv[1])
 
@@ -36,7 +38,8 @@ def _value(control):
 
 def _focus_info():
     try:
-        control = focused_uia_control()
+        element = IUIA().iuia.GetFocusedElement()
+        control = UIAWrapper(UIAElementInfo(element)) if element is not None else None
         if control is None:
             return {"error": "focused element unavailable"}
         return {"hwnd": int(getattr(control.element_info, "handle", 0) or 0), "class": str(getattr(control.element_info, "class_name", "") or ""), "role": str(getattr(control.element_info, "control_type", "") or ""), "name": _text(control), "value": _value(control)}

@@ -724,7 +724,7 @@ def test_snapshot_default_budget_is_uia_only_and_explicit_budget_wins():
             return None
 
     uia_core = GrounderCore(FakeUIA())
-    assert uia_core.snapshot("uia-budget")["data"]["budget"]["requested"] == 1000
+    assert uia_core.snapshot("uia-budget")["data"]["budget"]["requested"] == 600
     assert uia_core.snapshot("uia-budget", budget=500)["data"]["budget"]["requested"] == 500
     assert uia_core.snapshot("uia-budget", budget=300)["data"]["budget"]["requested"] == 300
     uia_core.close()
@@ -755,10 +755,10 @@ def test_uia_budget_truncation_keeps_focused_selected_and_dialog_controls():
     page = Page("budget-page", "uia://prefs", "fixture", "Preferences", [800, 600], [800, 600], elements)
     state = SurfaceState("uia-budget-large", adapter="uia", kind="desktop.window", revision=1, page=page)
 
-    data = snapshot_data(state, page, budget=1000)
+    data = snapshot_data(state, page, budget=600)
     visible_controls = data.get("other_controls", []) + data.get("navigation", [])
     labels = {item.get("label") for item in visible_controls}
-    assert data["budget"]["requested"] == 1000
+    assert data["budget"]["requested"] == 600
     assert data.get("omitted")
     assert "find(text=...)" in data.get("continuation", "")
     assert "snapshot(budget=...)" in data.get("continuation", "")

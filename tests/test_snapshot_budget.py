@@ -246,7 +246,7 @@ def test_no_query_attention_and_current_state_win_limited_budget():
 
 @pytest.mark.parametrize(
     ("adapter_name", "page_factory", "expected_default"),
-    [("uia", uia_page, 1000), ("ax", ax_page, 2400)],
+    [("uia", uia_page, 600), ("ax", ax_page, 2400)],
     ids=["uia-default-changed", "ax-default-preserved"],
 )
 def test_desktop_snapshot_default_budget_is_adapter_specific_and_explicit_wins(adapter_name, page_factory, expected_default):
@@ -533,7 +533,7 @@ def test_uia_extraction_marks_titlebar_descendants_chrome() -> None:
     assert by_text["Save"].chrome is False
 
 
-def test_uia_snapshot_default_budget_is_1000_and_explicit_budget_wins() -> None:
+def test_uia_snapshot_default_budget_is_600_and_explicit_budget_wins() -> None:
     from grounder_tool.server.adapter import DesktopAdapter
     from grounder_tool.server.core import GrounderCore
 
@@ -567,7 +567,7 @@ def test_uia_snapshot_default_budget_is_1000_and_explicit_budget_wins() -> None:
             pass
 
     core = GrounderCore([FakeDesktop()])
-    assert core.snapshot("uia-1")["data"]["budget"]["requested"] == 1000
+    assert core.snapshot("uia-1")["data"]["budget"]["requested"] == 600
     assert core.snapshot("uia-1", budget=300)["data"]["budget"]["requested"] == 300
 def test_desktop_snapshot_drops_overlapping_navigation_child_duplicates() -> None:
     backing = Element(

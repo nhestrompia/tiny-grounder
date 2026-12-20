@@ -130,4 +130,5 @@ def test_guest_script_compiles_and_uses_benchmark_launch_argv():
     assert "GrounderCore" not in GUEST_SOURCE
     assert "subprocess.Popen" not in GUEST_SOURCE
     assert "get_focus()" not in GUEST_SOURCE
-    assert "focused_uia_control" in GUEST_SOURCE
+    assert "GetFocusedElement()" in GUEST_SOURCE
+    assert "grounder_tool.server.uia_focus" not in GUEST_SOURCE

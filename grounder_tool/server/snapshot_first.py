@@ -49,7 +49,7 @@ from grounder_tool.server.uia_serialization import compact_uia_act_receipt, comp
 
 # Compact default projection for Windows UIA; see SnapshotOperationsMixin.snapshot. The budget is a
 # cap, not a target: sparse windows stay small while dense windows avoid losing controls too early.
-DEFAULT_UIA_SNAPSHOT_BUDGET = 1000
+DEFAULT_UIA_SNAPSHOT_BUDGET = 600
 DEFAULT_DESKTOP_SNAPSHOT_BUDGET = 2400
 from grounder_tool.server.sql_collection import resolve_sql_collection
 from grounder_tool.server.sql_translate import needs_sql_translation, translate_plan_to_sql
