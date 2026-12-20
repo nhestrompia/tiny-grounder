@@ -42,8 +42,33 @@ def _describe_focused_control(focused: Any) -> dict[str, Any] | None:
         top = focused.top_level_parent()
         window_title = str(top.window_text() or getattr(top.element_info, "name", "") or "")
     except Exception:
+        top = None
         window_title = ""
     result: dict[str, Any] = {"role": role, "name": name[:72]}
+    try:
+        element = info.element
+        runtime_id = element.GetRuntimeId()
+        if runtime_id:
+            result["_runtime_id"] = tuple(int(part) for part in runtime_id)
+    except Exception:
+        pass
+    try:
+        handle = int(info.element.CurrentNativeWindowHandle or 0)
+        if handle:
+            result["_handle"] = handle
+    except Exception:
+        pass
+    try:
+        rect = focused.rectangle()
+        result["_rect"] = [int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)]
+    except Exception:
+        pass
+    try:
+        handle = int(getattr(top, "handle", 0) or 0)
+        if handle:
+            result["_top_handle"] = handle
+    except Exception:
+        pass
     if value is None:
         result["value_unavailable"] = True
     else:

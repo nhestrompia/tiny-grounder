@@ -568,6 +568,60 @@ def _native_window_handle(control: Any) -> int | None:
         return None
 
 
+def _uia_runtime_id(control: Any) -> tuple[int, ...] | None:
+    try:
+        element = control.element_info.element
+        runtime_id = element.GetRuntimeId()
+        return tuple(int(part) for part in runtime_id) if runtime_id else None
+    except Exception:
+        return None
+
+
+def _combo_has_keyboard_focus(control: Any) -> bool:
+    """Fail closed unless system focus identifies this combo or its in-place edit child."""
+    try:
+        from grounder_tool.server.uia_focus import focused_uia_readback
+
+        focused = focused_uia_readback()
+    except Exception:
+        return False
+    if not isinstance(focused, dict):
+        return False
+    target_runtime_id = _uia_runtime_id(control)
+    if target_runtime_id is not None and focused.get("_runtime_id") == target_runtime_id:
+        return True
+    try:
+        target_rect = control.rectangle()
+        bounds = [int(target_rect.left), int(target_rect.top), int(target_rect.right), int(target_rect.bottom)]
+    except Exception:
+        bounds = []
+    target_handle = _native_window_handle(control)
+    focus_handle = focused.get("_handle")
+    try:
+        top_handle = _window_handle(control.top_level_parent())
+    except Exception:
+        top_handle = None
+    same_top = bool(top_handle and focused.get("_top_handle") == top_handle)
+    role = str(focused.get("role") or "").casefold().replace(" ", "")
+    same_named_combo = (
+        role in {"combobox", "combo"}
+        and " ".join(str(focused.get("name") or "").split()).casefold()
+        == " ".join(str(control.window_text() or getattr(control.element_info, "name", "")).split()).casefold()
+    )
+    if same_top and target_handle and focus_handle == target_handle and same_named_combo:
+        return True
+    if same_top and role in {"edit", "textbox"} and len(bounds) == 4:
+        rect = focused.get("_rect")
+        if isinstance(rect, (list, tuple)) and len(rect) == 4:
+            try:
+                left, top, right, bottom = (int(value) for value in rect)
+                if bounds[0] <= left <= right <= bounds[2] and bounds[1] <= top <= bottom <= bounds[3]:
+                    return True
+            except (TypeError, ValueError):
+                pass
+    return False
+
+
 def _send_message_timeout(hwnd: int, message: int, wparam: int, lparam: int, timeout_ms: int) -> bool:
     """Isolated Win32 SendMessageTimeout call; tests patch this rather than exposing a Windows dependency."""
     import ctypes
@@ -2394,6 +2448,64 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                     labels.append(label)
             return labels
 
+        def _expand_collapse_pattern() -> Any | None:
+            try:
+                return _pattern(control, "iface_expand_collapse")
+            except AdapterError:
+                return None
+
+        def _is_expanded() -> bool:
+            pattern = _expand_collapse_pattern()
+            if pattern is None:
+                return False
+            try:
+                return int(pattern.CurrentExpandCollapseState) == 1
+            except Exception:
+                return False
+
+        def _pointer_option_commit() -> dict[str, Any] | None:
+            try:
+                rect = control.rectangle()
+                if int(rect.right) <= int(rect.left) or int(rect.bottom) <= int(rect.top):
+                    return None
+                center = (int((int(rect.left) + int(rect.right)) / 2), int((int(rect.top) + int(rect.bottom)) / 2))
+                _mouse_click_at_point(center)
+            except Exception:
+                return None
+            item = None
+            deadline = time.monotonic() + 1.5
+            while time.monotonic() < deadline:
+                item = _owned_option_popup_item(control, wanted)
+                if item is not None:
+                    break
+                time.sleep(0.05)
+            if item is None:
+                return None
+            try:
+                item_rect = item.rectangle()
+                if int(item_rect.right) <= int(item_rect.left) or int(item_rect.bottom) <= int(item_rect.top):
+                    return None
+                center = (
+                    int((int(item_rect.left) + int(item_rect.right)) / 2),
+                    int((int(item_rect.top) + int(item_rect.bottom)) / 2),
+                )
+                _mouse_click_at_point(center)
+            except Exception:
+                return None
+            deadline = time.monotonic() + 1.2
+            while time.monotonic() < deadline:
+                display = _combo_display().strip()
+                if display.casefold() == wanted.strip().casefold():
+                    return {"method": "combobox pointer popup select", "value": display, "verified": True}
+                time.sleep(0.06)
+            return {
+                "method": "combobox pointer popup select",
+                "value": _combo_display(),
+                "verified": False,
+                "verification": "the combo value did not match the requested option after clicking its popup item",
+                "next_call": {"tool": "act", "arguments": {"action": {"op": "read_text", "ref": action.get("ref")}}},
+            }
+
         _kbd_first_bailed = [False]
         _kbd_diag: list[str] = []
 
@@ -2416,12 +2528,7 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                         return ""
 
             def _popup_open() -> bool:
-                try:
-                    if int(control.iface_expand_collapse.CurrentExpandCollapseState) == 1:
-                        return True
-                except Exception:
-                    pass
-                return _owned_option_popup(control, wanted)
+                return _is_expanded() or _owned_option_popup(control, wanted)
 
             handle = _window_handle(window)
             try:
@@ -2442,7 +2549,14 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                 pass
             time.sleep(0.1)
 
+            if not _combo_has_keyboard_focus(control):
+                _kbd_diag.append("focus-mismatch")
+                return None
+
             def _arrow(vk_token: str) -> None:
+                if not _combo_has_keyboard_focus(control):
+                    _kbd_diag.append("focus-mismatch")
+                    raise RuntimeError("combo keyboard focus changed")
                 _send_key_sequence(control, vk_token, vk_packet=False)
                 time.sleep(0.12)
 
@@ -2491,6 +2605,9 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                         # A style that opens instead of cycling: the highlight followed the arrows,
                         # ENTER is the commit. Safe only because the popup is confirmed open — in a
                         # preferences dialog a collapsed-combo ENTER would hit the default button.
+                        if not _combo_has_keyboard_focus(control):
+                            _kbd_diag.append("focus-mismatch")
+                            return None
                         _send_key_sequence(control, "{ENTER}", vk_packet=False)
                         time.sleep(0.2)
                         now = _read_display()
@@ -2514,23 +2631,46 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             if outcome is not None:
                 return {**outcome, "verified": True}
             _kbd_first_bailed[0] = True
+            if "focus-mismatch" in _kbd_diag:
+                outcome = _pointer_option_commit()
+                if outcome is not None:
+                    return outcome
+                return {
+                    "method": "combobox pointer popup select",
+                    "value": _combo_display(),
+                    "verified": False,
+                    "verification": "system focus was not on the combo and pointer popup selection did not verify",
+                    "next_call": {"tool": "act", "arguments": {"action": {"op": "read_text", "ref": action.get("ref")}}},
+                }
 
         # Expand and select the actual popup item first. Keyboard navigation is reserved for
         # fallback after the provider selection has been attempted and read back.
 
         expanded = False
-        try:
-            iface = control.iface_expand_collapse
-            iface.Expand()
-            expanded = True
-        except Exception:
-            expanded = False
+        iface = _expand_collapse_pattern()
+        if iface is not None:
+            try:
+                iface.Expand()
+                expanded = True
+            except Exception:
+                expanded = False
         if not expanded:
             try:
                 control.set_focus()
             except Exception:
                 pass
-            _send_key_sequence(control, "%{DOWN}", vk_packet=False)
+            if _combo_has_keyboard_focus(control):
+                _send_key_sequence(control, "%{DOWN}", vk_packet=False)
+            else:
+                outcome = _pointer_option_commit()
+                if outcome is not None:
+                    return outcome
+                return {
+                    "method": "combobox pointer popup select",
+                    "verified": False,
+                    "verification": "system focus was not on the combo and pointer popup selection did not verify",
+                    "next_call": {"tool": "act", "arguments": {"action": {"op": "read_text", "ref": action.get("ref")}}},
+                }
         item = None
         deadline = time.monotonic() + 1.5
         while time.monotonic() < deadline:
@@ -2582,50 +2722,13 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             # Enter must never fire blind into the underlying dialog (it would activate the default
             # button). Commit is only correct while the dropdown is verifiably still open — either the
             # combo itself reports expanded, or a popup window of the owning process is still up.
-            try:
-                if int(control.iface_expand_collapse.CurrentExpandCollapseState) == 1:  # expanded
-                    return True
-            except Exception:
-                pass
+            if _is_expanded():
+                return True
             try:
                 return bool(_owned_popup_hwnds(control))
             except Exception:
                 return False
 
-        def _wanted_option_selected() -> bool:
-            # Qt popup option items expose selection through the SelectionItem pattern even when the
-            # collapsed combo display value is unreadable. After the popup closes the items are gone,
-            # so this reads state captured during the open window — callers use it pre-close only.
-            wanted_cf = " ".join(wanted.split()).casefold()
-            try:
-                for item in _combo_options():
-                    try:
-                        label = " ".join(str(item.window_text() or getattr(item.element_info, "name", "")).split()).casefold()
-                        if label != wanted_cf:
-                            continue
-                        try:
-                            if bool(item.iface_selection_item.CurrentIsSelected):
-                                return True
-                        except Exception:
-                            pass
-                        try:
-                            if int(item.iface_selection_item.CurrentIsSelected) == 1:
-                                return True
-                        except Exception:
-                            pass
-                        # LegacyIAccessible selection state is the fallback some Qt builds expose.
-                        try:
-                            if int(item.legacy_properties().get("State", 0)) & 0x2:  # STATE_SYSTEM_SELECTED
-                                return True
-                        except Exception:
-                            pass
-                    except Exception:
-                        continue
-            except Exception:
-                pass
-            return False
-
-        target_selected = _wanted_option_selected()
         committed = ""
         sent_enter = False
         verify_deadline = time.monotonic() + 1.2
@@ -2635,11 +2738,12 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                 break
             time.sleep(0.06)
         if committed.strip().casefold() != wanted.strip().casefold() and _combo_still_open():
-            try:
-                _send_key_sequence(control, "{ENTER}", vk_packet=False)
-                sent_enter = True
-            except Exception:
-                pass
+            if _combo_has_keyboard_focus(control):
+                try:
+                    _send_key_sequence(control, "{ENTER}", vk_packet=False)
+                    sent_enter = True
+                except Exception:
+                    pass
             final_deadline = time.monotonic() + 0.8
             while time.monotonic() < final_deadline:
                 committed = _combo_display()
@@ -2651,14 +2755,9 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             outcome.update(value=committed, verified=True)
             return outcome
         if not committed:
-            if target_selected or _wanted_option_selected():
-                return {
-                    **outcome, "value": wanted, "verified": True,
-                    "verification": "display unreadable; wanted popup item is selected",
-                }
             return {
                 **outcome, "verified": False,
-                "verification": "combo value is unreadable and the wanted option is not confirmed selected",
+                "verification": "combo value is unreadable; selection is not confirmed committed",
                 "next_call": {
                     "tool": "act",
                     "arguments": {"action": {"op": "read_text", "ref": action.get("ref")}},
@@ -2686,17 +2785,21 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                     # ESC while a popup is open closes only the popup; without that proof it lands on
                     # the hosting dialog as Cancel — the measured VLC preferences-dismissal churn —
                     # so the keypress is withheld whenever the popup state is unverifiable.
-                    _send_key_sequence(control, "{ESC}", vk_packet=False)
-                    time.sleep(0.1)
+                    if _combo_has_keyboard_focus(control):
+                        _send_key_sequence(control, "{ESC}", vk_packet=False)
+                        time.sleep(0.1)
                 try:
                     control.set_focus()
                 except Exception:
                     pass
                 delta = labels.index(wanted_cf) - labels.index(committed_cf)
                 chord = "{DOWN}" if delta > 0 else "{UP}"
-                for _ in range(min(abs(delta), 40)):
-                    _send_key_sequence(control, chord, vk_packet=False)
-                    time.sleep(0.05)
+                if _combo_has_keyboard_focus(control):
+                    for _ in range(min(abs(delta), 40)):
+                        if not _combo_has_keyboard_focus(control):
+                            break
+                        _send_key_sequence(control, chord, vk_packet=False)
+                        time.sleep(0.05)
                 key_deadline = time.monotonic() + 0.8
                 while time.monotonic() < key_deadline:
                     committed = _combo_display()
@@ -3262,8 +3365,8 @@ def _owned_popup_hwnds(control: Any) -> list[int]:
         return []
 
 
-def _owned_option_popup(control: Any, wanted: str, windows: list[Any] | None = None) -> bool:
-    """Prove a combo popup is open by finding its wanted ListItem in a visible same-process window.
+def _owned_option_popup_item(control: Any, wanted: str, windows: list[Any] | None = None) -> Any | None:
+    """Return the wanted ListItem from a visible popup owned by the combo process.
 
     Qt uses popup window classes that are not stable across versions. A matching UIA ListItem in a
     distinct visible top-level window owned by the combo process is stronger evidence than a class
@@ -3272,7 +3375,7 @@ def _owned_option_popup(control: Any, wanted: str, windows: list[Any] | None = N
     try:
         process_id = int(control.element_info.element.CurrentProcessId)
         if not process_id:
-            return False
+            return None
         if windows is None:
             from pywinauto import Desktop
 
@@ -3294,12 +3397,16 @@ def _owned_option_popup(control: Any, wanted: str, windows: list[Any] | None = N
                 for item in candidate.descendants(control_type="ListItem"):
                     label = " ".join(str(item.window_text() or getattr(item.element_info, "name", "")).split()).casefold()
                     if label == wanted_label:
-                        return True
+                        return item
             except Exception:
                 continue
     except Exception:
-        return False
-    return False
+        return None
+    return None
+
+
+def _owned_option_popup(control: Any, wanted: str, windows: list[Any] | None = None) -> bool:
+    return _owned_option_popup_item(control, wanted, windows) is not None
 
 
 def _is_popup_shaped_window(window: Any) -> bool:

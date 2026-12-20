@@ -1642,9 +1642,82 @@ class FakeQtCombo:
         self.iface_value.CurrentValue = self.labels[self.index]
 
 
+def test_combo_keyboard_focus_requires_target_identity_or_edit_child(monkeypatch):
+    import grounder_tool.server.uia as server_uia
+
+    class TargetCombo:
+        element_info = type("Info", (), {
+            "name": "Continue playback? Down",
+            "element": type("Raw", (), {
+                "CurrentNativeWindowHandle": 70,
+                "GetRuntimeId": lambda _self: [1, 2, 3],
+            })(),
+        })()
+
+        def rectangle(self):
+            return type("Rect", (), {"left": 10, "top": 20, "right": 110, "bottom": 50})()
+
+        def top_level_parent(self):
+            return type("Window", (), {"handle": 9})()
+
+        def window_text(self):
+            return "Continue playback? Down"
+
+    combo = TargetCombo()
+    monkeypatch.setattr("grounder_tool.server.uia_focus.focused_uia_readback", lambda: {
+        "_runtime_id": (1, 2, 3), "role": "combobox", "name": "Continue playback? Down",
+        "_handle": 70, "_top_handle": 9,
+    })
+    assert server_uia._combo_has_keyboard_focus(combo)
+    monkeypatch.setattr("grounder_tool.server.uia_focus.focused_uia_readback", lambda: {
+        "_runtime_id": (9, 8, 7), "role": "edit", "name": "Continue playback",
+        "_top_handle": 9, "_rect": [20, 24, 80, 46],
+    })
+    assert server_uia._combo_has_keyboard_focus(combo)
+    monkeypatch.setattr("grounder_tool.server.uia_focus.focused_uia_readback", lambda: {
+        "_runtime_id": (9, 8, 7), "role": "radiobutton", "name": "Simple", "_top_handle": 9,
+    })
+    assert not server_uia._combo_has_keyboard_focus(combo)
+
+
+def test_combo_focus_mismatch_uses_pointer_popup_and_sends_no_keys(monkeypatch):
+    import grounder_tool.server.uia as server_uia
+
+    monkeypatch.setattr(server_uia, "foreground_window_handle", lambda: 1)
+    monkeypatch.setattr(server_uia, "activate_uia_window", lambda _window: True)
+    monkeypatch.setattr(server_uia, "_combo_has_keyboard_focus", lambda _control: False)
+    log = []
+
+    class PointerCombo(FakeQtCombo):
+        def rectangle(self):
+            return type("Rect", (), {"left": 10, "top": 20, "right": 110, "bottom": 40})()
+
+    class PopupItem:
+        def rectangle(self):
+            return type("Rect", (), {"left": 10, "top": 45, "right": 110, "bottom": 65})()
+
+    combo = PointerCombo(log, ["Ask", "Always"], index=0)
+    del combo.iface_expand_collapse  # Some Qt providers raise AttributeError for this pattern.
+    clicks = []
+
+    def click(point, **_kwargs):
+        clicks.append(point)
+        if point == (60, 55):
+            combo.iface_value.CurrentValue = "Always"
+
+    monkeypatch.setattr(server_uia, "_mouse_click_at_point", click)
+    monkeypatch.setattr(server_uia, "_owned_option_popup_item", lambda _control, _wanted: PopupItem())
+    result = server_uia.perform_uia_action(FakeWindow(log), combo, {"op": "select_option", "ref": "combo-r", "values": ["Always"]})
+    assert result["verified"] is True
+    assert result["value"] == "Always"
+    assert clicks == [(60, 30), (60, 55)]
+    assert not any(isinstance(item, tuple) and item[0] == "combo keys" for item in log)
+
+
 def test_uia_qt_combobox_keyboard_first_is_retained_and_verified(monkeypatch):
     monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
     monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
+    monkeypatch.setattr("grounder_tool.server.uia._combo_has_keyboard_focus", lambda _control: True)
     from grounder_tool.server.uia import perform_uia_action
 
     log = []
@@ -1662,6 +1735,7 @@ def test_uia_qt_combobox_keyboard_first_is_retained_and_verified(monkeypatch):
 def test_uia_qt_combobox_keyboard_first_walks_up_and_verifies(monkeypatch):
     monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
     monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
+    monkeypatch.setattr("grounder_tool.server.uia._combo_has_keyboard_focus", lambda _control: True)
     from grounder_tool.server.uia import perform_uia_action
 
     log = []
@@ -1676,6 +1750,7 @@ def test_uia_qt_combobox_keyboard_first_walks_up_and_verifies(monkeypatch):
 def test_uia_qt_keyboard_first_detects_popup_and_commits_with_enter(monkeypatch):
     monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
     monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
+    monkeypatch.setattr("grounder_tool.server.uia._combo_has_keyboard_focus", lambda _control: True)
     monkeypatch.setattr("grounder_tool.server.uia._owned_option_popup", lambda _control, _wanted: True)
     from grounder_tool.server.uia import perform_uia_action
 
@@ -1769,6 +1844,7 @@ def test_uia_qt_combobox_fails_when_readback_does_not_match(monkeypatch):
 
     monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
     monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
+    monkeypatch.setattr("grounder_tool.server.uia._combo_has_keyboard_focus", lambda _control: True)
 
     class StuckCombo(FakeQtCombo):
         def type_keys(self, keys, *args, **kwargs):
@@ -1779,11 +1855,12 @@ def test_uia_qt_combobox_fails_when_readback_does_not_match(monkeypatch):
         perform_uia_action(FakeWindow([]), combo, {"op": "select_option", "values": ["Never"]})
 
 
-def test_uia_combobox_unreadable_value_uses_selected_option_evidence(monkeypatch):
+def test_uia_combobox_unreadable_value_is_never_reported_committed(monkeypatch):
     from grounder_tool.server.uia import perform_uia_action
 
     monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
     monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
+    monkeypatch.setattr("grounder_tool.server.uia._combo_has_keyboard_focus", lambda _control: True)
 
     class BlankValue:
         CurrentValue = ""
@@ -1802,8 +1879,9 @@ def test_uia_combobox_unreadable_value_uses_selected_option_evidence(monkeypatch
 
     selected = UnreadableCombo(selected=True)
     ok = perform_uia_action(FakeWindow([]), selected, {"op": "select_option", "ref": "combo-r", "values": ["Always"]})
-    assert ok["verified"] is True
-    assert "selected" in ok["verification"]
+    assert ok["verified"] is False
+    assert "unreadable" in ok["verification"]
+    assert ok["next_call"]["arguments"]["action"]["op"] == "read_text"
 
     unconfirmed = UnreadableCombo(selected=False)
     outcome = perform_uia_action(FakeWindow([]), unconfirmed, {"op": "select_option", "ref": "combo-r", "values": ["Always"]})
@@ -1815,6 +1893,7 @@ def test_uia_combobox_unreadable_value_uses_selected_option_evidence(monkeypatch
 
 def test_uia_combo_expand_failure_uses_alt_down(monkeypatch):
     from grounder_tool.server.uia import perform_uia_action
+    monkeypatch.setattr("grounder_tool.server.uia._combo_has_keyboard_focus", lambda _control: True)
 
     class BrokenExpand:
         def Expand(self):

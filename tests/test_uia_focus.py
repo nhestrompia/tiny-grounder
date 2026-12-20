@@ -1,7 +1,7 @@
 import sys
 import types
 
-from grounder_tool.server.uia_focus import _BoundedFocusReader, _read_focused_uia_control
+from grounder_tool.server.uia_focus import _BoundedFocusReader, _describe_focused_control, _read_focused_uia_control
 
 
 def _install_focus_modules(monkeypatch, element, desktop_type):
@@ -56,6 +56,38 @@ def test_focused_uia_readback_returns_none_when_no_focus_api_exists(monkeypatch)
     _install_focus_modules(monkeypatch, None, StrictDesktop)
 
     assert _read_focused_uia_control() is None
+
+
+def test_focused_uia_readback_carries_private_element_identity_for_safe_key_routing():
+    class RawElement:
+        CurrentNativeWindowHandle = 22
+
+        def GetRuntimeId(self):
+            return [1, 2, 3]
+
+    class Wrapper:
+        element_info = types.SimpleNamespace(control_type="Edit", name="Continue playback", element=RawElement())
+
+        def window_text(self):
+            return "Continue playback"
+
+        def rectangle(self):
+            return types.SimpleNamespace(left=10, top=20, right=80, bottom=40)
+
+        def top_level_parent(self):
+            return types.SimpleNamespace(window_text=lambda: "Preferences", element_info=types.SimpleNamespace(name=""), handle=9)
+
+    result = _describe_focused_control(Wrapper())
+    assert result["_runtime_id"] == (1, 2, 3)
+    assert result["_handle"] == 22
+    assert result["_rect"] == [10, 20, 80, 40]
+    assert result["_top_handle"] == 9
+
+    from types import SimpleNamespace
+    from grounder_tool.server.core import GrounderCore
+
+    public = GrounderCore._focused_control_readback(SimpleNamespace(title="Preferences"), result)
+    assert public == {"role": "edit", "name": "Continue playback", "value_unavailable": True}
 
 
 def test_bounded_focus_reader_returns_without_waiting_for_a_stalled_provider():
