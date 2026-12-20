@@ -186,7 +186,7 @@ def test_act_result_line_distinguishes_unverified_and_not_applied() -> None:
     unverified, unverified_block = compact_uia_text_blocks(_envelope("act", {
         "action": {"op": "click", "ref": "u00:001"}, "dispatched": True,
     }))
-    assert unverified_block == "result: unverified"
+    assert unverified_block == "result: done"
     assert "result" not in unverified["data"]
     assert "dispatched" not in unverified["data"]
 
@@ -197,6 +197,26 @@ def test_act_result_line_distinguishes_unverified_and_not_applied() -> None:
     assert failed_block.startswith('result: not applied — "combo readback is')
     assert 'readback {"value":"Ask"}' in failed_block
     assert "verification" not in failed["data"] and "readback" not in failed["data"]
+
+
+def test_act_result_lines_cover_done_readback_surface_change_and_explicit_failure_branches() -> None:
+    cases = [
+        ({"action": {"op": "click"}}, "result: done"),
+        ({"readback": {"checked": True}}, 'result: done — readback {"checked":true}'),
+        ({"windows_opened": [{"title": "Save as", "buttons": [{"label": "Save"}]}]}, 'result: done — opened "Save as"; controls listed below'),
+        ({"window_open": {"title": "Alert"}}, 'result: done — opened "Alert"; snapshot it to act'),
+        ({"surface_switch": {"surface": "uia-target"}}, 'result: done — opened "uia-target"; snapshot it to act'),
+        ({"committed": ['checkbox "Ready" = on (committed)'], "windows_opened": [{"title": "Alert", "buttons": [{"label": "OK"}]}]}, 'result: committed — checkbox "Ready" = on; opened "Alert"; controls listed below'),
+        ({"dialog_closed": {"title": "Save as", "replacement_surface": {"title": "report.ods"}}}, 'result: done — closed "Save as"; back to "report.ods"; snapshot it to act'),
+        ({"verified": False}, "result: unverified"),
+        ({"status": "failed", "verification": "readback did not match"}, 'result: not applied — "readback did not match"'),
+        ({"committed": ["old fact (committed)"], "readback": {"cell": {"ref": "A4", "content": "=SUM(A1:A3)"}}}, 'result: committed — cell A4 = "=SUM(A1:A3)"'),
+        ({"confirmed": ["state confirmed: A4 (textbox) value=total"], "readback": {"cell": {"ref": "A4", "content": "=SUM(A1:A3)"}}}, 'result: verified — cell A4 = "=SUM(A1:A3)"'),
+    ]
+    for data, expected in cases:
+        _out, block = compact_uia_text_blocks(_envelope("act", data))
+        assert block is not None
+        assert block.splitlines()[0] == expected
 
 
 def test_ocr_moves_lines_and_keeps_click_at_center_not_box() -> None:

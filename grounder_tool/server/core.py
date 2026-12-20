@@ -143,6 +143,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self._surface_stuck: dict[str, int] = {}
         self._dialog_control_history: dict[str, dict[str, dict[str, Any]]] = {}
         self._pending_dialog_edits: dict[str, str] = {}
+        self._save_as_requested_extension: dict[str, str] = {}
         self._last_live_surface_ids: set[str] = set()
         self._last_live_surfaces: list[dict[str, Any]] = []
         self.views = ViewService(self._extract, instrument_timing=instrument_timing)
@@ -1935,18 +1936,30 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         return data
 
     @staticmethod
-    def _system_keyboard_focus() -> Any | None:
+    def _system_keyboard_focus(*, include_cell: bool = False) -> Any | None:
         from grounder_tool.server.uia_focus import focused_uia_readback
 
-        return focused_uia_readback()
+        return focused_uia_readback(include_cell=include_cell)
 
     @staticmethod
-    def _focused_control_readback(page: Page, focused_control: Any | None = None) -> dict[str, Any] | None:
-        focused = focused_control if focused_control is not None else GrounderCore._system_keyboard_focus()
+    def _focused_control_readback(
+        page: Page, focused_control: Any | None = None, *, include_cell: bool = False,
+    ) -> dict[str, Any] | None:
+        focused = focused_control if focused_control is not None else (
+            GrounderCore._system_keyboard_focus(include_cell=True)
+            if include_cell else GrounderCore._system_keyboard_focus()
+        )
         if focused is None:
             return None
         if isinstance(focused, dict):
             result = {key: value for key, value in focused.items() if not key.startswith("_")}
+            cell = focused.get("_cell_readback")
+            if include_cell and isinstance(cell, dict) and isinstance(cell.get("ref"), str) and isinstance(cell.get("content"), str):
+                result["cell"] = {
+                    "ref": cell["ref"][:120],
+                    "content": cell["content"][:120],
+                }
+                result.pop("value_unavailable", None)
             window_title = str(focused.get("_window_title") or "")
             if window_title and window_title.strip().casefold() != str(page.title or "").strip().casefold():
                 result["focus_window"] = window_title[:120]
@@ -2041,12 +2054,39 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         return verified, "focused control readback matches typed text" if verified else "focused control readback differs from typed text"
 
     def _add_focus_readback(self, data: dict[str, Any], page: Page, spec: dict[str, Any]) -> None:
-        if not (spec.get("op") == "key" or (spec.get("op") == "type" and not spec.get("ref"))):
+        if spec.get("op") not in {"type", "key", "replace_text"}:
             return
-        focus = self._focused_control_readback(page)
+        has_name_box = any(
+            element.role in {"edit", "textbox", "combobox"}
+            and str(element.text or "").strip().casefold() == "name box"
+            for element in page.elements
+        )
+        has_formula = any(
+            element.role in {"edit", "textbox", "document"}
+            and str(element.text or "").strip().casefold() in {"input line", "formula bar", "formula"}
+            for element in page.elements
+        )
+        focus = self._focused_control_readback(page, include_cell=has_name_box and has_formula)
         if not focus:
             return
+        if focus.get("focus_window"):
+            focus.pop("cell", None)
         data["focus_readback"] = focus
+        cell = focus.get("cell")
+        if isinstance(cell, dict):
+            if not isinstance(data.get("readback"), dict):
+                data["readback"] = {}
+            data["readback"]["cell"] = cell
+            typed = str(spec.get("text") or "") if spec.get("op") in {"type", "replace_text"} else ""
+            observed = str(cell.get("content") or "")
+            if typed:
+                normalize = lambda value: value.replace("\r\n", "\n").replace("\r", "\n").rstrip()
+                contains = "\n" in typed or "\t" in typed
+                data["verified"] = (
+                    normalize(typed) in normalize(observed)
+                    if contains and len(normalize(typed)) >= 3
+                    else normalize(typed) == normalize(observed)
+                )
         typed = str(spec.get("text") or "") if spec.get("op") == "type" else ""
         result = self._focused_type_verification(focus, typed)
         if result:
@@ -2294,6 +2334,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             raise self._record_validation_failure(surface, revision, action, undispatched) from exc
         except AdapterError as exc:
             raise ServerError(exc.code, exc.detail, {"dispatched": False}) from exc
+        self._remember_save_as_extension(state, before_page, node, spec)
         if include_uia_diagnostics and state.adapter == "uia":
             spec["_include_uia_diagnostics"] = True
         if step is not None:
@@ -2446,6 +2487,24 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             data["surface_rebound"] = {"from": surface, "to": state.id}
         self._record_phase_timing(dispatch_ms, phase_timing, (_time.perf_counter() - receipt_started) * 1000.0)
         return self._envelope(state.id, state.revision, "act", data)
+
+    def _remember_save_as_extension(self, state: SurfaceState, page: Page, node: str | None, spec: dict[str, Any]) -> None:
+        if state.adapter != "uia" or spec.get("op") not in {"type", "replace_text", "fill"} or not node:
+            return
+        try:
+            import re
+            from grounder_tool.server.desktop_file_panel import windows_file_dialog_field
+
+            pair = windows_file_dialog_field(page)
+            if pair is None or pair[0].node_id != node:
+                return
+            path = str(spec.get("text") or "")
+            name = re.split(r"[\\/]", path)[-1]
+            extension = name.rsplit(".", 1)[-1] if "." in name else ""
+            if extension and extension.isalnum() and len(extension) <= 8:
+                self._save_as_requested_extension[state.id] = "." + extension.casefold()
+        except Exception:
+            return
 
     def _act_target(self, surface: str, revision: int, action: dict[str, Any]) -> dict[str, Any]:
         return self._call(
@@ -3104,6 +3163,14 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                                     for element in sorted(page.elements, key=dialog_priority)
                                     if element.role == "button" and element.node_id and element.text
                                 ]
+                                requested_extension = getattr(self, "_save_as_requested_extension", {}).get(str(parent_surface or ""))
+                                if requested_extension:
+                                    from grounder_tool.server.desktop_file_panel import windows_save_format_buttons
+
+                                    buttons, format_next_call = windows_save_format_buttons(buttons, requested_extension)
+                                    if format_next_call is not None:
+                                        item["next_call"] = format_next_call
+                                        self._save_as_requested_extension.pop(str(parent_surface or ""), None)
                                 if controls:
                                     item["controls"] = controls
                                 if buttons:

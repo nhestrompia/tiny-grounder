@@ -107,9 +107,36 @@ def _focused_uia_wrapper() -> Any | None:
     return None
 
 
-def _read_focused_uia_control() -> dict[str, Any] | None:
+def _read_focused_uia_control(include_cell: bool = False) -> dict[str, Any] | None:
     """Read focused properties on the worker's COM apartment."""
-    return _describe_focused_control(_focused_uia_wrapper())
+    focused = _focused_uia_wrapper()
+    result = _describe_focused_control(focused)
+    if not result or not include_cell:
+        return result
+    try:
+        top = focused.top_level_parent()
+        values: dict[str, str] = {}
+        for control in top.descendants():
+            info = control.element_info
+            label = str(control.window_text() or getattr(info, "name", "") or "").strip().casefold()
+            kind = str(getattr(info, "control_type", "") or "").strip().casefold()
+            if label not in {"name box", "input line", "formula bar", "formula"}:
+                continue
+            if (label == "name box" and kind not in {"edit", "combobox"}) or (label != "name box" and kind not in {"edit", "document"}):
+                continue
+            try:
+                value = control.iface_value.CurrentValue
+            except Exception:
+                continue
+            if value is not None:
+                values[label] = str(value)
+        name_box = values.get("name box")
+        formula = next((values[label] for label in ("input line", "formula bar", "formula") if label in values), None)
+        if name_box is not None and formula is not None:
+            result["_cell_readback"] = {"ref": name_box[:120], "content": formula[:120]}
+    except Exception:
+        pass
+    return result
 
 
 class _BoundedFocusReader:
@@ -138,7 +165,7 @@ class _BoundedFocusReader:
             while True:
                 request = self._requests.get()
                 try:
-                    request["value"] = self.getter()
+                    request["value"] = self.getter(*request.get("args", ()), **request.get("kwargs", {}))
                 except Exception:
                     request["value"] = None
                 finally:
@@ -149,9 +176,9 @@ class _BoundedFocusReader:
                 self._thread = threading.Thread(target=run, name="uia-focus-reader", daemon=True)
                 self._thread.start()
 
-    def read(self) -> Any | None:
+    def read(self, *args: Any, **kwargs: Any) -> Any | None:
         self._start()
-        request: dict[str, Any] = {"done": threading.Event(), "value": None}
+        request: dict[str, Any] = {"done": threading.Event(), "value": None, "args": args, "kwargs": kwargs}
         try:
             self._requests.put_nowait(request)
         except queue.Full:
@@ -164,9 +191,9 @@ class _BoundedFocusReader:
 _FOCUS_READER = _BoundedFocusReader(_read_focused_uia_control)
 
 
-def focused_uia_readback() -> dict[str, Any] | None:
+def focused_uia_readback(*, include_cell: bool = False) -> dict[str, Any] | None:
     """Return focused UIA control, or None when a provider call exceeds the read budget."""
-    return _FOCUS_READER.read()
+    return _FOCUS_READER.read(include_cell)
 
 
 def focused_uia_control() -> Any | None:

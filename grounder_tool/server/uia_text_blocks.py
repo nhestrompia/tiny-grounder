@@ -164,8 +164,9 @@ def _remove_duplicate_state_for_label(
 
 def _act_result_line(data: dict[str, Any]) -> str:
     """Move one high-signal outcome to the front of the UIA act text block."""
-    line = "result: unverified"
+    line = "result: done"
     failure = None
+    explicit_unverified = data.get("verified") is False
     for step in data.get("steps", []) if isinstance(data.get("steps"), list) else []:
         if not isinstance(step, dict):
             continue
@@ -173,30 +174,44 @@ def _act_result_line(data: dict[str, Any]) -> str:
         if isinstance(error, dict):
             failure = str(error.get("code") or error.get("detail") or "step failed")
             break
-        if step.get("status") in {"failed", "not_applied"} or step.get("verified") is False:
+        if step.get("status") in {"failed", "not_applied"}:
             failure = str(step.get("verification") or step.get("status") or "verification failed")
             break
+        if step.get("verified") is False:
+            explicit_unverified = True
+    top_error = data.get("error")
+    if isinstance(top_error, dict):
+        failure = str(top_error.get("code") or top_error.get("detail") or "action failed")
 
     status = str(data.get("status") or "")
-    if status in {"not_applied", "failed", "stopped"} or failure:
-        outcome = "not applied" if status == "not_applied" or (failure and failure == "verification failed") else "unverified"
+    if status in {"not_applied", "failed"} or failure:
         detail = data.get("verification") or failure
         if detail and len(str(detail)) <= 96:
-            line = f"result: {outcome} — {_short_receipt_value(str(detail), 96)}"
+            line = f"result: not applied — {_short_receipt_value(str(detail), 96)}"
             data.pop("verification", None)
         else:
-            line = f"result: {outcome}"
+            line = "result: not applied"
         readback = data.get("readback")
         if isinstance(readback, dict) and readback and len(_json(readback)) <= 100:
             line += f"; readback {_short_receipt_value(readback, 100)}"
             data.pop("readback", None)
+    elif explicit_unverified:
+        line = "result: unverified"
     else:
+        readback = data.get("readback") if isinstance(data.get("readback"), dict) else {}
+        cell = readback.get("cell") if isinstance(readback.get("cell"), dict) else None
+        if cell is None:
+            focus = data.get("focus_readback")
+            cell = focus.get("cell") if isinstance(focus, dict) and isinstance(focus.get("cell"), dict) else None
         committed = data.get("committed")
         if isinstance(committed, list) and committed:
             fact = str(committed[0])
             if fact.endswith(" (committed)"):
                 fact = fact[:-12]
-            if len(fact) <= 112:
+            if cell:
+                line = f"result: committed — cell {cell.get('ref', '')} = {_json(cell.get('content', ''))}"
+                _remove_list_item(data, "committed", 0)
+            elif len(fact) <= 112:
                 line = f"result: committed — {fact}"
                 _remove_list_item(data, "committed", 0)
                 match = re.match(r'^([a-z]+)\s+"([^"]+)"\s*=\s*(.*?)$', fact)
@@ -210,7 +225,16 @@ def _act_result_line(data: dict[str, Any]) -> str:
                     _remove_duplicate_state_for_label(data, label, role=role, field=field, value=value)
             else:
                 line = "result: committed"
-        else:
+        elif cell and (
+            data.get("verified") is True
+            or any(
+                any(marker in str(item).casefold() for marker in ("state confirmed", "value=", "checked=", "selected="))
+                for item in (data.get("confirmed") if isinstance(data.get("confirmed"), list) else [])
+            )
+            or bool(data.get("state_changes"))
+        ):
+            line = f"result: verified — cell {cell.get('ref', '')} = {_json(cell.get('content', ''))}"
+        elif line == "result: done":
             confirmed = data.get("confirmed")
             confirmed_items = confirmed if isinstance(confirmed, list) else []
             confirmed_index = next((
@@ -284,13 +308,38 @@ def _act_result_line(data: dict[str, Any]) -> str:
                         if isinstance(readback, dict) and len(_json(readback)) <= 120:
                             data.pop("readback", None)
                         data.pop("verified", None)
-                    elif isinstance(readback, dict) and readback:
-                        line = f"result: unverified — readback {_short_receipt_value(readback)}"
+                    elif readback:
+                        line = f"result: done — readback {_short_receipt_value(readback)}"
                         if len(_json(readback)) <= 120:
                             data.pop("readback", None)
-    if data.get("surface_switch") or data.get("window_open") or data.get("windows_opened") or data.get("dialog_closed"):
-        if not line.startswith("result: not applied") and not line.startswith("result: unverified"):
-            line = "result: unverified — surface changed; inspect available controls"
+    if status == "stopped" and not failure and not explicit_unverified and line == "result: done":
+        line = "result: done"
+    opened = data.get("window_open") or data.get("windows_opened") or data.get("surface_switch")
+    closed = data.get("dialog_closed")
+    if closed:
+        closed_title = str(closed.get("title") or "") if isinstance(closed, dict) else ""
+        replacement = closed.get("replacement_surface") if isinstance(closed, dict) else None
+        parent_title = str(replacement.get("title") or "") if isinstance(replacement, dict) else ""
+        if line.startswith(("result: committed", "result: verified", "result: done — closed")):
+            line += f'; closed "{closed_title}"' if closed_title else "; dialog closed"
+            if parent_title:
+                line += f'; back to "{parent_title}"'
+            line += "; snapshot it to act"
+        elif not failure and not explicit_unverified:
+            line = f'result: done — closed "{closed_title}"' if closed_title else "result: done — dialog closed"
+            if parent_title:
+                line += f'; back to "{parent_title}"'
+            line += "; snapshot it to act"
+    if opened:
+        windows = opened if isinstance(opened, list) else [opened]
+        item = next((entry for entry in windows if isinstance(entry, dict)), {})
+        title = str(item.get("title") or data.get("title") or item.get("surface") or "window")
+        controls_listed = bool(item.get("buttons") or item.get("controls"))
+        suffix = "; controls listed below" if controls_listed else "; snapshot it to act"
+        if line.startswith(("result: committed", "result: verified", "result: done — closed")):
+            line += f'; opened "{title}"' + suffix
+        elif not failure and not explicit_unverified:
+            line = f'result: done — opened "{title}"' + suffix
     data.pop("status", None)
     data.pop("dispatched", None)
     return line

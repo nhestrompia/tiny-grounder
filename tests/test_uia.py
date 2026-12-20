@@ -67,6 +67,45 @@ def test_uia_pages_use_the_same_views_as_web_and_ax():
     assert "rows 1-2 of 2" in view.text
 
 
+def test_multiline_type_to_custom_grid_uses_unicode_keys_without_clipboard(monkeypatch):
+    from types import SimpleNamespace
+
+    from grounder_tool.server import uia
+
+    control = SimpleNamespace(element_info=SimpleNamespace(control_type="Custom"), set_focus=lambda: None)
+    calls = []
+    monkeypatch.setattr(uia, "_window_handle", lambda _window: 7)
+    monkeypatch.setattr(uia, "foreground_window_handle", lambda: 7)
+    monkeypatch.setattr(uia, "_send_unicode_text", lambda text: calls.append(("unicode", text)) or True)
+    monkeypatch.setattr(uia, "_send_key_sequence", lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("fallback keys used")))
+    monkeypatch.setattr(uia, "_paste_text_preserving_clipboard", lambda *_args: (_ for _ in ()).throw(AssertionError("clipboard used")))
+    monkeypatch.setattr(uia, "_control_text_content", lambda *_args, **_kwargs: "a\nb\tc")
+    monkeypatch.setattr(uia.time, "sleep", lambda *_args: None)
+
+    result = uia._type_text_with_input(object(), control, "a\nb\tc", False, False)
+    assert calls == [("unicode", "a\nb\tc")]
+    assert result["method"] == "SendInput unicode text"
+
+
+def test_multiline_type_to_edit_keeps_clipboard_paste_behavior(monkeypatch):
+    from types import SimpleNamespace
+
+    from grounder_tool.server import uia
+
+    control = SimpleNamespace(element_info=SimpleNamespace(control_type="Edit"), set_focus=lambda: None)
+    calls = []
+    monkeypatch.setattr(uia, "_window_handle", lambda _window: 7)
+    monkeypatch.setattr(uia, "foreground_window_handle", lambda: 7)
+    monkeypatch.setattr(uia, "_send_key_sequence", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(uia, "_paste_text_preserving_clipboard", lambda *_args: calls.append("paste") or True)
+    monkeypatch.setattr(uia, "_control_text_content", lambda *_args, **_kwargs: "a\nb\tc")
+    monkeypatch.setattr(uia.time, "sleep", lambda *_args: None)
+
+    result = uia._type_text_with_input(object(), control, "a\nb\tc", True, False)
+    assert calls == ["paste"]
+    assert result["method"] == "clipboard paste text"
+
+
 class FakeInvoke:
     def __init__(self, log):
         self.log = log

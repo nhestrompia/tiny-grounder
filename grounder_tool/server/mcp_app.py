@@ -98,9 +98,9 @@ DESKTOP_READ_ROWS_DESCRIPTION = (
     "to count. scope='traverse' reads all pages."
 )
 WINDOWS_DESKTOP_ACTION_DESCRIPTION = (
-    "action is one op, actions a batch of 1-16; batch stops at failure. "
+    "Use one op or 1-16 batch actions; stop on failure. "
     "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]. "
-    "Read act result: verified state; re-snapshot only if not applied or unverified. "
+    "Act result line is the verified outcome; snapshot or screenshot again only if it says not applied or unverified. "
     "Key chords are batch steps: {\"op\":\"key\",\"chord\":\"CTRL+S\"} saves, CTRL+C/CTRL+V copy/paste — prefer them over menus. "
     "Settle without screenshots: {\"op\":\"wait\",\"ms\":500} or {\"op\":\"wait\",\"text\":\"Save\"} polls until text appears (\"gone\":true for disappearance). "
     "read_text reads editors; replace_text rewrites exact text; omit replace. "

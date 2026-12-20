@@ -58,6 +58,37 @@ def test_focused_uia_readback_returns_none_when_no_focus_api_exists(monkeypatch)
     assert _read_focused_uia_control() is None
 
 
+def test_focused_uia_readback_reads_name_box_and_formula_bar_live(monkeypatch):
+    from grounder_tool.server import uia_focus
+
+    class Control:
+        def __init__(self, kind, name, value=None):
+            self.element_info = types.SimpleNamespace(control_type=kind, name=name)
+            self._value = value
+
+        def window_text(self):
+            return self.element_info.name
+
+        @property
+        def iface_value(self):
+            if self._value is None:
+                raise RuntimeError("no value pattern")
+            return types.SimpleNamespace(CurrentValue=self._value)
+
+    name_box = Control("ComboBox", "Name Box", "A4")
+    formula = Control("Edit", "Input line", "=SUM(A1:A3)")
+    focused = Control("DataItem", "A4")
+    top = types.SimpleNamespace(descendants=lambda: [name_box, formula])
+    focused.top_level_parent = lambda: top
+    monkeypatch.setattr(uia_focus, "_focused_uia_wrapper", lambda: focused)
+    monkeypatch.setattr(uia_focus, "_describe_focused_control", lambda _focused: {
+        "role": "dataitem", "name": "A4", "value_unavailable": True,
+    })
+
+    result = uia_focus._read_focused_uia_control(include_cell=True)
+    assert result["_cell_readback"] == {"ref": "A4", "content": "=SUM(A1:A3)"}
+
+
 def test_focused_uia_readback_carries_private_element_identity_for_safe_key_routing():
     class RawElement:
         CurrentNativeWindowHandle = 22

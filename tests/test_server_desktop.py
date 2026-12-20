@@ -1618,6 +1618,37 @@ def test_windows_save_panel_next_call_selects_matching_format_before_submitting(
     ]
 
 
+@pytest.mark.parametrize(("extension", "labels", "expected"), [
+    (".ods", ["Cancel", "Use Microsoft Excel 2007–365 Format", "Use ODF Format!"], "Use ODF Format!"),
+    (".csv", ["Keep current format", "Use Text CSV Format!"], "Use Text CSV Format!"),
+])
+def test_windows_save_format_confirmation_offers_matching_button_first(extension, labels, expected):
+    from grounder_tool.server.desktop_file_panel import windows_save_format_buttons
+
+    buttons = [{"ref": f"u00:{index:03d}", "role": "button", "label": label} for index, label in enumerate(labels)]
+    ranked, next_call = windows_save_format_buttons(buttons, extension)
+    assert ranked[0]["label"] == expected
+    assert next_call == {"tool": "act", "arguments": {"action": {"op": "click", "ref": ranked[0]["ref"]}}}
+
+
+def test_save_as_path_extension_is_remembered_from_filename_field():
+    from grounder.records import Element, Page
+    from grounder_tool.server.core import GrounderCore
+    from grounder_tool.server.refs import SurfaceState
+
+    core = GrounderCore.__new__(GrounderCore)
+    core._save_as_requested_extension = {}
+    page = Page("p", "uia://Save as", "windows", "Save as", [800, 600], [800, 600], [
+        Element(0, "textbox", "File name:", node_id="filename"),
+        Element(1, "button", "Save", node_id="save"),
+        Element(2, "button", "Cancel", node_id="cancel"),
+    ])
+    core._remember_save_as_extension(SurfaceState("uia-save", "uia", "desktop.window"), page, "filename", {
+        "op": "replace_text", "text": r"C:\bench\result.ods",
+    })
+    assert core._save_as_requested_extension == {"uia-save": ".ods"}
+
+
 def test_save_panel_document_folder_derivation():
     from grounder.records import Cell, Collection, Element, Page, Row
     from grounder_tool.server.desktop_file_panel import file_panel_next_call, save_panel_document_folder

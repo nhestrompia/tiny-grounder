@@ -260,6 +260,35 @@ def windows_file_dialog_field(page: Page) -> tuple[Any, Any] | None:
     return (field, commit) if commit is not None else None
 
 
+def windows_save_format_buttons(
+    buttons: list[dict[str, Any]], requested_extension: str,
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """Rank a Save As format-confirmation button and return its copyable act call."""
+    extension = str(requested_extension or "").casefold().lstrip(".")
+    if not extension:
+        return buttons, None
+    requested = "odf" if extension in {"ods", "odt", "odp"} else extension
+    matching = [
+        button for button in buttons
+        if requested in _canonical(button.get("label", ""))
+        and _canonical(button.get("label", "")).startswith("use ")
+    ]
+    if not matching:
+        matching = [
+            button for button in buttons
+            if _canonical(button.get("label", "")) == "keep current format"
+        ]
+    if not matching:
+        return buttons, None
+    chosen = matching[0]
+    ranked = [chosen, *(button for button in buttons if button is not chosen)]
+    ref = chosen.get("ref")
+    next_call = None
+    if isinstance(ref, str) and ref:
+        next_call = {"tool": "act", "arguments": {"action": {"op": "click", "ref": ref}}}
+    return ranked, next_call
+
+
 def windows_file_dialog_next_call(state: Any, page: Page, goal: str) -> dict[str, Any] | None:
     """Copyable one-call path entry for a Windows common file dialog, or None when not applicable.
 

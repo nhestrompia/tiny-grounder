@@ -93,6 +93,45 @@ def test_focus_readback_includes_bounded_value_pattern_text():
     assert "value_unavailable" not in readback
 
 
+def test_name_box_and_formula_bar_add_live_cell_readback(monkeypatch):
+    core = GrounderCore.__new__(GrounderCore)
+    controls = page(
+        Element(0, "combobox", "Name Box", node_id="name-box"),
+        Element(1, "edit", "Input line", node_id="formula"),
+    )
+    monkeypatch.setattr(GrounderCore, "_system_keyboard_focus", staticmethod(lambda *, include_cell=False: {
+        "role": "grid", "name": "A4", "value_unavailable": True,
+        "_cell_readback": {"ref": "A4", "content": "=SUM(A1:A3)"} if include_cell else None,
+    }))
+    data = {"readback": {}}
+    core._add_focus_readback(data, controls, {"op": "type", "text": "=SUM(A1:A3)"})
+    assert data["readback"]["cell"] == {"ref": "A4", "content": "=SUM(A1:A3)"}
+    assert data["verified"] is True
+    assert data["focus_readback"] == {"role": "grid", "name": "A4", "cell": {"ref": "A4", "content": "=SUM(A1:A3)"}}
+
+
+def test_cell_readback_is_omitted_without_name_box_or_when_focus_read_times_out(monkeypatch):
+    core = GrounderCore.__new__(GrounderCore)
+    controls = page(Element(0, "edit", "Input line", node_id="formula"))
+    calls = []
+    monkeypatch.setattr(GrounderCore, "_system_keyboard_focus", staticmethod(lambda *, include_cell=False: calls.append(include_cell) or {
+        "role": "edit", "name": "Input line", "value_unavailable": True,
+        "_cell_readback": {"ref": "A4", "content": "=SUM(A1:A3)"},
+    }))
+    data = {}
+    core._add_focus_readback(data, controls, {"op": "key", "chord": "ENTER"})
+    assert calls == [False]
+    assert "cell" not in data.get("readback", {})
+
+    monkeypatch.setattr(GrounderCore, "_system_keyboard_focus", staticmethod(lambda *, include_cell=False: None))
+    timed_out = {}
+    core._add_focus_readback(timed_out, page(
+        Element(0, "combobox", "Name Box", node_id="name-box"),
+        Element(1, "edit", "Formula", node_id="formula"),
+    ), {"op": "type", "text": "x"})
+    assert "cell" not in timed_out.get("readback", {})
+
+
 def test_dialog_summary_uses_only_recorded_values_and_replacement_title():
     core = GrounderCore.__new__(GrounderCore)
     core._dialog_control_history = {"uia-dialog": {"r1:n2": {"ref": "r1:n2", "label": "Format", "selected": True}}}
@@ -412,6 +451,31 @@ def test_new_small_dialog_extracts_synchronously_on_calling_thread():
     opened = core.windows_opened_since({"uia-parent"}, parent_surface="uia-parent")
     assert extract_threads == [caller_thread]
     assert opened[0]["buttons"][0]["label"] == "Confirm"
+
+
+def test_new_save_format_dialog_offers_matching_extension_button():
+    core = GrounderCore.__new__(GrounderCore)
+    parent = SurfaceState("uia-parent", "uia", "desktop.window")
+    dialog_page = page(
+        Element(0, "button", "Keep current format", node_id="keep"),
+        Element(1, "button", "Use ODF Format!", node_id="odf"),
+        title="Confirm File Format",
+    )
+    dialog = SurfaceState("uia-dialog", "uia", "desktop.window", page=dialog_page)
+    core.states = {"uia-parent": parent, "uia-dialog": dialog}
+    core.adapters = {"uia": type("A", (), {"_surfaces": {"uia-parent": {"app": "42", "handle": 11}}})()}
+    core._save_as_requested_extension = {"uia-parent": ".ods"}
+    core._sync_surfaces = lambda: [{
+        "id": "uia-dialog", "title": "Confirm File Format", "app": "42", "owner_handle": 11,
+        "rect": [10, 10, 500, 300], "class_name": "#32770",
+    }]
+
+    opened = core.windows_opened_since({"uia-parent"}, parent_surface="uia-parent")
+    assert opened[0]["buttons"][0]["label"] == "Use ODF Format!"
+    assert opened[0]["next_call"] == {
+        "tool": "act", "arguments": {"action": {"op": "click", "ref": opened[0]["buttons"][0]["ref"]}},
+    }
+    assert core._save_as_requested_extension == {}
 
 
 def test_post_dispatch_timing_records_extraction_phase():
