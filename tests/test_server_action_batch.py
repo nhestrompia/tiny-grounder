@@ -400,6 +400,12 @@ def test_uia_next_calls_fit_registered_v2_tool_schemas():
             "tool": "snapshot", "arguments": {"surface": "s-1"},
         }
         find_receipt = core.find("s-1", "Target")
+        from grounder_tool.server.uia_serialization import compact_uia_act_receipt
+        row_summary = compact_uia_act_receipt({"post_state": {"collections": [
+            {"name": "Items View", "rows": [{"label": "a.txt", "ref": "u00:004"}]},
+        ]}})
+        row_next_call = row_summary["post_state"]["collections"][0]["next_call"]
+        assert row_next_call == {"tool": "read_rows", "arguments": {"collection": "Items View"}}
 
         expand_error = core.act({"op": "expand", "name": "Windows Logs"})
         assert expand_error["error"]["code"] == "invalid_argument"
@@ -428,7 +434,7 @@ def test_uia_next_calls_fit_registered_v2_tool_schemas():
                 for child in value:
                     collect(child)
 
-        for payload in (click_receipt, combo_receipt, stale_snapshot, find_receipt, expand_error, not_actionable):
+        for payload in (click_receipt, combo_receipt, stale_snapshot, find_receipt, expand_error, not_actionable, row_summary):
             collect(payload)
         assert calls
         for call in calls:

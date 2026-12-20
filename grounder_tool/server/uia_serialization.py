@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 from collections import Counter
 from typing import Any
 from urllib.parse import unquote
@@ -12,6 +14,31 @@ from grounder_tool.server.control_ops import semantic_operations
 _FALSE_DEFAULTS = ("selected", "expanded", "checked")
 _OBVIOUS_EXAMPLE_OPS = {"click", "select", "expand", "set_checked"}
 _SNAPSHOT_GENERIC_OPS = {"click", "hover", "focus"}
+
+
+def _committed_change_fields(change: dict[str, Any], committed: list[Any]) -> set[str]:
+    label = str(change.get("label") or "")
+    if not label:
+        return set()
+    changes = change.get("changes")
+    if not isinstance(changes, dict):
+        return set()
+    matched: set[str] = set()
+    for line in committed:
+        if not isinstance(line, str) or "(committed)" not in line or json.dumps(label, ensure_ascii=False) not in line:
+            continue
+        for field in ("checked", "value"):
+            pair = changes.get(field)
+            if not isinstance(pair, dict) or "after" not in pair:
+                continue
+            after = pair["after"]
+            if field == "checked":
+                expected = "on" if after is True else "off" if after is False else None
+                if expected and f"= {expected} (committed)" in line:
+                    matched.add(field)
+            elif f"= {json.dumps(after, ensure_ascii=False)} (committed)" in line:
+                matched.add(field)
+    return matched
 
 
 def default_operations_by_role() -> dict[str, tuple[str, ...]]:
@@ -265,6 +292,106 @@ def compact_uia_data(data: dict[str, Any]) -> dict[str, Any]:
 def compact_uia_act_receipt(data: dict[str, Any], surface: str = "") -> dict[str, Any]:
     """Remove repeated UIA act facts whose source fields are already present in the receipt."""
     out = dict(data)
+    # Row refs in act post-state were not used by the agent in the r74/r75 replay. Keep the
+    # collection identity and count, and point back to the lossless read_rows surface instead.
+    post_state = out.get("post_state")
+    if isinstance(post_state, dict) and isinstance(post_state.get("collections"), list):
+        compact_collections = []
+        for collection in post_state["collections"]:
+            if not isinstance(collection, dict) or (
+                collection.get("rows") != "unchanged" and not isinstance(collection.get("rows"), list)
+            ):
+                compact_collections.append(collection)
+                continue
+            name = collection.get("name") or collection.get("title") or collection.get("id")
+            rows = collection.get("rows")
+            if isinstance(rows, list):
+                more = collection.get("more", 0)
+                count = len(rows) + (more if isinstance(more, int) and not isinstance(more, bool) else 0)
+                rows_state = "changed"
+            else:
+                count = collection.get("row_count", collection.get("rows_visible"))
+                rows_state = "unchanged"
+            summary: dict[str, Any] = {}
+            if name is not None:
+                summary["name"] = name
+            if isinstance(count, int) and not isinstance(count, bool):
+                summary["row_count"] = count
+            summary["rows"] = rows_state
+            if name is not None:
+                summary["next_call"] = {"tool": "read_rows", "arguments": {"collection": str(name)}}
+            compact_collections.append(summary)
+        post_state = dict(post_state)
+        post_state["collections"] = compact_collections
+        out["post_state"] = post_state
+
+    # A state transition is the richer record. Suppress an identical current-state control
+    # projection so each confirmed control appears once in the receipt.
+    state_changes = out.get("state_changes")
+    committed = out.get("committed")
+    if isinstance(state_changes, list) and isinstance(committed, list):
+        compact_changes = []
+        for change in state_changes:
+            if not isinstance(change, dict):
+                compact_changes.append(change)
+                continue
+            duplicate_fields = _committed_change_fields(change, committed)
+            if not duplicate_fields:
+                compact_changes.append(change)
+                continue
+            compact_change = dict(change)
+            remaining_changes = dict(compact_change.get("changes") or {})
+            for field in duplicate_fields:
+                remaining_changes.pop(field, None)
+            if remaining_changes:
+                compact_change["changes"] = remaining_changes
+            else:
+                compact_change.pop("changes", None)
+            compact_changes.append(compact_change)
+        out["state_changes"] = compact_changes
+        state_changes = compact_changes
+
+    if isinstance(post_state, dict) and isinstance(post_state.get("controls"), list):
+        if isinstance(state_changes, list):
+            changed_state: set[tuple[str, str, str]] = set()
+            for change in state_changes:
+                if not isinstance(change, dict):
+                    continue
+                changes = change.get("changes")
+                if not isinstance(changes, dict):
+                    continue
+                label = str(change.get("label") or "").casefold()
+                role = str(change.get("role") or "").casefold()
+                for field in ("checked", "selected", "expanded", "value"):
+                    pair = changes.get(field)
+                    if isinstance(pair, dict) and "after" in pair:
+                        changed_state.add((label, role, field))
+            kept_controls = []
+            for control in post_state["controls"]:
+                if not isinstance(control, dict):
+                    kept_controls.append(control)
+                    continue
+                label = str(control.get("label") or "").casefold()
+                role = str(control.get("role") or "").casefold()
+                duplicate = any(
+                    (label, role, field) in changed_state
+                    and field in control
+                    and any(
+                        isinstance(change, dict)
+                        and str(change.get("label") or "").casefold() == label
+                        and str(change.get("role") or "").casefold() == role
+                        and isinstance(change.get("changes"), dict)
+                        and isinstance(change["changes"].get(field), dict)
+                        and change["changes"][field].get("after") == control.get(field)
+                        for change in state_changes
+                    )
+                    for field in ("checked", "selected", "expanded", "value")
+                )
+                if not duplicate:
+                    kept_controls.append(control)
+            post_state = dict(post_state)
+            post_state["controls"] = kept_controls
+            out["post_state"] = post_state
     # Batch errors otherwise repeat the complete desktop operation schema on each failed step.
     # Keep the specific code, recovery and actionable candidate refs through the existing desktop
     # error formatter, which is shared by non-UIA receipts.

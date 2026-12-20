@@ -103,7 +103,7 @@ WINDOWS_DESKTOP_ACTION_DESCRIPTION = (
     "Act receipts confirm state; never screenshot to verify. "
     "Key chords are batch steps: {\"op\":\"key\",\"chord\":\"CTRL+S\"} saves, CTRL+C/CTRL+V copy/paste — prefer them over menus. "
     "Settle without screenshots: {\"op\":\"wait\",\"ms\":500} or {\"op\":\"wait\",\"text\":\"Save\"} polls until text appears (\"gone\":true for disappearance). "
-    "read_text reads editors; replace_text rewrites exact text incl. line breaks. "
+    "read_text reads editors; replace_text rewrites exact text; omit replace. "
     "type without ref types into whatever has focus (grids, canvases) — one op for the whole text. "
     "Batched row clicks multi-select (ctrl+click). "
     "select_files multi-selects named files in one op; move_files/copy_files do the whole transfer in one op — select, cut/copy, enter destination, paste; the receipt reports what arrived. "

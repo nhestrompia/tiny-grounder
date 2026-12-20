@@ -171,6 +171,51 @@ def test_uia_act_drops_only_repeated_receipt_facts():
     assert receipt["no_progress"]["warning"] == "keep this warning"
 
 
+def test_act_collection_rows_become_a_count_and_read_rows_call():
+    receipt = compact_uia_act_receipt({
+        "post_state": {"collections": [
+            {"name": "Items View", "rows": [{"label": "a.txt", "ref": "u00:001"}, "b.txt"], "more": 3,
+             "selected": ["a.txt"], "kind": "list"},
+            {"name": "Archive", "rows": "unchanged", "row_count": 12, "id": "internal-id"},
+        ]},
+    })
+    assert receipt["post_state"]["collections"] == [
+        {"name": "Items View", "row_count": 5, "rows": "changed",
+         "next_call": {"tool": "read_rows", "arguments": {"collection": "Items View"}}},
+        {"name": "Archive", "row_count": 12, "rows": "unchanged",
+         "next_call": {"tool": "read_rows", "arguments": {"collection": "Archive"}}},
+    ]
+
+
+def test_act_state_change_wins_over_duplicate_post_state_control():
+    receipt = compact_uia_act_receipt({
+        "state_changes": [{"ref": "u00:001", "role": "checkbox", "label": "Show files",
+                           "changes": {"checked": {"before": False, "after": True}}}],
+        "post_state": {"controls": [
+            {"role": "checkbox", "label": "Show files", "checked": True},
+            {"role": "checkbox", "label": "Show folders", "checked": True},
+        ]},
+    })
+    assert receipt["state_changes"][0]["changes"]["checked"]["after"] is True
+    assert receipt["post_state"]["controls"] == [
+        {"role": "checkbox", "label": "Show folders", "checked": True},
+    ]
+
+
+def test_committed_fact_removes_duplicate_state_value_but_keeps_ref_and_other_changes():
+    receipt = compact_uia_act_receipt({
+        "committed": ['checkbox "Display playlist tree" = on (committed)'],
+        "state_changes": [{"ref": "u00:001", "role": "checkbox", "label": "Display playlist tree",
+                           "changes": {"checked": {"before": False, "after": True},
+                                       "selected": {"before": False, "after": True}}}],
+    })
+    assert receipt["committed"] == ['checkbox "Display playlist tree" = on (committed)']
+    assert receipt["state_changes"] == [{
+        "ref": "u00:001", "role": "checkbox", "label": "Display playlist tree",
+        "changes": {"selected": {"after": True}},
+    }]
+
+
 def test_find_drops_a_call_repeated_by_next_call():
     call = {"tool": "act", "arguments": {"action": {"op": "click", "ref": "uia-1:r1:n1"}}}
     result = compact_uia_data({"matches": [

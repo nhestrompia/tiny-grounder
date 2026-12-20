@@ -11,6 +11,9 @@ from pathlib import Path
 from statistics import median
 from typing import Any
 
+from grounder_tool.server.uia_text_blocks import _control_line, parse_control_line
+from grounder_tool.server.uia_serialization import _committed_change_fields
+
 RUNS = {"r74": "ab-r74/N-a467854", "r75": "ab-r75/N-9d065e8"}
 REF_RE = re.compile(r"\bu[0-9a-z]{2}:[0-9a-z]{3}\b")
 HEADING_RE = re.compile(r"(?m)^([A-Za-z][A-Za-z0-9_.\[\] -]*):\n")
@@ -18,13 +21,15 @@ HEADING_RE = re.compile(r"(?m)^([A-Za-z][A-Za-z0-9_.\[\] -]*):\n")
 
 def _read_events(path: Path) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
-    pending: dict[str, tuple[str, Any]] = {}
+    pending: dict[str, tuple[str, Any, int]] = {}
+    assistant_turn = 0
     for line in path.read_text(errors="replace").splitlines():
         try:
             item = json.loads(line)
         except json.JSONDecodeError:
             continue
         if item.get("type") == "assistant":
+            assistant_turn += 1
             message = item.get("message") or {}
             content = message.get("content") if isinstance(message, dict) else None
             for block in content if isinstance(content, list) else []:
@@ -33,8 +38,8 @@ def _read_events(path: Path) -> list[dict[str, Any]]:
                 if block.get("type") == "tool_use":
                     name = str(block.get("name") or "").replace("mcp__ui__", "")
                     tool_input = block.get("input")
-                    pending[str(block.get("id") or "")] = (name, tool_input)
-                    events.append({"type": "tool_call", "tool": name, "input": tool_input})
+                    pending[str(block.get("id") or "")] = (name, tool_input, assistant_turn)
+                    events.append({"type": "tool_call", "tool": name, "input": tool_input, "turn": assistant_turn})
                 elif block.get("type") == "text":
                     events.append({"type": "assistant_text", "text": str(block.get("text") or "")})
         elif item.get("type") == "user":
@@ -43,12 +48,12 @@ def _read_events(path: Path) -> list[dict[str, Any]]:
             for block in content if isinstance(content, list) else []:
                 if not isinstance(block, dict) or block.get("type") != "tool_result":
                     continue
-                name, tool_input = pending.pop(str(block.get("tool_use_id") or ""), ("other", {}))
+                name, tool_input, turn = pending.pop(str(block.get("tool_use_id") or ""), ("other", {}, assistant_turn))
                 parts = [
                     str(part.get("text") or "")
                     for part in block.get("content", []) if isinstance(part, dict) and part.get("type") == "text"
                 ]
-                events.append({"type": "tool_result", "tool": name, "input": tool_input, "parts": parts})
+                events.append({"type": "tool_result", "tool": name, "input": tool_input, "parts": parts, "turn": turn})
     return events
 
 
@@ -88,6 +93,121 @@ def _drop_redundant_uia_surface_url(text: str) -> int:
     surface.pop("url", None)
     compacted = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))
     return max(0, original - len(compacted))
+
+
+def _parts_after_act_compaction(parts: list[str]) -> tuple[list[str], set[str], int, int]:
+    """Replay the act row summary and exact state duplicate suppression on recorded UIA blocks."""
+    if not parts or not parts[0].startswith("{"):
+        return parts, set(), 0, 0
+    try:
+        envelope = json.loads(parts[0])
+    except json.JSONDecodeError:
+        return parts, set(), 0, 0
+    if envelope.get("kind") != "act":
+        return parts, set(), 0, 0
+    data = envelope.get("data")
+    if not isinstance(data, dict):
+        return parts, set(), 0, 0
+    block = parts[1] if len(parts) > 1 else ""
+    sections = _section_texts(block)
+    removed_refs: set[str] = set()
+    new_sections = {key: value.splitlines() for key, value in sections.items()}
+    post = data.get("post_state")
+    if isinstance(post, dict) and isinstance(post.get("collections"), list):
+        summaries = []
+        for index, collection in enumerate(post["collections"]):
+            if not isinstance(collection, dict):
+                summaries.append(collection)
+                continue
+            name = collection.get("name") or collection.get("title") or collection.get("id")
+            section_name = f"post_state.collections[{index}]"
+            section_lines = new_sections.get(section_name, [])
+            rows_value = collection.get("rows")
+            if rows_value not in {"text_block", "unchanged"}:
+                summaries.append(collection)
+                continue
+            if rows_value == "text_block":
+                row_count = sum(1 for line in section_lines if line and not line.startswith("columns "))
+                if isinstance(collection.get("more"), int) and not isinstance(collection.get("more"), bool):
+                    row_count += collection["more"]
+                rows_state = "changed"
+                removed_refs.update(REF_RE.findall("\n".join(section_lines)))
+                new_sections.pop(section_name, None)
+            else:
+                row_count = collection.get("row_count", collection.get("rows_visible"))
+                rows_state = "unchanged"
+            if name is None:
+                summaries.append(collection)
+                continue
+            summary = {"name": name, "rows": rows_state}
+            if isinstance(row_count, int) and not isinstance(row_count, bool):
+                summary["row_count"] = row_count
+            summary["next_call"] = {"tool": "read_rows", "arguments": {"collection": str(name)}}
+            summaries.append(summary)
+        post["collections"] = summaries
+
+    # State changes are kept as the canonical transition; remove only a post-state control with
+    # the exact same label, role, field, and readback value.
+    state_lines = new_sections.get("state_changes", [])
+    control_lines = new_sections.get("post_state.controls", [])
+    changes = []
+    controls = []
+    compact_state_lines = []
+    removed_committed_fields = 0
+    committed = data.get("committed") if isinstance(data.get("committed"), list) else []
+    for line in state_lines:
+        try:
+            change = parse_control_line(line)
+            duplicate_fields = _committed_change_fields(change, committed)
+            removed_committed_fields += len(duplicate_fields)
+            if duplicate_fields and isinstance(change.get("changes"), dict):
+                attrs = dict(change["changes"])
+                for field in duplicate_fields:
+                    attrs.pop(field, None)
+                if attrs:
+                    change["changes"] = attrs
+                else:
+                    change.pop("changes", None)
+            changes.append(change)
+            compact_state_lines.append(_control_line(change))
+        except ValueError:
+            compact_state_lines.append(line)
+    for line in control_lines:
+        try:
+            controls.append((line, parse_control_line(line)))
+        except ValueError:
+            continue
+    remove_controls = set()
+    fields = ("checked", "selected", "expanded", "value")
+    for control_line, control in controls:
+        for change in changes:
+            if (str(control.get("label", "")).casefold(), str(control.get("role", "")).casefold()) != (
+                str(change.get("label", "")).casefold(), str(change.get("role", "")).casefold()
+            ):
+                continue
+            attrs = change.get("changes") if isinstance(change.get("changes"), dict) else {}
+            if any(
+                field in control and isinstance(attrs.get(field), dict) and attrs[field].get("after") == control[field]
+                for field in fields
+            ):
+                remove_controls.add(control_line)
+                break
+    if remove_controls:
+        new_sections["post_state.controls"] = [line for line in control_lines if line not in remove_controls]
+        if not new_sections["post_state.controls"]:
+            new_sections.pop("post_state.controls", None)
+            post.pop("controls", None)
+    if compact_state_lines and len(compact_state_lines) == len(state_lines):
+        new_sections["state_changes"] = compact_state_lines
+
+    def render_sections(values: dict[str, list[str]]) -> str:
+        return "\n\n".join(f"{key}:\n" + "\n".join(lines) for key, lines in values.items() if lines)
+
+    updated = [json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))]
+    rendered = render_sections(new_sections)
+    if rendered:
+        updated.append(rendered)
+    return updated, removed_refs, len(remove_controls), removed_committed_fields
 
 
 def _load_attempts(runs_root: Path, run: str, folder: str) -> list[dict[str, Any]]:
@@ -224,6 +344,72 @@ def main() -> None:
                 used = refs_by_section[(ref_run, tool, section + " used-later")]
                 if value:
                     print(f"    {tool:10s} {section:30s} {used}/{value}")
+
+        replay_by_attempt: list[int] = []
+        early_by_attempt: list[int] = []
+        lost_used_refs = 0
+        removed_refs_total = 0
+        removed_control_total = 0
+        removed_committed_total = 0
+        input_chars: list[int] = []
+        op_fields: Counter[tuple[str, str]] = Counter()
+        for attempt in selected[run]:
+            events = attempt["events"]
+            future_after: list[str] = [""] * len(events)
+            future = ""
+            for index in range(len(events) - 1, -1, -1):
+                future_after[index] = future
+                event = events[index]
+                if event["type"] == "assistant_text":
+                    future += event.get("text", "")
+                elif event["type"] == "tool_call":
+                    future += json.dumps(event.get("input"), ensure_ascii=False)
+            attempt_saved = 0
+            early_saved = 0
+            for index, event in enumerate(events):
+                if event["type"] == "tool_call" and event.get("tool") == "act":
+                    serialized = json.dumps(event.get("input"), ensure_ascii=False, separators=(",", ":"))
+                    input_chars.append(len(serialized))
+                    value = event.get("input") or {}
+                    actions = value.get("actions") if isinstance(value, dict) else None
+                    action = value.get("action") if isinstance(value, dict) else None
+                    ops = actions if isinstance(actions, list) else ([action] if isinstance(action, dict) else [])
+                    for op in ops:
+                        if not isinstance(op, dict):
+                            continue
+                        opname = str(op.get("op") or "")
+                        for flag in ("replace", "submit", "surface", "revision", "ms"):
+                            if flag in op:
+                                op_fields[(opname, flag)] += 1
+                if event["type"] != "tool_result":
+                    continue
+                revised, removed_refs, removed_controls, removed_committed = _parts_after_act_compaction(event["parts"])
+                before_chars = sum(map(len, event["parts"]))
+                after_chars = sum(map(len, revised))
+                saved_here = max(0, before_chars - after_chars)
+                attempt_saved += saved_here
+                if event.get("turn", 999) <= 5:
+                    early_saved += saved_here
+                removed_refs_total += len(removed_refs)
+                removed_control_total += removed_controls
+                removed_committed_total += removed_committed
+                for ref in removed_refs:
+                    if ref in future_after[index]:
+                        lost_used_refs += 1
+            replay_by_attempt.append(attempt_saved)
+            early_by_attempt.append(early_saved)
+        print(f"  act-compaction replay: median saved/attempt={median(replay_by_attempt):.0f} chars; "
+              f"median turns 1-5 saved={median(early_by_attempt):.0f} chars "
+              f"({median(early_by_attempt) / max(1, median(replay_by_attempt)):.0%} of median); "
+              f"mean saved={sum(replay_by_attempt)/len(replay_by_attempt):.0f}; "
+              f"nonzero median={median([value for value in replay_by_attempt if value]):.0f} "
+              f"across {sum(value != 0 for value in replay_by_attempt)}/{len(replay_by_attempt)} attempts; "
+              f"removed row refs={removed_refs_total}, lost later-used refs={lost_used_refs}; "
+              f"duplicate committed fields removed={removed_committed_total}; "
+              f"duplicate post-state controls removed={removed_control_total}")
+        if input_chars:
+            print(f"  act tool_use input chars: median={median(input_chars):.0f}, mean={sum(input_chars)/len(input_chars):.0f}; "
+                  f"explicit op fields={dict(op_fields)}")
 
 
 if __name__ == "__main__":
