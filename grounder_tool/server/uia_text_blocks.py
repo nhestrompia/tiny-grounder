@@ -110,37 +110,6 @@ class _BlockBuilder:
         if not isinstance(items, list):
             return
         if items:
-            unnamed: dict[str, list[Any]] = {}
-            for item in items:
-                if not isinstance(item, dict):
-                    continue
-                role = str(item.get("role") or "unknown")
-                label = _label(item)
-                # UIA elements expose no automation/help metadata in the public control schema. If
-                # such metadata is added later, the allowlist below keeps these controls intact.
-                if not label and role != "unknown" and set(item) <= {"ref", "target_ref", "role", "label", "text", "name"}:
-                    unnamed.setdefault(role, []).append(item)
-            collapsed: dict[str, list[Any]] = {}
-            for role, controls in unnamed.items():
-                if len(controls) < 2:
-                    continue
-                count = len(controls)
-                noun = {"button": "buttons", "checkbox": "checkboxes", "textbox": "textboxes"}.get(role, f"{role}s")
-                summary = {"role": "summary", "label": f"unnamed {noun}: {count}"}
-                old_size = sum(len(_control_line(item)) for item in controls) + len(controls) - 1
-                if old_size > len(_control_line(summary)):
-                    collapsed[role] = controls
-            if collapsed:
-                kept = [
-                    item for item in items
-                    if not (isinstance(item, dict) and str(item.get("role") or "unknown") in collapsed and not _label(item)
-                            and set(item) <= {"ref", "target_ref", "role", "label", "text", "name"})
-                ]
-                for role in sorted(collapsed):
-                    count = len(collapsed[role])
-                    noun = {"button": "buttons", "checkbox": "checkboxes", "textbox": "textboxes"}.get(role, f"{role}s")
-                    kept.append({"role": "summary", "label": f"unnamed {noun}: {count}"})
-                items = kept
             data[key] = POINTER
             self.sections.append((section or key, [_control_line(item) for item in items]))
 

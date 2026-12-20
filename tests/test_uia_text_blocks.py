@@ -155,26 +155,6 @@ def test_find_and_act_receipt_control_lists_use_identical_grammar() -> None:
     }
 
 
-def test_repeated_unlabelled_controls_collapse_but_stateful_and_identified_controls_remain() -> None:
-    env = _envelope("snapshot", {"other_controls": [
-        {"ref": "u00:001", "role": "button", "label": ""},
-        {"ref": "u00:002", "role": "button", "label": ""},
-        {"ref": "u00:003", "role": "button", "label": "Save"},
-        {"ref": "u00:004", "role": "checkbox", "label": "", "checked": True},
-        {"ref": "u00:005", "role": "button", "label": "", "help_text": "More options"},
-        {"ref": "u00:006", "role": "textbox", "label": ""},
-    ]})
-    _out, block = compact_uia_text_blocks(env)
-    assert block is not None
-    lines = _sections(block)["other_controls"]
-    assert '- summary "unnamed buttons: 2"' in lines
-    assert 'u00:003 button "Save"' in lines
-    assert 'u00:004 checkbox "" {"checked":true}' in lines
-    assert 'u00:005 button "" {"help_text":"More options"}' in lines
-    assert 'u00:006 textbox ""' in lines  # a sole blank control of this role stays addressable
-    assert not any(line.startswith(("u00:001 ", "u00:002 ")) for line in lines)
-
-
 def test_ocr_moves_lines_and_keeps_click_at_center_not_box() -> None:
     env = _envelope("ocr", {"coordinate_frame": {"scope": "window"}, "lines": [
         {"text": 'Open "recent"\nΕλληνικά', "box": [10, 20, 30, 12], "center": [25.0, 26.0]},
