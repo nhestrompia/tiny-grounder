@@ -1710,29 +1710,160 @@ def test_combo_focus_mismatch_uses_pointer_popup_and_sends_no_keys(monkeypatch):
         def rectangle(self):
             return type("Rect", (), {"left": 10, "top": 20, "right": 110, "bottom": 40})()
 
-    class PopupItem:
-        def rectangle(self):
-            return type("Rect", (), {"left": 10, "top": 45, "right": 110, "bottom": 65})()
-
     combo = PointerCombo(log, ["Ask", "Always"], index=0)
     del combo.iface_expand_collapse  # Some Qt providers raise AttributeError for this pattern.
     clicks = []
 
+    class PopupItem:
+        def rectangle(self):
+            return type("Rect", (), {"left": 0, "top": 26, "right": 640, "bottom": 39})()
+
+    popup_item = PopupItem()
+    popup = {"hwnd": 9, "class": "Qt5QWindowPopupDropShadowSaveBits", "rect": [10, 41, 110, 82], "items": []}
+    monkeypatch.setattr(server_uia, "_owned_option_popup_details", lambda _control, _wanted: ([popup], popup_item))
+
     def click(point, **_kwargs):
         clicks.append(point)
-        if point == (60, 55):
+        if point == (60, 73):
             combo.iface_value.CurrentValue = "Always"
 
     monkeypatch.setattr(server_uia, "_mouse_click_at_point", click)
-    monkeypatch.setattr(server_uia, "_owned_option_popup_item", lambda _control, _wanted: PopupItem())
-    monkeypatch.setattr(server_uia, "_owned_option_popup_details", lambda _control, _wanted: ([{"hwnd": 9, "items": [{"label": "Always", "rect": [10, 45, 110, 65]}]}], PopupItem()))
+    monkeypatch.setattr(server_uia, "_send_key_sequence", lambda target, key, **_kwargs: (
+        setattr(target.iface_value, "CurrentValue", "Always") if key == "{DOWN}" else None
+    ))
+    monkeypatch.setattr(server_uia, "_combo_has_keyboard_focus", lambda _control, _wanted=None: False)
     monkeypatch.setattr(server_uia, "_uia_foreground_info", lambda: {"hwnd": 1, "title": "Simple Preferences", "class": "Qt"})
     result = server_uia.perform_uia_action(FakeWindow(log), combo, {"op": "select_option", "ref": "combo-r", "values": ["Always"]})
     assert result["verified"] is True
     assert result["value"] == "Always"
-    assert result == {"method": "combobox pointer popup select", "value": "Always", "verified": True}
-    assert clicks == [(60, 30), (60, 55)]
+    assert clicks == [(60, 30), (60, 73)]
     assert not any(isinstance(item, tuple) and item[0] == "combo keys" for item in log)
+
+
+@pytest.mark.parametrize("focus_after_click", [True, False])
+def test_qt_click_popup_rechecks_focus_and_uses_combo_options_not_popup_items(monkeypatch, focus_after_click):
+    """Qt popup has no UIA children; its context-scoped options stay under the main window."""
+    import sys
+    import types
+    import grounder_tool.server.uia as server_uia
+
+    monkeypatch.setattr(server_uia, "foreground_window_handle", lambda: 1)
+    monkeypatch.setattr(server_uia, "activate_uia_window", lambda _window: True)
+    focused = {"value": False}
+    log = []
+
+    class Context:
+        def __init__(self, name, parent=None):
+            self.name = name
+            self._parent = parent
+
+        def parent(self):
+            return self._parent
+
+        def window_text(self):
+            return self.name
+
+        @property
+        def element_info(self):
+            return types.SimpleNamespace(name=self.name)
+
+    class Item(Context):
+        def __init__(self, label, parent, top):
+            super().__init__(label, parent)
+            self.top = top
+
+        def rectangle(self):
+            y = {"Never": 0, "Ask": 13, "Always": 26}.get(self.name, 0)
+            return types.SimpleNamespace(left=0, top=y, right=640, bottom=y + 13)
+
+        def top_level_parent(self):
+            return self.top
+
+    main = types.SimpleNamespace(handle=1)
+    target_context = Context("Continue playback?", main)
+    other_context = Context("Language", main)
+    target_options = [Item(name, target_context, main) for name in ("Never", "Ask", "Always")]
+    language_options = [Item("Always", other_context, main)]
+
+    class MainWindow:
+        def process_id(self):
+            return 99
+
+        def class_name(self):
+            return "VLCMain"
+
+        def descendants(self, control_type=None):
+            return language_options + target_options if control_type == "ListItem" else []
+
+    main_window = MainWindow()
+    fake_pywinauto = types.ModuleType("pywinauto")
+    fake_pywinauto.Desktop = lambda backend: types.SimpleNamespace(windows=lambda: [main_window])
+    monkeypatch.setitem(sys.modules, "pywinauto", fake_pywinauto)
+
+    class Combo(FakeQtCombo):
+        def __init__(self):
+            super().__init__(log, ["Never", "Ask", "Always"], index=1)
+
+        @property
+        def element_info(self):
+            return types.SimpleNamespace(
+                control_type="ComboBox", class_name="Qt5QWindowIcon", name="Continue playback? Down",
+                element=types.SimpleNamespace(CurrentNativeWindowHandle=0, CurrentProcessId=99),
+            )
+
+        def descendants(self, control_type=None):
+            return []  # options are exposed only under the main window
+
+        def rectangle(self):
+            return types.SimpleNamespace(left=507, top=562, right=976, bottom=582)
+
+    combo = Combo()
+    popup = {"hwnd": 40, "class": "Qt5QWindowPopupDropShadowSaveBits", "rect": [507, 581, 976, 622], "items": []}
+    monkeypatch.setattr(server_uia, "_owned_option_popup_details", lambda _control, _wanted: ([popup], None))
+    monkeypatch.setattr(server_uia, "_owned_option_popup_item", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(server_uia, "_uia_foreground_info", lambda: {"hwnd": 1, "title": "Simple Preferences"})
+
+    def has_focus(_control, _wanted=None):
+        return focused["value"]
+
+    monkeypatch.setattr(server_uia, "_combo_has_keyboard_focus", has_focus)
+    clicks = []
+
+    def click(point, **_kwargs):
+        clicks.append(point)
+        focused["value"] = focus_after_click
+        if point == (741, 613):
+            combo.iface_value.CurrentValue = "Always"
+
+    monkeypatch.setattr(server_uia, "_mouse_click_at_point", click)
+
+    def send_key(target, key, **_kwargs):
+        log.append(("key", key))
+        if key == "{DOWN}":
+            target.iface_value.CurrentValue = "Always"
+
+    monkeypatch.setattr(server_uia, "_send_key_sequence", send_key)
+    result = server_uia.perform_uia_action(FakeWindow(log), combo, {"op": "select_option", "values": ["Always"], "_include_uia_diagnostics": True})
+    assert result["verified"] is True
+    assert result["value"] == "Always"
+    keys = [entry[1] for entry in log if isinstance(entry, tuple) and entry[0] == "key"]
+    assert [label.casefold() for label in result["diagnostics"]["pointer"]["context_option_labels"]] == ["never", "ask", "always"]
+    if focus_after_click:
+        assert clicks == [(741, 572)]
+        assert keys == ["{DOWN}", "{ENTER}"]
+        assert result["diagnostics"]["pointer"]["selection_path"] == "focused_combo_popup_keys"
+    else:
+        assert clicks == [(741, 572), (741, 613)]
+        assert keys == []
+
+
+def test_qt_popup_relative_option_click_maps_only_target_context(monkeypatch):
+    from grounder_tool.server.uia import _popup_adjacent_to_combo, _popup_option_click_point
+
+    popup = {"class": "Qt5QWindowPopupDropShadowSaveBits", "rect": [507, 581, 976, 622]}
+    assert _popup_adjacent_to_combo([popup], [507, 562, 976, 582]) == popup
+    assert _popup_option_click_point([0, 26, 640, 39], popup["rect"]) == (741, 613)
+    assert _popup_adjacent_to_combo([popup], [100, 100, 200, 120]) is None
 
 
 def test_uia_select_option_full_detail_contains_internal_keyboard_and_pointer_diagnostics(monkeypatch):
@@ -1746,7 +1877,10 @@ def test_uia_select_option_full_detail_contains_internal_keyboard_and_pointer_di
     combo.rectangle = lambda: type("Rect", (), {"left": 400, "top": 500, "right": 600, "bottom": 540})()
     del combo.iface_expand_collapse
     item = type("Item", (), {"rectangle": lambda _self: type("Rect", (), {"left": 500, "top": 550, "right": 620, "bottom": 575})()})()
-    monkeypatch.setattr(server_uia, "_owned_option_popup_details", lambda _control, _wanted: ([{"hwnd": 10, "items": [{"label": "Always", "rect": [500, 550, 620, 575]}]}], item))
+    monkeypatch.setattr(server_uia, "_owned_option_popup_details", lambda _control, _wanted: ([{
+        "hwnd": 10, "class": "Qt5QWindowPopupDropShadowSaveBits", "rect": [400, 541, 600, 580],
+        "items": [{"label": "Always", "rect": [500, 550, 620, 575]}],
+    }], item))
     clicks = []
 
     def click(point, **_kwargs):

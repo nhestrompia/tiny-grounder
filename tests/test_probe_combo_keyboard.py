@@ -90,7 +90,9 @@ class FakeSession:
             if query == "playlist":
                 return _result({"kind": "find", "data": {"matches": [{"ref": "u00:007", "role": "treeitem", "label": "Playlist"}]}})
             if query == "save":
-                return _result({"kind": "find", "data": {"matches": [{"ref": "u00:004", "role": "button", "label": "Save"}]}})
+                return _result({"kind": "find", "data": {"next_call": {
+                    "tool": "act", "arguments": {"action": {"op": "click", "ref": "u00:004"}}
+                }}})
             return _result({"kind": "find", "data": {"matches": [{"ref": "u00:001", "role": "combobox", "label": "Continue playback", "value": "Ask"}]}})
         raise AssertionError(f"unexpected MCP tool {name}")
 
@@ -124,6 +126,7 @@ def test_probe_uses_public_mcp_tools_logs_before_each_step_and_never_enters_unow
     assert any(a.get("op") == "set_checked" and a.get("checked") is True for a in actions)
     assert any(a.get("op") == "set_checked" and a.get("checked") is False for a in actions)
     assert session.save_count == 2
+    assert any('"step": "vlcrc-after-save"' in line for line in output)
     logged_before = [line for line in output if '"uia_before"' in line]
     assert len(logged_before) == len(session.calls) + 2
 

@@ -2383,7 +2383,34 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                 except Exception:
                     return ""
 
-        def _combo_options() -> list[Any]:
+        def _ui_name(item: Any) -> str:
+            try:
+                return " ".join(str(item.window_text() or getattr(item.element_info, "name", "")).split())
+            except Exception:
+                return ""
+
+        def _item_ancestor_names(item: Any) -> list[str]:
+            names = []
+            parent = item
+            for _ in range(4):
+                try:
+                    parent = parent.parent()
+                except Exception:
+                    break
+                if parent is None:
+                    break
+                name = _ui_name(parent)
+                if name:
+                    names.append(name)
+            return names
+
+        def _belongs_to_combo_option_list(item: Any) -> bool:
+            combo_label = _ui_name(control).casefold().removesuffix(" down")
+            if not combo_label:
+                return False
+            return any(combo_label in name.casefold() for name in _item_ancestor_names(item))
+
+        def _combo_options(*, include_contextual: bool = False) -> list[Any]:
             # Merge rather than short-circuit: collapsed Qt combos can expose a partial item list
             # (often only the current value), and returning it early shadows the open popup's real
             # items — the measured cause of "option did not appear" on VLC preferences combos.
@@ -2402,7 +2429,10 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                     items.append(item)
 
             try:
-                _add(list(control.descendants(control_type="ListItem")))
+                direct_items = list(control.descendants(control_type="ListItem"))
+                if include_contextual:
+                    direct_items = [item for item in direct_items if _belongs_to_combo_option_list(item)]
+                _add(direct_items)
             except Exception:
                 pass
             # Qt dropdowns live in their own popup top-levels rather than under the combo.
@@ -2414,9 +2444,14 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                         if int(candidate.process_id()) != pid:
                             continue
                         cls = str(candidate.class_name() or "")
-                        if not _popup_window_class(cls) and "QWindow" not in cls and cls != "#32768":
-                            continue
-                        _add(list(candidate.descendants(control_type="ListItem")))
+                        if _popup_window_class(cls) or "QWindow" in cls or cls == "#32768":
+                            _add(list(candidate.descendants(control_type="ListItem")))
+                        elif include_contextual:
+                            # Qt may expose a combo's items under the app's main window with
+                            # popup-relative rectangles. Only trust the combo-specific context
+                            # chain; never infer ownership from a matching label alone.
+                            candidate_items = list(candidate.descendants(control_type="ListItem"))
+                            _add([item for item in candidate_items if _belongs_to_combo_option_list(item)])
                     except Exception:
                         continue
             except Exception:
@@ -2505,32 +2540,92 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                     pointer_diag["foreground_after_combo_click"] = _uia_foreground_info()
             except Exception:
                 return None
-            item = None
+            popup_rows: list[dict[str, Any]] = []
             deadline = time.monotonic() + 1.5
             while time.monotonic() < deadline:
+                popup_rows, popup_item = _owned_option_popup_details(control, wanted)
                 if include_diagnostics:
-                    popup_details, item = _owned_option_popup_details(control, wanted)
-                    pointer_diag["popup_windows"] = popup_details
-                else:
-                    item = _owned_option_popup_item(control, wanted)
-                if item is not None:
+                    pointer_diag["popup_windows"] = popup_rows
+                combo_rect = pointer_diag.get("combo_rect")
+                if combo_rect is None:
+                    try:
+                        current_rect = control.rectangle()
+                        combo_rect = [int(current_rect.left), int(current_rect.top), int(current_rect.right), int(current_rect.bottom)]
+                    except Exception:
+                        combo_rect = []
+                popup = _popup_adjacent_to_combo(popup_rows, combo_rect)
+                if popup is not None:
                     break
                 time.sleep(0.05)
+            else:
+                return None
+
+            # Qt exposes the open popup as a tiny top-level window but leaves its option
+            # ListItems under the main window with popup-relative rectangles. After a real
+            # click, focus may finally move to the combo even when SetFocus did not. Use its
+            # own option list only after proving the adjacent same-process popup opened.
+            if _combo_has_keyboard_focus(control, wanted):
+                options = _combo_options(include_contextual=True)
+                labels: list[str] = []
+                for option in options:
+                    label = _ui_name(option).casefold()
+                    if label and label not in labels:
+                        labels.append(label)
+                if include_diagnostics:
+                    pointer_diag["context_option_labels"] = list(labels)
+                current = _combo_display().strip().casefold()
+                target = " ".join(wanted.split()).casefold()
+                if current in labels and target in labels:
+                    delta = labels.index(target) - labels.index(current)
+                    arrow = "{DOWN}" if delta > 0 else "{UP}"
+                    try:
+                        for _ in range(abs(delta)):
+                            if not _combo_has_keyboard_focus(control, wanted):
+                                keyboard_diagnostics.append("focus-mismatch-after-popup-open")
+                                break
+                            _send_key_sequence(control, arrow, vk_packet=False)
+                        else:
+                            if not _combo_has_keyboard_focus(control, wanted):
+                                keyboard_diagnostics.append("focus-mismatch-before-popup-enter")
+                            else:
+                                _send_key_sequence(control, "{ENTER}", vk_packet=False)
+                                deadline = time.monotonic() + 1.2
+                                while time.monotonic() < deadline:
+                                    display = _combo_display().strip()
+                                    if display.casefold() == target:
+                                        if include_diagnostics:
+                                            pointer_diag["selection_path"] = "focused_combo_popup_keys"
+                                            pointer_diag["readback"] = display
+                                        return _with_select_diagnostics({
+                                            "method": "combobox pointer-open keyboard select",
+                                            "value": display,
+                                            "verified": True,
+                                        })
+                                    time.sleep(0.06)
+                    except Exception as exc:
+                        keyboard_diagnostics.append(f"pointer-open-key-exception:{type(exc).__name__}")
+
+            # Some Qt providers never expose keyboard focus. Their option rectangles are
+            # relative to the popup, so map only the target combo's contextual item into the
+            # adjacent popup. Never click a same-label item from another combo's hidden list.
+            fallback_options = _combo_options(include_contextual=True)
+            if include_diagnostics:
+                pointer_diag["context_option_labels"] = [_ui_name(candidate) for candidate in fallback_options]
+            item = popup_item or next((candidate for candidate in fallback_options
+                                       if _ui_name(candidate).casefold() == " ".join(wanted.split()).casefold()), None)
             if item is None:
                 return None
             try:
                 item_rect = item.rectangle()
-                if int(item_rect.right) <= int(item_rect.left) or int(item_rect.bottom) <= int(item_rect.top):
+                item_bounds = [int(item_rect.left), int(item_rect.top), int(item_rect.right), int(item_rect.bottom)]
+                click_point = _popup_option_click_point(item_bounds, popup["rect"])
+                if click_point is None:
                     return None
-                center = (
-                    int((int(item_rect.left) + int(item_rect.right)) / 2),
-                    int((int(item_rect.top) + int(item_rect.bottom)) / 2),
-                )
                 if include_diagnostics:
-                    pointer_diag["wanted_item_rect"] = [int(item_rect.left), int(item_rect.top), int(item_rect.right), int(item_rect.bottom)]
-                    pointer_diag["wanted_item_click_point"] = list(center)
+                    pointer_diag["wanted_item_rect"] = item_bounds
+                    pointer_diag["wanted_item_click_point"] = list(click_point)
                     pointer_diag["foreground_before_item_click"] = _uia_foreground_info()
-                _mouse_click_at_point(center)
+                _mouse_click_at_point(click_point)
                 if include_diagnostics:
                     pointer_diag["foreground_after_item_click"] = _uia_foreground_info()
             except Exception:
@@ -2545,13 +2640,13 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                 time.sleep(0.06)
             if include_diagnostics:
                 pointer_diag["readback"] = _combo_display()
-            return {
+            return _with_select_diagnostics({
                 "method": "combobox pointer popup select",
                 "value": _combo_display(),
                 "verified": False,
                 "verification": "the combo value did not match the requested option after clicking its popup item",
                 "next_call": {"tool": "act", "arguments": {"action": {"op": "read_text", "ref": action.get("ref")}}},
-            }
+            })
 
         _kbd_first_bailed = [False]
         _kbd_diag = keyboard_diagnostics
@@ -3558,6 +3653,51 @@ def _uia_foreground_info() -> dict[str, Any]:
         return {"hwnd": hwnd, "title": str(win32gui.GetWindowText(hwnd) or ""), "class": str(win32gui.GetClassName(hwnd) or "")}
     except Exception as exc:
         return {"error": type(exc).__name__}
+
+
+def _popup_adjacent_to_combo(popup_rows: list[dict[str, Any]], combo_rect: list[int]) -> dict[str, Any] | None:
+    """Choose an owned visible popup whose on-screen rectangle is adjacent to the combo."""
+    if len(combo_rect) != 4:
+        return None
+    cleft, ctop, cright, cbottom = combo_rect
+    cwidth = cright - cleft
+    candidates = []
+    for row in popup_rows:
+        rect = row.get("rect")
+        if not isinstance(rect, list) or len(rect) != 4 or "sysshadow" in str(row.get("class") or "").casefold():
+            continue
+        left, top, right, bottom = map(int, rect)
+        width, height = right - left, bottom - top
+        if width <= 0 or height <= 0:
+            continue
+        overlap = max(0, min(cright, right) - max(cleft, left))
+        vertical_gap = max(0, top - cbottom, ctop - bottom)
+        if overlap < min(cwidth, width) * 0.6 or vertical_gap > 8:
+            continue
+        candidates.append(((vertical_gap, abs(width - cwidth), -overlap), row))
+    return min(candidates, key=lambda pair: pair[0])[1] if candidates else None
+
+
+def _popup_option_click_point(item_rect: list[int], popup_rect: list[int]) -> tuple[int, int] | None:
+    """Map a Qt popup-relative ListItem rectangle to screen coordinates when needed."""
+    if len(item_rect) != 4 or len(popup_rect) != 4:
+        return None
+    left, top, right, bottom = map(int, item_rect)
+    popup_left, popup_top, popup_right, popup_bottom = map(int, popup_rect)
+    popup_width, popup_height = popup_right - popup_left, popup_bottom - popup_top
+    if right <= left or bottom <= top or popup_width <= 0 or popup_height <= 0:
+        return None
+    relative = (
+        left == 0 or top == 0
+        or (0 <= left < popup_width and 0 <= top < popup_height and right <= popup_width + 1 and bottom <= popup_height + 1)
+    )
+    center_x = int((left + right) / 2)
+    center_y = int((top + bottom) / 2)
+    if relative:
+        center_x = min(max(center_x, 0), int(popup_width / 2))
+        center_y = min(max(center_y, 0), popup_height - 1)
+        return popup_left + center_x, popup_top + center_y
+    return center_x, center_y
 
 
 def _owned_option_popup(control: Any, wanted: str, windows: list[Any] | None = None) -> bool:

@@ -299,6 +299,21 @@ async def run_mcp_probe(
         if candidates and candidates[0].get("ref"):
             row = candidates[0]
             ref_meta[str(row["ref"])] = {"label": _label(row), "role": str(row.get("role") or "")}
+            return row
+        data = envelope_data(found)
+        next_call = data.get("next_call")
+        if not isinstance(next_call, dict) and isinstance(found, dict):
+            next_call = found.get("next_call")
+        if isinstance(next_call, dict):
+            tool = str(next_call.get("tool") or "")
+            arguments = next_call.get("arguments") if isinstance(next_call.get("arguments"), dict) else {}
+            action = arguments.get("action") if isinstance(arguments.get("action"), dict) else {}
+            next_ref = action.get("ref") or arguments.get("ref")
+            if tool == "act" and action.get("op") == "click" and next_ref:
+                row = {"ref": str(next_ref), "role": "button", "label": query}
+                if predicate is None or predicate(row):
+                    ref_meta[str(next_ref)] = {"label": query, "role": "button"}
+                    return row
         return candidates[0] if candidates else None
 
     async def snapshot_rows(surface_id: str, tag: str):
@@ -422,6 +437,7 @@ async def run_mcp_probe(
     result["playlist_tree_set_true"] = playlist_set
     await save_preferences(prefs_id, "save-diagnostic-settings")
     result["vlcrc_after_save"] = vlcrc_values()
+    emit(json.dumps({"step": "vlcrc-after-save", "values": result["vlcrc_after_save"]}, ensure_ascii=False))
 
     # Re-open and restore via the UI. The byte-for-byte backup below is a final guard against
     # VLC normalizing or omitting default-valued settings while saving.
