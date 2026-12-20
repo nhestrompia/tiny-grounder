@@ -2121,6 +2121,10 @@ def _file_dialog_type_after_filename_write(window: Any, filename_control: Any, f
         "." + ext.casefold() for ext in re.findall(r"\*\.([A-Za-z0-9]{1,8})", _uia_label(item))
     }), None)
     if matching is None:
+        try:
+            combo.iface_expand_collapse.Collapse()
+        except Exception:
+            pass
         return {"file_type_mismatch": True, "file_type": selected_text[:120], "requested_extension": extension}
     wanted = _uia_label(matching)
     try:
@@ -2457,6 +2461,11 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
         # Refless type defaults to insert, never replace: CTRL+A against an unknown focus target is
         # destructive on grids and canvases, so select-all only fires when replace is explicit AND the
         # focused control is a genuine text editor (enforced inside _type_text_with_input).
+        if control is not None and "replace" not in action and ("\n" in text or "\r" in text):
+            raise AdapterError(
+                "invalid_argument",
+                "multi-line type requires an explicit replace:true or replace:false; omitting it once silently wiped whole documents — say which you mean",
+            )
         replace = bool(action.get("replace", control is not None))
         result = _type_text_with_input(window, control, text, replace, bool(action.get("submit", False)))
         if control is not None:

@@ -1739,13 +1739,29 @@ def test_uia_live_corewindow_pin_is_kept(monkeypatch):
     assert adapter.replacement_for("uia-101") == "uia-202"
 
 
-def test_uia_multiline_type_without_explicit_replace_uses_keys(monkeypatch):
+def test_uia_multiline_type_without_explicit_replace_is_refused():
+    """A ref'd multi-line type with replace omitted once wiped whole documents silently; it must
+    fail loudly instead so the agent says which it means."""
+    import grounder_tool.server.uia as server_uia
+    from grounder_tool.server.adapter import AdapterError
+
+    log = []
+    try:
+        server_uia.perform_uia_action(FakeWindow(log), object(), {"op": "type", "text": "line one\nline two"})
+    except AdapterError as exc:
+        assert exc.code == "invalid_argument"
+        assert "replace" in exc.detail
+    else:
+        raise AssertionError("multi-line type without explicit replace must be refused")
+
+
+def test_uia_multiline_type_uses_keys(monkeypatch):
     monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
     monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
     import grounder_tool.server.uia as server_uia
 
     log = []
-    server_uia.perform_uia_action(FakeWindow(log), FakeEditControl(log), {"op": "type", "text": "line one\nline two"})
+    server_uia.perform_uia_action(FakeWindow(log), FakeEditControl(log), {"op": "type", "text": "line one\nline two", "replace": False})
     assert ("type_keys", "line one{ENTER}line two", 0.02, True, True) in log
 
 
