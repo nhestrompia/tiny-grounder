@@ -336,6 +336,7 @@ def test_web_and_macos_advertised_text_and_receipts_remain_unchanged():
     assert default_operations_description() in WINDOWS_DESKTOP_ACTION_DESCRIPTION
     assert "ocr reads visible text as lines with click-ready centers, far cheaper than screenshot guessing loops" in WINDOWS_DESKTOP_INSTRUCTIONS
     assert "new_folder(name) creates and names a folder in one op" in WINDOWS_DESKTOP_ACTION_DESCRIPTION
+    assert "Read act result: verified state; re-snapshot only if not applied or unverified." in WINDOWS_DESKTOP_ACTION_DESCRIPTION
     assert "For UIA grids, type on the grid ref with 1-based row and column." not in WINDOWS_DESKTOP_ACTION_DESCRIPTION
 
 

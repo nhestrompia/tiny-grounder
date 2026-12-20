@@ -101,6 +101,201 @@ def _row_line(row: Any, columns: list[str], *, sample: bool = False) -> str:
     return " | ".join(parts)
 
 
+def _short_receipt_value(value: Any, limit: int = 120) -> str:
+    rendered = _json(value)
+    return rendered if len(rendered) <= limit else rendered[:limit - 1] + "…"
+
+
+def _remove_list_item(data: dict[str, Any], key: str, index: int) -> None:
+    items = data.get(key)
+    if not isinstance(items, list):
+        return
+    items.pop(index)
+    if not items:
+        data.pop(key, None)
+
+
+def _remove_duplicate_state_for_label(
+    data: dict[str, Any], label: str, *, role: str | None = None, field: str | None = None, value: Any = None,
+) -> None:
+    def same_control(item: Any) -> bool:
+        if not isinstance(item, dict) or str(item.get("label") or "") != label:
+            return False
+        if role and str(item.get("role") or "").casefold() != role.casefold():
+            return False
+        if field:
+            changes = item.get("changes") if isinstance(item.get("changes"), dict) else {}
+            after = changes.get(field)
+            if isinstance(after, dict):
+                after = after.get("after")
+            if after != value:
+                return False
+        return True
+
+    changes = data.get("state_changes")
+    if isinstance(changes, list):
+        changes[:] = [item for item in changes if not same_control(item)]
+        if not changes:
+            data.pop("state_changes", None)
+    confirmed = data.get("confirmed")
+    if isinstance(confirmed, list):
+        needle = label.casefold()
+        confirmed[:] = [
+            item for item in confirmed
+            if needle not in str(item).casefold()
+            or (role and f"({role.casefold()})" not in str(item).casefold())
+            or (field and f"{field}={str(value).lower()}" not in str(item).casefold())
+        ]
+        if not confirmed:
+            data.pop("confirmed", None)
+    post_state = data.get("post_state")
+    controls = post_state.get("controls") if isinstance(post_state, dict) else None
+    if isinstance(controls, list):
+        controls[:] = [
+            item for item in controls
+            if not isinstance(item, dict)
+            or str(item.get("label") or "") != label
+            or (role and str(item.get("role") or "").casefold() != role.casefold())
+            or (field and item.get(field) != value)
+        ]
+        if not controls:
+            post_state.pop("controls", None)
+
+
+def _act_result_line(data: dict[str, Any]) -> str:
+    """Move one high-signal outcome to the front of the UIA act text block."""
+    line = "result: unverified"
+    failure = None
+    for step in data.get("steps", []) if isinstance(data.get("steps"), list) else []:
+        if not isinstance(step, dict):
+            continue
+        error = step.get("error")
+        if isinstance(error, dict):
+            failure = str(error.get("code") or error.get("detail") or "step failed")
+            break
+        if step.get("status") in {"failed", "not_applied"} or step.get("verified") is False:
+            failure = str(step.get("verification") or step.get("status") or "verification failed")
+            break
+
+    status = str(data.get("status") or "")
+    if status in {"not_applied", "failed", "stopped"} or failure:
+        outcome = "not applied" if status == "not_applied" or (failure and failure == "verification failed") else "unverified"
+        detail = data.get("verification") or failure
+        if detail and len(str(detail)) <= 96:
+            line = f"result: {outcome} — {_short_receipt_value(str(detail), 96)}"
+            data.pop("verification", None)
+        else:
+            line = f"result: {outcome}"
+        readback = data.get("readback")
+        if isinstance(readback, dict) and readback and len(_json(readback)) <= 100:
+            line += f"; readback {_short_receipt_value(readback, 100)}"
+            data.pop("readback", None)
+    else:
+        committed = data.get("committed")
+        if isinstance(committed, list) and committed:
+            fact = str(committed[0])
+            if fact.endswith(" (committed)"):
+                fact = fact[:-12]
+            if len(fact) <= 112:
+                line = f"result: committed — {fact}"
+                _remove_list_item(data, "committed", 0)
+                match = re.match(r'^([a-z]+)\s+"([^"]+)"\s*=\s*(.*?)$', fact)
+                if match:
+                    role, label, committed_value = match.groups()
+                    field = "checked" if role == "checkbox" else "selected" if role in {"radio", "option", "listitem"} else "value"
+                    if committed_value.casefold() in {"on", "off"}:
+                        value = committed_value.casefold() == "on"
+                    else:
+                        value = committed_value
+                    _remove_duplicate_state_for_label(data, label, role=role, field=field, value=value)
+            else:
+                line = "result: committed"
+        else:
+            confirmed = data.get("confirmed")
+            confirmed_items = confirmed if isinstance(confirmed, list) else []
+            confirmed_index = next((
+                index for index, item in enumerate(confirmed_items)
+                if any(marker in str(item).casefold() for marker in ("state confirmed", "value=", "checked=", "selected="))
+            ), None)
+            if confirmed_index is not None:
+                fact = str(confirmed_items[confirmed_index])
+                for prefix in ("state confirmed: ", "confirmed: "):
+                    fact = fact.replace(prefix, "", 1)
+                if len(fact) <= 112:
+                    line = f"result: verified — {fact}"
+                    label_match = re.match(r"^(.*?) \((?:checkbox|combobox|button|listitem|option|radio|textbox|treeitem)\)", fact)
+                    if label_match:
+                        state_match = re.search(r"\b(checked|selected|expanded|value)=([^\s]+)", fact)
+                        if state_match:
+                            field, raw_value = state_match.groups()
+                            value = raw_value.strip("'\"")
+                            if value.casefold() in {"true", "false"}:
+                                value = value.casefold() == "true"
+                            _remove_duplicate_state_for_label(
+                                data, label_match.group(1).strip('"'),
+                                role=re.search(r"\(([^)]+)\)", fact).group(1),
+                                field=field, value=value,
+                            )
+                    _remove_list_item(data, "confirmed", confirmed_index)
+                else:
+                    line = "result: verified"
+            else:
+                changes = data.get("state_changes")
+                change_index = next((
+                    index for index, item in enumerate(changes)
+                    if isinstance(item, dict) and isinstance(item.get("changes"), dict)
+                ), None) if isinstance(changes, list) else None
+                if change_index is not None:
+                    change = changes[change_index]
+                    fields = change["changes"]
+                    field, state = next(iter(fields.items()))
+                    if isinstance(state, dict):
+                        state = state.get("after")
+                    label = str(change.get("label") or "")
+                    role = str(change.get("role") or "control")
+                    if len(_json(state)) <= 60:
+                        line = f"result: verified — {role} {_json(label)} {field}={_short_receipt_value(state, 60)}"
+                        _remove_list_item(data, "state_changes", change_index)
+                        _remove_duplicate_state_for_label(data, label, role=role, field=field, value=state)
+                    else:
+                        line = f"result: verified — {role} {_json(label)} {field} changed"
+                else:
+                    readback = data.get("readback")
+                    verified_step = next((
+                        step for step in data.get("steps", [])
+                        if isinstance(step, dict) and step.get("verified") is True
+                    ), None) if isinstance(data.get("steps"), list) else None
+                    if data.get("verified") is True or verified_step is not None:
+                        if verified_step is not None:
+                            step_readback = verified_step.get("readback") or verified_step.get("focus_readback")
+                            if step_readback and len(_json(step_readback)) <= 120:
+                                line = f"result: verified — readback {_short_receipt_value(step_readback)}"
+                                verified_step.pop("readback", None)
+                                verified_step.pop("focus_readback", None)
+                            elif step_readback:
+                                line = "result: verified — readback available"
+                            else:
+                                line = f"result: verified — {verified_step.get('op') or 'action'}"
+                            verified_step.pop("verified", None)
+                        elif readback:
+                            line = f"result: verified — readback {_short_receipt_value(readback)}"
+                        else:
+                            line = "result: verified"
+                        if isinstance(readback, dict) and len(_json(readback)) <= 120:
+                            data.pop("readback", None)
+                        data.pop("verified", None)
+                    elif isinstance(readback, dict) and readback:
+                        line = f"result: unverified — readback {_short_receipt_value(readback)}"
+                        if len(_json(readback)) <= 120:
+                            data.pop("readback", None)
+    if data.get("surface_switch") or data.get("window_open") or data.get("windows_opened") or data.get("dialog_closed"):
+        if not line.startswith("result: not applied") and not line.startswith("result: unverified"):
+            line = "result: unverified — surface changed; inspect available controls"
+    data.pop("status", None)
+    data.pop("dispatched", None)
+    return line
+
+
 class _BlockBuilder:
     def __init__(self) -> None:
         self.sections: list[tuple[str, list[str]]] = []
@@ -161,12 +356,14 @@ def compact_uia_text_blocks(envelope: dict[str, Any]) -> tuple[dict[str, Any], s
     out = copy.deepcopy(envelope)
     data = out["data"]
     blocks = _BlockBuilder()
+    result_line = None
     if out.get("kind") == "ocr":
         lines = data.get("lines")
         if isinstance(lines, list) and lines:
             blocks.sections.append(("lines", [_ocr_line(line) for line in lines]))
             data["lines"] = POINTER
     else:
+        result_line = _act_result_line(data) if out.get("kind") == "act" else None
         for key in ("navigation", "other_controls", "state_changes", "matches"):
             blocks.controls(data, key)
         find = data.get("find")
@@ -200,4 +397,6 @@ def compact_uia_text_blocks(envelope: dict[str, Any]) -> tuple[dict[str, Any], s
                 if isinstance(window, dict):
                     blocks.controls(window, "buttons", f"{field}[{index}].buttons")
     block = blocks.render()
+    if result_line:
+        block = result_line + ("\n\n" + block if block else "")
     return (out, block or None)

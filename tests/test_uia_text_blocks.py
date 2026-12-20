@@ -155,6 +155,50 @@ def test_find_and_act_receipt_control_lists_use_identical_grammar() -> None:
     }
 
 
+def test_act_result_line_moves_committed_fact_ahead_of_lists_without_duplication() -> None:
+    env = _envelope("act", {
+        "status": "completed",
+        "dispatched": True,
+        "committed": ['checkbox "Display playlist tree" = on (committed)'],
+        "confirmed": ["state confirmed: Display playlist tree (checkbox) checked=true"],
+        "state_changes": [{"ref": "u00:001", "role": "checkbox", "label": "Display playlist tree", "changes": {
+            "checked": {"after": True},
+        }}, {"ref": "u00:002", "role": "checkbox", "label": "Display playlist tree", "changes": {
+            "checked": {"after": False},
+        }}],
+        "post_state": {"controls": [
+            {"ref": "u00:001", "role": "checkbox", "label": "Display playlist tree", "checked": True},
+            {"ref": "u00:002", "role": "checkbox", "label": "Display playlist tree", "checked": False},
+        ]},
+    })
+    out, block = compact_uia_text_blocks(env)
+    assert block is not None
+    assert block.startswith('result: committed — checkbox "Display playlist tree" = on')
+    assert "result" not in out["data"]
+    assert "status" not in out["data"] and "dispatched" not in out["data"]
+    assert "committed" not in out["data"] and "confirmed" not in out["data"]
+    assert out["data"]["state_changes"] == "text_block"
+    assert 'u00:002 checkbox "Display playlist tree" {"changes":{"checked":{"after":false}}}' in block
+    assert 'u00:002 checkbox "Display playlist tree" {"checked":false}' in block
+
+
+def test_act_result_line_distinguishes_unverified_and_not_applied() -> None:
+    unverified, unverified_block = compact_uia_text_blocks(_envelope("act", {
+        "action": {"op": "click", "ref": "u00:001"}, "dispatched": True,
+    }))
+    assert unverified_block == "result: unverified"
+    assert "result" not in unverified["data"]
+    assert "dispatched" not in unverified["data"]
+
+    failed, failed_block = compact_uia_text_blocks(_envelope("act", {
+        "status": "not_applied", "verification": 'combo readback is "Ask"',
+        "readback": {"value": "Ask"},
+    }))
+    assert failed_block.startswith('result: not applied — "combo readback is')
+    assert 'readback {"value":"Ask"}' in failed_block
+    assert "verification" not in failed["data"] and "readback" not in failed["data"]
+
+
 def test_ocr_moves_lines_and_keeps_click_at_center_not_box() -> None:
     env = _envelope("ocr", {"coordinate_frame": {"scope": "window"}, "lines": [
         {"text": 'Open "recent"\nΕλληνικά', "box": [10, 20, 30, 12], "center": [25.0, 26.0]},

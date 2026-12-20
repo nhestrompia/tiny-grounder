@@ -5,11 +5,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from collections import Counter
 from pathlib import Path
+from statistics import median
 from typing import Any
 
 from replay_r76_middle_content import REF_RE, RUNS, _load_attempts
+from grounder_tool.server.uia_text_blocks import _act_result_line, parse_control_line
 
 try:
     import tiktoken
@@ -58,11 +61,44 @@ def _classify(data: dict[str, Any], later_used_refs: set[str], receipt_refs: set
     return "other", "no transition marker or sufficient receipt evidence"
 
 
+def _result_label(line: str) -> str | None:
+    match = re.search(r'\b(?:checkbox|combobox|button|listitem|option|radio|textbox|treeitem)\s+"([^"]+)"', line)
+    if match:
+        return match.group(1)
+    match = re.match(r"result: verified — (.*?) \((?:checkbox|combobox|button|listitem|option|radio|textbox|treeitem)\)", line)
+    return match.group(1).strip('"') if match else None
+
+
+def _without_duplicate_state_lines(block: str, label: str | None) -> str:
+    if not block or not label:
+        return block
+    sections: dict[str, list[str]] = {}
+    section = None
+    for line in block.splitlines():
+        if line.endswith(":") and " | " not in line:
+            section = line[:-1]
+            sections[section] = []
+        elif section is not None:
+            remove = False
+            if section in {"state_changes", "post_state.controls"}:
+                try:
+                    remove = parse_control_line(line).get("label") == label
+                except ValueError:
+                    pass
+            if not remove:
+                sections[section].append(line)
+    return "\n\n".join(f"{name}:\n" + "\n".join(lines) for name, lines in sections.items() if lines)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--runs-root", type=Path, default=Path(__file__).resolve().parents[3] / "tiny-grounder" / "runs" / "windows")
     args = parser.parse_args()
     aggregate: Counter[tuple[str, str]] = Counter()
+    result_line_counts: Counter[str] = Counter()
+    result_line_rechecks = 0
+    result_line_candidates = 0
+    bytes_by_attempt: dict[str, int] = {}
     for run, folder in RUNS.items():
         attempts = _load_attempts(args.runs_root, run, folder)
         census: Counter[tuple[str, str]] = Counter()
@@ -87,6 +123,28 @@ def main() -> None:
             events = attempt["events"]
             results = _result_by_id(events)
             tool_calls = [(index, event) for index, event in enumerate(events) if event["type"] == "tool_call"]
+            attempt_key = f"{run}:{attempt['result'].get('task_id')}:{attempt['result'].get('repeat')}"
+            byte_delta = 0
+            result_lines: dict[str, str] = {}
+            for _call_index, act_call in tool_calls:
+                if act_call["tool"] != "act":
+                    continue
+                act_event = results.get(str(act_call.get("id") or ""))
+                if not act_event or not act_event.get("parts"):
+                    continue
+                act_env = _envelope(act_event)
+                if not act_env.get("surface", "").startswith("uia-") or not isinstance(act_env.get("data"), dict):
+                    continue
+                revised = json.loads(json.dumps(act_env))
+                result_line = _act_result_line(revised["data"])
+                result_lines[str(act_call.get("id") or "")] = result_line
+                result_line_counts[result_line.split(" — ", 1)[0]] += 1
+                old_block = "\n".join(act_event.get("parts", [])[1:])
+                new_block = _without_duplicate_state_lines(old_block, _result_label(result_line))
+                new_block = result_line + ("\n\n" + new_block if new_block else "")
+                before_chars = sum(len(part) for part in act_event.get("parts", []))
+                after_chars = len(json.dumps(revised, ensure_ascii=False, separators=(",", ":"))) + len(new_block)
+                byte_delta += after_chars - before_chars
             for position, (event_index, call) in enumerate(tool_calls[:-1]):
                 if call["tool"] != "act":
                     continue
@@ -133,6 +191,11 @@ def main() -> None:
                 prior_refs = set(REF_RE.findall(prior_text))
                 newly_exposed_used = used - prior_refs
                 category, detail = _classify(act_data, newly_exposed_used, receipt_refs)
+                result_line = result_lines.get(str(call.get("id") or ""), "")
+                if next_call["tool"] in {"snapshot", "screenshot"} and category == "c":
+                    result_line_candidates += 1
+                    if result_line.startswith(("result: verified", "result: committed")):
+                        result_line_rechecks += 1
                 if category == "a" and next_call["tool"] == "snapshot":
                     a_snapshot_full_chars += len(snap_text)
                     prefix_text = snap_text
@@ -162,6 +225,7 @@ def main() -> None:
                 receipt_refs_total += len(newly_exposed_used & receipt_refs)
                 missing_refs_total += len(newly_exposed_used - receipt_refs)
                 chars += len(snap_text)
+            bytes_by_attempt[attempt_key] = byte_delta
         print(f"{run}: {calls} act→snapshot/screenshot pairs; newly exposed next-call refs used {used_count} pairs/{used_refs} refs "
               f"({receipt_refs_total} in act receipts, {missing_refs_total} absent); snapshot text chars={chars}")
         print(f"  class-a act→snapshot: newly exposed later-used refs={a_snapshot_refs}; conservative first-400 cl100k prefix={a_snapshot_refs_in_400}; "
@@ -184,6 +248,10 @@ def main() -> None:
     print("combined:")
     for key, count in sorted(aggregate.items()):
         print(f"  {key[0]:10s} class {key[1]}: {count}")
+    print(f"result-line rechecks: {result_line_rechecks}/{result_line_candidates} bucket-c pairs would read as verified/committed")
+    print(f"result-line labels: {dict(sorted(result_line_counts.items()))}")
+    print(f"r74/r75 act bytes: total delta={sum(bytes_by_attempt.values())} chars; "
+          f"median per attempt={median(bytes_by_attempt.values()):.1f} chars over {len(bytes_by_attempt)} attempts")
 
 
 if __name__ == "__main__":

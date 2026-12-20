@@ -100,7 +100,7 @@ DESKTOP_READ_ROWS_DESCRIPTION = (
 WINDOWS_DESKTOP_ACTION_DESCRIPTION = (
     "action is one op, actions a batch of 1-16; batch stops at failure. "
     "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]. "
-    "Act receipts confirm state; never screenshot to verify. "
+    "Read act result: verified state; re-snapshot only if not applied or unverified. "
     "Key chords are batch steps: {\"op\":\"key\",\"chord\":\"CTRL+S\"} saves, CTRL+C/CTRL+V copy/paste — prefer them over menus. "
     "Settle without screenshots: {\"op\":\"wait\",\"ms\":500} or {\"op\":\"wait\",\"text\":\"Save\"} polls until text appears (\"gone\":true for disappearance). "
     "read_text reads editors; replace_text rewrites exact text; omit replace. "
