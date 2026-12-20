@@ -1768,7 +1768,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             data["next_call"] = outcome["next_call"]
         if outcome.get("field_receipts") is not None:
             data["field_receipts"] = outcome["field_receipts"]
-        for key in ("text", "clipboard", "selected", "missing", "verified", "context", "ends_with_newline", "window_open", "window_changed", "renamed_ref", "rename_readback", "menu_items"):
+        for key in ("text", "clipboard", "selected", "missing", "verified", "context", "ends_with_newline", "window_open", "window_changed", "renamed_ref", "rename_readback", "menu_items", "file_type", "file_type_mismatch", "requested_extension"):
             if outcome.get(key) is not None:
                 data[key] = outcome[key]
         if isinstance(outcome.get("focused_editor"), dict):
@@ -2125,7 +2125,12 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                  or re.fullmatch(r"[A-Z]{1,3}[0-9]+", str(element.text or "").strip()))
             for element in page.elements
         )
-        focus = self._focused_control_readback(page, include_cell=has_name_box)
+        has_formula_bar = any(
+            element.role in {"edit", "textbox"}
+            and str(element.text or "").strip().casefold() in {"input line", "formula bar", "formula"}
+            for element in page.elements
+        )
+        focus = self._focused_control_readback(page, include_cell=has_name_box and has_formula_bar)
         if not focus:
             return
         if focus.get("focus_window"):
@@ -2775,7 +2780,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             slim["status"] = step["status"]
         if step.get("error") is not None:
             slim["error"] = step["error"]
-        for key in ("verification", "field_receipts", "text", "readback", "focus_readback", "clipboard", "selected", "missing", "verified", "unverified", "transferred", "destination", "no_progress", "surface_switch", "stuck", "wait_matched", "wait_timeout", "ends_with_newline", "dialog_closed"):
+        for key in ("verification", "field_receipts", "text", "readback", "focus_readback", "clipboard", "selected", "missing", "verified", "unverified", "transferred", "destination", "no_progress", "surface_switch", "stuck", "wait_matched", "wait_timeout", "ends_with_newline", "dialog_closed", "file_type", "file_type_mismatch", "requested_extension"):
             value = step.get(key)
             if value:
                 slim[key] = value
@@ -2818,10 +2823,13 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 if not isinstance(query, str) or not query.strip():
                     raise ServerError("invalid_argument", "find read step requires non-empty text or query", {"dispatched": False})
             elif read_op == "screenshot":
-                if set(trailing_read) - {"op", "type", "surface"}:
-                    raise ServerError("invalid_argument", "screenshot read step accepts only surface", {"dispatched": False})
-            elif set(trailing_read) - {"op", "type", "surface"}:
-                raise ServerError("invalid_argument", "ocr read step accepts only surface", {"dispatched": False})
+                if set(trailing_read) - {"op", "type", "surface", "ref", "max_side"}:
+                    raise ServerError("invalid_argument", "screenshot read step accepts surface, ref and max_side", {"dispatched": False})
+                max_side = trailing_read.get("max_side", 1024)
+                if isinstance(max_side, bool) or not isinstance(max_side, int) or max_side <= 0:
+                    raise ServerError("invalid_argument", "screenshot max_side must be a positive integer", {"dispatched": False})
+            elif set(trailing_read) - {"op", "type", "surface", "ref"}:
+                raise ServerError("invalid_argument", "ocr read step accepts surface and ref", {"dispatched": False})
 
         steps: list[dict[str, Any]] = []
         pinned_surface: str | None = None
@@ -3204,9 +3212,13 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 elif read_op == "find":
                     read_envelope = self.find(read_surface, str(trailing_read.get("text", trailing_read.get("query"))))
                 elif read_op == "ocr":
-                    read_envelope = self.ocr(read_surface)
+                    read_envelope = self.ocr(read_surface, trailing_read.get("ref"))
                 else:
-                    capture = self.screenshot_image(read_surface, max_side=1024)
+                    capture = self.screenshot_image(
+                        read_surface,
+                        trailing_read.get("ref"),
+                        max_side=trailing_read.get("max_side", 1024),
+                    )
                     if isinstance(capture, tuple) and len(capture) == 3:
                         screenshot_envelope, image_bytes, mime_type = capture
                         read_envelope = screenshot_envelope

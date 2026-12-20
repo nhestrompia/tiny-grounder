@@ -1224,7 +1224,7 @@ class SnapshotOperationsMixin:
             if isinstance(action, list):
                 return self._act_batch(action, detail=detail)
             if isinstance(action, dict):
-                if str(action.get("op") or action.get("type") or "").casefold() in {"snapshot", "find", "screenshot", "ocr"}:
+                if str(action.get("op") or action.get("type") or "").casefold() in {"snapshot", "find", "screenshot", "ocr", "wait"}:
                     try:
                         target = self._resolve_surface(action.get("surface"), read_only=True, attach_frontmost=True)
                     except ServerError:

@@ -210,6 +210,7 @@ def test_act_result_lines_cover_done_readback_surface_change_and_explicit_failur
         ({"dialog_closed": {"title": "Save as", "replacement_surface": {"title": "report.ods"}}}, 'result: done — closed "Save as"; back to "report.ods"; snapshot it to act'),
         ({"verified": False}, "result: unverified"),
         ({"status": "failed", "verification": "readback did not match"}, 'result: not applied — "readback did not match"'),
+        ({"file_type_mismatch": True, "file_type": "Paint project (*.paint)", "requested_extension": ".png"}, "result: not applied — file type 'Paint project (*.paint)' does not match .png"),
         ({"committed": ["old fact (committed)"], "readback": {"cell": {"ref": "A4", "content": "=SUM(A1:A3)"}}}, 'result: committed — cell A4 = "=SUM(A1:A3)"'),
         ({"confirmed": ["state confirmed: A4 (textbox) value=total"], "readback": {"cell": {"ref": "A4", "content": "=SUM(A1:A3)"}}}, 'result: verified — cell A4 = "=SUM(A1:A3)"'),
     ]

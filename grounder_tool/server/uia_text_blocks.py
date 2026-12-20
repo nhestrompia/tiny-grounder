@@ -184,7 +184,16 @@ def _act_result_line(data: dict[str, Any]) -> str:
         failure = str(top_error.get("code") or top_error.get("detail") or "action failed")
 
     status = str(data.get("status") or "")
-    if status in {"not_applied", "failed"} or failure:
+    mismatch = data.get("file_type_mismatch") is True or any(
+        isinstance(step, dict) and step.get("file_type_mismatch") is True
+        for step in (data.get("steps") if isinstance(data.get("steps"), list) else [])
+    )
+    if mismatch:
+        target = next((step for step in reversed(data.get("steps", [])) if isinstance(step, dict) and step.get("file_type_mismatch") is True), data)
+        selected = str(target.get("file_type") or "")
+        extension = str(target.get("requested_extension") or "")
+        line = f"result: not applied — file type '{selected}' does not match {extension}"
+    elif status in {"not_applied", "failed"} or failure:
         detail = data.get("verification") or failure
         if detail and len(str(detail)) <= 96:
             line = f"result: not applied — {_short_receipt_value(str(detail), 96)}"

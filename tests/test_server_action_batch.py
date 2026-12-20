@@ -229,6 +229,49 @@ def test_uia_invalid_trailing_read_is_rejected_before_dispatch():
         core.close()
 
 
+def test_uia_trailing_screenshot_accepts_standalone_options_and_returns_image(monkeypatch):
+    from grounder_tool.server.refs import ref_for_element
+
+    core, _adapter = _uia_batch_core()
+    calls = []
+    try:
+        state = core._state("uia-1")
+        ref = ref_for_element(state, state.page.elements[0])
+        def capture(surface, target_ref=None, max_side=1280):
+            calls.append((surface, target_ref, max_side))
+            return ({"surface": surface, "revision": 9, "kind": "screenshot", "data": {}}, b"png", "image/png")
+        monkeypatch.setattr(core, "screenshot_image", capture)
+        out = core.act([{"op": "wait", "ms": 1}, {"op": "screenshot", "ref": ref, "max_side": 800}])
+        assert "error" not in out, out
+        assert out["data"]["then"]["kind"] == "screenshot"
+        assert out["_then_image_payload"] == {"data": b"png", "mime_type": "image/png"}
+        assert calls == [("uia-1", ref, 800)]
+    finally:
+        core.close()
+
+
+def test_uia_trailing_ocr_accepts_ref_and_rejects_unknown_options_before_dispatch(monkeypatch):
+    from grounder_tool.server.refs import ref_for_element
+
+    core, adapter = _uia_batch_core()
+    calls = []
+    try:
+        state = core._state("uia-1")
+        ref = ref_for_element(state, state.page.elements[0])
+        monkeypatch.setattr(core, "ocr", lambda surface, target_ref=None: calls.append((surface, target_ref)) or {
+            "surface": surface, "revision": 2, "kind": "ocr", "data": {"lines": []},
+        })
+        out = core.act([{"op": "wait", "ms": 1}, {"op": "ocr", "ref": ref}])
+        assert "error" not in out, out
+        assert calls == [("uia-1", ref)]
+        before = list(adapter.dispatched)
+        bad = core.act([{"op": "click", "ref": ref}, {"op": "ocr", "unknown": 1}])
+        assert bad["error"]["code"] == "invalid_argument"
+        assert adapter.dispatched == before
+    finally:
+        core.close()
+
+
 def test_uia_failed_batch_skips_trailing_read():
     from grounder_tool.server.refs import ref_for_element
 
@@ -822,6 +865,24 @@ def test_batch_wait_text_match_and_timeout():
     out2 = core.act([{"op": "wait", "text": "never-present-xyz", "timeout_ms": 120}])
     assert out2["data"]["steps"][0].get("wait_timeout") is True
     core.close()
+
+
+@pytest.mark.parametrize("wait", [
+    {"op": "wait", "ms": 1},
+    {"op": "wait", "text": "idle", "timeout_ms": 100},
+    {"op": "wait", "text": "absent", "gone": True, "timeout_ms": 1},
+])
+def test_uia_single_wait_uses_batch_wait_path(wait):
+    adapter = BatchDesktopAdapter()
+    adapter.name = "uia"
+    core = GrounderCore(adapter)
+    try:
+        out = core.act(wait)
+        assert "error" not in out, out
+        assert out["data"]["steps"][0]["op"] == "wait"
+        assert out["data"]["status"] == "completed"
+    finally:
+        core.close()
 
 
 def test_batch_wait_invalid_shape_stops_batch():

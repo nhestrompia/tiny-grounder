@@ -12,6 +12,7 @@ import json
 import math
 import ntpath
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -670,13 +671,23 @@ def _native_button_click(control: Any) -> dict[str, Any] | None:
 def _menu_label(text: Any) -> str:
     """Canonical visible menu-item label: mnemonics, ellipsis and accelerators are display details."""
     value = str(text or "").split("\t", 1)[0]
-    value = value.replace("&", "").replace("...", "")
+    value = value.replace("&", "").rstrip().rstrip(".…").rstrip()
     return " ".join(value.split()).casefold()
 
 
 def _menu_items(window: Any) -> list[Any]:
     try:
-        return list(window.descendants(control_type="MenuItem"))
+        items = list(window.descendants(control_type="MenuItem"))
+    except Exception:
+        items = []
+    if items:
+        return items
+    try:
+        return [
+            item for item in window.descendants()
+            if _control_type_name(item) == "menuitem"
+            or str(getattr(getattr(item, "element_info", None), "class_name", "")).casefold() == "menuitem"
+        ]
     except Exception:
         return []
 
@@ -805,6 +816,21 @@ def _menu_owner_windows(window: Any) -> list[Any]:
                     windows.append(candidate)
             except Exception:
                 continue
+        # Native HMENU popups are separate #32768 HWNDs and some UIA desktop enumerations
+        # omit them even though the owning app's tree cannot see their menu items.
+        try:
+            native_windows = Desktop(backend="win32").windows()
+        except Exception:
+            native_windows = []
+        for candidate in native_windows:
+            try:
+                class_name = str(candidate.class_name() or "")
+                if class_name != "#32768" or int(candidate.process_id()) != pid:
+                    continue
+                if all(getattr(getattr(existing, "element_info", None), "handle", None) != getattr(getattr(candidate, "element_info", None), "handle", None) for existing in windows):
+                    windows.append(candidate)
+            except Exception:
+                continue
     except Exception:
         pass
     return windows
@@ -821,6 +847,34 @@ def _in_menu_bar(item: Any) -> bool:
 
 def _popup_menu_items(owners: list[Any]) -> list[Any]:
     return [item for owner in owners for item in _menu_items(owner) if not _in_menu_bar(item)]
+
+
+def _uia_screen_size() -> tuple[int, int]:
+    import ctypes
+
+    return int(ctypes.windll.user32.GetSystemMetrics(0)), int(ctypes.windll.user32.GetSystemMetrics(1))
+
+
+def _pointer_click_control(control: Any) -> dict[str, Any] | None:
+    """Last-resort activation for a visible UIA target with no usable action pattern."""
+    try:
+        rect = control.rectangle()
+        left, top, right, bottom = map(int, (rect.left, rect.top, rect.right, rect.bottom))
+        if left < 0 or top < 0 or right <= left or bottom <= top:
+            return None
+        try:
+            screen_width, screen_height = _uia_screen_size()
+            if screen_width <= 0 or screen_height <= 0 or right > screen_width or bottom > screen_height:
+                return None
+        except Exception:
+            return None
+        from pywinauto import mouse
+
+        point = ((left + right) // 2, (top + bottom) // 2)
+        mouse.click(coords=point)
+        return {"method": "pointer", "point": list(point)}
+    except Exception:
+        return None
 
 
 def _dismiss_open_context_menu(window: Any, *, max_escapes: int = 2) -> bool:
@@ -882,7 +936,7 @@ def _perform_uia_context_menu(window: Any, control: Any, path: list[Any]) -> dic
             owners[:] = _menu_owner_windows(window)
             deadline = time.monotonic() + 1.2
             while time.monotonic() < deadline:
-                if any(_menu_items(owner) for owner in owners):
+                if _popup_menu_items(owners):
                     return True
                 time.sleep(0.05)
         except Exception:
@@ -910,7 +964,7 @@ def _perform_uia_context_menu(window: Any, control: Any, path: list[Any]) -> dic
         owners = _menu_owner_windows(window)
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline:
-            if any(_menu_items(owner) for owner in owners):
+            if _popup_menu_items(owners):
                 menu_seen = True
                 break
             time.sleep(0.1)
@@ -1852,8 +1906,13 @@ def _type_text_with_input(window: Any, control: Any | None, text: str, replace: 
         elif positive_edit and control is not None:
             _send_key_sequence(target, "^{END}")
         pasted = False
+        force_key_events = any(char in text for char in "\r\n\t")
         if sequence:
-            if not edit_like and text:
+            if force_key_events:
+                # Newlines and tabs are navigation/commit keys in grids and editors. Clipboard
+                # paste can be intercepted as an import operation (or treated as one literal value).
+                _send_key_sequence(target, sequence)
+            elif not edit_like and text:
                 if _send_unicode_text(text) is None:
                     _send_key_sequence(target, sequence)
             else:
@@ -1870,7 +1929,7 @@ def _type_text_with_input(window: Any, control: Any | None, text: str, replace: 
         raise
     except Exception as exc:
         raise AdapterError("action_failed", str(exc)) from exc
-    receipt: dict[str, Any] = {"method": "clipboard paste text" if pasted else ("SendInput unicode text" if sequence and not edit_like and text else "SendInput keyboard text")}
+    receipt: dict[str, Any] = {"method": "clipboard paste text" if pasted else ("SendInput keyboard text" if force_key_events or not sequence or edit_like else "SendInput unicode text")}
     # Typed input is otherwise blind: agents paid a verification screenshot after writes because the
     # receipt proved nothing. Reading the control back costs milliseconds and makes dropped input
     # visible in the step evidence instead of the final checker.
@@ -1982,6 +2041,114 @@ def _control_text_content(control: Any, limit: int = 4000, *, tail: bool = False
         except Exception:
             pass
     raise AdapterError("not_actionable", "the target exposes no readable text")
+
+
+def _uia_label(control: Any) -> str:
+    try:
+        return str(control.window_text() or getattr(control.element_info, "name", "") or "").strip()
+    except Exception:
+        return ""
+
+
+def _file_dialog_type_after_filename_write(window: Any, filename_control: Any, filename: str) -> dict[str, Any]:
+    """Keep a common file dialog's selected format aligned with an explicit filename extension."""
+    extension_match = re.search(r"\.([A-Za-z0-9]{1,8})\s*$", str(filename or ""))
+    if extension_match is None:
+        return {}
+    extension = "." + extension_match.group(1).casefold()
+    if not _uia_label(filename_control).casefold().rstrip(":").startswith(("file name", "filename")):
+        return {}
+    try:
+        descendants = list(window.descendants())
+    except Exception:
+        descendants = []
+    combos = [
+        item for item in descendants
+        if _control_type_name(item) == "combobox"
+        and _uia_label(item).casefold().rstrip(":").startswith("save as type")
+    ]
+    if not combos:
+        return {}
+    combo = combos[0]
+    try:
+        current_value = str(combo.iface_value.CurrentValue or "")
+    except Exception:
+        current_value = _uia_label(combo)
+    current_item = ""
+    try:
+        items = list(combo.descendants(control_type="ListItem"))
+    except Exception:
+        try:
+            items = list(combo.descendants())
+        except Exception:
+            items = []
+    option_items = [
+        item for item in items
+        if _control_type_name(item) in {"listitem", "dataitem", "option"}
+    ]
+    for item in option_items:
+        try:
+            if bool(item.iface_selection_item.CurrentIsSelected):
+                current_item = _uia_label(item)
+                break
+        except Exception:
+            continue
+    selected_text = current_item or current_value or _uia_label(combo)
+    if extension in {"." + ext.casefold() for ext in re.findall(r"\*\.([A-Za-z0-9]{1,8})", selected_text)}:
+        return {"file_type": selected_text[:120]}
+
+    # File type choices in standard dialogs are often virtualized until their combo opens.
+    try:
+        expand = combo.iface_expand_collapse
+        expand.Expand()
+        time.sleep(0.08)
+        descendants = list(window.descendants())
+        option_items = list(combo.descendants(control_type="ListItem"))
+    except Exception:
+        pass
+
+    # Some providers expose only the selected entry under the collapsed combo and expose the
+    # available file types as dialog descendants. Merge those visible option nodes as well.
+    known_items = {id(item) for item in option_items}
+    option_items.extend(
+        item for item in descendants
+        if id(item) not in known_items
+        and _control_type_name(item) in {"listitem", "dataitem", "option"}
+        and _uia_label(item)
+        and re.search(r"\*\.[A-Za-z0-9]{1,8}", _uia_label(item))
+    )
+    matching = next((item for item in option_items if extension in {
+        "." + ext.casefold() for ext in re.findall(r"\*\.([A-Za-z0-9]{1,8})", _uia_label(item))
+    }), None)
+    if matching is None:
+        return {"file_type_mismatch": True, "file_type": selected_text[:120], "requested_extension": extension}
+    wanted = _uia_label(matching)
+    try:
+        perform_uia_action(window, combo, {"op": "select_option", "values": [wanted]})
+    except Exception:
+        pass
+    try:
+        selected_value = str(combo.iface_value.CurrentValue or "")
+    except Exception:
+        selected_value = _uia_label(combo)
+    try:
+        selected_items = list(combo.descendants(control_type="ListItem"))
+    except Exception:
+        selected_items = []
+    actual_item = next((
+        _uia_label(item) for item in selected_items
+        if _selected_state(item) is True
+    ), "")
+    actual = actual_item or selected_value or wanted
+    if extension in {"." + ext.casefold() for ext in re.findall(r"\*\.([A-Za-z0-9]{1,8})", actual)}:
+        # Expanding/selecting the format combo moves keyboard focus away from File name. Restore
+        # the filename field so an immediately following Enter submits the Save As dialog.
+        try:
+            filename_control.set_focus()
+        except Exception:
+            _input_click_control(filename_control, window)
+        return {"file_type": actual[:120]}
+    return {"file_type_mismatch": True, "file_type": actual[:120], "requested_extension": extension}
 
 
 def _read_clipboard_text(limit: int = 4000) -> str:
@@ -2253,6 +2420,9 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                 parent_click = _input_click_control(parent, window)
                 if parent_click is not None:
                     return parent_click
+            pointer = _pointer_click_control(control)
+            if pointer is not None:
+                return pointer
             raise
 
     if op == "drag":
@@ -2287,13 +2457,11 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
         # Refless type defaults to insert, never replace: CTRL+A against an unknown focus target is
         # destructive on grids and canvases, so select-all only fires when replace is explicit AND the
         # focused control is a genuine text editor (enforced inside _type_text_with_input).
-        if control is not None and "replace" not in action and ("\n" in text or "\r" in text):
-            raise AdapterError(
-                "invalid_argument",
-                "multi-line type requires an explicit replace:true or replace:false; omitting it once silently wiped whole documents — say which you mean",
-            )
         replace = bool(action.get("replace", control is not None))
-        return _type_text_with_input(window, control, text, replace, bool(action.get("submit", False)))
+        result = _type_text_with_input(window, control, text, replace, bool(action.get("submit", False)))
+        if control is not None:
+            result.update(_file_dialog_type_after_filename_write(window, control, text))
+        return result
 
     if op == "select":
         if control is None:
@@ -2413,7 +2581,9 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             raise AdapterError("invalid_argument", "replace_text requires a node reference")
         find = str(action.get("find", ""))
         text = str(action.get("text", ""))
-        return _replace_text_in_control(window, control, find, text)
+        result = _replace_text_in_control(window, control, find, text)
+        result.update(_file_dialog_type_after_filename_write(window, control, text))
+        return result
 
     if op == "set_checked":
         if control is None:

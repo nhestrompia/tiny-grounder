@@ -67,27 +67,26 @@ def test_uia_pages_use_the_same_views_as_web_and_ax():
     assert "rows 1-2 of 2" in view.text
 
 
-def test_multiline_type_to_custom_grid_uses_unicode_keys_without_clipboard(monkeypatch):
+def test_multiline_type_to_custom_grid_uses_enter_tab_keys_without_clipboard(monkeypatch):
     from types import SimpleNamespace
 
     from grounder_tool.server import uia
 
     control = SimpleNamespace(element_info=SimpleNamespace(control_type="Custom"), set_focus=lambda: None)
-    calls = []
     monkeypatch.setattr(uia, "_window_handle", lambda _window: 7)
     monkeypatch.setattr(uia, "foreground_window_handle", lambda: 7)
-    monkeypatch.setattr(uia, "_send_unicode_text", lambda text: calls.append(("unicode", text)) or True)
-    monkeypatch.setattr(uia, "_send_key_sequence", lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("fallback keys used")))
+    calls = []
+    monkeypatch.setattr(uia, "_send_key_sequence", lambda _target, sequence, **_kwargs: calls.append(sequence))
     monkeypatch.setattr(uia, "_paste_text_preserving_clipboard", lambda *_args: (_ for _ in ()).throw(AssertionError("clipboard used")))
     monkeypatch.setattr(uia, "_control_text_content", lambda *_args, **_kwargs: "a\nb\tc")
     monkeypatch.setattr(uia.time, "sleep", lambda *_args: None)
 
     result = uia._type_text_with_input(object(), control, "a\nb\tc", False, False)
-    assert calls == [("unicode", "a\nb\tc")]
-    assert result["method"] == "SendInput unicode text"
+    assert calls == ["a{ENTER}b{TAB}c"]
+    assert result["method"] == "SendInput keyboard text"
 
 
-def test_multiline_type_to_edit_keeps_clipboard_paste_behavior(monkeypatch):
+def test_multiline_type_to_edit_uses_enter_tab_keys(monkeypatch):
     from types import SimpleNamespace
 
     from grounder_tool.server import uia
@@ -96,14 +95,14 @@ def test_multiline_type_to_edit_keeps_clipboard_paste_behavior(monkeypatch):
     calls = []
     monkeypatch.setattr(uia, "_window_handle", lambda _window: 7)
     monkeypatch.setattr(uia, "foreground_window_handle", lambda: 7)
-    monkeypatch.setattr(uia, "_send_key_sequence", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(uia, "_paste_text_preserving_clipboard", lambda *_args: calls.append("paste") or True)
+    monkeypatch.setattr(uia, "_send_key_sequence", lambda _target, sequence, **_kwargs: calls.append(sequence))
+    monkeypatch.setattr(uia, "_paste_text_preserving_clipboard", lambda *_args: (_ for _ in ()).throw(AssertionError("clipboard used")))
     monkeypatch.setattr(uia, "_control_text_content", lambda *_args, **_kwargs: "a\nb\tc")
     monkeypatch.setattr(uia.time, "sleep", lambda *_args: None)
 
     result = uia._type_text_with_input(object(), control, "a\nb\tc", True, False)
-    assert calls == ["paste"]
-    assert result["method"] == "clipboard paste text"
+    assert calls == ["^a", "a{ENTER}b{TAB}c"]
+    assert result["method"] == "SendInput keyboard text"
 
 
 class FakeInvoke:
@@ -321,6 +320,119 @@ def test_uia_click_falls_back_to_element_input_when_invoke_is_absent():
     result = perform_uia_action(FakeWindow(log), PlainControl(), {"op": "click"})
     assert result["method"] == "SendInput element click"
     assert log == ["element click"]
+
+
+def test_uia_click_uses_pointer_after_all_patterns_and_parent_activation_fail(monkeypatch):
+    from grounder_tool.server.adapter import AdapterError
+    from grounder_tool.server.uia import perform_uia_action
+
+    class NoPattern:
+        def rectangle(self):
+            return type("Rect", (), {"left": 20, "top": 30, "right": 70, "bottom": 50})()
+
+    monkeypatch.setattr("grounder_tool.server.uia._input_click_control", lambda *args, **kwargs: None)
+    monkeypatch.setattr("grounder_tool.server.uia._invoke_control", lambda *args, **kwargs: (_ for _ in ()).throw(AdapterError("not_actionable", "no invoke")))
+    monkeypatch.setattr("grounder_tool.server.uia._parent_action_control", lambda control: None)
+    monkeypatch.setattr("grounder_tool.server.uia._pointer_click_control", lambda control: {"method": "pointer", "point": [45, 40]})
+    assert perform_uia_action(FakeWindow([]), NoPattern(), {"op": "click"}) == {"method": "pointer", "point": [45, 40]}
+
+
+def test_uia_pointer_fallback_clicks_center_of_visible_rectangle(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from grounder_tool.server import uia
+
+    clicks = []
+    fake_mouse = SimpleNamespace(click=lambda **kwargs: clicks.append(kwargs["coords"]))
+    monkeypatch.setitem(sys.modules, "pywinauto", SimpleNamespace(mouse=fake_mouse))
+    monkeypatch.setattr(uia, "_uia_screen_size", lambda: (800, 600))
+    control = SimpleNamespace(rectangle=lambda: SimpleNamespace(left=10, top=20, right=30, bottom=40))
+    assert uia._pointer_click_control(control) == {"method": "pointer", "point": [20, 30]}
+    assert clicks == [(20, 30)]
+
+
+def test_uia_type_with_newline_uses_keystrokes_and_ref_less_keeps_current_focus(monkeypatch):
+    monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
+    monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
+    monkeypatch.setattr("grounder_tool.server.uia._paste_text_preserving_clipboard", lambda *args: (_ for _ in ()).throw(AssertionError("clipboard used")))
+    monkeypatch.setattr("grounder_tool.server.uia._focused_control_type_name", lambda: "custom")
+    from grounder_tool.server.uia import perform_uia_action
+
+    log = []
+    window = FakeWindow(log)
+    result = perform_uia_action(window, None, {"op": "type", "text": "1\t2\n3"})
+    assert result["method"] == "SendInput keyboard text"
+    assert ("window type_keys", "1{TAB}2{ENTER}3", 0.02, True, True) in log
+    assert "window focus" not in log
+
+
+def test_uia_file_name_write_aligns_save_type_only_on_common_dialog():
+    from grounder_tool.server import uia
+
+    class Info:
+        def __init__(self, control_type, name):
+            self.control_type, self.name = control_type, name
+
+    class Item:
+        def __init__(self, name):
+            self.element_info = Info("ListItem", name)
+            self.selected = False
+        def window_text(self): return self.element_info.name
+        def iface_selection_item(self): return None
+
+    class Combo:
+        def __init__(self, selected):
+            self.element_info = Info("ComboBox", "Save as type:")
+            self.value = selected
+            self.items = [Item("Paint project (*.paint)"), Item("PNG image (*.png)")]
+            self.items[0].selected = selected.startswith("Paint")
+            self.items[1].selected = selected.startswith("PNG")
+            self.iface_value = type("Value", (), {})()
+            self.iface_value.CurrentValue = selected
+        def window_text(self): return "Save as type:"
+        def descendants(self, control_type=None): return self.items
+
+    class Edit:
+        def __init__(self, label): self.element_info = Info("Edit", label)
+        def window_text(self): return self.element_info.name
+
+    class Window:
+        def __init__(self, combo): self.combo = combo
+        def descendants(self): return [self.combo]
+
+    edit = Edit("File name:")
+    selected = Combo("PNG image (*.png)")
+    assert uia._file_dialog_type_after_filename_write(Window(selected), edit, "C:\\out.png") == {"file_type": "PNG image (*.png)"}
+
+    wrong = Combo("Paint project (*.paint)")
+    def select_option(window, combo, action, *args, **kwargs):
+        wanted = action["values"][0]
+        combo.iface_value.CurrentValue = wanted
+        for item in combo.items: item.selected = item.window_text() == wanted
+        return {"verified": True}
+    original = uia.perform_uia_action
+    uia.perform_uia_action = select_option
+    try:
+        assert uia._file_dialog_type_after_filename_write(Window(wrong), edit, "C:\\out.png") == {"file_type": "PNG image (*.png)"}
+    finally:
+        uia.perform_uia_action = original
+
+    missing = Combo("Paint project (*.paint)")
+    missing.items = [missing.items[0]]
+    assert uia._file_dialog_type_after_filename_write(Window(missing), edit, "C:\\out.png") == {
+        "file_type_mismatch": True, "file_type": "Paint project (*.paint)", "requested_extension": ".png",
+    }
+    assert uia._file_dialog_type_after_filename_write(Window(selected), Edit("Other field"), "C:\\out.png") == {}
+
+
+def test_menu_label_ignores_accelerators_ellipsis_and_case():
+    from grounder_tool.server.uia import _find_menu_item, _menu_label
+
+    assert _menu_label("&Modify...") == _menu_label("modify")
+    window = FakeWindow([])
+    expected = FakeMenuItem([], "&Modify...")
+    window.menu_items = [expected]
+    assert _find_menu_item(window, "modify") is expected
 
 
 def test_uia_drag_uses_element_frames():
@@ -1627,20 +1739,14 @@ def test_uia_live_corewindow_pin_is_kept(monkeypatch):
     assert adapter.replacement_for("uia-101") == "uia-202"
 
 
-def test_uia_multiline_type_without_explicit_replace_is_refused():
-    """A ref'd multi-line type with replace omitted once wiped whole documents silently; it must
-    fail loudly instead so the agent says which it means."""
+def test_uia_multiline_type_without_explicit_replace_uses_keys(monkeypatch):
+    monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
+    monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
     import grounder_tool.server.uia as server_uia
-    from grounder_tool.server.adapter import AdapterError
 
     log = []
-    try:
-        server_uia.perform_uia_action(FakeWindow(log), object(), {"op": "type", "text": "line one\nline two"})
-    except AdapterError as exc:
-        assert exc.code == "invalid_argument"
-        assert "replace" in exc.detail
-    else:
-        raise AssertionError("multi-line type without explicit replace must be refused")
+    server_uia.perform_uia_action(FakeWindow(log), FakeEditControl(log), {"op": "type", "text": "line one\nline two"})
+    assert ("type_keys", "line one{ENTER}line two", 0.02, True, True) in log
 
 
 

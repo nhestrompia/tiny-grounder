@@ -220,7 +220,7 @@ def test_g7_name_box_survives_small_budget_and_grid_example_routes_through_it():
         core.close()
 
 
-def test_g7_cell_readback_is_requested_when_name_box_exists_without_formula_control(monkeypatch):
+def test_g7_cell_readback_is_not_requested_without_formula_control(monkeypatch):
     core, _adapter = _core([Element(0, "combobox", "Name Box", node_id="namebox", source="uia")])
     try:
         seen = []
@@ -229,7 +229,8 @@ def test_g7_cell_readback_is_requested_when_name_box_exists_without_formula_cont
         })
         data = {}
         core._add_focus_readback(data, core._state("uia-fixture").page, {"op": "type", "text": "A1"})
-        assert seen == [True]
+        assert seen == [False]
+        assert "cell" not in data.get("readback", {})
     finally:
         core.close()
 
@@ -267,7 +268,7 @@ def test_g8_old_frame_is_accepted_only_when_window_bounds_are_unchanged(monkeypa
 def test_g2_trailing_ocr_is_rendered_under_then_and_single_read_only_action_works(monkeypatch):
     core, _adapter = _core([Element(0, "button", "Go", node_id="n1", source="uia")])
     try:
-        monkeypatch.setattr(core, "ocr", lambda surface=None: {
+        monkeypatch.setattr(core, "ocr", lambda surface=None, ref=None: {
             "surface": surface, "revision": 1, "kind": "ocr", "data": {"lines": [{"text": "Save", "center": [2, 3]}]},
         })
         state = core._state("uia-fixture")
