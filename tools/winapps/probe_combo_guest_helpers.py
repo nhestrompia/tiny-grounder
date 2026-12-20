@@ -47,6 +47,24 @@ def surface_rows(envelope: Any) -> list[dict[str, Any]]:
     return [row if isinstance(row, dict) else {"title": row} for row in rows if isinstance(row, (dict, str))] if isinstance(rows, list) else []
 
 
+def _snapshot_surface(envelope: Any) -> dict[str, Any]:
+    surface = envelope_data(envelope).get("surface")
+    return surface if isinstance(surface, dict) else {}
+
+
+def _window_rows(envelope: Any) -> list[dict[str, Any]]:
+    rows = envelope_data(envelope).get("windows")
+    return [row if isinstance(row, dict) else {"title": str(row)} for row in rows if isinstance(row, (dict, str))] if isinstance(rows, list) else []
+
+
+def _row_title(row: dict[str, Any]) -> str:
+    return str(row.get("title") or row.get("name") or "")
+
+
+def _row_surface(row: dict[str, Any]) -> str:
+    return str(row.get("surface") or row.get("id") or "")
+
+
 def _control_lines(block: str, section: str) -> list[dict[str, Any]]:
     active = False
     rows: list[dict[str, Any]] = []
@@ -142,8 +160,11 @@ async def run_mcp_probe(
     The sequence is intentionally fake-session-testable on the host.
     """
     observations: list[dict[str, Any]] = []
+    advertised = {str(tool.name) for tool in (await session.list_tools()).tools}
 
     async def call(tool: str, arguments: dict[str, Any], tag: str, target_ref: str | None = None):
+        if tool not in advertised:
+            raise RuntimeError(f"probe requested unadvertised v2 tool: {tool}")
         facts = diagnose(tag, target_ref)
         observations.append({"step": tag, "facts": facts})
         emit(json.dumps({"step": tag, "uia_before": facts}, ensure_ascii=False))
@@ -154,38 +175,41 @@ async def run_mcp_probe(
             emit(block)
         return envelope, block
 
-    surfaces, _ = await call("surfaces", {}, "surfaces-initial")
-    rows = surface_rows(surfaces)
-    privacy = next((r for r in rows if "privacy and network access policy" in _surface_title(r).casefold()), None)
-    main = next((r for r in rows if "vlc" in _surface_title(r).casefold() and "privacy" not in _surface_title(r).casefold()), None)
-    if privacy:
-        privacy_id = str(privacy.get("id") or privacy.get("surface") or "")
-        if privacy_id:
-            privacy_snapshot, privacy_block = await call("snapshot", {"surface": privacy_id}, "privacy-snapshot")
-            button = next((x for x in controls(privacy_snapshot, privacy_block, "other_controls") if x.get("role") == "button" and str(x.get("label", "")).casefold().startswith("continue")), None)
-            if button and button.get("ref"):
-                await call("act", {"action": {"op": "click", "ref": button["ref"]}}, "privacy-continue", str(button["ref"]))
-
+    initial, initial_block = await call("snapshot", {}, "initial-snapshot")
+    current = _snapshot_surface(initial)
+    current_title = _row_title(current)
+    main_id = ""
+    main = None
+    if "privacy and network access policy" in current_title.casefold():
+        button_ref = privacy_continue_ref(initial, initial_block)
+        if not button_ref:
+            raise RuntimeError("VLC privacy dialog did not expose its Continue button")
+        await call("act", {"action": {"op": "click", "ref": button_ref}}, "privacy-continue", button_ref)
+        main = next((row for row in _window_rows(initial) if "vlc" in _row_title(row).casefold() and "privacy" not in _row_title(row).casefold()), None)
+    elif "vlc" in current_title.casefold():
+        main = current
     if main is None:
-        surfaces, _ = await call("surfaces", {}, "surfaces-vlc")
-        rows = surface_rows(surfaces)
-        main = next((r for r in rows if "vlc" in _surface_title(r).casefold()), None)
+        refreshed, _ = await call("snapshot", {}, "vlc-main-discovery")
+        refreshed_surface = _snapshot_surface(refreshed)
+        if "vlc" in _row_title(refreshed_surface).casefold():
+            main = refreshed_surface
     if main is None:
-        raise RuntimeError("benchmark setup did not expose a VLC surface")
-    main_id = str(main.get("id") or main.get("surface") or "")
+        main = next((row for row in _window_rows(initial) if "vlc" in _row_title(row).casefold() and "privacy" not in _row_title(row).casefold()), None)
+    main_id = _row_surface(main or {})
     if not main_id:
         raise RuntimeError("VLC surface has no id")
     await call("snapshot", {"surface": main_id}, "vlc-main-snapshot")
     await call("act", {"action": {"op": "key", "chord": "CTRL+P"}}, "open-preferences")
-    surfaces, _ = await call("surfaces", {}, "surfaces-preferences")
-    rows = surface_rows(surfaces)
-    prefs = next((r for r in rows if "preferences" in _surface_title(r).casefold() and "vlc" in _surface_title(r).casefold()), None)
+    current_snapshot, _ = await call("snapshot", {}, "preferences-discovery")
+    prefs = _snapshot_surface(current_snapshot)
     # VLC's Qt title may be just "Simple Preferences"; accept that only after the shortcut.
-    if prefs is None:
-        prefs = next((r for r in rows if "preferences" in _surface_title(r).casefold()), None)
+    if "preferences" not in _row_title(prefs).casefold():
+        prefs = next((r for r in _window_rows(current_snapshot) if "preferences" in _row_title(r).casefold()), None)
     if prefs is None:
         raise RuntimeError("benchmark VLC shortcut did not expose Preferences")
-    prefs_id = str(prefs.get("id") or prefs.get("surface") or "")
+    prefs_id = _row_surface(prefs)
+    if not prefs_id:
+        raise RuntimeError("VLC Preferences snapshot has no surface id")
     snapshot, block = await call("snapshot", {"surface": prefs_id}, "preferences-snapshot")
     combo = _find_combo(snapshot, block)
     if combo is None:

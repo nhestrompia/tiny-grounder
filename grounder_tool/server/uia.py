@@ -1346,12 +1346,9 @@ def _control_type_name(control: Any) -> str:
 
 def _focused_uia_control() -> Any | None:
     """Return the control currently holding UIA keyboard focus, if readable."""
-    try:
-        from pywinauto import Desktop
+    from grounder_tool.server.uia_focus import focused_uia_control
 
-        return Desktop(backend="uia").get_focus()
-    except Exception:
-        return None
+    return focused_uia_control()
 
 
 def _control_label(control: Any) -> str:

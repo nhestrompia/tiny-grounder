@@ -15,6 +15,7 @@ import win32gui
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from probe_combo_guest_helpers import run_mcp_probe
+from grounder_tool.server.uia_focus import focused_uia_control
 
 SERVER_LAUNCH = json.loads(sys.argv[1])
 
@@ -35,7 +36,9 @@ def _value(control):
 
 def _focus_info():
     try:
-        control = Desktop(backend="uia").get_focus()
+        control = focused_uia_control()
+        if control is None:
+            return {"error": "focused element unavailable"}
         return {"hwnd": int(getattr(control.element_info, "handle", 0) or 0), "class": str(getattr(control.element_info, "class_name", "") or ""), "role": str(getattr(control.element_info, "control_type", "") or ""), "name": _text(control), "value": _value(control)}
     except Exception as exc:
         return {"error": type(exc).__name__ + ": " + str(exc)}

@@ -1887,12 +1887,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
     @staticmethod
     def _system_keyboard_focus() -> Any | None:
-        try:
-            from pywinauto import Desktop
+        from grounder_tool.server.uia_focus import focused_uia_control
 
-            return Desktop(backend="uia").get_focus()
-        except Exception:
-            return None
+        return focused_uia_control()
 
     @staticmethod
     def _focused_control_readback(page: Page, focused_control: Any | None = None) -> dict[str, Any] | None:
