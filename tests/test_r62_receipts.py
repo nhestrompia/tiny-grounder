@@ -165,6 +165,80 @@ def test_surface_id_as_ref_recovers_with_snapshot_call():
     assert err.value.recovery["next_call"] == {"tool": "snapshot", "arguments": {"surface": "uia-1"}}
 
 
+def test_owned_edit_dialog_receipt_offers_v2_ok_button_and_done_warning():
+    from grounder_tool.server.adapter import DesktopAdapter
+
+    dialog_page = page(
+        Element(1, "edit", "Value", node_id="edit", value="0x1"),
+        Element(2, "button", "OK", node_id="ok"),
+        title="Edit DWORD",
+    )
+
+    class Adapter(DesktopAdapter):
+        name = "uia"
+
+        def surfaces(self):
+            return [
+                {"id": "uia-parent", "kind": "desktop.window", "title": "Registry Editor", "handle": 11, "pid": 42},
+                {"id": "uia-dialog", "kind": "desktop.window", "title": "Edit DWORD", "handle": 22,
+                 "owner_handle": 11, "pid": 42, "class_name": "#32770", "active": True},
+            ]
+
+        def snapshot(self, surface):
+            return dialog_page
+
+        def act(self, surface, action, node_id=None):
+            return {}
+
+        def open_target(self, kind, target, disposition="current"):
+            return "uia-dialog"
+
+        def crop_bounds(self, surface, node_id):
+            return None
+
+    core = GrounderCore(Adapter())
+    core._sync_surfaces()
+    state = core.states["uia-dialog"]
+    state.page = dialog_page
+    receipt = core._pending_dialog_receipt(state, {"op": "type", "text": "42"}, "edit", dialog_page)
+    assert receipt["title"] == "Edit DWORD"
+    assert receipt["button"] == "OK"
+    assert receipt["next_call"]["tool"] == "act"
+    assert set(receipt["next_call"]["arguments"]) == {"action"}
+    assert receipt["next_call"]["arguments"]["action"]["op"] == "click"
+    assert receipt["next_call"]["arguments"]["action"]["ref"]
+    import asyncio
+    from grounder_tool.server.mcp_app import build_mcp
+
+    mcp, pool = build_mcp(core, profile="full")
+    try:
+        schemas = {tool.name: tool.inputSchema for tool in asyncio.run(mcp.list_tools())}
+        call = receipt["next_call"]
+        assert call["tool"] in schemas
+        assert set(call["arguments"]) <= set(schemas[call["tool"]]["properties"])
+    finally:
+        pool.shutdown()
+
+    done = core.done({"completed": True})
+    assert done["data"]["acknowledged"] is True
+    warning = done["data"]["warnings"][0]
+    assert warning["kind"] == "pending_dialog"
+    assert warning["next_call"]["tool"] == "act"
+    assert "check" not in done["data"]
+
+
+def test_pending_dialog_ignores_unowned_or_foreign_process_windows():
+    core = GrounderCore.__new__(GrounderCore)
+    core._last_live_surfaces = [
+        {"id": "uia-dialog", "title": "Edit", "handle": 22, "owner_handle": 11, "pid": "88", "class_name": "#32770"},
+        {"id": "uia-parent", "title": "App", "handle": 11, "pid": "42"},
+    ]
+    state = SurfaceState("uia-dialog", "uia", "desktop.window")
+    dialog_page = page(Element(1, "edit", "Value", node_id="edit"), Element(2, "button", "OK", node_id="ok"))
+    core._pending_dialog_edits = {}
+    assert core._pending_dialog_receipt(state, {"op": "type", "text": "x"}, "edit", dialog_page) is None
+
+
 def test_stale_revision_rebind_requires_unique_identity(monkeypatch):
     import grounder_tool.server.core as core_module
 

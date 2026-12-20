@@ -2062,6 +2062,19 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             fallback = _input_click_control(control, window)
             if fallback is not None:
                 return fallback
+            # Text labels and decorative children often do not expose Invoke themselves while their
+            # enclosing action link/list item does. Try only a nearby actionable parent, never a pane
+            # or root, before returning not_actionable to the caller.
+            parent = _parent_action_control(control)
+            if parent is not None:
+                try:
+                    return _invoke_control(window, parent)
+                except AdapterError as parent_error:
+                    if parent_error.code != "not_actionable":
+                        raise
+                parent_click = _input_click_control(parent, window)
+                if parent_click is not None:
+                    return parent_click
             raise
 
     if op == "drag":
@@ -2787,6 +2800,20 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
         return {"method": "CTRL+SHIFT+N composite", "name": name, "typed": "paste" if pasted else "keystrokes"}
 
     raise AdapterError("unsupported", f"UIA action {op!r} is not implemented")
+
+
+def _parent_action_control(control: Any) -> Any | None:
+    try:
+        parent = control.parent()
+    except Exception:
+        return None
+    if parent is None:
+        return None
+    try:
+        control_type = str(parent.element_info.control_type or "").casefold()
+    except Exception:
+        return None
+    return parent if control_type in {"listitem", "hyperlink", "link", "menuitem"} else None
 
 
 @dataclass

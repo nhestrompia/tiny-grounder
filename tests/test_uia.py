@@ -1129,6 +1129,39 @@ def test_uia_context_menu_without_menu_is_not_actionable(monkeypatch):
         assert "not_actionable" in str(exc) or getattr(exc, "code", "") == "not_actionable"
 
 
+def test_uia_click_uses_actionable_parent_when_target_has_no_invoke(monkeypatch):
+    from grounder.records import Element
+    from grounder_tool.server.adapter import AdapterError
+    from grounder_tool.server import uia as uia_module
+
+    calls = []
+
+    class Parent:
+        element_info = type("Info", (), {"control_type": "Hyperlink"})()
+
+    parent = Parent()
+
+    class Target:
+        element_info = type("Info", (), {"control_type": "Text"})()
+
+        def parent(self):
+            return parent
+
+    target = Target()
+    monkeypatch.setattr(uia_module, "_input_click_control", lambda *_args, **_kwargs: None)
+
+    def invoke(_window, control):
+        calls.append(control)
+        if control is target:
+            raise AdapterError("not_actionable", "text has no Invoke")
+        return {"method": "Invoke"}
+
+    monkeypatch.setattr(uia_module, "_invoke_control", invoke)
+    result = uia_module.perform_uia_action(object(), target, {"op": "click"}, Element(1, "static", "Filter"))
+    assert result == {"method": "Invoke"}
+    assert calls == [target, parent]
+
+
 def test_uia_menu_leaf_prefers_input_click_over_blocking_invoke(monkeypatch):
     """A modal-opening menu Invoke wedges the worker's COM apartment; the leaf must use input instead."""
     from grounder_tool.server import uia

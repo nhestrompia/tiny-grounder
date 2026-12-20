@@ -1194,6 +1194,17 @@ class SnapshotOperationsMixin:
             if isinstance(action, list):
                 return self._act_batch(action, detail=detail)
             if isinstance(action, dict):
+                if str(action.get("op") or "").casefold() == "expand" and not action.get("ref"):
+                    label = str(action.get("name") or action.get("label") or action.get("text") or "").strip()
+                    if label:
+                        target = self._resolve_surface(action.get("surface"), read_only=True)
+                        raise ServerError(
+                            "invalid_argument", "expand requires a current element ref",
+                            {"next_call": {
+                                "tool": "find",
+                                "arguments": {"surface": target.id, "subgoal": label},
+                            }},
+                        )
                 sibling = self._sibling_tool_action(action)
                 if sibling is not None:
                     return sibling

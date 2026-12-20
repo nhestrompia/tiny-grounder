@@ -142,6 +142,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self._no_progress: dict[tuple[str, str], int] = {}
         self._surface_stuck: dict[str, int] = {}
         self._dialog_control_history: dict[str, dict[str, dict[str, Any]]] = {}
+        self._pending_dialog_edits: dict[str, str] = {}
         self._last_live_surface_ids: set[str] = set()
         self._last_live_surfaces: list[dict[str, Any]] = []
         self.views = ViewService(self._extract, instrument_timing=instrument_timing)
@@ -267,6 +268,19 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         }
         payload = enrich_error_payload(payload, tool=tool, arguments=arguments)
         if state is not None and state.adapter == "uia":
+            if error.code == "not_actionable" and tool == "act":
+                action = arguments.get("action") if isinstance(arguments, dict) else None
+                action = action if isinstance(action, dict) else {}
+                if action.get("op") == "click":
+                    label = self._uia_ref_label(state, action.get("ref"))
+                    if label:
+                        recovery = payload.get("recovery")
+                        if not isinstance(recovery, dict):
+                            recovery = {}
+                            payload["recovery"] = recovery
+                        recovery["next_call"] = {
+                            "tool": "find", "arguments": {"surface": state.id, "subgoal": label},
+                        }
             payload = normalize_uia_refs(payload, state)
         return {
             "surface": surface,
@@ -1080,8 +1094,41 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 spec = dict(spec)
                 spec["_to_node_id"] = drop_node
         elif spec["op"] in REF_ACTION_KEYS and not (spec["op"] == "type" and isinstance(adapter, DesktopAdapter)):
+            if state.adapter == "uia" and spec["op"] == "expand":
+                label = str(spec.get("name") or spec.get("label") or spec.get("text") or "").strip()
+                if label:
+                    raise ServerError(
+                        "invalid_argument", "expand requires a current element ref",
+                        {"next_call": {"tool": "find", "arguments": {"surface": state.id, "subgoal": label}}},
+                    )
             raise ServerError("invalid_argument", f"{spec['op']} requires a ref")
         return spec, node, resolution
+
+    def _uia_ref_label(self, state: SurfaceState, ref: Any) -> str:
+        if not isinstance(ref, str) or not ref:
+            return ""
+        node = None
+        if SHORT_UIA_REF_RE.fullmatch(ref):
+            try:
+                ref_surface, node, identity = self._uia_ref_registry.resolve(ref)
+                if ref_surface != state.id:
+                    return ""
+                if identity is not None and identity[1].strip():
+                    return identity[1].strip()[:120]
+            except ServerError:
+                return ""
+        else:
+            try:
+                ref_surface, _revision, node = parse_ref(ref)
+                if ref_surface != state.id:
+                    return ""
+            except ValueError:
+                return ""
+        page = state.page
+        if page is None:
+            return ""
+        element = next((item for item in page.elements if item.node_id == node), None)
+        return str(element.text or "").strip()[:120] if element is not None else ""
 
     @staticmethod
     def _validate_click_at(state: SurfaceState, revision: int, spec: dict[str, Any], *, in_batch: bool = False) -> None:
@@ -2015,6 +2062,68 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         while len(history) > 8:
             history.pop(next(iter(history)))
 
+    def _pending_dialog_receipt(
+        self, state: SurfaceState, spec: dict[str, Any], node: str | None, page: Page | None,
+    ) -> dict[str, Any] | None:
+        """Point to a safe confirmation button after typing into an owned UIA edit dialog."""
+        if state.adapter != "uia" or spec.get("op") not in {"type", "fill"} or page is None:
+            return None
+        target = next((item for item in page.elements if item.node_id == node), None) if node else None
+        if node and target is not None and target.role not in {"edit", "textbox", "combobox", "document"}:
+            return None
+        infos = getattr(self, "_last_live_surfaces", [])
+        info = next((item for item in infos if str(item.get("id") or "") == state.id), None)
+        if info is None:
+            return None
+        owner_handle = int(info.get("owner_handle") or 0)
+        pid = str(info.get("pid") or "")
+        same_process_owner = bool(owner_handle and pid and any(
+            int(item.get("handle") or 0) == owner_handle and str(item.get("pid") or "") == pid
+            for item in infos
+        ))
+        if not same_process_owner:
+            return None
+        buttons = [
+            element for element in page.elements
+            if element.role == "button" and element.node_id
+            and str(element.text or "").strip().casefold() in {"ok", "apply"}
+        ]
+        if len(buttons) != 1:
+            return None
+        button = buttons[0]
+        title = str(page.title or info.get("title") or "Dialog")[:100]
+        self._pending_dialog_edits[state.id] = title
+        return {
+            "title": title,
+            "button": str(button.text or "OK")[:40],
+            "next_call": {
+                "tool": "act",
+                "arguments": {"action": {"op": "click", "ref": ref_for_element(state, button)}},
+            },
+        }
+
+    def _pending_dialog_warning(self, state: SurfaceState | None) -> dict[str, Any] | None:
+        if state is None or state.adapter != "uia" or state.id not in getattr(self, "_pending_dialog_edits", {}):
+            return None
+        page = state.page
+        if page is None:
+            return None
+        buttons = [
+            element for element in page.elements
+            if element.role == "button" and element.node_id
+            and str(element.text or "").strip().casefold() in {"ok", "apply"}
+        ]
+        if len(buttons) != 1:
+            return None
+        return {
+            "kind": "pending_dialog",
+            "title": self._pending_dialog_edits[state.id],
+            "next_call": {
+                "tool": "act",
+                "arguments": {"action": {"op": "click", "ref": ref_for_element(state, buttons[0])}},
+            },
+        }
+
     def _dialog_close_summary(
         self, state: SurfaceState, before: Page, after: Page,
         spec: dict[str, Any], node: str | None, before_meta: dict[str, Any] | None = None,
@@ -2047,6 +2156,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if after.title == before.title:
             out["parent_title_unchanged"] = True
         self._dialog_control_history.pop(state.id, None)
+        getattr(self, "_pending_dialog_edits", {}).pop(state.id, None)
         return {key: value for key, value in out.items() if value not in (None, "", [])}
 
     def _add_dialog_closed_receipt(
@@ -2304,6 +2414,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if state.adapter == "uia":
             if opened:
                 data["window_open"] = opened
+            pending_dialog = self._pending_dialog_receipt(state, spec, node, page)
+            if pending_dialog is not None:
+                data["pending_dialog"] = pending_dialog
         if resolution and resolution.get("submit_deferred"):
             data["submit_deferred"] = resolution["submit_deferred"]
         if resolution and resolution.get("re_resolved"):
@@ -2881,6 +2994,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         if opened:
             data["windows_opened"] = opened
         if state is not None and state.adapter == "uia":
+            typed_action = next((item for item in reversed(actions) if item.get("op") in {"type", "fill"}), None)
+            if typed_action is not None:
+                pending_dialog = self._pending_dialog_receipt(state, typed_action, None, last_committed or state.page)
+                if pending_dialog is not None:
+                    data["pending_dialog"] = pending_dialog
             data = compact_uia_act_receipt(data, state.id)
         return self._envelope(
             pinned_surface or "",
@@ -3057,6 +3175,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             surface = active["id"] if active else ""
             state = self.states.get(surface) if active else None
             check_payload = None
+            pending_dialog_warning = self._pending_dialog_warning(state)
             if state is not None and isinstance(self._adapter(state), DesktopAdapter):
                 desktop_issues = self._desktop_uncommitted_issues(state, active)
                 if desktop_issues:
@@ -3083,6 +3202,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     "check": check_payload,
                     "next": "Not submitted yet. Fix the issues or keep your answer, then call done again; the next done is always accepted.",
                 }
+                if pending_dialog_warning is not None:
+                    data["warnings"] = [pending_dialog_warning]
                 for issue in check_payload.get("issues", []):
                     if issue.get("kind") == "page_transcription":
                         data["message"] = PAGE_TRANSCRIPTION_MESSAGE
@@ -3093,6 +3214,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 return self._envelope(surface, revision, "done", data)
             self.done_result = validated
             data = {"acknowledged": True, "result": validated}
+            if pending_dialog_warning is not None:
+                data["warnings"] = [pending_dialog_warning]
             if check_payload is not None:
                 if blocked and already_blocked:
                     check_payload = {**check_payload, "enforced": False}

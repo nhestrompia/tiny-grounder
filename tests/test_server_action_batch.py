@@ -401,6 +401,19 @@ def test_uia_next_calls_fit_registered_v2_tool_schemas():
         }
         find_receipt = core.find("s-1", "Target")
 
+        expand_error = core.act({"op": "expand", "name": "Windows Logs"})
+        assert expand_error["error"]["code"] == "invalid_argument"
+        assert expand_error["error"]["recovery"]["next_call"] == {
+            "tool": "find", "arguments": {"surface": "s-1", "subgoal": "Windows Logs"},
+        }
+
+        adapter.dispatch = BatchAdapter.dispatch.__get__(adapter, type(adapter))
+        adapter.dispatch_error = AdapterError("not_actionable", "target has no Invoke")
+        not_actionable = core.act({"op": "click", "ref": ref})
+        assert not_actionable["error"]["recovery"]["next_call"] == {
+            "tool": "find", "arguments": {"surface": "s-1", "subgoal": "Target"},
+        }
+
         calls = []
 
         def collect(value):
@@ -415,7 +428,7 @@ def test_uia_next_calls_fit_registered_v2_tool_schemas():
                 for child in value:
                     collect(child)
 
-        for payload in (click_receipt, combo_receipt, stale_snapshot, find_receipt):
+        for payload in (click_receipt, combo_receipt, stale_snapshot, find_receipt, expand_error, not_actionable):
             collect(payload)
         assert calls
         for call in calls:
