@@ -90,7 +90,7 @@ def _read_focused_uia_control() -> dict[str, Any] | None:
 class _BoundedFocusReader:
     """Serialize global UIA focus reads and abandon slow provider calls after a short deadline."""
 
-    def __init__(self, getter, timeout_seconds: float = 0.15) -> None:
+    def __init__(self, getter, timeout_seconds: float = 0.4) -> None:
         self.getter = getter
         self.timeout_seconds = timeout_seconds
         self._requests: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=1)
