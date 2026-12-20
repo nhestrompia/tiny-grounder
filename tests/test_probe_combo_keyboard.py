@@ -49,6 +49,8 @@ class FakeSession:
         self.calls = []
         self.opened_prefs = False
         self.privacy_dismissed = False
+        self.playlist_checked = False
+        self.save_count = 0
 
     async def list_tools(self):
         return type("Tools", (), {"tools": [type("Tool", (), {"name": name})() for name in ("snapshot", "find", "act")]})()
@@ -61,6 +63,11 @@ class FakeSession:
                 self.privacy_dismissed = True
             if action.get("chord") == "CTRL+P":
                 self.opened_prefs = True
+            if action.get("op") == "set_checked":
+                self.playlist_checked = bool(action.get("checked"))
+            if action.get("ref") == "u00:004":
+                self.save_count += 1
+                self.opened_prefs = False
             return _result({"kind": "act", "data": {"status": "completed"}})
         if name == "snapshot":
             sid = arguments.get("surface")
@@ -75,6 +82,15 @@ class FakeSession:
             block = "navigation:\n\nother_controls:\nu00:001 combobox \"Continue playback\" {\"value\":\"Ask\",\"operations\":[\"select_option\"]}"
             return _result({"kind": "snapshot", "surface": sid, "data": data}, block)
         if name == "find":
+            query = str(arguments.get("text", "")).casefold()
+            if "playlist tree" in query:
+                return _result({"kind": "find", "data": {"matches": [{"ref": "u00:003", "role": "checkbox", "label": "Show playlist tree", "checked": self.playlist_checked}]}})
+            if query == "all":
+                return _result({"kind": "find", "data": {"matches": [{"ref": "u00:006", "role": "radiobutton", "label": "All"}]}})
+            if query == "playlist":
+                return _result({"kind": "find", "data": {"matches": [{"ref": "u00:007", "role": "treeitem", "label": "Playlist"}]}})
+            if query == "save":
+                return _result({"kind": "find", "data": {"matches": [{"ref": "u00:004", "role": "button", "label": "Save"}]}})
             return _result({"kind": "find", "data": {"matches": [{"ref": "u00:001", "role": "combobox", "label": "Continue playback", "value": "Ask"}]}})
         raise AssertionError(f"unexpected MCP tool {name}")
 
@@ -95,7 +111,7 @@ def test_probe_uses_public_mcp_tools_logs_before_each_step_and_never_enters_unow
     assert tool_names <= {tool.name for tool in (asyncio.run(session.list_tools())).tools}
     assert "surfaces" not in tool_names
     assert [tool for tool, _ in session.calls].count("snapshot") >= 5
-    assert len(diagnostics) == len(session.calls) + 1  # ownership check immediately before Enter decision
+    assert len(diagnostics) == len(session.calls) + 3  # ownership check and explicit before/after real-op facts
     actions = [args.get("action", {}) for tool, args in session.calls if tool == "act"]
     assert any(a.get("chord") == "CTRL+P" for a in actions)
     assert any(a.get("ref") == "u00:005" for a in actions)  # dismiss the first-run privacy dialog
@@ -104,9 +120,12 @@ def test_probe_uses_public_mcp_tools_logs_before_each_step_and_never_enters_unow
     assert any(a.get("chord") == "DOWN" for a in actions)
     assert not any(a.get("chord") == "ENTER" for a in actions)
     assert any(a.get("chord") == "ESCAPE" for a in actions)
-    assert all("Save" not in json.dumps(args) for tool, args in session.calls if tool == "act")
+    assert any(a.get("op") == "select_option" and a.get("values") == ["Always"] for a in actions)
+    assert any(a.get("op") == "set_checked" and a.get("checked") is True for a in actions)
+    assert any(a.get("op") == "set_checked" and a.get("checked") is False for a in actions)
+    assert session.save_count == 2
     logged_before = [line for line in output if '"uia_before"' in line]
-    assert len(logged_before) == len(session.calls) + 1
+    assert len(logged_before) == len(session.calls) + 2
 
 
 def test_probe_only_sends_enter_after_fake_owned_popup_evidence():
@@ -118,7 +137,7 @@ def test_probe_only_sends_enter_after_fake_owned_popup_evidence():
     result = asyncio.run(run_mcp_probe(session, diagnose, lambda _: None))
     actions = [args.get("action", {}) for tool, args in session.calls if tool == "act"]
     assert any(a.get("chord") == "ENTER" for a in actions)
-    assert result["attempts"][-1]["enter_sent"] is True
+    assert next(item for item in result["attempts"] if item["name"] == "click+Down+Enter")["enter_sent"] is True
 
 
 def test_guest_script_compiles_and_uses_benchmark_launch_argv():
@@ -132,3 +151,7 @@ def test_guest_script_compiles_and_uses_benchmark_launch_argv():
     assert "get_focus()" not in GUEST_SOURCE
     assert "GetFocusedElement()" in GUEST_SOURCE
     assert "grounder_tool.server.uia_focus" not in GUEST_SOURCE
+    from tools.winapps.probe_combo_keyboard import SITE_CUSTOMIZE
+    compile(SITE_CUSTOMIZE, "<probe_combo_sitecustomize>", "exec")
+    assert "windows_at_click" in SITE_CUSTOMIZE
+    assert "TG_PROBE_INPUT_LOG" in SITE_CUSTOMIZE

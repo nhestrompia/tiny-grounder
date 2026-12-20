@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+from pathlib import Path
 from typing import Any, Callable
 
 _CONTROL_LINE = re.compile(r'^([^ ]+) ([^ ]+) ("(?:\\.|[^"\\])*?")(?: (\{.*\}))?$')
@@ -149,6 +151,25 @@ def _current_value(envelope: dict[str, Any], block: str, ref: str) -> str:
     return str(readback.get("value") or "") if isinstance(readback, dict) else ""
 
 
+def _all_controls(envelope: dict[str, Any], block: str) -> list[dict[str, Any]]:
+    out = []
+    for section in ("navigation", "other_controls", "matches", "find"):
+        out.extend(controls(envelope, block, section))
+    matches = envelope_data(envelope).get("matches")
+    if isinstance(matches, dict):
+        out.extend(row for row in matches.get("matches", []) if isinstance(row, dict))
+    return out
+
+
+def _checked_value(row: dict[str, Any]) -> bool | None:
+    value = row.get("checked")
+    return value if isinstance(value, bool) else None
+
+
+def _label(row: dict[str, Any]) -> str:
+    return str(row.get("label") or row.get("name") or "")
+
+
 async def run_mcp_probe(
     session: Any,
     diagnose: Callable[[str, str | None], dict[str, Any]],
@@ -160,6 +181,9 @@ async def run_mcp_probe(
     The sequence is intentionally fake-session-testable on the host.
     """
     observations: list[dict[str, Any]] = []
+    config_path = Path(os.environ.get("APPDATA", "")) / "vlc" / "vlcrc"
+    config_existed = config_path.is_file()
+    config_backup = config_path.read_bytes() if config_existed else b""
     advertised = {str(tool.name) for tool in (await session.list_tools()).tools}
 
     async def call(tool: str, arguments: dict[str, Any], tag: str, target_ref: str | None = None):
@@ -237,6 +261,71 @@ async def run_mcp_probe(
     async def act(action: dict[str, Any], tag: str):
         return await call("act", {"action": action}, tag, ref)
 
+    async def find_one(surface_id: str, query: str, predicate: Callable[[dict[str, Any]], bool] | None = None):
+        found, found_block = await call("find", {"text": query, "surface": surface_id, "k": 12}, "find-" + query.casefold().replace(" ", "-"))
+        candidates = _all_controls(found, found_block)
+        if predicate is not None:
+            candidates = [row for row in candidates if predicate(row)]
+        return candidates[0] if candidates else None
+
+    async def snapshot_rows(surface_id: str, tag: str):
+        env, block = await call("snapshot", {"surface": surface_id}, tag)
+        return env, block, _all_controls(env, block)
+
+    async def ensure_prefs():
+        env, _ = await call("snapshot", {}, "preferences-reopen-discovery")
+        surface = _snapshot_surface(env)
+        title = _row_title(surface)
+        if "preferences" not in title.casefold():
+            surface = next((r for r in _window_rows(env) if "preferences" in _row_title(r).casefold()), None)
+        if surface is None:
+            await call("act", {"action": {"op": "key", "chord": "CTRL+P"}}, "reopen-preferences")
+            env, _ = await call("snapshot", {}, "preferences-reopen-readback")
+            surface = _snapshot_surface(env)
+            if "preferences" not in _row_title(surface).casefold():
+                surface = next((r for r in _window_rows(env) if "preferences" in _row_title(r).casefold()), None)
+        if surface is None or not _row_surface(surface):
+            raise RuntimeError("could not reopen VLC Preferences for restoration")
+        return _row_surface(surface)
+
+    async def advanced_playlist(prefs_surface: str, checked: bool | None = None):
+        all_row = await find_one(prefs_surface, "All", lambda row: _label(row).strip().casefold() == "all")
+        if all_row and all_row.get("ref"):
+            await call("act", {"action": {"op": "click", "ref": str(all_row["ref"])}}, "show-settings-all", str(all_row["ref"]))
+        playlist = await find_one(prefs_surface, "Playlist", lambda row: _label(row).strip().casefold() == "playlist")
+        if playlist and playlist.get("ref"):
+            await call("act", {"action": {"op": "click", "ref": str(playlist["ref"])}}, "open-playlist-settings", str(playlist["ref"]))
+        env, block, rows = await snapshot_rows(prefs_surface, "playlist-settings-snapshot")
+        box = next((row for row in rows if "playlist tree" in _label(row).casefold()), None)
+        if box is None or not box.get("ref"):
+            box = await find_one(prefs_surface, "playlist tree", lambda row: "playlist tree" in _label(row).casefold())
+        if box is None or not box.get("ref"):
+            return {"found": False, "controls": rows}
+        before = _checked_value(box)
+        if checked is not None and before is not checked:
+            await call("act", {"action": {"op": "set_checked", "ref": str(box["ref"]), "checked": checked}}, "set-playlist-tree-" + str(checked).lower(), str(box["ref"]))
+            _, _, after_rows = await snapshot_rows(prefs_surface, "playlist-settings-readback")
+            match = next((row for row in after_rows if row.get("ref") == box.get("ref")), None)
+            box = match or box
+        return {"found": True, "ref": box.get("ref"), "label": _label(box), "before": before, "after": _checked_value(box)}
+
+    async def save_preferences(prefs_surface: str, tag: str):
+        save = await find_one(prefs_surface, "Save", lambda row: _label(row).strip().casefold() == "save")
+        if save and save.get("ref"):
+            await call("act", {"action": {"op": "click", "ref": str(save["ref"])}}, tag, str(save["ref"]))
+        else:
+            emit(json.dumps({"step": tag, "warning": "Save button not found; not saving"}, ensure_ascii=False))
+        return save
+
+    def vlcrc_values():
+        if not config_path.is_file():
+            return {"exists": False, "qt-continue": [], "playlist-tree": []}
+        lines = config_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        result = {"exists": True}
+        for key in ("qt-continue", "playlist-tree"):
+            result[key] = [line.split("=", 1)[1].strip() for line in lines if not line.startswith("#") and line.startswith(key + "=")]
+        return result
+
     async def restore(tag: str) -> str:
         value = await refresh_value(tag + "-readback")
         if original and value.strip().casefold() != original.strip().casefold():
@@ -275,9 +364,52 @@ async def run_mcp_probe(
     value = await refresh_value("click-sequence-readback")
     result["attempts"].append({"name": "click+Down+Enter", "value": value, "enter_sent": popup_owned})
 
-    # Do not save. Restore the original selection, then dismiss the dialog with Escape.
+    # Exercise the production composite itself. Its underlying physical clicks are captured by
+    # the guest's sitecustomize hook and paired with the before/after UIA facts above.
+    before_select = diagnose("before-real-select-option", ref)
+    observations.append({"step": "before-real-select-option", "facts": before_select})
+    emit(json.dumps({"step": "before-real-select-option", "uia_before": before_select}, ensure_ascii=False))
+    await act({"op": "select_option", "ref": ref, "values": ["Always"]}, "real-select-option-always")
+    value = await refresh_value("real-select-option-readback")
+    result["attempts"].append({"name": "act select_option Always", "value": value, "diagnostic": diagnose("after-real-select-option", ref)})
+
+    # Exercise the task's advanced settings route and Save, then measure the actual vlcrc bytes.
+    playlist_original = await advanced_playlist(prefs_id)
+    result["playlist_tree_before"] = playlist_original
+    playlist_set = await advanced_playlist(prefs_id, True)
+    result["playlist_tree_set_true"] = playlist_set
+    await save_preferences(prefs_id, "save-diagnostic-settings")
+    result["vlcrc_after_save"] = vlcrc_values()
+
+    # Re-open and restore via the UI. The byte-for-byte backup below is a final guard against
+    # VLC normalizing or omitting default-valued settings while saving.
+    try:
+        prefs_id = await ensure_prefs()
+        combo_now, combo_block = await call("snapshot", {"surface": prefs_id}, "restore-preferences-snapshot")
+        combo_row = _find_combo(combo_now, combo_block)
+        if combo_row and combo_row.get("ref") and original:
+            ref = str(combo_row["ref"])
+            await call("act", {"action": {"op": "select_option", "ref": ref, "values": [original]}}, "restore-combo-original", ref)
+        playlist_restored = await advanced_playlist(prefs_id, playlist_original.get("before") if playlist_original.get("found") else None)
+        result["playlist_tree_restored"] = playlist_restored
+        await save_preferences(prefs_id, "save-restored-settings")
+    except Exception as exc:
+        result["ui_restore_error"] = type(exc).__name__ + ": " + str(exc)
+    finally:
+        if config_existed:
+            config_path.parent.mkdir(parents=True, exist_ok=True)
+            config_path.write_bytes(config_backup)
+        else:
+            config_path.unlink(missing_ok=True)
+    result["vlcrc_restored"] = vlcrc_values()
+
+    # Finish with Preferences dismissed, even if the UI restoration path could not find Save.
     result["final_before_restore"] = value
-    result["restored_value"] = await restore("final-restore")
-    await act({"op": "key", "chord": "ESCAPE"}, "close-preferences-escape")
+    try:
+        prefs_id = await ensure_prefs()
+        result["restored_value"] = await refresh_value("final-restore-readback")
+        await call("act", {"action": {"op": "key", "chord": "ESCAPE"}}, "close-preferences-escape")
+    except Exception as exc:
+        result["final_close_error"] = type(exc).__name__ + ": " + str(exc)
     result["observations"] = observations
     return result
