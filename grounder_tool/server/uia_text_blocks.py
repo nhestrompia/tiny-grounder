@@ -413,6 +413,22 @@ def compact_uia_text_blocks(envelope: dict[str, Any]) -> tuple[dict[str, Any], s
             data["lines"] = POINTER
     else:
         result_line = _act_result_line(data) if out.get("kind") == "act" else None
+        menu_items = data.get("menu_items") if out.get("kind") == "act" else None
+        if isinstance(menu_items, list) and menu_items:
+            lines = []
+            for item in menu_items:
+                if not isinstance(item, dict) or not item.get("name"):
+                    continue
+                attrs = {}
+                if item.get("has_submenu") is True:
+                    attrs["submenu"] = True
+                if item.get("enabled") is False:
+                    attrs["enabled"] = False
+                suffix = f" {_json(attrs)}" if attrs else ""
+                lines.append(f"{_json(str(item['name']))}{suffix}")
+            if lines:
+                blocks.sections.append(("menu_items", lines))
+                data["menu_items"] = POINTER
         for key in ("navigation", "other_controls", "state_changes", "matches"):
             blocks.controls(data, key)
         blocks.controls(data, "results", "matches")

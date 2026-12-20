@@ -129,6 +129,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self.code_timeout_seconds = None if code_timeout_seconds is None else float(code_timeout_seconds)
         self.states: dict[str, SurfaceState] = {}
         self._uia_ref_registry = UIARefRegistry()
+        self._last_context_menu_ref: dict[str, str] = {}
         self.cursors = CursorStore(max_size=max_cursors)
         self.population_captures: dict[str, tuple[Collection, dict[str, Any], dict[str, Any]]] = {}
         self.static_population_cache = StaticPopulationCache()
@@ -632,6 +633,31 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             data = self.finder.find_data(state, self._adapter(state), subgoal, find_root, k)
             if state.adapter == "uia":
                 data = compact_uia_data(data)
+                results = data.get("results") if isinstance(data, dict) else None
+                if isinstance(results, list):
+                    for item in results:
+                        if not isinstance(item, dict):
+                            continue
+                        label = str(item.get("label") or "")
+                        parts = [part.strip() for part in str(item.get("parent") or "").split(" · ") if part.strip()]
+                        folded = [part.casefold() for part in parts]
+                        context_root = next((index for index, part in enumerate(folded) if "context" in part or "popup" in part), None)
+                        bar_root = next((index for index, part in enumerate(folded) if "menubar" in part or "menu bar" in part), None)
+                        if item.get("role") != "menuitem" and context_root is None and bar_root is None:
+                            continue
+                        if bar_root is not None:
+                            path = [*parts[bar_root + 1:], label]
+                            if path:
+                                data["next_call"] = {"tool": "act", "arguments": {"action": {"op": "menu", "path": path}}}
+                                break
+                        context_ref = self._last_context_menu_ref.get(state.id)
+                        if context_root is not None or (item.get("role") == "menuitem" and context_ref):
+                            menu_parts = parts[context_root + 1:] if context_root is not None else parts
+                            path = [*menu_parts, label]
+                            ref = context_ref
+                            if ref and path:
+                                data["next_call"] = {"tool": "act", "arguments": {"action": {"op": "context_menu", "ref": ref, "path": path}}}
+                                break
             return self._envelope(state.id, state.revision, "find", data)
 
         return self._call(surface or "", impl)
@@ -1716,9 +1742,20 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             data["next_call"] = outcome["next_call"]
         if outcome.get("field_receipts") is not None:
             data["field_receipts"] = outcome["field_receipts"]
-        for key in ("text", "clipboard", "selected", "missing", "verified", "context", "ends_with_newline", "window_open", "window_changed", "renamed_ref", "rename_readback"):
+        for key in ("text", "clipboard", "selected", "missing", "verified", "context", "ends_with_newline", "window_open", "window_changed", "renamed_ref", "rename_readback", "menu_items"):
             if outcome.get(key) is not None:
                 data[key] = outcome[key]
+        if isinstance(outcome.get("focused_editor"), dict):
+            readback = data.setdefault("readback", {})
+            if isinstance(readback, dict):
+                readback["focused_editor"] = outcome["focused_editor"]
+        if outcome.get("menu_items") and spec.get("op") == "context_menu" and spec.get("ref") and "next_call" not in data:
+            first = next((item for item in outcome["menu_items"] if isinstance(item, dict) and item.get("enabled") is not False), None)
+            if first is not None:
+                data["next_call"] = {
+                    "tool": "act",
+                    "arguments": {"action": {"op": "context_menu", "ref": spec["ref"], "path": [first["name"]]}},
+                }
         if spec.get("_include_uia_diagnostics") is True and isinstance(outcome.get("diagnostics"), dict):
             data["diagnostics"] = outcome["diagnostics"]
         if node:
@@ -2323,6 +2360,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         validation, internal before/after metadata capture, and a compact settled receipt without the
         per-step diff/view the full single-action receipt carries."""
         import time as _time
+        if isinstance(action, dict) and action.get("op") != "context_menu":
+            self._last_context_menu_ref.pop(str(surface), None)
         include_uia_diagnostics = action.get("_include_uia_diagnostics") is True
         try:
             state, spec, before_page, adapter, node, resolution, used_cached = self._prepare_action(
@@ -2335,6 +2374,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         except AdapterError as exc:
             raise ServerError(exc.code, exc.detail, {"dispatched": False}) from exc
         self._remember_save_as_extension(state, before_page, node, spec)
+        if state.adapter == "uia":
+            if spec.get("op") == "context_menu" and isinstance(spec.get("ref"), str):
+                self._last_context_menu_ref[state.id] = str(spec["ref"])
+            else:
+                self._last_context_menu_ref.pop(state.id, None)
         if include_uia_diagnostics and state.adapter == "uia":
             spec["_include_uia_diagnostics"] = True
         if step is not None:

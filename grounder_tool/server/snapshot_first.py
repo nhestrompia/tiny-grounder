@@ -87,18 +87,28 @@ def _compact_path_taken(result: NavigationResult, destination: Destination) -> l
     ]
 
 
-def _corrected_open_call(candidates: list[dict[str, Any]]) -> dict[str, Any] | None:
+def _corrected_open_call(candidates: list[dict[str, Any]], *, uia: bool = False) -> dict[str, Any] | None:
     for candidate in candidates:
         path = candidate.get("path")
         if isinstance(path, list) and path:
+            if uia and any(
+                "context" in str(part).strip().casefold()
+                or "popup" in str(part).strip().casefold()
+                or str(part).strip().casefold() in {"menu", "menubar", "menu bar"}
+                for part in path
+            ):
+                continue
             return {"tool": "open", "arguments": {"destination": " > ".join(str(part) for part in path)}}
     return None
 
 
-def _add_open_recovery(data: dict[str, Any], result: NavigationResult, view_request: Any, destination: Destination, status: str) -> None:
+def _add_open_recovery(
+    data: dict[str, Any], result: NavigationResult, view_request: Any, destination: Destination, status: str,
+    *, uia: bool = False,
+) -> None:
     if result.candidates:
         data["candidates"] = result.candidates
-        corrected = _corrected_open_call(result.candidates)
+        corrected = _corrected_open_call(result.candidates, uia=uia)
         if corrected is not None and status in {"partial", "unsupported"}:
             data["next_call"] = corrected
     if result.failures:
@@ -752,7 +762,7 @@ class SnapshotOperationsMixin:
                 if predicate.get("type") == "destination":
                     predicate["satisfied"] = False
                     predicate["error"] = f"HTTP {response_status}"
-        _add_open_recovery(data, result, view_request, destination, status)
+        _add_open_recovery(data, result, view_request, destination, status, uia=state.adapter == "uia")
         data["post_state"] = compact_post_state(
             state, page, include_row_previews=True,
             max_controls=20 if isinstance(self._adapter(state), DesktopAdapter) else 4,

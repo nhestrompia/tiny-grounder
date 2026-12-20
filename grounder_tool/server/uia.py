@@ -709,11 +709,27 @@ def _activate_leaf_menu_item(window: Any, item: Any) -> dict[str, Any]:
             from pywinauto import mouse
 
             mouse.click(coords=(int((int(rect.left) + int(rect.right)) / 2), int((int(rect.top) + int(rect.bottom)) / 2)))
-            return {"method": "SendInput menuitem click"}
+            outcome = {"method": "SendInput menuitem click"}
+            outcome.update(_focused_editor_receipt())
+            return outcome
     except Exception:
         pass
     outcome = _invoke_control(window, item)
-    return {"method": "UIA menuitem Invoke" if outcome["method"] == "Invoke" else outcome["method"]}
+    result = {"method": "UIA menuitem Invoke" if outcome["method"] == "Invoke" else outcome["method"]}
+    result.update(_focused_editor_receipt())
+    return result
+
+
+def _focused_editor_receipt() -> dict[str, Any]:
+    try:
+        from grounder_tool.server.uia_focus import focused_uia_readback
+
+        readback = focused_uia_readback()
+        if isinstance(readback, dict) and str(readback.get("role") or "").casefold() == "edit":
+            return {"focused_editor": {"role": "edit", "value": str(readback.get("value") or "")[:120]}}
+    except Exception:
+        pass
+    return {}
 
 
 def _open_menu_item(item: Any) -> None:
@@ -792,6 +808,17 @@ def _menu_owner_windows(window: Any) -> list[Any]:
     return windows
 
 
+def _dismiss_open_context_menu(window: Any, *, max_escapes: int = 2) -> bool:
+    """Dismiss a previously exposed same-process context menu before path traversal."""
+    owners = _menu_owner_windows(window)
+    for _ in range(max(0, min(int(max_escapes), 2))):
+        if not any(_menu_items(owner) for owner in owners):
+            return True
+        _send_key_sequence(window, "{ESC}")
+        time.sleep(0.03)
+    return not any(_menu_items(owner) for owner in owners)
+
+
 def _menu_item_in(windows: list[Any], label: str) -> Any | None:
     wanted = _menu_label(label)
     for owner in windows:
@@ -815,6 +842,12 @@ def _perform_uia_context_menu(window: Any, control: Any, path: list[Any]) -> dic
     center = _control_center(control)
     owners: list[Any] = []
     open_method = "right-click"
+
+    # A previous context_menu act may have deliberately left its popup open so the caller
+    # could inspect it. Path traversal starts from a clean menu state, then opens the target.
+    if parts:
+        if not _dismiss_open_context_menu(window):
+            raise AdapterError("action_failed", "an existing context menu stayed open after two Escape keys")
 
     def keyboard_context_menu() -> bool:
         try:
@@ -869,22 +902,44 @@ def _perform_uia_context_menu(window: Any, control: Any, path: list[Any]) -> dic
     if not menu_seen:
         raise AdapterError("not_actionable", "right-click did not open a context menu")
     if not parts:
-        # No path given: disclose the top-level items so the caller can pick one next call, then
-        # dismiss the menu — the follow-up path traversal reopens it cleanly with its own right-click.
-        items: list[str] = []
-        for owner in owners:
-            for menu_item in _menu_items(owner):
-                try:
-                    label = str(menu_item.window_text() or getattr(menu_item.element_info, "name", "") or "").strip()
-                except Exception:
+        # Return compact, actionable metadata for the realized top-level menu. The menu remains
+        # open, and the next path call first dismisses it before reopening the requested path.
+        items: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        all_menu_items = [item for owner in owners for item in _menu_items(owner)]
+        ordered: list[tuple[int, int, Any, str]] = []
+        for menu_item in all_menu_items:
+            try:
+                label = str(menu_item.window_text() or getattr(menu_item.element_info, "name", "") or "").strip()
+                rect = menu_item.rectangle()
+                if not label or int(rect.right) <= int(rect.left) or int(rect.bottom) <= int(rect.top):
                     continue
-                if label and label not in items:
-                    items.append(label)
-        # The menu stays open on purpose: extraction grafts open popup trees into the snapshot, so
-        # the items arrive as ordinary clickable refs in the post-state — no second right-click, no
-        # path guessing. Windows dismisses the menu itself if the agent clicks elsewhere instead.
-        return {"method": open_method + " context menu open", "menu_items": items[:24],
-                "note": "the menu is open and its items carry refs in the post-state; click one by ref or act elsewhere to dismiss",
+                try:
+                    parent = menu_item.parent()
+                    if any(_same_uia_control(parent, candidate) for candidate in all_menu_items):
+                        continue
+                except Exception:
+                    pass
+                ordered.append((int(rect.top), int(rect.left), menu_item, label))
+            except Exception:
+                continue
+        for _top, _left, menu_item, label in sorted(ordered, key=lambda row: (row[0], row[1])):
+            if label.casefold() in seen:
+                continue
+            seen.add(label.casefold())
+            entry: dict[str, Any] = {"name": label}
+            try:
+                info = menu_item.element_info
+                if bool(getattr(info, "has_submenu", False)):
+                    entry["has_submenu"] = True
+                if not bool(getattr(info, "enabled", True)):
+                    entry["enabled"] = False
+            except Exception:
+                pass
+            items.append(entry)
+            if len(items) >= 20:
+                break
+        return {"method": open_method + " context menu open", "menu_items": items,
                 "structure_mutating": False}
     traversed: list[str] = []
     try:
@@ -902,7 +957,7 @@ def _perform_uia_context_menu(window: Any, control: Any, path: list[Any]) -> dic
                 raise AdapterError("not_found", f"context-menu item {part!r} was not found after {'->'.join(traversed)!r}")
             if depth == len(parts) - 1:
                 outcome = _activate_leaf_menu_item(window, item)
-                return {"method": open_method + " context menu " + outcome["method"]}
+                return {**outcome, "method": open_method + " context menu " + outcome["method"]}
             try:
                 _open_menu_item(item)
             except Exception as exc:
