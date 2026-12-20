@@ -1410,6 +1410,57 @@ def _uia_is_descendant(control: Any, ancestor: Any, *, max_depth: int = 32) -> b
     return False
 
 
+def _uia_list_container(control: Any, *, max_depth: int = 32) -> Any | None:
+    current = control
+    visited: set[int] = set()
+    while current is not None and len(visited) < max_depth:
+        marker = id(current)
+        if marker in visited:
+            break
+        visited.add(marker)
+        control_type = _control_type_name(current).replace(" ", "")
+        try:
+            class_name = str(current.element_info.class_name or "").casefold()
+        except Exception:
+            class_name = ""
+        is_container_role = control_type in {"list", "tree", "datagrid", "table", "listview", "treeview"}
+        is_row_role = control_type in {"listitem", "treeitem", "dataitem", "row", "cell", "text", "edit", "option"}
+        is_container_class = not is_row_role and any(
+            token in class_name for token in ("syslistview", "systreeview", "listview", "treeview")
+        )
+        if is_container_role or is_container_class:
+            return current
+        try:
+            parent = current.parent()
+        except Exception:
+            break
+        if parent is None or _same_uia_control(parent, current):
+            break
+        current = parent
+    return None
+
+
+def _rename_focus_matches(focused: Any, control: Any, old_label: str) -> bool:
+    if focused is None:
+        return False
+    if _uia_is_descendant(focused, control):
+        return True
+    if _control_label(focused).strip().casefold() != old_label.strip().casefold():
+        return False
+    focused_type = _control_type_name(focused).replace(" ", "")
+    if focused_type not in {"listitem", "treeitem", "dataitem", "row", "cell", "text", "edit", "option", "unknown"}:
+        return False
+    if _selected_state(control) is not True:
+        return False
+    target_container = _uia_list_container(control)
+    focused_container = _uia_list_container(focused)
+    return (
+        target_container is not None
+        and focused_container is not None
+        and _same_uia_control(target_container, focused_container)
+    )
+
+
 def _rename_inline_item(window: Any, control: Any, action: dict[str, Any], element: Element | None) -> dict[str, Any]:
     """Select a native list/tree item, enter its F2 editor, rename and verify same-container readback."""
     requested = str(action.get("name") or "").strip()
@@ -1477,7 +1528,7 @@ def _rename_inline_item(window: Any, control: Any, action: dict[str, Any], eleme
         except Exception:
             pass
         current_focus = _focused_uia_control()
-        if current_focus is None or not _uia_is_descendant(current_focus, control):
+        if not _rename_focus_matches(current_focus, control, old_label):
             click = getattr(control, "click_input", None)
             if callable(click):
                 try:
@@ -1486,7 +1537,7 @@ def _rename_inline_item(window: Any, control: Any, action: dict[str, Any], eleme
                 except Exception as exc:
                     raise AdapterError("action_failed", f"rename failed at step 2: focus not on item; click fallback failed: {exc} (dispatched=true)") from exc
             current_focus = _focused_uia_control()
-        if current_focus is None or not _uia_is_descendant(current_focus, control):
+        if not _rename_focus_matches(current_focus, control, old_label):
             raise AdapterError("action_failed", f"rename failed at step 2: focus not on item (dispatched={dispatched})", pre_dispatch=not dispatched)
         try:
             _send_key_sequence(control, "{F2}", vk_packet=False)

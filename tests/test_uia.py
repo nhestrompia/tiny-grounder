@@ -1958,6 +1958,7 @@ class RenameParent:
     def __init__(self, names):
         self.names = list(names)
         self.item = None
+        self.element_info = type("Info", (), {"control_type": "List", "class_name": ""})()
 
     def children(self):
         return [self.item, *[RenameSibling(self, name) for name in self.names if name != self.item.label]]
@@ -2142,6 +2143,64 @@ def test_uia_rename_moves_focus_out_of_another_pane_before_f2(monkeypatch):
     assert focus_clicks == [True]
     assert f2_focus == [item]
     assert result["verified"] is True
+
+
+def test_uia_rename_accepts_r66_same_name_list_item_focus_wrapper(monkeypatch):
+    from grounder.records import Element
+    from grounder_tool.server.uia import perform_uia_action
+
+    parent = RenameParent(())
+    item = RenameItem(parent)
+    window = RenameWindow(item)
+    item.iface_selection_item.CurrentIsSelected = True
+
+    # r66 reported role=option/name="New Value #1". The focused ListView wrapper can
+    # have a different runtime identity while representing the same selected row.
+    focused_cell = type("FocusedCell", (), {
+        "element_info": type("Info", (), {"control_type": "ListItem", "name": "New Value #1", "class_name": ""})(),
+        "window_text": lambda self: "New Value #1",
+        "parent": lambda self: parent,
+    })()
+    window.focused = focused_cell
+    _install_rename_fakes(monkeypatch, window)
+    result = perform_uia_action(
+        window, item, {"op": "rename", "ref": "u00:000", "name": "SampleRate"},
+        Element(id=1, node_id="value-row", role="option", text="New Value #1"),
+    )
+    assert result["verified"] is True
+    assert result["rename_readback"] == {"old": "New Value #1", "new": "SampleRate"}
+
+
+def test_uia_rename_does_not_send_f2_when_focus_stays_in_wrong_pane(monkeypatch):
+    from grounder.records import Element
+    from grounder_tool.server.adapter import AdapterError
+    from grounder_tool.server.uia import perform_uia_action
+
+    parent = RenameParent(())
+    item = RenameItem(parent)
+    window = RenameWindow(item)
+    wrong_pane = type("OtherPane", (), {
+        "element_info": type("Info", (), {"control_type": "Tree", "name": "Registry tree", "class_name": ""})(),
+        "window_text": lambda self: "Registry tree",
+    })()
+    window.focused = wrong_pane
+    item.click_input = lambda: None
+    _install_rename_fakes(monkeypatch, window)
+    sent = []
+    import grounder_tool.server.uia as server_uia
+    send = server_uia._send_key_sequence
+
+    def track(target, sequence, **kwargs):
+        sent.append(sequence)
+        return send(target, sequence, **kwargs)
+
+    monkeypatch.setattr(server_uia, "_send_key_sequence", track)
+    with pytest.raises(AdapterError, match="step 2: focus not on item"):
+        perform_uia_action(
+            window, item, {"op": "rename", "name": "SampleRate"},
+            Element(id=1, role="listitem", text="New Value #1"),
+        )
+    assert "{F2}" not in sent
 
 
 def test_uia_rename_skips_f2_when_item_is_already_in_edit_mode(monkeypatch):

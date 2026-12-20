@@ -84,7 +84,16 @@ def test_inline_renamed_row_keeps_old_short_ref_and_reads_back_new_label():
     resolved, _metadata, node = validate_ref(state, Adapter(), ref, lambda _stale: {})
     assert resolved.text == "SampleRate"
     assert node == renamed.node_id
-    readback = GrounderCore._focused_control_readback(page(Element(2, "textbox", "SampleRate", value="SampleRate", focused=True)))
+    focused = type("Focused", (), {
+        "element_info": type("Info", (), {"control_type": "Edit", "name": "SampleRate"})(),
+        "window_text": lambda self: "SampleRate",
+        "iface_value": type("Value", (), {"CurrentValue": "SampleRate"})(),
+        "top_level_parent": lambda self: type("Window", (), {
+            "window_text": lambda _self: "Fixture",
+            "element_info": type("WindowInfo", (), {"name": "Fixture"})(),
+        })(),
+    })()
+    readback = GrounderCore._focused_control_readback(page(), focused)
     assert readback["value"] == "SampleRate"
 
 

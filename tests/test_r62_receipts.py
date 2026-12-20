@@ -16,9 +16,9 @@ def page(*elements: Element, title: str = "Dialog") -> Page:
 
 
 def test_ref_less_type_reports_focus_and_verifies_only_matching_value():
-    focused = Element(1, "textbox", "Name", value="A1", focused=True, node_id="n1")
-    focus = GrounderCore._focused_control_readback(page(focused))
-    assert focus == {"role": "textbox", "label": "Name", "value": "A1"}
+    focused = _focus_control("Edit", "Name", value="A1", window_title="Dialog")
+    focus = GrounderCore._focused_control_readback(page(), focused)
+    assert focus == {"role": "edit", "name": "Name", "value": "A1"}
     assert GrounderCore._focused_type_verification(focus, "A1") == (True, "focused control readback matches typed text")
     assert GrounderCore._focused_type_verification(focus, "B2")[0] is False
     multiline = {"role": "document", "label": "Sheet", "value": "A1\n10"}
@@ -30,11 +30,59 @@ def test_ref_less_type_reports_focus_and_verifies_only_matching_value():
 
 
 def test_document_focus_readback_includes_name_value_and_final_newline():
-    focused = Element(1, "document", "A4", value="1285\n473\n690\n", focused=True, node_id="cell")
-    assert GrounderCore._focused_control_readback(page(focused)) == {
-        "role": "document", "label": "A4", "value": "1285\n473\n690\n",
+    focused = _focus_control("Document", "A4", value="1285\n473\n690\n", window_title="Dialog")
+    assert GrounderCore._focused_control_readback(page(), focused) == {
+        "role": "document", "name": "A4", "value": "1285\n473\n690\n",
         "ends_with_newline": True,
     }
+
+
+def _focus_control(role, name, *, value=None, window_title="Dialog"):
+    class TopWindow:
+        def window_text(self):
+            return window_title
+
+        element_info = type("Info", (), {"name": window_title})()
+
+    class Focused:
+        element_info = type("Info", (), {"control_type": role, "name": name})()
+
+        def window_text(self):
+            return name
+
+        def top_level_parent(self):
+            return TopWindow()
+
+    focused = Focused()
+    if value is not None:
+        focused.iface_value = type("Value", (), {"CurrentValue": value})()
+    return focused
+
+
+def test_focus_readback_uses_real_focus_and_marks_a_different_window(monkeypatch):
+    focused = _focus_control("TabItem", "Welcome", window_title="Welcome to LibreOffice!")
+    monkeypatch.setattr(GrounderCore, "_system_keyboard_focus", staticmethod(lambda: focused))
+    readback = GrounderCore._focused_control_readback(page(title="Untitled 1 — LibreOffice Calc"))
+    assert readback == {
+        "role": "tabitem", "name": "Welcome", "value_unavailable": True,
+        "focus_window": "Welcome to LibreOffice!",
+    }
+
+
+def test_focus_readback_marks_name_only_grid_cell_value_unavailable():
+    focused = _focus_control("DataItem", "A1", window_title="Sheet1")
+    readback = GrounderCore._focused_control_readback(page(title="Sheet1"), focused)
+    assert readback == {"role": "dataitem", "name": "A1", "value_unavailable": True}
+
+
+def test_focus_readback_includes_bounded_value_pattern_text():
+    value = "x" * 500
+    focused = _focus_control("Edit", "File name:", value=value, window_title="Open")
+    readback = GrounderCore._focused_control_readback(page(title="Open"), focused)
+    assert readback["role"] == "edit"
+    assert readback["name"] == "File name:"
+    assert len(readback["value"]) <= 120
+    assert "value_unavailable" not in readback
 
 
 def test_dialog_summary_uses_only_recorded_values_and_replacement_title():

@@ -610,7 +610,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             find_root = root
             if state.adapter == "uia" and isinstance(find_root, str) and SHORT_UIA_REF_RE.fullmatch(find_root):
                 self._extract(state)
-                element, _resolution, node = validate_ref(
+                _, _, node = validate_ref(
                     state, self._adapter(state), find_root, lambda stale: self._stale_recovery(state, stale),
                 )
                 find_root = make_ref(state.id, state.revision, node)
@@ -1886,22 +1886,88 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         return data
 
     @staticmethod
-    def _focused_control_readback(page: Page) -> dict[str, Any] | None:
-        focused = next((element for element in page.elements if element.focused), None)
+    def _system_keyboard_focus() -> Any | None:
+        try:
+            from pywinauto import Desktop
+
+            return Desktop(backend="uia").get_focus()
+        except Exception:
+            return None
+
+    @staticmethod
+    def _focused_control_readback(page: Page, focused_control: Any | None = None) -> dict[str, Any] | None:
+        focused = focused_control if focused_control is not None else GrounderCore._system_keyboard_focus()
         if focused is None:
             return None
-        value = focused.value
-        ends_with_newline = isinstance(value, str) and value.endswith(("\n", "\r"))
-        if value is not None:
+        try:
+            info = focused.element_info
+        except Exception:
+            info = None
+        try:
+            role = str(getattr(info, "control_type", "") or "").strip().casefold()
+        except Exception:
+            role = ""
+        try:
+            name = str(focused.window_text() or getattr(info, "name", "") or "")
+        except Exception:
+            try:
+                name = str(getattr(info, "name", "") or "")
+            except Exception:
+                name = ""
+
+        value_available = False
+        raw_value: str | None = None
+        try:
+            value = focused.iface_value.CurrentValue
+            if value is not None:
+                raw_value = str(value)
+                value_available = True
+        except Exception:
+            pass
+        if not value_available:
+            try:
+                from grounder_tool.server.uia import _text_pattern_document_range
+
+                document = _text_pattern_document_range(focused)
+                if document is not None:
+                    raw_value = str(document.GetText(512))
+                    value_available = True
+            except Exception:
+                pass
+
+        result: dict[str, Any] = {"role": role or "unknown", "name": name[:72]}
+        if value_available:
             from grounder_tool.server.receipts import receipt_value_text
-            value = receipt_value_text(value, 120)
-        result = {key: val for key, val in {
-            "role": focused.role,
-            "label": (focused.text or focused.context or "")[:72],
-            "value": value,
-        }.items() if val not in (None, "")}
-        if focused.role in {"document", "grid", "cell"} and isinstance(focused.value, str):
-            result["ends_with_newline"] = ends_with_newline
+
+            result["value"] = receipt_value_text(raw_value or "", 120)
+            if role in {"document", "grid", "cell"} and isinstance(raw_value, str):
+                result["ends_with_newline"] = raw_value.endswith(("\n", "\r"))
+        else:
+            result["value_unavailable"] = True
+
+        try:
+            top = focused.top_level_parent()
+            focus_title = str(top.window_text() or getattr(top.element_info, "name", "") or "")
+        except Exception:
+            current = focused
+            seen: set[int] = set()
+            while True:
+                if id(current) in seen:
+                    break
+                seen.add(id(current))
+                try:
+                    parent = current.parent()
+                except Exception:
+                    break
+                if parent is None or parent is current:
+                    break
+                current = parent
+            try:
+                focus_title = str(current.window_text() or getattr(current.element_info, "name", "") or "")
+            except Exception:
+                focus_title = ""
+        if focus_title and focus_title.strip().casefold() != str(page.title or "").strip().casefold():
+            result["focus_window"] = focus_title[:120]
         return result
 
     @staticmethod
@@ -2096,7 +2162,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         validation, internal before/after metadata capture, and a compact settled receipt without the
         per-step diff/view the full single-action receipt carries."""
         import time as _time
-        phase_started = _time.perf_counter()
         try:
             state, spec, before_page, adapter, node, resolution, used_cached = self._prepare_action(
                 surface, revision, action, strict_refs=step is not None, window_identity=window_identity,
@@ -2952,7 +3017,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 raise ServerError("invalid_argument", "check must be a boolean")
             embedded_schema = result.get("schema") if isinstance(result, dict) else None
             answer_schema = schema if schema is not None else embedded_schema
-            _interpreted_shape, interpretation_note = interpret_common_done_shape(result)
+            _, interpretation_note = interpret_common_done_shape(result)
             validated = normalise_done(result)
             corrected = False
             field_errors: list[dict[str, Any]] = []
