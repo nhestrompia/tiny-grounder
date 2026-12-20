@@ -57,7 +57,7 @@ remove.
 
 ## Checks
 
-- 66 relevant tests passed; the two socket-bound stdio tests were deselected because
+- 67 relevant tests passed; the two socket-bound stdio tests were deselected because
   this sandbox denies local socket binding.
 - The targeted suite includes UIA serialization, UIA text-block serialization, server
   action batch/schema checks, and token-efficiency fixtures. Web and AX byte-identity
