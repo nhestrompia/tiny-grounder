@@ -42,12 +42,23 @@ def parse_result(result):
         except Exception: pass
     return {}, "\n".join(blocks)
 
+import re
+def block_items(block):
+    out = []
+    for line in str(block or "").splitlines():
+        m = re.match(r'^(u\d\d:\w+) (\w+) (".*?")', line)
+        if m:
+            try: label = json.loads(m.group(3))
+            except Exception: continue
+            out.append({"ref": m.group(1), "role": m.group(2), "label": label})
+    return out
+
 def rows(envelope, section):
     value = envelope.get("data", {}).get(section, [])
     return value if isinstance(value, list) else []
 
 async def main():
-    async with stdio_client(StdioServerParameters(**LAUNCH)) as (read, write):
+    async with stdio_client(StdioServerParameters(command=LAUNCH[0], args=LAUNCH[1:], env=__import__("os").environ.copy())) as (read, write):
         async with ClientSession(read, write) as session:
             await session.initialize()
             advertised = {tool.name for tool in (await session.list_tools()).tools}
@@ -61,8 +72,12 @@ async def main():
                 return envelope, block
 
             await call("snapshot", {}, "initial")
-            found, _ = await call("find", {"text": "Software"}, "find-software")
-            matches = found.get("data", {}).get("results", [])
+            hkcu, hkcu_block = await call("find", {"text": "HKEY_CURRENT_USER"}, "find-hkcu")
+            hkcu_item = next((item for item in block_items(hkcu_block) if str(item.get("label", "")) == "HKEY_CURRENT_USER"), None)
+            if hkcu_item and hkcu_item.get("ref"):
+                await call("act", {"action": {"op": "expand", "ref": hkcu_item["ref"]}}, "expand-hkcu")
+            found, found_block = await call("find", {"text": "Software"}, "find-software")
+            matches = block_items(found_block)
             software = next((item for item in matches if str(item.get("label", "")).casefold() == "software" and "tree" in str(item.get("role", "")).casefold()), None)
             if software is None:
                 software = next((item for item in matches if str(item.get("label", "")).casefold() == "software"), None)
@@ -85,12 +100,12 @@ async def main():
             print(json.dumps({"step": "verify-value", "returncode": value_query.returncode, "stdout": value_query.stdout, "stderr": value_query.stderr}, ensure_ascii=False))
             if value_query.returncode != 0 or "TgProbeVal" not in value_query.stdout:
                 raise RuntimeError("reg query did not find TgProbeVal")
-            refreshed, _ = await call("snapshot", {}, "find-value-surface")
-            controls = rows(refreshed, "navigation") + rows(refreshed, "other_controls")
+            refreshed, refreshed_block = await call("snapshot", {}, "find-value-surface")
+            controls = block_items(refreshed_block)
             value_match = next((item for item in controls if str(item.get("label", "")).casefold() == "tgprobeval"), None)
             if value_match is None:
-                value_find, _ = await call("find", {"text": "TgProbeVal"}, "find-value")
-                value_match = next((item for item in value_find.get("data", {}).get("results", []) if str(item.get("label", "")).casefold() == "tgprobeval"), None)
+                value_find, value_block = await call("find", {"text": "TgProbeVal"}, "find-value")
+                value_match = next((item for item in block_items(value_block) if str(item.get("label", "")).casefold() == "tgprobeval"), None)
             if value_match is None or not value_match.get("ref"): raise RuntimeError("probe value row not found")
             menu, block = await call("act", {"action": {"op": "context_menu", "ref": value_match["ref"]}}, "inspect-value-context-menu")
             print(json.dumps({"step": "menu-items", "menu_items": menu.get("data", {}).get("menu_items"), "block": block}, ensure_ascii=False))

@@ -808,15 +808,31 @@ def _menu_owner_windows(window: Any) -> list[Any]:
     return windows
 
 
+def _in_menu_bar(item: Any) -> bool:
+    """True for items hosted by a window's permanent menu bar, which is not an open popup menu."""
+    try:
+        parent = item.parent()
+        return str(getattr(parent.element_info, "control_type", "") or "") == "MenuBar"
+    except Exception:
+        return False
+
+
+def _popup_menu_items(owners: list[Any]) -> list[Any]:
+    return [item for owner in owners for item in _menu_items(owner) if not _in_menu_bar(item)]
+
+
 def _dismiss_open_context_menu(window: Any, *, max_escapes: int = 2) -> bool:
-    """Dismiss a previously exposed same-process context menu before path traversal."""
+    """Dismiss a previously exposed same-process context menu before path traversal.
+
+    The owning window's menu bar is always present and is not an open menu, so only popup items count.
+    """
     owners = _menu_owner_windows(window)
     for _ in range(max(0, min(int(max_escapes), 2))):
-        if not any(_menu_items(owner) for owner in owners):
+        if not _popup_menu_items(owners):
             return True
         _send_key_sequence(window, "{ESC}")
         time.sleep(0.03)
-    return not any(_menu_items(owner) for owner in owners)
+    return not _popup_menu_items(owners)
 
 
 def _menu_item_in(windows: list[Any], label: str) -> Any | None:
@@ -906,7 +922,7 @@ def _perform_uia_context_menu(window: Any, control: Any, path: list[Any]) -> dic
         # open, and the next path call first dismisses it before reopening the requested path.
         items: list[dict[str, Any]] = []
         seen: set[str] = set()
-        all_menu_items = [item for owner in owners for item in _menu_items(owner)]
+        all_menu_items = _popup_menu_items(owners)
         ordered: list[tuple[int, int, Any, str]] = []
         for menu_item in all_menu_items:
             try:

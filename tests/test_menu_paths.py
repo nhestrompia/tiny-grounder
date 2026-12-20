@@ -214,3 +214,28 @@ def test_find_submenu_item_drops_window_title_from_context_path():
         assert found["data"]["next_call"]["arguments"]["action"]["path"] == ["New", "Key"]
     finally:
         core.close()
+
+
+def test_menu_bar_items_do_not_count_as_an_open_context_menu(monkeypatch):
+    from grounder_tool.server import uia
+
+    class Info:
+        def __init__(self, control_type):
+            self.control_type = control_type
+
+    class Node:
+        def __init__(self, control_type, parent=None):
+            self.element_info = Info(control_type)
+            self._parent = parent
+
+        def parent(self):
+            return self._parent
+
+    bar = Node("MenuBar")
+    window = object()
+    monkeypatch.setattr(uia, "_menu_owner_windows", lambda _window: [window])
+    monkeypatch.setattr(uia, "_menu_items", lambda _owner: [Node("MenuItem", bar), Node("MenuItem", bar)])
+    sent = []
+    monkeypatch.setattr(uia, "_send_key_sequence", lambda *args, **kwargs: sent.append(args))
+    assert uia._dismiss_open_context_menu(window) is True
+    assert sent == []
