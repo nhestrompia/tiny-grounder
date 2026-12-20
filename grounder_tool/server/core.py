@@ -3080,19 +3080,20 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                                     return rank, element.id, label
 
                                 dialog_elements = sorted(
-                                    (element for element in page.elements if element.node_id and element.role in {
-                                        "button", "textbox", "searchbox", "combobox", "checkbox", "radio", "option", "listitem", "menuitem"
+                                    (element for element in page.elements if element.node_id and not element.chrome and element.role in {
+                                        "textbox", "searchbox", "combobox", "checkbox", "radio"
                                     }),
                                     key=dialog_priority,
-                                )
+                                )[:12]
                                 controls = []
                                 for element in dialog_elements:
                                     control = {
                                         "ref": ref_for_element(new_state, element),
                                         "role": element.role,
                                         "label": element.text[:72],
-                                        "enabled": bool(element.enabled),
                                     }
+                                    if not element.enabled:
+                                        control["enabled"] = False
                                     for key in ("value", "checked", "selected", "expanded"):
                                         value = getattr(element, key)
                                         if value not in (None, ""):

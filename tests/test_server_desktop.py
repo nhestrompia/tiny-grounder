@@ -1766,9 +1766,11 @@ def test_new_modal_window_receipt_includes_ranked_actionable_controls():
     opened = core.windows_opened_since({"uia-parent"}, parent_surface="uia-parent")
     assert len(opened) == 1
     assert [button["label"] for button in opened[0]["buttons"]] == ["OK", "Cancel", "Close"]
-    assert [control["label"] for control in opened[0]["controls"]] == ["OK", "Value data:", "Cancel", "Close"]
-    assert opened[0]["controls"][1]["role"] == "textbox"
-    assert "value" not in opened[0]["controls"][1]
+    # Buttons keep their own ranked list; controls carry only the non-button fields, without chrome.
+    assert [control["label"] for control in opened[0]["controls"]] == ["Value data:"]
+    assert opened[0]["controls"][0]["role"] == "textbox"
+    assert "value" not in opened[0]["controls"][0]
+    assert "enabled" not in opened[0]["controls"][0]
     assert all(control["ref"] for control in opened[0]["controls"])
 
 
