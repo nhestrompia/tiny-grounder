@@ -20,6 +20,9 @@ from mcp.client.stdio import stdio_client
 from probe_combo_guest_helpers import run_mcp_probe
 
 SERVER_LAUNCH = json.loads(sys.argv[1])
+for _stream in (sys.stdout, sys.stderr):
+    try: _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception: pass
 
 def _text(control):
     try: return str(control.window_text() or getattr(control.element_info, "name", "") or "")
