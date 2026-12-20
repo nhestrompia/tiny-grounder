@@ -1208,7 +1208,10 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         # full row traversal remains available through read_rows and is not copied into snapshots.
         if getattr(state, "adapter", "") == "uia":
             tier = max(tier, 1)
-        summary = {**full, 'fields': [], 'sample_row': None}
+        if getattr(state, "adapter", "") == "uia" and full.get("sample_row") is None:
+            summary = {key: full[key] for key in ("name", "handle", "coverage") if key in full}
+        else:
+            summary = {**full, 'fields': [], 'sample_row': None}
         summaries[collection_index] = summary
         collection_boost = bool(oracle and oracle.collection(collection))
         sample_boost = bool(oracle and collection.rows and oracle.row(collection, collection.rows[0]))
@@ -1265,13 +1268,40 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
             ))
         metadata_order += 100
 
-    ranked = sorted(candidates, key=lambda candidate: candidate.priority)
+    def is_empty_sample_collection(candidate: _Candidate) -> bool:
+        return (
+            candidate.section == "collections"
+            and candidate.collection is not None
+            and 0 <= candidate.collection < len(full_collections)
+            and full_collections[candidate.collection].get("sample_row") is None
+        )
+
+    if getattr(state, "adapter", "") == "uia":
+        def uia_budget_order(candidate: _Candidate) -> tuple[Any, ...]:
+            if candidate.section == "other_controls":
+                role = str(candidate.value.get("role") or "").casefold() if isinstance(candidate.value, dict) else ""
+                if role in {"combobox", "textbox", "searchbox", "spinbutton", "spinner", "edit"}:
+                    rank = 6
+                elif role in {"checkbox", "radio"}:
+                    rank = 5
+                elif role == "button":
+                    rank = 4
+                else:
+                    rank = 0
+                return (1, -rank, candidate.priority)
+            if is_empty_sample_collection(candidate):
+                return (3, 0, candidate.priority)
+            return (0, 0, candidate.priority)
+
+        ranked = sorted(candidates, key=uia_budget_order)
+    else:
+        ranked = sorted(candidates, key=lambda candidate: candidate.priority)
     if getattr(state, "adapter", "") == "uia":
         # Preserve focused/selected/current controls at any budget, then put the promoted collection
         # metadata before generic inventories. Relevance still orders candidates inside each group.
         ranked.sort(key=lambda candidate: (
             0 if candidate.priority[2] < 0 or candidate.priority[4] <= -2 else 1,
-            candidate.priority,
+            uia_budget_order(candidate),
         ))
 
     def base_data() -> dict[str, Any]:
@@ -1504,7 +1534,14 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
 
     blocking_tier = 0
     selection = () if minimum_exceeded else ranked
+    accepted_empty_collections = 0
     for candidate in selection:
+        if (
+            getattr(state, "adapter", "") == "uia"
+            and is_empty_sample_collection(candidate)
+            and accepted_empty_collections >= 3
+        ):
+            continue
         tier = -candidate.priority[0]
         if blocking_tier and tier < blocking_tier:
             break
@@ -1520,6 +1557,8 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
             accepted.append(candidate)
             if candidate.section == 'collections' and candidate.collection is not None:
                 accepted_collections.add(candidate.collection)
+                if is_empty_sample_collection(candidate):
+                    accepted_empty_collections += 1
             if candidate.section == 'find_matches' and id(candidate) in projections:
                 accepted_projections.add(projections[id(candidate)])
             continue

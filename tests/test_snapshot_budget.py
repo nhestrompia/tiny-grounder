@@ -650,3 +650,25 @@ def test_desktop_projection_drops_only_window_title_duplicate_parent() -> None:
     by_label = {control.get("label"): control for control in data.get("other_controls", [])}
     assert "parent" not in by_label["Digit 1"]
     assert by_label["Equals"]["parent"] == "Calculator · Edit field"
+
+
+def test_uia_budget_prioritizes_form_controls_over_empty_collections():
+    elements = [
+        Element(index, "combobox" if index == 0 else "checkbox", f"Form control {index}",
+                tag="ComboBox" if index == 0 else "CheckBox", node_id=f"n{index}", source="uia")
+        for index in range(40)
+    ]
+    collections = [Collection(id=f"c{index}", kind="list", label=f"empty list {index}", rows=[], coverage={"seen": 0}) for index in range(5)]
+    page = Page("u-budget", "uia://Dialog", "Dialog", "Dialog", [800, 600], [800, 600], elements, collections=collections)
+    state = SurfaceState("u-budget", "uia", "desktop.window")
+    commit_page(state, page)
+
+    data = snapshot_data(state, page, budget=600)
+
+    controls = data.get("other_controls", [])
+    assert controls
+    assert controls[0]["role"] == "combobox"
+    assert any(item["role"] == "checkbox" for item in controls)
+    assert len(data.get("collections", [])) <= 3
+    assert data.get("omitted", {}).get("collections", 0) == len(collections) - len(data.get("collections", []))
+    assert data.get("omitted", {}).get("other_controls", 0) > 0
