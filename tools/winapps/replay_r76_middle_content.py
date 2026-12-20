@@ -38,8 +38,9 @@ def _read_events(path: Path) -> list[dict[str, Any]]:
                 if block.get("type") == "tool_use":
                     name = str(block.get("name") or "").replace("mcp__ui__", "")
                     tool_input = block.get("input")
-                    pending[str(block.get("id") or "")] = (name, tool_input, assistant_turn)
-                    events.append({"type": "tool_call", "tool": name, "input": tool_input, "turn": assistant_turn})
+                    call_id = str(block.get("id") or "")
+                    pending[call_id] = (name, tool_input, assistant_turn)
+                    events.append({"type": "tool_call", "id": call_id, "tool": name, "input": tool_input, "turn": assistant_turn})
                 elif block.get("type") == "text":
                     events.append({"type": "assistant_text", "text": str(block.get("text") or "")})
         elif item.get("type") == "user":
@@ -53,7 +54,7 @@ def _read_events(path: Path) -> list[dict[str, Any]]:
                     str(part.get("text") or "")
                     for part in block.get("content", []) if isinstance(part, dict) and part.get("type") == "text"
                 ]
-                events.append({"type": "tool_result", "tool": name, "input": tool_input, "parts": parts, "turn": turn})
+                events.append({"type": "tool_result", "id": str(block.get("tool_use_id") or ""), "tool": name, "input": tool_input, "parts": parts, "turn": turn})
     return events
 
 

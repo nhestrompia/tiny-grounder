@@ -145,6 +145,15 @@ class _BlockBuilder:
                 collection[key] = POINTER
         self.sections.append((path, lines))
 
+    def snapshot(self, snapshot: dict[str, Any], path: str) -> None:
+        """Move nested transition previews using the same snapshot list grammar."""
+        for key in ("navigation", "other_controls"):
+            self.controls(snapshot, key, f"{path}.{key}")
+        collections = snapshot.get("collections")
+        for index, collection in enumerate(collections if isinstance(collections, list) else []):
+            if isinstance(collection, dict):
+                self.collection(collection, f"{path}.collections[{index}]")
+
     def render(self) -> str:
         return "\n\n".join(f"{name}:\n" + "\n".join(lines) for name, lines in self.sections)
 
@@ -179,6 +188,9 @@ def compact_uia_text_blocks(envelope: dict[str, Any]) -> tuple[dict[str, Any], s
             for index, collection in enumerate(post_collections if isinstance(post_collections, list) else []):
                 if isinstance(collection, dict):
                     blocks.collection(collection, f"post_state.collections[{index}]")
+        transition_snapshot = data.get("transition_snapshot")
+        if isinstance(transition_snapshot, dict):
+            blocks.snapshot(transition_snapshot, "transition_snapshot")
         collections = data.get("collections")
         collection = data.get("collection")
         collection_alias = isinstance(collections, list) and bool(collections) and collection == collections[0]
@@ -199,5 +211,8 @@ def compact_uia_text_blocks(envelope: dict[str, Any]) -> tuple[dict[str, Any], s
             for index, window in enumerate(windows if isinstance(windows, list) else []):
                 if isinstance(window, dict):
                     blocks.controls(window, "buttons", f"{field}[{index}].buttons")
+                    window_snapshot = window.get("snapshot")
+                    if isinstance(window_snapshot, dict):
+                        blocks.snapshot(window_snapshot, f"{field}[{index}].snapshot")
     block = blocks.render()
     return (out, block or None)

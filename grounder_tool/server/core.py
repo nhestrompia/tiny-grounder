@@ -25,7 +25,7 @@ from grounder_tool.server.binder import BINDER_ROW_BATCH, Binder, BindingRequest
 from grounder_tool.server.collection_identity import remember_collection_aliases
 from grounder_tool.server.code_mode import run_script
 from grounder_tool.server.completion import corrected_answer_example, interpret_common_done_shape, lenient_answer_value, normalise_done, validate_answer_schema
-from grounder_tool.server.snapshot import collection_row_previews, compact_post_state, desktop_post_state
+from grounder_tool.server.snapshot import collection_row_previews, compact_post_state, desktop_post_state, snapshot_data
 from grounder_tool.server.uia_serialization import compact_uia_act_receipt, compact_uia_data, compact_uia_ocr
 from grounder_tool.server.snapshot_first import SnapshotOperationsMixin
 from grounder_tool.server.population_cache import StaticPopulationCache
@@ -257,6 +257,45 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             except Exception:
                 pass
         return out
+
+    def _uia_transition_snapshot(self, state: SurfaceState, page: Page, adapter: SurfaceAdapter | None = None) -> dict[str, Any]:
+        """Build a small current-page preview without re-extracting the UIA tree."""
+        current_adapter = adapter or self._adapter(state)
+        return snapshot_data(
+            state,
+            page,
+            budget=400,
+            view_service=self.views,
+            capabilities=current_adapter.capabilities,
+            redact=self.safety.redact,
+            ranking_text=self.session_context.goal,
+        )
+
+    def _attach_uia_transition_snapshot(
+        self, data: dict[str, Any], state: SurfaceState, page: Page | None, adapter: SurfaceAdapter | None = None,
+    ) -> None:
+        if state.adapter != "uia" or page is None:
+            return
+        data["transition_snapshot"] = self._uia_transition_snapshot(state, page, adapter)
+
+    @staticmethod
+    def _uia_receipt_needs_transition_snapshot(data: dict[str, Any], record_diff: dict[str, Any] | None) -> bool:
+        if data.get("surface_switch") or data.get("dialog_closed"):
+            return True
+        if not isinstance(record_diff, dict):
+            return False
+        if record_diff.get("page_replaced") is True:
+            return True
+        actionable_roles = {
+            "button", "checkbox", "combobox", "listitem", "menuitem", "option", "radio",
+            "searchbox", "tab", "textbox", "treeitem",
+        }
+        return any(
+            isinstance(entry, dict)
+            and entry.get("type") == "element_added"
+            and entry.get("role") in actionable_roles
+            for entry in record_diff.get("entries", [])
+        )
 
     def _error_envelope(self, surface: str, error: ServerError, *, tool: str = "", arguments: dict[str, Any] | None = None) -> dict[str, Any]:
         state = self.states.get(surface) if surface else None
@@ -1917,6 +1956,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     data, state, before_page, page, spec, node, surface_closed,
                     before_meta, after_meta, opened_windows,
                 )
+                if self._uia_receipt_needs_transition_snapshot(data, record_diff):
+                    self._attach_uia_transition_snapshot(data, state, page, adapter)
             return data
         collections = self._relevant_collections(state, page, record_diff)
         if collections:
@@ -2424,6 +2465,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             )
             if state.id != surface:
                 data["surface_rebound"] = {"from": surface, "to": state.id}
+                self._attach_uia_transition_snapshot(data, state, state.page or page, adapter)
             return self._envelope(state.id, state.revision, "act", data)
         receipt_started = _time.perf_counter()
         opened = self.windows_opened_since(windows_before, parent_surface=state.id) if state.adapter == "uia" else []
@@ -2444,6 +2486,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             }
         if state.id != surface:
             data["surface_rebound"] = {"from": surface, "to": state.id}
+            self._attach_uia_transition_snapshot(data, state, state.page or page, adapter)
         self._record_phase_timing(dispatch_ms, phase_timing, (_time.perf_counter() - receipt_started) * 1000.0)
         return self._envelope(state.id, state.revision, "act", data)
 
@@ -3019,6 +3062,11 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 pending_dialog = self._pending_dialog_receipt(state, typed_action, None, last_committed or state.page)
                 if pending_dialog is not None:
                     data["pending_dialog"] = pending_dialog
+            if pinned_surface and state.id != pinned_surface:
+                data["surface_rebound"] = {"from": pinned_surface, "to": state.id}
+                self._attach_uia_transition_snapshot(data, state, last_committed or state.page)
+            elif self._uia_receipt_needs_transition_snapshot(data, final_diff):
+                self._attach_uia_transition_snapshot(data, state, last_committed or state.page)
             data = compact_uia_act_receipt(data, state.id)
         return self._envelope(
             pinned_surface or "",
@@ -3108,6 +3156,17 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                                     item["controls"] = controls
                                 if buttons:
                                     item["buttons"] = buttons
+                    if parent and parent.adapter == "uia":
+                        new_state = self.states.get(sid)
+                        if new_state is not None and new_state.page is not None:
+                            try:
+                                item["snapshot"] = self._uia_transition_snapshot(new_state, new_state.page, parent_adapter)
+                            except Exception:
+                                LOGGER.debug("UIA transition preview failed for %s", sid, exc_info=True)
+                            else:
+                                # The preview uses the same snapshot control grammar and carries these refs.
+                                item.pop("controls", None)
+                                item.pop("buttons", None)
                     opened.append(item)
             return opened[:3]
         except Exception:
