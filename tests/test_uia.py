@@ -1679,13 +1679,31 @@ def test_combo_keyboard_focus_requires_target_identity_or_edit_child(monkeypatch
     })
     assert not server_uia._combo_has_keyboard_focus(combo)
 
+    # An open popup takes focus into its own top-level list window. It counts only when it is the
+    # popup that lists the wanted option; another combo's popup (a language list) must not.
+    popup_item = type("Item", (), {"top_level_parent": lambda _self: type("Popup", (), {"handle": 41})()})()
+    monkeypatch.setattr(
+        server_uia, "_owned_option_popup_item",
+        lambda _control, wanted, windows=None: popup_item if wanted == "Never" else None,
+    )
+    monkeypatch.setattr("grounder_tool.server.uia_focus.focused_uia_readback", lambda: {
+        "_runtime_id": (5, 5, 5), "role": "listitem", "name": "Ask", "_top_handle": 41,
+    })
+    assert server_uia._combo_has_keyboard_focus(combo, "Never")
+    assert not server_uia._combo_has_keyboard_focus(combo, "Deutsch")
+    assert not server_uia._combo_has_keyboard_focus(combo)
+    monkeypatch.setattr("grounder_tool.server.uia_focus.focused_uia_readback", lambda: {
+        "_runtime_id": (6, 6, 6), "role": "listitem", "name": "Auto", "_top_handle": 77,
+    })
+    assert not server_uia._combo_has_keyboard_focus(combo, "Never")
+
 
 def test_combo_focus_mismatch_uses_pointer_popup_and_sends_no_keys(monkeypatch):
     import grounder_tool.server.uia as server_uia
 
     monkeypatch.setattr(server_uia, "foreground_window_handle", lambda: 1)
     monkeypatch.setattr(server_uia, "activate_uia_window", lambda _window: True)
-    monkeypatch.setattr(server_uia, "_combo_has_keyboard_focus", lambda _control: False)
+    monkeypatch.setattr(server_uia, "_combo_has_keyboard_focus", lambda _control, _wanted=None: False)
     log = []
 
     class PointerCombo(FakeQtCombo):
@@ -1717,7 +1735,7 @@ def test_combo_focus_mismatch_uses_pointer_popup_and_sends_no_keys(monkeypatch):
 def test_uia_qt_combobox_keyboard_first_is_retained_and_verified(monkeypatch):
     monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
     monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
-    monkeypatch.setattr("grounder_tool.server.uia._combo_has_keyboard_focus", lambda _control: True)
+    monkeypatch.setattr("grounder_tool.server.uia._combo_has_keyboard_focus", lambda _control, _wanted=None: True)
     from grounder_tool.server.uia import perform_uia_action
 
     log = []
@@ -1735,7 +1753,7 @@ def test_uia_qt_combobox_keyboard_first_is_retained_and_verified(monkeypatch):
 def test_uia_qt_combobox_keyboard_first_walks_up_and_verifies(monkeypatch):
     monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
     monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
-    monkeypatch.setattr("grounder_tool.server.uia._combo_has_keyboard_focus", lambda _control: True)
+    monkeypatch.setattr("grounder_tool.server.uia._combo_has_keyboard_focus", lambda _control, _wanted=None: True)
     from grounder_tool.server.uia import perform_uia_action
 
     log = []
@@ -1750,7 +1768,7 @@ def test_uia_qt_combobox_keyboard_first_walks_up_and_verifies(monkeypatch):
 def test_uia_qt_keyboard_first_detects_popup_and_commits_with_enter(monkeypatch):
     monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
     monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
-    monkeypatch.setattr("grounder_tool.server.uia._combo_has_keyboard_focus", lambda _control: True)
+    monkeypatch.setattr("grounder_tool.server.uia._combo_has_keyboard_focus", lambda _control, _wanted=None: True)
     monkeypatch.setattr("grounder_tool.server.uia._owned_option_popup", lambda _control, _wanted: True)
     from grounder_tool.server.uia import perform_uia_action
 
@@ -1844,7 +1862,7 @@ def test_uia_qt_combobox_fails_when_readback_does_not_match(monkeypatch):
 
     monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
     monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
-    monkeypatch.setattr("grounder_tool.server.uia._combo_has_keyboard_focus", lambda _control: True)
+    monkeypatch.setattr("grounder_tool.server.uia._combo_has_keyboard_focus", lambda _control, _wanted=None: True)
 
     class StuckCombo(FakeQtCombo):
         def type_keys(self, keys, *args, **kwargs):
@@ -1860,7 +1878,7 @@ def test_uia_combobox_unreadable_value_is_never_reported_committed(monkeypatch):
 
     monkeypatch.setattr("grounder_tool.server.uia.foreground_window_handle", lambda: 1)
     monkeypatch.setattr("grounder_tool.server.uia.activate_uia_window", lambda window: True)
-    monkeypatch.setattr("grounder_tool.server.uia._combo_has_keyboard_focus", lambda _control: True)
+    monkeypatch.setattr("grounder_tool.server.uia._combo_has_keyboard_focus", lambda _control, _wanted=None: True)
 
     class BlankValue:
         CurrentValue = ""
@@ -1893,7 +1911,7 @@ def test_uia_combobox_unreadable_value_is_never_reported_committed(monkeypatch):
 
 def test_uia_combo_expand_failure_uses_alt_down(monkeypatch):
     from grounder_tool.server.uia import perform_uia_action
-    monkeypatch.setattr("grounder_tool.server.uia._combo_has_keyboard_focus", lambda _control: True)
+    monkeypatch.setattr("grounder_tool.server.uia._combo_has_keyboard_focus", lambda _control, _wanted=None: True)
 
     class BrokenExpand:
         def Expand(self):

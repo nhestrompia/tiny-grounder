@@ -577,8 +577,13 @@ def _uia_runtime_id(control: Any) -> tuple[int, ...] | None:
         return None
 
 
-def _combo_has_keyboard_focus(control: Any) -> bool:
-    """Fail closed unless system focus identifies this combo or its in-place edit child."""
+def _combo_has_keyboard_focus(control: Any, wanted: str | None = None) -> bool:
+    """Fail closed unless system focus identifies this combo, its in-place edit child, or its open popup.
+
+    An open Qt popup takes keyboard focus into its own top-level list window. That window counts only
+    when it is owned by the combo's process and lists the wanted option, so another combo's popup
+    (for example a language list) never receives the keys.
+    """
     try:
         from grounder_tool.server.uia_focus import focused_uia_readback
 
@@ -587,6 +592,15 @@ def _combo_has_keyboard_focus(control: Any) -> bool:
         return False
     if not isinstance(focused, dict):
         return False
+    if wanted and focused.get("_top_handle"):
+        item = _owned_option_popup_item(control, wanted)
+        if item is not None:
+            try:
+                popup_handle = int(getattr(item.top_level_parent(), "handle", 0) or 0)
+            except Exception:
+                popup_handle = 0
+            if popup_handle and focused.get("_top_handle") == popup_handle:
+                return True
     target_runtime_id = _uia_runtime_id(control)
     if target_runtime_id is not None and focused.get("_runtime_id") == target_runtime_id:
         return True
@@ -2549,12 +2563,12 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                 pass
             time.sleep(0.1)
 
-            if not _combo_has_keyboard_focus(control):
+            if not _combo_has_keyboard_focus(control, wanted):
                 _kbd_diag.append("focus-mismatch")
                 return None
 
             def _arrow(vk_token: str) -> None:
-                if not _combo_has_keyboard_focus(control):
+                if not _combo_has_keyboard_focus(control, wanted):
                     _kbd_diag.append("focus-mismatch")
                     raise RuntimeError("combo keyboard focus changed")
                 _send_key_sequence(control, vk_token, vk_packet=False)
@@ -2605,7 +2619,7 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                         # A style that opens instead of cycling: the highlight followed the arrows,
                         # ENTER is the commit. Safe only because the popup is confirmed open — in a
                         # preferences dialog a collapsed-combo ENTER would hit the default button.
-                        if not _combo_has_keyboard_focus(control):
+                        if not _combo_has_keyboard_focus(control, wanted):
                             _kbd_diag.append("focus-mismatch")
                             return None
                         _send_key_sequence(control, "{ENTER}", vk_packet=False)
@@ -2659,7 +2673,7 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                 control.set_focus()
             except Exception:
                 pass
-            if _combo_has_keyboard_focus(control):
+            if _combo_has_keyboard_focus(control, wanted):
                 _send_key_sequence(control, "%{DOWN}", vk_packet=False)
             else:
                 outcome = _pointer_option_commit()
@@ -2738,7 +2752,7 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                 break
             time.sleep(0.06)
         if committed.strip().casefold() != wanted.strip().casefold() and _combo_still_open():
-            if _combo_has_keyboard_focus(control):
+            if _combo_has_keyboard_focus(control, wanted):
                 try:
                     _send_key_sequence(control, "{ENTER}", vk_packet=False)
                     sent_enter = True
@@ -2785,7 +2799,7 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                     # ESC while a popup is open closes only the popup; without that proof it lands on
                     # the hosting dialog as Cancel — the measured VLC preferences-dismissal churn —
                     # so the keypress is withheld whenever the popup state is unverifiable.
-                    if _combo_has_keyboard_focus(control):
+                    if _combo_has_keyboard_focus(control, wanted):
                         _send_key_sequence(control, "{ESC}", vk_packet=False)
                         time.sleep(0.1)
                 try:
@@ -2794,9 +2808,9 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                     pass
                 delta = labels.index(wanted_cf) - labels.index(committed_cf)
                 chord = "{DOWN}" if delta > 0 else "{UP}"
-                if _combo_has_keyboard_focus(control):
+                if _combo_has_keyboard_focus(control, wanted):
                     for _ in range(min(abs(delta), 40)):
-                        if not _combo_has_keyboard_focus(control):
+                        if not _combo_has_keyboard_focus(control, wanted):
                             break
                         _send_key_sequence(control, chord, vk_packet=False)
                         time.sleep(0.05)
