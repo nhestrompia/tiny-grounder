@@ -610,7 +610,15 @@ class SnapshotOperationsMixin:
             if status in {"partial", "pending"} and arguments.get("sort"):
                 return {"tool": "read_rows", "arguments": arguments}
         if status == "ambiguous":
-            return {"tool": "open", "arguments": {"destination": {"path": [destination.final], "kind": destination.kind}, "note": "choose a candidate ref/parent before retrying"}}
+            if state.adapter == "uia":
+                return {"tool": "find", "arguments": {"surface": state.id, "subgoal": destination.final}}
+            return {
+                "tool": "open",
+                "arguments": {
+                    "destination": {"path": [destination.final], "kind": destination.kind},
+                    "note": "choose a candidate ref/parent before retrying",
+                },
+            }
         if status in {"partial", "pending"}:
             return {"tool": "snapshot", "arguments": {"surface": state.id}}
         if status == "unsupported" and state.adapter != "web" and len(destination.path) > 1:

@@ -1,7 +1,7 @@
 import sys
 import types
 
-from grounder_tool.server.uia_focus import focused_uia_control
+from grounder_tool.server.uia_focus import _BoundedFocusReader, _read_focused_uia_control
 
 
 def _install_focus_modules(monkeypatch, element, desktop_type):
@@ -27,7 +27,7 @@ def _install_focus_modules(monkeypatch, element, desktop_type):
         monkeypatch.setitem(sys.modules, name, module)
 
 
-def test_focused_uia_control_wraps_iuiautomation_focused_element(monkeypatch):
+def test_focused_uia_readback_uses_iuiautomation_without_desktop_get_focus(monkeypatch):
     class StrictDesktop:
         def __init__(self):
             pass
@@ -39,11 +39,11 @@ def test_focused_uia_control_wraps_iuiautomation_focused_element(monkeypatch):
 
     element = object()
     _install_focus_modules(monkeypatch, element, StrictDesktop)
+    monkeypatch.setattr("grounder_tool.server.uia_focus._describe_focused_control", lambda _wrapper: {"role": "edit", "name": "Text", "value": "abc"})
+    assert _read_focused_uia_control() == {"role": "edit", "name": "Text", "value": "abc"}
 
-    assert focused_uia_control() == ("wrapper", ("info", element))
 
-
-def test_focused_uia_control_returns_none_when_iuiautomation_has_no_focus_and_desktop_has_no_get_focus(monkeypatch):
+def test_focused_uia_readback_returns_none_when_no_focus_api_exists(monkeypatch):
     class StrictDesktop:
         def __init__(self):
             pass
@@ -55,4 +55,16 @@ def test_focused_uia_control_returns_none_when_iuiautomation_has_no_focus_and_de
 
     _install_focus_modules(monkeypatch, None, StrictDesktop)
 
-    assert focused_uia_control() is None
+    assert _read_focused_uia_control() is None
+
+
+def test_bounded_focus_reader_returns_without_waiting_for_a_stalled_provider():
+    import threading
+    import time
+
+    release = threading.Event()
+    reader = _BoundedFocusReader(lambda: (release.wait(), {"name": "late"})[1], timeout_seconds=0.02)
+    started = time.monotonic()
+    assert reader.read() is None
+    assert time.monotonic() - started < 0.1
+    release.set()

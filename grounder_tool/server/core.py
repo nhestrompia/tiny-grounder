@@ -1934,15 +1934,25 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
     @staticmethod
     def _system_keyboard_focus() -> Any | None:
-        from grounder_tool.server.uia_focus import focused_uia_control
+        from grounder_tool.server.uia_focus import focused_uia_readback
 
-        return focused_uia_control()
+        return focused_uia_readback()
 
     @staticmethod
     def _focused_control_readback(page: Page, focused_control: Any | None = None) -> dict[str, Any] | None:
         focused = focused_control if focused_control is not None else GrounderCore._system_keyboard_focus()
         if focused is None:
             return None
+        if isinstance(focused, dict):
+            result = {key: value for key, value in focused.items() if not key.startswith("_")}
+            window_title = str(focused.get("_window_title") or "")
+            if window_title and window_title.strip().casefold() != str(page.title or "").strip().casefold():
+                result["focus_window"] = window_title[:120]
+            if isinstance(result.get("value"), str):
+                from grounder_tool.server.receipts import receipt_value_text
+
+                result["value"] = receipt_value_text(result["value"], 120)
+            return result
         try:
             info = focused.element_info
         except Exception:
@@ -2016,6 +2026,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
     @staticmethod
     def _focused_type_verification(focus: dict[str, Any], typed: str) -> tuple[bool, str] | None:
+        if focus.get("focus_window"):
+            return None
         observed = str(focus.get("value") or "")
         if not typed or not observed:
             return None

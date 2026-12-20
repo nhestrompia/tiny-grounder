@@ -75,6 +75,14 @@ def test_focus_readback_marks_name_only_grid_cell_value_unavailable():
     assert readback == {"role": "dataitem", "name": "A1", "value_unavailable": True}
 
 
+def test_focus_readback_from_another_window_cannot_verify_typed_text():
+    readback = GrounderCore._focused_control_readback(page(title="Calc"), {
+        "role": "edit", "name": "Welcome", "value": "1285", "_window_title": "Welcome to LibreOffice!",
+    })
+    assert readback["focus_window"] == "Welcome to LibreOffice!"
+    assert GrounderCore._focused_type_verification(readback, "1285") is None
+
+
 def test_focus_readback_includes_bounded_value_pattern_text():
     value = "x" * 500
     focused = _focus_control("Edit", "File name:", value=value, window_title="Open")
@@ -216,6 +224,13 @@ def test_owned_edit_dialog_receipt_offers_v2_ok_button_and_done_warning():
         call = receipt["next_call"]
         assert call["tool"] in schemas
         assert set(call["arguments"]) <= set(schemas[call["tool"]]["properties"])
+        from grounder_tool.server.navigation_model import Destination
+
+        find_call = GrounderCore._open_next_call(
+            "ambiguous", state, Destination(("census-note.txt",), kind="file"), None,
+        )
+        assert find_call["tool"] in schemas
+        assert set(find_call["arguments"]) <= set(schemas[find_call["tool"]]["properties"])
     finally:
         pool.shutdown()
 
@@ -237,6 +252,29 @@ def test_pending_dialog_ignores_unowned_or_foreign_process_windows():
     dialog_page = page(Element(1, "edit", "Value", node_id="edit"), Element(2, "button", "OK", node_id="ok"))
     core._pending_dialog_edits = {}
     assert core._pending_dialog_receipt(state, {"op": "type", "text": "x"}, "edit", dialog_page) is None
+
+
+def test_ambiguous_open_offers_current_surface_find_recovery():
+    from grounder_tool.server.navigation_model import Destination
+
+    state = SurfaceState("uia-1", "uia", "desktop.window")
+    next_call = GrounderCore._open_next_call(
+        "ambiguous", state,
+        Destination(("Navigation Pane", "census-note.txt"), kind="file"), None,
+    )
+    assert next_call == {
+        "tool": "find", "arguments": {"surface": "uia-1", "subgoal": "census-note.txt"},
+    }
+    web_call = GrounderCore._open_next_call(
+        "ambiguous", SurfaceState("web-1", "web", "browser.tab"),
+        Destination(("orders",), kind="url"), None,
+    )
+    assert web_call == {
+        "tool": "open", "arguments": {
+            "destination": {"path": ["orders"], "kind": "url"},
+            "note": "choose a candidate ref/parent before retrying",
+        },
+    }
 
 
 def test_stale_revision_rebind_requires_unique_identity(monkeypatch):

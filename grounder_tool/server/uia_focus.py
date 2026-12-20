@@ -1,11 +1,62 @@
 """Small pywinauto bridge for the element that currently owns system UIA focus."""
 from __future__ import annotations
 
+import queue
+import threading
 from typing import Any
 
 
-def focused_uia_control() -> Any | None:
-    """Return a UIAWrapper for GetFocusedElement, with a guarded pywinauto fallback."""
+def _describe_focused_control(focused: Any) -> dict[str, Any] | None:
+    """Read all UIA properties before leaving the worker's COM apartment."""
+    if focused is None:
+        return None
+    try:
+        info = focused.element_info
+    except Exception:
+        info = None
+    try:
+        role = str(getattr(info, "control_type", "") or "").strip().casefold() or "unknown"
+    except Exception:
+        role = "unknown"
+    try:
+        name = str(focused.window_text() or getattr(info, "name", "") or "")
+    except Exception:
+        name = str(getattr(info, "name", "") or "")
+    value = None
+    try:
+        current = focused.iface_value.CurrentValue
+        if current is not None:
+            value = str(current)
+    except Exception:
+        pass
+    if value is None:
+        try:
+            from grounder_tool.server.uia import _text_pattern_document_range
+
+            document = _text_pattern_document_range(focused)
+            if document is not None:
+                value = str(document.GetText(512))
+        except Exception:
+            pass
+    try:
+        top = focused.top_level_parent()
+        window_title = str(top.window_text() or getattr(top.element_info, "name", "") or "")
+    except Exception:
+        window_title = ""
+    result: dict[str, Any] = {"role": role, "name": name[:72]}
+    if value is None:
+        result["value_unavailable"] = True
+    else:
+        result["value"] = value[:512]
+        if role in {"document", "grid", "cell"}:
+            result["ends_with_newline"] = value.endswith(("\n", "\r"))
+    if window_title:
+        result["_window_title"] = window_title[:120]
+    return result
+
+
+def _focused_uia_wrapper() -> Any | None:
+    """Acquire the focused wrapper on the calling thread's COM apartment."""
     try:
         from pywinauto.uia_defines import IUIA
         from pywinauto.uia_element_info import UIAElementInfo
@@ -29,4 +80,71 @@ def focused_uia_control() -> Any | None:
     except Exception:
         pass
     return None
+
+
+def _read_focused_uia_control() -> dict[str, Any] | None:
+    """Read focused properties on the worker's COM apartment."""
+    return _describe_focused_control(_focused_uia_wrapper())
+
+
+class _BoundedFocusReader:
+    """Serialize global UIA focus reads and abandon slow provider calls after a short deadline."""
+
+    def __init__(self, getter, timeout_seconds: float = 0.15) -> None:
+        self.getter = getter
+        self.timeout_seconds = timeout_seconds
+        self._requests: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=1)
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+
+    def _start(self) -> None:
+        def run() -> None:
+            try:
+                import pythoncom
+
+                pythoncom.CoInitialize()
+            except Exception:
+                try:
+                    from comtypes import CoInitialize
+
+                    CoInitialize()
+                except Exception:
+                    pass
+            while True:
+                request = self._requests.get()
+                try:
+                    request["value"] = self.getter()
+                except Exception:
+                    request["value"] = None
+                finally:
+                    request["done"].set()
+
+        with self._lock:
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=run, name="uia-focus-reader", daemon=True)
+                self._thread.start()
+
+    def read(self) -> Any | None:
+        self._start()
+        request: dict[str, Any] = {"done": threading.Event(), "value": None}
+        try:
+            self._requests.put_nowait(request)
+        except queue.Full:
+            return None
+        if not request["done"].wait(self.timeout_seconds):
+            return None
+        return request["value"]
+
+
+_FOCUS_READER = _BoundedFocusReader(_read_focused_uia_control)
+
+
+def focused_uia_readback() -> dict[str, Any] | None:
+    """Return focused UIA control, or None when a provider call exceeds the read budget."""
+    return _FOCUS_READER.read()
+
+
+def focused_uia_control() -> Any | None:
+    """Return a focused UIA wrapper for adapter dispatch on the current COM thread."""
+    return _focused_uia_wrapper()
 
