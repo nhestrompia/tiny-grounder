@@ -1915,9 +1915,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     data, state, before_page, page, spec, node, surface_closed,
                     before_meta, after_meta, opened_windows,
                 )
-                blocked_by = self._blocking_modal_hint_for_state(state)
-                if blocked_by is not None:
-                    data["blocked_by"] = blocked_by
             return data
         collections = self._relevant_collections(state, page, record_diff)
         if collections:
@@ -3014,9 +3011,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 pending_dialog = self._pending_dialog_receipt(state, typed_action, None, last_committed or state.page)
                 if pending_dialog is not None:
                     data["pending_dialog"] = pending_dialog
-            blocked_by = self._blocking_modal_hint_for_state(state)
-            if blocked_by is not None:
-                data["blocked_by"] = blocked_by
             data = compact_uia_act_receipt(data, state.id)
         return self._envelope(
             pinned_surface or "",

@@ -1630,29 +1630,3 @@ def test_uia_post_state_keeps_role_for_stateful_controls():
                 doc_size=[800, 600], elements=[Element(id=1, role="radio", text="Interface", checked=True)], collections=[])
     result = desktop_post_state(state, page)
     assert result["controls"] == [{"label": "Interface", "checked": True, "role": "radio"}]
-
-
-def test_hidden_uia_document_points_to_owned_modal_dismiss_button():
-    from grounder.records import Element, Page
-    from grounder_tool.server.snapshot_first import _blocking_modal_hint
-
-    target = SurfaceState("uia-2", "uia", "desktop.window")
-    blocker = SurfaceState("uia-1", "uia", "desktop.window")
-    blocker.page = Page(page_id="p", url=blocker.id, site="fixture", title="Welcome", viewport=[800, 600],
-                        doc_size=[800, 600], elements=[Element(id=1, role="button", text="Close", node_id="uia-close")],
-                        collections=[])
-    surfaces = [
-        {"id": "uia-2", "adapter": "uia", "pid": 33, "handle": 200},
-        {"id": "uia-1", "adapter": "uia", "pid": 33, "handle": 100, "owner_handle": 200,
-         "title": "Welcome to LibreOffice!", "active": True},
-    ]
-    hint = _blocking_modal_hint(target, surfaces, {"uia-1": blocker})
-    ref = hint["button"]["ref"]
-    assert hint == {
-        "title": "Welcome to LibreOffice!",
-        "button": {"label": "Close", "ref": ref},
-        "next_call": {"tool": "act", "arguments": {"action": {"op": "click", "ref": ref}}},
-    }
-    assert ref == "u00:000"
-    unrelated = [dict(surfaces[0]), {**surfaces[1], "owner_handle": 0, "pid": 44, "class_name": "VLC"}]
-    assert _blocking_modal_hint(target, unrelated, {"uia-1": blocker}) is None
