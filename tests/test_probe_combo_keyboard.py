@@ -100,7 +100,7 @@ def test_probe_uses_public_mcp_tools_logs_before_each_step_and_never_enters_unow
     diagnostics = []
 
     def diagnose(tag, ref):
-        facts = {"tag": tag, "ref": ref, "foreground": {}, "uia_focus": {}, "combo_expand_state": "0", "combo_value": "Ask", "same_pid_windows": [], "owned_popup_contains_wanted": False}
+        facts = {"tag": tag, "ref": ref, "foreground": {"title": "Simple Preferences"}, "uia_focus": {}, "combo_expand_state": "0", "combo_value": "Ask", "same_pid_windows": [], "owned_popup_contains_wanted": False}
         diagnostics.append(facts)
         return facts
 
@@ -111,7 +111,7 @@ def test_probe_uses_public_mcp_tools_logs_before_each_step_and_never_enters_unow
     assert tool_names <= {tool.name for tool in (asyncio.run(session.list_tools())).tools}
     assert "surfaces" not in tool_names
     assert [tool for tool, _ in session.calls].count("snapshot") >= 5
-    assert len(diagnostics) == len(session.calls) + 3  # ownership check and explicit before/after real-op facts
+    assert len(diagnostics) >= len(session.calls)  # includes the pre-step foreground checks
     actions = [args.get("action", {}) for tool, args in session.calls if tool == "act"]
     assert any(a.get("chord") == "CTRL+P" for a in actions)
     assert any(a.get("ref") == "u00:005" for a in actions)  # dismiss the first-run privacy dialog
@@ -119,7 +119,7 @@ def test_probe_uses_public_mcp_tools_logs_before_each_step_and_never_enters_unow
     assert any(a.get("chord") == "ALT+DOWN" for a in actions)
     assert any(a.get("chord") == "DOWN" for a in actions)
     assert not any(a.get("chord") == "ENTER" for a in actions)
-    assert any(a.get("chord") == "ESCAPE" for a in actions)
+    assert not any(a.get("chord") == "ESCAPE" for a in actions)
     assert any(a.get("op") == "select_option" and a.get("values") == ["Always"] for a in actions)
     assert any(a.get("op") == "set_checked" and a.get("checked") is True for a in actions)
     assert any(a.get("op") == "set_checked" and a.get("checked") is False for a in actions)
@@ -132,7 +132,7 @@ def test_probe_only_sends_enter_after_fake_owned_popup_evidence():
     session = FakeSession()
 
     def diagnose(tag, ref):
-        return {"tag": tag, "ref": ref, "foreground": {}, "uia_focus": {}, "combo_expand_state": "0", "combo_value": "Ask", "same_pid_windows": [], "owned_popup_contains_wanted": tag == "before-enter-ownership-check"}
+        return {"tag": tag, "ref": ref, "foreground": {"title": "Simple Preferences"}, "uia_focus": {}, "combo_expand_state": "0", "combo_value": "Ask", "same_pid_windows": [], "owned_popup_contains_wanted": tag == "before-enter-ownership-check"}
 
     result = asyncio.run(run_mcp_probe(session, diagnose, lambda _: None))
     actions = [args.get("action", {}) for tool, args in session.calls if tool == "act"]

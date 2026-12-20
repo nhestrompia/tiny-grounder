@@ -1725,11 +1725,50 @@ def test_combo_focus_mismatch_uses_pointer_popup_and_sends_no_keys(monkeypatch):
 
     monkeypatch.setattr(server_uia, "_mouse_click_at_point", click)
     monkeypatch.setattr(server_uia, "_owned_option_popup_item", lambda _control, _wanted: PopupItem())
+    monkeypatch.setattr(server_uia, "_owned_option_popup_details", lambda _control, _wanted: ([{"hwnd": 9, "items": [{"label": "Always", "rect": [10, 45, 110, 65]}]}], PopupItem()))
+    monkeypatch.setattr(server_uia, "_uia_foreground_info", lambda: {"hwnd": 1, "title": "Simple Preferences", "class": "Qt"})
     result = server_uia.perform_uia_action(FakeWindow(log), combo, {"op": "select_option", "ref": "combo-r", "values": ["Always"]})
     assert result["verified"] is True
     assert result["value"] == "Always"
+    assert result == {"method": "combobox pointer popup select", "value": "Always", "verified": True}
     assert clicks == [(60, 30), (60, 55)]
     assert not any(isinstance(item, tuple) and item[0] == "combo keys" for item in log)
+
+
+def test_uia_select_option_full_detail_contains_internal_keyboard_and_pointer_diagnostics(monkeypatch):
+    import grounder_tool.server.uia as server_uia
+
+    monkeypatch.setattr(server_uia, "foreground_window_handle", lambda: 1)
+    monkeypatch.setattr(server_uia, "activate_uia_window", lambda _window: True)
+    monkeypatch.setattr(server_uia, "_combo_has_keyboard_focus", lambda _control, _wanted=None: False)
+    monkeypatch.setattr(server_uia, "_uia_foreground_info", lambda: {"hwnd": 1, "title": "Simple Preferences", "class": "Qt"})
+    combo = FakeQtCombo([], ["Ask", "Always"], index=0)
+    combo.rectangle = lambda: type("Rect", (), {"left": 400, "top": 500, "right": 600, "bottom": 540})()
+    del combo.iface_expand_collapse
+    item = type("Item", (), {"rectangle": lambda _self: type("Rect", (), {"left": 500, "top": 550, "right": 620, "bottom": 575})()})()
+    monkeypatch.setattr(server_uia, "_owned_option_popup_details", lambda _control, _wanted: ([{"hwnd": 10, "items": [{"label": "Always", "rect": [500, 550, 620, 575]}]}], item))
+    clicks = []
+
+    def click(point, **_kwargs):
+        clicks.append(point)
+        if point == (560, 562):
+            combo.iface_value.CurrentValue = "Always"
+
+    monkeypatch.setattr(server_uia, "_mouse_click_at_point", click)
+    result = server_uia.perform_uia_action(FakeWindow([]), combo, {
+        "op": "select_option", "ref": "combo-r", "values": ["Always"], "_include_uia_diagnostics": True,
+    })
+    assert result["verified"] is True
+    diagnostics = result["diagnostics"]
+    assert diagnostics["keyboard"] == ["focus-mismatch"]
+    assert diagnostics["pointer"]["combo_rect"] == [400, 500, 600, 540]
+    assert diagnostics["pointer"]["combo_click_point"] == [500, 520]
+    assert diagnostics["pointer"]["foreground_before_combo_click"]["title"] == "Simple Preferences"
+    assert diagnostics["pointer"]["popup_windows"][0]["hwnd"] == 10
+    assert diagnostics["pointer"]["wanted_item_rect"] == [500, 550, 620, 575]
+    assert diagnostics["pointer"]["wanted_item_click_point"] == [560, 562]
+    assert diagnostics["pointer"]["readback"] == "Always"
+    assert clicks == [(500, 520), (560, 562)]
 
 
 def test_uia_qt_combobox_keyboard_first_is_retained_and_verified(monkeypatch):
@@ -1819,6 +1858,14 @@ def test_owned_qt_option_popup_uses_imported_desktop_and_popup_shape(monkeypatch
 
     combo = SimpleNamespace(element_info=SimpleNamespace(element=SimpleNamespace(CurrentProcessId=17)))
     popup = window(21, 17, ["Ask", "Always"])
+    popup.descendants = lambda control_type: [
+        SimpleNamespace(
+            window_text=lambda label=label: label,
+            element_info=SimpleNamespace(name=label),
+            rectangle=lambda: SimpleNamespace(left=40, top=50, right=120, bottom=75),
+        )
+        for label in ["Ask", "Always"]
+    ] if control_type == "ListItem" else []
     monkeypatch.setitem(sys.modules, "pywinauto", SimpleNamespace(Desktop=lambda backend: SimpleNamespace(windows=lambda: [popup])))
     assert _owned_option_popup(combo, "Always")
     assert not _owned_option_popup(combo, "Always", [window(22, 18, ["Always"])])
@@ -1842,6 +1889,37 @@ def test_owned_qt_option_popup_rejects_titled_main_window_before_descendant_walk
     combo = SimpleNamespace(element_info=SimpleNamespace(element=SimpleNamespace(CurrentProcessId=17)))
     assert not _owned_option_popup(combo, "Always", [main_window])
     assert calls == []
+
+
+def test_owned_option_popup_ignores_hidden_zero_origin_zero_size_and_offscreen_items(monkeypatch):
+    from types import SimpleNamespace
+    from grounder_tool.server import uia
+
+    monkeypatch.setattr(uia, "_virtual_screen_rect", lambda: (0, 0, 800, 600))
+
+    def item(label, rect):
+        return SimpleNamespace(
+            window_text=lambda: label,
+            element_info=SimpleNamespace(name=label),
+            rectangle=lambda: SimpleNamespace(left=rect[0], top=rect[1], right=rect[2], bottom=rect[3]),
+        )
+
+    def popup(items):
+        return SimpleNamespace(
+            handle=21, is_visible=lambda: True, window_text=lambda: "",
+            rectangle=lambda: SimpleNamespace(left=450, top=300, right=700, bottom=500),
+            get_style=lambda: 0, get_exstyle=lambda: 0,
+            element_info=SimpleNamespace(element=SimpleNamespace(CurrentProcessId=17)),
+            descendants=lambda control_type: items if control_type == "ListItem" else [],
+        )
+
+    combo = SimpleNamespace(element_info=SimpleNamespace(element=SimpleNamespace(CurrentProcessId=17)))
+    hidden = item("Always", (0, 0, 623, 13))
+    zero_sized = item("Always", (50, 50, 50, 60))
+    offscreen = item("Always", (900, 20, 980, 40))
+    visible = item("Always", (510, 350, 610, 375))
+    assert uia._owned_option_popup_item(combo, "Always", [popup([hidden, zero_sized, offscreen, visible])]) is visible
+    assert not uia._owned_option_popup(combo, "Always", [popup([hidden, zero_sized, offscreen])])
 
 
 def test_uia_qt_keyboard_first_ignores_foreign_process_popup(monkeypatch):

@@ -192,6 +192,8 @@ async def run_mcp_probe(
         facts = diagnose(tag, target_ref)
         observations.append({"step": tag, "facts": facts})
         emit(json.dumps({"step": tag, "uia_before": facts}, ensure_ascii=False))
+        if tool == "act":
+            arguments = {**arguments, "detail": "full"}
         result = await session.call_tool(tool, arguments)
         envelope, block = parse_mcp_result(result)
         emit(json.dumps({"step": tag, "receipt": envelope}, ensure_ascii=False))
@@ -248,8 +250,12 @@ async def run_mcp_probe(
         or str(observations[-1]["facts"].get("combo_value") or "")
     )
     result: dict[str, Any] = {"preferences_title": _surface_title(prefs), "combo": combo, "initial_value": original, "observations": observations, "attempts": []}
+    preferences_guard = {"enabled": True}
+    ref_meta: dict[str, dict[str, str]] = {ref: {"label": _label(combo), "role": str(combo.get("role") or "")}}
 
     async def refresh_value(tag: str) -> str:
+        nonlocal prefs_id
+        prefs_id = await ensure_prefs()
         current, current_block = await call("snapshot", {"surface": prefs_id}, tag, ref)
         match = _find_combo(current, current_block)
         return (
@@ -259,13 +265,40 @@ async def run_mcp_probe(
         )
 
     async def act(action: dict[str, Any], tag: str):
-        return await call("act", {"action": action}, tag, ref)
+        nonlocal prefs_id, ref
+        action = dict(action)
+        if preferences_guard["enabled"] and tag not in {"reopen-preferences", "open-preferences"}:
+            prior_ref = str(action.get("ref") or "")
+            meta = ref_meta.get(prior_ref)
+            checked_surface = await ensure_prefs()
+            if checked_surface != prefs_id:
+                prefs_id = checked_surface
+            if prior_ref and meta:
+                refreshed = await find_one(
+                    prefs_id, meta["label"],
+                    lambda row: _label(row).strip().casefold() == meta["label"].strip().casefold()
+                    and (not meta["role"] or str(row.get("role") or "").casefold() == meta["role"].casefold()),
+                )
+                if refreshed and refreshed.get("ref"):
+                    action["ref"] = str(refreshed["ref"])
+                    ref_meta[str(refreshed["ref"])] = meta
+                    if meta["role"].casefold().replace(" ", "") in {"combobox", "combo"}:
+                        ref = str(refreshed["ref"])
+            elif action.get("op") == "select_option":
+                refreshed = await find_one(prefs_id, "Continue playback", lambda row: "continue playback" in _label(row).casefold())
+                if refreshed and refreshed.get("ref"):
+                    action["ref"] = str(refreshed["ref"])
+                    ref = str(refreshed["ref"])
+        return await call("act", {"action": action}, tag, str(action.get("ref") or ref))
 
     async def find_one(surface_id: str, query: str, predicate: Callable[[dict[str, Any]], bool] | None = None):
         found, found_block = await call("find", {"text": query, "surface": surface_id, "k": 12}, "find-" + query.casefold().replace(" ", "-"))
         candidates = _all_controls(found, found_block)
         if predicate is not None:
             candidates = [row for row in candidates if predicate(row)]
+        if candidates and candidates[0].get("ref"):
+            row = candidates[0]
+            ref_meta[str(row["ref"])] = {"label": _label(row), "role": str(row.get("role") or "")}
         return candidates[0] if candidates else None
 
     async def snapshot_rows(surface_id: str, tag: str):
@@ -273,13 +306,19 @@ async def run_mcp_probe(
         return env, block, _all_controls(env, block)
 
     async def ensure_prefs():
-        env, _ = await call("snapshot", {}, "preferences-reopen-discovery")
-        surface = _snapshot_surface(env)
-        title = _row_title(surface)
-        if "preferences" not in title.casefold():
-            surface = next((r for r in _window_rows(env) if "preferences" in _row_title(r).casefold()), None)
-        if surface is None:
-            await call("act", {"action": {"op": "key", "chord": "CTRL+P"}}, "reopen-preferences")
+        surface = None
+        for attempt in range(3):
+            facts = diagnose("preferences-foreground-check", ref)
+            observations.append({"step": "preferences-foreground-check", "facts": facts})
+            emit(json.dumps({"step": "preferences-foreground-check", "uia": facts}, ensure_ascii=False))
+            if "preferences" in str(facts.get("foreground", {}).get("title") or "").casefold():
+                env, _ = await call("snapshot", {}, "preferences-reopen-discovery")
+                surface = _snapshot_surface(env)
+                if "preferences" not in _row_title(surface).casefold():
+                    surface = next((r for r in _window_rows(env) if "preferences" in _row_title(r).casefold()), None)
+                if surface is not None:
+                    break
+            await call("act", {"action": {"op": "key", "chord": "CTRL+P", "surface": main_id}}, "reopen-preferences")
             env, _ = await call("snapshot", {}, "preferences-reopen-readback")
             surface = _snapshot_surface(env)
             if "preferences" not in _row_title(surface).casefold():
@@ -289,12 +328,13 @@ async def run_mcp_probe(
         return _row_surface(surface)
 
     async def advanced_playlist(prefs_surface: str, checked: bool | None = None):
+        prefs_surface = await ensure_prefs()
         all_row = await find_one(prefs_surface, "All", lambda row: _label(row).strip().casefold() == "all")
         if all_row and all_row.get("ref"):
-            await call("act", {"action": {"op": "click", "ref": str(all_row["ref"])}}, "show-settings-all", str(all_row["ref"]))
+            await act({"op": "click", "ref": str(all_row["ref"])}, "show-settings-all")
         playlist = await find_one(prefs_surface, "Playlist", lambda row: _label(row).strip().casefold() == "playlist")
         if playlist and playlist.get("ref"):
-            await call("act", {"action": {"op": "click", "ref": str(playlist["ref"])}}, "open-playlist-settings", str(playlist["ref"]))
+            await act({"op": "click", "ref": str(playlist["ref"])}, "open-playlist-settings")
         env, block, rows = await snapshot_rows(prefs_surface, "playlist-settings-snapshot")
         box = next((row for row in rows if "playlist tree" in _label(row).casefold()), None)
         if box is None or not box.get("ref"):
@@ -303,16 +343,17 @@ async def run_mcp_probe(
             return {"found": False, "controls": rows}
         before = _checked_value(box)
         if checked is not None and before is not checked:
-            await call("act", {"action": {"op": "set_checked", "ref": str(box["ref"]), "checked": checked}}, "set-playlist-tree-" + str(checked).lower(), str(box["ref"]))
+            await act({"op": "set_checked", "ref": str(box["ref"]), "checked": checked}, "set-playlist-tree-" + str(checked).lower())
             _, _, after_rows = await snapshot_rows(prefs_surface, "playlist-settings-readback")
             match = next((row for row in after_rows if row.get("ref") == box.get("ref")), None)
             box = match or box
         return {"found": True, "ref": box.get("ref"), "label": _label(box), "before": before, "after": _checked_value(box)}
 
     async def save_preferences(prefs_surface: str, tag: str):
-        save = await find_one(prefs_surface, "Save", lambda row: _label(row).strip().casefold() == "save")
+        prefs_surface = await ensure_prefs()
+        save = await find_one(prefs_surface, "Save", lambda row: "button" in str(row.get("role") or "").casefold() and _label(row).strip().casefold() == "save")
         if save and save.get("ref"):
-            await call("act", {"action": {"op": "click", "ref": str(save["ref"])}}, tag, str(save["ref"]))
+            await act({"op": "click", "ref": str(save["ref"])}, tag)
         else:
             emit(json.dumps({"step": tag, "warning": "Save button not found; not saving"}, ensure_ascii=False))
         return save
@@ -333,6 +374,15 @@ async def run_mcp_probe(
             value = await refresh_value(tag + "-restore-readback")
         return value
 
+    # Exercise the production composite immediately after Preferences opens, before key experiments.
+    before_select = diagnose("before-real-select-option", ref)
+    observations.append({"step": "before-real-select-option", "facts": before_select})
+    emit(json.dumps({"step": "before-real-select-option", "uia_before": before_select}, ensure_ascii=False))
+    await act({"op": "select_option", "ref": ref, "values": ["Always"]}, "real-select-option-always")
+    value = await refresh_value("real-select-option-readback")
+    result["attempts"].append({"name": "act select_option Always", "value": value, "diagnostic": diagnose("after-real-select-option", ref)})
+    await restore("reset-after-real-select-option")
+
     # 1. Focus and Down, reading the combo after each dispatched operation.
     await act({"op": "focus", "ref": ref}, "focus-combo")
     await act({"op": "key", "chord": "DOWN"}, "set-focus-down")
@@ -340,12 +390,15 @@ async def run_mcp_probe(
     result["attempts"].append({"name": "set_focus+Down", "value": value})
     await restore("reset-after-down")
 
-    # 2. Alt+Down, then observe ownership before using Escape to close the popup.
+    # 2. Alt+Down, then Escape only if a visible owned popup contains the requested option.
     await act({"op": "focus", "ref": ref}, "focus-before-alt-down")
     await act({"op": "key", "chord": "ALT+DOWN"}, "alt-down")
     value = await refresh_value("alt-down-readback")
-    result["attempts"].append({"name": "Alt+Down", "value": value, "popup": observations[-1]["facts"]})
-    await act({"op": "key", "chord": "ESCAPE"}, "dismiss-alt-popup")
+    alt_popup = diagnose("after-alt-down-popup-check", ref)
+    observations.append({"step": "after-alt-down-popup-check", "facts": alt_popup})
+    result["attempts"].append({"name": "Alt+Down", "value": value, "popup": alt_popup})
+    if alt_popup.get("owned_popup_contains_wanted"):
+        await act({"op": "key", "chord": "ESCAPE"}, "dismiss-owned-alt-popup")
     await restore("reset-after-alt-down")
 
     # 3. Click, Down, then Enter only if the pre-Enter diagnostic proves an owned option popup.
@@ -359,19 +412,8 @@ async def run_mcp_probe(
     popup_owned = bool(before_enter.get("owned_popup_contains_wanted"))
     if popup_owned:
         await act({"op": "key", "chord": "ENTER"}, "click-down-enter")
-    else:
-        await act({"op": "key", "chord": "ESCAPE"}, "dismiss-unowned-popup")
     value = await refresh_value("click-sequence-readback")
     result["attempts"].append({"name": "click+Down+Enter", "value": value, "enter_sent": popup_owned})
-
-    # Exercise the production composite itself. Its underlying physical clicks are captured by
-    # the guest's sitecustomize hook and paired with the before/after UIA facts above.
-    before_select = diagnose("before-real-select-option", ref)
-    observations.append({"step": "before-real-select-option", "facts": before_select})
-    emit(json.dumps({"step": "before-real-select-option", "uia_before": before_select}, ensure_ascii=False))
-    await act({"op": "select_option", "ref": ref, "values": ["Always"]}, "real-select-option-always")
-    value = await refresh_value("real-select-option-readback")
-    result["attempts"].append({"name": "act select_option Always", "value": value, "diagnostic": diagnose("after-real-select-option", ref)})
 
     # Exercise the task's advanced settings route and Save, then measure the actual vlcrc bytes.
     playlist_original = await advanced_playlist(prefs_id)
@@ -389,7 +431,7 @@ async def run_mcp_probe(
         combo_row = _find_combo(combo_now, combo_block)
         if combo_row and combo_row.get("ref") and original:
             ref = str(combo_row["ref"])
-            await call("act", {"action": {"op": "select_option", "ref": ref, "values": [original]}}, "restore-combo-original", ref)
+            await act({"op": "select_option", "ref": ref, "values": [original]}, "restore-combo-original")
         playlist_restored = await advanced_playlist(prefs_id, playlist_original.get("before") if playlist_original.get("found") else None)
         result["playlist_tree_restored"] = playlist_restored
         await save_preferences(prefs_id, "save-restored-settings")
@@ -408,7 +450,13 @@ async def run_mcp_probe(
     try:
         prefs_id = await ensure_prefs()
         result["restored_value"] = await refresh_value("final-restore-readback")
-        await call("act", {"action": {"op": "key", "chord": "ESCAPE"}}, "close-preferences-escape")
+        final_facts = diagnose("before-close-preferences", ref)
+        if final_facts.get("foreground", {}).get("title", "").casefold().find("preferences") >= 0:
+            cancel = await find_one(prefs_id, "Cancel", lambda row: "button" in str(row.get("role") or "").casefold() and _label(row).strip().casefold() == "cancel")
+            if cancel and cancel.get("ref"):
+                await act({"op": "click", "ref": str(cancel["ref"])}, "close-preferences-cancel")
+            else:
+                result["preferences_left_open"] = True
     except Exception as exc:
         result["final_close_error"] = type(exc).__name__ + ": " + str(exc)
     result["observations"] = observations

@@ -735,6 +735,64 @@ def test_snapshot_default_budget_is_uia_only_and_explicit_budget_wins():
     ax_core.close()
 
 
+def test_act_detail_full_marks_only_uia_dispatch_for_private_diagnostics():
+    from grounder.records import Element, Page
+    from grounder_tool.server.adapter import DesktopAdapter
+
+    class FakeUIA(DesktopAdapter):
+        name = "uia"
+        capabilities = {"select_option": True}
+        capability_notes = {}
+
+        def __init__(self):
+            self.actions = []
+
+        def surfaces(self):
+            return [{"id": "uia-detail", "kind": "desktop.window", "title": "Simple Preferences", "active": True}]
+
+        def snapshot(self, surface):
+            return Page(surface, "uia://prefs", "fixture", "Simple Preferences", [800, 600], [800, 600], [
+                Element(0, "combobox", "Continue playback?", value="Ask", node_id="combo"),
+            ])
+
+        def act(self, surface, action, node_id=None):
+            self.actions.append(dict(action))
+            return {
+                "method": "fake select", "verified": True, "value": "Always",
+                **({"diagnostics": {"keyboard": []}} if action.get("_include_uia_diagnostics") else {}),
+            }
+
+        def open_target(self, kind, target, disposition="current"):
+            return "uia-detail"
+
+        def crop_bounds(self, surface, node_id):
+            return None
+
+    adapter = FakeUIA()
+    core = GrounderCore(adapter)
+    for detail, expected in (("compact", False), ("full", True)):
+        snapshot = core.snapshot("uia-detail")
+        ref = None
+        def walk(value):
+            nonlocal ref
+            if isinstance(value, dict):
+                if value.get("label") == "Continue playback?" and value.get("ref"):
+                    ref = value["ref"]
+                for child in value.values():
+                    walk(child)
+            elif isinstance(value, list):
+                for child in value:
+                    walk(child)
+        walk(snapshot)
+        assert ref, snapshot
+        out = core.act({"op": "select_option", "ref": ref, "values": ["Always"]}, detail=detail)
+        assert "error" not in out, out
+        assert adapter.actions[-1].get("_include_uia_diagnostics", False) is expected
+        assert ("diagnostics" in out["data"]) is expected
+        assert "_include_uia_diagnostics" not in json.dumps(out)
+    core.close()
+
+
 def test_uia_budget_truncation_keeps_focused_selected_and_dialog_controls():
     from grounder.records import Element, Page
     from grounder_tool.server.refs import SurfaceState

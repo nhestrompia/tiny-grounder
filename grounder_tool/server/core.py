@@ -1718,6 +1718,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         for key in ("text", "clipboard", "selected", "missing", "verified", "context", "ends_with_newline", "window_open", "window_changed", "renamed_ref", "rename_readback"):
             if outcome.get(key) is not None:
                 data[key] = outcome[key]
+        if spec.get("_include_uia_diagnostics") is True and isinstance(outcome.get("diagnostics"), dict):
+            data["diagnostics"] = outcome["diagnostics"]
         if node:
             data["target"] = {"ref": spec.get("ref"), "node_id": node, **({"re_resolved": True} if spec.get("re_resolved") else {})}
 
@@ -2281,6 +2283,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         validation, internal before/after metadata capture, and a compact settled receipt without the
         per-step diff/view the full single-action receipt carries."""
         import time as _time
+        include_uia_diagnostics = action.get("_include_uia_diagnostics") is True
         try:
             state, spec, before_page, adapter, node, resolution, used_cached = self._prepare_action(
                 surface, revision, action, strict_refs=step is not None, window_identity=window_identity,
@@ -2291,6 +2294,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             raise self._record_validation_failure(surface, revision, action, undispatched) from exc
         except AdapterError as exc:
             raise ServerError(exc.code, exc.detail, {"dispatched": False}) from exc
+        if include_uia_diagnostics and state.adapter == "uia":
+            spec["_include_uia_diagnostics"] = True
         if step is not None:
             step["before"] = before_page
             step["dispatch_started"] = True
@@ -2782,6 +2787,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
             def run_step(raw=raw, index=index, details=details, routing=routing):
                 surface_id, revision, clean = self._batch_step_route(raw, pinned_surface, index)
+                state = self.states.get(surface_id)
+                if detail == "full" and state is not None and state.adapter == "uia":
+                    clean["_include_uia_diagnostics"] = True
                 routing["surface"] = surface_id
                 if clean.get("_surface_rebound") is not None:
                     routing["_surface_rebound"] = clean.pop("_surface_rebound")

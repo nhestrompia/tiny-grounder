@@ -97,6 +97,7 @@ def diagnose(tag, target_ref):
         for window in desktop.windows():
             try:
                 if int(window.process_id()) != pid: continue
+                visible = bool(window.is_visible())
                 hwnd = int(window.element_info.handle)
                 rect = window.rectangle()
                 style = int(win32gui.GetWindowLong(hwnd, -16))
@@ -115,7 +116,7 @@ def diagnose(tag, target_ref):
                 small = rect.right - rect.left < 600 and rect.bottom - rect.top < 800
                 popup_style = bool(style & 0x80000000) or bool(exstyle & 0x00000080)
                 popup_shape = (not title or small or popup_style) and (not title or popup_style or small)
-                windows.append({"pid": pid, "hwnd": hwnd, "class": str(window.element_info.class_name or ""), "title": title, "rect": [rect.left, rect.top, rect.right, rect.bottom], "style": style, "exstyle": exstyle, "list_items": len(labels), "item_labels": labels[:30], "items": item_rows[:60], "popup_shape": popup_shape})
+                windows.append({"pid": pid, "hwnd": hwnd, "visible": visible, "class": str(window.element_info.class_name or ""), "title": title, "rect": [rect.left, rect.top, rect.right, rect.bottom], "style": style, "exstyle": exstyle, "list_items": len(labels), "item_labels": labels[:30], "items": item_rows[:60], "popup_shape": popup_shape})
             except Exception as exc:
                 windows.append({"pid": pid, "error": type(exc).__name__ + ": " + str(exc)})
     expand_state = "unavailable"
@@ -123,10 +124,33 @@ def diagnose(tag, target_ref):
         try: expand_state = str(combo.element_info.element.GetCurrentPattern(10005).CurrentExpandCollapseState)
         except Exception as exc: expand_state = "unavailable:" + type(exc).__name__
     wanted = False
+    screen_rect = None
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        left, top = int(user32.GetSystemMetrics(76)), int(user32.GetSystemMetrics(77))
+        width, height = int(user32.GetSystemMetrics(78)), int(user32.GetSystemMetrics(79))
+        if width <= 0 or height <= 0:
+            left = top = 0
+            width, height = int(user32.GetSystemMetrics(0)), int(user32.GetSystemMetrics(1))
+        screen_rect = (left, top, left + width, top + height)
+    except Exception:
+        pass
     for window in windows:
-        if not window.get("popup_shape"): continue
-        if any(str(label).strip().casefold() == "always" for label in window.get("item_labels", [])):
-            wanted = True
+        if not window.get("visible") or not window.get("popup_shape"): continue
+        for item in window.get("items", []):
+            rect = item.get("rect")
+            if not isinstance(rect, list) or len(rect) != 4:
+                continue
+            left, top, right, bottom = map(int, rect)
+            if right <= left or bottom <= top or (left == 0 and top == 0):
+                continue
+            if screen_rect is not None and (right <= screen_rect[0] or bottom <= screen_rect[1] or left >= screen_rect[2] or top >= screen_rect[3]):
+                continue
+            if str(item.get("label", "")).strip().casefold() == "always":
+                wanted = True
+                break
+        if wanted:
             break
     dpi = {}
     if fg:

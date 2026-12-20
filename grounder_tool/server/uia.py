@@ -2349,6 +2349,16 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
         if not values:
             raise AdapterError("invalid_argument", "select_option requires at least one value")
         wanted = values[0]
+        include_diagnostics = action.get("_include_uia_diagnostics") is True
+        select_diagnostics: dict[str, Any] = {}
+        keyboard_diagnostics: list[str] = []
+
+        def _with_select_diagnostics(outcome: dict[str, Any]) -> dict[str, Any]:
+            if include_diagnostics:
+                select_diagnostics["keyboard"] = list(keyboard_diagnostics)
+                outcome["diagnostics"] = select_diagnostics
+            return outcome
+
         ctype = ""
         try:
             ctype = str(control.element_info.control_type or "").casefold()
@@ -2426,7 +2436,7 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
 
         before = _combo_display()
         if before.strip().casefold() == wanted.strip().casefold():
-            return {"method": "already-set", "value": before}
+            return _with_select_diagnostics({"method": "already-set", "value": before})
 
         def _qt_combo() -> bool:
             # Qt popups live in their own QWindow-class top-levels; the process scan doubles as the
@@ -2478,18 +2488,31 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                 return False
 
         def _pointer_option_commit() -> dict[str, Any] | None:
+            pointer_diag: dict[str, Any] = {}
+            if include_diagnostics:
+                select_diagnostics["pointer"] = pointer_diag
             try:
                 rect = control.rectangle()
                 if int(rect.right) <= int(rect.left) or int(rect.bottom) <= int(rect.top):
                     return None
                 center = (int((int(rect.left) + int(rect.right)) / 2), int((int(rect.top) + int(rect.bottom)) / 2))
+                if include_diagnostics:
+                    pointer_diag["combo_rect"] = [int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)]
+                    pointer_diag["combo_click_point"] = list(center)
+                    pointer_diag["foreground_before_combo_click"] = _uia_foreground_info()
                 _mouse_click_at_point(center)
+                if include_diagnostics:
+                    pointer_diag["foreground_after_combo_click"] = _uia_foreground_info()
             except Exception:
                 return None
             item = None
             deadline = time.monotonic() + 1.5
             while time.monotonic() < deadline:
-                item = _owned_option_popup_item(control, wanted)
+                if include_diagnostics:
+                    popup_details, item = _owned_option_popup_details(control, wanted)
+                    pointer_diag["popup_windows"] = popup_details
+                else:
+                    item = _owned_option_popup_item(control, wanted)
                 if item is not None:
                     break
                 time.sleep(0.05)
@@ -2503,15 +2526,25 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                     int((int(item_rect.left) + int(item_rect.right)) / 2),
                     int((int(item_rect.top) + int(item_rect.bottom)) / 2),
                 )
+                if include_diagnostics:
+                    pointer_diag["wanted_item_rect"] = [int(item_rect.left), int(item_rect.top), int(item_rect.right), int(item_rect.bottom)]
+                    pointer_diag["wanted_item_click_point"] = list(center)
+                    pointer_diag["foreground_before_item_click"] = _uia_foreground_info()
                 _mouse_click_at_point(center)
+                if include_diagnostics:
+                    pointer_diag["foreground_after_item_click"] = _uia_foreground_info()
             except Exception:
                 return None
             deadline = time.monotonic() + 1.2
             while time.monotonic() < deadline:
                 display = _combo_display().strip()
                 if display.casefold() == wanted.strip().casefold():
-                    return {"method": "combobox pointer popup select", "value": display, "verified": True}
+                    if include_diagnostics:
+                        pointer_diag["readback"] = display
+                    return _with_select_diagnostics({"method": "combobox pointer popup select", "value": display, "verified": True})
                 time.sleep(0.06)
+            if include_diagnostics:
+                pointer_diag["readback"] = _combo_display()
             return {
                 "method": "combobox pointer popup select",
                 "value": _combo_display(),
@@ -2521,7 +2554,7 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             }
 
         _kbd_first_bailed = [False]
-        _kbd_diag: list[str] = []
+        _kbd_diag = keyboard_diagnostics
 
         def _keyboard_first_commit() -> dict[str, Any] | None:
             # Arrow-key commit on the focused collapsed combo — the sequence agents end up performing
@@ -2643,19 +2676,19 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
         if _qt_combo():
             outcome = _keyboard_first_commit()
             if outcome is not None:
-                return {**outcome, "verified": True}
+                return _with_select_diagnostics({**outcome, "verified": True})
             _kbd_first_bailed[0] = True
             if "focus-mismatch" in _kbd_diag:
                 outcome = _pointer_option_commit()
                 if outcome is not None:
                     return outcome
-                return {
+                return _with_select_diagnostics({
                     "method": "combobox pointer popup select",
                     "value": _combo_display(),
                     "verified": False,
                     "verification": "system focus was not on the combo and pointer popup selection did not verify",
                     "next_call": {"tool": "act", "arguments": {"action": {"op": "read_text", "ref": action.get("ref")}}},
-                }
+                })
 
         # Expand and select the actual popup item first. Keyboard navigation is reserved for
         # fallback after the provider selection has been attempted and read back.
@@ -2679,12 +2712,12 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                 outcome = _pointer_option_commit()
                 if outcome is not None:
                     return outcome
-                return {
+                return _with_select_diagnostics({
                     "method": "combobox pointer popup select",
                     "verified": False,
                     "verification": "system focus was not on the combo and pointer popup selection did not verify",
                     "next_call": {"tool": "act", "arguments": {"action": {"op": "read_text", "ref": action.get("ref")}}},
-                }
+                })
         item = None
         deadline = time.monotonic() + 1.5
         while time.monotonic() < deadline:
@@ -2708,7 +2741,13 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             except Exception:
                 pass
             evidence = f"; scan saw {len(seen_labels)} items: {seen_labels!r}" if seen_labels else "; scan saw no list items in the combo or any same-process popup window"
-            raise AdapterError("not_found", f"combobox option {wanted!r} did not appear in the open dropdown{evidence}")
+            message = f"combobox option {wanted!r} did not appear in the open dropdown{evidence}"
+            if include_diagnostics:
+                select_diagnostics["keyboard"] = list(keyboard_diagnostics)
+                popup_details, _ = _owned_option_popup_details(control, wanted)
+                select_diagnostics["popup_windows"] = popup_details
+                message += "; diagnostics=" + json.dumps(select_diagnostics, ensure_ascii=False, default=str)
+            raise AdapterError("not_found", message)
         # Click the item directly at its own frame: activating the owning window first would dismiss
         # the dropdown before input lands (the Qt commit failure measured on VLC).
         # SelectionItem.Select() before coordinate clicking: the pattern is what agents use
@@ -2767,16 +2806,16 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
         outcome = {"method": "combobox option select" + ("+enter" if sent_enter else "")}
         if committed.strip().casefold() == wanted.strip().casefold():
             outcome.update(value=committed, verified=True)
-            return outcome
+            return _with_select_diagnostics(outcome)
         if not committed:
-            return {
+            return _with_select_diagnostics({
                 **outcome, "verified": False,
                 "verification": "combo value is unreadable; selection is not confirmed committed",
                 "next_call": {
                     "tool": "act",
                     "arguments": {"action": {"op": "read_text", "ref": action.get("ref")}},
                 },
-            }
+            })
         # A changed or selected popup item is not proof the combo committed. Only the combo's
         # own value readback can report success.
         # Qt combos frequently reject synthetic clicks and pattern commits alike, while plain
@@ -2819,7 +2858,7 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                     committed = _combo_display()
                     if committed.strip().casefold() == wanted.strip().casefold():
                         outcome = {"method": "combobox keyboard select", "value": committed, "verified": True}
-                        return outcome
+                        return _with_select_diagnostics(outcome)
                     time.sleep(0.06)
         except Exception:
             pass
@@ -2827,19 +2866,25 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
         # honest-degradation branches above ran before it. Re-apply them so the receipt never reports
         # a phantom empty value as a hard failure.
         if committed.strip().casefold() == wanted.strip().casefold():
-            return {"method": "combobox keyboard select", "value": committed, "verified": True}
+            return _with_select_diagnostics({"method": "combobox keyboard select", "value": committed, "verified": True})
         if not committed:
-            return {
+            return _with_select_diagnostics({
                 "method": "combobox keyboard select", "verified": False,
                 "verification": "combo value is unreadable after selection",
                 "next_call": {
                     "tool": "act",
                     "arguments": {"action": {"op": "read_text", "ref": action.get("ref")}},
                 },
-            }
+            })
         diag = ";".join(_kbd_diag) if _kbd_first_bailed[0] else "not used"
+        detail = f"combobox readback is {committed!r}; requested {wanted!r}; keyboard-first={diag}"
+        if include_diagnostics:
+            select_diagnostics["keyboard"] = list(keyboard_diagnostics)
+            popup_details, _ = _owned_option_popup_details(control, wanted)
+            select_diagnostics["popup_windows"] = popup_details
+            detail += "; diagnostics=" + json.dumps(select_diagnostics, ensure_ascii=False, default=str)
         raise AdapterError(
-            "action_failed", f"combobox readback is {committed!r}; requested {wanted!r}; keyboard-first={diag}",
+            "action_failed", detail,
         )
 
     if op == "menu":
@@ -3410,13 +3455,109 @@ def _owned_option_popup_item(control: Any, wanted: str, windows: list[Any] | Non
                     continue
                 for item in candidate.descendants(control_type="ListItem"):
                     label = " ".join(str(item.window_text() or getattr(item.element_info, "name", "")).split()).casefold()
-                    if label == wanted_label:
+                    if label == wanted_label and _uia_item_screen_rect(item) is not None:
                         return item
             except Exception:
                 continue
     except Exception:
         return None
     return None
+
+
+def _virtual_screen_rect() -> tuple[int, int, int, int] | None:
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        left, top = int(user32.GetSystemMetrics(76)), int(user32.GetSystemMetrics(77))
+        width, height = int(user32.GetSystemMetrics(78)), int(user32.GetSystemMetrics(79))
+        if width <= 0 or height <= 0:
+            left = top = 0
+            width, height = int(user32.GetSystemMetrics(0)), int(user32.GetSystemMetrics(1))
+        return left, top, left + width, top + height
+    except Exception:
+        return None
+
+
+def _uia_item_screen_rect(item: Any, screen_rect: tuple[int, int, int, int] | None = None) -> list[int] | None:
+    """Return a real on-screen ListItem rect; Qt's hidden cached list reports (0,0,...)."""
+    try:
+        rect = item.rectangle()
+        left, top, right, bottom = map(int, (rect.left, rect.top, rect.right, rect.bottom))
+    except Exception:
+        return None
+    if right <= left or bottom <= top or (left == 0 and top == 0):
+        return None
+    bounds = screen_rect if screen_rect is not None else _virtual_screen_rect()
+    if bounds is not None:
+        screen_left, screen_top, screen_right, screen_bottom = bounds
+        if right <= screen_left or bottom <= screen_top or left >= screen_right or top >= screen_bottom:
+            return None
+    return [left, top, right, bottom]
+
+
+def _owned_option_popup_details(control: Any, wanted: str, windows: list[Any] | None = None) -> tuple[list[dict[str, Any]], Any | None]:
+    """Describe visible same-process popup candidates and return the on-screen wanted item."""
+    try:
+        process_id = int(control.element_info.element.CurrentProcessId)
+        if not process_id:
+            return [], None
+        if windows is None:
+            from pywinauto import Desktop
+
+            windows = Desktop(backend="uia").windows()
+        combo_hwnd = _window_handle(getattr(control, "top_level_parent", lambda: None)())
+        wanted_label = " ".join(str(wanted).split()).casefold()
+        popups: list[dict[str, Any]] = []
+        wanted_item = None
+        for candidate in windows:
+            try:
+                if not candidate.is_visible():
+                    continue
+                hwnd = _window_handle(candidate)
+                if hwnd is None or hwnd == combo_hwnd:
+                    continue
+                if int(candidate.element_info.element.CurrentProcessId) != process_id or not _is_popup_shaped_window(candidate):
+                    continue
+                try:
+                    window_rect = _uia_item_screen_rect(candidate)
+                except Exception:
+                    window_rect = None
+                items: list[dict[str, Any]] = []
+                for item in candidate.descendants(control_type="ListItem"):
+                    item_rect = _uia_item_screen_rect(item)
+                    if item_rect is None:
+                        continue
+                    label = " ".join(str(item.window_text() or getattr(item.element_info, "name", "")).split())
+                    items.append({"label": label, "rect": item_rect})
+                    if label.casefold() == wanted_label and wanted_item is None:
+                        wanted_item = item
+                popups.append({
+                    "hwnd": hwnd,
+                    "class": str(getattr(candidate, "class_name", lambda: "")() or ""),
+                    "title": str(candidate.window_text() or ""),
+                    "rect": window_rect,
+                    "items": items,
+                })
+            except Exception:
+                continue
+        return popups, wanted_item
+    except Exception:
+        return [], None
+
+
+def _uia_foreground_info() -> dict[str, Any]:
+    try:
+        import win32gui
+
+        hwnd = int(win32gui.GetForegroundWindow() or 0)
+        if not hwnd:
+            return {"hwnd": 0, "title": "", "class": ""}
+        return {"hwnd": hwnd, "title": str(win32gui.GetWindowText(hwnd) or ""), "class": str(win32gui.GetClassName(hwnd) or "")}
+    except Exception as exc:
+        return {"error": type(exc).__name__}
 
 
 def _owned_option_popup(control: Any, wanted: str, windows: list[Any] | None = None) -> bool:

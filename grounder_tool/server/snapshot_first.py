@@ -1133,6 +1133,7 @@ class SnapshotOperationsMixin:
                 out["error"] = compact_desktop_error(out["error"], uia=state is not None and state.adapter == "uia")
             return out
         normalized = dict(clean)
+        normalized.pop("_include_uia_diagnostics", None)
         target = out["data"].get("target") if isinstance(out["data"].get("target"), dict) else {}
         if target.get("re_resolved") and target.get("ref"):
             normalized["ref"] = target["ref"]
@@ -1229,6 +1230,9 @@ class SnapshotOperationsMixin:
                     return sibling
             effective_action, action_notes = self._effective_action(action)
             clean, surface_id, revision = self._action_target(effective_action)
+            state = self.states.get(surface_id)
+            if detail == "full" and state is not None and state.adapter == "uia":
+                clean["_include_uia_diagnostics"] = True
             windows_before = self.current_window_ids()
             out = self._act_target(surface_id, revision, clean)
             finished = self._finish_act_receipt(out, clean, action_notes, detail)
