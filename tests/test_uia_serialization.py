@@ -336,7 +336,7 @@ def test_web_and_macos_advertised_text_and_receipts_remain_unchanged():
     assert default_operations_description() in WINDOWS_DESKTOP_ACTION_DESCRIPTION
     assert "ocr reads visible text as lines with click-ready centers, far cheaper than screenshot guessing loops" in WINDOWS_DESKTOP_INSTRUCTIONS
     assert "new_folder(name) creates and names a folder in one op" in WINDOWS_DESKTOP_ACTION_DESCRIPTION
-    assert "Act result line is the verified outcome; snapshot or screenshot again only if it says not applied or unverified." in WINDOWS_DESKTOP_ACTION_DESCRIPTION
+    assert "The result line is the verified outcome; re-read only if it says not applied or unverified." in WINDOWS_DESKTOP_ACTION_DESCRIPTION
     assert 'End a batch with {"op":"snapshot"}, {"op":"find","text":"…"}, {"op":"screenshot"} or {"op":"ocr"} to read in one call.' in WINDOWS_DESKTOP_ACTION_DESCRIPTION
     assert "For UIA grids, type on the grid ref with 1-based row and column." not in WINDOWS_DESKTOP_ACTION_DESCRIPTION
 

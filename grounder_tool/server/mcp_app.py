@@ -98,13 +98,12 @@ DESKTOP_READ_ROWS_DESCRIPTION = (
     "to count. scope='traverse' reads all pages."
 )
 WINDOWS_DESKTOP_ACTION_DESCRIPTION = (
-    "Use 1-16 actions; stop on failure. "
-    "Click: {\"op\":\"click\",\"ref\":\"R\"}. "
-    "Act result line is the verified outcome; snapshot or screenshot again only if it says not applied or unverified. "
+    "One step: action={\"op\":\"click\",\"ref\":\"R\"}; batch: actions=[...] (1-16), never both; stops on failure. "
+    "The result line is the verified outcome; re-read only if it says not applied or unverified. "
     "End a batch with {\"op\":\"snapshot\"}, {\"op\":\"find\",\"text\":\"…\"}, {\"op\":\"screenshot\"} or {\"op\":\"ocr\"} to read in one call. "
     "Menus in one op: {\"op\":\"context_menu\",\"ref\":\"R\",\"path\":[\"New\",\"Key\"]} or {\"op\":\"menu\",\"path\":[\"Edit\",\"New\",\"Key\"]}; batch a ref-less type after it to name the new item. "
     "Key {\"op\":\"key\",\"chord\":\"CTRL+S\"} saves; prefer key chords over menus. "
-    "Wait: {\"op\":\"wait\",\"ms\":500} or {\"op\":\"wait\",\"text\":\"Save\"} polls for text; gone=true waits for disappearance. "
+    "Wait: {\"op\":\"wait\",\"ms\":500} or {\"op\":\"wait\",\"text\":\"Save\"} polls for text (gone=true: until gone). "
     "read_text reads editors; replace_text rewrites exact text; omit replace. "
     "type without ref types into whatever has focus (grids, canvases) — one op for the text. "
     "Batched row clicks multi-select (ctrl+click). "
