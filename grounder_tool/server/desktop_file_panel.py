@@ -194,6 +194,7 @@ _CANCEL_LABELS = {"cancel"}
 
 _WIN_SAVE_NAME_RE = re.compile(r"\b(?:as|named?)\s+(?P<name>[^\s,;\\/]+\.[A-Za-z0-9]{1,8})\b", re.IGNORECASE)
 _WIN_SUBFOLDER_RE = re.compile(r"\bfolder\s+(?P<folder>[A-Za-z0-9_.\-]+(?:\\[A-Za-z0-9_.\-]+)+)", re.IGNORECASE)
+_FILE_TYPE_EXTENSION_RE = re.compile(r"\.([A-Za-z0-9]{1,8})\b")
 
 
 def windows_goal_file_path(goal: str) -> str:
@@ -276,9 +277,50 @@ def windows_file_dialog_next_call(state: Any, page: Page, goal: str) -> dict[str
     if not ref:
         return None
     path = windows_goal_file_path(goal)
+    target_extension = _FILE_EXT_RE.search(path)
+    target_extension = target_extension.group(0).casefold() if target_extension else ""
+    type_field = next(
+        (
+            element for element in page.elements
+            if element.role == "combobox" and _canonical(element.text).startswith(("save as type", "file type", "format"))
+        ),
+        None,
+    )
+    file_type: dict[str, Any] | None = None
     actions: list[dict[str, Any]] = []
     if path:
+        if target_extension and type_field is not None:
+            current_type = str(type_field.selected_option or type_field.value or "").strip()
+            current_extensions = {"." + ext.casefold() for ext in _FILE_TYPE_EXTENSION_RE.findall(current_type)}
+            if current_type and current_extensions and target_extension not in current_extensions:
+                type_ref = ref_for_element(state, type_field)
+                option_context = _canonical(type_field.text)
+                matching_option = next(
+                    (
+                        option for option in page.elements
+                        if option.role in {"option", "listitem"}
+                        and target_extension in {"." + ext.casefold() for ext in _FILE_TYPE_EXTENSION_RE.findall(str(option.text or ""))}
+                        and (not option.context or option_context in _canonical(option.context))
+                    ),
+                    None,
+                )
+                file_type = {
+                    "ref": type_ref,
+                    "selected": current_type[:100],
+                    "requested_extension": target_extension,
+                }
+                if matching_option is not None and type_ref:
+                    file_type["matching_option"] = str(matching_option.text or "")[:100]
+                    actions.append({"op": "select_option", "ref": type_ref, "values": [str(matching_option.text or "")]})
+                else:
+                    return {
+                        "tool": "find",
+                        "arguments": {"text": target_extension[1:]},
+                        "file_type": file_type,
+                        "reason": f"Save As type {current_type!r} does not match {target_extension}; find the matching file type before saving",
+                    }
         actions = [
+            *actions,
             {"op": "replace_text", "ref": ref, "text": path, "replace": True},
             {"op": "key", "chord": "ENTER"},
         ]
@@ -289,8 +331,11 @@ def windows_file_dialog_next_call(state: Any, page: Page, goal: str) -> dict[str
             {"op": "key", "chord": "ENTER"},
         ]
         reason = "Windows file dialog: type the goal's path straight into the filename field — no tree navigation"
-    return {
+    result = {
         "tool": "act",
         "arguments": {"actions": actions},
         "reason": reason,
     }
+    if file_type is not None:
+        result["file_type"] = file_type
+    return result

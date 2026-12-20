@@ -1587,6 +1587,37 @@ def test_native_file_panel_goal_path_batch_and_selection_suppression():
     assert file_panel_next_call(page, goal) is None
 
 
+def test_windows_save_panel_next_call_selects_matching_format_before_submitting():
+    from grounder.records import Element, Page
+    from grounder_tool.server.desktop_file_panel import windows_file_dialog_next_call
+    from grounder_tool.server.refs import SurfaceState, commit_page
+
+    goal = r"Save the image as C:\tg-scratch\winapps-state\canvas-export.png."
+    page = Page(
+        "p", "uia://Save as", "windows", "Save as", [880, 600], [880, 600],
+        [
+            Element(0, "textbox", "File name:", node_id="filename", value="Untitled.paint"),
+            Element(1, "combobox", "Save as type:", node_id="file-type", value="Paint image (*.paint)"),
+            Element(2, "option", "PNG image (*.png)", context="Save as type:", node_id="png"),
+            Element(3, "button", "Save", node_id="save"),
+            Element(4, "button", "Cancel", node_id="cancel"),
+        ],
+    )
+    state = SurfaceState("uia-save", adapter="uia", kind="desktop.window")
+    commit_page(state, page)
+
+    result = windows_file_dialog_next_call(state, page, goal)
+    assert result is not None
+    type_ref = result["file_type"]["ref"]
+    assert result["file_type"]["selected"] == "Paint image (*.paint)"
+    assert result["file_type"]["requested_extension"] == ".png"
+    assert result["arguments"]["actions"] == [
+        {"op": "select_option", "ref": type_ref, "values": ["PNG image (*.png)"]},
+        {"op": "replace_text", "ref": result["arguments"]["actions"][1]["ref"], "text": r"C:\tg-scratch\winapps-state\canvas-export.png", "replace": True},
+        {"op": "key", "chord": "ENTER"},
+    ]
+
+
 def test_save_panel_document_folder_derivation():
     from grounder.records import Cell, Collection, Element, Page, Row
     from grounder_tool.server.desktop_file_panel import file_panel_next_call, save_panel_document_folder
@@ -1699,6 +1730,46 @@ def test_desktop_file_panel_receipt_overrides_unactionable_row_readback():
     )
     assert out["next_call"]["actions"][0] == {"op": "key", "chord": "CMD+SHIFT+G"}
     assert out["next_call"]["actions"][1]["text"] == "~/bench-scratch/macapps/vlc-open-pause/incoming/copper-signal.wav"
+
+
+def test_new_modal_window_receipt_includes_ranked_actionable_controls():
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import SurfaceState, commit_page
+
+    parent = SurfaceState("uia-parent", adapter="uia", kind="desktop.window")
+    dialog_page = Page(
+        "dialog", "uia://Edit String", "windows", "Edit String", [420, 260], [420, 260],
+        [
+            Element(0, "button", "Close", node_id="close", chrome=True),
+            Element(1, "textbox", "Value data:", node_id="data", value="", focused=True),
+            Element(2, "button", "Cancel", node_id="cancel"),
+            Element(3, "button", "OK", node_id="ok"),
+        ],
+    )
+    dialog = SurfaceState("uia-dialog", adapter="uia", kind="desktop.window")
+    commit_page(dialog, dialog_page)
+    adapter = SimpleNamespace(
+        _surfaces={
+            "uia-parent": {"app": "regedit.exe", "handle": 101},
+            "uia-dialog": {"app": "regedit.exe", "owner_handle": 101},
+        },
+        extract=lambda _sid: dialog_page,
+    )
+    core = object.__new__(GrounderCore)
+    core.states = {"uia-parent": parent, "uia-dialog": dialog}
+    core.adapters = {"uia": adapter}
+    core._sync_surfaces = lambda: [{
+        "id": "uia-dialog", "title": "Edit String", "app": "regedit.exe", "owner_handle": 101,
+        "rect": [10, 10, 430, 270], "class_name": "#32770",
+    }]
+
+    opened = core.windows_opened_since({"uia-parent"}, parent_surface="uia-parent")
+    assert len(opened) == 1
+    assert [button["label"] for button in opened[0]["buttons"]] == ["OK", "Cancel", "Close"]
+    assert [control["label"] for control in opened[0]["controls"]] == ["OK", "Value data:", "Cancel", "Close"]
+    assert opened[0]["controls"][1]["role"] == "textbox"
+    assert "value" not in opened[0]["controls"][1]
+    assert all(control["ref"] for control in opened[0]["controls"])
 
 
 def test_desktop_open_receipt_lists_other_running_apps():

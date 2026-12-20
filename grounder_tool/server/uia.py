@@ -813,22 +813,59 @@ def _perform_uia_context_menu(window: Any, control: Any, path: list[Any]) -> dic
     """
     parts = [str(part) for part in path if str(part).strip()]
     center = _control_center(control)
-    if center is None:
-        raise AdapterError("invalid_bounds", "the context-menu target did not produce a visible frame")
-    try:
-        from pywinauto import mouse
+    owners: list[Any] = []
+    open_method = "right-click"
 
-        mouse.right_click(coords=center)
+    def keyboard_context_menu() -> bool:
+        try:
+            control.set_focus()
+            handle = _window_handle(window)
+            if handle is None or foreground_window_handle() != handle:
+                activate_uia_window(window)
+            if handle is None or foreground_window_handle() != handle:
+                return False
+            focused = _focused_uia_control()
+            if focused is None or not (_same_uia_control(focused, control) or _uia_is_descendant(focused, control)):
+                return False
+            _send_key_sequence(control, uia_key_sequence("SHIFT+F10"), vk_packet=False)
+            owners[:] = _menu_owner_windows(window)
+            deadline = time.monotonic() + 1.2
+            while time.monotonic() < deadline:
+                if any(_menu_items(owner) for owner in owners):
+                    return True
+                time.sleep(0.05)
+        except Exception:
+            return False
+        return False
+
+    if center is None:
+        if not keyboard_context_menu():
+            raise AdapterError("invalid_bounds", "the context-menu target has no visible frame and keyboard focus could not open its menu")
+        menu_seen = True
+        open_method = "keyboard"
+    else:
+        menu_seen = False
+    try:
+        if center is not None:
+            from pywinauto import mouse
+
+            mouse.right_click(coords=center)
     except Exception as exc:
-        raise AdapterError("action_failed", str(exc)) from exc
-    owners = _menu_owner_windows(window)
-    deadline = time.monotonic() + 2.0
-    menu_seen = False
-    while time.monotonic() < deadline:
-        if any(_menu_items(owner) for owner in owners):
+        if not keyboard_context_menu():
+            raise AdapterError("action_failed", str(exc)) from exc
+        menu_seen = True
+        open_method = "keyboard"
+    if center is not None and not menu_seen:
+        owners = _menu_owner_windows(window)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if any(_menu_items(owner) for owner in owners):
+                menu_seen = True
+                break
+            time.sleep(0.1)
+        if not menu_seen and keyboard_context_menu():
             menu_seen = True
-            break
-        time.sleep(0.1)
+            open_method = "keyboard"
     if not menu_seen:
         raise AdapterError("not_actionable", "right-click did not open a context menu")
     if not parts:
@@ -846,7 +883,7 @@ def _perform_uia_context_menu(window: Any, control: Any, path: list[Any]) -> dic
         # The menu stays open on purpose: extraction grafts open popup trees into the snapshot, so
         # the items arrive as ordinary clickable refs in the post-state — no second right-click, no
         # path guessing. Windows dismisses the menu itself if the agent clicks elsewhere instead.
-        return {"method": "right-click context menu open", "menu_items": items[:24],
+        return {"method": open_method + " context menu open", "menu_items": items[:24],
                 "note": "the menu is open and its items carry refs in the post-state; click one by ref or act elsewhere to dismiss",
                 "structure_mutating": False}
     traversed: list[str] = []
@@ -865,7 +902,7 @@ def _perform_uia_context_menu(window: Any, control: Any, path: list[Any]) -> dic
                 raise AdapterError("not_found", f"context-menu item {part!r} was not found after {'->'.join(traversed)!r}")
             if depth == len(parts) - 1:
                 outcome = _activate_leaf_menu_item(window, item)
-                return {"method": "right-click context menu " + outcome["method"]}
+                return {"method": open_method + " context menu " + outcome["method"]}
             try:
                 _open_menu_item(item)
             except Exception as exc:
@@ -2249,6 +2286,27 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
                         input_first = {**input_first, "popup_commit": "enter"}
                 except Exception:
                     pass
+            if row_like and not additive:
+                selected = _selected_state(control)
+                if selected is False:
+                    # A click can leave keyboard focus on a sibling pane without selecting the
+                    # row (Registry Editor's value list showed this repeatedly). Use the provider
+                    # pattern only after the cheaper real click failed its own selected-state readback.
+                    try:
+                        iface = _pattern(control, "iface_selection_item")
+                        outcome = _guarded_provider_call(window, control, "SelectionItem.Select", iface.Select)
+                        selected = _selected_state(control)
+                        if selected is True:
+                            return {**outcome, "selected": True, "verified": True, "method": "SelectionItem.Select verified"}
+                    except AdapterError:
+                        pass
+                return {
+                    **input_first,
+                    "method": input_first["method"] + " select",
+                    "selected": selected,
+                    "verified": selected is True,
+                    **({"verification": "the row did not read back selected after click and SelectionItem.Select"} if selected is False else {}),
+                }
             return _with_combo_verification({**input_first, "method": input_first["method"] + (" additive select" if additive else " select"), "structure_mutating": not row_like})
         try:
             iface = _pattern(control, "iface_selection_item")

@@ -1129,6 +1129,66 @@ def test_uia_context_menu_without_menu_is_not_actionable(monkeypatch):
         assert "not_actionable" in str(exc) or getattr(exc, "code", "") == "not_actionable"
 
 
+def test_uia_context_menu_uses_focused_keyboard_target_without_bounds(monkeypatch):
+    from grounder_tool.server import uia
+
+    log = []
+    calls = []
+    window = FakeWindow(log)
+    control = FakeControl(log)
+    monkeypatch.setattr(uia, "_control_center", lambda _control: None)
+    monkeypatch.setattr(uia, "foreground_window_handle", lambda: window.handle)
+    monkeypatch.setattr(uia, "_focused_uia_control", lambda: control)
+    monkeypatch.setattr(uia, "_same_uia_control", lambda left, right: left is right)
+    monkeypatch.setattr(uia, "_menu_owner_windows", lambda _window: [window])
+
+    def send_key(target, sequence, **kwargs):
+        calls.append((target, sequence, kwargs))
+        window.menu_items = [FakeMenuItem(log, "Modify")]
+
+    monkeypatch.setattr(uia, "_send_key_sequence", send_key)
+    result = uia.perform_uia_action(window, control, {"op": "context_menu", "path": ["Modify"]})
+
+    assert result["method"].startswith("keyboard context menu")
+    assert calls == [(control, "+{F10}", {"vk_packet": False})]
+    assert "control focus" in log
+    assert "Invoke" in log
+
+
+def test_uia_select_row_verifies_and_repairs_failed_click_selection(monkeypatch):
+    from types import SimpleNamespace
+    from grounder_tool.server import uia
+
+    log = []
+    selected = {"value": False}
+
+    class SelectionPattern:
+        @property
+        def CurrentIsSelected(self):
+            return selected["value"]
+
+        def Select(self):
+            log.append("SelectionItem.Select")
+            selected["value"] = True
+
+    class Row(FakeControl):
+        def __init__(self):
+            super().__init__(log)
+            self.iface_selection_item = SelectionPattern()
+            self.element_info = SimpleNamespace(control_type="ListItem", class_name="ListViewItem")
+
+    row = Row()
+    window = FakeWindow(log)
+    monkeypatch.setattr(uia, "_input_click_control", lambda _control, _window, **_kwargs: {"method": "SendInput element click"})
+    monkeypatch.setattr(uia, "_guarded_provider_call", lambda _window, _control, name, call: (call(), {"method": name})[1])
+    result = uia.perform_uia_action(window, row, {"op": "select", "ref": "row-ref"})
+
+    assert result["verified"] is True
+    assert result["selected"] is True
+    assert result["method"] == "SelectionItem.Select verified"
+    assert log == ["SelectionItem.Select"]
+
+
 def test_uia_click_uses_actionable_parent_when_target_has_no_invoke(monkeypatch):
     from grounder.records import Element
     from grounder_tool.server.adapter import AdapterError

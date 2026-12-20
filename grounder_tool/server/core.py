@@ -3063,10 +3063,48 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                                 if page is not None:
                                     commit_page(new_state, page)
                             if page is not None and len(page.elements) <= 100:
+                                def dialog_priority(element: Element) -> tuple[int, int, str]:
+                                    label = str(element.text or "").strip().casefold().replace("&", "")
+                                    if element.role == "button" and label in {"ok", "save", "apply", "yes", "continue"}:
+                                        rank = 0
+                                    elif element.role in {"textbox", "searchbox", "combobox"}:
+                                        rank = 1
+                                    elif element.role == "button" and label in {"cancel", "no"}:
+                                        rank = 2
+                                    elif element.chrome:
+                                        rank = 4
+                                    elif element.role == "button":
+                                        rank = 3
+                                    else:
+                                        rank = 2
+                                    return rank, element.id, label
+
+                                dialog_elements = sorted(
+                                    (element for element in page.elements if element.node_id and element.role in {
+                                        "button", "textbox", "searchbox", "combobox", "checkbox", "radio", "option", "listitem", "menuitem"
+                                    }),
+                                    key=dialog_priority,
+                                )
+                                controls = []
+                                for element in dialog_elements:
+                                    control = {
+                                        "ref": ref_for_element(new_state, element),
+                                        "role": element.role,
+                                        "label": element.text[:72],
+                                        "enabled": bool(element.enabled),
+                                    }
+                                    for key in ("value", "checked", "selected", "expanded"):
+                                        value = getattr(element, key)
+                                        if value not in (None, ""):
+                                            control[key] = str(value)[:100] if key == "value" else value
+                                    controls.append(control)
                                 buttons = [
                                     {"ref": ref_for_element(new_state, element), "role": element.role, "label": element.text[:72]}
-                                    for element in page.elements if element.role == "button" and element.node_id and element.text
+                                    for element in sorted(page.elements, key=dialog_priority)
+                                    if element.role == "button" and element.node_id and element.text
                                 ]
+                                if controls:
+                                    item["controls"] = controls
                                 if buttons:
                                     item["buttons"] = buttons
                     opened.append(item)
