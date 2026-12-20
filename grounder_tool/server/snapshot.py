@@ -42,7 +42,7 @@ from grounder_tool.views import TOKEN_CHARS, est_tokens
 DEFAULT_SNAPSHOT_BUDGET = 500
 # Window chrome remains visible when budget allows, but never crowds task controls out of a desktop projection.
 CHROME_ORDER_PENALTY = 100_000
-_CELL_ADDRESS = re.compile(r"^[A-Z]{1,3}[0-9]+$", re.IGNORECASE)
+_CELL_ADDRESS = re.compile(r"^[A-Z]{1,3}[0-9]+$")
 
 
 def _uia_grid_context(page: Page) -> tuple[Any | None, Any | None]:
@@ -1059,7 +1059,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
             payload.pop("example", None)
             payload["example"] = [
                 {"op": "type", "ref": ref_for_element(state, grid_name_box), "text": "A1", "submit": True},
-                {"op": "type", "text": "1285\n473\n"},
+                {"op": "type", "text": "first value\nsecond value\n"},
             ]
         if desktop_projection and payload.get("parent") == page.title:
             payload.pop("parent", None)

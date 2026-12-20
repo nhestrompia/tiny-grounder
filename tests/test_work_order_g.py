@@ -203,13 +203,13 @@ def test_g7_name_box_survives_small_budget_and_grid_example_routes_through_it():
         grid = next(item for item in full if item.get("label") == "Untitled 1 - LibreOffice Spreadsheets")
         assert grid["example"] == [
             {"op": "type", "ref": name_box["ref"], "text": "A1", "submit": True},
-            {"op": "type", "text": "1285\n473\n"},
+            {"op": "type", "text": "first value\nsecond value\n"},
         ]
         state = core._state("uia-fixture")
         grid_ref = ref_for_element(state, state.page.elements[0])
         denied = core.act({"op": "click", "ref": grid_ref})
         assert denied["error"]["code"] == "not_applied"
-        assert denied["error"]["recovery"]["next_call"]["arguments"]["actions"][0]["ref"] == name_box["ref"]
+        assert denied["error"]["recovery"]["next_call"]["arguments"]["action"]["ref"] == name_box["ref"]
         assert adapter.dispatched == []
         post = core._base_action_receipt if hasattr(core, "_base_action_receipt") else None
         from grounder_tool.server.snapshot import compact_post_state

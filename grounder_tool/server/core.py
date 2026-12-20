@@ -1410,14 +1410,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             target = next((element for element in before_page.elements if element.node_id == node), None)
             if target is not None and grid is not None and target.node_id == grid.node_id and name_box is not None:
                 name_ref = ref_for_element(state, name_box)
-                actions = [
-                    {"op": "type", "ref": name_ref, "text": "A1", "submit": True},
-                    {"op": "type", "text": "1285\n473\n"},
-                ]
                 raise ServerError(
                     "not_applied",
-                    "grid center clicks cannot choose a cell; address it through the Name Box",
-                    {"next_call": {"tool": "act", "arguments": {"actions": actions}}},
+                    "grid center clicks cannot choose a cell; type the cell address into the Name Box, then type ref-less",
+                    {"next_call": {"tool": "act", "arguments": {"action": {"op": "type", "ref": name_ref, "text": "A1", "submit": True}}}},
                 )
         if isinstance(adapter, DesktopAdapter) and spec["op"] == "type" and spec.get("submit") is True:
             target = next((element for element in before_page.elements if element.node_id == node), None) if node else None
@@ -2126,7 +2122,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         has_name_box = any(
             element.role in {"edit", "textbox", "combobox"}
             and (str(element.text or "").strip().casefold() == "name box"
-                 or re.fullmatch(r"[A-Z]{1,3}[0-9]+", str(element.text or "").strip(), re.IGNORECASE))
+                 or re.fullmatch(r"[A-Z]{1,3}[0-9]+", str(element.text or "").strip()))
             for element in page.elements
         )
         focus = self._focused_control_readback(page, include_cell=has_name_box)
