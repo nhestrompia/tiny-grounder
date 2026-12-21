@@ -2997,8 +2997,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                         raise ServerError("invalid_argument", "wait ms must be a number")
                     if ms is not None and not 0 <= ms <= 30000:
                         raise ServerError("invalid_argument", "wait ms must be a number 0-30000")
-                    capped_ms = min(float(ms), 5000.0) if ms is not None and not raw.get("text") else None
-                    effective_timeout_ms = min(float(timeout_ms), 10000.0)
+                    # Caps apply to Windows only; web and AX waits keep their existing limits.
+                    uia_caps = state.adapter == "uia"
+                    capped_ms = (min(float(ms), 5000.0) if uia_caps else float(ms)) if ms is not None and not raw.get("text") else None
+                    effective_timeout_ms = min(float(timeout_ms), 10000.0) if uia_caps else float(timeout_ms)
                     text = raw.get("text")
                     if ms is not None and text in (None, ""):
                         import time as _t
@@ -3038,8 +3040,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     "revision": self.states.get(pinned_surface).revision if self.states.get(pinned_surface) else 0,
                     "action": "wait",
                     "status": "settled",
-                    **({"capped_ms": 5000} if capped_ms is not None and float(ms) > 5000 else {}),
-                    **({"capped_timeout_ms": 10000} if isinstance(text, str) and text and float(timeout_ms) > 10000 else {}),
+                    **({"capped_ms": 5000} if uia_caps and capped_ms is not None and float(ms) > 5000 else {}),
+                    **({"capped_timeout_ms": 10000} if uia_caps and isinstance(text, str) and text and float(timeout_ms) > 10000 else {}),
                     **({"wait_matched": True} if matched is True else {}),
                     **({"wait_timeout": True} if matched is False else {}),
                 })

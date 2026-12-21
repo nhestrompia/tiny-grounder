@@ -288,17 +288,9 @@ def _wait_for_page_change(
             return candidate
         return None
 
-    # A missing scroll pattern or an exhausted virtualized list otherwise burns the full 5s
-    # population timeout for every failed page turn. A short 50ms polling window is enough for
-    # native UIA scroll notifications; unchanged content is an immediate end signal.
-    deadline = time.monotonic() + max(0.0, float(timeout_seconds))
-    while True:
-        candidate = changed()
-        if candidate is not None:
-            return candidate
-        if time.monotonic() >= deadline:
-            return None
-        time.sleep(0.05)
+    # UIA passes a short timeout: a missing scroll pattern or an exhausted virtualized list otherwise
+    # burns the full population timeout on every failed page turn. Web keeps the default.
+    return wait_until(changed, timeout_seconds)
 
 
 def collection_state(collection: Collection) -> str:
