@@ -595,11 +595,9 @@ def _collections(root: dict[str, Any], object_to_element: dict[int, int], row_pr
             if rows or _name(node):
                 seen = len(rows)
                 collapsed_rows = sum(1 for row in rows if row.unvisited)
-                complete = not collapsed_rows and not bool(node.get("rows_truncated"))
+                complete = not collapsed_rows
                 unvisited_total = sum(r.unvisited or 0 for r in rows)
                 coverage = {"seen": seen, "total": seen + unvisited_total, "complete": complete, **({"collapsed_rows": collapsed_rows} if collapsed_rows else {})}
-                if node.get("rows_truncated"):
-                    coverage["truncated"] = "time"
                 if not rows:
                     coverage["state"] = "empty"
                 pager = _scroll_pager(node, rows, object_to_element)
@@ -720,8 +718,6 @@ def _live_uia_patterns(info: Any) -> dict[str, dict[str, Any]]:
         }
     if (window := interface("Window")) is not None:
         patterns["Window"] = {"modal": bool(current(window, "CurrentIsModal"))}
-    if interface("ItemContainer") is not None:
-        patterns["ItemContainer"] = {"present": True}
     return patterns
 
 
@@ -759,7 +755,6 @@ UIA_CACHE_PROPERTY_NAMES = (
     "UIA_ScrollHorizontalViewSizePropertyId",
     "UIA_IsWindowPatternAvailablePropertyId",
     "UIA_WindowIsModalPropertyId",
-    "UIA_IsItemContainerPatternAvailablePropertyId",
 )
 
 
@@ -845,8 +840,6 @@ def _cached_uia_patterns(element: Any, dll: Any) -> dict[str, dict[str, Any]]:
         }
     if bool(prop("UIA_IsWindowPatternAvailablePropertyId", False)):
         patterns["Window"] = {"modal": bool(prop("UIA_WindowIsModalPropertyId", False))}
-    if bool(prop("UIA_IsItemContainerPatternAvailablePropertyId", False)):
-        patterns["ItemContainer"] = {"present": True}
     return patterns
 
 
@@ -962,7 +955,6 @@ def serialize_uia_element_lazy(
     fat_list_child_cap: int = 40,
     node_budget: int = 6000,
     deadline_seconds: float = 10.0,
-    skip_virtualized_rows: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Serialize a live UIA subtree one node at a time with hard fanout, budget, and deadline guards.
 
@@ -1010,15 +1002,7 @@ def serialize_uia_element_lazy(
         exhausted = state["budget"] <= 0 or _time.monotonic() >= deadline
         if _time.monotonic() >= deadline:
             meta["deadline_exceeded"] = True
-        patterns = node.get("patterns") if isinstance(node.get("patterns"), dict) else {}
-        has_item_container = bool(patterns.get("ItemContainer", {}).get("present")) if isinstance(patterns.get("ItemContainer"), dict) else False
-        collection_control = str(node.get("control_type") or "").casefold() in {
-            "list", "listview", "datagrid", "table", "tree", "treeview",
-        }
-        if skip_virtualized_rows and depth < max_depth and collection_control and has_item_container:
-            node["rows_truncated"] = True
-            meta["truncated"] += 1
-        elif depth < max_depth and not exhausted and walker is not None:
+        if depth < max_depth and not exhausted and walker is not None:
             hwnd = int(node.get("native_window_handle") or 0)
             cap = fat_list_child_cap if hwnd and hwnd in fat else None
             index = 0
@@ -1028,10 +1012,6 @@ def serialize_uia_element_lazy(
             except Exception:
                 child = None
             while child is not None:
-                if collection_control and index >= 200:
-                    node["rows_truncated"] = True
-                    meta["truncated"] += 1
-                    break
                 if cap is not None and index >= cap:
                     # Do not walk the remaining sibling chain to count it: a fat legacy list has
                     # thousands of siblings and every walker step is a cross-process round trip.
@@ -1282,7 +1262,7 @@ def serialize_uia_element(info: Any, depth: int = 0, max_depth: int = 24) -> dic
     return node
 
 
-def dump_focused_window(*, deadline_seconds: float = 3.0, post_action: bool = False) -> Page:
+def dump_focused_window() -> Page:
     """Serialize the focused window through pywinauto on Windows and convert it to records.Page."""
     if sys.platform != "win32":
         raise RuntimeError("live UI Automation extraction requires Windows")
@@ -1301,16 +1281,5 @@ def dump_focused_window(*, deadline_seconds: float = 3.0, post_action: bool = Fa
             continue
     if window is None:
         raise RuntimeError("no active UIA window")
-    handle = int(getattr(window, "handle", 0) or 0)
-    root, _by_path, meta = serialize_uia_element_lazy(
-        window.element_info.element, handle=handle or None,
-        deadline_seconds=deadline_seconds, skip_virtualized_rows=False,
-    )
-    raw = {"window": root, "title": window.window_text(), "_uia_truncated_time": bool(meta.get("deadline_exceeded"))}
-    page = page_from_tree(raw, page_id="uia-active", site=window.window_text() or "windows")
-    if meta.get("deadline_exceeded"):
-        setattr(page, "_uia_truncated_time", True)
-        for collection in page.collections:
-            collection.coverage["complete"] = False
-            collection.coverage["truncated"] = "time"
-    return page
+    raw = {"window": serialize_uia_element(window.element_info), "title": window.window_text()}
+    return page_from_tree(raw, page_id="uia-active", site=window.window_text() or "windows")

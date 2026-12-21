@@ -425,10 +425,7 @@ class QueryOperationsMixin:
         """Compatibility orchestration shim used by older in-repo tooling."""
         return traverse_collection(
             extract=lambda: self._extract(state),
-            extract_candidate=lambda: self._extract(
-                state, allow_cache=False,
-                deadline_seconds=1.0 if state.adapter == "uia" else None,
-            ),
+            extract_candidate=lambda: self._extract(state, allow_cache=False),
             click_next=lambda page, collection: self._click_collection_next(state, page, collection),
             click_prev=lambda page, collection: self._click_collection_prev(state, page, collection),
             fingerprint_page=fingerprint_page,
@@ -441,7 +438,6 @@ class QueryOperationsMixin:
             initial_page=initial_page,
             time_budget_seconds=time_budget_seconds,
             matched_stop=matched_stop,
-            page_change_timeout_seconds=0.5 if state.adapter == "uia" else 5.0,
         )
 
     @staticmethod

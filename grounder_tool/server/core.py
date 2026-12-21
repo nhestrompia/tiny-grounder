@@ -43,7 +43,6 @@ from grounder_tool.server.done_check import (
 )
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.find import FindService
-from grounder_tool.server.records_view import actions_for, element_state
 from grounder_tool.server.form_fill import resolve_fill_fields
 from grounder_tool.server.form_receipt import receipt_form_controls
 from grounder_tool.server.refs import (
@@ -246,8 +245,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         state = self.states.get(surface)
         if state is not None and state.adapter == "uia":
             data = normalize_uia_refs(data, state)
-            if isinstance(data, dict) and bool(getattr(state.page, "_uia_truncated_time", False)):
-                data.setdefault("truncated", "time")
         redacted = self.safety.redact(jsonable(data))
         out = {"surface": surface, "revision": revision, "kind": kind, "data": redacted}
         if next_ is not None:
@@ -480,10 +477,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     def _adapter(self, state: SurfaceState) -> SurfaceAdapter:
         return self.adapters[state.adapter]
 
-    def _extract(
-        self, state: SurfaceState, *, commit: bool = True, allow_cache: bool = True,
-        deadline_seconds: float | None = None, post_action: bool = False,
-    ) -> Page:
+    def _extract(self, state: SurfaceState, *, commit: bool = True, allow_cache: bool = True) -> Page:
         adapter = self._adapter(state)
         alive = True
         if allow_cache and state.adapter == "uia" and state.page is not None:
@@ -506,8 +500,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             and isinstance(adapter, DesktopAdapter)
             and state.page is not None
             and state.extracted_at_mutation == state.mutations
-            # A read cut short by the time limit is partial; the next read walks again.
-            and not getattr(state.page, "_uia_truncated_time", False)
         ):
             # No dispatch since the committed extraction: the tree a read would walk is the tree
             # already committed. Desktop extractions cost seconds on large Explorer/MMC trees and
@@ -515,12 +507,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             # Dispatches (including scroll pager steps) increment mutations and force re-extraction.
             return state.page
         extract_started = time.perf_counter()
-        if state.adapter == "uia" and hasattr(adapter, "snapshot_bounded"):
-            page = adapter.snapshot_bounded(
-                state.id, deadline_seconds=deadline_seconds or 3.0, post_action=post_action,
-            )
-        else:
-            page = adapter.extract(state.id)
+        page = adapter.extract(state.id)
         if isinstance(adapter, DesktopAdapter):
             state.extraction_ms_worst = max(state.extraction_ms_worst, (time.perf_counter() - extract_started) * 1000.0)
         # Extraction itself can be the point at which a desktop adapter proves that the action's HWND
@@ -644,47 +631,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 )
                 find_root = make_ref(state.id, state.revision, node)
             data = self.finder.find_data(state, self._adapter(state), subgoal, find_root, k)
-            cached_results = data.get("results") if isinstance(data, dict) else None
-            has_actionable_ref = any(
-                isinstance(item, dict) and isinstance(item.get("ref"), str) and item.get("ref")
-                for item in (cached_results if isinstance(cached_results, list) else [])
-            )
-            if state.adapter == "uia" and (data.get("status") == "absent" or not has_actionable_ref):
-                native_find = getattr(self._adapter(state), "find_uia_names", None)
-                if callable(native_find) and state.page is not None:
-                    matches = native_find(state.id, subgoal, timeout_seconds=1.5)
-                    if matches:
-                        from grounder.extract.uia import page_from_tree
-
-                        raw = {
-                            "window": {
-                                "control_type": "Window", "name": state.page.title,
-                                "children": [{**item, "children": []} for item in matches],
-                            },
-                            "title": state.page.title,
-                        }
-                        extra_page = page_from_tree(raw, page_id=state.id, site="windows")
-                        known = {element.node_id for element in state.page.elements}
-                        extras = [replace(element, id=len(state.page.elements) + index) for index, element in enumerate(extra_page.elements) if element.node_id and element.node_id not in known]
-                        if extras:
-                            merged_page = replace(state.page, elements=[*state.page.elements, *extras])
-                            commit_page(state, merged_page)
-                        else:
-                            merged_page = state.page
-                        native_ids = {element.node_id for element in extra_page.elements if element.node_id}
-                        native_elements = [element for element in merged_page.elements if element.node_id in native_ids]
-                        direct_results = [
-                            {
-                                "ref": ref_for_element(state, element), "role": element.role, "label": element.text,
-                                "parent": element.context, "state": element_state(element), "actions": actions_for(element),
-                                "score": 1000.0, "href": element.href or None,
-                            }
-                            for element in native_elements if element.text and subgoal.casefold() in element.text.casefold()
-                        ]
-                        if direct_results:
-                            data = {"status": "ok", "query": subgoal, "results": direct_results[:k]}
-                        elif extras:
-                            data = self.finder.find_data(state, self._adapter(state), subgoal, find_root, k)
             if state.adapter == "uia":
                 data = compact_uia_data(data)
                 results = data.get("results") if isinstance(data, dict) else None
@@ -1124,32 +1070,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     ) -> tuple[dict[str, Any], str | None, dict[str, Any] | None]:
         node = None
         resolution = None
-        if state.adapter == "uia" and spec.get("op") == "click" and not spec.get("ref"):
-            if isinstance(spec.get("x"), (int, float)) and not isinstance(spec.get("x"), bool) and isinstance(spec.get("y"), (int, float)) and not isinstance(spec.get("y"), bool):
-                spec = {**spec, "op": "click_at", "as_click_at": True}
-        if state.adapter == "uia" and spec.get("op") in REF_ACTION_KEYS and isinstance(spec.get("ref"), str):
-            raw_ref = spec["ref"].strip()
-            if raw_ref == state.id:
-                raise ServerError(
-                    "invalid_ref", "that is a surface id; pass it as surface",
-                    {"next_call": {"tool": "snapshot", "arguments": {"surface": state.id}}},
-                )
-            if raw_ref and not (SHORT_UIA_REF_RE.fullmatch(raw_ref) or REF_RE.fullmatch(raw_ref)):
-                candidates = [element for element in before_page.elements if element.text.casefold() == raw_ref.casefold()]
-                if candidates:
-                    candidate = candidates[0]
-                    if len(candidates) > 1:
-                        raise ServerError(
-                            "ambiguous_ref", f"more than one control is named {raw_ref!r}",
-                            {"candidates": [{"ref": ref_for_element(state, item), "role": item.role, "name": item.text} for item in candidates[:5]],
-                             "next_call": {"tool": "act", "arguments": {"action": {"op": spec["op"], "ref": ref_for_element(state, candidate)}}}},
-                        )
-                    spec = {**spec, "ref": ref_for_element(state, candidate), "ref_resolved_from": "label"}
-                else:
-                    raise ServerError(
-                        "invalid_ref", f"malformed element reference {raw_ref!r}",
-                        {"next_call": {"tool": "find", "arguments": {"surface": state.id, "subgoal": raw_ref}}},
-                    )
         if spec["op"] == "fill":
             resolved_fields = resolve_fill_fields(
                 state,
@@ -1424,13 +1344,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
     ):
         state = self._state(surface)
         adapter = self._adapter(state)
-        spec = normalise_action(
-            action,
-            allow_focused_type=isinstance(adapter, DesktopAdapter),
-            allow_coordinate_click=state.adapter == "uia",
-        )
-        if state.adapter == "uia" and spec.get("op") == "click" and not spec.get("ref") and "x" in spec and "y" in spec:
-            spec = {**spec, "op": "click_at", "as_click_at": True}
+        spec = normalise_action(action, allow_focused_type=isinstance(adapter, DesktopAdapter))
         self._validate_revision_type(revision)
         # Coordinate validation runs before the generic capability check so a policy-disabled
         # click_at reports risky_action rather than a bare unsupported. It must also run before any
@@ -1449,7 +1363,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             and isinstance(adapter, DesktopAdapter)
             and state.page is not None
             and not isinstance(spec.get("ref"), str)
-            and spec["op"] in {"key", "type", "scroll", "back", "wait", "focus", "read_text"}
+            and spec["op"] in {"key", "type", "scroll", "back", "wait", "focus"}
         )
         if desktop_click_at and state.page is not None:
             # Coordinate steps target pixels from the captured frame; a pre-dispatch re-walk buys no
@@ -1682,7 +1596,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             def extract_page() -> Page:
                 started = time.perf_counter()
                 try:
-                    return self._extract(state, deadline_seconds=2.0, post_action=True)
+                    return self._extract(state)
                 finally:
                     if phase_timing is not None:
                         phase_timing["extract"] = phase_timing.get("extract", 0.0) + (time.perf_counter() - started) * 1000.0
@@ -1834,8 +1748,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             "dispatched": True,
             "status": "settled",
             "action": spec["op"],
-            **({"as": "click_at"} if spec.get("as_click_at") else {}),
-            **({"ref_resolved_from": "label"} if spec.get("ref_resolved_from") else {}),
             **({"re_resolved": True} if spec.get("re_resolved") else {}),
             "surface_closed": surface_closed,
             "url": page.url,
@@ -2536,7 +2448,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         structure_mutating = outcome.get("structure_mutating")
         if structure_mutating is None:
             structure_mutating = spec["op"] in BATCH_STRUCTURE_MUTATING_OPS
-        read_only_uia_text = state.adapter == "uia" and spec["op"] == "read_text"
         defer_extract = (
             step is not None
             and (outcome.get("window_changed") is False or non_submitting_text_input)
@@ -2548,13 +2459,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 and (spec["op"] == "key" or (spec["op"] == "type" and not spec.get("ref")))
             )
         )
-        if read_only_uia_text and step is None:
-            # read_text returns the live value itself; a surrounding full-tree extraction only adds
-            # latency and cannot improve the text receipt.
-            page = before_page
-            surface_closed = False
-            pending = None
-        elif defer_extract:
+        if defer_extract:
             # Native batch dispatch has just validated the exact target and reported the bound window unchanged.
             # Keep the committed page in place and let the batch perform one authoritative extraction at its end.
             page = state.page or before_page
@@ -2752,7 +2657,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         payload = {key: value for key, value in raw.items() if key not in {"surface", "revision"}}
         surface_id = revision = None
         try:
-            clean = normalise_action(payload, allow_coordinate_click=True)
+            clean = normalise_action(payload)
         except ServerError as validation_error:
             # Validation precedes routing on the public web contract. Ref-less type is the one desktop-only
             # exception, and only when the missing ref is the sole schema violation; every other batch error
@@ -2875,7 +2780,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             slim["status"] = step["status"]
         if step.get("error") is not None:
             slim["error"] = step["error"]
-        for key in ("verification", "field_receipts", "text", "readback", "focus_readback", "clipboard", "selected", "missing", "verified", "unverified", "transferred", "destination", "no_progress", "surface_switch", "stuck", "wait_matched", "wait_timeout", "capped_ms", "capped_timeout_ms", "ends_with_newline", "dialog_closed", "file_type", "file_type_mismatch", "requested_extension", "as", "ref_resolved_from"):
+        for key in ("verification", "field_receipts", "text", "readback", "focus_readback", "clipboard", "selected", "missing", "verified", "unverified", "transferred", "destination", "no_progress", "surface_switch", "stuck", "wait_matched", "wait_timeout", "ends_with_newline", "dialog_closed", "file_type", "file_type_mismatch", "requested_extension"):
             value = step.get(key)
             if value:
                 slim[key] = value
@@ -2999,14 +2904,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                         raise ServerError("invalid_argument", "wait ms must be a number")
                     if ms is not None and not 0 <= ms <= 30000:
                         raise ServerError("invalid_argument", "wait ms must be a number 0-30000")
-                    # Caps apply to Windows only; web and AX waits keep their existing limits.
-                    uia_caps = state.adapter == "uia"
-                    capped_ms = (min(float(ms), 5000.0) if uia_caps else float(ms)) if ms is not None and not raw.get("text") else None
-                    effective_timeout_ms = min(float(timeout_ms), 10000.0) if uia_caps else float(timeout_ms)
                     text = raw.get("text")
                     if ms is not None and text in (None, ""):
                         import time as _t
-                        _t.sleep(capped_ms / 1000.0)
+                        _t.sleep(min(float(ms), 30000) / 1000.0)
                         matched = True
                     elif isinstance(text, str) and text:
                         gone = bool(raw.get("gone"))
@@ -3027,7 +2928,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                             needle = str(pred.get("text", ""))
                             return (needle not in haystack) if pred["type"] == "text_gone" else (needle in haystack)
 
-                        matched = bool(wait_until(matched_now, effective_timeout_ms / 1000.0))
+                        matched = bool(wait_until(matched_now, float(timeout_ms) / 1000.0))
                         commit_page(state, last_page)
                     else:
                         raise ServerError("invalid_argument", 'wait needs ms (plain settle) or text (poll until present; add "gone":true to wait for disappearance)')
@@ -3042,8 +2943,6 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     "revision": self.states.get(pinned_surface).revision if self.states.get(pinned_surface) else 0,
                     "action": "wait",
                     "status": "settled",
-                    **({"capped_ms": 5000} if uia_caps and capped_ms is not None and float(ms) > 5000 else {}),
-                    **({"capped_timeout_ms": 10000} if uia_caps and isinstance(text, str) and text and float(timeout_ms) > 10000 else {}),
                     **({"wait_matched": True} if matched is True else {}),
                     **({"wait_timeout": True} if matched is False else {}),
                 })
@@ -3134,7 +3033,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             state_for_extract = self.states.get(pinned_surface)
             if state_for_extract is not None:
                 try:
-                    self._extract(state_for_extract, deadline_seconds=2.0, post_action=True)
+                    self._extract(state_for_extract)
                 except AdapterError as exc:
                     diff_complete = False
                     final_extraction_error = {"code": exc.code, "detail": exc.detail}
@@ -3315,16 +3214,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 elif read_op == "ocr":
                     read_envelope = self.ocr(read_surface, trailing_read.get("ref"))
                 else:
-                    # Same default size as the platform's screenshot tool (500 px on Windows):
-                    # the old 1024 default doubled image tokens in r83.
-                    try:
-                        read_surface_adapter = self._resolve_surface(read_surface, read_only=True).adapter
-                    except ServerError:
-                        read_surface_adapter = ""
                     capture = self.screenshot_image(
                         read_surface,
                         trailing_read.get("ref"),
-                        max_side=trailing_read.get("max_side", 500 if read_surface_adapter == "uia" else 1024),
+                        max_side=trailing_read.get("max_side", 1024),
                     )
                     if isinstance(capture, tuple) and len(capture) == 3:
                         screenshot_envelope, image_bytes, mime_type = capture

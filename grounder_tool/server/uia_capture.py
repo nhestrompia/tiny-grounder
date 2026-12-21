@@ -69,12 +69,6 @@ def capture_window(hwnd: int, pid: int, output: str) -> int:
     gdi.GdiFlush.restype = w.BOOL
     user.PrintWindow.argtypes = [w.HWND, w.HDC, w.UINT]
     user.PrintWindow.restype = w.BOOL
-    user.GetWindowDC.argtypes = [w.HWND]
-    user.GetWindowDC.restype = w.HDC
-    user.ReleaseDC.argtypes = [w.HWND, w.HDC]
-    user.ReleaseDC.restype = ctypes.c_int
-    gdi.BitBlt.argtypes = [w.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, w.HDC, ctypes.c_int, ctypes.c_int, w.DWORD]
-    gdi.BitBlt.restype = w.BOOL
 
     info = BitmapInfo()
     info.size = ctypes.sizeof(BitmapInfo) - ctypes.sizeof(w.DWORD)
@@ -87,7 +81,6 @@ def capture_window(hwnd: int, pid: int, output: str) -> int:
     memory = None
     dib = None
     previous = None
-    source = None
     try:
         memory = gdi.CreateCompatibleDC(None)
         if not memory:
@@ -102,24 +95,15 @@ def capture_window(hwnd: int, pid: int, output: str) -> int:
         if not previous:
             print("SelectObject failed for the capture bitmap", file=sys.stderr)
             return 5
-        # A window DC captures the visible window directly and avoids PrintWindow's multi-second
-        # render wait on virtualized Task Manager/MMC surfaces. PrintWindow remains a fallback for
-        # applications whose window DC is unavailable.
-        source = user.GetWindowDC(hwnd)
-        copied = bool(source and gdi.BitBlt(memory, 0, 0, width, height, source, 0, 0, 0x00CC0020))
-        if not copied:
-            # 2 = PW_RENDERFULLCONTENT
-            copied = bool(user.PrintWindow(hwnd, memory, 2))
-        if not copied:
-            print("window capture failed", file=sys.stderr)
+        # 2 = PW_RENDERFULLCONTENT
+        if not user.PrintWindow(hwnd, memory, 2):
+            print("PrintWindow failed for the target window", file=sys.stderr)
             return 5
         gdi.GdiFlush()
         from PIL import Image
 
         Image.frombytes("RGB", (width, height), ctypes.string_at(pixels, width * height * 4), "raw", "BGRX").save(output, "PNG")
     finally:
-        if source:
-            user.ReleaseDC(hwnd, source)
         if memory and previous:
             gdi.SelectObject(memory, previous)
         if dib:

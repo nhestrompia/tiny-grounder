@@ -481,7 +481,7 @@ def test_new_save_format_dialog_offers_matching_extension_button():
 def test_post_dispatch_timing_records_extraction_phase():
     core = GrounderCore.__new__(GrounderCore)
     state = SurfaceState("uia-1", "uia", "desktop.window", page=page())
-    core._extract = lambda _state, **_kwargs: page(title="Updated")
+    core._extract = lambda _state: page(title="Updated")
     timing = {}
     result, surface_closed, pending = core._post_dispatch_page(
         state.id, state, page(), "click", phase_timing=timing,

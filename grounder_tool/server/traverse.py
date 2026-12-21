@@ -269,7 +269,6 @@ def _wait_for_page_change(
     locate_collection: Callable[[Page], Collection],
     old_url: str,
     previous_fingerprint: str,
-    timeout_seconds: float = PAGE_CHANGE_TIMEOUT_SECONDS,
 ) -> Page | None:
     def changed() -> Page | None:
         candidate = extract_candidate()
@@ -288,9 +287,7 @@ def _wait_for_page_change(
             return candidate
         return None
 
-    # UIA passes a short timeout: a missing scroll pattern or an exhausted virtualized list otherwise
-    # burns the full population timeout on every failed page turn. Web keeps the default.
-    return wait_until(changed, timeout_seconds)
+    return wait_until(changed, PAGE_CHANGE_TIMEOUT_SECONDS)
 
 
 def collection_state(collection: Collection) -> str:
@@ -580,7 +577,6 @@ def _scan_population(
     cursor_state: dict[str, Any] | None,
     deadline: float | None = None,
     matched_stop: Callable[[list[Row]], bool] | None = None,
-    page_change_timeout_seconds: float = PAGE_CHANGE_TIMEOUT_SECONDS,
 ) -> None:
     prefetched_page: Page | None = None
     while progress.pages_seen < max_pages and progress.steps <= max_pages:
@@ -638,10 +634,7 @@ def _scan_population(
             progress.end_evidence = exc.detail
             break
         content_fp = collection_content_fingerprint(collection)
-        prefetched_page = _wait_for_page_change(
-            extract_candidate, locate_collection, page.url, content_fp,
-            timeout_seconds=page_change_timeout_seconds,
-        )
+        prefetched_page = _wait_for_page_change(extract_candidate, locate_collection, page.url, content_fp)
 
 
 def _traversal_result(
@@ -730,7 +723,6 @@ def traverse_collection(
     initial_page: Page | None = None,
     time_budget_seconds: float | None = None,
     matched_stop: Callable[[list[Row]], bool] | None = None,
-    page_change_timeout_seconds: float = PAGE_CHANGE_TIMEOUT_SECONDS,
 ) -> tuple[Page, Collection, dict[str, Any]]:
     """Traverse one immutable population from its first page and merge rows without positional identity leaks.
 
@@ -763,7 +755,6 @@ def traverse_collection(
         _scan_population(
             extract, extract_candidate, click_next, locate_collection, fingerprint_page,
             boundary_page, boundary_collection, progress, max_pages, row_limit, cursor_state, deadline, matched_stop,
-            page_change_timeout_seconds=page_change_timeout_seconds,
         )
     return _traversal_result(boundary_page, boundary_collection, progress, collection_name, row_limit, extract)
 
