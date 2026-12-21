@@ -54,8 +54,7 @@ TOOLS = {
         ],
         launch=["sh", "-c", TINY_COMMAND],
         enforcement=(
-            "The server uses the default full profile, including the QuickJS run tool: that sandbox has no host "
-            "filesystem, network, process, shell or AppleScript capability, so it is not an escape hatch. Only "
+            "The server uses the default full profile, but desktop-only mode hides the web-only QuickJS run tool. "
             "--desktop-only and --allow-actions are added for this desktop benchmark. The proxy also hides "
             "shell/file/script/clipboard/browser tool names and records any guessed call as a policy violation."
         ),

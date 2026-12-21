@@ -113,6 +113,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         session_context: GoalContext | None = None,
         answer_format: bool = False,
         relevance_oracle: RelevanceOracle | None = None,
+        default_platform: str = "web",
+        desktop_expected: bool | None = None,
+        desktop_platform: str | None = None,
+        desktop_unavailable: dict[str, str] | None = None,
     ) -> None:
         if hasattr(adapters, "extract"):
             adapters = [adapters]  # type: ignore[list-item]
@@ -130,6 +134,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self.states: dict[str, SurfaceState] = {}
         self._uia_ref_registry = UIARefRegistry()
         self._last_context_menu_ref: dict[str, str] = {}
+        self._recent_surface: str | None = None
         self.cursors = CursorStore(max_size=max_cursors)
         self.population_captures: dict[str, tuple[Collection, dict[str, Any], dict[str, Any]]] = {}
         self.static_population_cache = StaticPopulationCache()
@@ -153,26 +158,106 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         self.session_context = session_context or GoalContext()
         self.answer_format_enabled = bool(answer_format)
         self._answer_format_analyses: list[dict[str, Any]] = []
+        desktop_present = any(self._adapter_platform(adapter) == "desktop" for adapter in self.adapters.values())
+        self.desktop_expected = desktop_present if desktop_expected is None else bool(desktop_expected)
+        self.desktop_platform = desktop_platform or ("macos" if "ax" in self.adapters else "windows" if "uia" in self.adapters else None)
+        self.desktop_unavailable = dict(desktop_unavailable or {})
+        self.default_platform = self._checked_platform(default_platform, field="default_platform") or "web"
+        self._configured_default_platform = self.default_platform
+
+    @staticmethod
+    def _checked_platform(value: str | None, *, field: str = "platform") -> str | None:
+        if value is None:
+            return None
+        platform = str(value).strip().casefold()
+        if platform not in {"web", "desktop"}:
+            raise ValueError(f"{field} must be 'web' or 'desktop'")
+        return platform
+
+    def _validate_platform(self, value: str | None, *, field: str = "platform") -> str | None:
+        try:
+            return self._checked_platform(value, field=field)
+        except ValueError as exc:
+            raise ServerError("invalid_argument", str(exc)) from exc
+
+    def _adapter_platform(self, adapter: SurfaceAdapter) -> str:
+        if isinstance(adapter, DesktopAdapter):
+            return "desktop"
+        capabilities = getattr(adapter, "capabilities", {}) or {}
+        if capabilities.get("open_app") or capabilities.get("open_window") or capabilities.get("open_document"):
+            return "desktop"
+        return "web"
+
+    def _state_platform(self, state: SurfaceState) -> str:
+        return self._adapter_platform(self._adapter(state))
+
+    def _has_platform_adapter(self, platform: str) -> bool:
+        return any(
+            self._adapter_platform(adapter) == platform and not getattr(adapter, "platform_unavailable", False)
+            for adapter in self.adapters.values()
+        )
+
+    def _multi_platform(self) -> bool:
+        return self.desktop_expected and self._has_platform_adapter("web")
+
+    def _desktop_only(self) -> bool:
+        return self.desktop_expected and not self._has_platform_adapter("web")
+
+    def _require_platform_available(self, platform: str) -> None:
+        if self._has_platform_adapter(platform):
+            return
+        if platform == "desktop":
+            detail = self.desktop_unavailable.get("detail") or "native desktop control is unavailable on this machine"
+            action = self.desktop_unavailable.get("action") or "run `uvx tiny-grounder@latest setup` and follow the printed desktop permission remedy"
+            raise ServerError("desktop_unavailable", detail, {"action": action})
+        raise ServerError(
+            "platform_unavailable",
+            "web control is not available in this desktop-only server",
+            {"action": "restart without --desktop-only, or pass platform='desktop'"},
+        )
+
+    def _validate_state_platform(self, state: SurfaceState, platform: str | None, *, ref: str | None = None) -> None:
+        if platform is None:
+            return
+        actual = self._state_platform(state)
+        if actual == platform:
+            return
+        owner = f"ref {ref!r}" if ref else f"surface {state.id!r}"
+        raise ServerError(
+            "platform_mismatch",
+            f"platform='{platform}' contradicts {owner}: it belongs to the {actual} platform",
+            {"surface": state.id, "surface_platform": actual, "requested_platform": platform},
+        )
 
     # ---- goal context and evidence binding --------------------------------------------
 
     def context(self, goal: str | None = None, output_schema: dict[str, Any] | None = None,
-                current_date: str | None = None, clear: bool = False) -> dict[str, Any]:
+                current_date: str | None = None, clear: bool = False,
+                default_platform: str | None = None) -> dict[str, Any]:
         def impl():
             try:
                 self.session_context.update(
                     goal=goal, output_schema=output_schema, current_date=current_date, clear=bool(clear),
                 )
+                if clear:
+                    self.default_platform = self._configured_default_platform
+                if default_platform is not None:
+                    self.default_platform = self._checked_platform(default_platform, field="default_platform") or self.default_platform
             except ValueError as exc:
                 raise ServerError("invalid_argument", str(exc)) from exc
             data = self.session_context.to_dict()
+            if self._multi_platform():
+                data["default_platform"] = self.default_platform
             data["binder_configured"] = self.binder is not None
             data["storage_only_without_binder"] = self.binder is None
             return self._envelope("", 0, "context", data)
 
-        return self._call("", impl, tool="context", arguments={
+        arguments = {
             "goal": goal, "output_schema": output_schema, "current_date": current_date, "clear": clear,
-        })
+        }
+        if default_platform is not None:
+            arguments["default_platform"] = default_platform
+        return self._call("", impl, tool="context", arguments=arguments)
 
     @staticmethod
     def _binding_row(row: Any) -> dict[str, Any]:
@@ -245,6 +330,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         state = self.states.get(surface)
         if state is not None and state.adapter == "uia":
             data = normalize_uia_refs(data, state)
+        if kind in {"open", "act", "snapshot"} and surface:
+            self._recent_surface = surface
         redacted = self.safety.redact(jsonable(data))
         out = {"surface": surface, "revision": revision, "kind": kind, "data": redacted}
         if next_ is not None:
@@ -667,7 +754,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
 
     # ---- visual reads -----------------------------------------------------------------
 
-    def _visual_target(self, surface: str | None, ref: str | None, capability: str):
+    def _visual_target(self, surface: str | None, ref: str | None, capability: str, platform: str | None = None):
         """Resolve one surface plus optional ref crop target for a visual read.
 
         Reads never use the action ref validation: cropping a disabled or otherwise non-actionable element
@@ -694,9 +781,13 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         surface_hint = None if surface in (None, "", "current", "active") else str(surface)
         if surface_hint and ref_surface and surface_hint != ref_surface:
             raise ServerError("wrong_surface", f"reference {ref!r} belongs to {ref_surface}, not {surface_hint}")
-        state = self._resolve_surface(surface_hint or ref_surface, read_only=True, attach_frontmost=True)
+        validated_platform = self._validate_platform(platform)
+        if ref_surface and validated_platform is not None:
+            self._validate_state_platform(self._state(ref_surface), validated_platform, ref=str(ref))
+        state = self._resolve_surface(surface_hint or ref_surface, read_only=True, attach_frontmost=True, platform=platform)
         if ref_surface and state.id != ref_surface:
             raise ServerError("wrong_surface", f"reference {ref!r} belongs to {ref_surface}, not {state.id}")
+        self._validate_state_platform(state, validated_platform, ref=str(ref) if ref else None)
         adapter = self._adapter(state)
         if not adapter.capabilities.get(capability):
             raise ServerError("unsupported", f"adapter {adapter.name} does not implement {capability}")
@@ -755,9 +846,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         ]
         return crop_viewport_png(png, frame, crop)
 
-    def screenshot(self, surface: str | None = None, ref: str | None = None, inline: bool = False) -> dict[str, Any]:
+    def screenshot(self, surface: str | None = None, ref: str | None = None, inline: bool = False, platform: str | None = None) -> dict[str, Any]:
         def impl():
-            state, adapter, node = self._visual_target(surface, ref, "screenshot")
+            state, adapter, node = self._visual_target(surface, ref, "screenshot", platform)
             full_window = node is None
             png, frame = self._capture_visual(state, adapter, node)
             if isinstance(adapter, DesktopAdapter):
@@ -780,9 +871,12 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     state.image_frame = frame
             return self._envelope(state.id, state.revision, "screenshot", data)
 
-        return self._call(str(surface or ""), impl, tool="screenshot", arguments={"surface": surface, "ref": ref, "inline": inline})
+        arguments = {"surface": surface, "ref": ref, "inline": inline}
+        if platform is not None:
+            arguments["platform"] = platform
+        return self._call(str(surface or ""), impl, tool="screenshot", arguments=arguments)
 
-    def screenshot_image(self, surface: str | None = None, ref: str | None = None, max_side: int = 1280):
+    def screenshot_image(self, surface: str | None = None, ref: str | None = None, max_side: int = 1280, platform: str | None = None):
         """Capture and compress one visual read for MCP ImageContent.
 
         Success returns `(envelope, image_bytes, mime_type)`; failure returns the ordinary error envelope.
@@ -791,7 +885,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         """
         def impl():
             validate_mcp_max_side(max_side)
-            state, adapter, node = self._visual_target(surface, ref, "screenshot")
+            state, adapter, node = self._visual_target(surface, ref, "screenshot", platform)
             full_window = node is None
             png, frame = self._capture_visual(state, adapter, node)
             image, mime_type, visual = prepare_mcp_image(png, frame, max_side=max_side)
@@ -855,14 +949,17 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     }
             return self._envelope(state.id, state.revision, "screenshot", data), image, mime_type
 
+        arguments = {"surface": surface, "ref": ref, "max_side": max_side}
+        if platform is not None:
+            arguments["platform"] = platform
         return self._call(
             str(surface or ""), impl, tool="screenshot",
-            arguments={"surface": surface, "ref": ref, "max_side": max_side},
+            arguments=arguments,
         )
 
-    def ocr(self, surface: str | None = None, ref: str | None = None) -> dict[str, Any]:
+    def ocr(self, surface: str | None = None, ref: str | None = None, platform: str | None = None) -> dict[str, Any]:
         def impl():
-            state, adapter, node = self._visual_target(surface, ref, "ocr")
+            state, adapter, node = self._visual_target(surface, ref, "ocr", platform)
             if not isinstance(adapter, DesktopAdapter):
                 raise ServerError("unsupported", f"adapter {adapter.name} does not implement ocr")
             # OCR performs its own capture. Treat a full-window OCR read exactly like the screenshot whose
@@ -878,7 +975,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 data = compact_uia_ocr(data)
             return self._envelope(state.id, state.revision, "ocr", data)
 
-        return self._call(str(surface or ""), impl, tool="ocr", arguments={"surface": surface, "ref": ref})
+        arguments = {"surface": surface, "ref": ref}
+        if platform is not None:
+            arguments["platform"] = platform
+        return self._call(str(surface or ""), impl, tool="ocr", arguments=arguments)
 
     # ---- actions ----------------------------------------------------------------------
 
@@ -2619,11 +2719,27 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             return False
         return True
 
+    def _validate_action_refs_platform(self, action: dict[str, Any], platform: str | None) -> None:
+        """Fail before dispatch when a tool-level platform contradicts any ref carried by an action."""
+        if platform is None:
+            return
+        refs = []
+        if action.get("ref"):
+            refs.append(str(action["ref"]))
+        fields = action.get("fields")
+        if isinstance(fields, list):
+            refs.extend(str(item["ref"]) for item in fields if isinstance(item, dict) and item.get("ref"))
+        for ref in refs:
+            surface_id, _revision, _node = parse_ref(ref)
+            state = self._state(surface_id)
+            self._validate_state_platform(state, platform, ref=ref)
+
     def _batch_step_route(
         self,
         raw: dict[str, Any],
         pinned_surface: str | None,
         index: int,
+        platform: str | None = None,
     ) -> tuple[str, int, dict[str, Any]]:
         """Canonicalize one batch step and decide its surface/revision at step time.
 
@@ -2677,7 +2793,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             if routed_raw.get("surface") is None and pinned_surface is not None:
                 routed_raw["surface"] = pinned_surface
             try:
-                _payload, surface_id, revision = self._action_target(routed_raw)
+                _payload, surface_id, revision = self._action_target(routed_raw, platform=platform)
             except ServerError:
                 raise validation_error
             state = self._state(surface_id)
@@ -2738,7 +2854,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             elif pinned_surface is not None:
                 routed["surface"] = pinned_surface
         if surface_id is None or revision is None:
-            _payload, surface_id, revision = self._action_target(routed)
+            _payload, surface_id, revision = self._action_target(routed, platform=platform)
         cross_surface_desktop = (
             surface_id in self.states
             and isinstance(self._adapter(self.states[surface_id]), DesktopAdapter)
@@ -2792,11 +2908,16 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             slim["re_resolved"] = True
         return slim
 
-    def _act_batch(self, actions: list[dict[str, Any]], detail: str = "full") -> dict[str, Any]:
+    def _act_batch(self, actions: list[dict[str, Any]], detail: str = "full", platform: str | None = None) -> dict[str, Any]:
         """Run an ordered batch of 1-16 actions on one pinned surface, stopping at the first failure or
         target change. Steps validate refs strictly: a batch never rebinds to a lookalike element."""
         if not 1 <= len(actions) <= 16 or any(not isinstance(item, dict) for item in actions):
             raise ServerError("invalid_argument", "action list must contain 1 to 16 action objects")
+        validated_platform = self._validate_platform(platform)
+        if validated_platform is not None:
+            for raw_action in actions:
+                self._validate_action_refs_platform(raw_action, validated_platform)
+            self._require_platform_available(validated_platform)
 
         read_indices = [
             index for index, item in enumerate(actions)
@@ -2949,7 +3070,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 continue
 
             def run_step(raw=raw, index=index, details=details, routing=routing):
-                surface_id, revision, clean = self._batch_step_route(raw, pinned_surface, index)
+                surface_id, revision, clean = self._batch_step_route(raw, pinned_surface, index, platform=validated_platform)
                 state = self.states.get(surface_id)
                 if detail == "full" and state is not None and state.adapter == "uia":
                     clean["_include_uia_diagnostics"] = True

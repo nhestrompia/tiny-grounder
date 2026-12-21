@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Windows UIA: bulk-cached extraction, stable window/control resolution, native state exposure and modal-safe actions make Notepad, Explorer, Settings and WinForms automation pass live checks with sub-second typical latency.
+- Expose web and native desktop control through one default server. Refs infer their platform, ambiguous calls accept `platform: "web"|"desktop"`, `--default-platform` sets the startup tie-breaker after active and recent surfaces, and `context` can change the session tie-breaker. `--no-desktop` remains the byte-identical web-only benchmark mode; `--desktop-only` remains benchmark-only, and `--desktop` is a compatibility no-op. Desktop calls report a concrete permission/dependency remedy when AX or UIA is unavailable.
+- Simplify `tiny-grounder setup` to installation guidance, a read-only desktop permission probe, and one MCP command with client snippets.
 - Clicking a link or submitting a form on a slow site now waits up to 20 seconds for the new page instead of returning a blank or old one after 3.
 - Make linked detail-page checks resumable and honest: row links prefer detail targets over action columns, matched rows carry their source values, partial coverage names unchecked rows, and partial catalog reads give copyable continuation guidance.
 - Keep linked scans retryable on session-serialized sites by bounding fetches to the remaining read budget, pipelining serialized sessions, preserving cursor row identity across live and static extraction, estimating continuation reads, and reporting capped read budgets.

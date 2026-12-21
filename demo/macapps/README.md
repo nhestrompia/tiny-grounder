@@ -21,9 +21,9 @@ Flags, with reasons:
 - `--allow-actions`: the disposable VM benchmark requires otherwise-conservative GUI mutation rules to be off.
 - `--allow-desktop-click-at` is enabled for the benchmark arm because several desktop tasks require canvas drawing or file drag-and-drop. The server still makes every coordinate action one-shot, exact-revision and full-window-bound, and validates the target pixels against the captured native window identity before dispatch.
 
-Visible tools: `snapshot`, `context`, `open`, `find`, `act` (including its 1–16 item native batch), `read_rows`, `run`, `done`, `screenshot`, `ocr`.
+Visible tools: `snapshot`, `context`, `open`, `find`, `act` (including its 1–16 item native batch), `read_rows`, `done`, `screenshot`, `ocr`.
 
-Hidden tools: none. The default-profile `run` tool is retained because its QuickJS sandbox exposes no host filesystem, network, process, shell, or AppleScript capability; in desktop-only mode its web-only helpers have no web surface to use.
+Hidden tools: `run`. It is web-only, so desktop-only mode does not advertise it even in the default `full` profile.
 
 ## cua-driver 0.73.0
 
