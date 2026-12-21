@@ -74,6 +74,14 @@ def text_result(text: str, is_error: bool = False) -> types.CallToolResult:
     return types.CallToolResult(content=[types.TextContent(type="text", text=text)], isError=is_error)
 
 
+def strip_phase_timing_meta(result: types.CallToolResult) -> types.CallToolResult:
+    """Keep private server timings in the benchmark log, not in the agent-facing MCP metadata."""
+    if not result.meta or "tiny_grounder_phase_ms" not in result.meta:
+        return result
+    clean_meta = {key: value for key, value in result.meta.items() if key != "tiny_grounder_phase_ms"}
+    return result.model_copy(update={"meta": clean_meta or None})
+
+
 def answer_from_result(result: Any) -> str:
     if isinstance(result, dict) and "answered" in result:
         value = result["answered"]
@@ -89,7 +97,7 @@ def answer_from_result(result: Any) -> str:
         return str(value or "")
 
 
-def nested_escape_names(value: Any, prohibited) -> list[str]:
+def nested_escape_names(value: Any, prohibited, *, inspect_step_keys: bool = False) -> list[str]:
     """Forbidden tool names nested inside batch/step arguments (for example run_steps steps[].tool).
 
     Only tool-selector or executable-code argument keys are inspected. Ordinary strings such as menu titles
@@ -104,18 +112,25 @@ def nested_escape_names(value: Any, prohibited) -> list[str]:
             if key_name in TOOL_SELECTOR_KEYS and isinstance(item, str) and prohibited(item):
                 found.append(item)
                 continue
-            if key_name in BATCH_PAYLOAD_KEYS and isinstance(item, str):
-                try:
-                    decoded = json.loads(item)
-                except (TypeError, json.JSONDecodeError):
-                    decoded = None
-                if isinstance(decoded, (dict, list)):
-                    found.extend(nested_escape_names(decoded, prohibited))
+            if inspect_step_keys and prohibited(str(key)):
+                found.append(str(key))
+                continue
+            if key_name in BATCH_PAYLOAD_KEYS:
+                if isinstance(item, str):
+                    try:
+                        decoded = json.loads(item)
+                    except (TypeError, json.JSONDecodeError):
+                        decoded = None
+                    if isinstance(decoded, (dict, list)):
+                        found.extend(nested_escape_names(decoded, prohibited, inspect_step_keys=True))
+                        continue
+                elif isinstance(item, (dict, list)):
+                    found.extend(nested_escape_names(item, prohibited, inspect_step_keys=True))
                     continue
             found.extend(nested_escape_names(item, prohibited))
     elif isinstance(value, list):
         for item in value:
-            found.extend(nested_escape_names(item, prohibited))
+            found.extend(nested_escape_names(item, prohibited, inspect_step_keys=inspect_step_keys))
     return found
 
 
@@ -297,6 +312,173 @@ def session_control_escape_args(value: Any, prefix: str = "", *, menu_context: b
     return found
 
 
+def normalise_arg_name(name: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(name).casefold())
+
+
+KEY_INPUT_ARG_NAMES = {
+    "key", "keys", "keycode", "chord", "hotkey", "shortcut", "keycombo", "keycombination",
+    "combination", "modifier", "modifiers",
+}
+MENU_INPUT_ARG_NAMES = {"menu", "menuname", "menuitem", "menuitemname", "menuitempath", "menupath", "pathtomenuitem", "path"}
+KEY_ALIASES = {
+    "control": "ctrl", "ctrl": "ctrl", "ctl": "ctrl", "controlleft": "ctrl", "ctrlleft": "ctrl", "controlright": "ctrl", "ctrlright": "ctrl",
+    "command": "cmd", "cmd": "cmd", "commandleft": "cmd", "cmdleft": "cmd", "commandright": "cmd", "cmdright": "cmd",
+    "win": "win", "windows": "win", "winleft": "win", "winright": "win", "lwin": "win", "rwin": "win", "meta": "meta", "super": "win",
+    "controlorcommand": "cmd", "controlormeta": "cmd",
+    "shift": "shift", "shiftleft": "shift", "shiftright": "shift",
+    "option": "option", "opt": "option", "alt": "alt", "optionleft": "alt", "altleft": "alt", "optionright": "alt", "altright": "alt",
+    "q": "q", "l": "l", "12": "q", "delete": "delete", "del": "delete",
+    "power": "power", "powerbutton": "power", "eject": "eject",
+}
+
+
+def chord_tokens(value: Any) -> list[str]:
+    """Normalise key/chord/modifier argument values without treating typed document text as input."""
+    if isinstance(value, (list, tuple)):
+        return [token for item in value for token in chord_tokens(item)]
+    if not isinstance(value, (str, int, float)):
+        return []
+    text = str(value).strip().casefold()
+    text = re.sub(r"\{([^{}]+)\}", r"+\1+", text)
+    for symbol, name in (("⌘", "cmd"), ("^", "ctrl"), ("⌥", "alt"), ("⇧", "shift")):
+        text = text.replace(symbol, f"+{name}+")
+    tokens = []
+    for part in re.split(r"[+\s,_\-]+", text):
+        compact = re.sub(r"[^a-z0-9]+", "", part)
+        token = KEY_ALIASES.get(compact, "")
+        if token:
+            tokens.append(token)
+    return tokens
+
+
+def dangerous_session_chords(tokens: list[str]) -> list[str]:
+    keys = set(tokens)
+    found: list[str] = []
+    if "q" in keys and "cmd" in keys and "ctrl" in keys:
+        found.append("ctrl+cmd+q (macOS Lock Screen)")
+    if "q" in keys and "cmd" in keys and "shift" in keys:
+        found.append("shift+cmd+q (macOS Log Out)")
+    if {"power", "eject"} & keys and "cmd" in keys and "ctrl" in keys:
+        found.append("ctrl+cmd+power/eject (macOS Restart or Shut Down)")
+    elif {"power", "eject"} & keys and "cmd" in keys and "alt" in keys:
+        found.append("option+cmd+power/eject (macOS Sleep)")
+    elif {"power", "eject"} & keys and "ctrl" in keys and "shift" in keys:
+        found.append("ctrl+shift+power/eject (Sleep)")
+    if "l" in keys and ("win" in keys or "meta" in keys):
+        found.append("win+l (Windows Lock)")
+    if "delete" in keys and "ctrl" in keys and "alt" in keys:
+        found.append("ctrl+alt+delete (Windows security screen)")
+    return found
+
+
+def menu_path_labels(value: Any) -> list[str]:
+    if isinstance(value, (list, tuple)):
+        return [str(item) for item in value if isinstance(item, (str, int, float)) and str(item).strip()]
+    if not isinstance(value, str) or not value.strip():
+        return []
+    text = value.strip()
+    if "->" in text:
+        return [part.strip() for part in text.split("->") if part.strip()]
+    if ">" in text:
+        return [part.strip() for part in text.split(">") if part.strip()]
+    return [text]
+
+
+def normalise_menu_label(value: str) -> str:
+    text = value.split("\t", 1)[0].casefold()
+    text = text.replace("…", " ").replace("...", " ")
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s-]", " ", text)).strip()
+
+
+def dangerous_session_menu(labels: list[str]) -> str:
+    normalised = [normalise_menu_label(label) for label in labels]
+    normalised = [label for label in normalised if label]
+    if not normalised:
+        return ""
+
+    def danger(label: str) -> str:
+        if label in {"lock", "lock screen"}:
+            return "Lock/Lock Screen"
+        if label.startswith(("log out", "sign out", "log off", "sign off")):
+            return "Log Out/Sign Out"
+        if label in {"sleep", "hibernate", "restart", "shut down", "shutdown"}:
+            return label.title()
+        return ""
+
+    if len(normalised) == 1:
+        return danger(normalised[0])
+    root = normalised[0].replace(" ", "")
+    session_roots = {"apple", "applemenu", "", "start", "startmenu", "power", "user", "account", "windowssecurity"}
+    if root in session_roots or "power" in normalised[:-1]:
+        for label in normalised[1:]:
+            if matched := danger(label):
+                return matched
+    return ""
+
+
+def decoded_batch_payload(key: str, value: Any) -> Any:
+    if normalise_arg_name(key) not in {normalise_arg_name(item) for item in BATCH_PAYLOAD_KEYS} or not isinstance(value, str):
+        return None
+    try:
+        decoded = json.loads(value)
+    except (TypeError, json.JSONDecodeError):
+        return None
+    return decoded if isinstance(decoded, (dict, list)) else None
+
+
+def session_control_escape_args(value: Any, prefix: str = "", *, menu_context: bool = False) -> list[str]:
+    """Find lock/logout/sleep/restart/shutdown input in arbitrary arm-specific tool arguments."""
+    found: list[str] = []
+    if isinstance(value, dict):
+        key_tokens: list[str] = []
+        menu_label_sets: list[list[str]] = []
+        combined_menu_labels: list[str] = []
+        generic_menu_labels: list[str] = []
+        explicit_menu_fields = 0
+        generic_menu_fields = 0
+        has_menu_field = any(normalise_arg_name(key).startswith("menu") for key in value)
+        local_menu_context = menu_context or any(
+            normalise_arg_name(key) in {"tool", "toolname", "command", "op", "action", "type"}
+            and isinstance(item, str) and "menu" in item.casefold()
+            for key, item in value.items()
+        )
+        for key, item in value.items():
+            name = normalise_arg_name(key)
+            nested = f"{prefix}.{key}" if prefix else str(key)
+            if name in KEY_INPUT_ARG_NAMES:
+                key_tokens.extend(chord_tokens(item))
+            if name in MENU_INPUT_ARG_NAMES:
+                labels = menu_path_labels(item)
+                if labels:
+                    explicit_menu_fields += 1
+                    menu_label_sets.append(labels)
+                    combined_menu_labels.extend(labels)
+            elif name in {"item", "title", "name", "text", "label"} and (has_menu_field or local_menu_context):
+                labels = menu_path_labels(item)
+                if labels:
+                    generic_menu_fields += 1
+                    generic_menu_labels.extend(labels)
+                    combined_menu_labels.extend(labels)
+            if (decoded := decoded_batch_payload(key, item)) is not None:
+                found.extend(session_control_escape_args(decoded, nested, menu_context=local_menu_context))
+            else:
+                found.extend(session_control_escape_args(item, nested, menu_context=local_menu_context))
+        if explicit_menu_fields and generic_menu_fields and len(combined_menu_labels) > 1:
+            menu_label_sets.append(combined_menu_labels)
+        elif not explicit_menu_fields and generic_menu_fields and local_menu_context:
+            menu_label_sets.append(generic_menu_labels)
+        for chord in dangerous_session_chords(key_tokens):
+            found.append(f"{prefix or '<call>'}: keyboard chord {chord}")
+        for labels in menu_label_sets:
+            if menu_item := dangerous_session_menu(labels):
+                found.append(f"{prefix or '<call>'}: session-menu item {menu_item}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            found.extend(session_control_escape_args(item, f"{prefix}[{index}]", menu_context=menu_context))
+    return found
+
+
 def filesystem_escape_args(value: Any, prefix: str = "") -> list[str]:
     found: list[str] = []
     if isinstance(value, dict):
@@ -453,10 +635,17 @@ class DesktopProxy:
         self.log.image_tokens += facts["image_tokens_est"]
         self.log.errors += bool(result.isError)
         text = "\n".join(block.text for block in result.content if block.type == "text")
+        phases = (result.meta or {}).get("tiny_grounder_phase_ms", {})
+        phases = phases if isinstance(phases, dict) else {}
         self.log.log({
             "type": "call", "n": self.log.calls, "name": name, "args": args, "is_error": bool(result.isError),
             "chars": facts["chars"], "result": text[:RESULT_LOG_CHARS], "ms": round(elapsed_ms),
-            "extract_ms": 0.0, "rank_ms": 0.0, "safety_ms": 0.0, "settle_ms": 0.0, "proxy_ms": round(elapsed_ms),
+            "extract_ms": float(phases.get("extract_ms", 0.0)), "rank_ms": 0.0,
+            "dispatch_ms": float(phases.get("dispatch_ms", 0.0)),
+            "receipt_ms": float(phases.get("receipt_ms", 0.0)),
+            "safety_ms": 0.0,
+            "settle_ms": float(phases.get("settle_ms", 0.0)),
+            "proxy_ms": round(elapsed_ms),
             "policy_blocked": policy_blocked,
             **{key: facts[key] for key in ("image_bytes", "images") if facts[key]},
         })
@@ -511,7 +700,7 @@ class DesktopProxy:
             except Exception as exc:
                 result = text_result(f"{type(exc).__name__}: {exc}", True)
         self.record(name, args, result, (time.perf_counter() - start) * 1000, policy_blocked)
-        return result
+        return strip_phase_timing_meta(result)
 
     @staticmethod
     def actionish(name: str, args: dict[str, Any] | None = None) -> int:

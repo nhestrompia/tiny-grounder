@@ -184,6 +184,10 @@ def _predicate_matches(value: TValue, literal: TValue, op: str, info: ColumnInfo
             return needle in target
         if op == "not_contains":
             return needle not in target
+        if op == "starts_with":
+            return target.startswith(needle)
+        if op == "ends_with":
+            return target.endswith(needle)
         if op == "contains_all":
             wanted = set(_word_tokens(literal.value))
             present = set(_word_tokens(value.value))

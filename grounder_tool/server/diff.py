@@ -50,6 +50,21 @@ def _changed_element_fields(before: Element, after: Element) -> dict[str, Any]:
     return changes
 
 
+def _slim_cell_value(value: tuple[Any, ...] | None) -> Any:
+    if value is None:
+        return None
+    text, number, unit, state = value
+    out: dict[str, Any] = {"text": text}
+    if number is not None:
+        out["value"] = number
+    if unit:
+        out["unit"] = unit
+    if state:
+        out["state"] = state
+    if len(out) == 1:
+        return text
+
+
 def _semantic_element_keys(elements: list[Element]) -> dict[str, Element]:
     """Identity keys for positional native dumps whose numeric node ids shift after insertion.
 
@@ -112,7 +127,10 @@ def _collection_diff(before_collections: dict[str, Collection], after_collection
                 old_value = None if old_cell is None else (old_cell.text, old_cell.value, old_cell.unit, old_cell.state)
                 new_value = None if new_cell is None else (new_cell.text, new_cell.value, new_cell.unit, new_cell.state)
                 if old_value != new_value:
-                    cell_changes[column] = {"before": old_value, "after": new_value}
+                    # Receipts repeat every diff in every later model turn, so cell evidence is
+                    # serialized as just the values that carry information instead of the raw
+                    # (text, value, unit, state) tuple padded with nulls and empty objects.
+                    cell_changes[column] = {"before": _slim_cell_value(old_value), "after": _slim_cell_value(new_value)}
             if cell_changes:
                 fields["cells"] = cell_changes
             if fields:
@@ -268,6 +286,17 @@ def diff_pages(
         item for item in changed
         if any(field in item["changes"] for field in STATE_FIELDS)
     ]
+    emitted_entries = ordered_entries[:cap]
+    # State changes the capped entry list already shows are not repeated in selection_changes; the
+    # selection view only carries what truncation would otherwise hide, so no information is lost.
+    emitted_nodes = {
+        entry["node_id"] for entry in emitted_entries
+        if entry.get("type") == "element_changed" and entry.get("node_id")
+    }
+    selection_changes = [
+        item for item in selection_changes
+        if not item.get("node_id") or item["node_id"] not in emitted_nodes
+    ]
     return {
         "changed": changed_count > 0 or bool(metadata_entries),
         "counts": {
@@ -277,7 +306,7 @@ def diff_pages(
             "collections_changed": len(collection_changes),
             "total": changed_count,
         },
-        "entries": ordered_entries[:cap],
+        "entries": emitted_entries,
         "truncated": len(ordered_entries) > cap,
         "selection_changes": selection_changes[:min(cap, SELECTION_DIFF_CAP)],
         "page_replaced": page_replaced,

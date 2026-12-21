@@ -244,6 +244,80 @@ def test_no_query_attention_and_current_state_win_limited_budget():
     assert data.get("omitted", {})
 
 
+def test_uia_budget_preserves_collection_schema_before_generic_controls():
+    elements = [
+        Element(index, "button", f"Unrelated action {index}", node_id=f"button-{index}")
+        for index in range(118)
+    ]
+    elements.extend([
+        Element(118, "button", "Focused control", node_id="focused", focused=True),
+        Element(119, "tab", "Selected control", node_id="selected", selected=True),
+    ])
+    collection = Collection(
+        id="files", kind="table", label="Files",
+        columns=[{"id": "name", "label": "Name"}, {"id": "size", "label": "Size"}],
+        rows=[Row("file-1", cells=[Cell("name", "alpha.txt"), Cell("size", "2 KB")])],
+        coverage={"seen": 460, "total": 460, "complete": True},
+    )
+    page = Page(
+        page_id="uia-listing", url="uia://Files", site="windows", title="Files",
+        viewport=[900, 600], doc_size=[900, 600], elements=elements, collections=[collection],
+    )
+    state = SurfaceState("uia-listing", "uia", "desktop.window")
+    commit_page(state, page)
+
+    data = snapshot_data(state, page, budget=600)
+
+    assert data["collections"]
+    assert data["collections"][0]["coverage"]["seen"] == 460
+    assert data["collections"][0]["fields"]
+    assert data["collections"][0]["sample_row"] is not None
+    assert data["omitted"].get("other_controls", 0) > 0
+    labels = {item["label"] for item in data.get("other_controls", [])}
+    navigation = {item["label"] for item in data.get("navigation", [])}
+    assert "Focused control" in labels
+    assert "Selected control" in navigation
+
+
+@pytest.mark.parametrize(
+    ("adapter_name", "page_factory", "expected_default"),
+    [("uia", uia_page, 600), ("ax", ax_page, 1200)],
+    ids=["uia-default-changed", "ax-default-preserved"],
+)
+def test_desktop_snapshot_default_budget_is_adapter_specific_and_explicit_wins(adapter_name, page_factory, expected_default):
+    from grounder_tool.server.adapter import DesktopAdapter
+    from grounder_tool.server.core import GrounderCore
+
+    page = page_factory()
+
+    class FakeDesktop(DesktopAdapter):
+        name = adapter_name
+        capabilities = {"extract": True, "click": True}
+        capability_notes = {}
+
+        def surfaces(self):
+            return [{"id": "desktop-budget", "kind": "desktop.window", "title": page.title, "active": True}]
+
+        def snapshot(self, surface):
+            return page
+
+        def act(self, surface, action, node_id=None):
+            return {"ok": True}
+
+        def open_target(self, kind, target, disposition="current"):
+            return "desktop-budget"
+
+        def crop_bounds(self, surface, node_id):
+            return None
+
+    core = GrounderCore(FakeDesktop())
+    try:
+        assert core.snapshot("desktop-budget")["data"]["budget"]["requested"] == expected_default
+        assert core.snapshot("desktop-budget", budget=500)["data"]["budget"]["requested"] == 500
+    finally:
+        core.close()
+
+
 def test_row_tail_match_remains_visible_in_projected_snippet():
     filler = "filler " * 80
     row = Row(key="r1", cells=[Cell(column="a", text=filler), Cell(column="b", text=f"tail {EXACT}")])
@@ -422,6 +496,34 @@ def test_incremental_rebuild_restores_accepted_collection_fields_and_sample_rows
     assert packed["sample_row"] is not None
 
 
+def test_desktop_tabs_survive_compact_budget_with_active_form_controls():
+    elements = [
+        Element(id=index, role="textbox" if index < 5 else "button", text=f"Control {index}", tag="edit" if index < 5 else "button", node_id=f"control-{index}", active_region=True)
+        for index in range(30)
+    ]
+    elements.extend([
+        Element(id=100, role="menuitem", text="Fixture", tag="menuitem", node_id="menu-fixture"),
+        Element(id=101, role="tab", text="General", tag="tabitem", node_id="tab-general", selected=True),
+        Element(id=102, role="tab", text="Advanced", tag="tabitem", node_id="tab-advanced", selected=False),
+    ])
+    collections = [
+        Collection(
+            id=f"collection-{index}", kind="list", label=f"Rows {index}",
+            columns=[{"id": "name", "label": "Name"}],
+            rows=[Row(key=str(row), cells=[Cell(column="name", text=f"row {row}")]) for row in range(50)],
+            coverage={"seen": 50, "total": 50, "complete": True},
+        )
+        for index in range(2)
+    ]
+    page = Page(
+        page_id="tabs", url="uia://Fixture", site="Fixture", title="Fixture",
+        viewport=[700, 700], doc_size=[700, 700], elements=elements, collections=collections,
+    )
+    data = snapshot_data(SurfaceState("uia-tabs", "uia", "desktop.window", revision=1), page, budget=500)
+    labels = {item.get("label") for item in data.get("navigation", [])}
+    assert {"General", "Advanced"} <= labels
+
+
 def test_window_chrome_controls_sort_behind_task_controls() -> None:
     elements = [
         _element(0, "button", "Minimize Calculator", chrome=True),
@@ -441,6 +543,67 @@ def test_window_chrome_controls_sort_behind_task_controls() -> None:
     assert labels[-3:] == ["Minimize Calculator", "Maximize Calculator", "Close Calculator"]
 
 
+def test_uia_extraction_marks_titlebar_descendants_chrome() -> None:
+    tree = {
+        "window": {
+            "control_type": "window",
+            "name": "App",
+            "rect": [0, 0, 400, 600],
+            "children": [
+                {
+                    "control_type": "titlebar",
+                    "name": "",
+                    "children": [
+                        {"control_type": "button", "name": "Close App", "rect": [380, 0, 20, 20]},
+                    ],
+                },
+                {"control_type": "button", "name": "Save", "rect": [10, 100, 60, 30]},
+            ],
+        },
+        "title": "App",
+    }
+    page = page_from_tree(tree, page_id="uia-1", site="App")
+    by_text = {element.text: element for element in page.elements}
+    assert by_text["Close App"].chrome is True
+    assert by_text["Save"].chrome is False
+
+
+def test_uia_snapshot_default_budget_is_600_and_explicit_budget_wins() -> None:
+    from grounder_tool.server.adapter import DesktopAdapter
+    from grounder_tool.server.core import GrounderCore
+
+    class FakeDesktop(DesktopAdapter):
+        name = "uia"
+        capabilities = {"extract": True, "surfaces": True}
+
+        def surfaces(self):
+            return [{"id": "uia-1", "title": "Calc", "adapter": "uia", "active": True}]
+
+        def list_surfaces(self):
+            return self.surfaces()
+
+        def snapshot(self, surface):
+            elements = [Element(id=i, role="button", text=f"B{i}", node_id=f"n{i}") for i in range(80)]
+            return Page(
+                page_id="uia-1", url="uia://Calc", site="Calc", title="Calc",
+                viewport=[400, 600], doc_size=[400, 600], elements=elements,
+            )
+
+        def act(self, *args, **kwargs):
+            return {}
+
+        def crop_bounds(self, *args, **kwargs):
+            return None
+
+        def open_target(self, *args, **kwargs):
+            return {}
+
+        def close(self):
+            pass
+
+    core = GrounderCore([FakeDesktop()])
+    assert core.snapshot("uia-1")["data"]["budget"]["requested"] == 600
+    assert core.snapshot("uia-1", budget=300)["data"]["budget"]["requested"] == 300
 def test_desktop_snapshot_drops_overlapping_navigation_child_duplicates() -> None:
     backing = Element(
         0, "other", "", tag="AXRow", node_id="n0", source="ax",
@@ -487,3 +650,25 @@ def test_desktop_projection_drops_only_window_title_duplicate_parent() -> None:
     by_label = {control.get("label"): control for control in data.get("other_controls", [])}
     assert "parent" not in by_label["Digit 1"]
     assert by_label["Equals"]["parent"] == "Calculator · Edit field"
+
+
+def test_uia_budget_prioritizes_form_controls_over_empty_collections():
+    elements = [
+        Element(index, "combobox" if index == 0 else "checkbox", f"Form control {index}",
+                tag="ComboBox" if index == 0 else "CheckBox", node_id=f"n{index}", source="uia")
+        for index in range(40)
+    ]
+    collections = [Collection(id=f"c{index}", kind="list", label=f"empty list {index}", rows=[], coverage={"seen": 0}) for index in range(5)]
+    page = Page("u-budget", "uia://Dialog", "Dialog", "Dialog", [800, 600], [800, 600], elements, collections=collections)
+    state = SurfaceState("u-budget", "uia", "desktop.window")
+    commit_page(state, page)
+
+    data = snapshot_data(state, page, budget=600)
+
+    controls = data.get("other_controls", [])
+    assert controls
+    assert controls[0]["role"] == "combobox"
+    assert any(item["role"] == "checkbox" for item in controls)
+    assert len(data.get("collections", [])) <= 3
+    assert data.get("omitted", {}).get("collections", 0) == len(collections) - len(data.get("collections", []))
+    assert data.get("omitted", {}).get("other_controls", 0) > 0

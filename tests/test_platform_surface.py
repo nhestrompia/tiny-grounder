@@ -92,12 +92,14 @@ def test_macos_desktop_only_hides_web_surface_and_uses_ax_text() -> None:
 
 def test_windows_desktop_only_hides_web_and_macos_only_surface() -> None:
     instructions, tools = advertised([DesktopDummy("uia", UIA_CAPABILITIES)])
-    assert "Windows UIA refs" in instructions
+    assert instructions.startswith("Native desktop windows, not web pages.")
     assert "macOS AX" not in instructions
-    assert "CTRL/ALT" in instructions
-    assert "run" not in tools and "ocr" not in tools
+    assert "CMD" not in instructions
+    assert "run" not in tools
     ops = action_ops(tools)
-    assert "context_menu" not in ops and "adjust" not in ops and "select_option" not in ops
+    # The Windows UIA adapter implements context menus, combobox selection and OCR natively.
+    assert "context_menu" in ops and "select_option" in ops and "ocr" in tools
+    assert "adjust" not in ops
     assert "menu" in ops and "key" in ops
     action = tools["act"].inputSchema["properties"]["action"]
     assert "amount" not in action["properties"]
@@ -128,15 +130,16 @@ def test_mixed_session_has_compact_routing_and_platform_arguments() -> None:
     assert "context_menu/adjust/expand/menu/click_at/drag are desktop-only when advertised" in tools["act"].description
 
 
-def test_windows_mixed_session_marks_select_option_web_only() -> None:
+def test_windows_mixed_session_marks_web_only_ops() -> None:
     instructions, tools = advertised([WebDummy(), DesktopDummy("uia", UIA_CAPABILITIES)])
     assert "Windows desktop:" in instructions
-    assert "fill/select_option/back/hover are web-only" in tools["act"].description
+    assert "fill/back/hover are web-only" in tools["act"].description
+    assert "select_option are unavailable" not in instructions
     assert "uia-* target" in tools["open"].description
     assert "App::window" not in tools["open"].description
     ops = action_ops(tools)
-    assert "select_option" in ops, "the web half still advertises its own select_option"
-    assert "context_menu" not in ops and "adjust" not in ops
+    assert "select_option" in ops and "context_menu" in ops
+    assert "adjust" not in ops
 
 
 def test_desktop_only_advertised_surface_is_smaller_than_baseline() -> None:

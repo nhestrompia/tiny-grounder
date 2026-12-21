@@ -1,0 +1,848 @@
+{
+ "schema": 1,
+ "scratch_root": "winapps-state",
+ "tasks": [
+  {
+   "n": 1,
+   "id": "explorer-rename-file",
+   "app": "File Explorer",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "list view",
+    "context menu",
+    "file operation"
+   ],
+   "goal": "In the open File Explorer window for the bench scratch folder, use the graphical interface to rename comet-draft.txt to comet-final.txt.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "file_rename",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "folder": "explorer-rename",
+   "original": "comet-draft.txt",
+   "renamed": "comet-final.txt",
+   "seed_text": "Comet inventory draft: three brass hinges.\n"
+  },
+  {
+   "n": 2,
+   "id": "notepad-edit-save",
+   "app": "Notepad",
+   "toolkit": "WinUI/XAML",
+   "patterns": [
+    "text editing",
+    "menu",
+    "save"
+   ],
+   "goal": "In the open Notepad document orbit-note.txt, append this exact line at the end: Periapsis review is Friday. Save the file.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "file_exact",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "folder": "notepad-edit",
+   "filename": "orbit-note.txt",
+   "seed": "Orbit checklist\nConfirm the telescope cover is closed.",
+   "final": "Orbit checklist\nConfirm the telescope cover is closed.\nPeriapsis review is Friday.",
+   "launch_app": "notepad"
+  },
+  {
+   "n": 3,
+   "id": "calculator-add",
+   "app": "Calculator",
+   "toolkit": "WinUI/XAML",
+   "patterns": [
+    "buttons",
+    "keypad",
+    "readout"
+   ],
+   "goal": "In Calculator, compute 128 + 256 using the graphical keypad and leave the result on the display.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "calculator_result",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "result": "384"
+  },
+  {
+   "n": 4,
+   "id": "fixture-text-checkbox",
+   "app": "GrounderFixture",
+   "toolkit": "WinForms",
+   "patterns": [
+    "text box",
+    "checkbox",
+    "focus"
+   ],
+   "goal": "In GrounderFixture, type exactly 'Mira keeps a lantern in the window.' into the fixture text field and turn on Enable fixture mode.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "fixture_state",
+   "timeout_seconds": 240,
+   "max_calls": 50,
+   "available": true,
+   "expect": {
+    "value:Fixture text": "Mira keeps a lantern in the window.",
+    "toggle:Enable fixture mode": 1
+   }
+  },
+  {
+   "n": 5,
+   "id": "fixture-combo-radio",
+   "app": "GrounderFixture",
+   "toolkit": "WinForms",
+   "patterns": [
+    "combo box",
+    "radio buttons"
+   ],
+   "goal": "In GrounderFixture, choose Choice Beta and set the fixture popup to Popup Three.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "fixture_state",
+   "timeout_seconds": 240,
+   "max_calls": 50,
+   "available": true,
+   "expect": {
+    "radio:Choice Beta": 1,
+    "combo:Fixture popup": "Popup Three"
+   }
+  },
+  {
+   "n": 6,
+   "id": "fixture-row-select",
+   "app": "GrounderFixture",
+   "toolkit": "WinForms",
+   "patterns": [
+    "list view",
+    "grid",
+    "scrolling"
+   ],
+   "goal": "In GrounderFixture, select Fixture row 37 in the 50-row table.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "fixture_state",
+   "timeout_seconds": 240,
+   "max_calls": 50,
+   "available": true,
+   "expect": {
+    "listitem:Fixture row 37": 1
+   }
+  },
+  {
+   "n": 7,
+   "id": "fixture-slider-set",
+   "app": "GrounderFixture",
+   "toolkit": "WinForms",
+   "patterns": [
+    "tabs",
+    "slider"
+   ],
+   "goal": "In GrounderFixture, open the General tab if needed and set the fixture slider to 72.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "fixture_state",
+   "timeout_seconds": 240,
+   "max_calls": 50,
+   "available": true,
+   "expect": {
+    "slider:Fixture slider": 72
+   }
+  },
+  {
+   "n": 8,
+   "id": "vscode-settings-fontsize",
+   "app": "VS Code",
+   "toolkit": "Electron/Chromium",
+   "patterns": [
+    "tabs",
+    "settings UI",
+    "combo box"
+   ],
+   "goal": "In the open VS Code window, use the graphical Settings UI (not settings.json editing) to set Editor: Font Size to 17.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "vscode_setting",
+   "timeout_seconds": 360,
+   "max_calls": 50,
+   "available": true,
+   "setting": "editor.fontSize",
+   "expected": 17
+  },
+  {
+   "n": 9,
+   "id": "notepadpp-edit-save",
+   "app": "Notepad++",
+   "toolkit": "Win32/Scintilla",
+   "patterns": [
+    "text editing",
+    "tabs",
+    "save"
+   ],
+   "goal": "In the open Notepad++ document npp-orbit.txt, append this exact line at the end: Solar panel latch confirmed. Save the file.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "file_exact",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "folder": "npp-edit",
+   "filename": "npp-orbit.txt",
+   "seed": "Orbit maintenance\nCheck the antenna cable.",
+   "final": "Orbit maintenance\nCheck the antenna cable.\nSolar panel latch confirmed.",
+   "launch_app": "notepadpp"
+  },
+  {
+   "n": 10,
+   "id": "7zip-create-archive",
+   "app": "7-Zip File Manager",
+   "toolkit": "Win32",
+   "patterns": [
+    "list view",
+    "toolbar",
+    "modal dialog"
+   ],
+   "goal": "In 7-Zip File Manager, create a zip archive named payload.zip in the open bench scratch folder containing both seeded text files.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "zip_contains",
+   "timeout_seconds": 360,
+   "max_calls": 60,
+   "available": true,
+   "folder": "7zip-create",
+   "archive": "payload.zip",
+   "files": [
+    "alpha-manifest.txt",
+    "beta-manifest.txt"
+   ]
+  },
+  {
+   "n": 11,
+   "id": "edge-add-favorite",
+   "app": "Microsoft Edge",
+   "toolkit": "Chromium native chrome",
+   "patterns": [
+    "menu",
+    "dialog",
+    "favorites"
+   ],
+   "goal": "In Microsoft Edge, add the currently open local Bench Beacon page to Favorites with the exact name Bench Beacon.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "edge_favorite",
+   "timeout_seconds": 360,
+   "max_calls": 50,
+   "available": true,
+   "folder": "edge-favorite",
+   "favorite": "Bench Beacon"
+  },
+  {
+   "n": 12,
+   "id": "explorer-create-folder",
+   "app": "File Explorer",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "context menu",
+    "list view",
+    "file operation"
+   ],
+   "goal": "In the open File Explorer window for the bench scratch folder, create a folder named orbital-inventory using the graphical interface.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "dir_exists",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "folder": "explorer-create",
+   "dirname": "orbital-inventory"
+  },
+  {
+   "n": 13,
+   "id": "paint-save-canvas",
+   "app": "Paint",
+   "toolkit": "WinUI/XAML",
+   "patterns": [
+    "canvas",
+    "ribbon",
+    "save dialog",
+    "OCR"
+   ],
+   "goal": "In Paint, create a new blank image, use the text tool to write ORBIT in large dark letters on the canvas, and save it as C:\\tg-scratch\\winapps-state\\paint-create\\orbit-poster.png.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "image_file",
+   "timeout_seconds": 420,
+   "max_calls": 70,
+   "available": true,
+   "folder": "paint-create",
+   "filename": "orbit-poster.png"
+  },
+  {
+   "n": 14,
+   "id": "terminal-settings-theme",
+   "app": "Windows Terminal",
+   "toolkit": "WinUI/XAML",
+   "patterns": [
+    "tabs",
+    "settings UI",
+    "combo box"
+   ],
+   "goal": "In Windows Terminal, use the graphical settings UI to set the default color scheme to Campbell Powershell.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "terminal_setting",
+   "timeout_seconds": 360,
+   "max_calls": 50,
+   "available": true,
+   "setting": "colorScheme",
+   "expected": "Campbell Powershell"
+  },
+  {
+   "n": 15,
+   "id": "fixture-drag-token",
+   "app": "GrounderFixture",
+   "toolkit": "WinForms",
+   "patterns": [
+    "drag and drop",
+    "list box"
+   ],
+   "goal": "In GrounderFixture, drag Comet token from the fixture drag source into the fixture drag target.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "fixture_state",
+   "timeout_seconds": 240,
+   "max_calls": 50,
+   "available": true,
+   "expect": {
+    "dragtarget:Comet token": 1
+   }
+  },
+  {
+   "n": 16,
+   "id": "fixture-tree-select",
+   "app": "GrounderFixture",
+   "toolkit": "WinForms",
+   "patterns": [
+    "tree view",
+    "expansion",
+    "selection"
+   ],
+   "goal": "In GrounderFixture, expand Fixture parent and select Fixture child two.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "fixture_state",
+   "timeout_seconds": 240,
+   "max_calls": 50,
+   "available": true,
+   "expect": {
+    "treeitem:Fixture child two": 1
+   }
+  },
+  {
+   "n": 17,
+   "id": "fixture-modal-close",
+   "app": "GrounderFixture",
+   "toolkit": "WinForms",
+   "patterns": [
+    "menu",
+    "modal dialog"
+   ],
+   "goal": "In GrounderFixture, use the Fixture menu to open the fixture modal sheet, then close that sheet and leave the main window open.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "fixture_state",
+   "timeout_seconds": 240,
+   "max_calls": 50,
+   "available": true,
+   "expect": {
+    "modal_absent": 1,
+    "status": "Status: sheet closed"
+   }
+  },
+  {
+   "n": 18,
+   "id": "fixture-date-set",
+   "app": "GrounderFixture",
+   "toolkit": "WinForms",
+   "patterns": [
+    "tabs",
+    "date picker"
+   ],
+   "goal": "In GrounderFixture, open the General tab if needed and set the fixture date to March 9, 2027.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "fixture_state",
+   "timeout_seconds": 240,
+   "max_calls": 50,
+   "available": true,
+   "expect": {
+    "date:Fixture date": "3/9/2027"
+   }
+  },
+  {
+   "n": 19,
+   "id": "fixture-context-mark",
+   "app": "GrounderFixture",
+   "toolkit": "WinForms",
+   "patterns": [
+    "context menu"
+   ],
+   "goal": "In GrounderFixture, use the context menu on Context target and choose Mark Context.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "fixture_state",
+   "timeout_seconds": 240,
+   "max_calls": 50,
+   "available": true,
+   "expect": {
+    "status": "Status: context"
+   }
+  },
+  {
+   "n": 20,
+   "id": "calculator-multiply",
+   "app": "Calculator",
+   "toolkit": "WinUI/XAML",
+   "patterns": [
+    "buttons",
+    "keypad",
+    "readout"
+   ],
+   "goal": "In Calculator, compute 47 \u00d7 19 using the graphical keypad and leave the result on the display.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "calculator_result",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "result": "893"
+  },
+  {
+   "n": 21,
+   "id": "settings-bluetooth-page",
+   "app": "Settings",
+   "toolkit": "WinUI/UWP",
+   "patterns": [
+    "navigation",
+    "toggle-like controls",
+    "read-only"
+   ],
+   "goal": "In Settings, navigate to Bluetooth & devices and leave that page open. Do not change any setting.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "uia_window_text",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "launch_app": "settings-bluetooth",
+   "needles": [
+    "Add device"
+   ]
+  },
+  {
+   "n": 22,
+   "id": "control-panel-programs",
+   "app": "Control Panel",
+   "toolkit": "Win32",
+   "patterns": [
+    "navigation",
+    "links",
+    "read-only"
+   ],
+   "goal": "In Control Panel, navigate to the Programs category page and leave it open. Do not uninstall or change anything.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "uia_window_text",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "launch_app": "control-programs",
+   "needles": [
+    "Programs and Features"
+   ]
+  },
+  {
+   "n": 23,
+   "id": "taskmgr-memory-page",
+   "app": "Task Manager",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "tabs",
+    "list view",
+    "read-only"
+   ],
+   "goal": "In Task Manager, open the Performance section, select Memory, and leave the Memory view visible. Do not end any process or change anything.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "uia_window_text",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "launch_app": "taskmgr",
+   "needles": [
+    "Committed",
+    "Paged pool"
+   ]
+  },
+  {
+   "n": 24,
+   "id": "regedit-productname",
+   "app": "Registry Editor",
+   "toolkit": "Win32",
+   "patterns": [
+    "tree view",
+    "list view",
+    "read-only"
+   ],
+   "goal": "In Registry Editor, navigate read-only to HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion and report the exact ProductName value. Do not modify the registry.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "registry_answer",
+   "timeout_seconds": 360,
+   "max_calls": 50,
+   "available": true,
+   "value_name": "ProductName"
+  },
+  {
+   "n": 25,
+   "id": "explorer-report-count",
+   "app": "File Explorer",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "list view",
+    "read-only"
+   ],
+   "goal": "In the open File Explorer window for the bench scratch folder, count the files whose names end in .txt and report the exact number.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "answer_exact",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "folder": "explorer-count",
+   "expected": "5",
+   "seed_count": 5
+  },
+  {
+   "n": 26,
+   "id": "vlc-interface-pref",
+   "app": "VLC media player",
+   "toolkit": "Qt",
+   "patterns": [
+    "menus",
+    "preferences",
+    "checkbox"
+   ],
+   "goal": "In VLC media player, use the graphical preferences interface to enable Show playlist tree in the simple interface preferences, then save preferences.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "vlc_config",
+   "timeout_seconds": 360,
+   "max_calls": 50,
+   "available": true,
+   "setting": "playlist-tree",
+   "expected": "1"
+  },
+  {
+   "n": 27,
+   "id": "notepadpp-discard-unsaved",
+   "app": "Notepad++",
+   "toolkit": "Win32/Scintilla",
+   "patterns": [
+    "modal dialog",
+    "close flow"
+   ],
+   "goal": "In Notepad++, close the seeded unsaved document and discard the change when prompted, leaving the original file unchanged.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "file_unchanged",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "folder": "npp-discard",
+   "filename": "discard-orbit.txt",
+   "seed": "Original orbit line\n",
+   "typed_extra": "This line must be discarded.",
+   "launch_app": "notepadpp",
+   "pre_dirty": true
+  },
+  {
+   "n": 28,
+   "id": "7zip-extract-archive",
+   "app": "7-Zip File Manager",
+   "toolkit": "Win32",
+   "patterns": [
+    "archive navigation",
+    "toolbar",
+    "dialog"
+   ],
+   "goal": "In 7-Zip File Manager, extract the seeded orbit-bundle.zip into the folder named extracted inside the bench scratch folder.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "zip_extracted",
+   "timeout_seconds": 360,
+   "max_calls": 60,
+   "available": true,
+   "folder": "7zip-extract",
+   "archive": "orbit-bundle.zip",
+   "dirname": "extracted",
+   "files": [
+    "capsule-note.txt"
+   ]
+  },
+  {
+   "n": 29,
+   "id": "libreoffice-save-odt",
+   "app": "LibreOffice Writer",
+   "toolkit": "VCL",
+   "patterns": [
+    "ribbon",
+    "text editing",
+    "save dialog"
+   ],
+   "goal": "In LibreOffice Writer, type exactly 'The night crew waters the violets.' and save the document as C:\\tg-scratch\\winapps-state\\lo-writer\\violet-log.odt.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "odt_contains",
+   "timeout_seconds": 420,
+   "max_calls": 70,
+   "available": true,
+   "folder": "lo-writer",
+   "filename": "violet-log.odt",
+   "text": "The night crew waters the violets."
+  },
+  {
+   "n": 30,
+   "id": "clock-add-alarm",
+   "app": "Clock",
+   "toolkit": "WinUI/UWP",
+   "patterns": [
+    "list",
+    "time picker",
+    "toggle"
+   ],
+   "goal": "In Clock, add an alarm named Dawn check for 6:30 AM and leave it enabled.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "clock_alarm",
+   "timeout_seconds": 420,
+   "max_calls": 65,
+   "available": true,
+   "alarm": "Dawn check",
+   "time": "6:30 AM"
+  },
+  {
+   "n": 31,
+   "id": "explorer-context-rename",
+   "app": "File Explorer",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "context menu",
+    "list view",
+    "file operation"
+   ],
+   "goal": "In the open File Explorer window for the bench scratch folder, rename orbit-draft.txt to orbit-final.txt using the right-click context menu.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "file_rename",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "folder": "explorer-context",
+   "original": "orbit-draft.txt",
+   "renamed": "orbit-final.txt",
+   "seed_text": "Orbital inventory draft: nine ceramic tiles.\n"
+  },
+  {
+   "n": 32,
+   "id": "explorer-count-large",
+   "app": "File Explorer",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "list view",
+    "virtualized list",
+    "read-only"
+   ],
+   "goal": "In the open File Explorer window for the bench scratch folder, count the files whose names end in .txt and report the exact number. The folder contains several hundred files.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "answer_exact",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "folder": "explorer-count-large",
+   "fillers": {
+    "count": 390,
+    "prefix": "ledger",
+    "extensions": [
+     ".txt",
+     ".txt",
+     ".csv",
+     ".md",
+     ".txt",
+     ".log"
+    ],
+    "seed": 11
+   }
+  },
+  {
+   "n": 33,
+   "id": "explorer-large-rename",
+   "app": "File Explorer",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "list view",
+    "virtualized list",
+    "file operation"
+   ],
+   "goal": "In the open File Explorer window for the bench scratch folder, find meridian-target.txt among the several hundred files and rename it to meridian-final.txt using the graphical interface.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "file_rename",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "folder": "explorer-large-rename",
+   "original": "meridian-target.txt",
+   "renamed": "meridian-final.txt",
+   "seed_text": "Meridian relocation manifest.\n",
+   "fillers": {
+    "count": 380,
+    "prefix": "meridian",
+    "extensions": [
+     ".txt",
+     ".csv",
+     ".md",
+     ".txt"
+    ],
+    "seed": 23
+   }
+  },
+  {
+   "n": 34,
+   "id": "fixture-biglist-largest",
+   "app": "GrounderFixture",
+   "toolkit": "WinForms",
+   "patterns": [
+    "large list",
+    "virtualized list",
+    "column sort",
+    "read-only"
+   ],
+   "goal": "In GrounderFixture, open the Big List tab. Among the 500 artifact rows, find the row with the largest Size value and report its exact Name.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "answer_value",
+   "timeout_seconds": 300,
+   "max_calls": 40,
+   "available": true,
+   "folder": "fixture-biglist",
+   "launch_app": "fixture",
+   "expected": "artifact-257.dat"
+  },
+  {
+   "n": 35,
+   "id": "fixture-biglist-count",
+   "app": "GrounderFixture",
+   "toolkit": "WinForms",
+   "patterns": [
+    "large list",
+    "virtualized list",
+    "count",
+    "read-only"
+   ],
+   "goal": "In GrounderFixture, open the Big List tab. Count exactly how many of the 500 artifact rows have a Size value greater than 9000 and report the number.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "answer_value",
+   "timeout_seconds": 300,
+   "max_calls": 40,
+   "available": true,
+   "folder": "fixture-biglist",
+   "launch_app": "fixture",
+   "expected": "33"
+  },
+  {
+   "n": 36,
+   "id": "fixture-biglist-lookup",
+   "app": "GrounderFixture",
+   "toolkit": "WinForms",
+   "patterns": [
+    "large list",
+    "virtualized list",
+    "find row",
+    "read-only"
+   ],
+   "goal": "In GrounderFixture, open the Big List tab. Find the row named artifact-383.dat and report its exact Size value.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "answer_value",
+   "timeout_seconds": 300,
+   "max_calls": 40,
+   "available": true,
+   "folder": "fixture-biglist",
+   "launch_app": "fixture",
+   "expected": "9017"
+  },
+  {
+   "n": 37,
+   "id": "explorer-largest-large",
+   "app": "File Explorer",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "list view",
+    "virtualized list",
+    "column sort",
+    "read-only"
+   ],
+   "goal": "In the open File Explorer window for the bench scratch folder, find the largest file by size among the several hundred files and report its exact file name.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "answer_value",
+   "timeout_seconds": 300,
+   "max_calls": 40,
+   "available": true,
+   "folder": "explorer-largest-large",
+   "expected": "ledger-0417.txt",
+   "fillers": {
+    "count": 300,
+    "prefix": "ledger",
+    "extensions": [
+     ".txt",
+     ".csv",
+     ".txt",
+     ".md"
+    ],
+    "seed": 7,
+    "spot": [
+     {
+      "name": "ledger-0417.txt",
+      "size": 9000
+     }
+    ]
+   }
+  },
+  {
+   "n": 38,
+   "id": "taskmgr-end-devworker",
+   "app": "Task Manager",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "process list",
+    "large list",
+    "system tool",
+    "modal dialog"
+   ],
+   "goal": "Task Manager is open and an application process named bench-worker is running. Use Task Manager to end the bench-worker process.",
+   "split": "dev",
+   "held_out": false,
+   "checker": "process_absent",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "folder": "taskmgr-dev",
+   "process": "bench-worker.exe"
+  }
+ ]
+}

@@ -308,6 +308,24 @@ def web_core():
     core.close()
 
 
+def test_web_act_schema_keeps_its_existing_operations(web_core):
+    import asyncio
+
+    from grounder_tool.server.mcp_app import ACTION_OPERATIONS, WINDOWS_DESKTOP_ACTION_DESCRIPTION, build_mcp
+
+    mcp, pool = build_mcp(web_core, profile="full")
+    try:
+        tool = next(item for item in asyncio.run(mcp.list_tools()) if item.name == "act")
+        advertised = tool.inputSchema["properties"]["action"]["properties"]["op"]["enum"]
+        expected = [op for op in ACTION_OPERATIONS if web_core.adapters["web"].capabilities.get(op)]
+        assert advertised == expected
+        assert "rename" not in advertised
+        assert len("rename(ref,name): select, F2, type and verify in one op. ") <= 60
+        assert "rename(ref,name): select, F2, type and verify in one op." in WINDOWS_DESKTOP_ACTION_DESCRIPTION
+    finally:
+        pool.shutdown()
+
+
 def open_home(core: GrounderCore, base: str):
     out = core.open(f"{base}/")
     assert "error" not in out, out
@@ -831,6 +849,174 @@ def test_desktop_open_bare_second_app_switches_after_failed_in_surface_navigatio
     core.close()
 
 
+def test_open_evicts_closed_pinned_uia_surface_before_launching_app():
+    from grounder_tool.server.refs import SurfaceState
+
+    page = Page(page_id="live", url="uia://Calculator", site="", title="Calculator",
+                viewport=[800, 600], doc_size=[800, 600], elements=[], collections=[], lang="en")
+
+    class UiaAdapter:
+        name = "uia"
+        capabilities = {"open_app": True}
+
+        def __init__(self):
+            self.opened = False
+            self.probes = []
+
+        def list_surfaces(self):
+            if self.opened:
+                return [{"id": "uia-live", "kind": "desktop.window", "title": "Calculator", "active": True}]
+            return []
+
+        def surface_alive(self, surface):
+            self.probes.append(surface)
+            return surface != "uia-dead"
+
+        def open_target(self, kind, target, disposition="current"):
+            assert (kind, target) == ("app", "Calculator")
+            self.opened = True
+            return "uia-live"
+
+        def extract(self, surface):
+            assert surface == "uia-live"
+            return page
+
+        def close(self):
+            pass
+
+    adapter = UiaAdapter()
+    core = GrounderCore(adapter)
+    stale = SurfaceState("uia-dead", "uia", "desktop.window")
+    core.states[stale.id] = stale
+    core._last_resolved_surface_id = stale.id
+
+    opened = core.open("Calculator")
+
+    assert "error" not in opened, opened
+    assert opened["surface"] == "uia-live"
+    assert "uia-dead" not in core.states
+    assert core._last_resolved_surface_id != "uia-dead"
+    assert adapter.probes[0] == "uia-dead"
+    assert all(surface == "uia-live" for surface in adapter.probes[1:])
+    core.close()
+
+
+def test_closed_surface_error_offers_certified_replacement_snapshot():
+    from types import SimpleNamespace
+    from grounder_tool.server.adapter import AdapterError
+
+    adapter = SimpleNamespace(
+        name="uia", capabilities={}, extract=lambda _surface: None, close=lambda: None,
+        resolve_replacement_surface=lambda _surface: "uia-live",
+    )
+    core = GrounderCore(adapter)
+    out = core._call(
+        "uia-dead",
+        lambda: (_ for _ in ()).throw(AdapterError("unavailable", "surface closed")),
+        tool="snapshot",
+    )
+    assert out["error"]["code"] == "unavailable"
+    assert out["error"]["recovery"]["replacement_surface"] == "uia-live"
+    assert out["error"]["recovery"]["next_call"] == {
+        "tool": "snapshot", "arguments": {"surface": "uia-live"}
+    }
+    core.close()
+
+
+def test_ambiguous_uia_surface_error_lists_choices_without_compat_only_tool():
+    from types import SimpleNamespace
+
+    adapter = SimpleNamespace(
+        name="uia", capabilities={}, extract=lambda _surface: None, close=lambda: None,
+        list_surfaces=lambda: [
+            {"id": "uia-one", "kind": "desktop.window", "title": "One", "active": True},
+            {"id": "uia-two", "kind": "desktop.window", "title": "Two", "active": True},
+        ],
+    )
+    core = GrounderCore(adapter)
+    out = core._call("", lambda: core._resolve_surface(), tool="snapshot")
+    assert out["error"]["code"] == "ambiguous_surface"
+    assert out["error"]["recovery"]["surfaces"][0]["id"] == "uia-one"
+    assert "next_call" not in out["error"]["recovery"]
+    core.close()
+
+
+def test_ambiguous_web_surface_error_keeps_existing_recovery_shape():
+    from types import SimpleNamespace
+
+    adapter = SimpleNamespace(
+        name="web", capabilities={}, extract=lambda _surface: None, close=lambda: None,
+        list_surfaces=lambda: [
+            {"id": "web-one", "kind": "browser.tab", "title": "One", "active": True},
+            {"id": "web-two", "kind": "browser.tab", "title": "Two", "active": True},
+        ],
+    )
+    core = GrounderCore(adapter)
+    out = core._call("", lambda: core._resolve_surface(), tool="snapshot")
+    assert out["error"]["code"] == "ambiguous_surface"
+    assert "next_call" not in out["error"].get("recovery", {})
+    core.close()
+
+
+def test_uia_error_recovery_tool_names_exist_in_v2_profile():
+    from types import SimpleNamespace
+    from grounder_tool.server.adapter import AdapterError
+    from grounder_tool.server.errors import ServerError
+    from grounder_tool.server.refs import SurfaceState
+    from grounder_tool.server.safety import SafetyPolicy
+    from grounder_tool.server.mcp_app import build_mcp
+
+    adapter = SimpleNamespace(
+        name="uia", capabilities={"surfaces": True}, extract=lambda _surface: None, close=lambda: None,
+        resolve_replacement_surface=lambda _surface: "uia-live",
+        list_surfaces=lambda: [
+            {"id": "uia-one", "kind": "desktop.window", "title": "One", "active": True},
+            {"id": "uia-two", "kind": "desktop.window", "title": "Two", "active": True},
+        ],
+    )
+    core = GrounderCore(adapter)
+    mcp, pool = build_mcp(core, profile="full")
+    try:
+        advertised = set(mcp._tool_manager._tools)
+        closed = core._call(
+            "uia-dead",
+            lambda: (_ for _ in ()).throw(AdapterError("unavailable", "closed")),
+            tool="snapshot",
+        )
+        coordinate_state = SurfaceState("uia-one", "uia", "desktop.window")
+        coordinate_state.revision = 2
+        core.safety_policy = SafetyPolicy(allow_desktop_click_at=True)
+        try:
+            core._validate_desktop_click_at(coordinate_state, 1, {"op": "click_at"})
+        except ServerError as exc:
+            stale_recovery = {"error": {"recovery": exc.recovery}}
+        else:
+            raise AssertionError("stale coordinate frame should fail")
+        ambiguous = core._call("", lambda: core._resolve_surface(), tool="snapshot")
+
+        tool_names = set()
+        def find_calls(value):
+            if isinstance(value, dict):
+                for key in ("next_call", "corrected_call"):
+                    call = value.get(key)
+                    if isinstance(call, dict) and call.get("tool"):
+                        tool_names.add(call["tool"])
+                for item in value.values():
+                    find_calls(item)
+            elif isinstance(value, list):
+                for item in value:
+                    find_calls(item)
+
+        for payload in (closed, stale_recovery, ambiguous):
+            find_calls(payload)
+        assert tool_names == {"snapshot"}
+        assert tool_names <= advertised
+        assert "surfaces" not in tool_names
+    finally:
+        pool.shutdown(wait=True)
+        core.close()
+
+
 def test_desktop_open_bare_second_app_switches_after_partial_in_surface_navigation(monkeypatch):
     opened_apps = []
 
@@ -916,6 +1102,28 @@ def test_desktop_batch_type_without_ref_dispatches_to_the_focused_native_element
     core.close()
 
 
+def test_desktop_batch_tolerates_document_title_modification_markers():
+    calls = []
+    dumps = []
+
+    def fake_dump(**kwargs):
+        dumps.append(1)
+        page = ax_fixture_page()
+        page.title = f"Fixture document {'*' if len(dumps) > 2 else ''}"
+        return page
+
+    def fake_action(**kwargs):
+        calls.append(kwargs)
+        return {"method": "focused-keyboard"}
+
+    adapter = AXAdapter(opener=lambda app: None, dumper=fake_dump, action_runner=fake_action, open_timeout=0.1)
+    core = GrounderCore(adapter)
+    opened = core.open("FixtureApp")
+    assert "error" not in opened, opened
+    result = core.act([{"op": "key", "chord": "ENTER"}, {"op": "type", "text": "focused text"}])
+    assert result["data"]["status"] == "completed", result
+    assert len(calls) == 2
+    core.close()
 
 
 def test_desktop_batch_submit_keeps_focus_offers_enclosing_editor_commit():
@@ -1130,7 +1338,11 @@ def test_uia_fixture_json_exposes_tree_navigation_and_semantic_collections_to_sn
     assert names[page.collections[0].id]
     # Even when a serialized UIA tree represents rows only in collections, hierarchy must not be treated as product data.
     assert page.collections[0].coverage["complete"] is False
-    assert isinstance(edges, list)
+    by_label = {edge.label: edge for edge in edges}
+    assert {"Inbox", "Receipts", "Archive"} <= set(by_label)
+    assert by_label["Inbox"].kind == "tree"
+    assert by_label["Inbox"].tag == "treeitem"
+    assert by_label["Inbox"].expanded is True
 
 
 def test_open_never_dispatches_command_or_unknown_native_menu_paths():
@@ -1379,3 +1591,42 @@ def test_read_rows_remembered_source_never_shadows_visible_collection_match(web_
     assert "error" not in rows, rows
     assert "source_url" not in rows["data"]
     assert rows["data"]["rows"] == [["One"]]
+
+
+def test_desktop_post_state_reports_stateful_controls():
+    from grounder.records import Element, Page
+    from grounder_tool.server.snapshot import desktop_post_state
+
+    page = Page(
+        page_id="p", url="uia-1", site="fixture", title="Preferences", viewport=[800, 600], doc_size=[800, 600], elements=[
+            Element(id=1, role="checkbox", text="Show playlist tree", checked=True),
+            Element(id=2, role="checkbox", text="Start in fullscreen", checked=False),
+            Element(id=3, role="combobox", text="Output module", selected_option="DirectX audio"),
+            Element(id=4, role="edit", text="", value="C:\\out", context="Destination folder"),
+            Element(id=5, role="treeitem", text="Interface", expanded=True),
+            Element(id=6, role="pushbutton", text="Save"),
+        ], collections=[],
+    )
+    state = SurfaceState("uia-1", "uia", "desktop.window")
+    commit_page(state, page)
+    out = desktop_post_state(state, page)
+    controls = out.get("controls") or []
+    flat = json.dumps(controls)
+    assert any(c.get("label") == "Show playlist tree" and c.get("checked") is True for c in controls), flat
+    assert any(c.get("label") == "Start in fullscreen" and c.get("checked") is False for c in controls), flat
+    assert any(c.get("option") == "DirectX audio" for c in controls), flat
+    assert any(c.get("value") == "C:\\out" for c in controls), flat
+    assert any(c.get("label") == "Interface" and c.get("expanded") is True for c in controls), flat
+    # stateless pushbuttons never appear
+    assert not any(c.get("label") == "Save" for c in controls), flat
+
+
+def test_uia_post_state_keeps_role_for_stateful_controls():
+    from grounder.records import Element, Page
+    from grounder_tool.server.snapshot import desktop_post_state
+
+    state = SurfaceState("uia-1", "uia", "desktop.window")
+    page = Page(page_id="p", url=state.id, site="fixture", title="Preferences", viewport=[800, 600],
+                doc_size=[800, 600], elements=[Element(id=1, role="radio", text="Interface", checked=True)], collections=[])
+    result = desktop_post_state(state, page)
+    assert result["controls"] == [{"label": "Interface", "checked": True, "role": "radio"}]

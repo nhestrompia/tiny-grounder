@@ -13,7 +13,7 @@ FORM_RECEIPT_CHARS = 900
 FIELD_ROLES = {"textbox", "searchbox", "combobox", "checkbox", "radio", "switch", "slider", "spinbutton"}
 SUBMIT_LABELS = {
     "apply", "apply filters", "filter", "search", "submit", "run", "run report", "go", "update",
-    "generate", "generate report", "view", "view report", "show", "show results",
+    "generate", "generate report", "view", "view report", "show", "show results", "save", "ok",
 }
 EXCLUDED_WORDS = ("newsletter", "subscribe", "sign in", "signin", "log in", "login", "password")
 DESKTOP_SUBMIT_LABELS = SUBMIT_LABELS | {"save", "ok", "done", "create", "add"}
@@ -65,7 +65,7 @@ def _fallback_candidates(page: Page, *, desktop: bool = False) -> dict[int, dict
         elif element.role == "button" and element.text.casefold() in submit_labels:
             # Toolbar/menu buttons such as LibreOffice's persistent Save menu are application chrome,
             # not the commit affordance of a primary dialog form. Real native dialogs use AXButton.
-            if desktop and element.tag and element.tag != "AXButton":
+            if desktop and element.tag and element.tag not in {"AXButton", "button"}:
                 continue
             buttons[element.id] = {"element": element.id, "kind": "submit"}
     if not fields:
@@ -81,7 +81,8 @@ def receipt_form_controls(state: SurfaceState, page: Page) -> list[dict[str, Any
     DOM extraction supplies form membership, submit association, row-control exclusion and select options.
     The fallback is deliberately conservative for adapter-produced test doubles that lack that metadata.
     """
-    if not primary_collection_empty_or_absent(page):
+    desktop_adapter = state.adapter in {"ax", "uia"}
+    if not desktop_adapter and not primary_collection_empty_or_absent(page):
         return []
     raw_items = getattr(page, "form_controls", None)
     desktop = state.adapter in {"ax", "uia"} or state.kind.startswith("desktop")
@@ -108,8 +109,20 @@ def receipt_form_controls(state: SurfaceState, page: Page) -> list[dict[str, Any
         if not submit_active:
             return []
 
+    # Elements inside collection rows are row content, not form fields: desktop adapters like Explorer
+    # realize every visible cell as an edit control, and treating them as form inputs both floods the
+    # receipt with per-row noise and misleads agents into form-filling a file list.
+    row_content = {
+        element_id
+        for collection in page.collections
+        for row in collection.rows
+        for element_id in row.actions
+    }
+
     controls: list[dict[str, Any]] = []
     for element in page.elements:
+        if element.id in row_content:
+            continue
         item = candidates.get(element.id)
         if item is None or len(controls) >= FORM_CONTROL_LIMIT:
             continue

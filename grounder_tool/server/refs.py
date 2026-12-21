@@ -17,6 +17,201 @@ from grounder_tool.server.ref_identity import best_identity_candidate, identity_
 from grounder_tool.server.relevance_oracle import RelevanceOracle
 
 REF_RE = re.compile(r"^(?P<surface>[^:\s]+):r(?P<revision>\d+):(?P<node>[^:\s]+)$")
+COMPACT_REF_RE = re.compile(r"^r(?P<revision>\d+):(?P<node>[^:\s]+)$")
+SHORT_UIA_REF_RE = re.compile(r"^u(?P<surface>[0-9a-z]{2}):(?P<node>[0-9a-z]{3})$")
+_BASE36 = "0123456789abcdefghijklmnopqrstuvwxyz"
+_SHORT_SURFACE_SPACE = 36**2
+_SHORT_NODE_SPACE = 36**3
+UIARefIdentity = tuple[str, str, str, str, str, str, tuple[Any, ...] | None]
+
+
+def _base36(value: int, width: int) -> str:
+    digits = []
+    for _ in range(width):
+        value, remainder = divmod(value, 36)
+        digits.append(_BASE36[remainder])
+    if value:
+        raise ValueError(f"value does not fit in {width} base36 characters")
+    return "".join(reversed(digits))
+
+
+class UIARefRegistry:
+    """Session-scoped fixed-width aliases for UIA surfaces and nodes."""
+
+    def __init__(self) -> None:
+        self._surface_alias_by_id: dict[str, str] = {}
+        self._surface_id_by_alias: dict[str, str] = {}
+        self._next_surface_alias = 0
+        self._node_alias_by_surface_alias: dict[str, dict[tuple[str, tuple[Any, ...]], str]] = {}
+        self._node_identity_by_surface_alias: dict[str, dict[str, tuple[str, UIARefIdentity]]] = {}
+        self._next_node_alias_by_surface_alias: dict[str, int] = {}
+
+    def register_surface(self, surface_id: str) -> str:
+        if surface_id in self._surface_alias_by_id:
+            return self._surface_alias_by_id[surface_id]
+        if self._next_surface_alias >= _SHORT_SURFACE_SPACE:
+            raise ServerError("resource_exhausted", "UIA short-ref surface alias space is exhausted")
+        alias = _base36(self._next_surface_alias, 2)
+        self._next_surface_alias += 1
+        self._surface_alias_by_id[surface_id] = alias
+        self._surface_id_by_alias[alias] = surface_id
+        return alias
+
+    def migrate_surface(self, old_id: str, new_id: str) -> None:
+        alias = self._surface_alias_by_id.pop(old_id, None)
+        if alias is None:
+            self.register_surface(old_id)
+            alias = self._surface_alias_by_id.pop(old_id)
+        previous = self._surface_alias_by_id.get(new_id)
+        # A replacement HWND can already have been seen during the same surface scan. Keep
+        # both aliases resolvable, with the old alias as the migrated state's output alias.
+        # Node maps are alias-scoped, so historical refs remain unambiguous.
+        self._surface_alias_by_id[new_id] = alias
+        self._surface_id_by_alias[alias] = new_id
+        if previous is not None:
+            self._surface_id_by_alias[previous] = new_id
+            self._surface_alias_by_id.pop(old_id, None)
+
+    def surface_for_ref(self, ref: str) -> str:
+        match = SHORT_UIA_REF_RE.fullmatch(str(ref))
+        if match is None:
+            raise ServerError("invalid_ref", f"malformed UIA short reference {ref!r}")
+        surface = self._surface_id_by_alias.get(match.group("surface"))
+        if surface is None:
+            raise ServerError("invalid_ref", f"unknown UIA surface alias in reference {ref!r}")
+        return surface
+
+    def _node_alias(self, surface_alias: str, node_id: str, identity: UIARefIdentity) -> str:
+        aliases = self._node_alias_by_surface_alias.setdefault(surface_alias, {})
+        key = (node_id, _stable_uia_identity(identity))
+        if key in aliases:
+            alias = aliases[key]
+            # Textbox names are often their live value. Refresh the saved display identity while
+            # keeping the alias so a ref used to rename an inline item follows its committed label.
+            self._node_identity_by_surface_alias.setdefault(surface_alias, {})[alias] = (node_id, identity)
+            return alias
+        next_alias = self._next_node_alias_by_surface_alias.get(surface_alias, 0)
+        if next_alias >= _SHORT_NODE_SPACE:
+            raise ServerError("resource_exhausted", "UIA short-ref node alias space is exhausted")
+        alias = _base36(next_alias, 3)
+        self._next_node_alias_by_surface_alias[surface_alias] = next_alias + 1
+        aliases[key] = alias
+        self._node_identity_by_surface_alias.setdefault(surface_alias, {})[alias] = (node_id, identity)
+        return alias
+
+    def ref_for(self, surface_id: str, node_id: str, element: Element, page: Page | None = None) -> str:
+        surface_alias = self.register_surface(surface_id)
+        identity = _uia_identity_for_element(page, element)
+        node_alias = self._node_alias(surface_alias, node_id, identity)
+        ref = f"u{surface_alias}:{node_alias}"
+        return ref
+
+    def resolve(self, ref: str) -> tuple[str, str, UIARefIdentity | None]:
+        match = SHORT_UIA_REF_RE.fullmatch(str(ref))
+        if match is None:
+            raise ServerError("invalid_ref", f"malformed UIA short reference {ref!r}")
+        surface_id = self._surface_id_by_alias.get(match.group("surface"))
+        if surface_id is None:
+            raise ServerError("invalid_ref", f"unknown UIA surface alias in reference {ref!r}")
+        identity_entry = self._node_identity_by_surface_alias.get(match.group("surface"), {}).get(match.group("node"))
+        if identity_entry is None:
+            raise ServerError("invalid_ref", f"unknown UIA node alias in reference {ref!r}")
+        node_id, identity = identity_entry
+        return surface_id, node_id, identity
+
+
+def _uia_identity_for_element(page: Page | None, element: Element) -> UIARefIdentity:
+    metadata = identity_metadata(page, element)
+    row = metadata.get("row")
+    row_identity = None
+    if isinstance(row, dict):
+        row_identity = tuple(row.get(key) for key in ("collection", "collection_label", "row_key", "row_text", "row"))
+    return (
+        element.role, element.text, element.context, element.href, element.tag, element.group, row_identity,
+    )
+
+
+def _stable_uia_identity(identity: UIARefIdentity) -> tuple[Any, ...]:
+    role, label, context, _href, _tag, _group, row_identity = identity
+    # Value-bearing controls often expose their current contents as their accessible name.
+    # Keep one alias as that value changes; identity matching still checks their other fields.
+    row = uia_identity_metadata(identity).get("row")
+    if str(role).casefold() in VALUE_VISIBLE_ROLES or (
+        row and row.get("row_key") and str(role).casefold() in {"listitem", "treeitem", "option", "row"}
+    ):
+        label = ""
+    return (
+        role,
+        label,
+        context,
+        row.get("collection_label") if row else None,
+        row.get("row_key") if row else None,
+    )
+
+
+def uia_identity_metadata(identity: UIARefIdentity) -> dict[str, Any]:
+    role, label, context, href, tag, group, row_identity = identity
+    metadata: dict[str, Any] = {
+        "role": role, "label": label, "context": context, "href": href, "tag": tag, "group": group,
+    }
+    if row_identity is not None:
+        metadata["row"] = dict(zip(("collection", "collection_label", "row_key", "row_text", "row"), row_identity))
+    return metadata
+
+
+def element_from_uia_identity(node_id: str, identity: UIARefIdentity) -> Element:
+    role, label, context, href, tag, group, _row_identity = identity
+    return Element(id=-1, node_id=node_id, role=role, text=label, context=context, href=href, tag=tag, group=group, source="uia")
+
+
+def uia_identity_matches(identity: UIARefIdentity, page: Page | None, element: Element) -> bool:
+    """Check stable control identity and row membership for a revision-free UIA alias."""
+    stale = element_from_uia_identity(element.node_id, identity)
+    if not same_element_identity(stale, element):
+        return False
+    saved_row = uia_identity_metadata(identity).get("row")
+    current_row = identity_metadata(page, element).get("row")
+    if saved_row is None or current_row is None:
+        return saved_row is current_row
+    if saved_row.get("collection_label") != current_row.get("collection_label"):
+        return False
+    if saved_row.get("row_key") or current_row.get("row_key"):
+        return bool(saved_row.get("row_key")) and saved_row.get("row_key") == current_row.get("row_key")
+    # Without a row key, label and collection identity normally suffice. Row text only
+    # breaks ties when multiple same-label controls are present in that collection.
+    peers = [
+        candidate for candidate in (page.elements if page is not None else [])
+        if same_element_identity(stale, candidate)
+        and (candidate_row := identity_metadata(page, candidate).get("row")) is not None
+        and candidate_row.get("collection_label") == current_row.get("collection_label")
+    ]
+    if len(peers) > 1 and (saved_row.get("row_text") or current_row.get("row_text")):
+        return saved_row.get("row_text") == current_row.get("row_text")
+    return True
+
+
+def compress_ref(ref: str) -> str:
+    """Short presentation form: the surface prefix is constant within a session, so refs are
+    emitted as r<revision>:<node>. Resolution expands them back against the target surface.
+
+    Note: a stronger compression (u<hwnd>/h<digest> without the uia- prefixes) was measured in
+    round 20 and reverted: saving 4.6% of receipt text, it cost far more in agent confusion —
+    haiku improvised malformed hybrid refs (bare nodes, canonical-surface+compressed-node mixes)
+    because receipts display the canonical surface id alongside compressed refs. Uniformity of
+    representation matters more than the character count."""
+    match = REF_RE.match(ref)
+    if not match:
+        return ref
+    return f"r{match.group('revision')}:{match.group('node')}"
+
+
+def expand_ref(ref: str, surface_id: str) -> str:
+    """Restore a compressed ref to its canonical form for one surface; canonical refs pass through."""
+    if COMPACT_REF_RE.match(ref) and not REF_RE.match(ref):
+        return f"{surface_id}:{ref}"
+    return ref
+
+
 MAX_REF_HISTORY = 2_000
 MAX_RECOVERY_CANDIDATES = 3
 
@@ -27,6 +222,9 @@ class SurfaceState:
     adapter: str
     kind: str
     revision: int = 0
+    # True while more than one top-level window of this adapter is open; uia refs stay
+    # surface-qualified in that case so cross-window batches cannot silently misbind.
+    multi_window: bool = False
     page: Page | None = None
     fingerprint: str = ""
     refs: dict[str, Element] = field(default_factory=dict)
@@ -51,6 +249,17 @@ class SurfaceState:
     input_generation: int | None = None
     explicit_open: dict[str, Any] | None = None
     interacted_since_open: bool = False
+    # Monotonic count of dispatched mutations on this surface. The committed page is reusable for
+    # read-only calls exactly while no dispatch has happened since it was committed; desktop
+    # extraction is priced in seconds on large trees, so this is what keeps read-heavy sequences
+    # (find, snapshot, read_rows without interleaved actions) from paying full tree walks per call.
+    mutations: int = 0
+    extracted_at_mutation: int = -1
+    # Rolling worst full-extraction cost in milliseconds; surfaces with pathological trees (MMC
+    # consoles materialize tens of thousands of nodes) report it so agents can price interaction
+    # before grinding an attempt away against them.
+    extraction_ms_worst: float = 0.0
+    uia_ref_registry: UIARefRegistry | None = field(default=None, repr=False)
 
 
 def make_ref(surface: str, revision: int, node_id: str) -> str:
@@ -69,19 +278,66 @@ def ref_for_element(state: SurfaceState, element: Element | None) -> str:
     ref = make_ref(state.id, state.revision, element.node_id)
     _remember_identity(state, ref, element)
     state.ref_history.setdefault(ref, element)
+    if state.adapter == "uia":
+        registry = state.uia_ref_registry
+        if registry is None:
+            registry = state.uia_ref_registry = UIARefRegistry()
+        return registry.ref_for(state.id, element.node_id, element, state.page)
     return ref
 
 
+def normalize_uia_refs(value: Any, state: SurfaceState) -> Any:
+    """Normalize every legacy UIA ref in a serialized result to the one public short form."""
+    def normalize(item: Any) -> Any:
+        if isinstance(item, str):
+            if SHORT_UIA_REF_RE.fullmatch(item):
+                return item
+            if not (REF_RE.fullmatch(item) or COMPACT_REF_RE.fullmatch(item)):
+                return item
+            try:
+                surface, revision, node = parse_ref(item, state)
+            except ServerError:
+                return item
+            if surface != state.id:
+                return item
+            canonical = make_ref(surface, revision, node)
+            element = state.refs.get(make_ref(state.id, state.revision, node)) or state.ref_history.get(canonical)
+            return ref_for_element(state, element) if element is not None else item
+        if isinstance(item, list):
+            return [normalize(child) for child in item]
+        if isinstance(item, tuple):
+            return [normalize(child) for child in item]
+        if isinstance(item, dict):
+            return {key: normalize(child) for key, child in item.items()}
+        return item
+
+    if state.adapter != "uia":
+        return value
+    return normalize(value)
+
+
+def _canonical_node(node: str, surface_id: str) -> str:
+    """h<hex> is the compressed presentation of uia digest nodes; canonical internal form keeps the
+    uia- prefix. Only uia surfaces mint digest nodes, so other adapters' ids pass through unchanged."""
+    if str(surface_id).startswith("uia-") and re.fullmatch(r"h[0-9a-f]+(?:-\d+)?", str(node)):
+        return f"uia-{node}"
+    return node
+
+
 def parse_ref(ref: str, state: SurfaceState | None = None) -> tuple[str, int, str]:
-    match = REF_RE.fullmatch(str(ref or ""))
+    text = str(ref or "")
+    match = REF_RE.fullmatch(text)
     if not match:
+        compact = COMPACT_REF_RE.fullmatch(text)
+        if compact and state is not None:
+            return state.id, int(compact.group("revision")), _canonical_node(compact.group("node"), state.id)
         raise ServerError("invalid_ref", f"malformed reference {ref!r}")
     surface = match.group("surface")
     revision = int(match.group("revision"))
     node = match.group("node")
     if state is not None and surface != state.id:
         raise ServerError("wrong_surface", f"reference {ref!r} belongs to {surface}, not {state.id}")
-    return surface, revision, node
+    return surface, revision, _canonical_node(node, surface)
 
 
 def fingerprint_page(page: Page) -> str:
@@ -301,16 +557,17 @@ def _stale_rebind_candidates(
 def _raise_stale_rebind_error(
     state: SurfaceState,
     stale: Element,
-    ref_revision: int,
+    ref_revision: int | None,
     candidates: list[Element],
     ranked: list[tuple[float, Element]],
     payloads: list[dict[str, Any]],
     recovery: Callable[[Element | None], dict[str, Any]],
 ) -> None:
+    status = "ambiguous" if candidates or ranked else "gone"
     detail = (
-        f"reference revision {ref_revision} is stale and its original target is ambiguous"
-        if candidates or ranked else
-        f"reference revision {ref_revision} is stale and its original target is gone"
+        f"the short reference identity is {status}"
+        if ref_revision is None else
+        f"reference revision {ref_revision} is stale and its original target is {status}"
     )
     raise ServerError(
         "stale_revision",
@@ -355,17 +612,51 @@ def validate_ref(
     current page must contain exactly one element with the same role, label, context, tag, href and exposed
     group. Zero matches means gone; multiple matches means ambiguous. Both cases fail with fresh candidate refs.
     """
-    _surface, ref_revision, node = parse_ref(ref, state)
-    element = state.refs.get(ref)
-    if element is not None and ref_revision == state.revision:
-        resolution = _validate_resolution(state, adapter, node, element, recovery)
-        return element, resolution, node
-
-    stale = element or state.ref_history.get(ref)
+    short_ref = SHORT_UIA_REF_RE.fullmatch(str(ref)) is not None
+    short_identity: UIARefIdentity | None = None
+    if short_ref:
+        registry = state.uia_ref_registry
+        if state.adapter != "uia" or registry is None:
+            raise ServerError("invalid_ref", f"UIA short reference {ref!r} cannot be resolved on this surface")
+        ref_surface, node, short_identity = registry.resolve(str(ref))
+        if ref_surface != state.id:
+            raise ServerError("wrong_surface", f"reference {ref!r} belongs to {ref_surface}, not {state.id}")
+        ref = str(ref)
+        ref_revision = state.revision
+        current_ref = make_ref(state.id, state.revision, node)
+        element = state.refs.get(current_ref)
+        if element is not None and short_identity is not None and uia_identity_matches(short_identity, state.page, element):
+            resolution = _validate_resolution(state, adapter, node, element, recovery)
+            return element, resolution, node
+        stale = element_from_uia_identity(node, short_identity) if short_identity is not None else None
+    else:
+        ref = expand_ref(ref, state.id)
+        _surface, ref_revision, node = parse_ref(ref, state)
+        element = state.refs.get(ref)
+        if element is not None and ref_revision == state.revision:
+            resolution = _validate_resolution(state, adapter, node, element, recovery)
+            return element, resolution, node
+        stale = element or state.ref_history.get(ref)
+    if stale is None and str(node).startswith("uia-h") and state.page is not None:
+        digest_matches = [item for item in state.page.elements if item.node_id == node]
+        if len(digest_matches) == 1:
+            # Content-digest node ids are deterministic identity proofs by design: control type, name
+            # and the nearest ancestor chain. Exactly one match on the live page is the same strength
+            # of evidence the ref catalog would carry — this is the path cross-surface rebinding takes
+            # after window recreation, where the catalog by construction has no record.
+            stale = digest_matches[0]
     if stale is None:
         detail = f"reference {ref!r} is not live at revision {state.revision} and its original identity is unknown"
-        raise ServerError("stale_ref", detail, recovery(None))
-    metadata = state.ref_identities.get(ref) or identity_metadata(None, stale)
+        recovery_data = recovery(None)
+        if short_ref:
+            recovery_data = dict(recovery_data or {})
+            recovery_data["next_call"] = {"tool": "snapshot", "arguments": {"surface": state.id}}
+        raise ServerError("stale_ref", detail, recovery_data)
+    metadata = (
+        uia_identity_metadata(short_identity)
+        if short_ref and short_identity is not None
+        else state.ref_identities.get(ref) or identity_metadata(None, stale)
+    )
     if strict:
         # Batch steps must never rebind to a lookalike: exactly one identity match at the original node id,
         # with stable row membership when the control belongs to a collection row.
@@ -383,24 +674,84 @@ def validate_ref(
             ]
         if len(matches) == 1:
             fresh_metadata = identity_metadata(state.page, matches[0])
-            # Native AX node ids are traversal positions and commonly shift when one display row is
-            # inserted. Exact unique visible identity is stronger than that positional shell on desktop;
-            # DOM/web refs keep the stricter original-node requirement.
+            # Identity-proven node ids (uia-h<digest>, covering both OS runtime ids and the
+            # path-independent content digests) prove element identity across extractions on their own.
+            # Everything else — positional web ids, automation-id and path fallbacks — can collide with
+            # a lookalike after a content shift, so those keep the row-membership corroboration; on
+            # desktop, where native node ids are traversal positions that shift when one display row is
+            # inserted, exact unique visible identity is stronger than the positional shell and a
+            # non-exact match is acceptable when the row identity corroborates it.
+            runtime_proven = str(node).startswith("uia-h")
             node_matches = matches[0].node_id == node or isinstance(adapter, DesktopAdapter)
-            strict_ok = node_matches and _strict_row_identity_match(metadata.get("row"), fresh_metadata.get("row"))
+            strict_ok = (matches[0].node_id == node and runtime_proven) or (
+                node_matches and _strict_row_identity_match(metadata.get("row"), fresh_metadata.get("row"))
+            )
         else:
             strict_ok = False
+        if not strict_ok and len(matches) == 0 and isinstance(adapter, DesktopAdapter):
+            # Zero content matches on a freshly extracted page is often a transient rebuild state, not a
+            # destroyed control: Qt/Chromium panels re-render asynchronously after category switches and
+            # window recreation, and an extraction that lands mid-rebuild sees an empty or partial tree.
+            # Settle once inside a tight budget and re-extract before declaring the ref dead — strictly
+            # cheaper than the failure path, which costs the agent a full find/snapshot roundtrip.
+            import time as _settle_time
+            _settle_time.sleep(0.25)
+            try:
+                recandidate = adapter.extract(state.id)
+            except Exception:
+                recandidate = None
+            if recandidate is not None:
+                commit_page(state, recandidate)
+                matches = identity_candidates(state.page, stale)
+                if len(matches) == 1:
+                    fresh_metadata = identity_metadata(state.page, matches[0])
+                    runtime_proven = str(node).startswith("uia-h")
+                    node_matches = matches[0].node_id == node or isinstance(adapter, DesktopAdapter)
+                    strict_ok = (matches[0].node_id == node and runtime_proven) or (
+                        node_matches and _strict_row_identity_match(metadata.get("row"), fresh_metadata.get("row"))
+                    )
         if not strict_ok:
+            if state.adapter == "ax":
+                recovery_data = {"action": "capture a fresh snapshot before continuing", "dispatched": False}
+            else:
+                recovery_data = recovery(stale)
+            if short_ref:
+                recovery_data = dict(recovery_data or {})
+                recovery_data["next_call"] = {"tool": "snapshot", "arguments": {"surface": state.id}}
             raise ServerError(
                 "stale_ref",
                 "the batch reference no longer identifies the same unique element",
-                {"action": "capture a fresh snapshot before continuing"},
+                recovery_data or {"action": "capture a fresh snapshot before continuing"},
             )
         candidates, fuzzy, ranked, candidate_payloads = matches, None, [], []
     else:
-        candidates, fuzzy, ranked, candidate_payloads = _stale_rebind_candidates(state, adapter, stale, metadata)
+        try:
+            candidates, fuzzy, ranked, candidate_payloads = _stale_rebind_candidates(state, adapter, stale, metadata)
+            if short_ref and short_identity is not None:
+                candidates = [
+                    candidate for candidate in candidates
+                    if uia_identity_matches(short_identity, state.page, candidate)
+                ]
+                if len(candidates) == 1:
+                    fuzzy, ranked = None, []
+                    candidate_payloads = _candidate_payloads(state, candidates, getattr(adapter, "capabilities", None))
+        except ServerError as exc:
+            if not short_ref:
+                raise
+            recovery_data = dict(exc.recovery) if isinstance(exc.recovery, dict) else {}
+            recovery_data["next_call"] = {"tool": "snapshot", "arguments": {"surface": state.id}}
+            raise ServerError("stale_ref", exc.detail, recovery_data) from exc
     if len(candidates) != 1:
-        _raise_stale_rebind_error(state, stale, ref_revision, candidates, ranked, candidate_payloads, recovery)
+        try:
+            _raise_stale_rebind_error(
+                state, stale, None if short_ref else ref_revision, candidates, ranked, candidate_payloads, recovery,
+            )
+        except ServerError as exc:
+            if not short_ref:
+                raise
+            recovery_data = dict(exc.recovery) if isinstance(exc.recovery, dict) else {}
+            recovery_data["next_call"] = {"tool": "snapshot", "arguments": {"surface": state.id}}
+            raise ServerError("stale_ref", exc.detail, recovery_data) from exc
 
     element = candidates[0]
     node = element.node_id
@@ -409,4 +760,9 @@ def validate_ref(
     resolution["re_resolved"] = True
     resolution["identity_match"] = "exact_role_label_context" if fuzzy is None else "recorded_visible_identity"
     resolution["original_ref"] = ref
+    if short_ref and resolution["identity_match"] != "exact_role_label_context":
+        recovery_data = recovery(element)
+        recovery_data = dict(recovery_data or {})
+        recovery_data["next_call"] = {"tool": "snapshot", "arguments": {"surface": state.id}}
+        raise ServerError("stale_ref", f"reference {ref!r} no longer resolves by exact identity", recovery_data)
     return element, resolution, node

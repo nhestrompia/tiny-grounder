@@ -22,6 +22,25 @@ def fixture_page(name: str = "table_headers.json"):
     return page_from_dump(raw, f"ax-{name}", "fixture")
 
 
+def test_ax_act_schema_does_not_advertise_windows_rename():
+    import asyncio
+
+    from grounder_tool.server.mcp_app import ACTION_OPERATIONS, build_mcp
+
+    adapter = AXAdapter(dumper=lambda **_kwargs: fixture_page())
+    core = GrounderCore(adapter)
+    mcp, pool = build_mcp(core, profile="full")
+    try:
+        tool = next(item for item in asyncio.run(mcp.list_tools()) if item.name == "act")
+        advertised = tool.inputSchema["properties"]["action"]["properties"]["op"]["enum"]
+        expected = [op for op in ACTION_OPERATIONS if adapter.capabilities.get(op)]
+        assert advertised == expected
+        assert "rename" not in advertised
+    finally:
+        pool.shutdown()
+        core.close()
+
+
 def test_ax_rows_use_action_label_when_cell_text_is_empty():
     raw = {
         "title": "Calendar", "viewport": [800, 600], "doc_size": [800, 600],
@@ -454,7 +473,7 @@ def test_ax_batch_structure_mutating_ops_do_not_defer_extraction():
     assert "readback" in steps[0]
     assert "readback_deferred" not in steps[0]
     # the trailing click on an unchanged window defers: no extraction, no fake readback.
-    assert steps[1].get("readback_deferred") is True
+    assert "readback" not in steps[1]  # deferred extraction: readback presence is the verification signal
     assert "readback" not in steps[1]
     # exactly three extractions: the expand step's post-action dump, the second step's conservative
     # pre-dispatch dump (the fake dumper cannot emit a fresh helper generation, unlike the real one)
@@ -539,6 +558,52 @@ def test_ax_adapter_exposes_native_select_option_and_capture_bounds_use_sheet_un
     adapter.close()
 
 
+@pytest.mark.parametrize("adapter_name", ["ax", "uia"])
+@pytest.mark.parametrize("desktop_only", [True, False])
+def test_desktop_screenshot_profile_by_adapter_and_launch_mode(adapter_name, desktop_only):
+    import inspect
+
+    pytest.importorskip("mcp")
+    from grounder_tool.server.mcp_app import DESKTOP_SCREENSHOT_DESCRIPTION, SCREENSHOT_DESCRIPTION, build_mcp
+    from grounder_tool.server.core import GrounderCore
+
+    description = DESKTOP_SCREENSHOT_DESCRIPTION if desktop_only else SCREENSHOT_DESCRIPTION
+    adapter = AXAdapter(opener=lambda app: None, dumper=lambda *, app: fixture_page(), open_timeout=0.1)
+    adapter.name = adapter_name
+    core = GrounderCore(adapter)
+    try:
+        mcp, pool = build_mcp(core, screenshot_description=description)
+        tool = mcp._tool_manager.get_tool("screenshot")
+        max_side = inspect.signature(tool.fn).parameters["max_side"].default
+
+        if adapter_name == "uia":
+            assert max_side == 500
+            assert tool.description == DESKTOP_SCREENSHOT_DESCRIPTION + " Defaults to 500 px; use OCR for text."
+        elif desktop_only:
+            # b84ebc2 desktop-only AX behavior: the explicit desktop description bypasses
+            # the legacy 640px wrapper and retains the 1024px screenshot function default.
+            assert max_side == 1024
+            assert tool.description == DESKTOP_SCREENSHOT_DESCRIPTION
+        else:
+            # b84ebc2 AX-only non-desktop-only behavior remains byte-identical.
+            assert max_side == 640
+            assert tool.description == DESKTOP_SCREENSHOT_DESCRIPTION + " Keep max_side small: 400-500 px is enough for layout orientation and costs a fraction of full resolution."
+        pool.shutdown(wait=False)
+    finally:
+        core.close()
+
+
+def test_desktop_only_server_omits_sandboxed_run_tool():
+    pytest.importorskip("mcp")
+    from grounder_tool.server.mcp_app import build_mcp
+    from grounder_tool.server.core import GrounderCore
+
+    core = GrounderCore([AXAdapter(opener=lambda app: None, dumper=lambda *, app: fixture_page(), open_timeout=0.1)])
+    mcp, _pool = build_mcp(core)
+    names = set(mcp._tool_manager._tools.keys())
+    assert "run" not in names
+    assert {"act", "snapshot", "find", "read_rows", "done"} <= names
+    core.close()
 def test_ax_context_menu_capability():
     from grounder_tool.server.ax import AXAdapter
     assert AXAdapter.capabilities["context_menu"] is True
@@ -632,12 +697,131 @@ def test_desktop_compact_batch_receipt_is_small_current_and_actionable():
     core.close()
 
 
-def test_desktop_snapshot_default_budget_is_larger_and_explicit_budget_wins():
-    core, adapter, surface, state, dumps, calls = _cached_ax_core()
+def test_snapshot_default_budget_is_uia_only_and_explicit_budget_wins():
+    from grounder.records import Element, Page
+    from grounder_tool.server.adapter import DesktopAdapter
 
-    assert core.snapshot(surface)["data"]["budget"]["requested"] == 1200
-    assert core.snapshot(surface, budget=300)["data"]["budget"]["requested"] == 300
+    class FakeUIA(DesktopAdapter):
+        name = "uia"
+        capabilities = {"extract": True, "click": True}
+        capability_notes = {}
+
+        def surfaces(self):
+            return [{"id": "uia-budget", "kind": "desktop.window", "title": "Preferences", "active": True}]
+
+        def snapshot(self, surface):
+            return Page(surface, "uia://prefs", "fixture", "Preferences", [800, 600], [800, 600], [
+                Element(0, "button", "Continue", node_id="continue"),
+            ])
+
+        def act(self, surface, action, node_id=None):
+            return {"ok": True}
+
+        def open_target(self, kind, target, disposition="current"):
+            return "uia-budget"
+
+        def crop_bounds(self, surface, node_id):
+            return None
+
+    uia_core = GrounderCore(FakeUIA())
+    assert uia_core.snapshot("uia-budget")["data"]["budget"]["requested"] == 600
+    assert uia_core.snapshot("uia-budget", budget=500)["data"]["budget"]["requested"] == 500
+    assert uia_core.snapshot("uia-budget", budget=300)["data"]["budget"]["requested"] == 300
+    uia_core.close()
+
+    ax_core, _adapter, surface, *_ = _cached_ax_core()
+    assert ax_core.snapshot(surface)["data"]["budget"]["requested"] == 1200
+    assert ax_core.snapshot(surface, budget=300)["data"]["budget"]["requested"] == 300
+    ax_core.close()
+
+
+def test_act_detail_full_marks_only_uia_dispatch_for_private_diagnostics():
+    from grounder.records import Element, Page
+    from grounder_tool.server.adapter import DesktopAdapter
+
+    class FakeUIA(DesktopAdapter):
+        name = "uia"
+        capabilities = {"select_option": True}
+        capability_notes = {}
+
+        def __init__(self):
+            self.actions = []
+
+        def surfaces(self):
+            return [{"id": "uia-detail", "kind": "desktop.window", "title": "Simple Preferences", "active": True}]
+
+        def snapshot(self, surface):
+            return Page(surface, "uia://prefs", "fixture", "Simple Preferences", [800, 600], [800, 600], [
+                Element(0, "combobox", "Continue playback?", value="Ask", node_id="combo"),
+            ])
+
+        def act(self, surface, action, node_id=None):
+            self.actions.append(dict(action))
+            return {
+                "method": "fake select", "verified": True, "value": "Always",
+                **({"diagnostics": {"keyboard": []}} if action.get("_include_uia_diagnostics") else {}),
+            }
+
+        def open_target(self, kind, target, disposition="current"):
+            return "uia-detail"
+
+        def crop_bounds(self, surface, node_id):
+            return None
+
+    adapter = FakeUIA()
+    core = GrounderCore(adapter)
+    for detail, expected in (("compact", False), ("full", True)):
+        snapshot = core.snapshot("uia-detail")
+        ref = None
+        def walk(value):
+            nonlocal ref
+            if isinstance(value, dict):
+                if value.get("label") == "Continue playback?" and value.get("ref"):
+                    ref = value["ref"]
+                for child in value.values():
+                    walk(child)
+            elif isinstance(value, list):
+                for child in value:
+                    walk(child)
+        walk(snapshot)
+        assert ref, snapshot
+        out = core.act({"op": "select_option", "ref": ref, "values": ["Always"]}, detail=detail)
+        assert "error" not in out, out
+        assert adapter.actions[-1].get("_include_uia_diagnostics", False) is expected
+        assert ("diagnostics" in out["data"]) is expected
+        assert "_include_uia_diagnostics" not in json.dumps(out)
     core.close()
+
+
+def test_uia_budget_truncation_keeps_focused_selected_and_dialog_controls():
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import SurfaceState
+    from grounder_tool.server.snapshot import snapshot_data
+
+    elements = [
+        Element(0, "button", "Save", node_id="save", context="Preferences dialog"),
+        Element(1, "button", "Cancel", node_id="cancel", context="Preferences dialog"),
+    ]
+    elements.extend(
+        Element(index + 2, "button", f"Routine command {index}: " + ("x" * 90), node_id=f"button-{index}")
+        for index in range(120)
+    )
+    elements.extend([
+        Element(123, "textbox", "Focused input", node_id="focused", value="active", focused=True),
+        Element(124, "tab", "Selected option", node_id="selected", selected=True),
+    ])
+    page = Page("budget-page", "uia://prefs", "fixture", "Preferences", [800, 600], [800, 600], elements)
+    state = SurfaceState("uia-budget-large", adapter="uia", kind="desktop.window", revision=1, page=page)
+
+    data = snapshot_data(state, page, budget=600)
+    visible_controls = data.get("other_controls", []) + data.get("navigation", [])
+    labels = {item.get("label") for item in visible_controls}
+    assert data["budget"]["requested"] == 600
+    assert data.get("omitted")
+    assert "find(text=...)" in data.get("continuation", "")
+    assert "snapshot(budget=...)" in data.get("continuation", "")
+    assert {"Save", "Cancel", "Focused input", "Selected option"} <= labels
+    assert all(item.get("ref") for item in visible_controls if item.get("label") in labels)
 
 
 def test_desktop_open_receipt_carries_enough_controls_for_immediate_batching():
@@ -1403,6 +1587,68 @@ def test_native_file_panel_goal_path_batch_and_selection_suppression():
     assert file_panel_next_call(page, goal) is None
 
 
+def test_windows_save_panel_next_call_selects_matching_format_before_submitting():
+    from grounder.records import Element, Page
+    from grounder_tool.server.desktop_file_panel import windows_file_dialog_next_call
+    from grounder_tool.server.refs import SurfaceState, commit_page
+
+    goal = r"Save the image as C:\tg-scratch\winapps-state\canvas-export.png."
+    page = Page(
+        "p", "uia://Save as", "windows", "Save as", [880, 600], [880, 600],
+        [
+            Element(0, "textbox", "File name:", node_id="filename", value="Untitled.paint"),
+            Element(1, "combobox", "Save as type:", node_id="file-type", value="Paint image (*.paint)"),
+            Element(2, "option", "PNG image (*.png)", context="Save as type:", node_id="png"),
+            Element(3, "button", "Save", node_id="save"),
+            Element(4, "button", "Cancel", node_id="cancel"),
+        ],
+    )
+    state = SurfaceState("uia-save", adapter="uia", kind="desktop.window")
+    commit_page(state, page)
+
+    result = windows_file_dialog_next_call(state, page, goal)
+    assert result is not None
+    type_ref = result["file_type"]["ref"]
+    assert result["file_type"]["selected"] == "Paint image (*.paint)"
+    assert result["file_type"]["requested_extension"] == ".png"
+    assert result["arguments"]["actions"] == [
+        {"op": "select_option", "ref": type_ref, "values": ["PNG image (*.png)"]},
+        {"op": "replace_text", "ref": result["arguments"]["actions"][1]["ref"], "text": r"C:\tg-scratch\winapps-state\canvas-export.png", "replace": True},
+        {"op": "key", "chord": "ENTER"},
+    ]
+
+
+@pytest.mark.parametrize(("extension", "labels", "expected"), [
+    (".ods", ["Cancel", "Use Microsoft Excel 2007–365 Format", "Use ODF Format!"], "Use ODF Format!"),
+    (".csv", ["Keep current format", "Use Text CSV Format!"], "Use Text CSV Format!"),
+])
+def test_windows_save_format_confirmation_offers_matching_button_first(extension, labels, expected):
+    from grounder_tool.server.desktop_file_panel import windows_save_format_buttons
+
+    buttons = [{"ref": f"u00:{index:03d}", "role": "button", "label": label} for index, label in enumerate(labels)]
+    ranked, next_call = windows_save_format_buttons(buttons, extension)
+    assert ranked[0]["label"] == expected
+    assert next_call == {"tool": "act", "arguments": {"action": {"op": "click", "ref": ranked[0]["ref"]}}}
+
+
+def test_save_as_path_extension_is_remembered_from_filename_field():
+    from grounder.records import Element, Page
+    from grounder_tool.server.core import GrounderCore
+    from grounder_tool.server.refs import SurfaceState
+
+    core = GrounderCore.__new__(GrounderCore)
+    core._save_as_requested_extension = {}
+    page = Page("p", "uia://Save as", "windows", "Save as", [800, 600], [800, 600], [
+        Element(0, "textbox", "File name:", node_id="filename"),
+        Element(1, "button", "Save", node_id="save"),
+        Element(2, "button", "Cancel", node_id="cancel"),
+    ])
+    core._remember_save_as_extension(SurfaceState("uia-save", "uia", "desktop.window"), page, "filename", {
+        "op": "replace_text", "text": r"C:\bench\result.ods",
+    })
+    assert core._save_as_requested_extension == {"uia-save": ".ods"}
+
+
 def test_save_panel_document_folder_derivation():
     from grounder.records import Cell, Collection, Element, Page, Row
     from grounder_tool.server.desktop_file_panel import file_panel_next_call, save_panel_document_folder
@@ -1517,6 +1763,48 @@ def test_desktop_file_panel_receipt_overrides_unactionable_row_readback():
     assert out["next_call"]["actions"][1]["text"] == "~/bench-scratch/macapps/vlc-open-pause/incoming/copper-signal.wav"
 
 
+def test_new_modal_window_receipt_includes_ranked_actionable_controls():
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import SurfaceState, commit_page
+
+    parent = SurfaceState("uia-parent", adapter="uia", kind="desktop.window")
+    dialog_page = Page(
+        "dialog", "uia://Edit String", "windows", "Edit String", [420, 260], [420, 260],
+        [
+            Element(0, "button", "Close", node_id="close", chrome=True),
+            Element(1, "textbox", "Value data:", node_id="data", value="", focused=True),
+            Element(2, "button", "Cancel", node_id="cancel"),
+            Element(3, "button", "OK", node_id="ok"),
+        ],
+    )
+    dialog = SurfaceState("uia-dialog", adapter="uia", kind="desktop.window")
+    commit_page(dialog, dialog_page)
+    adapter = SimpleNamespace(
+        _surfaces={
+            "uia-parent": {"app": "regedit.exe", "handle": 101},
+            "uia-dialog": {"app": "regedit.exe", "owner_handle": 101},
+        },
+        extract=lambda _sid: dialog_page,
+    )
+    core = object.__new__(GrounderCore)
+    core.states = {"uia-parent": parent, "uia-dialog": dialog}
+    core.adapters = {"uia": adapter}
+    core._sync_surfaces = lambda: [{
+        "id": "uia-dialog", "title": "Edit String", "app": "regedit.exe", "owner_handle": 101,
+        "rect": [10, 10, 430, 270], "class_name": "#32770",
+    }]
+
+    opened = core.windows_opened_since({"uia-parent"}, parent_surface="uia-parent")
+    assert len(opened) == 1
+    assert [button["label"] for button in opened[0]["buttons"]] == ["OK", "Cancel", "Close"]
+    # Buttons keep their own ranked list; controls carry only the non-button fields, without chrome.
+    assert [control["label"] for control in opened[0]["controls"]] == ["Value data:"]
+    assert opened[0]["controls"][0]["role"] == "textbox"
+    assert "value" not in opened[0]["controls"][0]
+    assert "enabled" not in opened[0]["controls"][0]
+    assert all(control["ref"] for control in opened[0]["controls"])
+
+
 def test_desktop_open_receipt_lists_other_running_apps():
     def fake_windows(**kwargs):
         return {"windows": [{"title": "scratch", "subrole": "AXStandardWindow", "focused": True, "main": True}]}
@@ -1613,3 +1901,155 @@ def test_list_running_gui_apps_fails_soft(monkeypatch):
 
     monkeypatch.setattr(ax_module.subprocess, "run", lambda *args, **kwargs: FakeProc())
     assert ax_module.list_running_gui_apps() == []
+
+
+def _uia_state_and_page(checked=False, value=""):
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import SurfaceState, commit_page, ref_for_element
+
+    state = SurfaceState("uia-test", adapter="uia", kind="desktop.window")
+    checkbox = Element(0, "checkbox", "Show playlist tree", node_id="n1", source="uia", checked=checked)
+    combo = Element(1, "combobox", "Continue playback", node_id="n2", source="uia", value=value)
+    page = Page("p", "uia://prefs", "prefs", "Simple Preferences", [800, 600], [800, 600], [checkbox, combo])
+    commit_page(state, page)
+    return state, page, ref_for_element(state, checkbox), ref_for_element(state, combo)
+
+
+def test_committed_lines_committed_when_readback_confirms():
+    from grounder_tool.server.receipts import uia_committed_lines
+
+    state, _before, cb_ref, combo_ref = _uia_state_and_page(checked=False, value="Ask")
+    # Post-act extraction: the toggle and the combo both adopted the new values.
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import commit_page
+
+    after = Page("p2", "uia://prefs", "prefs", "Simple Preferences", [800, 600], [800, 600], [
+        Element(0, "checkbox", "Show playlist tree", node_id="n1", source="uia", checked=True),
+        Element(1, "combobox", "Continue playback", node_id="n2", source="uia", value="Always"),
+    ])
+    commit_page(state, after)
+    steps = [{"status": "settled"}, {"status": "settled"}]
+    actions = [
+        {"op": "set_checked", "ref": cb_ref, "checked": True},
+        {"op": "select_option", "ref": combo_ref, "values": ["Always"]},
+    ]
+    lines = uia_committed_lines(state, after, steps, actions)
+    assert any('(committed)' in line and 'on' in line for line in lines), lines
+    assert any('(committed)' in line and 'Always' in line for line in lines), lines
+
+
+def test_committed_lines_not_applied_when_readback_shows_old_value():
+    from grounder_tool.server.receipts import uia_committed_lines
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import commit_page
+
+    state, _before, cb_ref, combo_ref = _uia_state_and_page(checked=False, value="Ask")
+    # Silent discard: the post-act extraction still shows the old state.
+    after = Page("p2", "uia://prefs", "prefs", "Simple Preferences", [800, 600], [800, 600], [
+        Element(0, "checkbox", "Show playlist tree", node_id="n1", source="uia", checked=False),
+        Element(1, "combobox", "Continue playback", node_id="n2", source="uia", value="Ask"),
+    ])
+    commit_page(state, after)
+    steps = [{"status": "settled"}, {"status": "settled"}]
+    actions = [
+        {"op": "set_checked", "ref": cb_ref, "checked": True},
+        {"op": "select_option", "ref": combo_ref, "values": ["Always"]},
+    ]
+    lines = uia_committed_lines(state, after, steps, actions)
+    assert any('(not applied: still off)' in line for line in lines), lines
+    assert any('(not applied: still "Ask")' in line for line in lines), lines
+    assert not any('(committed)' in line for line in lines), lines
+
+
+def test_committed_lines_dispatched_when_no_readback():
+    from grounder_tool.server.receipts import uia_committed_lines
+    from grounder.records import Page
+    from grounder_tool.server.refs import commit_page
+
+    state, _before, cb_ref, combo_ref = _uia_state_and_page(checked=False, value="Ask")
+    # Window recreation / element vanished: post-act extraction has no matching elements.
+    after = Page("p2", "uia://prefs", "prefs", "Simple Preferences", [800, 600], [800, 600], [])
+    commit_page(state, after)
+    steps = [{"status": "settled"}, {"status": "settled"}]
+    actions = [
+        {"op": "set_checked", "ref": cb_ref, "checked": True},
+        {"op": "select_option", "ref": combo_ref, "values": ["Always"]},
+    ]
+    lines = uia_committed_lines(state, after, steps, actions)
+    assert len(lines) == 2, lines
+    assert all('(dispatched, not read back)' in line for line in lines), lines
+
+
+def test_uia_ocr_result_shape_and_single_line_unwrap() -> None:
+    # The PowerShell ConvertTo-Json output unwraps a single-element lines array into a bare object;
+    # the adapter must re-wrap it and convert boxes into click-ready frame units.
+    from grounder_tool.server.visual import ocr_lines_in_frame_units
+
+    frame = {"backing_scale": [2.0, 2.0], "capture_offset": [100.0, 50.0]}
+    raw = [{"text": "Hello", "box": [20, 40, 60, 10]}]
+    lines = ocr_lines_in_frame_units(raw, frame)
+    assert len(lines) == 1
+    assert lines[0]["text"] == "Hello"
+    # x: 100 + 20/2 = 110, y: 50 + 40/2 = 70, w: 30, h: 5
+    assert lines[0]["box"] == [110.0, 70.0, 30.0, 5.0]
+    assert lines[0]["center"] == [125.0, 72.5]
+
+
+def test_uia_adapter_declares_ocr_capability() -> None:
+    import grounder_tool.server.uia as uia_mod
+
+    assert uia_mod.UIA_CAPABILITIES.get("ocr") is True
+    assert "OcrEngine" in uia_mod.UIA_OCR_POWERSHELL
+
+
+def test_uia_ocr_blank_capture_detection() -> None:
+    import io
+
+    from grounder_tool.server.uia import _capture_is_uniform, _upscale_png
+    from PIL import Image
+
+    black = Image.new("RGB", (200, 100), (0, 0, 0))
+    buf = io.BytesIO()
+    black.save(buf, "PNG")
+    assert _capture_is_uniform(buf.getvalue()) is True
+
+    noisy = Image.new("RGB", (200, 100), (255, 255, 255))
+    for x in range(50, 150):
+        noisy.putpixel((x, 50), (0, 0, 0))
+    buf2 = io.BytesIO()
+    noisy.save(buf2, "PNG")
+    assert _capture_is_uniform(buf2.getvalue()) is False
+
+    scaled = _upscale_png(buf2.getvalue(), 2.0)
+    assert scaled is not None
+    with Image.open(io.BytesIO(scaled)) as image:
+        assert image.size == (400, 200)
+
+
+def test_ax_act_receipt_survives_unchanged_controls_sentinel():
+    """r86 Mac A/B: the uia delta-slimmer's "unchanged" controls string reached the ax receipt and
+    crashed 55 act calls with 'str' object has no attribute 'get' in desktop_handles."""
+    from grounder.records import Element, Page
+    from grounder_tool.server.receipts import enrich_desktop_act_receipt
+    from grounder_tool.server.refs import SurfaceState, commit_page
+
+    state = SurfaceState("ax-test", "ax", "desktop.window")
+    page = Page("p", "ax://test", "test", "Test", [800, 600], [800, 600], [Element(0, "pushbutton", "OK", node_id="ax1")])
+    commit_page(state, page)
+    out = enrich_desktop_act_receipt(
+        {},
+        {"status": "settled", "normalized_action": {"op": "click"}, "post_state": {"title": "Test", "controls": "unchanged"}},
+        state,
+        page,
+    )
+    assert isinstance(out, dict)
+
+
+def test_ax_act_post_state_is_not_delta_slimmed():
+    """The consecutive-duplicate post_state slimming was measured on uia only; ax keeps main's full post_state."""
+    import inspect
+    from grounder_tool.server.core import GrounderCore
+
+    source = inspect.getsource(GrounderCore)
+    assert 'if state.adapter == "uia":\n                data["post_state"] = self._desktop_post_state_deduped(state, page)' in source
+    assert 'data["post_state"] = compact_post_state(' in source

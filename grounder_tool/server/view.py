@@ -14,7 +14,7 @@ from grounder_tool.server.adapter import DesktopAdapter
 from grounder_tool.server.collection_identity import remember_handle_aliases
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.records_view import element_line, element_state
-from grounder_tool.server.refs import SurfaceState, ref_for_element
+from grounder_tool.server.refs import SurfaceState, expand_ref, ref_for_element
 from grounder_tool.server.semantic import canonical_label, navigation_edges, semantic_collection_names
 from grounder_tool.server.visual import desktop_image_data
 from grounder.features import content_tokens
@@ -239,6 +239,7 @@ class ViewService:
             if row is not None:
                 narrowed = replace(candidate, rows=[row], coverage={"seen": 1, "total": 1, "complete": True})
                 return replace(page, collections=[narrowed], elements=[])
+        root = expand_ref(root, state.id) if isinstance(root, str) else root
         if root in state.refs:
             target = state.refs[root]
             elements = [e for e in page.elements if e.id == target.id or (target.context and e.context == target.context)]
@@ -376,6 +377,16 @@ class ViewService:
             "handles": handles,
             "collections": collections,
         }
+        worst = float(getattr(state, "extraction_ms_worst", 0.0) or 0.0)
+        if isinstance(adapter, DesktopAdapter) and worst >= 4000.0:
+            # Honest cost disclosure: on pathological hosts (MMC consoles materialize tens of
+            # thousands of nodes) every mutation-triggered re-read costs this much again, and an
+            # agent that knows the price can choose a shallow interaction plan or report blocked
+            # instead of grinding the whole attempt budget away one slow read at a time.
+            data["surface_performance"] = {
+                "extraction_ms": round(worst),
+                "note": "this surface's UI tree is unusually expensive to read; every action re-reads it at this cost",
+            }
         if self.instrument_timing:
             data["timing_ms"] = {
                 "extract": round(extract_ms, 3),

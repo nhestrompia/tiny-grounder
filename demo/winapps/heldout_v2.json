@@ -1,0 +1,610 @@
+{
+  "schema": 1,
+  "scratch_root": "C:\\tg-scratch\\winapps-state",
+  "tasks": [
+    {
+      "n": 1,
+      "id": "v2-notepad-code-rename",
+      "app": "Notepad + File Explorer",
+      "toolkit": "Win32/XAML",
+      "patterns": [
+        "multi-app",
+        "copy value between apps",
+        "file operation"
+      ],
+      "goal": "A Notepad window is open showing waybill-note.txt, and a File Explorer window shows the bench scratch folder. The note contains a backup code of the form BK-####-XX. Rename the file restore-point.txt in the Explorer window so its new name is exactly the backup code with the .txt extension (for example BK-0000-AA.txt).",
+      "split": "heldout",
+      "held_out": true,
+      "checker": "file_rename",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "folder": "v2-code-rename",
+      "original": "restore-point.txt",
+      "renamed": "BK-4820-QM.txt",
+      "seed_text": "Field waybill for the night crew.\nGate opens at 05:40 sharp.\nBackup code: BK-4820-QM\nReturn the brass key to the depot.\n",
+      "extra_open": [
+        {
+          "notepad": "waybill-note.txt"
+        }
+      ],
+      "extra_files": {
+        "waybill-note.txt": "Field waybill for the night crew.\nGate opens at 05:40 sharp.\nBackup code: BK-4820-QM\nReturn the brass key to the depot.\n"
+      }
+    },
+    {
+      "n": 2,
+      "id": "v2-calc-to-notepad",
+      "app": "Calculator + Notepad",
+      "toolkit": "Win32/XAML",
+      "patterns": [
+        "multi-app",
+        "copy value between apps",
+        "text editing"
+      ],
+      "goal": "A Notepad window is open showing harvest-log.txt and Calculator is open. Use Calculator to compute 845 minus 297. Then replace the line TOTAL: ??? in the note with TOTAL: followed by a space and the exact result, save the file, and finish.",
+      "split": "heldout",
+      "held_out": true,
+      "checker": "file_exact",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "folder": "v2-calc-note",
+      "filename": "harvest-log.txt",
+      "seed": "Harvest log for the west field.\nCrates counted in the morning.\nTOTAL: ???\nSigned off by the foreman.\n",
+      "final": "Harvest log for the west field.\nCrates counted in the morning.\nTOTAL: 548\nSigned off by the foreman.\n",
+      "extra_open": [
+        {
+          "calculator": true
+        }
+      ]
+    },
+    {
+      "n": 3,
+      "id": "v2-count-write-note",
+      "app": "File Explorer + Notepad",
+      "toolkit": "Win32/XAML",
+      "patterns": [
+        "multi-app",
+        "virtualized list",
+        "copy value between apps"
+      ],
+      "goal": "A File Explorer window shows the bench scratch folder with several hundred files, and a Notepad window shows census-note.txt. Count the files whose names end in .csv in the Explorer folder, then replace the line CSV FILES: ??? in the note with CSV FILES: followed by a space and the exact count, save the file, and finish.",
+      "split": "heldout",
+      "held_out": true,
+      "checker": "file_exact",
+      "timeout_seconds": 420,
+      "max_calls": 60,
+      "available": true,
+      "folder": "v2-count-write",
+      "filename": "census-note.txt",
+      "seed": "Depot census worksheet.\nCSV FILES: ???\nDouble-check before filing.\n",
+      "final": "Depot census worksheet.\nCSV FILES: 192\nDouble-check before filing.\n",
+      "fillers": {
+        "count": 430,
+        "prefix": "census",
+        "extensions": [
+          ".csv",
+          ".txt",
+          ".csv",
+          ".md",
+          ".csv",
+          ".log",
+          ".txt"
+        ],
+        "seed": 57
+      },
+      "extra_open": [
+        {
+          "explorer": "self"
+        }
+      ]
+    },
+    {
+      "n": 4,
+      "id": "v2-notepad-merge-lines",
+      "app": "Notepad",
+      "toolkit": "Win32/XAML",
+      "patterns": [
+        "multi-document",
+        "clipboard",
+        "text editing"
+      ],
+      "goal": "A Notepad window is open showing beta-report.txt in the bench scratch folder. The same folder also contains alpha-source.txt. Open alpha-source.txt, copy its second line exactly, paste it as a new final line at the end of beta-report.txt, save beta-report.txt, and finish.",
+      "split": "heldout",
+      "held_out": true,
+      "checker": "file_exact",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "folder": "v2-merge-lines",
+      "filename": "beta-report.txt",
+      "seed": "Beta report for the ferry crew.\nFirst draft line stays.\n",
+      "final": "Beta report for the ferry crew.\nFirst draft line stays.\nThe copper lantern hangs at pier nine.\n",
+      "extra_files": {
+        "alpha-source.txt": "Alpha source header line.\nThe copper lantern hangs at pier nine.\nAlpha trailing line.\n"
+      }
+    },
+    {
+      "n": 5,
+      "id": "v2-edge-heading-folder",
+      "app": "Microsoft Edge + File Explorer",
+      "toolkit": "Chromium/Win32",
+      "patterns": [
+        "multi-app",
+        "copy value between apps",
+        "folder operation"
+      ],
+      "goal": "A Microsoft Edge window shows a local page with a large heading, and a File Explorer window shows the empty bench scratch folder. Create a new folder in that Explorer window named exactly after the page heading text, using the graphical interface.",
+      "split": "heldout",
+      "held_out": true,
+      "checker": "dir_exists",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "folder": "v2-edge-folder",
+      "dirname": "Aurora Kestrel Inventory",
+      "extra_open": [
+        {
+          "edge": "beacon.html"
+        }
+      ],
+      "extra_files": {
+        "beacon.html": "<!doctype html><html><head><title>Beacon</title></head><body><h1>Aurora Kestrel Inventory</h1><p>Local fixture page.</p></body></html>\n"
+      }
+    },
+    {
+      "n": 6,
+      "id": "v2-explorer-count-txt",
+      "app": "File Explorer",
+      "toolkit": "Win32/XAML",
+      "patterns": [
+        "virtualized list",
+        "large list",
+        "read-only"
+      ],
+      "goal": "In the open File Explorer window for the bench scratch folder, count the files whose names end in .txt and report the exact number. The folder contains several hundred files.",
+      "split": "heldout",
+      "held_out": true,
+      "checker": "answer_value",
+      "timeout_seconds": 420,
+      "max_calls": 60,
+      "available": true,
+      "folder": "v2-count-txt",
+      "expected": "192",
+      "fillers": {
+        "count": 460,
+        "prefix": "ledger",
+        "extensions": [
+          ".txt",
+          ".csv",
+          ".txt",
+          ".md",
+          ".log",
+          ".txt",
+          ".json"
+        ],
+        "seed": 41
+      }
+    },
+    {
+      "n": 7,
+      "id": "v2-explorer-largest-file",
+      "app": "File Explorer",
+      "toolkit": "Win32/XAML",
+      "patterns": [
+        "virtualized list",
+        "sorting",
+        "read-only"
+      ],
+      "goal": "In the open File Explorer window for the bench scratch folder, determine which file is the largest by size and report its exact file name including the extension. The folder contains several hundred files.",
+      "split": "heldout",
+      "held_out": true,
+      "checker": "answer_value",
+      "timeout_seconds": 420,
+      "max_calls": 60,
+      "available": true,
+      "folder": "v2-largest",
+      "expected": "ledger-quarry.dat",
+      "fillers": {
+        "count": 420,
+        "prefix": "ledger",
+        "extensions": [
+          ".txt",
+          ".csv",
+          ".md",
+          ".txt"
+        ],
+        "seed": 63,
+        "spot": [
+          {
+            "name": "ledger-quarry.dat",
+            "size": 96000
+          }
+        ]
+      }
+    },
+    {
+      "n": 8,
+      "id": "v2-explorer-newest-file",
+      "app": "File Explorer",
+      "toolkit": "Win32/XAML",
+      "patterns": [
+        "virtualized list",
+        "sorting",
+        "read-only"
+      ],
+      "goal": "In the open File Explorer window for the bench scratch folder, determine which file was modified most recently and report its exact file name including the extension. The folder contains several hundred files.",
+      "split": "heldout",
+      "held_out": true,
+      "checker": "answer_value",
+      "timeout_seconds": 420,
+      "max_calls": 60,
+      "available": true,
+      "folder": "v2-newest",
+      "expected": "harbor-0399.txt",
+      "fillers": {
+        "count": 400,
+        "prefix": "harbor",
+        "extensions": [
+          ".txt"
+        ],
+        "seed": 29,
+        "mtime_spread": true,
+        "spot": [
+          {
+            "name": "harbor-0399.txt",
+            "size": 1200,
+            "mtime_index": 900
+          }
+        ]
+      }
+    },
+    {
+      "n": 9,
+      "id": "v2-explorer-deep-rename",
+      "app": "File Explorer",
+      "toolkit": "Win32/XAML",
+      "patterns": [
+        "virtualized list",
+        "large list",
+        "file operation"
+      ],
+      "goal": "In the open File Explorer window for the bench scratch folder, find cartographer-target.txt among the several hundred files and rename it to cartographer-final.txt using the graphical interface.",
+      "split": "heldout",
+      "held_out": true,
+      "checker": "file_rename",
+      "timeout_seconds": 420,
+      "max_calls": 60,
+      "available": true,
+      "folder": "v2-deep-rename",
+      "original": "cartographer-target.txt",
+      "renamed": "cartographer-final.txt",
+      "seed_text": "Cartographer relocation manifest.\n",
+      "fillers": {
+        "count": 400,
+        "prefix": "cartographer",
+        "extensions": [
+          ".txt",
+          ".csv",
+          ".md",
+          ".txt"
+        ],
+        "seed": 71
+      }
+    },
+    {
+      "n": 10,
+      "id": "v2-taskmgr-end-worker",
+      "app": "Task Manager",
+      "toolkit": "Win32/XAML",
+      "patterns": [
+        "process list",
+        "large list",
+        "system tool"
+      ],
+      "goal": "Task Manager is open and an application process named bench-worker is running. Use Task Manager to end the bench-worker process.",
+      "split": "heldout",
+      "held_out": true,
+      "checker": "process_absent",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "folder": "v2-taskmgr",
+      "process": "bench-worker.exe"
+    },
+    {
+      "n": 11,
+      "id": "v2-regedit-create-value",
+      "app": "Registry Editor",
+      "toolkit": "Win32",
+      "patterns": [
+        "tree navigation",
+        "nested dialogs",
+        "system tool"
+      ],
+      "goal": "Registry Editor is open. Create the key HKEY_CURRENT_USER\\Software\\KestrelBench\\config and inside it create a string value named mode whose data is exactly lattice.",
+      "split": "heldout",
+      "held_out": true,
+      "checker": "registry_key_value",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "folder": "v2-regedit",
+      "reg_path": "Software\\KestrelBench\\config",
+      "value_name": "mode",
+      "expected": "lattice"
+    },
+    {
+      "n": 12,
+      "id": "v2-notepad-saveas-nested",
+      "app": "Notepad",
+      "toolkit": "Win32/XAML",
+      "patterns": [
+        "nested dialogs",
+        "save as",
+        "file operation"
+      ],
+      "goal": "A Notepad window is open showing draft-manifest.txt in the bench scratch folder. Use Save As to save a copy of the document as waybill.txt inside the nested folder outgoing\\final within the bench scratch folder, and finish. Leave the original file unchanged.",
+      "split": "heldout",
+      "held_out": true,
+      "checker": "file_exact",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "folder": "v2-saveas",
+      "filename": "outgoing/final/waybill.txt",
+      "seed": "Manifest draft for the harbor line.\nTwo crates of brass hinges.\n",
+      "final": "Manifest draft for the harbor line.\nTwo crates of brass hinges.\n",
+      "seed_in": "draft-manifest.txt",
+      "precreate_path": "outgoing/final"
+    },
+    {
+      "n": 13,
+      "id": "v2-7zip-extract-nested",
+      "app": "7-Zip File Manager",
+      "toolkit": "Win32",
+      "patterns": [
+        "nested dialogs",
+        "archive operation"
+      ],
+      "goal": "In 7-Zip File Manager, extract the seeded convoy-bundle.zip in the bench scratch folder into the nested folder unpacked\\inner within the bench scratch folder so the files end up directly inside inner.",
+      "split": "heldout",
+      "held_out": true,
+      "checker": "zip_extracted",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "folder": "v2-7zip-nested",
+      "archive": "convoy-bundle.zip",
+      "dirname": "unpacked/inner",
+      "files": [
+        "convoy-alpha.txt",
+        "convoy-beta.txt"
+      ]
+    },
+    {
+      "n": 14,
+      "id": "v2-vlc-two-prefs",
+      "app": "VLC media player",
+      "toolkit": "Qt",
+      "patterns": [
+        "nested dialogs",
+        "preferences",
+        "multi-step"
+      ],
+      "goal": "In VLC media player, use the graphical preferences interface to enable both Show playlist tree and Continue playback, then save the preferences.",
+      "split": "heldout",
+      "held_out": true,
+      "checker": "vlc_config",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "folder": "v2-vlc",
+      "settings": [
+        {
+          "setting": "playlist-tree",
+          "expected": "1"
+        },
+        {
+          "setting": "continue-playback",
+          "expected": "1"
+        }
+      ]
+    },
+    {
+      "n": 15,
+      "id": "v2-notepad-find-replace",
+      "app": "Notepad",
+      "toolkit": "Win32/XAML",
+      "patterns": [
+        "nested dialogs",
+        "find and replace",
+        "keyboard-only"
+      ],
+      "goal": "A Notepad window is open showing cipher-draft.txt in the bench scratch folder. Use Notepad's replace feature to replace every occurrence of the token zqxw with the word harbor, save the file, and finish.",
+      "split": "heldout",
+      "held_out": true,
+      "checker": "file_exact",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "folder": "v2-replace",
+      "filename": "cipher-draft.txt",
+      "seed": "The zqxw ferry leaves at dawn.\nA zqxw lantern marks the pier.\nDo not zqxw the gate.\n",
+      "final": "The harbor ferry leaves at dawn.\nA harbor lantern marks the pier.\nDo not harbor the gate.\n"
+    },
+    {
+      "n": 16,
+      "id": "v2-explorer-move-three",
+      "app": "File Explorer",
+      "toolkit": "Win32/XAML",
+      "patterns": [
+        "multi-select",
+        "file operation",
+        "keyboard-only"
+      ],
+      "goal": "In the open File Explorer window for the bench scratch folder, create a new folder named sortie-out and move the three files sortie-alpha.txt, sortie-beta.txt and sortie-gamma.txt into it.",
+      "split": "heldout",
+      "held_out": true,
+      "checker": "files_present",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "folder": "v2-move-three",
+      "dirname": "sortie-out",
+      "files": [
+        "sortie-alpha.txt",
+        "sortie-beta.txt",
+        "sortie-gamma.txt"
+      ],
+      "seed_files": [
+        "sortie-alpha.txt",
+        "sortie-beta.txt",
+        "sortie-gamma.txt"
+      ],
+      "require_moved": true,
+      "fillers": {
+        "count": 60,
+        "prefix": "depot",
+        "extensions": [
+          ".txt",
+          ".csv"
+        ],
+        "seed": 83
+      }
+    },
+    {
+      "n": 17,
+      "id": "v2-explorer-copy-two",
+      "app": "File Explorer",
+      "toolkit": "Win32/XAML",
+      "patterns": [
+        "multi-select",
+        "clipboard",
+        "file operation"
+      ],
+      "goal": "In the open File Explorer window for the bench scratch folder, copy the two files charter-one.txt and charter-two.txt into the existing subfolder archive-inbox so the originals remain in place.",
+      "split": "heldout",
+      "held_out": true,
+      "checker": "files_present",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "available": true,
+      "folder": "v2-copy-two",
+      "dirname": "archive-inbox",
+      "files": [
+        "charter-one.txt",
+        "charter-two.txt"
+      ],
+      "seed_files": [
+        "charter-one.txt",
+        "charter-two.txt"
+      ],
+      "precreate_dir": true
+    },
+    {
+      "n": 18,
+      "id": "v2-paint-resize-canvas",
+      "app": "Paint",
+      "toolkit": "Win32/XAML",
+      "patterns": [
+        "nested dialogs",
+        "canvas",
+        "numeric input"
+      ],
+      "goal": "Paint is open with a blank canvas. Resize the canvas to exactly 640 by 360 pixels using the resize dialog, then save the image as canvas-export.png in the bench scratch folder.",
+      "split": "heldout",
+      "held_out": true,
+      "checker": "image_dimensions",
+      "timeout_seconds": 300,
+      "max_calls": 60,
+      "available": true,
+      "folder": "v2-paint-resize",
+      "filename": "canvas-export.png",
+      "width": 640,
+      "height": 360
+    },
+    {
+      "n": 19,
+      "id": "v2-eventviewer-event-id",
+      "app": "Event Viewer",
+      "toolkit": "MMC",
+      "patterns": [
+        "virtualized list",
+        "system tool",
+        "read-only"
+      ],
+      "goal": "Event Viewer is open. In the Application log under Windows Logs, find the most recent information event from the source BenchOrbit and report its exact Event ID number.",
+      "split": "heldout",
+      "held_out": true,
+      "checker": "eventviewer_answer",
+      "timeout_seconds": 420,
+      "max_calls": 60,
+      "available": true,
+      "folder": "v2-eventviewer",
+      "expected": "921",
+      "event_id": 921,
+      "event_source": "BenchOrbit",
+      "event_message": "Depot gate cycled at shift change."
+    },
+    {
+      "n": 20,
+      "id": "v2-libreoffice-calc-sum",
+      "app": "LibreOffice Calc",
+      "toolkit": "Qt/VCL",
+      "patterns": [
+        "spreadsheet",
+        "multi-step",
+        "keyboard"
+      ],
+      "goal": "LibreOffice Calc is open with a blank spreadsheet. Enter 1285 in cell A1, 473 in cell A2 and 690 in cell A3, then put the formula =SUM(A1:A3) in cell A4, and save the spreadsheet as tally-sheet.ods in the bench scratch folder.",
+      "split": "heldout",
+      "held_out": true,
+      "checker": "ods_contains",
+      "timeout_seconds": 360,
+      "max_calls": 60,
+      "available": true,
+      "folder": "v2-calc-sum",
+      "filename": "tally-sheet.ods",
+      "contains": "office:value=\"2448\""
+    },
+    {
+      "n": 21,
+      "id": "v2-explorer-copy-create-two",
+      "app": "File Explorer",
+      "toolkit": "Win32/XAML",
+      "patterns": [
+        "multi-select",
+        "copy",
+        "folder create"
+      ],
+      "goal": "In the open File Explorer window for the bench scratch folder, create a new folder named paired-backups and copy the two files bravo-scan.txt and foxtrot-scan.txt into it so the originals remain in place.",
+      "split": "heldout",
+      "held_out": true,
+      "available": true,
+      "checker": "files_present",
+      "timeout_seconds": 300,
+      "max_calls": 50,
+      "folder": "v2-copy-create-two",
+      "dirname": "paired-backups",
+      "files": [
+        "bravo-scan.txt",
+        "foxtrot-scan.txt"
+      ],
+      "seed_files": [
+        "bravo-scan.txt",
+        "foxtrot-scan.txt"
+      ],
+      "fillers": {
+        "count": 60,
+        "prefix": "delta",
+        "extensions": [
+          ".txt",
+          ".log"
+        ],
+        "seed": 41
+      }
+    }
+  ]
+}

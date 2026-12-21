@@ -10,15 +10,14 @@ from grounder_tool.server.errors import ServerError
 # rewritten to `type` before validation. `hover` is public only where the adapter declares it.
 ACTION_KEYS = {
     "click", "context_menu", "adjust", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
-    "key", "back", "scroll", "click_at", "drag", "hover",
+    "key", "back", "scroll", "click_at", "hover", "drag", "replace_text", "read_text", "rename", "new_folder", "select_files", "move_files", "copy_files",
 }
-REF_ACTION_KEYS = {"click", "context_menu", "adjust", "type", "select_option", "set_checked", "select", "expand", "hover"}
+REF_ACTION_KEYS = {"click", "context_menu", "adjust", "type", "select_option", "set_checked", "select", "expand", "hover", "replace_text", "rename"}
 ALIAS_OPERATION_KEYS = {"input", "press"}
 
 # The public discriminated union. Host-only safety modifiers are explicit rather than invisible pass-throughs.
 ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "click": {"ref": (str,)},
-    "context_menu": {"ref": (str,)},
     "adjust": {"ref": (str,), "amount": (int,)},
     "type": {"ref": (str,), "text": (str,)},
     "fill": {"fields": (list,)},
@@ -27,21 +26,35 @@ ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "select": {"ref": (str,)},
     "expand": {"ref": (str,), "expanded": (bool,)},
     "menu": {"path": (list,)},
+    "context_menu": {"ref": (str,)},
     "focus": {},
     "key": {"chord": (str,)},
     "back": {},
     "scroll": {},
     "click_at": {"x": (int, float), "y": (int, float)},
-    "drag": {"x": (int, float), "y": (int, float), "to_x": (int, float), "to_y": (int, float)},
+    "drag": {},
     "hover": {"ref": (str,)},
+    "replace_text": {"ref": (str,), "text": (str,)},
+    "read_text": {},
+    "rename": {"ref": (str,), "name": (str,)},
+    "new_folder": {"name": (str,)},
+    "select_files": {"names": (list,)},
+    "move_files": {"names": (list,), "destination": (str,)},
+    "copy_files": {"names": (list,), "destination": (str,)},
 }
 
 ACTION_OPTIONAL_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
-    "type": {"replace": (bool,), "submit": (bool,)},
+    "type": {"replace": (bool,), "submit": (bool,), "row": (int,), "column": (int,)},
+    "select": {"additive": (bool,)},
+    "click": {"additive": (bool,), "clicks": (int,), "button": (str,)},
     "focus": {"ref": (str,)},
     "key": {"ref": (str,), "amount": (int,)},
     "scroll": {"ref": (str,), "direction": (str,), "pages": (int, float)},
-    "click_at": {},
+    "click_at": {"clicks": (int,), "button": (str,)},
+    "context_menu": {"path": (list,)},
+    "drag": {"ref": (str,), "to_ref": (str,), "x": (int, float), "y": (int, float), "to_x": (int, float), "to_y": (int, float)},
+    "read_text": {"ref": (str,)},
+    "replace_text": {"find": (str,)},
 }
 HOST_SAFETY_KEYS: dict[str, tuple[type, ...]] = {
     "target_app": (str,),
@@ -51,16 +64,17 @@ HOST_SAFETY_KEYS: dict[str, tuple[type, ...]] = {
 }
 
 ACTION_EXAMPLES = {
-    "click": '{"type":"click","ref":"<ref>"}',
+    "click": '{"type":"click","ref":"<ref>"} — add "clicks":2 for a double-click or "button":"right" for a right-click',
     "context_menu": '{"type":"context_menu","ref":"<ref>"}',
     "adjust": '{"type":"adjust","ref":"<ref>","amount":5}',
     "type": '{"type":"type","ref":"<ref>","text":"text","replace":true}',
     "fill": '{"type":"fill","fields":[{"name":"From","value":"01/01/2024"},{"ref":"<ref>","text":"text"}]}',
     "select_option": '{"type":"select_option","ref":"<ref>","values":["value"]}',
     "set_checked": '{"type":"set_checked","ref":"<ref>","checked":true}',
-    "select": '{"type":"select","ref":"<ref>"}',
+    "select": '{"type":"select","ref":"<ref>"} or with "additive":true to ctrl+click additional rows into a multi-selection',
     "expand": '{"type":"expand","ref":"<ref>","expanded":true}',
     "menu": '{"type":"menu","path":["File","Save"]}',
+    "context_menu": '{"type":"context_menu","ref":"<ref>","path":["Rename"]}',
     "focus": '{"type":"focus","ref":"<ref>"} or {"type":"focus"}',
     "key": '{"type":"key","chord":"ENTER"} or {"type":"key","chord":"LEFT","amount":27}',
     "back": '{"type":"back"}',
@@ -68,6 +82,14 @@ ACTION_EXAMPLES = {
     "click_at": '{"type":"click_at","x":100,"y":200}',
     "drag": '{"type":"drag","x":100,"y":200,"to_x":180,"to_y":260}',
     "hover": '{"type":"hover","ref":"<ref>"}',
+    "drag": '{"type":"drag","ref":"<source ref>","to_ref":"<target ref>"} or {"type":"drag","ref":"<source ref>","x":100,"y":200}',
+    "replace_text": '{"type":"replace_text","ref":"<edit ref>","text":"replacement","find":"exact text to replace (omit for whole document)"}',
+    "read_text": '{"type":"read_text"} for the main editor, or {"type":"read_text","ref":"<edit ref>"}',
+    "rename": '{"type":"rename","ref":"<item ref>","name":"new name"}',
+    "new_folder": '{"type":"new_folder","name":"folder name"} in a File Explorer window: composite of the standard new-folder chord, name typing and confirmation',
+    "select_files": '{"type":"select_files","names":["a.txt","b.txt"]} in a File Explorer window: ctrl+clicks the named file rows into one multi-selection in a single step; rows outside the viewport report as missing so you can scroll and repeat',
+    "move_files": '{"type":"move_files","names":["a.txt","b.txt"],"destination":"subfolder"} in a File Explorer window: selects the named files, cuts them, enters the named subfolder and pastes — the whole move in one op; the receipt reports what arrived',
+    "copy_files": '{"type":"copy_files","names":["a.txt","b.txt"],"destination":"subfolder"} in a File Explorer window: like move_files but copies instead of cutting',
 }
 
 
@@ -175,8 +197,33 @@ def _single_text_value(out: dict[str, Any], *keys: str) -> Any:
     return None
 
 
+def _coerce_string_list(value: Any) -> list[str] | None:
+    """Parse a stringified JSON list of strings back into a list, else None.
+
+    Agents serialize list parameters as JSON text often enough that every list-typed
+    parameter needs the same forgiveness the menu path already has.
+    """
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text.startswith("["):
+        return None
+    try:
+        import json as _json
+        decoded = _json.loads(text)
+    except Exception:
+        return None
+    if isinstance(decoded, list) and all(isinstance(item, str) for item in decoded):
+        return [item for item in decoded]
+    return None
+
+
 def _normalise_aliases(out: dict[str, Any]) -> dict[str, Any]:
     op = out["op"]
+    for key in ("names", "values"):
+        coerced = _coerce_string_list(out.get(key))
+        if coerced is not None:
+            out[key] = coerced
     if op == "type" and "text" not in out:
         value = _single_text_value(out, "value", "input")
         if value is not None:
@@ -214,11 +261,28 @@ def _normalise_aliases(out: dict[str, Any]) -> dict[str, Any]:
             out.pop("ref", None)
         out.setdefault("direction", "down")
         out.setdefault("pages", 1)
-    if op == "menu":
+    if op in {"menu", "context_menu"}:
         path = out.get("path") or out.get("menu")
         if isinstance(path, str):
-            path = [part.strip() for part in path.replace("->", ">").split(">") if part.strip()]
-        out["path"] = path
+            # Agents serialize the list literal as JSON text ('["New","Key"]') often enough that the
+            # ' > '-split fallback below would pass the whole blob through as one impossible item.
+            parsed_items: list[str] | None = None
+            text = path.strip()
+            if text.startswith("["):
+                try:
+                    import json as _json
+                    decoded = _json.loads(text)
+                    if isinstance(decoded, list) and all(isinstance(item, str) for item in decoded):
+                        parsed_items = [item.strip() for item in decoded if item.strip()]
+                except Exception:
+                    parsed_items = None
+            if parsed_items is None:
+                parsed_items = [part.strip() for part in text.replace("->", ">").split(">") if part.strip()]
+            path = parsed_items
+        if path is None:
+            out.pop("path", None)
+        else:
+            out["path"] = path
     if op == "fill" and isinstance(out.get("fields"), dict):
         out["fields"] = [{"name": str(name), "value": value} for name, value in out["fields"].items()]
     return out
@@ -302,9 +366,22 @@ def _validate_semantics(out: dict[str, Any], allow_focused_type: bool = False) -
         if isinstance(pages, bool) or not isinstance(pages, (int, float)) or float(pages) <= 0:
             raise _invalid("field action.pages must be a positive number", op)
         out["direction"] = direction
-    if op in {"click_at", "drag"}:
-        keys = ("x", "y") if op == "click_at" else ("x", "y", "to_x", "to_y")
-        for key in keys:
+    if op == "drag":
+        has_ref_target = bool(str(out.get("to_ref") or "").strip())
+        has_coordinate_target = "x" in out or "y" in out
+        has_full_coordinate = all(key in out for key in ("x", "y", "to_x", "to_y"))
+        if not str(out.get("ref") or "").strip():
+            if not has_full_coordinate:
+                raise _invalid("drag requires a source reference, or full x/y/to_x/to_y coordinates", op)
+        elif has_ref_target == has_coordinate_target:
+            raise _invalid("drag requires exactly one target: action.to_ref or action.x/action.y", op)
+        if has_ref_target and str(out.get("to_ref")).strip() == str(out.get("ref")).strip():
+            raise _invalid("drag target must differ from the source reference", op)
+        for key in ("x", "y", "to_x", "to_y"):
+            if key in out and (isinstance(out.get(key), bool) or not isinstance(out.get(key), (int, float))):
+                raise _invalid(f"field action.{key} must be a number", op)
+    if op == "click_at":
+        for key in ("x", "y"):
             if isinstance(out.get(key), bool) or not isinstance(out.get(key), (int, float)):
                 raise _invalid(f"field action.{key} must be a number", op)
 
@@ -330,7 +407,53 @@ def normalise_action(action: dict[str, Any], *, allow_focused_type: bool = False
     """
     if not isinstance(action, dict):
         raise ServerError("invalid_argument", "action must be a tagged object")
-    out = _normalise_aliases(_compatibility_normalise(action))
+    # Explicit JSON nulls mean "absent" to every model that emits them; treating them as present-but-
+    # mistyped values (path: null, x: null) manufactures schema errors out of pure serialization noise.
+    cleaned = {key: value for key, value in action.items() if value is not None}
+    out = _normalise_aliases(_compatibility_normalise(cleaned))
+    # Numeric fields arrive as digit strings often enough that rejection is pure waste: the value is
+    # unambiguous either way, so coerce before validation instead of costing a full retry roundtrip.
+    for key in ("x", "y", "pages", "width", "height", "ms", "timeout_ms"):
+        value = out.get(key)
+        if isinstance(value, str):
+            try:
+                out[key] = int(value) if value.strip().lstrip("+-").isdigit() else float(value)
+            except (TypeError, ValueError):
+                pass
+    # Boolean flags arrive as "true"/"false" strings for the same reason.
+    for key in ("checked", "expanded", "replace", "submit", "selected"):
+        value = out.get(key)
+        if isinstance(value, str) and value.strip().casefold() in {"true", "false"}:
+            out[key] = value.strip().casefold() == "true"
+    # List fields arrive as one bare string when the agent means a single entry.
+    for key in ("names", "values"):
+        value = out.get(key)
+        if isinstance(value, str) and value:
+            out[key] = [value]
+    # Agents routinely annotate actions with keys from other operations or free-text detail/targeting
+    # noise. Refusing the whole action over a semantically inert key costs a full retry roundtrip, so
+    # unknown keys drop out before validation and the step receipt discloses what was ignored. Missing
+    # required fields still fail closed: a misspelled required key surfaces as the same error either way.
+    dropped_keys: list[str] = []
+    op_name = out.get("op")
+    if isinstance(op_name, str) and op_name in ACTION_SCHEMA:
+        allowed = set(ACTION_SCHEMA[op_name]) | set(ACTION_OPTIONAL_SCHEMA.get(op_name, {})) | set(HOST_SAFETY_KEYS) | {"op"}
+        dropped_keys = sorted(key for key in out if key not in allowed)
+        for key in dropped_keys:
+            out.pop(key, None)
+    # A single printable character that key chords cannot express (shift-punctuation like ':' or '+',
+    # anything outside the literal key vocabulary) is a guaranteed invalid_argument as a chord — yet it
+    # unambiguously means "type this character". Rewrite it to focused typing instead of failing closed:
+    # any delivery is strictly better than the certain error. Alphanumerics and supported punctuation keep
+    # the key path so typeahead and accelerator semantics are preserved.
+    if allow_focused_type and out.get("op") == "key" and "ref" not in out:
+        chord = out.get("chord")
+        if isinstance(chord, str) and len(chord) == 1 and chord.isprintable() and not chord.isalnum() and chord not in ",./;'[]-`=\\ ":
+            out = {key: value for key, value in out.items() if key != "chord"}
+            out["op"] = "type"
+            out["text"] = chord
     _validate_typed_fields(out, allow_focused_type=allow_focused_type)
     _validate_semantics(out, allow_focused_type=allow_focused_type)
+    if dropped_keys:
+        out["dropped_keys"] = dropped_keys
     return out

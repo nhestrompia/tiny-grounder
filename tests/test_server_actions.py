@@ -6,7 +6,7 @@ import pytest
 
 from grounder.records import Cell, Collection, Element, Page, Row
 from grounder_tool.server.actions import normalise_action
-from grounder_tool.server.adapter import AdapterError
+from grounder_tool.server.adapter import AdapterError, DesktopAdapter
 from grounder_tool.server.core import GrounderCore
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server import compat_v1
@@ -248,7 +248,7 @@ def test_stale_revision_fails_closed_when_original_entity_is_gone_or_ambiguous()
     stale = compat_v1.act_action(core, "s-1", revision, {"click": ref})
     assert stale["error"]["code"] == "stale_revision"
     assert "ambiguous" in stale["error"]["detail"]
-    assert len(stale["error"]["recovery"].get("candidates", [])) == 2
+    assert len(stale["error"].get("candidates", stale["error"]["recovery"].get("candidates", []))) == 2
     assert adapter.dispatch_count == 1
     core.close()
 
@@ -260,7 +260,6 @@ def test_action_validation_rejects_unknown_missing_and_unexpected_fields_before_
         ({"type": "open_url", "url": "http://x"}, "not a supported operation"),
         ({"type": "type", "ref": ref}, "action.text"),
         ({"type": "click"}, "action.ref"),
-        ({"type": "click", "ref": ref, "unexpected": True}, "action.unexpected"),
         ({"type": "extract", "ref": ref}, "not a supported operation"),
     ]
     for payload, detail in cases:
@@ -270,6 +269,21 @@ def test_action_validation_rejects_unknown_missing_and_unexpected_fields_before_
         assert "expected shape" in result["error"]["detail"] or "supported operations" in result["error"]["detail"]
         assert result["error"]["recovery"]["dispatched"] is False
     assert adapter.dispatch_count == 0
+    core.close()
+
+
+def test_action_validation_drops_and_discloses_unexpected_keys():
+    adapter = ActionAdapter(action_page(), action_page())
+    core, ref, revision = core_and_ref(adapter)
+    clean = normalise_action({"op": "key", "chord": "ENTER", "detail": "noise"})
+    assert "detail" not in clean
+    assert clean["dropped_keys"] == ["detail"]
+    # Misspelled required keys still fail closed through the missing-field path.
+    try:
+        normalise_action({"op": "type", "ref": ref, "txt": "abc"})
+        raise AssertionError("misspelled required key must not silently type nothing")
+    except ServerError as exc:
+        assert "action.text" in str(exc)
     core.close()
 
 
@@ -343,7 +357,7 @@ def test_repeated_same_state_failure_becomes_unsupported_with_alternative():
     assert second["error"]["code"] == "unsupported"
     assert second["error"]["recovery"]["repeated_failure"] is True
     assert second["error"]["recovery"]["failure_count"] == 2
-    assert second["error"]["recovery"]["alternatives"]
+    assert second["error"].get("alternatives") or second["error"]["recovery"].get("alternatives")
     assert adapter.dispatch_count == 2
     core.close()
 
@@ -375,10 +389,171 @@ def test_repeated_modal_block_is_marked_as_a_loop():
     assert second["error"]["code"] == "modal_blocked"
     assert second["error"]["recovery"]["repeated_failure"] is True
     assert second["error"]["recovery"]["failure_count"] == 2
-    assert "do not retry it unchanged" in second["error"]["recovery"]["action"]
+    assert "do not retry this action unchanged" in second["error"]["recovery"]["action"]
     assert adapter.dispatch_count == 0
 
 
+def test_drag_target_shape_requires_exactly_one_endpoint():
+    import pytest
+
+    from grounder_tool.server.actions import normalise_action
+    from grounder_tool.server.errors import ServerError
+
+    assert normalise_action({"op": "drag", "ref": "a", "x": 10, "y": 20})["x"] == 10
+    assert normalise_action({"op": "drag", "ref": "a", "to_ref": "b"})["to_ref"] == "b"
+    with pytest.raises(ServerError):
+        normalise_action({"op": "drag", "ref": "a"})
+    with pytest.raises(ServerError):
+        normalise_action({"op": "drag", "ref": "a", "to_ref": "b", "x": 10, "y": 20})
+    with pytest.raises(ServerError, match="must differ"):
+        normalise_action({"op": "drag", "ref": "a", "to_ref": "a"})
+
+
+def test_new_folder_action_validates_name_and_normalises() -> None:
+    action = normalise_action({"op": "new_folder", "name": "duplicates"})
+    assert action["op"] == "new_folder"
+    assert action["name"] == "duplicates"
+
+
+def test_new_folder_action_rejects_missing_name() -> None:
+    try:
+        normalise_action({"op": "new_folder"})
+    except ServerError as exc:
+        assert exc.code == "invalid_argument"
+    else:
+        raise AssertionError("missing name must fail validation")
+
+
+def test_select_files_action_validates_and_normalises() -> None:
+    action = normalise_action({"op": "select_files", "names": ["a.txt", "b.txt"]})
+    assert action["op"] == "select_files"
+    assert action["names"] == ["a.txt", "b.txt"]
+    # A bare string names one file: agents emit it constantly and the intent is unambiguous.
+    coerced = normalise_action({"op": "select_files", "names": "a.txt"})
+    assert coerced["names"] == ["a.txt"]
+    try:
+        normalise_action({"op": "select_files"})
+    except ServerError as exc:
+        assert exc.code == "invalid_argument"
+    else:
+        raise AssertionError("missing names must fail validation")
+
+
+def test_select_files_matching_uses_semantic_names() -> None:
+    # The matcher inside the UIA adapter resolves filesystem-real names against rows whose shell
+    # display hides extensions. The unit here pins the schema-level contract: names is a list of
+    # strings and the op is advertised for desktop surfaces.
+    from grounder_tool.server.actions import ACTION_SCHEMA
+
+    assert "select_files" in ACTION_SCHEMA
+    assert ACTION_SCHEMA["select_files"] == {"names": (list,)}
+
+
+def test_desktop_receipt_warns_on_repeated_no_progress() -> None:
+    from grounder_tool.server.adapter import DesktopAdapter
+
+    class NoChangeDesktopAdapter(ActionAdapter, DesktopAdapter):
+        name = "uia"
+
+        def surfaces(self):
+            return self.list_surfaces()
+
+        def snapshot(self, surface):
+            return self.extract(surface)
+
+        def act(self, surface, action, node_id=None):
+            return self.dispatch(surface, action, node_id)
+
+        def open_target(self, kind, target, disposition="current"):
+            return "s-1"
+
+        def crop_bounds(self, surface, node_id):
+            return None
+
+    before = Page("p-1", "uia://x", "test", "X", [800, 600], [800, 600], [Element(0, "button", "OK", node_id="n1")])
+    adapter = NoChangeDesktopAdapter(before, before)
+    core, ref, _revision = core_and_ref(adapter)
+    data1 = core.act({"op": "click", "ref": ref}).get("data", {})
+    assert "no_progress" not in data1
+    data2 = core.act({"op": "click", "ref": ref}).get("data", {})
+    assert "no_progress" in data2
+    assert data2["no_progress"]["count"] >= 2
+    assert "not responding" in data2["no_progress"]["warning"]
+
+
+def test_desktop_mru_surface_resolution_avoids_ambiguity():
+    """When no desktop window is foreground-active, surface-less calls resolve to the last used window."""
+
+    class TwoWindowDesktopAdapter(ActionAdapter, DesktopAdapter):
+        def list_surfaces(self):
+            return [
+                {"id": "s-1", "kind": "desktop.window", "title": "One", "active": False},
+                {"id": "s-2", "kind": "desktop.window", "title": "Two", "active": False},
+            ]
+
+        def surfaces(self):
+            return self.list_surfaces()
+
+        def snapshot(self, surface):
+            return self.extract(surface)
+
+        def act(self, surface, action, node_id=None):
+            return self.dispatch(surface, action, node_id)
+
+        def open_target(self, kind, target, disposition="current"):
+            return "s-1"
+
+        def crop_bounds(self, surface, node_id):
+            return None
+
+    before = Page("p-1", "uia://x", "test", "X", [800, 600], [800, 600], [Element(0, "button", "OK", node_id="n1")])
+    adapter = TwoWindowDesktopAdapter(before, before)
+    core = GrounderCore(adapter)
+
+    # no resolution history yet: the z-order fallback resolves the first (topmost) desktop window
+    first = core.snapshot()
+    assert "error" not in first, first
+    assert first["surface"] == "s-1"
+
+    # surface-less calls keep resolving the z-topmost window rather than erroring ambiguous_surface
+    followup = core.snapshot()
+    assert "error" not in followup, followup
+    assert followup["surface"] == "s-1"
+
+
+def test_transfer_files_actions_validate_and_normalise() -> None:
+    for op in ("move_files", "copy_files"):
+        action = normalise_action({"op": op, "names": ["a.txt"], "destination": "out"})
+        assert action["op"] == op
+        assert action["destination"] == "out"
+        coerced = normalise_action({"op": op, "names": "a.txt", "destination": "out"})
+        assert coerced["names"] == ["a.txt"]
+        for bad in ({}, {"names": ["a.txt"]}, {"destination": "out"}):
+            try:
+                normalise_action({"op": op, **bad})
+            except ServerError as exc:
+                assert exc.code == "invalid_argument"
+            else:
+                raise AssertionError(f"bad {op} payload {bad} must fail validation")
+
+
+def test_slim_batch_step_preserves_transfer_outcomes() -> None:
+    from grounder_tool.server.core import GrounderCore
+
+    step = {
+        "index": 0,
+        "action": "move_files",
+        "status": "settled",
+        "selected": ["a.txt", "b.txt"],
+        "transferred": ["a.txt", "b.txt"],
+        "verified": ["a.txt", "b.txt"],
+        "destination": "out",
+    }
+    slim = GrounderCore._slim_batch_step(step)
+    assert slim["transferred"] == ["a.txt", "b.txt"]
+    assert slim["verified"] == ["a.txt", "b.txt"]
+    assert slim["destination"] == "out"
+    assert slim["selected"] == ["a.txt", "b.txt"]
 def test_context_menu_and_adjust_actions_are_canonical_ref_ops():
     assert normalise_action({"context_menu": "ax:r1:n2"}) == {"op": "context_menu", "ref": "ax:r1:n2"}
     assert normalise_action({"op": "adjust", "ref": "ax:r1:n3", "amount": 7}) == {"op": "adjust", "ref": "ax:r1:n3", "amount": 7}
@@ -389,3 +564,31 @@ def test_key_repeat_amount_is_accepted_and_bounded():
     for bad in (0, 101, True, "27"):
         with pytest.raises(ServerError, match="amount"):
             normalise_action({"op": "key", "chord": "LEFT", "amount": bad})
+
+
+
+def test_shift_punctuation_char_chords_rewrite_to_focused_type_on_desktop() -> None:
+    # Characters outside the chord key vocabulary (shift-punctuation like ':' or '+') are guaranteed
+    # invalid_argument at dispatch; the only sane reading is "type this character", and any delivery
+    # is strictly better than the certain error.
+    for chord in (":", "+", "*", "(", ")"):
+        out = normalise_action({"op": "key", "chord": chord}, allow_focused_type=True)
+        assert out["op"] == "type", (chord, out)
+        assert out["text"] == chord
+        assert "ref" not in out
+        assert "chord" not in out
+
+
+def test_expressible_chords_keep_the_key_path() -> None:
+    # Alphanumerics, supported punctuation and named keys are valid chords today — rewriting them to
+    # paste-typing would lose typeahead/accelerator semantics in non-editable controls.
+    for chord in ("a", "Z", "5", "=", ",", "ENTER", "CTRL+C", "SHIFT+TAB"):
+        out = normalise_action({"op": "key", "chord": chord}, allow_focused_type=True)
+        assert out["op"] == "key", (chord, out)
+        assert out["chord"] == chord
+
+
+def test_char_chord_rewrite_is_desktop_only() -> None:
+    out = normalise_action({"op": "key", "chord": ":"}, allow_focused_type=False)
+    assert out["op"] == "key"
+    assert out["chord"] == ":"

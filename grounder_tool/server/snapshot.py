@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from math import ceil
 from typing import Any, Callable
@@ -19,6 +20,7 @@ from grounder_tool.relevance import (
     rerank_relevance,
 )
 from grounder_tool.server.control_ops import control_descriptor
+from grounder_tool.server.uia_serialization import compact_uia_data
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.records_view import row_search_text
 from grounder_tool.server.refs import SurfaceState, ref_for_element
@@ -40,6 +42,38 @@ from grounder_tool.views import TOKEN_CHARS, est_tokens
 DEFAULT_SNAPSHOT_BUDGET = 500
 # Window chrome remains visible when budget allows, but never crowds task controls out of a desktop projection.
 CHROME_ORDER_PENALTY = 100_000
+_CELL_ADDRESS = re.compile(r"^[A-Z]{1,3}[0-9]+$")
+
+
+def _uia_grid_context(page: Page) -> tuple[Any | None, Any | None]:
+    """Return the spreadsheet name box and its exposed grid control, when present."""
+    if not any(
+        element.role in {"edit", "textbox", "combobox"}
+        and (str(element.text or "").strip().casefold() == "name box"
+             or bool(_CELL_ADDRESS.fullmatch(str(element.text or "").strip())))
+        for element in page.elements
+    ):
+        return None, None
+    name_box = next((element for element in page.elements
+                     if element.role in {"edit", "textbox", "combobox"}
+                     and (str(element.text or "").strip().casefold() == "name box"
+                          or _CELL_ADDRESS.fullmatch(str(element.text or "").strip()))), None)
+    cells = [element for element in page.elements
+             if element.role in {"cell", "gridcell", "dataitem"}
+             and _CELL_ADDRESS.fullmatch(str(element.text or "").strip())]
+    grid = None
+    if cells:
+        contexts = [str(cell.context or "") for cell in cells]
+        grid = next((element for element in page.elements
+                     if element.role in {"grid", "table", "document", "textbox"}
+                     and element.text and any(element.text in context for context in contexts)), None)
+    if grid is None:
+        title = str(page.title or "").strip().casefold()
+        grid = next((element for element in page.elements
+                     if element.role in {"grid", "table", "document", "textbox"}
+                     and (str(element.text or "").strip().casefold() in {"spreadsheet", "sheet"}
+                          or (title and str(element.text or "").strip().casefold() == title))), None)
+    return name_box, grid
 
 
 def _desktop_projection(state: SurfaceState) -> bool:
@@ -97,7 +131,7 @@ def _compact_control_payload(payload: dict[str, Any], element: Any) -> dict[str,
     return out
 
 
-def _compact_navigation_payload(payload: dict[str, Any]) -> dict[str, Any]:
+def _compact_navigation_payload(payload: dict[str, Any], *, uia: bool = False) -> dict[str, Any]:
     out = dict(payload)
     if not out.get("ref"):
         out.pop("ref", None)
@@ -105,6 +139,10 @@ def _compact_navigation_payload(payload: dict[str, Any]) -> dict[str, Any]:
         out.pop("kind", None)
     if out.get("openable") == out.get("label"):
         out.pop("openable", None)
+    if uia and out.get("openable") and out.get("parent"):
+        # parent restates the openable path minus its final segment — pure duplication per entry, and
+        # navigation-heavy surfaces (Explorer trees) serialize dozens of entries per snapshot.
+        out.pop("parent", None)
     if not out.get("parent"):
         out.pop("parent", None)
     ops = _snapshot_operations(list(out.get("operations") or []))
@@ -116,6 +154,28 @@ def _compact_navigation_payload(payload: dict[str, Any]) -> dict[str, Any]:
     if example.get("op") != "expand":
         out.pop("example", None)
     return out
+
+
+def _dedupe_control_examples(candidates: list[Any]) -> None:
+    """Keep only the first example per operation shape across one snapshot's candidates.
+
+    Every actionable control used to serialize a full example invocation echoing its own ref again
+    (~90-110 characters each, dozens per snapshot). The example exists to teach the call shape, not
+    the target — one per operation carries the same information at a fraction of the mass.
+    """
+    seen: set[str] = set()
+    for candidate in candidates:
+        value = getattr(candidate, "value", None)
+        if not isinstance(value, dict):
+            continue
+        example = value.get("example")
+        if not isinstance(example, dict):
+            continue
+        op = str(example.get("op") or "")
+        if op in seen:
+            value.pop("example", None)
+        else:
+            seen.add(op)
 
 
 def _drop_empty_snapshot_sections(data: dict[str, Any]) -> dict[str, Any]:
@@ -334,12 +394,18 @@ def _slim_controls(state: SurfaceState, page: Page, limit: int = 4) -> list[dict
             seen_editable_frames.append((element.role, element.text, list(element.abs_box)))
         item = {"label": element.text, "ref": ref, "role": element.role}
         active = 0 if element.focused else (0.5 if element.active_region else 1)
+        is_name_box = element.role in {"edit", "textbox", "combobox"} and (
+            element.text.strip().casefold() == "name box"
+            or bool(_CELL_ADDRESS.fullmatch(element.text.strip()))
+        )
+        if state.adapter == "uia" and is_name_box:
+            active = -1
         if desktop and element.collection_row and element.role in {"textbox", "searchbox", "combobox"} and element.value in (None, ""):
             # Empty per-row detail fields (Notes/Add Date/Add Location) are part of the active creation
             # editor even when the native row itself does not expose AX focus geometry for them. They must
             # outrank nearby completion/detail buttons, or agents commit the title before filling them.
             active = min(active, 0.2)
-        role_priority = priority.get(element.role, 2)
+        role_priority = -1 if state.adapter == "uia" and is_name_box else priority.get(element.role, 2)
         creation_label = element.text.strip().casefold()
         if desktop and element.role == "button" and (
             creation_label in {"add", "new", "create", "+"}
@@ -358,6 +424,118 @@ def _slim_controls(state: SurfaceState, page: Page, limit: int = 4) -> list[dict
             role_priority += 3
         candidates.append((active, role_priority, index, item))
     return [item for _active, _priority, _index, item in sorted(candidates)[:limit]]
+
+
+def desktop_post_state(state: SurfaceState, page: Page, *, max_rows: int = 15) -> dict[str, Any]:
+    """Compact post-act facts for desktop surfaces, answering what a GUI user perceives after acting:
+    which window is up, what is focused, which rows exist and which are selected. Deliberately omits
+    the navigation/filter furniture compact_post_state carries for web pages — desktop agents re-read
+    that from a snapshot when they need it, and paying it per act is what drives verification snapshots.
+    """
+    out: dict[str, Any] = {"title": page.title}
+    focused = next((el for el in page.elements if el.focused), None)
+    if focused is not None and focused.text:
+        out["focused"] = focused.text[:80]
+    names = semantic_collection_names(page)
+    elements_by_id = {el.id: el for el in page.elements}
+
+    def backing_ref(row: Any) -> str | None:
+        for element_id in row.actions:
+            el = elements_by_id.get(element_id)
+            if el is not None:
+                ref = ref_for_element(state, el)
+                if ref:
+                    return ref
+        return None
+
+    def backing_selected(row: Any) -> bool | None:
+        # Shell-channel rows are fabricated from the filesystem listing and carry no selection state of
+        # their own; the joined UIA row element does. Read it through the row's backing elements.
+        if row.selected is not None:
+            return row.selected
+        for element_id in row.actions:
+            el = elements_by_id.get(element_id)
+            if el is not None and el.selected is not None:
+                return el.selected
+        return None
+
+    collections_out = []
+    seen_row_keys: set[tuple[str, ...]] = set()
+    for collection in page.collections:
+        if not collection.rows:
+            continue
+        labels = []
+        selected = []
+        refs = []
+        for row in collection.rows[:max_rows]:
+            label = ""
+            if row.cells:
+                label = str(row.cells[0].text or "")
+            if not label:
+                label = row.key
+            label = label[:80]
+            labels.append(label)
+            if backing_selected(row):
+                selected.append(label)
+            refs.append(backing_ref(row))
+        # Dedupe collections reporting the same rows (Explorer shell rows surface on both the items
+        # list and the folder pane), and drop pure navigation chrome: neither is post-action evidence.
+        key = tuple(sorted(labels))
+        if key in seen_row_keys:
+            continue
+        seen_row_keys.add(key)
+        name = names.get(collection.id, collection.label) or collection.id
+        if "navigation" in name.casefold():
+            continue
+        remaining = len(collection.rows) - max_rows
+        # Rows pair labels with actionable refs when backing elements resolve: with both in the
+        # receipt, acting on what the action just changed never requires a re-snapshot.
+        rows_out: list[Any] = []
+        for label, ref in zip(labels, refs):
+            rows_out.append({"label": label, "ref": ref} if ref else label)
+        item: dict[str, Any] = {
+            "name": name,
+            "rows": rows_out,
+        }
+        if remaining > 0:
+            item["more"] = remaining
+        if selected:
+            item["selected"] = selected[:8]
+        collections_out.append(item)
+        if len(collections_out) >= 3:
+            break
+    if collections_out:
+        out["collections"] = collections_out
+
+    # Stateful controls are what settings/preference/dialog acts mutate: an agent that cannot see
+    # whether the checkbox it just toggled is now checked verifies by screenshot, which costs a full
+    # model turn plus permanent image tokens. Report them compactly, highest-signal states first.
+    controls: list[dict[str, Any]] = []
+    for el in page.elements:
+        if len(controls) >= 12:
+            break
+        label = (el.text or el.context or "").strip()[:60] or el.role
+        entry: dict[str, Any] | None = None
+        # Qt tree categories expose a phantom Toggle pattern per item — every VLC preferences page
+        # read as a wall of checked=false noise that buried the real toggles. Genuine checkboxes are
+        # never tree rows; suppress the state exactly where it is structural noise.
+        if el.checked is not None and el.role not in {"treeitem", "listitem", "outlineitem"}:
+            entry = {"label": label, "checked": el.checked}
+        elif el.selected_option:
+            entry = {"label": label, "option": el.selected_option[:60]}
+        elif el.expanded is not None and el.role in {"treeitem", "tree", "outlineitem"}:
+            entry = {"label": label, "expanded": el.expanded}
+        elif el.value and el.role in {"edit", "document", "textarea", "combobox"}:
+            entry = {"label": label, "value": str(el.value)[:80]}
+        if entry is not None and entry not in controls:
+            if state.adapter == "uia":
+                # The state-only projection used to drop the known UIA role, making the same
+                # checkbox/radio controls appear as "unknown" in act receipts.
+                entry["role"] = el.role or "unknown"
+            controls.append(entry)
+    if controls:
+        out["controls"] = controls
+    return out
 
 
 def compact_post_state(
@@ -424,12 +602,15 @@ def compact_post_state(
             if element is None:
                 kept_controls.append(control)
                 continue
+            is_name_box = str(control.get("label") or "").strip().casefold() == "name box" or bool(
+                _CELL_ADDRESS.fullmatch(str(control.get("label") or "").strip())
+            )
             unchanged = any(
                 (prior.role, prior.text, prior.tag, prior.href, prior.group) == (element.role, element.text, element.tag, element.href, element.group)
                 and (prior.value, prior.checked, prior.selected, prior.expanded, prior.enabled) == (element.value, element.checked, element.selected, element.expanded, element.enabled)
                 for prior in before_controls
             )
-            if not unchanged:
+            if not unchanged or (state.adapter == "uia" and is_name_box):
                 kept_controls.append(control)
         controls = kept_controls
         before_navigation = navigation_edges(before, state)
@@ -724,6 +905,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     active_filters, active_sort = active_view_state(scoped)
     full_collections = [collection_snapshot(state, scoped, collection, names[collection.id]) for collection in scoped.collections]
     elements = list(scoped.elements)
+    grid_name_box, grid_control = _uia_grid_context(scoped) if state.adapter == "uia" else (None, None)
     by_id = {element.id: element for element in elements}
     query = RelevanceQuery(text or ranking_text or '')
     row_inputs = [
@@ -765,13 +947,15 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         backing = by_id.get(edge.element_id)
         order = order_by_id.get(edge.element_id, after_elements + edge_index)
         score = element_scores.get(edge.element_id, Relevance()) if backing is not None and backing.text == edge.label else edge_score_by_index.get(edge_index, Relevance())
-        attention = _attention(backing)
+        attention = _attention(backing) + (2 if state.adapter == "uia" and edge.kind == "tab" else 0)
         current = _current_signal(backing, edge.kind)
         if backing is not None and getattr(backing, "chrome", False):
             order += CHROME_ORDER_PENALTY
-        payload = _compact_navigation_payload(edge_public(edge))
+        payload = _compact_navigation_payload(edge_public(edge), uia=state.adapter == "uia")
         if desktop_projection and payload.get("parent") == page.title:
             payload.pop("parent", None)
+        if getattr(state, "adapter", "") == "uia" and edge.kind != "tree":
+            payload.pop("openable", None)
         candidate = _Candidate(
             _priority(score.tier, score.bm25, attention, 1, current, order, 1),
             'navigation',
@@ -782,10 +966,80 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
             projections[id(candidate)] = node_key(backing)
         candidates.append(candidate)
 
+    # Row-cell backing elements duplicate what the rows channel already carries verbatim (Explorer
+    # Details rows emit four cell textboxes per file row). They are never independent act targets —
+    # agents act on the row — so they are pure per-row noise in every snapshot. Focused cells survive:
+    # a cell in rename/edit mode is the edit field itself and must stay reachable.
+    cell_backing_ids: set[int] = set()
+    row_labels: set[str] = set()
+    for collection in scoped.collections:
+        for row in collection.rows:
+            for cell in row.cells:
+                if cell.ref is not None:
+                    cell_backing_ids.add(cell.ref)
+            if row.cells and row.cells[0].text:
+                row_labels.add(str(row.cells[0].text).strip().casefold())
+
+    def is_row_cell_chrome(element: Any) -> bool:
+        # Explorer Details rows render each cell as a separate textbox element whose context tail is
+        # the row label. The rows channel already carries the same values verbatim, so these are pure
+        # per-row noise — four elements per file row — unless one is the focused rename/edit field.
+        if element.focused or element.role not in {"textbox", "text", "static"}:
+            return False
+        if element.id in cell_backing_ids:
+            return True
+        context = str(getattr(element, "context", "") or "")
+        if " · " not in context or not row_labels:
+            return False
+        tail = context.rsplit(" · ", 1)[-1].strip().casefold()
+        return bool(tail) and tail in row_labels
+
+    scrollbar_labels = {"line up", "line down", "page up", "page down"}
+    # Explorer ListView steppers serialize under their own localized names; window frame buttons are
+    # never a task-relevant act target (window management has key/menu routes), yet every desktop
+    # snapshot paid them per turn. uia-only: ax projections keep their exact legacy control set.
+    uia_stepper_labels = {"column left", "column right", "page left", "page right", "line left", "line right"}
+    uia_frame_labels = {"minimize", "maximize", "restore down"}
+    uia_chrome = getattr(state, "adapter", "") == "uia"
+
+    def is_scrollbar_chrome(element: Any) -> bool:
+        # Scrollbar repeat-buttons serialize as ordinary controls (parent "<pane> · Vertical/Horizontal")
+        # and are never a ref-click target — scroll handles scrolling — yet every Explorer snapshot paid
+        # several hundred noise tokens for them.
+        label = str(getattr(element, "text", "") or "").strip().casefold()
+        if uia_chrome and label in uia_stepper_labels:
+            return True
+        if label not in scrollbar_labels:
+            if not (uia_chrome and label in uia_frame_labels and getattr(element, "role", "") == "button"):
+                return False
+            return True
+        context = str(getattr(element, "context", "") or "").casefold()
+        return context.endswith(" · vertical") or context.endswith(" · horizontal") or "scrollbar" in context
+
+    # Long enumerated dropdown option lists (VLC's 100+ language list is the measured extreme) serialize
+    # at dozens of chars per entry in every snapshot of the dialog, yet the agent needs at most the one
+    # option it will select — and find(text=...) already searches the full set, capped entries included.
+    # Keep the first few per parent group plus every selected one; drop the overflow entirely. Uniform
+    # representation is untouched: entries keep their exact shape, there are simply fewer of them.
+    option_counts: dict[str, int] = {}
+    OPTION_ENTRIES_PER_PARENT = 8
+
+    def is_overflow_option(element: Any) -> bool:
+        if getattr(element, "role", "") != "option":
+            return False
+        if getattr(element, "selected", None):
+            return False
+        key = str(getattr(element, "context", "") or "")
+        count = option_counts.get(key, 0)
+        option_counts[key] = count + 1
+        return count >= OPTION_ENTRIES_PER_PARENT
+
     # Ordinary controls are every non-navigation, non-static element. Disabled controls remain visible but
     # receive no interactive weight.
     for order, element in enumerate(elements):
         if not element.node_id or element.node_id in edge_nodes or element.role in static_roles:
+            continue
+        if state.adapter == "uia" and (is_row_cell_chrome(element) or is_scrollbar_chrome(element) or is_overflow_option(element)):
             continue
         score = element_scores.get(element.id, Relevance())
         payload = _compact_control_payload(
@@ -795,6 +1049,18 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
             },
             element,
         )
+        if element is grid_name_box:
+            # The Name Box is needed to address cells even when a small snapshot budget is
+            # otherwise spent on the application's much larger control tree.
+            payload = {**payload, "example": {
+                "op": "type", "ref": ref_for_element(state, element), "text": "A1", "submit": True,
+            }}
+        elif element is grid_control:
+            payload.pop("example", None)
+            payload["example"] = [
+                {"op": "type", "ref": ref_for_element(state, grid_name_box), "text": "A1", "submit": True},
+                {"op": "type", "text": "first value\nsecond value\n"},
+            ]
         if desktop_projection and payload.get("parent") == page.title:
             payload.pop("parent", None)
         if desktop_projection and _desktop_navigation_duplicate(element, navigation_backings, set(payload.get("operations") or [])):
@@ -804,10 +1070,12 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         if getattr(element, "chrome", False):
             order += CHROME_ORDER_PENALTY
         candidate = _Candidate(
-            _priority(score.tier, score.bm25, _attention(element), int(bool(element.enabled)), _current_signal(element), order, 2),
+            ((-5, -1, -_attention(element), -int(bool(element.enabled)), _current_signal(element), order, 2)
+             if element is grid_name_box else
+             _priority(score.tier, score.bm25, _attention(element), int(bool(element.enabled)), _current_signal(element), order, 2)),
             'other_controls',
             payload,
-            boosted=bool(oracle and oracle.element(element)),
+            boosted=element is grid_name_box or bool(oracle and oracle.element(element)),
         )
         projections[id(candidate)] = node_key(element)
         candidates.append(candidate)
@@ -935,7 +1203,16 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
                 break
         order = backing_order if backing_order is not None else after_elements + collection_index
         tier = max(query.exact_tier(full['name']), query.exact_tier(full.get('label') or ''))
-        summary = {**full, 'fields': [], 'sample_row': None}
+        # A compact collection schema is the entry point to read_rows. Keep it ahead of generic
+        # UIA navigation/control inventories so a small UIA budget does not hide the listing itself;
+        # full row traversal remains available through read_rows and is not copied into snapshots.
+        uia_collection_priority = getattr(state, "adapter", "") == "uia"
+        if uia_collection_priority:
+            tier = max(tier, 1)
+        if uia_collection_priority and full.get("sample_row") is None:
+            summary = {key: full[key] for key in ("name", "handle", "coverage") if key in full}
+        else:
+            summary = {**full, 'fields': [], 'sample_row': None}
         summaries[collection_index] = summary
         collection_boost = bool(oracle and oracle.collection(collection))
         sample_boost = bool(oracle and collection.rows and oracle.row(collection, collection.rows[0]))
@@ -949,17 +1226,33 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         detail_order = after_elements + 1000 + collection_index * 2
         fields = full.get('fields') or []
         if fields:
+            # Column names are the schema every read_rows call needs; without them agents guess column
+            # names and pay unknown-column round-trips. UIA keeps this compact high-priority schema;
+            # AX preserves main's snapshot ordering and field list.
+            if state.adapter == "uia":
+                field_priority = _priority(tier, 0, 0, 2, 0, order, 1)
+                visible_fields = fields[:8]
+                field_boosted = True
+            else:
+                field_priority = _priority(0, 0, 0, 0, 0, detail_order, 4)
+                visible_fields = fields
+                field_boosted = collection_boost
             candidates.append(_Candidate(
-                _priority(0, 0, 0, 0, 0, detail_order, 4),
+                field_priority,
                 'fields',
-                fields,
+                visible_fields,
                 collection_index,
                 len(fields),
-                boosted=collection_boost,
+                boosted=field_boosted,
             ))
         if full.get('sample_row') is not None:
+            # Desktop only: the sample row is the row shape every read_rows call pattern-matches against;
+            # it prices at one short row of strings, so it ranks with the collection schema rather than
+            # behind the long tail of navigation entries — otherwise marginal trailing entries crowd it
+            # out of a saturated budget. Web packing order is unchanged (published-results contract).
+            sample_priority = _priority(tier, 0, 0, 2, 0, order, 1) if state.adapter == "uia" else _priority(0, 0, 0, 0, 0, detail_order + 1, 5)
             candidates.append(_Candidate(
-                _priority(0, 0, 0, 0, 0, detail_order + 1, 5),
+                sample_priority,
                 'sample_rows',
                 full['sample_row'],
                 collection_index,
@@ -984,7 +1277,41 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
             ))
         metadata_order += 100
 
-    ranked = sorted(candidates, key=lambda candidate: candidate.priority)
+    def is_empty_sample_collection(candidate: _Candidate) -> bool:
+        return (
+            candidate.section == "collections"
+            and candidate.collection is not None
+            and 0 <= candidate.collection < len(full_collections)
+            and full_collections[candidate.collection].get("sample_row") is None
+        )
+
+    if getattr(state, "adapter", "") == "uia":
+        def uia_budget_order(candidate: _Candidate) -> tuple[Any, ...]:
+            if candidate.section == "other_controls":
+                role = str(candidate.value.get("role") or "").casefold() if isinstance(candidate.value, dict) else ""
+                if role in {"combobox", "textbox", "searchbox", "spinbutton", "spinner", "edit"}:
+                    rank = 6
+                elif role in {"checkbox", "radio"}:
+                    rank = 5
+                elif role == "button":
+                    rank = 4
+                else:
+                    rank = 0
+                return (1, -rank, candidate.priority)
+            if is_empty_sample_collection(candidate):
+                return (3, 0, candidate.priority)
+            return (0, 0, candidate.priority)
+
+        ranked = sorted(candidates, key=uia_budget_order)
+    else:
+        ranked = sorted(candidates, key=lambda candidate: candidate.priority)
+    if getattr(state, "adapter", "") == "uia":
+        # Preserve focused/selected/current controls at any budget, then put the promoted collection
+        # metadata before generic inventories. Relevance still orders candidates inside each group.
+        ranked.sort(key=lambda candidate: (
+            0 if candidate.priority[2] < 0 or candidate.priority[4] <= -2 else 1,
+            uia_budget_order(candidate),
+        ))
 
     def base_data() -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -1007,6 +1334,9 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         data['budget'] = {'requested': budget, 'estimated_tokens': 0}
         return data
 
+    if state.adapter == "uia":
+        # Measured on Windows only; macOS keeps main's per-control examples.
+        _dedupe_control_examples(candidates)
     # Fast path: when the complete response fits, keep it intact and omit all omission/continuation metadata.
     full_data = base_data()
     full_data['breadcrumb'] = list(infer_breadcrumb(scoped, edges))
@@ -1016,12 +1346,22 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     full_data['active_filters'] = list(active_filters)
     full_data['active_sort'] = list(active_sort)
     full_data['collections'] = full_collections
-    full_data['other_controls'] = [candidate.value for candidate in sorted(
-        (c for c in candidates if c.section == 'other_controls'), key=lambda c: c.priority[5]
-    )]
+    if getattr(state, "adapter", "") == "uia":
+        # Goal-relevance ordering: the relevance tuple (tier, bm25, attention, interactive, current)
+        # precedes positional order so goal-matching, focused and selected controls surface first.
+        # Entries keep their exact shape — representation stays uniform, only the order changes.
+        full_data['other_controls'] = [candidate.value for candidate in sorted(
+            (c for c in candidates if c.section == 'other_controls'), key=lambda c: c.priority
+        )]
+    else:
+        full_data['other_controls'] = [candidate.value for candidate in sorted(
+            (c for c in candidates if c.section == 'other_controls'), key=lambda c: c.priority[5]
+        )]
     if text:
         full_data['find']['matches'] = [candidate.value for candidate in ranked if candidate.section == 'find_matches']
     _drop_empty_snapshot_sections(full_data)
+    if getattr(state, "adapter", "") == "uia":
+        full_data = compact_uia_data(full_data)
     full_tokens = _estimate(state, full_data, redact)
     if full_tokens <= budget:
         return full_data
@@ -1185,6 +1525,10 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
                 summaries[candidate.collection]['sample_row'] = candidate.value
 
         def ordered(section: str) -> list[Any]:
+            if section == 'other_controls' and getattr(state, "adapter", "") == "uia":
+                return [c.value for c in sorted(
+                    (c for c in accepted if c.section == section), key=lambda c: (not c.boosted, c.priority)
+                )]
             return [c.value for c in sorted(
                 (c for c in accepted if c.section == section), key=lambda c: (not c.boosted, c.priority[5])
             )]
@@ -1200,7 +1544,14 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
 
     blocking_tier = 0
     selection = () if minimum_exceeded else ranked
+    accepted_empty_collections = 0
     for candidate in selection:
+        if (
+            getattr(state, "adapter", "") == "uia"
+            and is_empty_sample_collection(candidate)
+            and accepted_empty_collections >= 3
+        ):
+            continue
         tier = -candidate.priority[0]
         if blocking_tier and tier < blocking_tier:
             break
@@ -1216,6 +1567,8 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
             accepted.append(candidate)
             if candidate.section == 'collections' and candidate.collection is not None:
                 accepted_collections.add(candidate.collection)
+                if is_empty_sample_collection(candidate):
+                    accepted_empty_collections += 1
             if candidate.section == 'find_matches' and id(candidate) in projections:
                 accepted_projections.add(projections[id(candidate)])
             continue
@@ -1234,6 +1587,8 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     rebuild_output()
     refresh_omitted()
     _drop_empty_snapshot_sections(data)
+    if getattr(state, "adapter", "") == "uia":
+        data = compact_uia_data(data)
     tokens = sizer.tokens(account, omitted_counts())
     exceeded = tokens > budget
     data['budget']['estimated_tokens'] = tokens

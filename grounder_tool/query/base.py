@@ -11,12 +11,12 @@ from typing import Any, Iterable, Literal
 from grounder.records import Cell, Row
 
 OPS = {
-    "eq", "ne", "contains", "not_contains", "contains_all", "mentions",
+    "eq", "ne", "contains", "not_contains", "starts_with", "ends_with", "contains_all", "mentions",
     "lt", "le", "gt", "ge", "in", "between", "date_in_period",
 }
 
 
-TEXT_OPS = {"contains", "not_contains", "contains_all", "mentions"}
+TEXT_OPS = {"contains", "not_contains", "starts_with", "ends_with", "contains_all", "mentions"}
 
 
 MEASURE_OPS = {"count_rows", "count_distinct", "count_nonnull", "sum", "min", "max", "avg", "collect", "collect_distinct"}

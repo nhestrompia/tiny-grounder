@@ -182,3 +182,189 @@ def file_panel_next_call(page: Page, goal: str) -> dict[str, Any] | None:
         "reason": reason,
         "then": "set the file name if the task renames it, then click the panel's Open/Save button if it remains",
     }
+
+
+# ---- Windows common file dialogs -----------------------------------------------------------
+
+_WIN_ABS_PATH_RE = re.compile(r"[A-Za-z]:\\[^\s\";<>|]+")
+_WIN_QUOTED_PATH_RE = re.compile(r"[`'\"](?P<path>[A-Za-z]:\\[^`'\"<>|]+)[`'\"]")
+_WIN_SAVE_COMMIT = {"save", "open"}
+_CANCEL_LABELS = {"cancel"}
+
+
+_WIN_SAVE_NAME_RE = re.compile(r"\b(?:as|named?)\s+(?P<name>[^\s,;\\/]+\.[A-Za-z0-9]{1,8})\b", re.IGNORECASE)
+_WIN_SUBFOLDER_RE = re.compile(r"\bfolder\s+(?P<folder>[A-Za-z0-9_.\-]+(?:\\[A-Za-z0-9_.\-]+)+)", re.IGNORECASE)
+_FILE_TYPE_EXTENSION_RE = re.compile(r"\.([A-Za-z0-9]{1,8})\b")
+
+
+def windows_goal_file_path(goal: str) -> str:
+    """Best-effort path a Windows file dialog accepts, extracted conservatively from a goal.
+
+    Absolute paths win verbatim. Failing that, bench-style goals name a basename and a nested
+    subfolder separately ("save a copy as waybill.txt inside the nested folder outgoing\\final"):
+    the joined relative subpath is exactly what comdlg32 resolves against the shown folder, which
+    for Save As is the document's own — the correct destination by construction. Never invents
+    missing components.
+    """
+    text = str(goal or "")
+    quoted = _WIN_QUOTED_PATH_RE.search(text)
+    if quoted:
+        return quoted.group("path").rstrip(".")
+    match = _WIN_ABS_PATH_RE.search(text)
+    if match:
+        return match.group(0).rstrip(".")
+    name_match = _WIN_SAVE_NAME_RE.search(text)
+    if not name_match:
+        return ""
+    name = name_match.group("name")
+    folder_match = _WIN_SUBFOLDER_RE.search(text)
+    if folder_match:
+        return folder_match.group("folder").rstrip("\\") + "\\" + name
+    return name
+
+
+def windows_file_dialog_field(page: Page) -> tuple[Any, Any] | None:
+    """(name field, commit button) of a standard Windows common file dialog, or None.
+
+    Structural, not app-specific: an editable field labelled 'File name' plus Save/Open and Cancel
+    buttons is the common-dialog contract every Windows save/open panel satisfies (comdlg32). The
+    label match is prefix-tolerant because UIA names carry the trailing colon and access keys.
+    """
+    if not str(page.url or "").startswith("uia://"):
+        return None
+    field = None
+    for element in page.elements:
+        if element.role not in {"textbox", "searchbox", "combobox"}:
+            continue
+        label = _canonical(element.text)
+        if label.startswith("file name") or label.startswith("filename"):
+            field = element
+            break
+    if field is None:
+        return None
+    buttons = {
+        _canonical(element.text)
+        for element in page.elements
+        if element.role == "button" and element.enabled
+    }
+    if not buttons.intersection(_WIN_SAVE_COMMIT) or not buttons.intersection(_CANCEL_LABELS):
+        return None
+    commit = next(
+        (
+            element
+            for element in page.elements
+            if element.role == "button" and element.enabled and _canonical(element.text) in _WIN_SAVE_COMMIT
+        ),
+        None,
+    )
+    return (field, commit) if commit is not None else None
+
+
+def windows_save_format_buttons(
+    buttons: list[dict[str, Any]], requested_extension: str,
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """Rank a Save As format-confirmation button and return its copyable act call."""
+    extension = str(requested_extension or "").casefold().lstrip(".")
+    if not extension:
+        return buttons, None
+    requested = "odf" if extension in {"ods", "odt", "odp"} else extension
+    matching = [
+        button for button in buttons
+        if requested in _canonical(button.get("label", ""))
+        and _canonical(button.get("label", "")).startswith("use ")
+    ]
+    if not matching:
+        matching = [
+            button for button in buttons
+            if _canonical(button.get("label", "")) == "keep current format"
+        ]
+    if not matching:
+        return buttons, None
+    chosen = matching[0]
+    ranked = [chosen, *(button for button in buttons if button is not chosen)]
+    ref = chosen.get("ref")
+    next_call = None
+    if isinstance(ref, str) and ref:
+        next_call = {"tool": "act", "arguments": {"action": {"op": "click", "ref": ref}}}
+    return ranked, next_call
+
+
+def windows_file_dialog_next_call(state: Any, page: Page, goal: str) -> dict[str, Any] | None:
+    """Copyable one-call path entry for a Windows common file dialog, or None when not applicable.
+
+    Typing a full or relative path into the filename field and submitting is the comdlg32 contract:
+    it navigates, creates missing subpaths relative to the shown folder, and never requires the
+    folder-tree navigation agents otherwise pay one act per level for.
+    """
+    pair = windows_file_dialog_field(page)
+    if pair is None:
+        return None
+    field, commit = pair
+    from grounder_tool.server.refs import ref_for_element
+
+    ref = ref_for_element(state, field)
+    if not ref:
+        return None
+    path = windows_goal_file_path(goal)
+    target_extension = _FILE_EXT_RE.search(path)
+    target_extension = target_extension.group(0).casefold() if target_extension else ""
+    type_field = next(
+        (
+            element for element in page.elements
+            if element.role == "combobox" and _canonical(element.text).startswith(("save as type", "file type", "format"))
+        ),
+        None,
+    )
+    file_type: dict[str, Any] | None = None
+    actions: list[dict[str, Any]] = []
+    if path:
+        if target_extension and type_field is not None:
+            current_type = str(type_field.selected_option or type_field.value or "").strip()
+            current_extensions = {"." + ext.casefold() for ext in _FILE_TYPE_EXTENSION_RE.findall(current_type)}
+            if current_type and current_extensions and target_extension not in current_extensions:
+                type_ref = ref_for_element(state, type_field)
+                option_context = _canonical(type_field.text)
+                matching_option = next(
+                    (
+                        option for option in page.elements
+                        if option.role in {"option", "listitem"}
+                        and target_extension in {"." + ext.casefold() for ext in _FILE_TYPE_EXTENSION_RE.findall(str(option.text or ""))}
+                        and (not option.context or option_context in _canonical(option.context))
+                    ),
+                    None,
+                )
+                file_type = {
+                    "ref": type_ref,
+                    "selected": current_type[:100],
+                    "requested_extension": target_extension,
+                }
+                if matching_option is not None and type_ref:
+                    file_type["matching_option"] = str(matching_option.text or "")[:100]
+                    actions.append({"op": "select_option", "ref": type_ref, "values": [str(matching_option.text or "")]})
+                else:
+                    return {
+                        "tool": "find",
+                        "arguments": {"text": target_extension[1:]},
+                        "file_type": file_type,
+                        "reason": f"Save As type {current_type!r} does not match {target_extension}; find the matching file type before saving",
+                    }
+        actions = [
+            *actions,
+            {"op": "replace_text", "ref": ref, "text": path, "replace": True},
+            {"op": "key", "chord": "ENTER"},
+        ]
+        reason = "Windows file dialog: the filename field accepts full paths directly — no tree navigation"
+    else:
+        actions = [
+            {"op": "replace_text", "ref": ref, "text": "<full path or subpath\\\\filename from the goal>", "replace": True},
+            {"op": "key", "chord": "ENTER"},
+        ]
+        reason = "Windows file dialog: type the goal's path straight into the filename field — no tree navigation"
+    result = {
+        "tool": "act",
+        "arguments": {"actions": actions},
+        "reason": reason,
+    }
+    if file_type is not None:
+        result["file_type"] = file_type
+    return result

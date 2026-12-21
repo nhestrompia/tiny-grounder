@@ -8,8 +8,17 @@ from typing import Any, Iterable
 
 from grounder.records import Collection, Element, Page
 from grounder_tool.server.control_ops import semantic_operations
+from grounder_tool.server.uia_serialization import compact_uia_control, default_operations_for_control
 from grounder_tool.server.desktop_file_panel import file_panel_next_call, save_panel_rename_state
-from grounder_tool.server.refs import SurfaceState, identity_candidates, ref_for_element
+from grounder_tool.server.refs import (
+    SHORT_UIA_REF_RE,
+    SurfaceState,
+    element_from_uia_identity,
+    identity_candidates,
+    ref_for_element,
+    uia_identity_matches,
+    uia_identity_metadata,
+)
 from grounder_tool.server.semantic import canonical_label
 
 
@@ -68,6 +77,7 @@ def slim_collection(collection: dict[str, Any] | None, *, drop_first_rows: bool 
         "handle": collection.get("handle"),
         "name": collection.get("name") or collection.get("title") or collection.get("label"),
         "kind": collection.get("kind"),
+        "ref": collection.get("ref"),
         "state": collection.get("state", coverage.get("state")),
         "ready": collection.get("ready"),
         "visible": collection.get("visible", collection.get("rows_visible", coverage.get("seen"))),
@@ -222,15 +232,17 @@ def _act_changes(data: dict[str, Any]) -> list[str]:
     changes = [label for key, label in labels.items() if data.get(key)]
     if data.get("new_alerts"):
         changes.append("new alert")
-    if not changes and data.get("record_diff", {}).get("changed"):
+    record_diff = data.get("record_diff")
+    if not changes and isinstance(record_diff, dict) and record_diff.get("changed"):
         changes.append("records changed")
     return changes or [data.get("change_hint") or "no visible change observed"]
 
 
-def compact_act_receipt(data: dict[str, Any]) -> dict[str, Any]:
+def compact_act_receipt(data: dict[str, Any], desktop: bool = False, uia: bool | None = None) -> dict[str, Any]:
     """Keep action outcome, change summary and handles needed for the next step."""
-    target = data.get("target") or {}
+    target = data.get("target") if isinstance(data.get("target"), dict) else {}
     verification = data.get("verification")
+    collections = data.get("collections") if isinstance(data.get("collections"), list) else []
     out = {
         "status": data.get("status"),
         "action": data.get("normalized_action") or data.get("action"),
@@ -239,42 +251,80 @@ def compact_act_receipt(data: dict[str, Any]) -> dict[str, Any]:
         "title": data.get("title"),
         "changed": _act_changes(data),
         "target_ref": target.get("ref"),
-        "collections": [item for item in (slim_collection(collection) for collection in data.get("collections", [])[:3]) if item],
+        "collections": [item for item in (slim_collection(collection) for collection in collections[:3] if isinstance(collection, dict)) if item],
         "detail": "compact",
     }
-    for key in ("interpreted_as", "resolution", "form"):
+    optional_keys = ("interpreted_as", "form", "selected", "missing", "clipboard", "surface_switch", "ends_with_newline", "line_count", "trailing_newline")
+    keep_uia_fields = uia if uia is not None else desktop
+    if not desktop or keep_uia_fields:
+        optional_keys += ("resolution",)
+        # These action-loop diagnostics belong to the UIA receipt contract. macOS keeps the
+        # pre-branch AX receipt shape, where repeated actions and confirmation strings were absent.
+        optional_keys += ("no_progress", "confirmed")
+    for key in optional_keys:
         if data.get(key) not in (None, "", [], {}):
             out[key] = data[key]
-    if verification:
+    if data.get("text") is not None:
+        # read_text exists to return exactly this; dropping it in compaction left agents blind and
+        # pushed them back onto screenshot-and-clipboard gymnastics.
+        out["text"] = data["text"]
+    if data.get("verified") is not None:
+        out["verified"] = data["verified"]
+        if data.get("context"):
+            out["evidence"] = data["context"]
+        if data["verified"]:
+            out["readback"] = "content verified by control readback; no verification screenshot needed"
+    if isinstance(verification, dict) and verification:
         out["verification"] = {
             key: verification.get(key) for key in ("ok", "status", "reason", "observed") if verification.get(key) not in (None, "", {}, [])
         }
-    if data.get("field_receipts"):
+    field_receipts = data.get("field_receipts") if isinstance(data.get("field_receipts"), list) else []
+    if field_receipts:
         out["field_receipts"] = [
             {key: item.get(key) for key in ("field", "ok", "value", "error") if item.get(key) not in (None, "", {}, [])}
-            for item in data["field_receipts"][:4]
+            for item in field_receipts[:4]
+            if isinstance(item, dict)
         ]
-    post = data.get("post_state") or {}
+    post = data.get("post_state") if isinstance(data.get("post_state"), dict) else {}
     if post:
-        reported = {str(item.get("handle") or item.get("id")) for item in data.get("collections", [])[:3]}
-        out["handles"] = _drop_empty({
+        reported = {str(item.get("handle") or item.get("id")) for item in collections[:3] if isinstance(item, dict)}
+        post_controls = post.get("controls")
+        if not isinstance(post_controls, list):
+            # The post-state delta-slimmer replaces an unchanged control list with the string
+            # "unchanged"; a non-list sentinel means nothing new to report, not rows to iterate.
+            post_controls = []
+        if desktop:
+            # Form controls already carry ref+label+value; repeating them in handles.controls is pure resubmission cost.
+            form_refs = {str(item.get("ref")) for item in data.get("form") or [] if isinstance(item, dict)}
+            controls = [item for item in post_controls if isinstance(item, dict) and str(item.get("ref")) not in form_refs][:4]
+        else:
+            controls = [item for item in post_controls if isinstance(item, dict)][:4]
+        navigation = post.get("navigation") if isinstance(post.get("navigation"), list) else []
+        post_collections = post.get("collections") if isinstance(post.get("collections"), list) else []
+        handles = _drop_empty({
             "collections": [
-                slimmed for item in post.get("collections", [])
-                if str(item.get("handle") or item.get("id")) not in reported
+                slimmed for item in post_collections
+                if isinstance(item, dict) and str(item.get("handle") or item.get("id")) not in reported
                 for slimmed in [slim_collection(item)]
                 if slimmed
             ][:3],
-            "navigation": post.get("navigation", [])[:4],
-            "controls": post.get("controls", [])[:4],
+            "navigation": [item for item in navigation[:4] if isinstance(item, dict)],
+            "controls": controls,
         })
-        view = dict(post.get("view_state") or {})
+        # AX enrichment below derives targeted control/navigation handles from the actual action.
+        # Keep UIA's generic post-state handle list, which is its measured branch contract.
+        if not desktop or keep_uia_fields:
+            out["handles"] = handles
+        view_state = post.get("view_state")
+        view = dict(view_state) if isinstance(view_state, dict) else {}
         if post.get("active_filters") or post.get("active_sort"):
             view.update({"active_filters": post.get("active_filters", [])[:3], "active_sort": post.get("active_sort", [])[:3]})
         if view:
             out["view_state"] = view
         if post.get("canonical"):
             out["canonical"] = post["canonical"]
-    return _drop_empty(out)
+    out = _drop_empty(out)
+    return out
 
 
 DESKTOP_ACT_HINT = "receipt is current and readback.value is authoritative; do not snapshot/screenshot/OCR just to confirm; batch dependent steps"
@@ -324,7 +374,10 @@ def desktop_element_state(state: SurfaceState, element: Element, *, include_valu
         value = getattr(element, key)
         if value is not None:
             item[key] = value
-    return _drop_empty(item)
+    item = _drop_empty(item)
+    if state.adapter == "uia":
+        item = compact_uia_control(item, default_operations=default_operations_for_control(item))
+    return item
 
 
 def _desktop_control_with_state(state: SurfaceState, control: dict[str, Any]) -> dict[str, Any]:
@@ -366,7 +419,10 @@ def _desktop_control_with_state(state: SurfaceState, control: dict[str, Any]) ->
                 if key == "value" and str(value) == element.text and len(str(value)) <= 72:
                     continue
                 item[key] = receipt_value_text(value, 100) if key == "value" else value
-    return _drop_empty(item)
+    item = _drop_empty(item)
+    if state.adapter == "uia":
+        item = compact_uia_control(item, default_operations=default_operations_for_control(item))
+    return item
 
 
 def desktop_handles(
@@ -381,8 +437,9 @@ def desktop_handles(
     form_refs = {str(item.get("ref") or "") for item in form or []}
     excluded = exclude_handles or set()
     controls = []
-    for control in post.get("controls", []):
-        if str(control.get("ref") or "") in form_refs:
+    # The uia delta-slimmer can leave the string "unchanged" here; iterating it crashed ax act receipts.
+    for control in post.get("controls") if isinstance(post.get("controls"), list) else []:
+        if not isinstance(control, dict) or str(control.get("ref") or "") in form_refs:
             continue
         controls.append(control)
     if any((control.get("role") or "") == "menuitem" for control in controls):
@@ -459,6 +516,10 @@ def _desktop_collection_change(entry: dict[str, Any]) -> dict[str, Any]:
 
 def desktop_state_changes(state: SurfaceState, page: Page, record_diff: dict[str, Any] | None, limit: int = 6) -> list[dict[str, Any]]:
     """High-signal state transitions the agent otherwise rediscoveres with a screenshot."""
+    if isinstance(record_diff, dict) and "entries" not in record_diff:
+        stashed = getattr(state, "last_diff_entries", None)
+        if stashed is not None:
+            record_diff = {**record_diff, "entries": stashed}
     if not isinstance(record_diff, dict):
         return []
     def element_priority(entry: dict[str, Any]) -> int:
@@ -524,12 +585,87 @@ def desktop_state_changes(state: SurfaceState, page: Page, record_diff: dict[str
     return out
 
 
+def uia_committed_lines(state: SurfaceState, page: Page | None, steps: list[dict[str, Any]], actions: list[dict[str, Any]]) -> list[str]:
+    """One decisive line per mutating batch action, evidence-graded.
+
+    "(committed)" requires a post-act readback of the new value from the final extraction — a
+    settled dispatch is not evidence on Windows, where Qt providers silently discard toggles and
+    combo selections. Without readback the line says "(dispatched, not read back)"; a readback
+    showing the old value says "(not applied: still ...)". Uniform shape, one line per action.
+    """
+    if page is None:
+        return []
+    lines: list[str] = []
+    for step, action in zip(steps, actions):
+        if step.get("status") == "failed":
+            continue
+        op = action.get("op")
+        if op not in {"set_checked", "select_option"}:
+            continue
+        ref = str(action.get("ref") or "")
+        # Agents pass the full canonical ref as displayed; ref_history is keyed by the canonical
+        # surface-prefixed form. Normalize bare forms before lookup so both resolve.
+        short_identity = None
+        if SHORT_UIA_REF_RE.fullmatch(ref) and state.uia_ref_registry is not None:
+            ref_surface, _node, short_identity = state.uia_ref_registry.resolve(ref)
+            if ref_surface != state.id:
+                short_identity = None
+        elif ref and not ref.startswith(f"{state.id}:"):
+            ref = f"{state.id}:{ref}"
+        element = _fresh_identity_element(state, page, "", ref) if ref else None
+        label = str(getattr(element, "text", "") or "").strip() if element is not None else ""
+        if not label:
+            old = element_from_uia_identity("", short_identity) if short_identity is not None else state.ref_history.get(ref) if ref else None
+            label = str(getattr(old, "text", "") or getattr(old, "label", "") or "").strip() if old is not None else ""
+        name = f' "{label}"' if label else ""
+        if op == "set_checked":
+            desired = bool(action.get("checked"))
+            word = "on" if desired else "off"
+            if element is None:
+                lines.append(f"checkbox{name} set {word} (dispatched, not read back)")
+                continue
+            actual = getattr(element, "checked", None)
+            if actual is None:
+                lines.append(f"checkbox{name} set {word} (dispatched, not read back)")
+            elif bool(actual) == desired:
+                lines.append(f"checkbox{name} = {word} (committed)")
+            else:
+                still = "on" if actual else "off"
+                lines.append(f"checkbox{name} (not applied: still {still})")
+        elif op == "select_option":
+            values = action.get("values") or ([action["value"]] if action.get("value") else [])
+            wanted = str(values[0]) if values else ""
+            if element is None:
+                lines.append(f"combobox{name} set to \"{wanted}\" (dispatched, not read back)")
+                continue
+            actual = str(getattr(element, "value", "") or getattr(element, "text", "") or "").strip()
+            if not actual:
+                lines.append(f"combobox{name} set to \"{wanted}\" (dispatched, not read back)")
+            elif actual.strip().casefold() == wanted.strip().casefold():
+                lines.append(f"combobox{name} = \"{actual}\" (committed)")
+            else:
+                lines.append(f"combobox{name} (not applied: still \"{actual}\")")
+        if len(lines) >= 6:
+            break
+    return lines
+
+
 def _element_by_node(page: Page) -> dict[str, Element]:
     return {element.node_id or str(element.id): element for element in page.elements}
 
 
 def _fresh_identity_element(state: SurfaceState, page: Page, node_id: str, old_ref: str) -> Element | None:
     """Resolve an old ref's logical target in the new page, never just the same positional AX index."""
+    if SHORT_UIA_REF_RE.fullmatch(old_ref) and state.uia_ref_registry is not None:
+        ref_surface, _short_node, identity = state.uia_ref_registry.resolve(old_ref)
+        if ref_surface != state.id or identity is None:
+            return None
+        matches = [
+            element for element in page.elements
+            if uia_identity_matches(identity, page, element)
+        ]
+        unique = {element.node_id: element for element in matches}
+        return next(iter(unique.values())) if len(unique) == 1 else None
     old = state.ref_history.get(old_ref)
     if old is not None:
         matches = identity_candidates(page, old)
@@ -961,7 +1097,11 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
     if data.get("new_alerts"):
         out["new_alerts"] = [receipt_label(str(text), 100) for text in data["new_alerts"][:3]]
     out.update(desktop_focus_and_selection(state, page))
-    changes = desktop_state_changes(state, page, data.get("record_diff"))
+    record_diff = data.get("record_diff")
+    stashed_entries = getattr(state, "last_diff_entries", None)
+    if isinstance(record_diff, dict) and "entries" not in record_diff and stashed_entries is not None:
+        record_diff = {**record_diff, "entries": stashed_entries}
+    changes = desktop_state_changes(state, page, record_diff)
     if changes:
         out["state_changes"] = changes
     commit_evidence = desktop_datetime_editor_commit_evidence(data, page)
@@ -1077,7 +1217,7 @@ def _slim_recovery_control(item: Any) -> dict[str, Any]:
     })
 
 
-def compact_desktop_error(error: dict[str, Any]) -> dict[str, Any]:
+def compact_desktop_error(error: dict[str, Any], *, uia: bool = False) -> dict[str, Any]:
     """One actionable desktop error copy; static operation schemas and duplicate reasons stay out."""
     out = {
         "code": error.get("code"),
@@ -1094,6 +1234,17 @@ def compact_desktop_error(error: dict[str, Any]) -> dict[str, Any]:
         "repeated_failure": recovery.get("repeated_failure"),
         "failure_count": recovery.get("failure_count"),
     })
+    if uia:
+        slim_recovery.update(_drop_empty({
+            "replacement_surface": recovery.get("replacement_surface"),
+            "next_call": recovery.get("next_call"),
+        }))
+        surfaces = recovery.get("surfaces")
+        if isinstance(surfaces, list) and surfaces:
+            slim_recovery["surfaces"] = [
+                _drop_empty({key: item.get(key) for key in ("id", "adapter", "kind", "title", "url")})
+                for item in surfaces if isinstance(item, dict)
+            ]
     for source_key in ("alternatives", "candidates"):
         items = recovery.get(source_key) or error.get(source_key)
         if isinstance(items, list) and items:
@@ -1102,15 +1253,16 @@ def compact_desktop_error(error: dict[str, Any]) -> dict[str, Any]:
                 slim_recovery[source_key] = slim_items
     if slim_recovery:
         out["recovery"] = slim_recovery
-    corrected = error.get("corrected_call") or recovery.get("corrected_call")
-    if corrected:
-        out["corrected_call"] = corrected
+    if uia:
+        corrected = error.get("corrected_call") or recovery.get("corrected_call")
+        if corrected:
+            out["corrected_call"] = corrected
     if error.get("next_call"):
         out["next_call"] = error["next_call"]
     return _drop_empty(out)
 
 
-def _compact_desktop_batch_step(step: dict[str, Any]) -> dict[str, Any]:
+def _compact_desktop_batch_step(step: dict[str, Any], *, uia: bool = False) -> dict[str, Any]:
     out = {
         "index": step.get("index"),
         "status": step.get("status"),
@@ -1122,7 +1274,7 @@ def _compact_desktop_batch_step(step: dict[str, Any]) -> dict[str, Any]:
         out["readback"] = readback
     error = step.get("error")
     if isinstance(error, dict):
-        out["error"] = compact_desktop_error(error)
+        out["error"] = compact_desktop_error(error, uia=uia)
     return _drop_empty(out)
 
 
@@ -1130,7 +1282,7 @@ def compact_desktop_batch_receipt(data: dict[str, Any], state: SurfaceState, pag
     """Compact native batch outcome while preserving every fact needed to continue without re-observation."""
     form = data.get("form") if isinstance(data.get("form"), list) else []
     record_diff = data.get("record_diff")
-    compact_steps = [_compact_desktop_batch_step(step) for step in data.get("steps", [])]
+    compact_steps = [_compact_desktop_batch_step(step, uia=state.adapter == "uia") for step in data.get("steps", [])]
     simple_steps = all(set(step) <= {"index", "status", "action"} and step.get("status") == "settled" for step in compact_steps)
     out: dict[str, Any] = {"status": data.get("status")}
     if compact_steps and simple_steps:
@@ -1147,6 +1299,10 @@ def compact_desktop_batch_receipt(data: dict[str, Any], state: SurfaceState, pag
     if any(step.get("surface_closed") is True for step in data.get("steps", [])):
         out["surface_closed"] = True
     out.update(desktop_focus_and_selection(state, page))
+    if state.adapter == "ax" and isinstance(record_diff, dict) and "entries" not in record_diff:
+        stashed_entries = getattr(state, "last_diff_entries", None)
+        if stashed_entries is not None:
+            record_diff = {**record_diff, "entries": stashed_entries}
     changes = desktop_state_changes(state, page, record_diff)
     if changes:
         out["state_changes"] = changes

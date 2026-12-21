@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from typing import Any, Iterable
 
 from grounder.records import Element
@@ -9,10 +11,17 @@ from grounder.records import Element
 _OPERATION_ORDER = ("type", "fill", "select_option", "set_checked", "select", "expand", "adjust", "click", "hover", "focus", "key")
 
 
-def semantic_operations(element: Element) -> list[str]:
+def semantic_operations(element: Element, *, kind: str = "", role_defaults: bool = False) -> list[str]:
     """Operations implied by one extracted control's role/state, before adapter capability filtering."""
     role = element.role
     tag = element.tag.casefold()
+    checked = element.checked
+    selected = element.selected
+    if role_defaults:
+        if checked is None and role in {"checkbox", "radio", "switch"}:
+            checked = False
+        if selected is None and role in {"option", "tab", "menuitem"}:
+            selected = False
     ops: list[str] = []
     if role in {"textbox", "searchbox"}:
         ops.append("type")
@@ -20,14 +29,16 @@ def semantic_operations(element: Element) -> list[str]:
         ops.append("adjust")
     if tag == "select" or role == "combobox" or element.submenu:
         ops.append("select_option")
-    if role in {"checkbox", "radio", "switch"} or element.checked is not None:
+    if role in {"checkbox", "radio", "switch"} or checked is not None:
         ops.append("set_checked")
-    if role in {"option", "tab", "menuitem"} or element.selected is not None:
+    if role in {"option", "tab", "menuitem"} or selected is not None:
         ops.append("select")
     if element.expanded is not None:
         ops.append("expand")
     if role in {"button", "link", "checkbox", "radio", "switch", "option", "tab", "menuitem", "image", "other", "unknown"}:
         ops.append("click")
+    if kind in {"tree", "menu", "tab"}:
+        ops.append("select")
     ops.extend(["hover", "focus"])
     return [op for op in _OPERATION_ORDER if op in ops]
 
@@ -63,6 +74,9 @@ def operation_example(op: str, ref: str, element: Element | None = None) -> dict
     return {"op": op, "ref": ref}
 
 
+_CELL_REFERENCE_RE = re.compile(r"[A-Z]{1,3}[0-9]{1,5}(:[A-Z]{1,3}[0-9]{1,5})?")
+
+
 def control_descriptor(
     element: Element,
     ref: str,
@@ -89,6 +103,14 @@ def control_descriptor(
         out["selected"] = element.selected
     if element.expanded is not None:
         out["expanded"] = element.expanded
+    if element.role in {"textbox", "combobox", "searchbox", "spinbutton"}:
+        # Spreadsheet name boxes are editable controls whose live value is a cell reference (Excel and
+        # LibreOffice share the pattern). They look identical to data-entry fields in flat control lists,
+        # and mistaking one for the input line silently types data into a navigation control. The hint is
+        # informational and only emitted on positive detection, so it costs nothing on ordinary controls.
+        display = element.value if element.value not in (None, "") else element.text
+        if isinstance(display, str) and _CELL_REFERENCE_RE.fullmatch(display.strip()):
+            out["hint"] = "cell navigator: typing here jumps to a cell instead of entering data"
     if include_examples and ops:
         out["example"] = operation_example(ops[0], ref, element)
     return out

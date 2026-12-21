@@ -393,7 +393,8 @@ class _HostBridge:
     def _snapshot_operation(self, args: list[Any]) -> dict[str, Any]:
         options = args[0] if args and isinstance(args[0], dict) else {}
         return self.core.snapshot(
-            surface=options.get("surface"), text=options.get("text"), root=options.get("root"), budget=int(options.get("budget", 500)),
+            surface=options.get("surface"), text=options.get("text"), root=options.get("root"),
+            budget=int(options["budget"]) if options.get("budget") is not None else None,
             platform=self._web_platform(),
         )
 

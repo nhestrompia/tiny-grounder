@@ -217,11 +217,17 @@ class CursorStore:
         self._items[token] = dict(state, expires_at=self.clock() + self.ttl_seconds)
         return token
 
-    def get(self, token: str, *, canonical: str, surface: str) -> dict[str, Any]:
+    def get(self, token: str, *, canonical: str, surface: str, population_key: str | None = None) -> dict[str, Any]:
         self._prune_expired()
         state = self._items.get(token)
-        if state is None or state.get("canonical") != canonical or state.get("surface") != surface:
+        if state is None or state.get("surface") != surface:
             raise ServerError("invalid_cursor", "the cursor is unknown, expired or bound to a different query/surface")
+        if state.get("canonical") != canonical:
+            # Row filters, limits, column selections and SQL presentation do not change what the
+            # underlying population scan walks, so a continuation stays valid when the scan identity
+            # matches even if the agent restated the presentation differently on resume.
+            if not population_key or state.get("population_key") != population_key:
+                raise ServerError("invalid_cursor", "the cursor is unknown, expired or bound to a different query/surface")
         return state
 
     def discard(self, token: str | None) -> None:
@@ -586,6 +592,22 @@ def _scan_population(
         if not _merge_collection_page(page, collection, progress, cursor_state, fingerprint_page):
             break
         next_ref = pager_next(collection)
+        coverage = dict(collection.coverage or {})
+        coverage_total = coverage.get("total")
+        if (
+            next_ref is not None
+            and coverage.get("complete") is True
+            and isinstance(coverage_total, int)
+            and not isinstance(coverage_total, bool)
+            and len(progress.rows_by_key) >= coverage_total
+        ):
+            # A fully-realized population never needs the pager: direct Win32 list reads and
+            # small in-viewport lists arrive complete in one extraction, and scrolling further
+            # can only rediscover the same rows. Finishing here is what makes a 500-row direct
+            # read cost one extraction instead of a wasteful repeated_cursor scroll cycle.
+            progress.stop_reason = "no_next"
+            progress.end_evidence = "the collection reported its full population in a single extraction"
+            break
         if matched_stop is not None and next_ref is not None and matched_stop(list(progress.rows_by_key.values())):
             progress.stop_reason = "matched_row_bound"
             progress.end_evidence = "stopped after the requested matching rows were found with a next control still present"

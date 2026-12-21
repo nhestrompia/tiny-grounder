@@ -44,6 +44,34 @@ def identity_metadata(page: Page | None, element: Element) -> dict[str, Any]:
     }
 
 
+def _volatile_tail_match(old: str, new: str) -> bool:
+    """True when two labels differ only in a trailing word or two — the signature of value-displaying
+    controls (Qt comboboxes serialize as '<label> <current value>', so the very mutation the control
+    exists to perform rewrites its own name and kills every identity proof keyed on the full label).
+    The comparison is word-based: value substitutions rarely share a clean character prefix
+    ('ask' vs 'always'). Requires enough shared leading words to constitute a label stem and short
+    divergent tails on both sides, so genuinely different controls ('New folder' vs 'New folder
+    options') do not collapse into one identity.
+    """
+    if not old or not new or old == new:
+        return False
+    old_words, new_words = old.split(), new.split()
+    shared = 0
+    for a, b in zip(old_words, new_words):
+        if a != b:
+            break
+        shared += 1
+    if shared == 0:
+        return False
+    shared_chars = sum(len(w) for w in old_words[:shared])
+    old_tail = old_words[shared:]
+    new_tail = new_words[shared:]
+    if not old_tail or not new_tail:
+        # one side is a strict prefix of the other — containment scoring already covers that case
+        return False
+    return shared_chars >= 12 and len(old_tail) <= 2 and len(new_tail) <= 2
+
+
 def _label_score(stale: Element, current: Element) -> float:
     old = canonical_label(stale.text)
     new = canonical_label(current.text)
@@ -78,10 +106,19 @@ def _row_score(old: dict[str, Any] | None, new: dict[str, Any] | None) -> float:
     return min(score, 20.0)
 
 
+# Roles whose accessible name carries the control's own current value: the mutation they exist
+# to perform rewrites their name, so a value change must not cost them their identity proof.
+VALUE_DISPLAY_ROLES = {"combobox", "spinbox", "slider", "edit", "textbox", "searchbox"}
+
+
 def identity_score(page: Page | None, stale: Element, metadata: dict[str, Any], current: Element) -> float:
     if stale.role != current.role:
         return 0.0
     label = _label_score(stale, current)
+    if not label and _volatile_tail_match(canonical_label(stale.text), canonical_label(current.text)):
+        # Scored near-exact for value-displaying roles: the shared-stem requirement is the selective
+        # evidence, and the divergent tail is the control's own value — volatile by design, not noise.
+        label = 32.0 if str(stale.role or "").casefold() in VALUE_DISPLAY_ROLES else 18.0
     if not label:
         return 0.0
     score = 25.0 + label

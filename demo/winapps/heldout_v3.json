@@ -1,0 +1,590 @@
+{
+ "schema": 1,
+ "scratch_root": "winapps-state",
+ "tasks": [
+  {
+   "n": 1,
+   "id": "v3-notepad-code-copy",
+   "app": "Notepad",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "multi-document",
+    "copy value",
+    "text editing"
+   ],
+   "goal": "A Notepad window is open showing recovery-codes.txt in the bench scratch folder. The folder also contains account-note.txt. Copy the backup code on the second line of recovery-codes.txt exactly into account-note.txt as a new final line, save account-note.txt, and finish.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "file_exact",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "folder": "v3-code-copy",
+   "filename": "account-note.txt",
+   "seed": "Backup account note.\n",
+   "extra_files": {
+    "recovery-codes.txt": "Recovery codes (keep private):\nKD8F-42QX-9917-LMNO\nThese codes expire after use.\n"
+   },
+   "final": "Backup account note.\nKD8F-42QX-9917-LMNO\n",
+   "open_in_notepad": "recovery-codes.txt"
+  },
+  {
+   "n": 2,
+   "id": "v3-calc-chain-note",
+   "app": "Calculator + Notepad",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "multi-app",
+    "copy value between apps",
+    "keyboard"
+   ],
+   "goal": "Calculator is open and a Notepad window shows order-note.txt in the bench scratch folder. Compute 1847 times 23 in Calculator, then replace the line TOTAL: ??? in the note with TOTAL: followed by the exact result, save the file, and finish.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "file_exact",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "folder": "v3-calc-note",
+   "filename": "order-note.txt",
+   "seed": "Order summary\nTOTAL: ???\nApproved by dispatch.\n",
+   "final": "Order summary\nTOTAL: 42481\nApproved by dispatch.\n",
+   "extra_open": [
+    {
+     "calculator": true
+    }
+   ]
+  },
+  {
+   "n": 3,
+   "id": "v3-explorer-count-md",
+   "app": "File Explorer",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "virtualized list",
+    "large list",
+    "read-only"
+   ],
+   "goal": "In the open File Explorer window for the bench scratch folder, count the files whose names end in .md and report the exact number. The folder contains several hundred files.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "answer_value",
+   "timeout_seconds": 420,
+   "max_calls": 60,
+   "available": true,
+   "folder": "v3-count-md",
+   "expected": "71",
+   "fillers": {
+    "count": 350,
+    "prefix": "willow",
+    "extensions": [
+     ".txt",
+     ".csv",
+     ".md",
+     ".txt",
+     ".log"
+    ],
+    "seed": 41
+   }
+  },
+  {
+   "n": 4,
+   "id": "v3-explorer-largest-file",
+   "app": "File Explorer",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "virtualized list",
+    "sorting",
+    "read-only"
+   ],
+   "goal": "In the open File Explorer window for the bench scratch folder, determine which file is the largest by size and report its exact file name including the extension. The folder contains several hundred files.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "answer_value",
+   "timeout_seconds": 420,
+   "max_calls": 60,
+   "available": true,
+   "folder": "v3-largest",
+   "expected": "harbor-0512.txt",
+   "fillers": {
+    "count": 380,
+    "prefix": "harbor",
+    "extensions": [
+     ".txt",
+     ".csv",
+     ".md",
+     ".log"
+    ],
+    "seed": 31,
+    "spot": [
+     {
+      "name": "harbor-0512.txt",
+      "size": 9200,
+      "mtime_index": 200
+     }
+    ]
+   }
+  },
+  {
+   "n": 5,
+   "id": "v3-explorer-newest-file",
+   "app": "File Explorer",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "virtualized list",
+    "sorting",
+    "read-only"
+   ],
+   "goal": "In the open File Explorer window for the bench scratch folder, determine which file was modified most recently and report its exact file name including the extension. The folder contains several hundred files.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "answer_value",
+   "timeout_seconds": 420,
+   "max_calls": 60,
+   "available": true,
+   "folder": "v3-newest",
+   "expected": "cinder-0333.log",
+   "fillers": {
+    "count": 360,
+    "prefix": "cinder",
+    "extensions": [
+     ".txt",
+     ".csv",
+     ".md"
+    ],
+    "seed": 17,
+    "mtime_spread": true,
+    "spot": [
+     {
+      "name": "cinder-0333.log",
+      "size": 1200,
+      "mtime_index": 500
+     }
+    ]
+   }
+  },
+  {
+   "n": 6,
+   "id": "v3-explorer-move-batch",
+   "app": "File Explorer",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "multi-select",
+    "file operation",
+    "keyboard-only"
+   ],
+   "goal": "In the open File Explorer window for the bench scratch folder, create a new folder named outbound and move the four files batch-one.txt, batch-two.txt, batch-three.txt and batch-four.txt into it.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "files_present",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "folder": "v3-move-batch",
+   "dirname": "outbound",
+   "require_moved": true,
+   "files": [
+    "batch-one.txt",
+    "batch-two.txt",
+    "batch-three.txt",
+    "batch-four.txt"
+   ],
+   "extra_files": {
+    "batch-one.txt": "first\n",
+    "batch-two.txt": "second\n",
+    "batch-three.txt": "third\n",
+    "batch-four.txt": "fourth\n"
+   },
+   "fillers": {
+    "count": 120,
+    "prefix": "batchfiller",
+    "extensions": [
+     ".txt",
+     ".csv"
+    ],
+    "seed": 61
+   }
+  },
+  {
+   "n": 7,
+   "id": "v3-explorer-copy-two",
+   "app": "File Explorer",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "multi-select",
+    "file operation",
+    "keyboard-only"
+   ],
+   "goal": "In the open File Explorer window for the bench scratch folder, create a new folder named duplicates and copy the two files master-invoice.txt and master-receipt.txt into it, leaving the originals in place.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "files_present",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "folder": "v3-copy-two",
+   "dirname": "duplicates",
+   "files": [
+    "master-invoice.txt",
+    "master-receipt.txt"
+   ],
+   "extra_files": {
+    "master-invoice.txt": "invoice\n",
+    "master-receipt.txt": "receipt\n"
+   },
+   "fillers": {
+    "count": 90,
+    "prefix": "copyfiller",
+    "extensions": [
+     ".txt",
+     ".md"
+    ],
+    "seed": 67
+   }
+  },
+  {
+   "n": 8,
+   "id": "v3-explorer-deep-rename",
+   "app": "File Explorer",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "virtualized list",
+    "large list",
+    "file operation"
+   ],
+   "goal": "In the open File Explorer window for the bench scratch folder, find pembroke-scroll.txt among the several hundred files and rename it to pembroke-archive.txt using the graphical interface.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "file_rename",
+   "timeout_seconds": 420,
+   "max_calls": 60,
+   "available": true,
+   "folder": "v3-deep-rename",
+   "original": "pembroke-scroll.txt",
+   "renamed": "pembroke-archive.txt",
+   "seed_text": "Pembroke archive transfer.\n",
+   "fillers": {
+    "count": 340,
+    "prefix": "pembroke",
+    "extensions": [
+     ".txt",
+     ".csv",
+     ".md",
+     ".txt"
+    ],
+    "seed": 71
+   }
+  },
+  {
+   "n": 9,
+   "id": "v3-count-write-note",
+   "app": "File Explorer + Notepad",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "multi-app",
+    "virtualized list",
+    "copy value between apps"
+   ],
+   "goal": "A File Explorer window shows the bench scratch folder with several hundred files, and a Notepad window shows audit-note.txt. Count the files whose names end in .log in the Explorer folder, then replace the line LOG FILES: ??? in the note with LOG FILES: followed by the exact count, save the file, and finish.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "file_exact",
+   "timeout_seconds": 420,
+   "max_calls": 60,
+   "available": true,
+   "folder": "v3-count-note",
+   "filename": "audit-note.txt",
+   "seed": "Folder audit\nLOG FILES: ???\nReviewed by compliance.\n",
+   "final": "Folder audit\nLOG FILES: 79\nReviewed by compliance.\n",
+   "fillers": {
+    "count": 410,
+    "prefix": "juniper",
+    "extensions": [
+     ".txt",
+     ".csv",
+     ".log",
+     ".md",
+     ".txt"
+    ],
+    "seed": 53
+   },
+   "extra_open": [
+    {
+     "explorer": "self"
+    }
+   ]
+  },
+  {
+   "n": 10,
+   "id": "v3-taskmgr-end-worker",
+   "app": "Task Manager",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "process list",
+    "large list",
+    "system tool"
+   ],
+   "goal": "Task Manager is open and an application process named bench-worker is running. Use Task Manager to end the bench-worker process.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "process_absent",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "folder": "v3-taskmgr",
+   "process": "bench-worker.exe"
+  },
+  {
+   "n": 11,
+   "id": "v3-eventviewer-event-id",
+   "app": "Event Viewer",
+   "toolkit": "MMC",
+   "patterns": [
+    "large list",
+    "system tool",
+    "read-only"
+   ],
+   "goal": "Event Viewer is open. In the Application log under Windows Logs, find the most recent information event from the source DepotRelay and report its exact Event ID number.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "eventviewer_answer",
+   "timeout_seconds": 420,
+   "max_calls": 60,
+   "available": true,
+   "folder": "v3-eventviewer",
+   "expected": "517",
+   "event_id": 517,
+   "event_source": "DepotRelay",
+   "event_message": "Relay cradle locked for the night shift."
+  },
+  {
+   "n": 12,
+   "id": "v3-regedit-create-value",
+   "app": "Registry Editor",
+   "toolkit": "Win32",
+   "patterns": [
+    "tree navigation",
+    "system tool",
+    "keyboard-only"
+   ],
+   "goal": "Registry Editor is open. Create the key path HKEY_CURRENT_USER\\Software\\BenchQuarry and inside it a new string value named depot with the data limestone, then finish.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "registry_key_value",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "folder": "v3-regedit",
+   "reg_path": "Software\\BenchQuarry",
+   "value_name": "depot",
+   "expected": "limestone"
+  },
+  {
+   "n": 13,
+   "id": "v3-notepad-saveas-nested",
+   "app": "Notepad",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "nested dialog",
+    "save as",
+    "file operation"
+   ],
+   "goal": "A Notepad window is open showing draft-letter.txt in the bench scratch folder. Use Save As to save a copy of the document as final-letter.txt inside the nested folder letters\\outbound within the same bench scratch folder, and finish.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "file_exact",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "folder": "v3-saveas",
+   "filename": "letters/outbound/final-letter.txt",
+   "seed": "Dear hiring team,\nThe ferry schedule improved.\n",
+   "final": "Dear hiring team,\nThe ferry schedule improved.\n",
+   "seed_in": "draft-letter.txt",
+   "precreate_path": "letters/outbound"
+  },
+  {
+   "n": 14,
+   "id": "v3-7zip-extract-nested",
+   "app": "7-Zip File Manager",
+   "toolkit": "Win32",
+   "patterns": [
+    "nested dialog",
+    "archive",
+    "file operation"
+   ],
+   "goal": "7-Zip File Manager is open showing the bench scratch folder. Extract the archive orbit-crates.zip into a new folder named orbit-crates-out inside the bench scratch folder, and finish.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "zip_extracted",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "folder": "v3-zip",
+   "archive": "orbit-crates.zip",
+   "dirname": "orbit-crates-out",
+   "files": [
+    "crates-inventory.txt",
+    "crates-manifest.txt"
+   ]
+  },
+  {
+   "n": 15,
+   "id": "v3-notepad-find-replace",
+   "app": "Notepad",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "nested dialog",
+    "find replace",
+    "text editing"
+   ],
+   "goal": "A Notepad window is open showing vineyard-log.txt in the bench scratch folder. Use find and replace to change every occurrence of the word overcast to the word luminous, save the file, and finish.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "file_exact",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "folder": "v3-find-replace",
+   "filename": "vineyard-log.txt",
+   "seed": "The morning was overcast.\nAn overcast sky kept the pickers slow.\nBy dusk it stayed overcast.\n",
+   "final": "The morning was luminous.\nAn luminous sky kept the pickers slow.\nBy dusk it stayed luminous.\n"
+  },
+  {
+   "n": 16,
+   "id": "v3-notepad-merge-lines",
+   "app": "Notepad",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "multi-document",
+    "clipboard",
+    "text editing"
+   ],
+   "goal": "A Notepad window is open showing gamma-digest.txt in the bench scratch folder. The same folder also contains delta-source.txt. Open delta-source.txt, copy its third line exactly, paste it as a new final line at the end of gamma-digest.txt, save gamma-digest.txt, and finish.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "file_exact",
+   "timeout_seconds": 300,
+   "max_calls": 60,
+   "available": true,
+   "folder": "v3-merge-lines",
+   "filename": "gamma-digest.txt",
+   "seed": "Weekly digest\nItems pending review.\n",
+   "extra_files": {
+    "delta-source.txt": "Source notes\ndraft line one\nThe iron bridge hums before dawn.\nend of notes\n"
+   },
+   "final": "Weekly digest\nItems pending review.\nThe iron bridge hums before dawn.\n"
+  },
+  {
+   "n": 17,
+   "id": "v3-edge-heading-folder",
+   "app": "Microsoft Edge + File Explorer",
+   "toolkit": "Chromium + Win32/XAML",
+   "patterns": [
+    "multi-app",
+    "copy value between apps",
+    "file operation"
+   ],
+   "goal": "Microsoft Edge shows a page titled Beacon Depot with one large heading, and a File Explorer window shows the bench scratch folder. Read the exact text of the large page heading and create a folder in the bench scratch folder whose name is exactly that heading text.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "dir_exists",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "folder": "v3-edge-heading",
+   "dirname": "lanterns at the north pier",
+   "extra_files": {
+    "beacon.html": "<!doctype html><html><head><title>Beacon Depot</title></head><body><h1>lanterns at the north pier</h1><p>Local fixture page.</p></body></html>\n"
+   },
+   "extra_open": [
+    {
+     "edge": "beacon.html"
+    }
+   ]
+  },
+  {
+   "n": 18,
+   "id": "v3-libreoffice-calc-sum",
+   "app": "LibreOffice Calc",
+   "toolkit": "Qt/VCL",
+   "patterns": [
+    "spreadsheet",
+    "multi-step",
+    "keyboard"
+   ],
+   "goal": "LibreOffice Calc is open with a blank spreadsheet. Enter 942 in cell A1, 317 in cell A2 and 58 in cell A3, then put the formula =SUM(A1:A3) in cell A4, and save the spreadsheet as freight-tally.ods in the bench scratch folder.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "ods_contains",
+   "timeout_seconds": 420,
+   "max_calls": 60,
+   "available": true,
+   "folder": "v3-calc-sum",
+   "filename": "freight-tally.ods",
+   "contains": "office:value=\"1317\""
+  },
+  {
+   "n": 19,
+   "id": "v3-notepad-code-rename",
+   "app": "Notepad + File Explorer",
+   "toolkit": "Win32/XAML",
+   "patterns": [
+    "multi-app",
+    "copy value between apps",
+    "file operation"
+   ],
+   "goal": "A Notepad window shows depot-codes.txt in the bench scratch folder and a File Explorer window shows the same folder. The note names a folder code on its second line. Rename the file rename-me.txt in that folder so its new name is exactly the folder code, keeping the .txt extension.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "file_rename",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "folder": "v3-code-rename",
+   "original": "rename-me.txt",
+   "renamed": "QX-4471-LT.txt",
+   "seed_text": "payload\n",
+   "extra_files": {
+    "depot-codes.txt": "Depot folder codes:\nQX-4471-LT\nUse exactly as written.\n"
+   },
+   "extra_open": [
+    {
+     "explorer": "self"
+    },
+    {
+     "notepad": "depot-codes.txt"
+    }
+   ]
+  },
+  {
+   "n": 20,
+   "id": "v3-vlc-two-prefs",
+   "app": "VLC media player",
+   "toolkit": "Qt",
+   "patterns": [
+    "preferences",
+    "nested dialogs",
+    "multi-step"
+   ],
+   "goal": "In VLC media player, open the simple preferences and make two changes before saving: on the Interface tab disable the setting that continues playback where you left off, and on the Video tab disable fullscreen video output startup (start in fullscreen). Save the preferences and finish.",
+   "split": "heldout",
+   "held_out": true,
+   "checker": "vlc_config",
+   "timeout_seconds": 300,
+   "max_calls": 60,
+   "available": true,
+   "folder": "v3-vlc",
+   "settings": [
+    {
+     "setting": "continue-playback",
+     "expected": "0"
+    },
+    {
+     "setting": "fullscreen",
+     "expected": "0"
+    }
+   ]
+  }
+ ]
+}

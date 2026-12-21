@@ -256,7 +256,7 @@ def prepare_mcp_image(
 
     The returned metadata distinguishes image pixels from frame units. `image.scale` is the multiplier
     from frame units (CSS pixels or screen points) to delivered image pixels. Web captures are visual
-    reads only; only policy-enabled full-window desktop captures can supply `click_at` frame units.
+    reads only; policy-enabled UIA frames, including element crops, can supply `click_at` coordinates.
     """
     validate_mcp_max_side(max_side)
     from PIL import Image as PILImage

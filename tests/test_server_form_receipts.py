@@ -149,6 +149,16 @@ def test_fallback_form_is_bounded_and_excludes_row_controls():
     assert len(json.dumps(form, separators=(",", ":"))) <= 900
 
 
+def test_desktop_form_survives_a_file_listing_collection():
+    state = SurfaceState("uia-1", "uia", "desktop.window")
+    page = control_page(with_rows=True, kind="table")
+    page.elements.append(Element(2, "button", "Save", node_id="n3", tag="button"))
+    for element in page.elements:
+        element.active_region = True
+    page.form_controls = None
+    commit_page(state, page)
+    form = receipt_form_controls(state, page)
+    assert [item["label"] for item in form] == ["Keyword", "Run report", "Save"]
 def test_desktop_fallback_form_requires_a_submit_affordance():
     elements = [
         Element(0, "textbox", "Document body", node_id="n1", tag="AXTextArea", value="hello"),

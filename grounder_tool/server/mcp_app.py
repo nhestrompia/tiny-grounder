@@ -5,7 +5,8 @@
 
 Every tool returns one compact JSON envelope as text: `{surface,revision,kind,data,next?}` on success
 or `{surface,revision,error:{code,detail,recovery?}}` on failure. The server does not return parallel
-structured content and prose copies of the same payload.
+structured content and prose copies of the same payload. Windows UIA tools may place control/OCR
+lists in a second plain-text content block, with pointers in the JSON envelope.
 """
 
 from __future__ import annotations
@@ -20,17 +21,19 @@ import os
 import signal
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
+from contextvars import copy_context
 from typing import Annotated, Any
 
 from pydantic import Field
+from mcp import types
 
 from grounder_tool.server.bench import BenchRecorder
 from grounder_tool.server.binder import GoalContext, binder_from_spec
 from grounder_tool.server import compat_v1 as compat_v1_ops
 from grounder_tool.server.adapter import AdapterError, DesktopAdapter
 from grounder_tool.server.completion import normalise_done
-from grounder_tool.server.core import GrounderCore, Safety
+from grounder_tool.server.core import ACT_PHASE_TIMING, GrounderCore, Safety
 from grounder_tool.server.errors import DONE_ARGUMENT_CONFLICT, ServerError
 from grounder_tool.server.relevance_oracle import RelevanceOracle
 from grounder_tool.server.safety import SafetyPolicy
@@ -41,6 +44,8 @@ from grounder_tool.server.traverse import (
 )
 from grounder_tool.server.web import WebAdapter
 from grounder_tool.server.visual import ImageToolResult
+from grounder_tool.server.uia_serialization import default_operations_description
+from grounder_tool.server.uia_text_blocks import compact_uia_text_blocks
 
 INSTRUCTIONS = (
     "Start with snapshot. Prefer visible links over guessed URLs. "
@@ -79,14 +84,14 @@ DESKTOP_ACTION_DESCRIPTION = (
     "Example actions=[{\"op\":\"type\",\"ref\":\"R\",\"text\":\"x\",\"replace\":true},{\"op\":\"key\",\"chord\":\"CMD+S\"}]. Batches stop at first failure."
 )
 WINDOWS_DESKTOP_ACTION_DESCRIPTION = DESKTOP_ACTION_DESCRIPTION.replace("CMD+S", "CTRL+S")
+MACOS_DESKTOP_ACTION_DESCRIPTION = DESKTOP_ACTION_DESCRIPTION
 MIXED_ACTION_DESCRIPTION = (
     "Run one op or batch of 1-16 on one surface; refs route it. "
     "fill/back/hover are web-only; context_menu/adjust/expand/menu/click_at/drag are desktop-only when advertised. "
     "Batches stop at first failure or target change."
 )
-WINDOWS_MIXED_ACTION_DESCRIPTION = MIXED_ACTION_DESCRIPTION.replace(
-    "fill/back/hover are web-only", "fill/select_option/back/hover are web-only"
-)
+# Windows UIA advertises select_option itself, so it is not web-only in a mixed Windows session.
+WINDOWS_MIXED_ACTION_DESCRIPTION = MIXED_ACTION_DESCRIPTION
 
 SNAPSHOT_DESCRIPTION = "Capture initial/stale/missing state; open/act receipts are current."
 DESKTOP_SNAPSHOT_DESCRIPTION = "Capture missing/stale state after open; open/act receipts are current."
@@ -105,6 +110,47 @@ DESKTOP_READ_ROWS_DESCRIPTION = "Read/filter/sort/aggregate native table rows or
 MIXED_READ_ROWS_DESCRIPTION = "Read/filter/sort/aggregate rows or one read-only SELECT. Web scope/row_links use pages/detail hrefs; desktop reads use native collections."
 MIXED_RUN_DESCRIPTION = "Web only. " + RUN_DESCRIPTION
 OCR_DESCRIPTION = "Read macOS desktop text lines with native OCR. Boxes/centers use click_at screen-point coordinates; full-window reads carry the same policy-gated coordinate authority. Example: ocr(ref='ax-app:r2:n5')"
+
+# Windows keeps the text measured in the windows-mcp A/B runs (r79-r85); main's shared desktop
+# text still lists OCR, context_menu, adjust and select_option as unavailable on Windows.
+WINDOWS_DESKTOP_INSTRUCTIONS = (
+    "Native desktop windows, not web pages. Start with snapshot; act on elements by ref, never coordinates. "
+    'UIA JSON then lines: ref role "label"; OCR: "text" @x,y. '
+    "Batch up to 16 related actions in one act call; batch stops at failure. "
+    "Completed act receipts include the resulting state; trust them, and screenshot only when a target has no UIA ref. "
+    "Typing needs no ref when the target has no element: type without ref types into whatever has focus — "
+    "grids, canvases, cell editors — and one type op enters the whole text, never per-character key chords. "
+    "When extraction misses grids or canvases, ocr reads visible text as lines with click-ready centers, far cheaper than screenshot guessing loops. "
+    "Multi-select files: select_files with the file names selects them all in one op. "
+    "new_folder creates and names a folder in one composite op — never build it from keystrokes. "
+    "In file save/open dialogs type the path straight into the filename field — subpaths like outgoing\\final\\name.txt or a full path — and submit; never navigate folder trees level by level. "
+    "read_text and replace_text are act ops, not tools: read_text reads editor content and reports ends_with_newline/line_count — a saved text file must keep its final newline; replace_text rewrites exact text incl. line breaks. "
+    "Multi-line type on a ref requires explicit replace:true (overwrite) or replace:false (insert); omitting it is an error, never a silent wipe. "
+    "For counts/aggregates use read_rows aggregate or SELECT, never full row reads. "
+    "Finish with the done tool using result={\"answered\": value} or {\"completed\": true}; tags blocked, not_found."
+)
+WINDOWS_DESKTOP_ACTION_DESCRIPTION = (
+    "One step: action={\"op\":\"click\",\"ref\":\"R\"}; batch: actions=[...] (1-16), never both; stops on failure. "
+    "The result line is the verified outcome; re-read only if it says not applied or unverified. "
+    "End a batch with {\"op\":\"snapshot\"}, {\"op\":\"find\",\"text\":\"…\"}, {\"op\":\"screenshot\"} or {\"op\":\"ocr\"} to read in one call. "
+    "Menus in one op: {\"op\":\"context_menu\",\"ref\":\"R\",\"path\":[\"New\",\"Key\"]} or {\"op\":\"menu\",\"path\":[\"Edit\",\"New\",\"Key\"]}; batch a ref-less type after it to name the new item. "
+    "Key {\"op\":\"key\",\"chord\":\"CTRL+S\"} saves; prefer key chords over menus. "
+    "Wait: {\"op\":\"wait\",\"ms\":500} or {\"op\":\"wait\",\"text\":\"Save\"} polls for text (gone=true: until gone). "
+    "read_text reads editors; replace_text rewrites exact text; omit replace. "
+    "type without ref types into whatever has focus (grids, canvases) — one op for the text. "
+    "Batched row clicks multi-select (ctrl+click). "
+    "select_files selects; move_files/copy_files transfer. "
+    "new_folder(name) creates and names a folder in one op. "
+    "rename(ref,name): select, F2, type and verify in one op. "
+    "Comboboxes: select_option on the combo ref with values=[\"exact option\"] opens, picks and commits in one op — never click the combo and hunt the popup item. "
+    "set_checked on a checkbox ref sets or clears it directly regardless of current state. "
+    f"Absent booleans are false; absent operations use defaults: {default_operations_description()}."
+)
+WINDOWS_DESKTOP_READ_ROWS_DESCRIPTION = (
+    "Read/filter/sort/aggregate rows or one read-only SELECT. For counts/sums/any aggregate question go straight "
+    "to sql or measures+where - a full row listing costs hundreds of tokens per hundred rows and is never needed "
+    "to count. scope='traverse' reads all pages."
+)
 
 
 class UnavailableDesktopAdapter(DesktopAdapter):
@@ -169,7 +215,7 @@ MIXED_MACOS_DESKTOP_INSTRUCTIONS = (
 )
 MIXED_WINDOWS_DESKTOP_INSTRUCTIONS = (
     "Windows desktop: open({'app':'exact name'}), a listed uia window/surface target, or {'document': path}; never a URL. Receipts are current and readback.value is authoritative. "
-    "Batch 1-16 dependent act steps on one surface. Typing focuses its target; replace=true selects existing text. Use CTRL/ALT, not CMD. OCR, context_menu, adjust and select_option are unavailable; use select for SelectionItem controls. "
+    "Batch 1-16 dependent act steps on one surface. Typing focuses its target; replace=true selects existing text. Use CTRL/ALT, not CMD. adjust is unavailable; use select for SelectionItem controls. "
     "Copy/paste across apps with CTRL+C/CTRL+V; never retype copied content. Commit editors/dialogs and finish with done."
 )
 
@@ -177,7 +223,7 @@ MIXED_WINDOWS_DESKTOP_INSTRUCTIONS = (
 def mixed_instructions_for(platform: str | None) -> str:
     windows = platform == "windows"
     desktop_ref = "uia-h<handle>:r<revision>:<node>" if windows else "ax-<app>:r<revision>:<node>"
-    web_only_ops = "fill/select_option/back/hover" if windows else "fill/back/hover"
+    web_only_ops = "fill/back/hover"
     routing = (
         "Platform routing: refs choose their surface and one batch cannot mix surfaces; web refs look web-1:r2:n5, desktop refs look "
         f"{desktop_ref}. For other calls pass platform='web' or platform='desktop'; else one active or last open/act/snapshot surface wins, then the default platform. "
@@ -199,7 +245,8 @@ DEFAULT_PLATFORM_SCHEMA = {
 
 ACTION_OPERATIONS = [
     "click", "context_menu", "adjust", "type", "fill", "select_option", "set_checked", "select", "expand", "menu", "focus",
-    "key", "back", "scroll", "click_at", "drag", "hover",
+    "key", "back", "scroll", "click_at", "hover", "drag", "replace_text", "read_text", "rename", "new_folder", "select_files",
+    "move_files", "copy_files",
 ]
 ACTION_PROPERTIES = {
     "op": {"type": "string", "enum": ACTION_OPERATIONS},
@@ -222,21 +269,35 @@ ACTION_PROPERTIES = {
     "values": {"type": "array", "items": {"type": "string"}},
     "checked": {"type": "boolean"},
     "amount": {"type": "integer"},
+    "row": {"type": "integer"},
+    "column": {"type": "integer"},
     "expanded": {"type": "boolean"},
     "path": {"type": "array", "items": {"type": "string"}},
     "chord": {"type": "string"},
+    "name": {"type": "string"},
+    "names": {"type": "array", "items": {"type": "string"}},
+    "destination": {"type": "string"},
+    "find": {"type": "string"},
     "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
     "pages": {"type": "number"},
     "x": {"type": "number"},
     "y": {"type": "number"},
+    "to_ref": {"type": "string"},
     "to_x": {"type": "number"},
     "to_y": {"type": "number"},
 }
 ACTION_OPERATION_PROPERTIES = {
     "click": {"ref"}, "context_menu": {"ref"}, "adjust": {"ref", "amount"}, "type": {"ref", "text", "replace", "submit"}, "fill": {"fields"},
     "select_option": {"ref", "values"}, "set_checked": {"ref", "checked"}, "select": {"ref"},
-    "expand": {"ref", "expanded"}, "menu": {"path"}, "focus": {"ref"}, "key": {"ref", "chord"},
-    "back": set(), "scroll": {"ref", "direction", "pages"}, "click_at": {"x", "y"}, "drag": {"x", "y", "to_x", "to_y"}, "hover": {"ref"},
+    "expand": {"ref", "expanded"}, "menu": {"path"}, "context_menu": {"ref", "path"}, "focus": {"ref"}, "key": {"ref", "chord"},
+    "back": set(), "scroll": {"ref", "direction", "pages"}, "click_at": {"x", "y"}, "hover": {"ref"}, "drag": {"ref", "to_ref", "x", "y", "to_x", "to_y"},
+    "replace_text": {"ref", "find", "text"},
+    "read_text": {"ref"},
+    "rename": {"ref", "name"},
+    "new_folder": {"name"},
+    "select_files": {"names"},
+    "move_files": {"names", "destination"},
+    "copy_files": {"names", "destination"},
 }
 
 
@@ -251,6 +312,14 @@ def action_object_schema(operations: list[str]) -> dict[str, Any]:
     return {"type": "object", "properties": properties, "required": ["op"]}
 
 
+def adapter_action_schema(operations: list[str], *, uia_grid: bool = False) -> dict[str, Any]:
+    schema = action_object_schema(operations)
+    if uia_grid and "type" in operations:
+        schema["properties"]["row"] = copy.deepcopy(ACTION_PROPERTIES["row"])
+        schema["properties"]["column"] = copy.deepcopy(ACTION_PROPERTIES["column"])
+    return schema
+
+
 def done_result_schema() -> dict[str, Any]:
     """Advertise the optional tagged keys accepted by the strict done validator."""
     return {
@@ -263,6 +332,33 @@ def done_result_schema() -> dict[str, Any]:
             "not_found": {"type": "string"},
         },
     }
+
+_ACT_TOOL_LEVEL_KEYS = {"action", "actions", "detail"}
+
+
+def forgive_act_shape(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Repack malformed act arguments into the canonical action/actions shape.
+
+    Agents routinely send one bare op at the top level ({"op": "click", "ref": ...}) or wrap a
+    batch in the singular key. fastmcp drops unknown keys during validation, so without this the
+    payload never reaches the handler and the attempt pays a full round-trip plus error tokens."""
+    if not isinstance(arguments, dict):
+        return arguments
+    fixed = dict(arguments)
+    action = fixed.get("action")
+    if action is not None and fixed.get("actions") is None and isinstance(action, list):
+        # singular key carrying a batch: agents conflate the two documented shapes
+        fixed["actions"] = action
+        fixed["action"] = None
+        return fixed
+    if fixed.get("action") is None and fixed.get("actions") is None:
+        bare = {key: value for key, value in fixed.items() if key not in _ACT_TOOL_LEVEL_KEYS}
+        if "op" in bare:
+            detail = fixed.get("detail")
+            fixed = {"action": bare, "actions": None}
+            if detail is not None:
+                fixed["detail"] = detail
+    return fixed
 
 
 def act_shape_error(detail: str) -> ServerError:
@@ -283,12 +379,35 @@ def act_shape_error(detail: str) -> ServerError:
 
 
 MAX_READ_SECONDS = 20.0
+# A blocking UIA/COM provider call cannot be killed once running; this cap keeps one stuck call from
+# hanging the whole session. Ordinary extractions/actions finish in well under a second, read_rows caps
+# itself at MAX_READ_SECONDS, and even a full 16-action batch should stay far below this budget.
+TOOL_CALL_TIMEOUT_SECONDS = 45.0
 
 CHECK_KEYS = ("url_contains", "url_regex", "text_contains", "text_not_contains", "text_regex")
 
 
 def dumps(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def _format_tool_result(text: Any) -> Any:
+    """Keep JSON as the first block and append UIA line data as a plain-text block."""
+    if not isinstance(text, str):
+        return text
+    try:
+        envelope = json.loads(text)
+    except json.JSONDecodeError:
+        return text
+    if not isinstance(envelope, dict):
+        return text
+    compacted, plain_text = compact_uia_text_blocks(envelope)
+    if plain_text is None:
+        return text
+    return [
+        types.TextContent(type="text", text=dumps(compacted)),
+        types.TextContent(type="text", text=plain_text),
+    ]
 
 
 def report_read_budget_cap(result: str, requested: float, effective: float) -> str:
@@ -372,6 +491,7 @@ def build_mcp(
     action_description: str | None = None,
     snapshot_description: str | None = None,
     screenshot_description: str | None = None,
+    phase_meta: bool = False,
 ):
     from mcp.server.fastmcp import FastMCP, Image
 
@@ -399,7 +519,7 @@ def build_mcp(
         screenshot_description = MIXED_SCREENSHOT_DESCRIPTION if mixed else DESKTOP_SCREENSHOT_DESCRIPTION if desktop_enabled else SCREENSHOT_DESCRIPTION
     if not web_enabled:
         open_description = desktop_open_description
-        read_rows_description = DESKTOP_READ_ROWS_DESCRIPTION
+        read_rows_description = WINDOWS_DESKTOP_READ_ROWS_DESCRIPTION if desktop_platform == "windows" else DESKTOP_READ_ROWS_DESCRIPTION
         run_description = RUN_DESCRIPTION
     elif mixed:
         open_description = mixed_open_description
@@ -410,9 +530,79 @@ def build_mcp(
         read_rows_description = READ_ROWS_DESCRIPTION
         run_description = RUN_DESCRIPTION
 
+    all_desktop = bool(core.adapters) and all(isinstance(adapter, DesktopAdapter) for adapter in core.adapters.values())
     mcp = FastMCP("tiny-grounder", instructions=instructions)
+
+    def com_initializer() -> None:
+        # Replacement workers must look exactly like the original one for COM-backed desktop adapters:
+        # pythoncom apartments are per-thread, and an uninitialized fresh worker cannot talk to UIA.
+        # The apartment must be multithreaded: in an STA every COM object is bound to its creating
+        # thread, so one abandoned modal-opening Invoke marshaled into that thread wedges every later
+        # UIA call process-wide — including the recovery worker. In the MTA, cross-thread use of the
+        # same objects executes on the calling thread instead of marshaling, so a blocked call only
+        # strands its own disposable thread.
+        try:
+            import pythoncom
+
+            pythoncom.CoInitializeEx(pythoncom.COINIT_MULTITHREADED)
+        except Exception:
+            pass
+
+    def new_worker() -> ThreadPoolExecutor:
+        return ThreadPoolExecutor(max_workers=1, initializer=com_initializer)
+
     if pool is None:
-        pool = ThreadPoolExecutor(max_workers=1)
+        pool = new_worker()
+    worker_pool = {"executor": pool}
+
+    def timeout_payload(timeout: float) -> str:
+        return dumps({
+            "surface": "",
+            "revision": 0,
+            "error": {
+                "code": "timeout",
+                "detail": (
+                    f"the tool call exceeded {timeout:.0f}s and was abandoned; it may or may not have been "
+                    "applied, so snapshot fresh state before retrying anything"
+                ),
+            },
+        })
+
+    def submit_guarded(execute, *, timeout: float | None = None):
+        """Run one call on the single worker with a hard session-safety cap.
+
+        The worker thread cannot be killed when a provider call blocks, so an expired call is abandoned
+        and the pool replaced: later calls run on a fresh worker instead of queueing behind the stuck one.
+        """
+        if timeout is None:
+            timeout = TOOL_CALL_TIMEOUT_SECONDS
+        if phase_meta:
+            future = worker_pool["executor"].submit(copy_context().run, execute)
+        else:
+            future = worker_pool["executor"].submit(execute)
+        try:
+            return future.result(timeout=timeout)
+        except FutureTimeoutError:
+            future.cancel()
+            stale = worker_pool["executor"]
+            worker_pool["executor"] = new_worker()
+            try:
+                stale.shutdown(wait=False)
+            except Exception:
+                pass
+            # The abandoned worker may stay blocked inside a COM provider call forever, and every proxy
+            # it created belongs to its apartment. Adapters must drop those cached objects or the fresh
+            # worker would marshal into the dead apartment and block on the very next call.
+            adapters = getattr(core, "adapters", None) or {}
+            for adapter in adapters.values() if isinstance(adapters, dict) else ():
+                reset = getattr(adapter, "reset_thread_state", None)
+                if reset is None:
+                    continue
+                try:
+                    reset()
+                except Exception:
+                    pass
+            return timeout_payload(timeout)
 
     surface_tool_names = {"surfaces", "open", "snapshot", "find", "act", "read_rows", "run", "observe", "query", "wait_for", "ocr"}
 
@@ -433,8 +623,18 @@ def build_mcp(
         return {"code": "startup_open_failed", "detail": f"could not open --start-url: {error.get('code')}: {error.get('detail')}", "source_error": error}
 
     def run(fn, *args, _tool_name: str = "", **kwargs):
-        def execute() -> str:
-            text = dumps(fn(*args, **kwargs))
+        def execute() -> Any:
+            value = fn(*args, **kwargs)
+            if isinstance(value, ImageToolResult):
+                startup_error = consume_startup_error(_tool_name)
+                if startup_error is None:
+                    return value
+                payload = json.loads(value.text)
+                if isinstance(payload, dict):
+                    payload["startup_error"] = startup_error
+                    return ImageToolResult(dumps(payload), value.data, value.mime_type)
+                return value
+            text = dumps(value)
             startup_error = consume_startup_error(_tool_name)
             if startup_error is None:
                 return text
@@ -444,13 +644,12 @@ def build_mcp(
                 return dumps(payload)
             return text
 
-        return pool.submit(execute).result()
+        return submit_guarded(execute)
 
-    def invoke(name: str, fn, args: dict[str, Any], *fn_args, **fn_kwargs) -> str:
+    def invoke(name: str, fn, args: dict[str, Any], *fn_args, **fn_kwargs):
         operation = lambda: run(fn, *fn_args, _tool_name=name, **fn_kwargs)
-        if recorder is None:
-            return operation()
-        return recorder.invoke(name, operation, args)
+        result = operation() if recorder is None else recorder.invoke(name, operation, args)
+        return _format_tool_result(result)
 
     def context(
         goal: str | None = None,
@@ -468,9 +667,17 @@ def build_mcp(
     def open_(target: Any, disposition: str = "current") -> str:
         return invoke("open", compat_v1_ops.open_target, {"target": target, "disposition": disposition}, core, target, disposition)
 
-    def snapshot_(surface: str | None = None, text: str | None = None, root: str | None = None, budget: int = 500, platform: str | None = None) -> str:
-        args = {"surface": surface, "text": text, "root": root, "budget": budget, "platform": platform}
-        return invoke("snapshot", core.snapshot, args, surface, text, root, budget, platform)
+    if web_enabled:
+        def snapshot_(surface: str | None = None, text: str | None = None, root: str | None = None, budget: int = 500, platform: str | None = None) -> str:
+            args = {"surface": surface, "text": text, "root": root, "budget": budget, "platform": platform}
+            return invoke("snapshot", core.snapshot, args, surface, text, root, budget, platform)
+    else:
+        # Desktop-only servers leave budget unset so the platform default applies (1000 on Windows UIA).
+        def snapshot_(surface: str | None = None, text: str | None = None, root: str | None = None, budget: int | None = None, platform: str | None = None) -> str:
+            args = {"surface": surface, "text": text, "root": root, "platform": platform}
+            if budget is not None:
+                args["budget"] = budget
+            return invoke("snapshot", core.snapshot, args, surface, text, root, budget, platform)
 
     def open_destination(destination: Any, view: dict[str, Any] | None = None, detail: str = "compact", platform: str | None = None) -> str:
         args = {"destination": destination, "view": view, "detail": detail, "platform": platform}
@@ -485,16 +692,41 @@ def build_mcp(
         actions: list[dict[str, Any]] | None = None,
         detail: str = "compact",
         platform: str | None = None,
-    ) -> str:
+    ) -> Any:
         args = {"action": action, "actions": actions, "detail": detail, "platform": platform}
         if action is not None and actions is not None:
-            error = act_shape_error("pass either action or actions, not both")
-            return invoke("act", core._error_envelope, args, "", error, tool="act", arguments=args)
+            if isinstance(action, dict) and isinstance(actions, list):
+                merged = actions if actions and actions[0] == action else [action, *actions]
+                resolved_adapter = core._batch_read_adapter(merged)
+            else:
+                merged = []
+                resolved_adapter = None
+            if resolved_adapter == "uia" and isinstance(action, dict) and isinstance(actions, list):
+                if len(merged) > 16:
+                    error = act_shape_error("combined action list must contain at most 16 steps")
+                    return invoke("act", core._error_envelope, args, "", error, tool="act", arguments=args)
+                effective = merged
+            else:
+                error = act_shape_error("pass either action or actions, not both")
+                return invoke("act", core._error_envelope, args, "", error, tool="act", arguments=args)
+        else:
+            effective = actions if actions is not None else action
         if action is None and actions is None:
             error = act_shape_error("pass one action object or an actions batch")
             return invoke("act", core._error_envelope, args, "", error, tool="act", arguments=args)
-        effective = actions if actions is not None else action
-        return invoke("act", core.act, args, effective, detail, platform)
+        def act_with_image(action_value: Any, detail_value: str, platform_value: str | None):
+            out = core.act(action_value, detail_value, platform_value)
+            image_payload = out.pop("_then_image_payload", None) if isinstance(out, dict) else None
+            if isinstance(image_payload, dict) and isinstance(image_payload.get("data"), bytes):
+                return ImageToolResult(dumps(out), image_payload["data"], str(image_payload.get("mime_type") or "image/png"))
+            return out
+
+        result = invoke("act", act_with_image, args, effective, detail, platform)
+        if isinstance(result, ImageToolResult):
+            formatted = _format_tool_result(result.text)
+            blocks = formatted if isinstance(formatted, list) else [types.TextContent(type="text", text=str(formatted))]
+            return [*blocks, Image(data=result.data, format=result.mime_type.removeprefix("image/"))]
+        return result
 
     def screenshot(surface: str | None = None, ref: str | None = None, max_side: int = 1024, platform: str | None = None):
         args = {"surface": surface, "ref": ref, "max_side": max_side, "platform": platform}
@@ -506,7 +738,10 @@ def build_mcp(
                 return ImageToolResult(dumps(envelope), image, mime_type)
             return dumps(out)
 
-        operation = lambda: pool.submit(capture).result()
+        def capture_guarded():
+            return submit_guarded(capture)
+
+        operation = capture_guarded
         result = operation() if recorder is None else recorder.invoke("screenshot", operation, args)
         if isinstance(result, ImageToolResult):
             return (result.text, Image(data=result.data, format=result.mime_type.removeprefix("image/")))
@@ -681,9 +916,28 @@ def build_mcp(
         ]
     desktop_adapters = [adapter for adapter in core.adapters.values() if isinstance(adapter, DesktopAdapter)]
     if any(getattr(adapter, "capabilities", {}).get("screenshot") for adapter in core.adapters.values()):
-        tools.append((screenshot, "screenshot", screenshot_description))
+        screenshot_tool_description = screenshot_description
+        screenshot_fn = screenshot
+        windows_uia = all_desktop and any(adapter.name == "uia" for adapter in desktop_adapters)
+        if windows_uia:
+            screenshot_tool_description = DESKTOP_SCREENSHOT_DESCRIPTION + " Defaults to 500 px; use OCR for text."
+            # Windows UIA screenshots are for visual orientation; OCR reads text more cheaply.
+            # Explicit max_side remains available for cases that need more detail.
+            def screenshot_fn(surface: str | None = None, ref: str | None = None, max_side: int = 500):  # type: ignore[misc]
+                return screenshot(surface, ref, max_side)
+        elif all_desktop and screenshot_description is SCREENSHOT_DESCRIPTION:
+            # Preserve the established 640px profile for non-UIA desktop deployments created
+            # without --desktop-only (for example, AX-only macOS). Passing max_side still overrides.
+            screenshot_tool_description = DESKTOP_SCREENSHOT_DESCRIPTION + " Keep max_side small: 400-500 px is enough for layout orientation and costs a fraction of full resolution."
+            def screenshot_fn(surface: str | None = None, ref: str | None = None, max_side: int = 640):  # type: ignore[misc]
+                return screenshot(surface, ref, max_side)
+        tools.append((screenshot_fn, "screenshot", screenshot_tool_description))
     if any(adapter.capabilities.get("ocr") for adapter in desktop_adapters):
-        tools.append((ocr, "ocr", OCR_DESCRIPTION))
+        ocr_description = (
+            "Read desktop text lines with native OCR. Boxes/centers use click_at screen-point coordinates; full-window reads carry the same policy-gated coordinate authority. Example: ocr(ref='ax-app:r2:n5')"
+            if desktop_platform == "windows" else OCR_DESCRIPTION
+        )
+        tools.append((ocr, "ocr", ocr_description))
     if context_enabled:
         insert_at = 1 if compat_v1 else 1
         tools.insert(insert_at, (context, "context", "Set or echo session goal, output schema/units and current date. Example: context(goal='find exact rows')"))
@@ -693,6 +947,11 @@ def build_mcp(
         tools = [item for item in tools if item[1] != "run"]
     elif profile != "full":
         raise ValueError("profile must be full or small")
+    if all_desktop and not compat_v1:
+        # The sandbox exists for page.evaluate against web surfaces; on desktop-only deployments it
+        # degenerates into an expensive alias for snapshot/fetch with a 100 second timeout, and agents
+        # repeatedly burn that timeout escaping into it. Direct tools do everything it can, faster.
+        tools = [item for item in tools if item[1] != "run"]
     unstructured = {"structured_output": False} if "structured_output" in inspect.signature(FastMCP.add_tool).parameters else {}
     for fn, name, description in tools:
         mcp.add_tool(fn, name=name, description=description, **unstructured)
@@ -711,6 +970,12 @@ def build_mcp(
                 else:
                     properties.pop("default_platform", None)
             if fn is act_inferred_ref:
+                inner_run = tool.run
+
+                async def forgiving_run(arguments: dict[str, Any], *run_args: Any, _inner: Any = inner_run, **run_kwargs: Any) -> Any:
+                    return await _inner(forgive_act_shape(arguments), *run_args, **run_kwargs)
+
+                object.__setattr__(tool, "run", forgiving_run)  # pydantic model: instance attr shadows the method
                 operations = [
                     op for op in ACTION_OPERATIONS
                     if any(
@@ -721,7 +986,10 @@ def build_mcp(
                 ]
                 if not core.safety_policy.allow_desktop_click_at:
                     operations = [op for op in operations if op not in {"click_at", "drag"}]
-                single = action_object_schema(operations)
+                single = adapter_action_schema(
+                    operations,
+                    uia_grid=any(getattr(adapter, "name", "") == "uia" for adapter in core.adapters.values()),
+                )
                 if desktop_platform == "macos" and "key" in operations:
                     amount = copy.deepcopy(single["properties"].get("amount") or ACTION_PROPERTIES["amount"])
                     amount["description"] = "desktop adjust delta (-50..50 except 0) or key repeat count (1-100)"
@@ -758,7 +1026,37 @@ def build_mcp(
                 properties = tool.parameters.setdefault("properties", {})
                 if isinstance(properties.get("max_side"), dict):
                     properties["max_side"]["description"] = "longest delivered image side in pixels"
+    _attach_phase_timing_meta(mcp, enabled=phase_meta)
     return mcp, pool
+
+
+def _attach_phase_timing_meta(mcp: Any, *, enabled: bool = False) -> None:
+    """Carry act timings in MCP metadata so the benchmark can log them without exposing them as text."""
+    if not enabled:
+        return
+    from mcp import types
+
+    handlers = mcp._mcp_server.request_handlers
+    original = handlers[types.CallToolRequest]
+
+    async def with_phase_timing(request):
+        tool_name = request.params.name
+        if tool_name != "act":
+            return await original(request)
+        timings: dict[str, float] = {}
+        token = ACT_PHASE_TIMING.set(timings)
+        try:
+            result = await original(request)
+        finally:
+            ACT_PHASE_TIMING.reset(token)
+        if timings and isinstance(result.root, types.CallToolResult):
+            call_result = result.root
+            meta = dict(call_result.meta or {})
+            meta["tiny_grounder_phase_ms"] = timings
+            return types.ServerResult(call_result.model_copy(update={"meta": meta}))
+        return result
+
+    handlers[types.CallToolRequest] = with_phase_timing
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -798,6 +1096,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--settle-ms", type=int, default=150, help="post-navigation/input settle time in milliseconds")
     parser.add_argument("--run-timeout-seconds", type=float, default=100.0, help="sandboxed run wall-clock budget in seconds (default 100, below common 120 second client timeouts)")
     parser.add_argument("--timing", action="store_true", help="include observe extract/render/core timing measurements in tool output")
+    parser.add_argument("--phase-meta", action="store_true", help="attach per-act phase timings as private MCP metadata for the Windows benchmark logger")
     parser.add_argument("--no-desktop", action="store_true", help="web-only kill switch; keep native AX/UIA desktop control off")
     parser.add_argument("--desktop", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--desktop-only", action="store_true", help="expose only the native desktop adapter; never start or install a browser")
@@ -1011,7 +1310,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.start_url:
         startup_open["future"] = pool.submit(core.open, args.start_url)
     mcp, pool = build_mcp(core, recorder=recorder, default_done_schema=args.answer_schema, compat_v1=args.compat_v1,
-                          profile=args.profile, context_enabled=args.goal_context == "on", startup_open=startup_open, pool=pool)
+                          profile=args.profile, context_enabled=args.goal_context == "on", startup_open=startup_open, pool=pool,
+                          phase_meta=args.phase_meta)
     if recorder is not None:
         wait_for_startup_open(startup_open)
         recorder.ready()

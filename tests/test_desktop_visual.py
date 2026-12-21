@@ -225,8 +225,36 @@ def test_core_screenshot_stores_private_file_and_frame_by_default():
         store = adapter.__dict__.get("_screenshot_store")
         files = list(store["files"]) if store else []
         core.close()
-    for name in files:
-        assert not os.path.exists(name)
+        for name in files:
+            assert not os.path.exists(name)
+
+
+def test_uia_extract_does_not_reuse_cached_page_when_window_is_closed():
+    adapter = FakeDesktopAdapter(fake_page())
+    adapter.name = "uia"
+    core = GrounderCore(adapter)
+    try:
+        surface = open_surface(core)
+        core.snapshot(surface)
+        state = core.states[surface]
+        cached_page = state.page
+        fresh_page = Page(
+            page_id="fresh", url="app://fake", site="fake", title="Fresh Window",
+            viewport=[160, 90], doc_size=[160, 90], elements=[],
+        )
+        adapter.page = fresh_page
+        extractions = []
+        original_snapshot = adapter.snapshot
+        adapter.snapshot = lambda current: (extractions.append(current), original_snapshot(current))[1]
+        adapter.surface_alive = lambda _surface: False
+
+        result = core._extract(state)
+
+        assert extractions == [surface]
+        assert result is fresh_page
+        assert result is not cached_page
+    finally:
+        core.close()
 
 
 def test_core_screenshot_inline_small_image():
@@ -450,6 +478,63 @@ def test_click_at_enabled_dispatches_with_coordinate_frame():
         core.close()
 
 
+def test_uia_click_at_maps_scaled_image_pixels_to_window_coordinates():
+    frame = {
+        "scope": "window", "viewport": [100.0, 50.0],
+        "window_bounds": [10.0, 20.0, 100.0, 50.0], "capture_offset": [0.0, 0.0],
+        "_action_image_coordinates": True, "_action_image_size": [60, 30],
+        "_action_image_scale": [0.6, 0.6],
+    }
+    mapped_frame, x, y = coordinate_target({"op": "click_at", "x": 30, "y": 15, "_coordinate_frame": frame})
+
+    assert mapped_frame["scope"] == "window"
+    assert mapped_frame["viewport"] == [100.0, 50.0]
+    assert frame_screen_point(mapped_frame, x, y) == (60.0, 45.0)
+
+
+def test_uia_click_at_maps_cropped_image_pixels_through_crop_offset():
+    frame = {
+        "scope": "element", "viewport": [20.0, 10.0],
+        "window_bounds": [10.0, 20.0, 100.0, 50.0], "capture_offset": [30.0, 15.0],
+        "_action_image_coordinates": True, "_action_image_size": [40, 20],
+        "_action_image_scale": [2.0, 2.0],
+    }
+    mapped_frame, x, y = coordinate_target({"op": "click_at", "x": 20, "y": 10, "_coordinate_frame": frame})
+
+    assert mapped_frame["scope"] == "window"
+    assert mapped_frame["viewport"] == [100.0, 50.0]
+    assert frame_screen_point(mapped_frame, x, y) == (50.0, 40.0)
+
+
+def test_uia_cropped_mcp_screenshot_authorizes_click_using_delivered_image_pixels():
+    adapter = FakeDesktopAdapter(fake_page())
+    adapter.name = "uia"
+    core = GrounderCore(adapter, safety_policy=dataclasses.replace(SafetyPolicy.default(), allow_desktop_click_at=True))
+    try:
+        surface = open_surface(core)
+        core.snapshot(surface)
+        ref = ref_for_node(core, surface, "n1")
+        envelope, image, _mime_type = core.screenshot_image(surface, ref=ref, max_side=20)
+        image_size = envelope["data"]["image"]["size"]
+        frame = core.states[surface].image_frame
+        assert frame["scope"] == "element"
+        assert frame["_action_image_size"] == image_size
+        assert frame["_action_image_scale"] != [1, 1]
+
+        result = core.act({
+            "op": "click_at", "x": image_size[0] / 2, "y": image_size[1] / 2,
+            "surface": surface, "revision": envelope["revision"],
+        })
+
+        assert "error" not in result, result
+        mapped_frame, x, y = coordinate_target(adapter.acts[-1])
+        screen_x, screen_y = frame_screen_point(mapped_frame, x, y)
+        assert 110 <= screen_x < 170
+        assert 110 <= screen_y < 130
+    finally:
+        core.close()
+
+
 def test_drag_enabled_dispatches_both_endpoints_once():
     core, adapter = make_core(policy=dataclasses.replace(SafetyPolicy.default(), allow_desktop_click_at=True))
     try:
@@ -589,10 +674,13 @@ def test_uia_key_sequence_literals_and_modifiers():
     assert uia_key_sequence("escape") == "{ESC}"
     assert uia_key_sequence("page_down".replace("_", "")) == "{PGDN}" or uia_key_sequence("pagedown") == "{PGDN}"
     assert uia_key_sequence("f12") == "{F12}"
+    assert uia_key_sequence("ctrl+,") == "^,"
+    assert uia_key_sequence("ctrl+.") == "^."
+    assert uia_key_sequence("ctrl+-") == "^-"
 
 
 def test_uia_key_sequence_refuses_invalid_and_global_chords():
-    for bad in ["", "ctrl+", "+a", "ctrl++a", "ctrl+ctrl+a", "meta+a", "win+e", "a+ctrl", "ctrl+alt+del-no-such", "ctrl+a+b"]:
+    for bad in ["", "ctrl+", "+a", "ctrl++a", "ctrl+ctrl+a", "meta+a", "win+e", "a+ctrl", "ctrl+alt+del-no-such", "ctrl+a+b", "ctrl+~", "ctrl+{"]:
         with pytest.raises(AdapterError):
             uia_key_sequence(bad)
     for global_chord in ["alt+tab", "alt+escape", "ctrl+escape", "controlormeta+esc"]:
@@ -621,14 +709,14 @@ def test_uia_key_op_validates_chord_before_focus():
     assert window.typed == []
 
 
-def test_uia_key_op_focuses_verifies_and_types(monkeypatch):
+def test_uia_key_op_verifies_foreground_and_types(monkeypatch):
     import grounder_tool.server.uia as uia_module
 
     window = FakeUIAWindow()
     monkeypatch.setattr(uia_module, "foreground_window_handle", lambda: 55)
     result = perform_uia_action(window, None, {"op": "key", "chord": "ctrl+a"}, None)
     assert result["method"] == "SendInput"
-    assert window.focused is True
+    assert window.focused is False
     assert window.typed == [("^a", False, False, False)]
 
 
@@ -719,7 +807,9 @@ def install_uia_fakes(monkeypatch, info, *, foreground=55, ancestor=55, clicks=N
     monkeypatch.setattr(uia_module, "foreground_window_handle", lambda: foreground)
     monkeypatch.setattr(uia_module, "window_from_point_ancestor", lambda point: ancestor)
     fake_mouse = type(sys.modules[__name__])("fake_mouse")
-    fake_mouse.click = lambda coords: (clicks.append(coords) if clicks is not None else None)
+    fake_mouse.click = lambda coords, button="left": (clicks.append(coords) if clicks is not None else None)
+    fake_mouse.double_click = lambda button="left", coords=None: (clicks.extend([coords, coords]) if clicks is not None else None)
+    fake_mouse.right_click = lambda coords: (clicks.append(coords) if clicks is not None else None)
     fake_pywinauto = type(sys.modules[__name__])("pywinauto")
     fake_pywinauto.mouse = fake_mouse
     monkeypatch.setitem(sys.modules, "pywinauto", fake_pywinauto)
@@ -784,7 +874,7 @@ def install_uia_capture_fakes(monkeypatch, info_sequence, *, located_rect=None, 
     monkeypatch.setattr(UIAutomationAdapter, "_uia_window_info", staticmethod(lambda window: dict(next(infos))))
     monkeypatch.setattr(UIAutomationAdapter, "_window_for", lambda self, surface: object())
 
-    def fake_locate(window, node_id):
+    def fake_locate(window, node_id, cached_elements=None):
         return LocatedControl(control=None, node={"rect": list(located_rect), "control_type": "AXButton", "name": "Open"})
 
     monkeypatch.setattr(uia_module, "locate_uia_control", fake_locate)
@@ -850,7 +940,7 @@ def test_uia_screenshot_refuses_moved_crop_after_capture(monkeypatch):
     monkeypatch.setattr(UIAutomationAdapter, "_window_for", lambda self, surface: object())
     monkeypatch.setattr(
         uia_module, "locate_uia_control",
-        lambda window, node_id: LocatedControl(control=None, node={"rect": list(next(rects)), "control_type": "AXButton", "name": "Open"}),
+        lambda window, node_id, cached_elements=None: LocatedControl(control=None, node={"rect": list(next(rects)), "control_type": "AXButton", "name": "Open"}),
     )
 
     def fake_run(argv, **kwargs):
@@ -962,3 +1052,25 @@ def test_cropped_ocr_burns_prior_full_window_coordinate_token():
         assert adapter.acts == []
     finally:
         core.close()
+
+
+def test_click_at_frame_survives_within_batch_and_is_consumed_outside():
+    """Round B9: several click_at steps in one act batch share the capture's coordinate authority —
+    the per-step dispatch still re-proves foreground and unchanged bounds — while a single act keeps
+    the original one-shot semantics."""
+    from grounder.records import Page
+    from grounder_tool.server.core import GrounderCore
+    from grounder_tool.server.refs import SurfaceState
+
+    state = SurfaceState(id="uia-1", adapter="uia", kind="window")
+    state.revision = 7
+    state.image_revision = 7
+    state.image_frame = {"viewport": [100, 100], "scope": "window", "window_bounds": [0, 0, 100, 100]}
+
+    spec = {"op": "click_at", "x": 10, "y": 10}
+    GrounderCore._validate_click_at(state, 7, spec, in_batch=True)
+    assert state.image_frame is not None, "batch click_at must not burn the frame at validation"
+
+    spec_single = {"op": "click_at", "x": 10, "y": 10}
+    GrounderCore._validate_click_at(state, 7, spec_single)
+    assert state.image_frame is None, "single click_at keeps one-shot semantics"

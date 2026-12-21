@@ -493,7 +493,8 @@ def test_desktop_checkbox_filter_uses_adapter_control_path():
     assert len(adapter.dispatched) == 1
     action = adapter.dispatched[0]
     assert action["op"] == "set_checked"
-    assert action["ref"].startswith("desktop-1:r") and action["ref"].endswith(":color-red")
+    # uia emits compressed refs; ax keeps canonical form until compression is measured there
+    assert action["ref"] in {"r1:color-red", "desktop-1:r1:color-red"}, action["ref"]
     assert action["checked"] is True
 
 

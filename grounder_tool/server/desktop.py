@@ -26,6 +26,13 @@ def _is_created_document_discard(element: Element | None) -> bool:
     return " ".join(element.text.casefold().split()) in CREATED_DOCUMENT_DISCARD_LABELS
 
 
+def _finite_pair(value: Any) -> bool:
+    return (
+        isinstance(value, list) and len(value) == 2
+        and all(not isinstance(part, bool) and isinstance(part, (int, float)) and math.isfinite(float(part)) for part in value)
+    )
+
+
 def enforce_desktop_safety(
     element: Element | None,
     action: dict[str, Any],
@@ -63,16 +70,22 @@ def enforce_desktop_safety(
 
 
 def coordinate_target(action: dict[str, Any]) -> tuple[dict[str, Any], float, float]:
-    """Extract the internal captured-window frame and a validated finite in-viewport coordinate.
+    """Extract the captured-window frame and a finite coordinate in its window-relative units.
 
-    `_coordinate_frame` is attached by the core exactly once per fresh full-window screenshot; a missing or
-    malformed frame means the coordinate token is absent or was never authorized.
+    UIA frames marked as image-coordinate frames accept pixels from the delivered screenshot; image scale
+    and crop offset map them into window coordinates. Other adapters keep the original frame-unit contract.
     """
     frame = action.get("_coordinate_frame")
     if not isinstance(frame, dict):
         raise AdapterError("invalid_argument", str(action.get("op", "click_at")) + " requires the coordinate frame of a fresh full-window screenshot")
-    if frame.get("scope") != "window":
-        raise AdapterError("invalid_argument", str(action.get("op", "click_at")) + " requires a full-window coordinate frame; cropped reads never authorize coordinates")
+    image_coordinates = frame.get("_action_image_coordinates") is True
+    if frame.get("scope") != "window" and not (image_coordinates and frame.get("scope") == "element"):
+        detail = (
+            str(action.get("op", "click_at")) + " requires a supported screenshot coordinate frame"
+            if image_coordinates else
+            str(action.get("op", "click_at")) + " requires a full-window coordinate frame; cropped reads never authorize coordinates"
+        )
+        raise AdapterError("invalid_argument", detail)
     if action.get("app") or action.get("target_app"):
         raise AdapterError("invalid_argument", str(action.get("op", "click_at")) + " does not accept app overrides; act on the captured window's own surface")
     viewport = frame.get("viewport")
@@ -93,6 +106,32 @@ def coordinate_target(action: dict[str, Any]) -> tuple[dict[str, Any], float, fl
     if any(not math.isfinite(value) for _key, value in points):
         raise AdapterError("invalid_bounds", f"{op} coordinates must be finite numbers")
     vw, vh = float(viewport[0]), float(viewport[1])
+    if image_coordinates:
+        scale = frame.get("_action_image_scale")
+        size = frame.get("_action_image_size")
+        offset = frame.get("capture_offset", [0.0, 0.0])
+        if (
+            not _finite_pair(scale)
+            or any(float(value) <= 0 for value in scale)
+            or not _finite_pair(size)
+            or any(float(value) <= 0 for value in size)
+            or not _finite_pair(offset)
+        ):
+            raise AdapterError("invalid_argument", "the screenshot image scale, size or crop offset is malformed")
+        window_viewport = [float(bounds[2]), float(bounds[3])]
+        if any(value <= 0 for value in window_viewport):
+            raise AdapterError("invalid_bounds", "the screenshot has no valid window viewport")
+        sx, sy = float(scale[0]), float(scale[1])
+        iw, ih = float(size[0]), float(size[1])
+        for key, value in points:
+            inside = 0 <= value < (iw if key in {"x", "to_x"} else ih)
+            if not inside:
+                raise AdapterError("invalid_bounds", f"coordinates ({key}={value:g}) are outside the delivered image size {size}")
+        mapped = {key: float(offset[0 if key in {"x", "to_x"} else 1]) + value / (sx if key in {"x", "to_x"} else sy) for key, value in points}
+        normalized_frame = dict(frame)
+        normalized_frame.update({"scope": "window", "viewport": window_viewport, "capture_offset": [0.0, 0.0]})
+        return normalized_frame, mapped["x"], mapped["y"]
+
     for key, value in points:
         inside = 0 <= value < (vw if key in {"x", "to_x"} else vh)
         if vw <= 0 or vh <= 0 or not inside:

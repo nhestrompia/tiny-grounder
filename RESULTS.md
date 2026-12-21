@@ -364,3 +364,22 @@ Rows are in deterministic schedule order. `P` means the final-state checker pass
 ## Interpretation
 
 tiny-grounder's compact accessibility-first interactions clearly reduced median time and median cost. They did not establish a pass-rate advantage on this held-out set. The strongest counterexample is VLC: tiny-grounder's conservative refusal to act on occluded elements avoided unsafe clicks but left it unable to complete a task that coordinate-heavy arms sometimes completed. The benchmark also contains one universally unsolved task (`freeform-export-png`) and several tasks already saturated at 3/3 for every arm, so pass-rate separation comes from a small set of hard or stochastic tasks.
+
+## Windows dev-bench checker provenance (rounds 15–25)
+
+Two checker corrections were applied to the Windows dev bench during rounds 15–25, and they affect
+cross-round comparability:
+
+1. **`normalize_answer` casefolds.** Rescored against the locked competitor baselines for
+   `dev-services-startup-type`: windows-mcp and cua-driver stay 0/3 either way (all arms answered bare
+   `Manual`, which correctly fails even casefolded); exactly one tiny-grounder r15 record flips.
+   No competitive impact.
+2. **`service_state_answer` queries `sc.exe` live** instead of comparing against a frozen expectation,
+   because wuauserv genuinely self-revives on the VM (verified: an honest `running` answer was marked
+   wrong under the frozen checker). Unlike the casefold change, this one **cannot** be rescored
+   retroactively: the locked competitor baseline records only the answer string, not the live service
+   state at measurement time, and the service state has since changed.
+
+The final word on arm comparisons is therefore the 3-arm × 3-rep confirmation (`dev-r25-merge-3x3`),
+which runs tiny-grounder, windows-mcp and cua-driver under identical current checkers on the merged
+codebase. Baselines from r10–r16 are indicative only for the tasks whose checkers did not change.

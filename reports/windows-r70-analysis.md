@@ -1,0 +1,25 @@
+# r70 Windows trace findings
+
+## VLC two-prefs
+
+The paired W traces used 17 and 12 tool calls. N used 46 and 37. Both N runs began on VLC's one-time “Privacy and Network Access Policy” dialog; r70's first snapshot already showed the second, inactive “VLC media player” surface, but did not connect it to the active dialog or give a button action. N then spent calls opening Preferences, revisiting tabs and searching labels before doing the requested settings.
+
+- N repeat 0: calls 1–8 handle the policy dialog and open Preferences. Calls 9–24 navigate Simple → Advanced → Playlist, check “Display playlist tree,” then search “Continue” repeatedly, select Interface/Main interfaces, and revisit the page. Call 26's `select_option(Always)` fails because the combo remains `Ask` (`keyboard-first=...no-movement`). Calls 27–30 open the combo, find and click `Always`, and the act receipt confirms `value=Always`. Calls 31–32 Save and close. Calls 33–42 reopen Preferences and repeat some tab/setting work; calls 43–45 close and verify the playlist checkbox; call 46 ends. The checker passes.
+- N repeat 1: calls 1–9 dismiss policy, open Simple Preferences, then click the `All` radio to enter Advanced. Call 11's `set_checked` on that radio is `not_applied` with readback `checked=false`; call 12 clicks it and enters Advanced. Calls 13–21 search for the playlist setting, click the Playlist row, set `Display playlist tree` true (receipt says `checked=true`), and issue three absent searches for “Continue”/“resume.” Calls 22–27 click through Main interfaces, expand it, then return to Simple. Calls 28–33 try the combo; `select_option` again fails with readback `Ask`, then a manual option click changes it to `Always`. Calls 34–35 Save; call 36 snapshots the main window; call 37 ends. The checker still reports `playlist-tree` missing despite the earlier checked=true receipt, so this is a persistence/commit evidence gap rather than a failure to find the checkbox.
+
+The agent-facing “unknown Interface/Audio/…” controls are not evidence that extraction lost `ListItem` or `RadioButton`. Snapshot and find receipts correctly show `radio`, `option`, and `checkbox` (e.g. `All` is radio, `Always` is option, and `Display playlist tree` is checkbox). `desktop_post_state` had removed the role while keeping only each label and state, so the plain-text serializer filled in `unknown`. The change restores the UIA role in state-only post-state entries. It does not claim that a checked receipt proves VLC persisted the preference.
+
+## LibreOffice Calc sum
+
+The Welcome-window pattern is still present in both N attempts. One starts with `Welcome to LibreOffice!`, then separately snapshots `Untitled 1 — LibreOffice Calc`; the other does the same, sends a malformed call containing both `action` and `actions`, then clicks Welcome's Close button and returns to the document. Later, Calc key/type receipts report the focused object as `window` or `custom` with `value_unavailable`; the agent responds with repeated screenshot/key/type loops. r70's focus readback is therefore not a usable cell-content readback here. The new `blocked_by` hint detects an active same-process owned modal and offers its cached Close/Continue button ref on hidden-document snapshot and act receipts. This covers the startup handoff without another UIA tree walk; it does not solve Calc's inaccessible grid values.
+
+## Unnamed-control replay
+
+`tools/replay_r70_unnamed_controls.py` replayed all 42 N agent logs. It only collapses repeated unlabeled controls with no extra state or metadata, and only if the summary line is shorter. It removed 30 refs from six snapshot results and none appeared in later tool inputs. Snapshot block text fell from 5,607 to 5,259 chars (348 saved); no act blocks qualified. The savings are small across the full run, so this is a general cleanup, not the main VLC or Calc lever. `tiktoken` is not installed in the host venv, so this report uses result characters rather than a token proxy.
+
+## Changes and checks
+
+- UIA act post-state control summaries now retain the extracted role; AX and web serialization paths are unchanged.
+- Snapshot and act receipts attach `blocked_by` only when a hidden UIA surface has an active same-process owned modal (or same-process `#32770` dialog). A cached Close/Continue/OK/Next/Finish button becomes an `act(action={op:click,ref})` next call; if its page is not cached, the hint points to `snapshot(surface=...)`.
+- Repeated unnamed controls collapse only when the record has no extra fields (including help/automation metadata) and the summary is shorter. Singleton controls and controls with state remain.
+- Relevant tests: the three desktop post-state/modal tests pass; all 31 `test_uia_text_blocks.py` and `test_uia_serialization.py` tests pass, including the web/AX byte fixtures. The existing v2 next-call schema checks pass (3 tests). A broader run encountered only the sandbox's denied local socket binds and Chromium launch (93 passed, 3 setup errors).

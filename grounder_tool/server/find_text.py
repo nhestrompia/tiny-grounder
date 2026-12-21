@@ -95,17 +95,21 @@ def _navigation_match(state: SurfaceState, entry: DiscoveredPath, score: float, 
     path = " > ".join(entry.path)
     parent = " > ".join(entry.path[:-1])
     direct_control = _direct_control_entry(entry)
+    call = (_control_call(element, ref) if element is not None else {"tool": "act", "arguments": {"action": {"op": "click", "ref": ref}}}) if direct_control and ref else {"tool": "open", "arguments": {"destination": path}}
+    # On uia the destination string in `call` already carries the full lineage; serializing it twice
+    # more as `parent` and `path` tripled the per-match cost of navigation finds.
+    drop_lineage = getattr(state, "adapter", "") == "uia" and not direct_control
     return {
         "type": "view_control" if direct_control else "navigation",
         "text": entry.path[-1],
-        **({"parent": parent} if parent else {}),
-        **({"path": list(entry.path)} if len(entry.path) > 1 else {}),
+        **({"parent": parent} if parent and not drop_lineage else {}),
+        **({"path": list(entry.path)} if len(entry.path) > 1 and not drop_lineage else {}),
         **({"hidden": True} if entry.edge.hidden else {}),
         **({"ref": ref} if ref else {}),
         **({"selected": element.selected} if element is not None and element.selected is not None else {}),
         **({"checked": element.checked} if element is not None and element.checked is not None else {}),
         "score": round(score, 2),
-        "call": (_control_call(element, ref) if element is not None else {"tool": "act", "arguments": {"action": {"op": "click", "ref": ref}}}) if direct_control and ref else {"tool": "open", "arguments": {"destination": path}},
+        "call": call,
     }
 
 
@@ -113,14 +117,30 @@ def _row_match(state: SurfaceState, names: dict[str, str], handles: dict[str, st
     score, collection, row = item
     first_element = next((by_id.get(element_id) for element_id in row.actions if by_id.get(element_id) is not None and ref_for_element(state, by_id.get(element_id))), None)
     first_ref = ref_for_element(state, first_element) if first_element is not None else ""
-    cells = [{"column": cell.column, "text": cell.text[:100]} for cell in row.cells[:4] if canonical_label(text) in canonical_label(cell.text) or len(row.cells) <= 4]
-    if not cells:
-        cells = [{"column": cell.column, "text": cell.text[:100]} for cell in row.cells[:3]]
+    if str(getattr(state, "adapter", "") or "") == "uia":
+        # Desktop rows carry the factual payload — status columns, startup types, sizes — which is often
+        # the answer itself. Query-matching filtering hid exactly those columns whenever the row had
+        # more than four, so report the leading cells rather than only query-echoing ones.
+        # uia rows are direct-read per column position, so an empty cell is real evidence (a stopped
+        # service has an empty Status column) and must be visible as explicitly empty rather than
+        # indistinguishable from an unextracted column.
+        include_empty = str(getattr(state, "adapter", "") or "") == "uia"
+        cells = [{"column": cell.column, "text": cell.text[:100]} for cell in row.cells[:5] if cell.text or include_empty]
+    else:
+        cells = [{"column": cell.column, "text": cell.text[:100]} for cell in row.cells[:4] if canonical_label(text) in canonical_label(cell.text) or len(row.cells) <= 4]
+        if not cells:
+            cells = [{"column": cell.column, "text": cell.text[:100]} for cell in row.cells[:3]]
     name = names.get(collection.id, collection.label or collection.id)
     handle = handles.get(collection.id, collection.id)
-    call = _control_call(first_element, first_ref) if first_element is not None and first_ref else {
-        "tool": "read_rows", "arguments": {"collection": handle, "scope": "visible", "limit": 5}
-    }
+    if first_element is not None and first_ref:
+        call = _control_call(first_element, first_ref)
+    elif str(getattr(state, "adapter", "") or "") == "uia":
+        # Unrealized desktop rows have no backing ref, yet they are still clickable through the row key:
+        # row-scoped resolution scrolls direct-read rows into the realized slice on demand. Pointing
+        # the agent at read_rows here instead dead-ends every manipulation task into coordinate clicking.
+        call = {"tool": "act", "arguments": {"action": {"op": "click", "ref": row.key, "collection": handle}}}
+    else:
+        call = {"tool": "read_rows", "arguments": {"collection": handle, "scope": "visible", "limit": 5}}
     return {
         "type": "row",
         "text": next((cell.text for cell in row.cells if cell.text), row.key),
@@ -128,7 +148,7 @@ def _row_match(state: SurfaceState, names: dict[str, str], handles: dict[str, st
         "collection": handle,
         "row_key": row.key,
         **({"ref": first_ref} if first_ref else {}),
-        "cells": cells[:3],
+        "cells": cells[:5] if str(getattr(state, "adapter", "") or "") == "uia" else cells[:3],
         "score": round(float(score), 2),
         "call": call,
     }
@@ -392,4 +412,37 @@ def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[s
         data["range_filter"] = range_filter
     if strong_matches:
         data["next_call"] = strong_matches[0]["call"]
+    if status != "ok":
+        # Virtualized and paged collections only realize a slice of their rows, so a text miss
+        # over the realized slice is not evidence of absence. Report the gap honestly and hand
+        # back the scan call that settles it instead of a bare "absent".
+        partial = []
+        for collection in page.collections:
+            coverage = collection.coverage or {}
+            if coverage.get("complete") is False or coverage.get("state") == "partial":
+                pager = collection.pager or {}
+                if pager.get("next_ref") is not None or coverage.get("total") is None or (
+                    isinstance(coverage.get("total"), int) and int(coverage.get("seen") or 0) < int(coverage["total"])
+                ):
+                    partial.append({
+                        "collection": collection.label or collection.id,
+                        "seen": coverage.get("seen"),
+                        "total": coverage.get("total"),
+                    })
+        if partial:
+            data["coverage"] = {
+                "partial": True,
+                "collections": partial,
+                "detail": (
+                    "the search covered only the realized rows of "
+                    + ", ".join(str(item["collection"]) for item in partial)
+                    + "; off-screen rows were not searched, so absence is not definitive"
+                ),
+            }
+            first = partial[0]
+            data["next_call"] = {
+                "tool": "read_rows",
+                "args": {"collection": first["collection"], "scope": "traverse"},
+                "note": "scan the full population to search rows that are not realized on screen",
+            }
     return data

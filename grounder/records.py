@@ -63,7 +63,8 @@ class Element:
     # The active region is the focus group, visible dialog, or menu containing this element.
     active_region: bool = False
     current: bool = False
-    # Window-chrome element (system close/minimize/zoom controls): real, but rarely task-relevant.
+    # Window-chrome element (title-bar system menu and min/max/close buttons): real controls, but
+    # rarely task-relevant, so ranking deprioritizes them without hiding them.
     chrome: bool = False
     collection_row: bool = False
     submenu: bool = False
@@ -237,6 +238,7 @@ class Collection:
                     "id": str(c.get("id", "")),
                     "label": str(c.get("label", "")),
                     **({"unnamed": True} if c.get("unnamed") is True else {}),
+                    **({"ref": c.get("ref")} if c.get("ref") is not None else {}),
                 }
                 for c in d.get("columns", [])
                 if isinstance(c, dict)

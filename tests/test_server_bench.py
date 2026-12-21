@@ -112,7 +112,7 @@ def test_benchmark_schema_rejection_is_logged_terminal(fixture_server, tmp_path:
     try:
         done = call(client, "done", {"answer": {"task_type": "NAVIGATE"}})
         assert done["error"]["code"] == "invalid_result"
-        assert done["error"]["recovery"]["field_errors"]
+        assert done["error"].get("field_errors") or done["error"]["recovery"].get("field_errors")
     finally:
         client.close()
     events = [json.loads(line) for line in log.read_text().splitlines()]
