@@ -453,6 +453,8 @@ def test_desktop_receipt_warns_on_repeated_no_progress() -> None:
     from grounder_tool.server.adapter import DesktopAdapter
 
     class NoChangeDesktopAdapter(ActionAdapter, DesktopAdapter):
+        name = "uia"
+
         def surfaces(self):
             return self.list_surfaces()
 

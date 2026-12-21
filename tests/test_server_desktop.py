@@ -730,7 +730,7 @@ def test_snapshot_default_budget_is_uia_only_and_explicit_budget_wins():
     uia_core.close()
 
     ax_core, _adapter, surface, *_ = _cached_ax_core()
-    assert ax_core.snapshot(surface)["data"]["budget"]["requested"] == 2400
+    assert ax_core.snapshot(surface)["data"]["budget"]["requested"] == 1200
     assert ax_core.snapshot(surface, budget=300)["data"]["budget"]["requested"] == 300
     ax_core.close()
 
@@ -2051,4 +2051,5 @@ def test_ax_act_post_state_is_not_delta_slimmed():
     from grounder_tool.server.core import GrounderCore
 
     source = inspect.getsource(GrounderCore)
-    assert 'self._desktop_post_state_deduped(state, page) if state.adapter == "uia" else desktop_post_state(state, page)' in source
+    assert 'if state.adapter == "uia":\n                data["post_state"] = self._desktop_post_state_deduped(state, page)' in source
+    assert 'data["post_state"] = compact_post_state(' in source

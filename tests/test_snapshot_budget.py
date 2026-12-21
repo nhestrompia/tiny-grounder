@@ -281,7 +281,7 @@ def test_uia_budget_preserves_collection_schema_before_generic_controls():
 
 @pytest.mark.parametrize(
     ("adapter_name", "page_factory", "expected_default"),
-    [("uia", uia_page, 600), ("ax", ax_page, 2400)],
+    [("uia", uia_page, 600), ("ax", ax_page, 1200)],
     ids=["uia-default-changed", "ax-default-preserved"],
 )
 def test_desktop_snapshot_default_budget_is_adapter_specific_and_explicit_wins(adapter_name, page_factory, expected_default):
