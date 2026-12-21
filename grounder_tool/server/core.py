@@ -939,7 +939,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 "image": visual["image"],
                 "coordinate_use": coordinate_use,
             }
-            if isinstance(adapter, DesktopAdapter):
+            if state.adapter == "uia":
                 # The frame block is ~400 chars of identical metadata on every screenshot of an
                 # unchanged window — the second-largest per-shot cost after the image itself. Emit it
                 # in full once per distinct value per surface, then reference it; the facts remain one

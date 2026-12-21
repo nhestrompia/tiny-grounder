@@ -79,3 +79,23 @@ def test_ax_error_valid_operations_drop_windows_ops_but_uia_keeps_them():
     ]
     assert ax["recovery"]["valid_options"]["operations"] == ax["valid_options"]["operations"]
     assert {"copy_files", "move_files"} <= set(uia["valid_options"]["operations"])
+
+
+def test_ax_snapshot_keeps_every_control_example():
+    """Real-data Mac A/B: the uia example dedupe also ran on ax and dropped examples main keeps."""
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import SurfaceState, commit_page
+    from grounder_tool.server.snapshot import snapshot_data
+
+    elements = [
+        Element(1, "checkbox", "Bold", node_id="ax1", checked=False),
+        Element(2, "checkbox", "Italic", node_id="ax2", checked=False),
+    ]
+    page = Page(page_id="p", url="ax://x", site="x", title="t", viewport=[800, 600], doc_size=[800, 600], elements=elements)
+    for adapter, expected in (("ax", 2), ("uia", 1)):
+        state = SurfaceState(f"{adapter}-1", adapter, "desktop.window")
+        commit_page(state, page)
+        data = snapshot_data(state, page, budget=3000)
+        controls = [c for key in ("controls", "other_controls") for c in data.get(key) or []]
+        examples = sum(1 for c in controls if "example" in c)
+        assert examples == expected if adapter == "ax" else examples <= expected, (adapter, controls)

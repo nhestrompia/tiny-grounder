@@ -1325,7 +1325,8 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         data['budget'] = {'requested': budget, 'estimated_tokens': 0}
         return data
 
-    if state.adapter in {"ax", "uia"}:
+    if state.adapter == "uia":
+        # Measured on Windows only; macOS keeps main's per-control examples.
         _dedupe_control_examples(candidates)
     # Fast path: when the complete response fits, keep it intact and omit all omission/continuation metadata.
     full_data = base_data()
