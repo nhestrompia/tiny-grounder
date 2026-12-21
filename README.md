@@ -309,7 +309,7 @@ The browser is the execution boundary for web pages. `run` is a QuickJS sandbox 
 - Same-origin iframes are extracted; cross-origin iframe detail is limited.
 - Desktop accessibility support is platform-dependent and currently less mature than web support.
 - SQL is deliberately read-only and is translated to the local collection query engine, not a general database.
-- The learned evidence binder and learned ranker weights are not part of the beta package.
+- The learned evidence binder and learned ranker weights are not part of the package.
 
 ## Development
 

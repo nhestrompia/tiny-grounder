@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0b3 - 2026-12-21
+## 0.2.0 - 2026-12-21
 
 - Windows UIA: smaller per-turn output (post-state deltas, deduplicated control examples, compact receipts and errors, a 600-element snapshot budget) and live-tested app workflows in Explorer, Notepad, Paint, Registry Editor, Services, Event Viewer, 7-Zip, VLC and LibreOffice. On the 21-task Windows benchmark it matches Windows-MCP on success with 27% less time and 11% lower cost.
 - macOS AX and web output are unchanged by the Windows work; UIA-only compaction is gated to UIA surfaces.
