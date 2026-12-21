@@ -239,7 +239,7 @@ Benchmark-only flags such as `--start-url`, `--goal`, `--check`, `--task-id`, `-
 
 - Web/Chromium: supported on macOS, Linux and Windows.
 - macOS accessibility surfaces: preview, including scoped window capture, OCR and policy-gated coordinate input. Requires the `axdump` helper build and Accessibility permission; Screen Recording is also required for capture/OCR.
-- Windows UI Automation surfaces: experimental; requires the `windows` extra on Windows. Capture and coordinate input are implemented but so far exercised only through fakes, not on a live Windows VM.
+- Windows UI Automation surfaces: experimental; requires the `windows` extra on Windows. Tested on Windows 11 (ARM64) with the apps in the benchmark below.
 
 ## Security model
 
@@ -271,6 +271,43 @@ fewer tool calls.
 
 11 shopping and shopping-admin tasks from a development set, three runs each, official scorer. Time is the median; cost,
 tokens and calls are averages. The task list is in `runs/webarena/compare/`.
+
+### macOS apps
+
+26 tasks in Finder, TextEdit, Preview, Calendar, Notes, Reminders, System Settings, Font Book, Stickies, Shortcuts, Clock,
+Calculator, LibreOffice and VLC, three runs each, with Claude Haiku 5.5 in a macOS VM.
+
+| tool | success | median time | cost per task | input tokens | tool calls |
+|---|---:|---:|---:|---:|---:|
+| **tiny-grounder** | **100%** (78/78) | **11.9 s** | **$0.0042** | **101k** | **8.4** |
+| computer-use-mcp 7.8.0 | 86% (67/78) | 22.8 s | $0.0084 | 382k | 20.3 |
+| Cua Driver 0.73.0 | 77% (60/78) | 25.8 s | $0.0158 | 738k | 17.7 |
+| Peekaboo 4.9.10 | 74% (58/78) | 22.4 s | $0.0285 | 917k | 18.9 |
+| agent-desktop 1.4.0 | 72% (56/78) | 23.8 s | $0.0189 | 607k | 22.1 |
+
+Compared with computer-use-mcp: 16% higher task success, 48% less time, 50% lower cost, 74% fewer input tokens and 59%
+fewer tool calls. Rerun with this release on the same tasks (two runs each), tiny-grounder scored 94% (49/52) at 11.6 s,
+$0.0043, 117k input tokens and 8.8 tool calls.
+
+### Windows apps
+
+21 tasks in Explorer, Notepad, Paint, Calculator, Task Manager, Registry Editor, Event Viewer, Services, 7-Zip, VLC and
+LibreOffice, two runs each, with Claude Haiku 5.5 in a Windows 11 VM.
+
+| tool | success | median time | cost per task | input tokens | tool calls |
+|---|---:|---:|---:|---:|---:|
+| **tiny-grounder** | **98%** (41/42) | **25.8 s** | **$0.0062** | **209k** | **16.6** |
+| Windows-MCP 0.9.1 | 98% (41/42) | 35.5 s | $0.0070 | 221k | 23.2 |
+| Cua Driver 0.73.1 | 83% (35/42) | 34.4 s | $0.0194 | 987k | 25.8 |
+| Terminator 0.24.28 | 62% (26/42) | 76.8 s | $0.0338 | 1605k | 32.5 |
+| agent-desktop 1.4.0 | 43% (18/42) | 50.8 s | $0.0184 | 827k | 33.0 |
+
+Compared with Windows-MCP: the same task success, 27% less time, 11% lower cost, 5% fewer input tokens and 28% fewer
+tool calls. Three agent-desktop runs hit the 300 s limit without a cost report; its cost is the average of the other 39.
+
+Every tool gets the same neutral prompt, and tool order rotates per task. Time is the median; cost, tokens and calls are
+averages. These are development tasks: the macOS ones are in the dev split of `demo/macapps/tasks.json`, the Windows ones in
+`demo/winapps/devset.json`.
 
 ## Development
 

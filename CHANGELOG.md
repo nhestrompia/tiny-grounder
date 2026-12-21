@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.1.0b3 - 2026-12-21
 
+- Windows UIA: smaller per-turn output (post-state deltas, deduplicated control examples, compact receipts and errors, a 600-element snapshot budget) and live-tested app workflows in Explorer, Notepad, Paint, Registry Editor, Services, Event Viewer, 7-Zip, VLC and LibreOffice. On the 21-task Windows benchmark it matches Windows-MCP on success with 27% less time and 11% lower cost.
+- macOS AX and web output are unchanged by the Windows work; UIA-only compaction is gated to UIA surfaces.
+- README: macOS and Windows app benchmark results against popular desktop MCP servers.
 - Windows UIA: bulk-cached extraction, stable window/control resolution, native state exposure and modal-safe actions make Notepad, Explorer, Settings and WinForms automation pass live checks with sub-second typical latency.
 - Expose web and native desktop control through one default server. Refs infer their platform, ambiguous calls accept `platform: "web"|"desktop"`, `--default-platform` sets the startup tie-breaker after active and recent surfaces, and `context` can change the session tie-breaker. `--no-desktop` remains the byte-identical web-only benchmark mode; `--desktop-only` remains benchmark-only, and `--desktop` is a compatibility no-op. Desktop calls report a concrete permission/dependency remedy when AX or UIA is unavailable.
 - Simplify `tiny-grounder setup` to installation guidance, a read-only desktop permission probe, and one MCP command with client snippets.
