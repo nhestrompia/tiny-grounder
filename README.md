@@ -23,6 +23,9 @@ Windows:
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
 ```
 
+On Windows on ARM, also install the [Visual C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)
+(the "Desktop development with C++" workload). The `quickjs` dependency has no ARM64 wheel and is built during install.
+
 **2. Run the setup helper.**
 
 ```bash
