@@ -238,7 +238,7 @@ def _act_changes(data: dict[str, Any]) -> list[str]:
     return changes or [data.get("change_hint") or "no visible change observed"]
 
 
-def compact_act_receipt(data: dict[str, Any], desktop: bool = False) -> dict[str, Any]:
+def compact_act_receipt(data: dict[str, Any], desktop: bool = False, uia: bool | None = None) -> dict[str, Any]:
     """Keep action outcome, change summary and handles needed for the next step."""
     target = data.get("target") if isinstance(data.get("target"), dict) else {}
     verification = data.get("verification")
@@ -254,7 +254,13 @@ def compact_act_receipt(data: dict[str, Any], desktop: bool = False) -> dict[str
         "collections": [item for item in (slim_collection(collection) for collection in collections[:3] if isinstance(collection, dict)) if item],
         "detail": "compact",
     }
-    for key in ("interpreted_as", "resolution", "form", "selected", "missing", "clipboard", "surface_switch", "no_progress", "confirmed", "ends_with_newline", "line_count", "trailing_newline"):
+    optional_keys = ("interpreted_as", "resolution", "form", "selected", "missing", "clipboard", "surface_switch", "ends_with_newline", "line_count", "trailing_newline")
+    keep_uia_fields = uia if uia is not None else desktop
+    if not desktop or keep_uia_fields:
+        # These action-loop diagnostics belong to the UIA receipt contract. macOS keeps the
+        # pre-branch AX receipt shape, where repeated actions and confirmation strings were absent.
+        optional_keys += ("no_progress", "confirmed")
+    for key in optional_keys:
         if data.get(key) not in (None, "", [], {}):
             out[key] = data[key]
     if data.get("text") is not None:
@@ -294,7 +300,7 @@ def compact_act_receipt(data: dict[str, Any], desktop: bool = False) -> dict[str
             controls = [item for item in post_controls if isinstance(item, dict)][:4]
         navigation = post.get("navigation") if isinstance(post.get("navigation"), list) else []
         post_collections = post.get("collections") if isinstance(post.get("collections"), list) else []
-        out["handles"] = _drop_empty({
+        handles = _drop_empty({
             "collections": [
                 slimmed for item in post_collections
                 if isinstance(item, dict) and str(item.get("handle") or item.get("id")) not in reported
@@ -304,6 +310,10 @@ def compact_act_receipt(data: dict[str, Any], desktop: bool = False) -> dict[str
             "navigation": [item for item in navigation[:4] if isinstance(item, dict)],
             "controls": controls,
         })
+        # AX enrichment below derives targeted control/navigation handles from the actual action.
+        # Keep UIA's generic post-state handle list, which is its measured branch contract.
+        if not desktop or keep_uia_fields:
+            out["handles"] = handles
         view_state = post.get("view_state")
         view = dict(view_state) if isinstance(view_state, dict) else {}
         if post.get("active_filters") or post.get("active_sort"):
@@ -1242,9 +1252,10 @@ def compact_desktop_error(error: dict[str, Any], *, uia: bool = False) -> dict[s
                 slim_recovery[source_key] = slim_items
     if slim_recovery:
         out["recovery"] = slim_recovery
-    corrected = error.get("corrected_call") or recovery.get("corrected_call")
-    if corrected:
-        out["corrected_call"] = corrected
+    if uia:
+        corrected = error.get("corrected_call") or recovery.get("corrected_call")
+        if corrected:
+            out["corrected_call"] = corrected
     if error.get("next_call"):
         out["next_call"] = error["next_call"]
     return _drop_empty(out)

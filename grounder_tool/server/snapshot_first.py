@@ -62,6 +62,7 @@ from grounder_tool.server.uia_serialization import compact_uia_act_receipt, comp
 # cap, not a target: sparse windows stay small while dense windows avoid losing controls too early.
 DEFAULT_UIA_SNAPSHOT_BUDGET = 600
 DEFAULT_DESKTOP_SNAPSHOT_BUDGET = 2400
+DEFAULT_AX_SNAPSHOT_BUDGET = 1200
 from grounder_tool.server.sql_collection import resolve_sql_collection
 from grounder_tool.server.sql_translate import needs_sql_translation, translate_plan_to_sql
 from grounder_tool.server.static_population import DEFAULT_POPULATION_TIME_BUDGET_SECONDS
@@ -353,6 +354,8 @@ class SnapshotOperationsMixin:
             if effective_budget is None:
                 if state.adapter == "uia":
                     effective_budget = DEFAULT_UIA_SNAPSHOT_BUDGET
+                elif state.adapter == "ax":
+                    effective_budget = DEFAULT_AX_SNAPSHOT_BUDGET
                 elif isinstance(adapter, DesktopAdapter):
                     effective_budget = DEFAULT_DESKTOP_SNAPSHOT_BUDGET
                 else:
@@ -1346,10 +1349,11 @@ class SnapshotOperationsMixin:
         if detail_value == "compact":
             full_data = out["data"]
             surface_state = self.states.get(str(out.get("surface") or ""))
-            desktop = surface_state is not None and surface_state.adapter in {"ax", "uia"}
+            desktop = surface_state is not None and surface_state.adapter == "uia"
             compact = compact_act_receipt(
                 full_data,
                 desktop=desktop,
+                uia=surface_state is not None and surface_state.adapter == "uia",
             )
             if surface_state is not None and surface_state.adapter == "uia" and full_data.get("readback"):
                 # UIA agents use the actual control value to avoid verification screenshots. The

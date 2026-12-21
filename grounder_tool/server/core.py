@@ -356,6 +356,35 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             **({"recovery": error.recovery} if error.recovery is not None else {}),
         }
         payload = enrich_error_payload(payload, tool=tool, arguments=arguments)
+        # Keep the original macOS action error contract. Windows added file-panel operations and
+        # compacted duplicate recovery keys; neither change applies to AX callers.
+        ax_only = state is not None and state.adapter == "ax" or (
+            state is None and bool(self.adapters) and all(getattr(adapter, "name", "") == "ax" for adapter in self.adapters.values())
+        )
+        if ax_only and tool == "act" and isinstance(payload.get("valid_options"), dict):
+            operations = payload["valid_options"].get("operations")
+            if isinstance(operations, list):
+                ax_operations = [
+                    "adjust", "back", "click", "click_at", "context_menu", "drag", "expand",
+                    "fill", "focus", "hover", "key", "menu", "scroll", "select",
+                    "select_option", "set_checked", "type",
+                ]
+                payload["valid_options"]["operations"] = ax_operations
+                recovery = dict(payload.get("recovery") or {})
+                recovery["valid_options"] = {"operations": ax_operations}
+                payload["recovery"] = recovery
+            action = arguments.get("action") if isinstance(arguments, dict) else None
+            if isinstance(action, dict) and payload.get("detail", "").startswith("missing required field action.ref"):
+                op = str(action.get("op") or action.get("type") or "")
+                shape = {
+                    "set_checked": '{"type":"set_checked","ref":"<ref>","checked":true}',
+                    "click": '{"type":"click","ref":"<ref>"}',
+                    "type": '{"type":"type","ref":"<ref>","text":"text","replace":true}',
+                    "select": '{"type":"select","ref":"<ref>"}',
+                }.get(op)
+                if shape:
+                    payload["detail"] = f"field action.ref must be string, got {type(action.get('ref')).__name__}; expected shape: {shape}"
+                    payload["reason"] = payload["detail"]
         if state is not None and state.adapter == "uia":
             if error.code == "not_actionable" and tool == "act":
                 action = arguments.get("action") if isinstance(arguments, dict) else None
@@ -2017,33 +2046,34 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             # Silent no-progress loops are the expensive failure mode in deep dialogs: the action dispatches
             # cleanly yet nothing changes, and the agent re-issues it for tens of turns. The diff already says
             # "unchanged"; repeating identical input against an unchanged tree is what makes it actionable.
-            target_key = str(node or spec.get("ref") or (spec.get("x"), spec.get("y")) or spec.get("chord") or "")
-            loop_key = (state.id, f"{spec['op']}:{target_key}")
-            if record_diff.get("changed"):
-                self._no_progress.pop(loop_key, None)
-                self._surface_stuck.pop(state.id, None)
-            else:
-                count = self._no_progress.get(loop_key, 0) + 1
-                self._no_progress[loop_key] = count
-                if count >= 2:
-                    data["no_progress"] = {
-                        "count": count,
-                        "warning": "this exact action has repeated without any visible state change; the target is not responding. Change strategy — different input method, different control, or declare the task blocked instead of retrying.",
-                    }
-                # Same-target repetition misses the other hopeless loop: cycling through different
-                # inputs that each dispatch cleanly yet change nothing (deep preference dialogs are
-                # the classic case). Four consecutive change-free acts on one surface is a stuck
-                # surface regardless of which controls were tried.
-                stuck = self._surface_stuck.get(state.id, 0) + 1
-                self._surface_stuck[state.id] = stuck
-                if stuck >= 4 and "no_progress" not in data:
-                    data["no_progress"] = {
-                        "count": stuck,
-                        "warning": f"{stuck} consecutive actions on this surface produced no visible state change. The surface is not responding to any input method tried so far — change strategy fundamentally or declare the task blocked.",
-                    }
-            confirmations = self._state_confirmations(spec, node, page, uia=state.adapter == "uia")
-            if confirmations:
-                data["confirmed"] = confirmations
+            if state.adapter == "uia":
+                target_key = str(node or spec.get("ref") or (spec.get("x"), spec.get("y")) or spec.get("chord") or "")
+                loop_key = (state.id, f"{spec['op']}:{target_key}")
+                if record_diff.get("changed"):
+                    self._no_progress.pop(loop_key, None)
+                    self._surface_stuck.pop(state.id, None)
+                else:
+                    count = self._no_progress.get(loop_key, 0) + 1
+                    self._no_progress[loop_key] = count
+                    if count >= 2:
+                        data["no_progress"] = {
+                            "count": count,
+                            "warning": "this exact action has repeated without any visible state change; the target is not responding. Change strategy — different input method, different control, or declare the task blocked instead of retrying.",
+                        }
+                    # Same-target repetition misses the other hopeless loop: cycling through different
+                    # inputs that each dispatch cleanly yet change nothing (deep preference dialogs are
+                    # the classic case). Four consecutive change-free acts on one surface is a stuck
+                    # surface regardless of which controls were tried.
+                    stuck = self._surface_stuck.get(state.id, 0) + 1
+                    self._surface_stuck[state.id] = stuck
+                    if stuck >= 4 and "no_progress" not in data:
+                        data["no_progress"] = {
+                            "count": stuck,
+                            "warning": f"{stuck} consecutive actions on this surface produced no visible state change. The surface is not responding to any input method tried so far — change strategy fundamentally or declare the task blocked.",
+                        }
+                confirmations = self._state_confirmations(spec, node, page, uia=True)
+                if confirmations:
+                    data["confirmed"] = confirmations
             if state.adapter == "uia" and spec.get("op") == "click" and node:
                 previous = next((element for element in before_page.elements if element.node_id == node), None)
                 clicked = next((element for element in page.elements if element.node_id == node), None)
@@ -2075,9 +2105,16 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 form_controls = receipt_form_controls(state, page)
                 if form_controls:
                     data["form"] = form_controls
-            # The consecutive-duplicate/delta slimming was measured on uia only; on ax it put the string
-            # "unchanged" where enrich_desktop_act_receipt expects a control list and crashed act receipts.
-            data["post_state"] = self._desktop_post_state_deduped(state, page) if state.adapter == "uia" else desktop_post_state(state, page)
+            # Keep the new receipt inventory on UIA. AX keeps main's changed-control-only post state,
+            # which lets desktop_handles report the action's relevant fresh handle without a generic
+            # repeat of every unrelated control.
+            if state.adapter == "uia":
+                data["post_state"] = self._desktop_post_state_deduped(state, page)
+            else:
+                data["post_state"] = compact_post_state(
+                    state, page, before_page,
+                    max_controls=8 if isinstance(adapter, DesktopAdapter) else 4,
+                )
             if state.adapter == "uia":
                 self._add_dialog_closed_receipt(
                     data, state, before_page, page, spec, node, surface_closed,
@@ -3289,6 +3326,13 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                     if readback:
                         data["readback"] = readback
                 if state.adapter == "ax" and detail_value == "compact" and isinstance(adapter, DesktopAdapter):
+                    # The step's original verb is part of main's AX batch contract. Some newer
+                    # action receipt paths omit it from the per-step data, so restore it from input.
+                    for index, step in enumerate(data.get("steps") or []):
+                        if index < len(actions) and isinstance(step, dict) and step.get("status") == "settled" and step.get("action") is None:
+                            raw_action = actions[index]
+                            if isinstance(raw_action, dict):
+                                step["action"] = raw_action.get("op") or raw_action.get("type")
                     post = compact_post_state(state, last_committed, base_page)
                     data = compact_desktop_batch_receipt(data, state, last_committed, post, self.session_context.goal)
         elif detail_value == "compact" and self.adapters and all(isinstance(item, DesktopAdapter) and item.name == "ax" for item in self.adapters.values()):
