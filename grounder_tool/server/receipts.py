@@ -254,9 +254,10 @@ def compact_act_receipt(data: dict[str, Any], desktop: bool = False, uia: bool |
         "collections": [item for item in (slim_collection(collection) for collection in collections[:3] if isinstance(collection, dict)) if item],
         "detail": "compact",
     }
-    optional_keys = ("interpreted_as", "resolution", "form", "selected", "missing", "clipboard", "surface_switch", "ends_with_newline", "line_count", "trailing_newline")
+    optional_keys = ("interpreted_as", "form", "selected", "missing", "clipboard", "surface_switch", "ends_with_newline", "line_count", "trailing_newline")
     keep_uia_fields = uia if uia is not None else desktop
     if not desktop or keep_uia_fields:
+        optional_keys += ("resolution",)
         # These action-loop diagnostics belong to the UIA receipt contract. macOS keeps the
         # pre-branch AX receipt shape, where repeated actions and confirmation strings were absent.
         optional_keys += ("no_progress", "confirmed")
@@ -1129,7 +1130,7 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
         detail_actions = desktop_inline_detail_actions(state, page, focused_editor, goal)
         if not detail_actions:
             inline_batch = desktop_inline_commit_batch(page) or desktop_row_property_batch(state, page, goal)
-    if inline_batch is None:
+    if inline_batch is None and state.adapter == "uia":
         inline_batch = desktop_row_property_batch(state, page, goal)
     if inline_batch is None:
         inline_batch = desktop_calendar_apply_batch(state, page)
@@ -1298,6 +1299,10 @@ def compact_desktop_batch_receipt(data: dict[str, Any], state: SurfaceState, pag
     if any(step.get("surface_closed") is True for step in data.get("steps", [])):
         out["surface_closed"] = True
     out.update(desktop_focus_and_selection(state, page))
+    if state.adapter == "ax" and isinstance(record_diff, dict) and "entries" not in record_diff:
+        stashed_entries = getattr(state, "last_diff_entries", None)
+        if stashed_entries is not None:
+            record_diff = {**record_diff, "entries": stashed_entries}
     changes = desktop_state_changes(state, page, record_diff)
     if changes:
         out["state_changes"] = changes

@@ -2106,6 +2106,12 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                         },
                     }
             if state.adapter == "ax":
+                # Preserve main's changed-collection preview on macOS AX receipts. UIA uses its
+                # separate post-state inventory, but AX callers rely on top-level first_rows.
+                collections = self._relevant_collections(state, page, record_diff)
+                if collections:
+                    data["collections"] = collections
+                    data["collection"] = collections[0]
                 form_controls = receipt_form_controls(state, page)
                 if form_controls:
                     data["form"] = form_controls
