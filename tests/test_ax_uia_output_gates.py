@@ -99,3 +99,62 @@ def test_ax_snapshot_keeps_every_control_example():
         controls = [c for key in ("controls", "other_controls") for c in data.get(key) or []]
         examples = sum(1 for c in controls if "example" in c)
         assert examples == expected if adapter == "ax" else examples <= expected, (adapter, controls)
+
+
+def test_navigation_trigger_projection_is_uia_only():
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import SurfaceState
+    from grounder_tool.server.semantic import navigation_edges
+
+    def edges(adapter: str):
+        page = Page(
+            page_id=f"{adapter}-1", url=f"{adapter}://Fixture", site="Fixture", title="Fixture",
+            viewport=[800, 600], doc_size=[800, 600],
+            elements=[Element(1, "button", "Show Sidebar", node_id="n1", enabled=True)],
+        )
+        return navigation_edges(page, SurfaceState(f"{adapter}-1", adapter, "desktop.window"))
+
+    assert not edges("ax")
+    uia = edges("uia")
+    assert [(edge.label, edge.kind) for edge in uia] == [("Show Sidebar", "menu")]
+
+
+def test_navigation_parent_compaction_is_uia_only():
+    from grounder_tool.server.snapshot import _compact_navigation_payload
+
+    payload = {"label": "Calendar", "parent": "Calendar Sources", "openable": "Calendar Sources > Calendar"}
+    assert _compact_navigation_payload(payload)["parent"] == "Calendar Sources"
+    assert "parent" not in _compact_navigation_payload(payload, uia=True)
+
+
+def test_find_row_expansion_is_uia_only():
+    from grounder.records import Cell, Collection, Row
+    from grounder_tool.server.find_text import _row_match
+    from grounder_tool.server.refs import SurfaceState
+
+    cells = [Cell(column=f"c{index}", text="") for index in range(5)]
+    collection = Collection(id="rows", kind="list", label="Rows", rows=[Row(key="r1", cells=cells)])
+    handles = {"rows": "C1"}
+    names = {"rows": "Rows"}
+
+    ax = _row_match(SurfaceState("ax-1", "ax", "desktop.window"), names, handles, {}, (1.0, collection, collection.rows[0]), "missing")
+    uia = _row_match(SurfaceState("uia-1", "uia", "desktop.window"), names, handles, {}, (1.0, collection, collection.rows[0]), "missing")
+    assert ax["cells"] == [{"column": f"c{index}", "text": ""} for index in range(3)]
+    assert ax["call"]["tool"] == "read_rows"
+    assert uia["cells"] == [{"column": f"c{index}", "text": ""} for index in range(5)]
+    assert uia["call"] == {"tool": "act", "arguments": {"action": {"op": "click", "ref": "r1", "collection": "C1"}}}
+
+
+def test_repeated_validation_failure_wording_keeps_ax_contract_and_uia_guidance():
+    from grounder_tool.server.refs import SurfaceState
+
+    def repeated(adapter: str) -> str:
+        core = GrounderCore(_Adapter(adapter))
+        core.states["surface-1"] = SurfaceState("surface-1", adapter, "desktop.window")
+        error = ServerError("disabled", "target is disabled", {"action": "choose an enabled control"})
+        core._record_validation_failure("surface-1", 1, {"op": "click", "ref": "r1:n1"}, error)
+        result = core._record_validation_failure("surface-1", 1, {"op": "click", "ref": "r1:n1"}, error)
+        return result.recovery["action"]
+
+    assert repeated("ax") == "choose an enabled control; the same validated action has already failed without dispatch, so do not retry it unchanged"
+    assert repeated("uia") == "do not retry this action unchanged; use a different route or report the step blocked"

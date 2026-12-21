@@ -1056,6 +1056,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             return exc
         recovery = dict(exc.recovery) if isinstance(exc.recovery, dict) else {}
         alternative = self._repeat_failure_alternative(surface, action, exc)
+        state = self.states.get(surface)
+        if not alternative and state is not None and state.adapter == "ax":
+            base_action = str(recovery.get("action") or "change strategy or report the step blocked")
+            alternative = f"{base_action}; the same validated action has already failed without dispatch, so do not retry it unchanged"
         if not alternative:
             alternative = "do not retry this action unchanged; use a different route or report the step blocked"
         recovery.update({
@@ -3340,7 +3344,7 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             # the agent a small actionable error rather than the static operation schema.
             for step in data.get("steps", []):
                 if isinstance(step, dict) and isinstance(step.get("error"), dict):
-                    step["error"] = compact_desktop_error(step["error"])
+                    step["error"] = compact_desktop_error(step["error"], uia=state is not None and state.adapter == "uia")
         # A batch that opens a window (CTRL+O file dialogs, CTRL+N windows, double-clicked folders)
         # otherwise leaves agents blind to where their input now goes: they keep acting on the old
         # surface or burn a snapshot to discover the new one. Disclose arrivals directly.

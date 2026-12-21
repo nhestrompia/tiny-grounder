@@ -131,7 +131,7 @@ def _compact_control_payload(payload: dict[str, Any], element: Any) -> dict[str,
     return out
 
 
-def _compact_navigation_payload(payload: dict[str, Any]) -> dict[str, Any]:
+def _compact_navigation_payload(payload: dict[str, Any], *, uia: bool = False) -> dict[str, Any]:
     out = dict(payload)
     if not out.get("ref"):
         out.pop("ref", None)
@@ -139,7 +139,7 @@ def _compact_navigation_payload(payload: dict[str, Any]) -> dict[str, Any]:
         out.pop("kind", None)
     if out.get("openable") == out.get("label"):
         out.pop("openable", None)
-    if out.get("openable") and out.get("parent"):
+    if uia and out.get("openable") and out.get("parent"):
         # parent restates the openable path minus its final segment — pure duplication per entry, and
         # navigation-heavy surfaces (Explorer trees) serialize dozens of entries per snapshot.
         out.pop("parent", None)
@@ -947,11 +947,11 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         backing = by_id.get(edge.element_id)
         order = order_by_id.get(edge.element_id, after_elements + edge_index)
         score = element_scores.get(edge.element_id, Relevance()) if backing is not None and backing.text == edge.label else edge_score_by_index.get(edge_index, Relevance())
-        attention = _attention(backing) + (2 if edge.kind == "tab" else 0)
+        attention = _attention(backing) + (2 if state.adapter == "uia" and edge.kind == "tab" else 0)
         current = _current_signal(backing, edge.kind)
         if backing is not None and getattr(backing, "chrome", False):
             order += CHROME_ORDER_PENALTY
-        payload = _compact_navigation_payload(edge_public(edge))
+        payload = _compact_navigation_payload(edge_public(edge), uia=state.adapter == "uia")
         if desktop_projection and payload.get("parent") == page.title:
             payload.pop("parent", None)
         if getattr(state, "adapter", "") == "uia" and edge.kind != "tree":
@@ -1039,7 +1039,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
     for order, element in enumerate(elements):
         if not element.node_id or element.node_id in edge_nodes or element.role in static_roles:
             continue
-        if is_row_cell_chrome(element) or is_scrollbar_chrome(element) or is_overflow_option(element):
+        if state.adapter == "uia" and (is_row_cell_chrome(element) or is_scrollbar_chrome(element) or is_overflow_option(element)):
             continue
         score = element_scores.get(element.id, Relevance())
         payload = _compact_control_payload(
@@ -1206,9 +1206,10 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         # A compact collection schema is the entry point to read_rows. Keep it ahead of generic
         # UIA navigation/control inventories so a small UIA budget does not hide the listing itself;
         # full row traversal remains available through read_rows and is not copied into snapshots.
-        if getattr(state, "adapter", "") == "uia":
+        uia_collection_priority = getattr(state, "adapter", "") == "uia"
+        if uia_collection_priority:
             tier = max(tier, 1)
-        if getattr(state, "adapter", "") == "uia" and full.get("sample_row") is None:
+        if uia_collection_priority and full.get("sample_row") is None:
             summary = {key: full[key] for key in ("name", "handle", "coverage") if key in full}
         else:
             summary = {**full, 'fields': [], 'sample_row': None}
@@ -1241,7 +1242,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
             # it prices at one short row of strings, so it ranks with the collection schema rather than
             # behind the long tail of navigation entries — otherwise marginal trailing entries crowd it
             # out of a saturated budget. Web packing order is unchanged (published-results contract).
-            sample_priority = _priority(tier, 0, 0, 2, 0, order, 1) if state.adapter in {"ax", "uia"} else _priority(0, 0, 0, 0, 0, detail_order + 1, 5)
+            sample_priority = _priority(tier, 0, 0, 2, 0, order, 1) if state.adapter == "uia" else _priority(0, 0, 0, 0, 0, detail_order + 1, 5)
             candidates.append(_Candidate(
                 sample_priority,
                 'sample_rows',

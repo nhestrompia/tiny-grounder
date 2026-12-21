@@ -117,7 +117,7 @@ def _row_match(state: SurfaceState, names: dict[str, str], handles: dict[str, st
     score, collection, row = item
     first_element = next((by_id.get(element_id) for element_id in row.actions if by_id.get(element_id) is not None and ref_for_element(state, by_id.get(element_id))), None)
     first_ref = ref_for_element(state, first_element) if first_element is not None else ""
-    if str(getattr(state, "adapter", "") or "") in {"ax", "uia"}:
+    if str(getattr(state, "adapter", "") or "") == "uia":
         # Desktop rows carry the factual payload — status columns, startup types, sizes — which is often
         # the answer itself. Query-matching filtering hid exactly those columns whenever the row had
         # more than four, so report the leading cells rather than only query-echoing ones.
@@ -134,7 +134,7 @@ def _row_match(state: SurfaceState, names: dict[str, str], handles: dict[str, st
     handle = handles.get(collection.id, collection.id)
     if first_element is not None and first_ref:
         call = _control_call(first_element, first_ref)
-    elif str(getattr(state, "adapter", "") or "") in {"ax", "uia"}:
+    elif str(getattr(state, "adapter", "") or "") == "uia":
         # Unrealized desktop rows have no backing ref, yet they are still clickable through the row key:
         # row-scoped resolution scrolls direct-read rows into the realized slice on demand. Pointing
         # the agent at read_rows here instead dead-ends every manipulation task into coordinate clicking.
@@ -148,7 +148,7 @@ def _row_match(state: SurfaceState, names: dict[str, str], handles: dict[str, st
         "collection": handle,
         "row_key": row.key,
         **({"ref": first_ref} if first_ref else {}),
-        "cells": cells[:5] if str(getattr(state, "adapter", "") or "") in {"ax", "uia"} else cells[:3],
+        "cells": cells[:5] if str(getattr(state, "adapter", "") or "") == "uia" else cells[:3],
         "score": round(float(score), 2),
         "call": call,
     }
