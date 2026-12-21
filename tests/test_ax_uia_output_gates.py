@@ -158,3 +158,76 @@ def test_repeated_validation_failure_wording_keeps_ax_contract_and_uia_guidance(
 
     assert repeated("ax") == "choose an enabled control; the same validated action has already failed without dispatch, so do not retry it unchanged"
     assert repeated("uia") == "do not retry this action unchanged; use a different route or report the step blocked"
+
+
+def test_ax_compact_receipt_keeps_collection_preview_and_drops_uia_resolution():
+    data = {
+        "status": "settled",
+        "action": "click",
+        "resolution": {"re_resolved": True},
+        "collections": [{
+            "handle": "C1", "name": "Items", "kind": "list", "state": "loaded",
+            "visible": 1, "total": 1, "complete": True,
+            "first_rows": [{"key": "Row 1", "cells": {"Items": {"text": "Row 1"}}}],
+        }],
+    }
+    ax = compact_act_receipt(data, desktop=True, uia=False)
+    uia = compact_act_receipt(data, desktop=True, uia=True)
+    assert ax["collections"][0]["first_rows"][0]["key"] == "Row 1"
+    assert "resolution" not in ax
+    assert uia["resolution"] == data["resolution"]
+
+
+def test_strict_ax_batch_stale_ref_uses_main_recovery_contract():
+    import pytest
+    from grounder.records import Element, Page
+    from grounder_tool.server.refs import SurfaceState, make_ref, validate_ref
+
+    state = SurfaceState("ax-1", "ax", "desktop.window", revision=2)
+    old = Element(1, "button", "Save", node_id="n1")
+    ref = make_ref(state.id, 1, "n1")
+    state.refs[ref] = old
+    state.ref_history[ref] = old
+    state.page = Page(page_id="p2", url="ax://x", site="x", title="t", viewport=[800, 600], doc_size=[800, 600], elements=[])
+
+    with pytest.raises(ServerError) as raised:
+        validate_ref(state, _Adapter("ax"), ref, lambda stale: {"action": "uia recovery"}, strict=True)
+    assert raised.value.recovery == {"action": "capture a fresh snapshot before continuing", "dispatched": False}
+
+
+def test_row_property_batch_hint_is_uia_only(monkeypatch):
+    import grounder_tool.server.receipts as receipts
+    from grounder.records import Page
+    from grounder_tool.server.refs import SurfaceState
+
+    for name in (
+        "desktop_inline_creation_batch", "desktop_calendar_apply_batch",
+        "desktop_calendar_event_editor_commit_batch", "desktop_inline_commit_batch",
+        "desktop_datetime_editor_commit_batch", "desktop_uncommitted_submit_batch",
+    ):
+        monkeypatch.setattr(receipts, name, lambda *args, **kwargs: None)
+    monkeypatch.setattr(receipts, "desktop_row_property_batch", lambda *args, **kwargs: {"actions": [{"op": "key", "chord": "ENTER"}]})
+    page = Page(page_id="p", url="ax://x", site="x", title="t", viewport=[800, 600], doc_size=[800, 600], elements=[])
+
+    ax = receipts.enrich_desktop_act_receipt({}, {"action": {"op": "click"}}, SurfaceState("ax-1", "ax", "desktop.window"), page)
+    uia = receipts.enrich_desktop_act_receipt({}, {"action": {"op": "click"}}, SurfaceState("uia-1", "uia", "desktop.window"), page)
+    assert "next_call" not in ax
+    assert uia["next_call"] == {"actions": [{"op": "key", "chord": "ENTER"}]}
+
+
+def test_batch_receipt_uses_stashed_ax_diff_entries(monkeypatch):
+    import grounder_tool.server.receipts as receipts
+    from grounder.records import Page
+    from grounder_tool.server.refs import SurfaceState
+
+    seen = []
+    monkeypatch.setattr(receipts, "desktop_state_changes", lambda state, page, diff: seen.append(diff) or [{"type": "element_added", "label": "Row"}])
+    state = SurfaceState("ax-1", "ax", "desktop.window")
+    state.last_diff_entries = [{"kind": "added", "label": "Row"}]
+    page = Page(page_id="p", url="ax://x", site="x", title="t", viewport=[800, 600], doc_size=[800, 600], elements=[])
+    result = receipts.compact_desktop_batch_receipt(
+        {"status": "settled", "steps": [], "record_diff": {"changed": True}}, state, page, {},
+    )
+    assert seen[0]["entries"] == state.last_diff_entries
+    assert result["state_changes"] == [{"type": "element_added", "label": "Row"}]
+    assert "record_diff" not in result
