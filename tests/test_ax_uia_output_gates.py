@@ -231,3 +231,12 @@ def test_batch_receipt_uses_stashed_ax_diff_entries(monkeypatch):
     assert seen[0]["entries"] == state.last_diff_entries
     assert result["state_changes"] == [{"type": "element_added", "label": "Row"}]
     assert "record_diff" not in result
+
+
+def test_non_uia_collection_fields_keep_main_query_boost():
+    """Main boosts a collection's field list when the query oracle matches the collection; only uia uses the fixed schema priority."""
+    import inspect
+    import grounder_tool.server.snapshot as snapmod
+
+    source = inspect.getsource(snapmod.snapshot_data)
+    assert "field_boosted = collection_boost" in source

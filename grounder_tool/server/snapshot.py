@@ -1236,7 +1236,7 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
             else:
                 field_priority = _priority(0, 0, 0, 0, 0, detail_order, 4)
                 visible_fields = fields
-                field_boosted = False
+                field_boosted = collection_boost
             candidates.append(_Candidate(
                 field_priority,
                 'fields',
