@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from grounder_tool.server.core import GrounderCore
 from grounder_tool.server.errors import ServerError
-from grounder_tool.server.receipts import compact_act_receipt, compact_desktop_error
+from grounder_tool.server.receipts import _compact_desktop_batch_step, compact_act_receipt, compact_desktop_error
 from grounder_tool.server.snapshot_first import DEFAULT_AX_SNAPSHOT_BUDGET, DEFAULT_UIA_SNAPSHOT_BUDGET
 
 
@@ -45,6 +45,24 @@ def test_desktop_error_compaction_keeps_uia_recovery_only():
     }
     assert "corrected_call" not in compact_desktop_error(error, uia=False)
     assert compact_desktop_error(error, uia=True)["corrected_call"] == error["corrected_call"]
+
+
+def test_batch_step_verbs_survive_for_ax_and_uia_but_corrected_call_is_uia_only():
+    step = {
+        "index": 2,
+        "status": "failed",
+        "action": "set_checked",
+        "error": {
+            "code": "invalid_argument",
+            "detail": "field action.ref must be string, got NoneType",
+            "corrected_call": {"tool": "act"},
+        },
+    }
+    ax = _compact_desktop_batch_step(step, uia=False)
+    uia = _compact_desktop_batch_step(step, uia=True)
+    assert ax["action"] == uia["action"] == "set_checked"
+    assert "corrected_call" not in ax["error"]
+    assert uia["error"]["corrected_call"] == {"tool": "act"}
 
 
 def test_ax_error_valid_operations_drop_windows_ops_but_uia_keeps_them():
