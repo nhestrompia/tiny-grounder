@@ -195,7 +195,8 @@ def test_strict_ax_batch_stale_ref_uses_main_recovery_contract():
     assert raised.value.recovery == {"action": "capture a fresh snapshot before continuing", "dispatched": False}
 
 
-def test_row_property_batch_hint_is_uia_only(monkeypatch):
+def test_row_property_batch_hint_runs_on_ax_like_main(monkeypatch):
+    """main computes the row property next_call on every desktop adapter; gating it to uia broke the Reminders notes flow."""
     import grounder_tool.server.receipts as receipts
     from grounder.records import Page
     from grounder_tool.server.refs import SurfaceState
@@ -211,7 +212,7 @@ def test_row_property_batch_hint_is_uia_only(monkeypatch):
 
     ax = receipts.enrich_desktop_act_receipt({}, {"action": {"op": "click"}}, SurfaceState("ax-1", "ax", "desktop.window"), page)
     uia = receipts.enrich_desktop_act_receipt({}, {"action": {"op": "click"}}, SurfaceState("uia-1", "uia", "desktop.window"), page)
-    assert "next_call" not in ax
+    assert ax["next_call"] == {"actions": [{"op": "key", "chord": "ENTER"}]}
     assert uia["next_call"] == {"actions": [{"op": "key", "chord": "ENTER"}]}
 
 
