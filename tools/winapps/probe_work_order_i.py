@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -187,7 +188,7 @@ def _host_main() -> int:
                 prepared = run_helper(vm, "prepare", task_id, timeout=90)
                 if not prepared.get("ok"):
                     raise RuntimeError(f"prepare {task_id} failed: {prepared}")
-                server_log = REMOTE_BENCH + rf"\probe-{mode}.server.jsonl"
+                server_log = REMOTE_BENCH + rf"\probe-{mode}-{time.time_ns()}.server.jsonl"
                 launch = [*tool_spec("tiny-grounder").launch, "--log", server_log, "--task-id", "probe-work-order-i", "--goal", "Measure UIA call latency", "--check", '{"url_regex":"."}', "--max-calls", "20"]
                 job = run_interactive(vm, f"probe-work-order-i-{mode}", {
                     "command": [PYTHON_CANDIDATES[0], remote_script, json.dumps(launch, ensure_ascii=False), mode, server_log],
