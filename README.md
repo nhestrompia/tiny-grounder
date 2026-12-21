@@ -1,12 +1,11 @@
 # tiny-grounder
 
-A fast, low-cost MCP server that lets AI agents use a web browser and, on macOS or Windows, this machine's native apps in
-the same session. It works with Claude Code, Codex, Cursor and any other MCP client, and runs on your machine with no
-extra account, API key or telemetry.
+An MCP server that lets AI agents use a web browser and the native apps on macOS and Windows. It works with Claude Code,
+Codex, Cursor and any other MCP client, and runs locally with no account, API key or telemetry.
 
-Your agent decides what to do, and `tiny-grounder` does it in Chromium: opening pages, clicking, filling in forms and
-reading data. Instead of sending the agent the whole page, it returns a short list of what's there. It can also filter
-tables and collect rows across many pages in a single call.
+Your agent decides what to do; `tiny-grounder` does it: opening pages and apps, clicking, typing and reading data.
+Instead of the whole page or window, the agent gets a short list of what's on screen, so tasks take fewer steps and cost
+less. It can also filter tables and collect rows across many pages in one call.
 
 ## Quick start
 
@@ -90,6 +89,64 @@ arguments.
 - **Linux says system libraries are missing:** `sudo uvx playwright install-deps chromium`.
 
 </details>
+
+## Benchmarks
+
+### Web
+
+WebArena-Verified tasks with Claude Haiku 5.5.
+
+| tool | success | median time | cost per task | input tokens | tool calls |
+|---|---:|---:|---:|---:|---:|
+| **tiny-grounder** | **82%** (27/33) | **22.7 s** | **$0.0060** | **135k** | **8.7** |
+| Playwright MCP 0.0.86 (`--snapshot-mode none`) | 67% (22/33) | 32.1 s | $0.0076 | 234k | 14.8 |
+| agent-browser 0.45.0 (MCP) | 67% (22/33) | 26.8 s | $0.0108 | 358k | 13.0 |
+| Playwright MCP 0.0.86 | 64% (21/33) | 31.1 s | $0.0109 | 325k | 13.0 |
+| WebdriverIO MCP 4.3.0 | 64% (21/33) | 40.5 s | $0.0087 | 272k | 14.6 |
+| Chrome DevTools MCP 1.16.0 | 61% (20/33) | 23.6 s | $0.0096 | 297k | 11.7 |
+
+Compared with Playwright MCP: 29% higher task success, 27% less time, 45% lower cost, 58% fewer input tokens and 33%
+fewer tool calls.
+
+11 shopping and shopping-admin tasks from a development set, three runs each, official scorer. Time is the median; cost,
+tokens and calls are averages. The task list is in `runs/webarena/compare/`.
+
+### macOS apps
+
+26 tasks in Finder, TextEdit, Preview, Calendar, Notes, Reminders, System Settings, Font Book, Stickies, Shortcuts, Clock,
+Calculator, LibreOffice and VLC, three runs each, with Claude Haiku 5.5 in a macOS VM.
+
+| tool | success | median time | cost per task | input tokens | tool calls |
+|---|---:|---:|---:|---:|---:|
+| **tiny-grounder** | **100%** (78/78) | **11.9 s** | **$0.0042** | **101k** | **8.4** |
+| computer-use-mcp 7.8.0 | 86% (67/78) | 22.8 s | $0.0084 | 382k | 20.3 |
+| Cua Driver 0.73.0 | 77% (60/78) | 25.8 s | $0.0158 | 738k | 17.7 |
+| Peekaboo 4.9.10 | 74% (58/78) | 22.4 s | $0.0285 | 917k | 18.9 |
+| agent-desktop 1.4.0 | 72% (56/78) | 23.8 s | $0.0189 | 607k | 22.1 |
+
+Compared with computer-use-mcp: 16% higher task success, 48% less time, 50% lower cost, 74% fewer input tokens and 59%
+fewer tool calls. Rerun with this release on the same tasks (two runs each), tiny-grounder scored 94% (49/52) at 11.6 s,
+$0.0043, 117k input tokens and 8.8 tool calls.
+
+### Windows apps
+
+21 tasks in Explorer, Notepad, Paint, Calculator, Task Manager, Registry Editor, Event Viewer, Services, 7-Zip, VLC and
+LibreOffice, two runs each, with Claude Haiku 5.5 in a Windows 11 VM.
+
+| tool | success | median time | cost per task | input tokens | tool calls |
+|---|---:|---:|---:|---:|---:|
+| **tiny-grounder** | **98%** (41/42) | **25.8 s** | **$0.0062** | **209k** | **16.6** |
+| Windows-MCP 0.9.1 | 98% (41/42) | 35.5 s | $0.0070 | 221k | 23.2 |
+| Cua Driver 0.73.1 | 83% (35/42) | 34.4 s | $0.0194 | 987k | 25.8 |
+| Terminator 0.24.28 | 62% (26/42) | 76.8 s | $0.0338 | 1605k | 32.5 |
+| agent-desktop 1.4.0 | 43% (18/42) | 50.8 s | $0.0184 | 827k | 33.0 |
+
+Compared with Windows-MCP: the same task success, 27% less time, 11% lower cost, 5% fewer input tokens and 28% fewer
+tool calls. Three agent-desktop runs hit the 300 s limit without a cost report; its cost is the average of the other 39.
+
+Every tool gets the same neutral prompt, and tool order rotates per task. Time is the median; cost, tokens and calls are
+averages. These are development tasks: the macOS ones are in the dev split of `demo/macapps/tasks.json`, the Windows ones in
+`demo/winapps/devset.json`.
 
 ## Platform surfaces
 
@@ -239,7 +296,7 @@ Benchmark-only flags such as `--start-url`, `--goal`, `--check`, `--task-id`, `-
 
 - Web/Chromium: supported on macOS, Linux and Windows.
 - macOS accessibility surfaces: preview, including scoped window capture, OCR and policy-gated coordinate input. Requires the `axdump` helper build and Accessibility permission; Screen Recording is also required for capture/OCR.
-- Windows UI Automation surfaces: experimental; requires the `windows` extra on Windows. Capture and coordinate input are implemented but so far exercised only through fakes, not on a live Windows VM.
+- Windows UI Automation surfaces: experimental; requires the `windows` extra on Windows. Tested on Windows 11 (ARM64) with the apps in the benchmarks above.
 
 ## Security model
 
@@ -251,26 +308,7 @@ The browser is the execution boundary for web pages. `run` is a QuickJS sandbox 
 - Same-origin iframes are extracted; cross-origin iframe detail is limited.
 - Desktop accessibility support is platform-dependent and currently less mature than web support.
 - SQL is deliberately read-only and is translated to the local collection query engine, not a general database.
-- The learned evidence binder and learned ranker weights are not part of the beta package.
-
-## Benchmarks
-
-WebArena-Verified tasks with Claude Haiku 5.5.
-
-| tool | success | median time | cost per task | input tokens | tool calls |
-|---|---:|---:|---:|---:|---:|
-| **tiny-grounder** | **82%** (27/33) | **22.7 s** | **$0.0060** | **135k** | **8.7** |
-| Playwright MCP 0.0.86 (`--snapshot-mode none`) | 67% (22/33) | 32.1 s | $0.0076 | 234k | 14.8 |
-| agent-browser 0.45.0 (MCP) | 67% (22/33) | 26.8 s | $0.0108 | 358k | 13.0 |
-| Playwright MCP 0.0.86 | 64% (21/33) | 31.1 s | $0.0109 | 325k | 13.0 |
-| WebdriverIO MCP 4.3.0 | 64% (21/33) | 40.5 s | $0.0087 | 272k | 14.6 |
-| Chrome DevTools MCP 1.16.0 | 61% (20/33) | 23.6 s | $0.0096 | 297k | 11.7 |
-
-Compared with Playwright MCP: 29% higher task success, 27% less time, 45% lower cost, 58% fewer input tokens and 33%
-fewer tool calls.
-
-11 shopping and shopping-admin tasks from a development set, three runs each, official scorer. Time is the median; cost,
-tokens and calls are averages. The task list is in `runs/webarena/compare/`.
+- The learned evidence binder and learned ranker weights are not part of the package.
 
 ## Development
 
