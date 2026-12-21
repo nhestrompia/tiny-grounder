@@ -1304,7 +1304,7 @@ def dump_focused_window(*, deadline_seconds: float = 3.0, post_action: bool = Fa
     handle = int(getattr(window, "handle", 0) or 0)
     root, _by_path, meta = serialize_uia_element_lazy(
         window.element_info.element, handle=handle or None,
-        deadline_seconds=deadline_seconds, skip_virtualized_rows=post_action,
+        deadline_seconds=deadline_seconds, skip_virtualized_rows=False,
     )
     raw = {"window": root, "title": window.window_text(), "_uia_truncated_time": bool(meta.get("deadline_exceeded"))}
     page = page_from_tree(raw, page_id="uia-active", site=window.window_text() or "windows")

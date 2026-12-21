@@ -1019,3 +1019,20 @@ def test_ax_coordinate_frame_error_keeps_existing_recovery_shape():
     else:
         raise AssertionError("missing coordinate frame should fail")
     core.close()
+
+
+def test_uia_trailing_screenshot_defaults_to_the_windows_screenshot_size(monkeypatch):
+    """r83: the trailing screenshot defaulted to 1024 px while the Windows screenshot tool uses
+    500 px, doubling image tokens."""
+    core, _adapter = _uia_batch_core()
+    calls = []
+    try:
+        def capture(surface, target_ref=None, max_side=1280):
+            calls.append(max_side)
+            return ({"surface": surface, "revision": 9, "kind": "screenshot", "data": {}}, b"png", "image/png")
+        monkeypatch.setattr(core, "screenshot_image", capture)
+        out = core.act([{"op": "wait", "ms": 1}, {"op": "screenshot"}])
+        assert "error" not in out, out
+        assert calls == [500]
+    finally:
+        core.close()

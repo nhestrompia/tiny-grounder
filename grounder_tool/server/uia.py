@@ -4733,7 +4733,10 @@ class UIAutomationAdapter(DesktopAdapter):
                         handle=handle,
                         fat_list_hwnds=fat_lists,
                         deadline_seconds=deadline_seconds,
-                        skip_virtualized_rows=post_action,
+                        # Post-action reads keep the rows: skipping virtualized lists hid new files and
+                        # dialog categories and later reads reused that page (r83). The 200-row cap and
+                        # the wall deadline bound the cost instead.
+                        skip_virtualized_rows=False,
                     )
                     rows_note = "legacy list view rows are read directly and complete in the rows data"
                     if meta.get("capped_lists"):
@@ -4805,7 +4808,7 @@ class UIAutomationAdapter(DesktopAdapter):
                     "patterns": {}, "children": [],
                 }
                 rawnode, elements_by_path, raw = empty_node, {}, {"window": empty_node, "title": window.window_text()}
-            row_provider = None if post_action else _win32_direct_row_provider(_window_handle(window) or 0, registry)
+            row_provider = _win32_direct_row_provider(_window_handle(window) or 0, registry)
             page = page_from_tree(raw, page_id=canonical, site=window.window_text() or "windows", row_provider=row_provider)
             cut_off = any("timed out" in str(note) or "time budget" in str(note) for note in extraction_notes)
             if bool(raw.get("_uia_truncated_time")) or cut_off:

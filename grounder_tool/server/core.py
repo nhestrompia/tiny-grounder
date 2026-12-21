@@ -506,6 +506,8 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             and isinstance(adapter, DesktopAdapter)
             and state.page is not None
             and state.extracted_at_mutation == state.mutations
+            # A read cut short by the time limit is partial; the next read walks again.
+            and not getattr(state.page, "_uia_truncated_time", False)
         ):
             # No dispatch since the committed extraction: the tree a read would walk is the tree
             # already committed. Desktop extractions cost seconds on large Explorer/MMC trees and
@@ -3313,10 +3315,16 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 elif read_op == "ocr":
                     read_envelope = self.ocr(read_surface, trailing_read.get("ref"))
                 else:
+                    # Same default size as the platform's screenshot tool (500 px on Windows):
+                    # the old 1024 default doubled image tokens in r83.
+                    try:
+                        read_surface_adapter = self._resolve_surface(read_surface, read_only=True).adapter
+                    except ServerError:
+                        read_surface_adapter = ""
                     capture = self.screenshot_image(
                         read_surface,
                         trailing_read.get("ref"),
-                        max_side=trailing_read.get("max_side", 1024),
+                        max_side=trailing_read.get("max_side", 500 if read_surface_adapter == "uia" else 1024),
                     )
                     if isinstance(capture, tuple) and len(capture) == 3:
                         screenshot_envelope, image_bytes, mime_type = capture

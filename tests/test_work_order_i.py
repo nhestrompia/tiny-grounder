@@ -252,3 +252,25 @@ def test_complete_realized_explorer_list_skips_redundant_scroll_to_top(monkeypat
     }}
     monkeypatch.setattr(uia, "_perform_uia_scroll", lambda *_args, **_kwargs: pytest.fail("complete list should not scroll"))
     adapter._scroll_list_to_top(object(), "uia-test")
+
+
+def test_time_truncated_page_is_not_reused_by_the_next_read():
+    """r83: a partial post-action page was reused by find/snapshot, so new files looked absent."""
+    adapter = UiaAdapter([Element(0, "button", "Save", node_id="save")])
+    calls = []
+
+    def bounded(surface, *, deadline_seconds, post_action):
+        calls.append(post_action)
+        page = Page("p", "uia://test", "fixture", "Test", [800, 600], [800, 600], list(adapter.page.elements))
+        if len(calls) == 1:
+            page._uia_truncated_time = True
+        return page
+
+    adapter.snapshot_bounded = bounded
+    core = GrounderCore(adapter)
+    try:
+        core.snapshot("uia-test")
+        core.snapshot("uia-test")
+        assert len(calls) == 2
+    finally:
+        core.close()
