@@ -1227,15 +1227,23 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
         fields = full.get('fields') or []
         if fields:
             # Column names are the schema every read_rows call needs; without them agents guess column
-            # names and pay unknown-column round-trips. They price at a handful of short strings, so
-            # they rank with the collection itself rather than behind hundreds of rows.
+            # names and pay unknown-column round-trips. UIA keeps this compact high-priority schema;
+            # AX preserves main's snapshot ordering and field list.
+            if state.adapter == "uia":
+                field_priority = _priority(tier, 0, 0, 2, 0, order, 1)
+                visible_fields = fields[:8]
+                field_boosted = True
+            else:
+                field_priority = _priority(0, 0, 0, 0, 0, detail_order, 4)
+                visible_fields = fields
+                field_boosted = False
             candidates.append(_Candidate(
-                _priority(tier, 0, 0, 2, 0, order, 1),
+                field_priority,
                 'fields',
-                fields[:8],
+                visible_fields,
                 collection_index,
                 len(fields),
-                boosted=True,
+                boosted=field_boosted,
             ))
         if full.get('sample_row') is not None:
             # Desktop only: the sample row is the row shape every read_rows call pattern-matches against;
