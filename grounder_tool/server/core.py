@@ -2075,7 +2075,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 form_controls = receipt_form_controls(state, page)
                 if form_controls:
                     data["form"] = form_controls
-            data["post_state"] = self._desktop_post_state_deduped(state, page)
+            # The consecutive-duplicate/delta slimming was measured on uia only; on ax it put the string
+            # "unchanged" where enrich_desktop_act_receipt expects a control list and crashed act receipts.
+            data["post_state"] = self._desktop_post_state_deduped(state, page) if state.adapter == "uia" else desktop_post_state(state, page)
             if state.adapter == "uia":
                 self._add_dialog_closed_receipt(
                     data, state, before_page, page, spec, node, surface_closed,

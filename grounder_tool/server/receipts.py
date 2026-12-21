@@ -426,8 +426,9 @@ def desktop_handles(
     form_refs = {str(item.get("ref") or "") for item in form or []}
     excluded = exclude_handles or set()
     controls = []
-    for control in post.get("controls", []):
-        if str(control.get("ref") or "") in form_refs:
+    # The uia delta-slimmer can leave the string "unchanged" here; iterating it crashed ax act receipts.
+    for control in post.get("controls") if isinstance(post.get("controls"), list) else []:
+        if not isinstance(control, dict) or str(control.get("ref") or "") in form_refs:
             continue
         controls.append(control)
     if any((control.get("role") or "") == "menuitem" for control in controls):

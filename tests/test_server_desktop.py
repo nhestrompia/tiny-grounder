@@ -2024,3 +2024,31 @@ def test_uia_ocr_blank_capture_detection() -> None:
     assert scaled is not None
     with Image.open(io.BytesIO(scaled)) as image:
         assert image.size == (400, 200)
+
+
+def test_ax_act_receipt_survives_unchanged_controls_sentinel():
+    """r86 Mac A/B: the uia delta-slimmer's "unchanged" controls string reached the ax receipt and
+    crashed 55 act calls with 'str' object has no attribute 'get' in desktop_handles."""
+    from grounder.records import Element, Page
+    from grounder_tool.server.receipts import enrich_desktop_act_receipt
+    from grounder_tool.server.refs import SurfaceState, commit_page
+
+    state = SurfaceState("ax-test", "ax", "desktop.window")
+    page = Page("p", "ax://test", "test", "Test", [800, 600], [800, 600], [Element(0, "pushbutton", "OK", node_id="ax1")])
+    commit_page(state, page)
+    out = enrich_desktop_act_receipt(
+        {},
+        {"status": "settled", "normalized_action": {"op": "click"}, "post_state": {"title": "Test", "controls": "unchanged"}},
+        state,
+        page,
+    )
+    assert isinstance(out, dict)
+
+
+def test_ax_act_post_state_is_not_delta_slimmed():
+    """The consecutive-duplicate post_state slimming was measured on uia only; ax keeps main's full post_state."""
+    import inspect
+    from grounder_tool.server.core import GrounderCore
+
+    source = inspect.getsource(GrounderCore)
+    assert 'self._desktop_post_state_deduped(state, page) if state.adapter == "uia" else desktop_post_state(state, page)' in source
