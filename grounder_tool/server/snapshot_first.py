@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from dataclasses import replace
 
 from typing import Any
 from urllib.parse import parse_qsl, urljoin, urlparse
@@ -42,6 +43,8 @@ from grounder_tool.server.refs import (
     fingerprint_page,
     normalize_uia_refs,
     parse_ref,
+    ref_for_element,
+    commit_page,
     validate_ref,
 )
 from grounder_tool.server.row_actions import action_needs_row_resolution, resolve_row_scoped_action
@@ -1010,6 +1013,39 @@ class SnapshotOperationsMixin:
             page = self._extract(state)
             self.views.remember_handles(state, page, text)
             data = find_text_data(state, page, text, k)
+            if state.adapter == "uia" and not any(
+                isinstance(item, dict) and item.get("type") in {"control", "view_control", "row"} and item.get("ref")
+                for item in (data.get("matches") or [])
+            ):
+                native_find = getattr(self._adapter(state), "find_uia_names", None)
+                if callable(native_find):
+                    native_matches = native_find(state.id, str(text).strip(), timeout_seconds=1.5, limit=k)
+                    if native_matches:
+                        from grounder.extract.uia import page_from_tree
+
+                        raw = {
+                            "window": {"control_type": "Window", "name": page.title, "children": [{**item, "children": []} for item in native_matches]},
+                            "title": page.title,
+                        }
+                        native_page = page_from_tree(raw, page_id=state.id, site="windows")
+                        known = {element.node_id for element in page.elements}
+                        extras = [
+                            replace(element, id=len(page.elements) + index)
+                            for index, element in enumerate(native_page.elements)
+                            if element.node_id and element.node_id not in known
+                        ]
+                        if extras:
+                            page = replace(page, elements=[*page.elements, *extras])
+                            commit_page(state, page)
+                        native_ids = {element.node_id for element in native_page.elements if element.node_id}
+                        resolved = [element for element in page.elements if element.node_id in native_ids]
+                        controls_found = [
+                            {"type": "control", "ref": ref_for_element(state, element), "role": element.role, "text": element.text, "parent": element.context}
+                            for element in resolved if element.text and str(text).strip().casefold() in element.text.casefold()
+                        ]
+                        if controls_found:
+                            data["status"] = "ok"
+                            data["matches"] = [*controls_found, *data.get("matches", [])][:k]
             if isinstance(self._adapter(state), DesktopAdapter):
                 panel_batch = file_panel_next_call(page, self.session_context.goal)
                 if panel_batch is not None and (data.get("next_call") or {}).get("tool") == "read_rows":

@@ -288,10 +288,12 @@ def _normalise_aliases(out: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _validate_typed_fields(out: dict[str, Any], allow_focused_type: bool = False) -> None:
+def _validate_typed_fields(out: dict[str, Any], allow_focused_type: bool = False, allow_coordinate_click: bool = False) -> None:
     op = out["op"]
     required = ACTION_SCHEMA[op]
-    optional = ACTION_OPTIONAL_SCHEMA.get(op, {})
+    optional = dict(ACTION_OPTIONAL_SCHEMA.get(op, {}))
+    if allow_coordinate_click and op == "click":
+        optional.update({"x": (int, float), "y": (int, float)})
     allowed = set(required) | set(optional) | set(HOST_SAFETY_KEYS) | {"op"}
     unexpected = sorted(key for key in out if key not in allowed)
     if unexpected:
@@ -299,7 +301,7 @@ def _validate_typed_fields(out: dict[str, Any], allow_focused_type: bool = False
         raise _invalid(f"unexpected key action.{key} for operation {op!r}", op)
     for key, types in required.items():
         if key not in out:
-            if allow_focused_type and op == "type" and key == "ref":
+            if (allow_focused_type and op == "type" and key == "ref") or (allow_coordinate_click and op == "click" and key == "ref" and all(isinstance(out.get(axis), (int, float)) and not isinstance(out.get(axis), bool) for axis in ("x", "y"))):
                 continue
             raise _invalid(f"missing required field action.{key} ({_type_name(types)})", op)
     for key, types in {**required, **optional, **HOST_SAFETY_KEYS}.items():
@@ -334,10 +336,10 @@ def _validate_fill_fields(out: dict[str, Any]) -> None:
             raise _invalid(f"unexpected key action.fields[{index}].{unexpected[0]}", "fill")
 
 
-def _validate_semantics(out: dict[str, Any], allow_focused_type: bool = False) -> None:
+def _validate_semantics(out: dict[str, Any], allow_focused_type: bool = False, allow_coordinate_click: bool = False) -> None:
     op = out["op"]
     if op in REF_ACTION_KEYS and not str(out.get("ref") or "").strip():
-        if not (allow_focused_type and op == "type" and "ref" not in out):
+        if not ((allow_focused_type and op == "type" and "ref" not in out) or (allow_coordinate_click and op == "click" and all(isinstance(out.get(axis), (int, float)) and not isinstance(out.get(axis), bool) for axis in ("x", "y")))):
             raise _invalid(f"field action.ref must be a non-empty reference for {op}", op)
     if op in {"focus", "key"} and "ref" in out and not str(out.get("ref") or "").strip():
         raise _invalid("field action.ref must be a non-empty reference", op)
@@ -397,7 +399,7 @@ def action_alternatives(op: str, state: dict[str, Any] | None = None) -> list[di
         return [{"op": "click", "ref": "<same ref>", "then": "type into the focused editable control"}]
     return [{"op": "snapshot", "why": "inspect fresh target identity and non-default operation hints before choosing a different control"}]
 
-def normalise_action(action: dict[str, Any], *, allow_focused_type: bool = False) -> dict[str, Any]:
+def normalise_action(action: dict[str, Any], *, allow_focused_type: bool = False, allow_coordinate_click: bool = False) -> dict[str, Any]:
     """Return the canonical typed action or reject it before any dispatch can occur.
 
     Validation is fail-closed: unknown operations, missing required fields and unexpected keys all produce a
@@ -438,6 +440,8 @@ def normalise_action(action: dict[str, Any], *, allow_focused_type: bool = False
     op_name = out.get("op")
     if isinstance(op_name, str) and op_name in ACTION_SCHEMA:
         allowed = set(ACTION_SCHEMA[op_name]) | set(ACTION_OPTIONAL_SCHEMA.get(op_name, {})) | set(HOST_SAFETY_KEYS) | {"op"}
+        if allow_coordinate_click and op_name == "click":
+            allowed.update({"x", "y"})
         dropped_keys = sorted(key for key in out if key not in allowed)
         for key in dropped_keys:
             out.pop(key, None)
@@ -452,8 +456,8 @@ def normalise_action(action: dict[str, Any], *, allow_focused_type: bool = False
             out = {key: value for key, value in out.items() if key != "chord"}
             out["op"] = "type"
             out["text"] = chord
-    _validate_typed_fields(out, allow_focused_type=allow_focused_type)
-    _validate_semantics(out, allow_focused_type=allow_focused_type)
+    _validate_typed_fields(out, allow_focused_type=allow_focused_type, allow_coordinate_click=allow_coordinate_click)
+    _validate_semantics(out, allow_focused_type=allow_focused_type, allow_coordinate_click=allow_coordinate_click)
     if dropped_keys:
         out["dropped_keys"] = dropped_keys
     return out

@@ -3606,6 +3606,32 @@ def _shell_window_filesystem_path(shell_window: Any) -> str | None:
     return None
 
 
+def _explorer_path_for_hwnd(hwnd: int) -> str | None:
+    """Current filesystem location for one Explorer window, or None for virtual locations."""
+    try:
+        import pythoncom
+        import win32com.client
+    except Exception:
+        return None
+    try:
+        pythoncom.CoInitialize()
+        shell = win32com.client.Dispatch("Shell.Application")
+        for item in shell.Windows():
+            try:
+                if int(item.HWND) == int(hwnd):
+                    return _shell_window_filesystem_path(item)
+            except Exception:
+                continue
+    except Exception:
+        return None
+    finally:
+        try:
+            pythoncom.CoUninitialize()
+        except Exception:
+            pass
+    return None
+
+
 def explorer_shell_rows(root_hwnd: int, *, realized_names: list[str] | None = None) -> dict[str, Any] | None:
     """Full details rows for one File Explorer window through the Shell Automation object.
 
@@ -4684,10 +4710,13 @@ class UIAutomationAdapter(DesktopAdapter):
         raise AdapterError("unknown_surface", f"unknown UIA surface {surface!r}")
 
     def snapshot(self, surface: str) -> Page:
+        return self.snapshot_bounded(surface, deadline_seconds=3.0, post_action=False)
+
+    def snapshot_bounded(self, surface: str, *, deadline_seconds: float = 3.0, post_action: bool = False) -> Page:
         canonical = surface
         extraction_notes: list[str] = []
         if surface in {"uia-active", "uia-focused"}:
-            page = dump_focused_window()
+            page = dump_focused_window(deadline_seconds=deadline_seconds, post_action=post_action)
         else:
             window = self._window_for(surface)
             canonical = self.canonical_surface(surface)
@@ -4695,14 +4724,16 @@ class UIAutomationAdapter(DesktopAdapter):
             def walk() -> tuple[Any, dict[str, Any], Any]:
                 handle = _window_handle(window)
                 fat_lists = _fat_listview_hwnds(handle or 0)
-                if fat_lists:
-                    # Bounded lazy walk: the single-batch subtree cache would block inside the
-                    # provider for minutes on these windows. Rows still arrive complete through
-                    # the win32 row provider below; only the element subtrees are capped.
+                try:
+                    # Incremental cached reads enforce the same wall deadline for ordinary windows
+                    # and the very large MMC/Explorer trees; bulk subtree serialization can block
+                    # in one provider call before Python gets a chance to check its deadline.
                     node, by_path, meta = serialize_uia_element_lazy(
                         window.element_info.element,
                         handle=handle,
                         fat_list_hwnds=fat_lists,
+                        deadline_seconds=deadline_seconds,
+                        skip_virtualized_rows=post_action,
                     )
                     rows_note = "legacy list view rows are read directly and complete in the rows data"
                     if meta.get("capped_lists"):
@@ -4713,15 +4744,12 @@ class UIAutomationAdapter(DesktopAdapter):
                         extraction_notes.append("extraction hit its time budget; the tree is partial")
                     elif meta.get("truncated"):
                         extraction_notes.append("parts of the control tree were truncated to stay within budget")
-                else:
-                    try:
-                        node, by_path = serialize_uia_element_cached(
-                            window.element_info.element,
-                            handle=handle,
-                        )
-                    except Exception:
-                        node = serialize_uia_element(window.element_info)
-                        by_path = {}
+                except Exception:
+                    node = shallow_uia_element(window.element_info)
+                    node["children"] = []
+                    by_path = {}
+                    meta = {"deadline_exceeded": True, "truncated": 1}
+                    extraction_notes.append("extraction hit its time budget; the tree is partial")
                 try:
                     from grounder.extract.uia import graft_open_popup_menus
 
@@ -4732,7 +4760,8 @@ class UIAutomationAdapter(DesktopAdapter):
                     pass
                 populate_win32_visible_text_tree(node)
                 augment_explorer_shell_item_names(node, explorer_shell_items(window))
-                return node, by_path, {"window": node, "title": window.window_text()}
+                raw = {"window": node, "title": window.window_text(), "_uia_truncated_time": bool(meta.get("deadline_exceeded"))}
+                return node, by_path, raw
 
             # A hung extraction must never eat the attempt. The walk runs bounded internally for
             # fat-list windows, but a pathological COM call can in theory block any path, so the
@@ -4745,15 +4774,25 @@ class UIAutomationAdapter(DesktopAdapter):
             extraction: dict[str, Any] = {}
 
             def run_walk() -> None:
+                pythoncom = None
                 try:
+                    import pythoncom as _pythoncom
+                    pythoncom = _pythoncom
+                    pythoncom.CoInitialize()
                     extraction["result"] = walk()
                 except Exception:
                     extraction["error"] = True
+                finally:
+                    if pythoncom is not None:
+                        try:
+                            pythoncom.CoUninitialize()
+                        except Exception:
+                            pass
 
             registry: list[dict[str, Any]] = []
             worker = _threading.Thread(target=run_walk, daemon=True)
             worker.start()
-            worker.join(timeout=25.0)
+            worker.join(timeout=max(0.5, float(deadline_seconds)))
             if "result" in extraction:
                 rawnode, elements_by_path, raw = extraction["result"]
             else:
@@ -4766,8 +4805,14 @@ class UIAutomationAdapter(DesktopAdapter):
                     "patterns": {}, "children": [],
                 }
                 rawnode, elements_by_path, raw = empty_node, {}, {"window": empty_node, "title": window.window_text()}
-            page = page_from_tree(raw, page_id=canonical, site=window.window_text() or "windows", row_provider=_win32_direct_row_provider(_window_handle(window) or 0, registry))
-            cut_off = any("timed out" in str(note) for note in extraction_notes)
+            row_provider = None if post_action else _win32_direct_row_provider(_window_handle(window) or 0, registry)
+            page = page_from_tree(raw, page_id=canonical, site=window.window_text() or "windows", row_provider=row_provider)
+            cut_off = any("timed out" in str(note) or "time budget" in str(note) for note in extraction_notes)
+            if bool(raw.get("_uia_truncated_time")) or cut_off:
+                setattr(page, "_uia_truncated_time", True)
+                for collection in page.collections:
+                    collection.coverage["complete"] = False
+                    collection.coverage["truncated"] = "time"
             if len(page.elements) < 5 and not cut_off:
                 # UWP frames are empty shells: the content lives in a child core window neither the
                 # frame walk nor top-level enumeration reaches. Rebind the walk to that child.
@@ -4829,6 +4874,152 @@ class UIAutomationAdapter(DesktopAdapter):
             page.detail_summary = (existing + " " + summary).strip() if existing else summary
         self._last_pages[canonical if surface not in {"uia-active", "uia-focused"} else surface] = page
         return page
+
+    def find_uia_names(self, surface: str, text: str, *, timeout_seconds: float = 1.5, limit: int = 20) -> list[dict[str, Any]]:
+        """Fast, bounded Name-contains UIA search; returns shallow control facts only."""
+        import threading
+
+        canonical = self.canonical_surface(surface)
+        query = str(text or "").strip().casefold()
+        cached_nodes = getattr(self, "_last_uia_elements", {}).get(canonical) or {}
+        cached_matches = []
+        seen_runtime: set[str] = set()
+        for node_id, (_element, node) in cached_nodes.items():
+            name = str(node.get("name") or "")
+            control_type = str(node.get("control_type") or "").casefold()
+            rect = node.get("rect")
+            if not query or query not in name.casefold() or not isinstance(rect, (list, tuple)) or len(rect) < 4:
+                continue
+            if float(rect[2]) <= 0 or float(rect[3]) <= 0 or bool(node.get("offscreen")):
+                continue
+            if control_type not in {"listitem", "dataitem", "row", "treeitem", "option", "text", "unknown"}:
+                continue
+            runtime = str(node.get("runtime_id") or node_id)
+            if runtime in seen_runtime:
+                continue
+            seen_runtime.add(runtime)
+            cached_matches.append({key: node.get(key) for key in ("control_type", "name", "automation_id", "runtime_id", "rect", "enabled", "offscreen", "focused", "patterns")})
+            if len(cached_matches) >= max(1, int(limit)):
+                break
+        if cached_matches:
+            return cached_matches
+
+        handle = _window_handle(self._window_for(surface))
+        if handle is None:
+            return []
+        result: dict[str, Any] = {}
+
+        def search() -> None:
+            try:
+                import pythoncom
+                from pywinauto.windows import uia_defs
+
+                pythoncom.CoInitialize()
+                try:
+                    uia = uia_defs.IUIA()
+                    dll = uia.UIA_dll
+                    root = uia.iuia.ElementFromHandle(int(handle))
+                    name_id = dll.UIA_NamePropertyId
+                    flags = getattr(dll, "PropertyConditionFlags_MatchSubstring", 1)
+                    condition = uia.iuia.CreatePropertyConditionEx(name_id, str(text), flags)
+                    request = make_uia_element_cache_request(uia_defs)
+                    # Post-action snapshots deliberately skip virtualized rows. Their list
+                    # containers are still in the live-node cache, so ask ItemContainer for the
+                    # matching row directly before paying for another whole-tree query.
+                    cached_nodes = getattr(self, "_last_uia_elements", {}).get(self.canonical_surface(surface)) or {}
+                    for _node_id, (container_element, container_node) in cached_nodes.items():
+                        patterns = container_node.get("patterns") if isinstance(container_node, dict) else None
+                        if not isinstance(patterns, dict) or not isinstance(patterns.get("ItemContainer"), dict):
+                            continue
+                        if str(container_node.get("control_type") or "").casefold() not in {"list", "listview", "datagrid", "table", "tree", "treeview"}:
+                            continue
+                        try:
+                            item_container = uia_defs.get_elem_interface(container_element, "ItemContainer")
+                        except Exception:
+                            item_container = None
+                        if item_container is None:
+                            continue
+                        item = None
+                        try:
+                            item = item_container.FindItemByProperty(None, name_id, str(text))
+                        except Exception:
+                            item = None
+                        if item is not None:
+                            try:
+                                node = shallow_cached_uia_element(item.BuildUpdatedCache(request), uia_defs)
+                                result["matches"] = [node]
+                                return
+                            except Exception:
+                                pass
+                        # FindItemByProperty supports exact names only. A bounded forward scan
+                        # lets `find("worker")` match a virtualized row named `worker.exe`.
+                        start_after = None
+                        for _ in range(128):
+                            if time.monotonic() - started >= timeout_seconds:
+                                break
+                            try:
+                                item = item_container.FindItemByProperty(start_after, name_id, None)
+                                if item is None:
+                                    break
+                                cached_item = item.BuildUpdatedCache(request)
+                                item_name = str(cached_item.GetCachedPropertyValue(name_id) or "")
+                                if str(text).casefold() in item_name.casefold():
+                                    result["matches"] = [shallow_cached_uia_element(cached_item, uia_defs)]
+                                    return
+                                start_after = item
+                            except Exception:
+                                break
+                    matches = root.FindAllBuildCache(dll.TreeScope_Descendants, condition, request)
+                    found = []
+                    for index in range(min(int(matches.Length), max(1, int(limit)))):
+                        try:
+                            element = matches.GetElement(index)
+                            node = shallow_cached_uia_element(element, uia_defs)
+                            node = {key: node.get(key) for key in ("control_type", "name", "automation_id", "runtime_id", "rect", "enabled", "offscreen", "focused", "patterns")}
+                            found.append(node)
+                        except Exception:
+                            continue
+                    if not found:
+                        # ItemContainerPattern is the only route to a named row that is not
+                        # currently realized by a virtualized control. Search only standard
+                        # collection containers and stop at the request's deadline.
+                        type_names = ("UIA_ListControlTypeId", "UIA_TreeControlTypeId", "UIA_DataGridControlTypeId", "UIA_TableControlTypeId")
+                        type_conditions = [
+                            uia.iuia.CreatePropertyCondition(dll.UIA_ControlTypePropertyId, getattr(dll, name))
+                            for name in type_names if getattr(dll, name, None) is not None
+                        ]
+                        for container_condition in type_conditions:
+                            if time.monotonic() - started >= timeout_seconds:
+                                break
+                            containers = root.FindAllBuildCache(dll.TreeScope_Descendants, container_condition, request)
+                            for container_index in range(min(int(containers.Length), 100)):
+                                try:
+                                    container = containers.GetElement(container_index)
+                                    item_container = uia_defs.get_elem_interface(container, "ItemContainer")
+                                    if item_container is None:
+                                        continue
+                                    element = item_container.FindItemByProperty(None, name_id, str(text))
+                                    if element is None:
+                                        continue
+                                    node = shallow_cached_uia_element(element, uia_defs)
+                                    node = {key: node.get(key) for key in ("control_type", "name", "automation_id", "runtime_id", "rect", "enabled", "offscreen", "focused", "patterns")}
+                                    found.append(node)
+                                    break
+                                except Exception:
+                                    continue
+                            if found:
+                                break
+                    result["matches"] = found
+                finally:
+                    pythoncom.CoUninitialize()
+            except Exception as exc:
+                result["error"] = str(exc)
+
+        started = time.monotonic()
+        worker = threading.Thread(target=search, daemon=True)
+        worker.start()
+        worker.join(max(0.05, float(timeout_seconds)))
+        return result.get("matches", []) if not worker.is_alive() else []
 
     def _activation_window_for(self, window: Any) -> Any:
         """Return the user-visible frame projection used to focus a hosted core window."""
@@ -5206,8 +5397,12 @@ class UIAutomationAdapter(DesktopAdapter):
                     iface.Select()
                 else:
                     iface.AddToSelection()
-                time.sleep(0.1)
-                pattern_used = bool(iface.CurrentIsSelected)
+                settle_deadline = time.monotonic() + 0.25
+                while True:
+                    pattern_used = bool(iface.CurrentIsSelected)
+                    if pattern_used or time.monotonic() >= settle_deadline:
+                        break
+                    time.sleep(0.02)
             except Exception:
                 pattern_used = False
             if not pattern_used:
@@ -5288,6 +5483,21 @@ class UIAutomationAdapter(DesktopAdapter):
         Composite scans page downward only, but Explorer sorts folders before files, so a scan
         begun mid-list never sees rows above the current viewport. Scrolling up until the row
         set stops changing costs at most a few hundred milliseconds per extra page."""
+        # A complete, realized listing is already searchable without scrolling. In that case
+        # an unconditional scroll-to-top can spend several seconds proving a position that does
+        # not matter, and the same proof is repeated by the destination lookup below.
+        page = getattr(self, "_last_pages", {}).get(canonical)
+        if page is not None:
+            for collection in getattr(page, "collections", ()):
+                coverage = getattr(collection, "coverage", {}) or {}
+                seen = coverage.get("seen")
+                total = coverage.get("total")
+                if (
+                    coverage.get("complete") is True
+                    and isinstance(seen, int) and isinstance(total, int)
+                    and seen == total and total <= 200
+                ):
+                    return
         for _ in range(8):
             cached = getattr(self, "_last_uia_elements", {}).get(canonical) or {}
             rows_before = sorted(
@@ -5339,6 +5549,12 @@ class UIAutomationAdapter(DesktopAdapter):
                     found.append((node_id, node))
             return found, cached
 
+        rows, cached = scan()
+        for node_id, node in rows:
+            for key in ("name", "semantic_name", "visible_text"):
+                candidate = norm(node.get(key))
+                if candidate and (candidate == q or (qstem and candidate == qstem)):
+                    return node_id, cached
         self._scroll_list_to_top(window, canonical)
         for page_num in range(9):
             rows, cached = scan()
@@ -5389,13 +5605,14 @@ class UIAutomationAdapter(DesktopAdapter):
         if not sel["selected"]:
             raise AdapterError("action_failed", "none of the named files could be selected")
         handle = _window_handle(window)
+        source_path = _explorer_path_for_hwnd(handle) if handle is not None else None
+        destination_path = os.path.join(source_path, destination) if source_path else None
         if handle is None or foreground_window_handle() != handle:
             try:
                 activate_uia_window(window)
             except Exception:
                 pass
         _send_key_sequence(window, "^x" if move else "^c")
-        time.sleep(0.3)
         found = self._find_row_with_paging(window, canonical, destination)
         if found is None:
             raise AdapterError(
@@ -5407,53 +5624,55 @@ class UIAutomationAdapter(DesktopAdapter):
         clicked = _input_click_control(located.control, window)
         if clicked is None:
             raise AdapterError("action_failed", "could not click the destination folder row")
-        time.sleep(0.25)
         _send_key_sequence(window, "{ENTER}")
-        # Navigation into the folder repopulates the listing; wait for the row set to change.
-        deadline = time.monotonic() + 4.0
-        while time.monotonic() < deadline:
-            time.sleep(0.4)
-            try:
-                page = self.snapshot(canonical)
-            except Exception:
-                continue
-            titles = page.title or ""
-            if norm(destination) in norm(titles):
-                break
+        # The Shell location is much cheaper to poll than re-walking a large UIA tree.
+        deadline = time.monotonic() + 2.0
+        if destination_path:
+            while time.monotonic() < deadline and _explorer_path_for_hwnd(handle or 0) != destination_path:
+                time.sleep(0.05)
+            if _explorer_path_for_hwnd(handle or 0) != destination_path:
+                raise AdapterError("action_failed", f"the window did not navigate into '{destination}'")
         else:
-            raise AdapterError("action_failed", f"the window did not navigate into '{destination}'")
-        time.sleep(0.3)
+            while time.monotonic() < deadline:
+                try:
+                    page = self.snapshot(canonical)
+                except Exception:
+                    time.sleep(0.05)
+                    continue
+                if norm(destination) in norm(page.title):
+                    break
+                time.sleep(0.05)
+            else:
+                raise AdapterError("action_failed", f"the window did not navigate into '{destination}'")
         _send_key_sequence(window, "^v")
         # Paste of small files is fast but not synchronous; poll the destination listing for the
         # names so the receipt reports verification rather than hope.
         verified: list[str] = []
-        deadline = time.monotonic() + 6.0
+        deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
-            time.sleep(0.5)
-            try:
-                self.snapshot(canonical)
-            except Exception:
-                continue
-            present: set[str] = set()
-            cached = getattr(self, "_last_uia_elements", {}).get(canonical) or {}
-            for pair in cached.values():
+            if destination_path:
+                verified = [name for name in names if os.path.exists(os.path.join(destination_path, name))]
+                if move:
+                    verified = [name for name in verified if not os.path.exists(os.path.join(source_path or "", name))]
+            else:
                 try:
-                    _, node = pair
+                    self.snapshot(canonical)
                 except Exception:
+                    time.sleep(0.05)
                     continue
-                if str(node.get("control_type", "")).casefold() not in {"listitem", "dataitem"}:
-                    continue
-                for key in ("name", "semantic_name", "visible_text"):
-                    candidate = norm(node.get(key))
-                    if candidate:
-                        present.add(candidate)
-            def present_in_listing(name: str) -> bool:
-                n = norm(name)
-                stem = n.rsplit(".", 1)[0] if "." in n else ""
-                return n in present or (stem and stem in present)
-            verified = [name for name in names if present_in_listing(name)]
+                present = {
+                    norm(node.get(key))
+                    for pair in (getattr(self, "_last_uia_elements", {}).get(canonical) or {}).values()
+                    if isinstance(pair, (list, tuple)) and len(pair) == 2
+                    for node in [pair[1]]
+                    if str(node.get("control_type", "")).casefold() in {"listitem", "dataitem"}
+                    for key in ("name", "semantic_name", "visible_text")
+                    if norm(node.get(key))
+                }
+                verified = [name for name in names if norm(name) in present or ("." in name and norm(name.rsplit(".", 1)[0]) in present)]
             if len(verified) == len(names):
                 break
+            time.sleep(0.05)
         unverified = [name for name in names if name not in verified]
         out = {
             "method": "select, " + ("cut" if move else "copy") + ", navigate, paste",

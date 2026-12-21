@@ -198,6 +198,11 @@ def action_object_schema(operations: list[str]) -> dict[str, Any]:
 
 def adapter_action_schema(operations: list[str], *, uia_grid: bool = False) -> dict[str, Any]:
     schema = action_object_schema(operations)
+    if uia_grid and "click" in operations:
+        # Windows accepts a coordinate click through the existing click shape when the agent
+        # already holds a current screenshot frame; web and AX schemas remain untouched.
+        schema["properties"]["x"] = copy.deepcopy(ACTION_PROPERTIES["x"])
+        schema["properties"]["y"] = copy.deepcopy(ACTION_PROPERTIES["y"])
     if uia_grid and "type" in operations:
         schema["properties"]["row"] = copy.deepcopy(ACTION_PROPERTIES["row"])
         schema["properties"]["column"] = copy.deepcopy(ACTION_PROPERTIES["column"])
