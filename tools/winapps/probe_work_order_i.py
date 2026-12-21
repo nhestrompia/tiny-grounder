@@ -70,7 +70,13 @@ async def main():
                 if envelope.get("kind") == "error": raise RuntimeError(label + ": " + str(envelope.get("error")))
                 return envelope, block
 
-            await call("snapshot", {}, "initial")
+            initial, _ = await call("snapshot", {}, "initial")
+            registry_surface = None
+            if MODE == "regedit":
+                windows = initial.get("data", {}).get("windows", []) if isinstance(initial.get("data"), dict) else []
+                registry_surface = next((item.get("surface") for item in windows if isinstance(item, dict) and "registry editor" in str(item.get("title") or "").casefold()), None)
+                if registry_surface:
+                    await call("snapshot", {"surface": registry_surface}, "registry-editor-controls")
             if MODE == "taskmgr":
                 _snapshot, block = await call("snapshot", {}, "task-manager-controls")
                 details = next((item for item in controls(block) if str(item.get("label", "")).casefold() == "details"), None)
@@ -78,8 +84,10 @@ async def main():
                 await call("snapshot", {"budget": 2400}, "details-state")
                 _found, block = await call("find", {"text": "bench-worker"}, "find-process")
                 target = match_ref(_found, block, "bench-worker")
-                if target is None: raise RuntimeError("bench-worker row not found")
-                await call("act", {"action": {"op": "click", "ref": target["ref"]}}, "select-process-row")
+                if target is not None:
+                    await call("act", {"action": {"op": "click", "ref": target["ref"]}}, "select-process-row")
+                else:
+                    print("FIND_REF_MISSING: bench-worker row was not exposed; continuing only with safe list-area timing")
                 await call("screenshot", {"max_side": 600}, "screenshot")
                 # This point is inside the process-list area, away from the top-right End task control.
                 await call("act", {"action": {"op": "click_at", "x": 300, "y": 160}}, "click-at-process-list")
@@ -105,13 +113,23 @@ async def main():
                 row = match_ref(_found, block, "BenchOrbit")
                 if row: await call("act", {"action": {"op": "read_text", "ref": row["ref"]}}, "read-event-row")
                 collections = snapshot.get("data", {}).get("collections", []) if isinstance(snapshot.get("data"), dict) else []
-                event_collection = next((item.get("handle") for item in collections if isinstance(item, dict) and int(item.get("coverage", {}).get("seen", 0) or 0) > 5), None)
+                event_collection = next((item.get("handle") for item in collections if isinstance(item, dict) and int(item.get("coverage", {}).get("seen", 0) or 0) > 5), None) or "C2"
                 if event_collection: await call("read_rows", {"collection": event_collection, "limit": 3}, "event-read-rows")
             elif MODE == "explorer":
                 await call("act", {"action": {"op": "new_folder", "name": "sortie-out"}}, "create-destination")
                 await call("act", {"action": {"op": "move_files", "names": ["sortie-alpha.txt", "sortie-beta.txt", "sortie-gamma.txt"], "destination": "sortie-out"}}, "move-three-files")
             elif MODE == "regedit":
-                await call("read_rows", {"collection": "Registry Editor · list 1", "limit": 60}, "registry-read-rows")
+                for label in ("HKEY_CURRENT_USER", "Software"):
+                    _found, block = await call("find", {"text": label, **({"surface": registry_surface} if registry_surface else {})}, f"find-{label.casefold().replace(' ', '-')}")
+                    target = match_ref(_found, block, label)
+                    if target is None: raise RuntimeError(label + " registry node has no ref")
+                    await call("act", {"action": {"op": "expand", "ref": target["ref"], "expanded": True, **({"surface": registry_surface} if registry_surface else {})}}, f"expand-{label.casefold().replace(' ', '-')}")
+                snapshot, _ = await call("snapshot", {**({"surface": registry_surface} if registry_surface else {})}, "software-state")
+                collections = snapshot.get("data", {}).get("collections", []) if isinstance(snapshot.get("data"), dict) else []
+                # The final collection is the right-hand value pane; the preceding tree can
+                # contain dozens of registry keys and is not the slow small-value-list case.
+                collection = next((item.get("handle") for item in reversed(collections) if isinstance(item, dict)), "C2")
+                await call("read_rows", {"collection": collection, "limit": 60, **({"surface": registry_surface} if registry_surface else {})}, "registry-read-rows")
             else:
                 raise RuntimeError("unknown probe mode")
 
