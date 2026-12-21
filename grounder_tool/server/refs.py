@@ -711,7 +711,10 @@ def validate_ref(
                         node_matches and _strict_row_identity_match(metadata.get("row"), fresh_metadata.get("row"))
                     )
         if not strict_ok:
-            recovery_data = recovery(stale)
+            if state.adapter == "ax":
+                recovery_data = {"action": "capture a fresh snapshot before continuing", "dispatched": False}
+            else:
+                recovery_data = recovery(stale)
             if short_ref:
                 recovery_data = dict(recovery_data or {})
                 recovery_data["next_call"] = {"tool": "snapshot", "arguments": {"surface": state.id}}
