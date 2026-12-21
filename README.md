@@ -1,12 +1,11 @@
 # tiny-grounder
 
-A fast, low-cost MCP server that lets AI agents use a web browser and, on macOS or Windows, this machine's native apps in
-the same session. It works with Claude Code, Codex, Cursor and any other MCP client, and runs on your machine with no
-extra account, API key or telemetry.
+An MCP server that lets AI agents use a web browser and the native apps on macOS and Windows. It works with Claude Code,
+Codex, Cursor and any other MCP client, and runs locally with no account, API key or telemetry.
 
-Your agent decides what to do, and `tiny-grounder` does it in Chromium: opening pages, clicking, filling in forms and
-reading data. Instead of sending the agent the whole page, it returns a short list of what's there. It can also filter
-tables and collect rows across many pages in a single call.
+Your agent decides what to do; `tiny-grounder` does it: opening pages and apps, clicking, typing and reading data.
+Instead of the whole page or window, the agent gets a short list of what's on screen, so tasks take fewer steps and cost
+less. It can also filter tables and collect rows across many pages in one call.
 
 ## Quick start
 
