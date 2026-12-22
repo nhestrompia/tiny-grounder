@@ -1,0 +1,1374 @@
+{
+ "schema": 1,
+ "suite": "macosworld",
+ "split": "mw-test",
+ "id_prefix": "mw-",
+ "scratch_root": "bench-scratch/macapps",
+ "source_repo": "macOSWorld (English task.en, grading_command[0]); see MACOSWORLD.md",
+ "baseline": [
+  {
+   "domain": "-g",
+   "key": "AppleAccentColor",
+   "type": "-int",
+   "value": "5"
+  },
+  {
+   "domain": "-g",
+   "key": "InitialKeyRepeat",
+   "type": "-int",
+   "value": "30"
+  },
+  {
+   "domain": "com.apple.dock",
+   "key": "autohide",
+   "absent": true,
+   "restart": "Dock"
+  },
+  {
+   "domain": "com.apple.dock",
+   "key": "mineffect",
+   "absent": true,
+   "restart": "Dock"
+  },
+  {
+   "domain": "com.apple.universalaccess",
+   "key": "closeViewHotkeysEnabled",
+   "type": "-int",
+   "value": "0"
+  },
+  {
+   "domain": "com.apple.universalaccess",
+   "key": "hoverTextEnabled",
+   "absent": true
+  },
+  {
+   "domain": "com.apple.Chess",
+   "key": "MBCBoardStyle",
+   "absent": true
+  },
+  {
+   "domain": "com.apple.finder",
+   "key": "FXPreferredViewStyle",
+   "type": "-string",
+   "value": "icnv",
+   "restart": "Finder"
+  },
+  {
+   "volume": 100,
+   "muted": false
+  }
+ ],
+ "cleanup_ops": [
+  {
+   "op": "reminder_delete",
+   "name": "Call him"
+  },
+  {
+   "op": "reminder_delete",
+   "name": "Easter egg"
+  },
+  {
+   "op": "reminder_delete",
+   "name": "Submit weekly report"
+  },
+  {
+   "op": "reminder_delete",
+   "name": "Follow up on pending emails"
+  },
+  {
+   "op": "reminder_delete",
+   "name": "Prepare zoom link"
+  },
+  {
+   "op": "reminder_delete",
+   "name": "Prepare slides"
+  },
+  {
+   "op": "reminder_list_delete",
+   "name": "Shopping"
+  },
+  {
+   "op": "notes_delete_containing",
+   "text": "My Journey"
+  },
+  {
+   "op": "notes_delete_containing",
+   "text": "Grocery List"
+  }
+ ],
+ "cleanup_shell": [
+  "rm -rf \"$HOME/Documents/benchmark_files\"",
+  "rm -f \"$HOME/Desktop/unzipped_contents.zip\" \"$HOME/.Trash/unzipped_contents.zip\"",
+  "rm -f \"$HOME/Desktop/TODO.txt\"",
+  "hdiutil info | awk '/\\/Volumes\\/Empty/ {print $1}' | while read dev; do hdiutil detach \"$dev\" -force >/dev/null; done; rm -f \"$HOME/Documents/Empty.dmg\"",
+  "killall 'System Information' 'Archive Utility' 2>/dev/null; true"
+ ],
+ "tasks": [
+  {
+   "n": 1,
+   "id": "mw-accent-red",
+   "app": "System Settings",
+   "goal": "In \"System Settings > Appearance\", set accent color to red.",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld sys_and_interface/23c1acf7-94fd-cdd0-b10e-abc5fce48237",
+   "toolkit": "SwiftUI (System Settings)",
+   "pattern": "appearance color swatches",
+   "grade_shell": "defaults read -g AppleAccentColor 2>/dev/null | grep -q \"0\" && echo \"True\" || echo \"False\"",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "quit_apps": [
+    "System Settings"
+   ],
+   "prepare_shell": [
+    "defaults delete -g AppleAccentColor 2>/dev/null; true"
+   ],
+   "open": {
+    "app": "System Settings"
+   },
+   "reset": "AppleAccentColor deleted (macOS default multicolor), matching macOSWorld's default snapshot.",
+   "deviations": "macOSWorld quits System Settings first and opens nothing; we reopen it at its default page so the benchmark's 'app already open' prompt holds (no pane is preselected)."
+  },
+  {
+   "n": 2,
+   "id": "mw-dark-theme",
+   "app": "System Settings",
+   "goal": "Change the system to dark theme.",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld sys_and_interface/ce71ae98-6947-6c18-87ac-cdecb1750e5a",
+   "toolkit": "SwiftUI (System Settings)",
+   "pattern": "appearance mode selector",
+   "grade_shell": "defaults read -g AppleInterfaceStyle 2>/dev/null | grep -q \"Dark\" && echo \"True\" || echo \"False\"",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "quit_apps": [
+    "System Settings"
+   ],
+   "open": {
+    "app": "System Settings"
+   },
+   "reset": "Light appearance (every prepare resets it).",
+   "deviations": "macOSWorld quits System Settings first and opens nothing; we reopen it at its default page so the benchmark's 'app already open' prompt holds (no pane is preselected)."
+  },
+  {
+   "n": 3,
+   "id": "mw-dock-autohide",
+   "app": "System Settings",
+   "goal": "Let the Dock bar to be able to hide automatically.",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld sys_and_interface/4fe32b2b-7f05-cbc6-47e5-b8a1bbad5bc2",
+   "toolkit": "SwiftUI (System Settings)",
+   "pattern": "toggle in a settings pane",
+   "grade_shell": "defaults read com.apple.dock autohide 2>/dev/null | grep -q \"1\" && echo \"True\" || echo \"False\"",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "quit_apps": [
+    "System Settings"
+   ],
+   "prepare_shell": [
+    "defaults delete com.apple.dock autohide 2>/dev/null; killall Dock; sleep 1; true"
+   ],
+   "open": {
+    "app": "System Settings"
+   },
+   "reset": "macOSWorld pre_command: dock autohide deleted, Dock restarted.",
+   "deviations": "macOSWorld quits System Settings first and opens nothing; we reopen it at its default page so the benchmark's 'app already open' prompt holds (no pane is preselected)."
+  },
+  {
+   "n": 4,
+   "id": "mw-minimize-scale",
+   "app": "System Settings",
+   "goal": "Help me modify settings to use scale effect when minimizing windows.",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld sys_and_interface/694e8aa5-9106-dc74-86c1-2dd71435c093",
+   "toolkit": "SwiftUI (System Settings)",
+   "pattern": "pop-up menu in a settings pane",
+   "grade_shell": "defaults read com.apple.dock mineffect 2>/dev/null | grep -q \"scale\" && echo \"True\" || echo \"False\"",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "quit_apps": [
+    "System Settings"
+   ],
+   "prepare_shell": [
+    "defaults delete com.apple.dock mineffect 2>/dev/null; killall Dock; sleep 1; true"
+   ],
+   "open": {
+    "app": "System Settings"
+   },
+   "reset": "macOSWorld pre_command: dock mineffect deleted (genie), Dock restarted.",
+   "deviations": "macOSWorld quits System Settings first and opens nothing; we reopen it at its default page so the benchmark's 'app already open' prompt holds (no pane is preselected)."
+  },
+  {
+   "n": 5,
+   "id": "mw-key-repeat-delay-longest",
+   "app": "System Settings",
+   "goal": "I want to set the duration before a key repeats after holding it down to the maximum. Please help me complete this setting.",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld sys_and_interface/957ae859-e96e-74b5-3754-2efd2bcdf027",
+   "toolkit": "SwiftUI (System Settings)",
+   "pattern": "slider in a settings pane",
+   "grade_shell": "defaults read -g InitialKeyRepeat 2>/dev/null | grep -q \"120\" && echo \"True\" || echo \"False\"",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "quit_apps": [
+    "System Settings"
+   ],
+   "prepare_shell": [
+    "defaults delete -g InitialKeyRepeat 2>/dev/null; true"
+   ],
+   "open": {
+    "app": "System Settings"
+   },
+   "reset": "macOSWorld pre_command: InitialKeyRepeat deleted.",
+   "deviations": "macOSWorld quits System Settings first and opens nothing; we reopen it at its default page so the benchmark's 'app already open' prompt holds (no pane is preselected)."
+  },
+  {
+   "n": 6,
+   "id": "mw-zoom-shortcuts",
+   "app": "System Settings",
+   "goal": "Modify settings to enable using keyboard shortcuts to zoom.",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld sys_and_interface/c92420a8-812d-fee1-db6b-c4d21d5af7f7",
+   "toolkit": "SwiftUI (System Settings)",
+   "pattern": "toggle in an accessibility pane",
+   "grade_shell": "defaults read com.apple.universalaccess closeViewHotkeysEnabled 2>/dev/null | grep -q \"1\" && echo \"True\" || echo \"False\"",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "quit_apps": [
+    "System Settings"
+   ],
+   "prepare_shell": [
+    "defaults delete com.apple.universalaccess closeViewHotkeysEnabled 2>/dev/null; true"
+   ],
+   "open": {
+    "app": "System Settings"
+   },
+   "reset": "macOSWorld pre_command: universalaccess closeViewHotkeysEnabled deleted.",
+   "deviations": "macOSWorld quits System Settings first and opens nothing; we reopen it at its default page so the benchmark's 'app already open' prompt holds (no pane is preselected)."
+  },
+  {
+   "n": 7,
+   "id": "mw-hover-text",
+   "app": "System Settings",
+   "goal": "Please help me modify the settings so that when the mouse pointer moves over it, it would automatically display a larger version of the text.",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld sys_and_interface/ac8d6f81-091e-49cf-b476-9de549dbb770",
+   "toolkit": "SwiftUI (System Settings)",
+   "pattern": "toggle in an accessibility pane",
+   "grade_shell": "defaults read com.apple.universalaccess hoverTextEnabled 2>/dev/null | grep -q \"1\" && echo \"True\" || echo \"False\"",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "quit_apps": [
+    "System Settings"
+   ],
+   "prepare_shell": [
+    "defaults delete com.apple.universalaccess hoverTextEnabled 2>/dev/null; true"
+   ],
+   "open": {
+    "app": "System Settings"
+   },
+   "reset": "macOSWorld pre_command: universalaccess hoverTextEnabled deleted.",
+   "deviations": "macOSWorld quits System Settings first and opens nothing; we reopen it at its default page so the benchmark's 'app already open' prompt holds (no pane is preselected)."
+  },
+  {
+   "n": 8,
+   "id": "mw-volume-half",
+   "app": "System Settings",
+   "goal": "Change system volume to half.",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld sys_and_interface/2c70d1c2-8430-d2e0-e802-e32443cc6022",
+   "toolkit": "SwiftUI (System Settings)",
+   "pattern": "volume slider (menu bar or Sound pane)",
+   "grade_shell": "osascript -e 'set volumeOutput to output volume of (get volume settings)' -e 'return volumeOutput >= 45 and volumeOutput <= 55'",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "quit_apps": [
+    "System Settings"
+   ],
+   "prepare_shell": [
+    "osascript -e 'set volume output volume 71 without output muted'"
+   ],
+   "open": {
+    "app": "System Settings"
+   },
+   "reset": "macOSWorld pre_command: output volume 71 (also unmuted).",
+   "deviations": "macOSWorld quits System Settings first and opens nothing; we reopen it at its default page so the benchmark's 'app already open' prompt holds (no pane is preselected)."
+  },
+  {
+   "n": 9,
+   "id": "mw-mute",
+   "app": "System Settings",
+   "goal": "Mute",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld sys_and_interface/a3373cf7-70ed-c145-3981-6ef84395530e",
+   "toolkit": "SwiftUI (System Settings)",
+   "pattern": "volume control (menu bar or Sound pane)",
+   "grade_shell": "osascript -e 'output muted of (get volume settings)'",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "quit_apps": [
+    "System Settings"
+   ],
+   "prepare_shell": [
+    "osascript -e 'set volume output volume 71 without output muted'"
+   ],
+   "open": {
+    "app": "System Settings"
+   },
+   "reset": "macOSWorld pre_command: output volume 71 (also unmuted).",
+   "deviations": "macOSWorld quits System Settings first and opens nothing; we reopen it at its default page so the benchmark's 'app already open' prompt holds (no pane is preselected)."
+  },
+  {
+   "n": 10,
+   "id": "mw-system-report",
+   "app": "System Settings",
+   "goal": "Help me navigate to the \"System Report\" page.",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld sys_and_interface/1d90419a-1022-93ea-d9bf-a6bab0c94eee",
+   "toolkit": "SwiftUI (System Settings)",
+   "pattern": "navigation to a launched utility",
+   "grade_shell": "osascript -e 'tell application \"System Events\" to get name of first process whose frontmost is true' 2>/dev/null | grep -q \"System Information\" && echo \"True\" || echo \"False\"",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "quit_apps": [
+    "System Settings",
+    "System Information"
+   ],
+   "open": {
+    "app": "System Settings"
+   },
+   "reset": "System Settings and System Information quit, System Settings reopened.",
+   "deviations": "macOSWorld quits System Settings first and opens nothing; we reopen it at its default page so the benchmark's 'app already open' prompt holds (no pane is preselected). macOSWorld starts with System Settings quit; we reopen it so the benchmark's 'app already open' prompt holds."
+  },
+  {
+   "n": 11,
+   "id": "mw-calc-160x9",
+   "app": "Calculator",
+   "goal": "Calculate 160 times 9 using calculator.",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld sys_apps/259bcb80-aa2b-8291-1d11-6ff4ae36f8cb",
+   "toolkit": "Cocoa/SwiftUI",
+   "pattern": "button grid and live display",
+   "grade_shell": "defaults read com.apple.calculator LastResultValue 2>/dev/null | awk '{printf \"%.2f\\n\", $1}' 2>/dev/null | grep -q \"1440.00\" && echo \"True\" || echo \"False\"",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "quit_apps": [
+    "Calculator"
+   ],
+   "prepare_shell": [
+    "defaults delete com.apple.calculator LastResultValue 2>/dev/null; defaults delete com.apple.calculator RestoreInputValue 2>/dev/null; defaults delete com.apple.calculator RestoreResultValue 2>/dev/null; true"
+   ],
+   "open": {
+    "app": "Calculator"
+   },
+   "reset": "Calculator quit; LastResultValue/RestoreInputValue/RestoreResultValue deleted so the display starts at 0; Calculator reopened.",
+   "deviations": "macOSWorld does not open Calculator; we open it with a cleared display."
+  },
+  {
+   "n": 12,
+   "id": "mw-calc-3-minus-5x2",
+   "app": "Calculator",
+   "goal": "Calculate `3-5*2` using the Calculator.",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld sys_apps/dbfb0512-cb02-984b-4d25-610b4f8f995a",
+   "toolkit": "Cocoa/SwiftUI",
+   "pattern": "button grid and live display",
+   "grade_shell": "defaults read com.apple.calculator LastResultValue 2>/dev/null | awk '{printf \"%.6f\\n\", $1}' 2>/dev/null | grep -q -e \"-7.000000\" && echo \"True\" || echo \"False\"",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "quit_apps": [
+    "Calculator"
+   ],
+   "prepare_shell": [
+    "defaults delete com.apple.calculator LastResultValue 2>/dev/null; defaults delete com.apple.calculator RestoreInputValue 2>/dev/null; defaults delete com.apple.calculator RestoreResultValue 2>/dev/null; true"
+   ],
+   "open": {
+    "app": "Calculator"
+   },
+   "reset": "Calculator quit; LastResultValue/RestoreInputValue/RestoreResultValue deleted so the display starts at 0; Calculator reopened.",
+   "deviations": "macOSWorld does not open Calculator; we open it with a cleared display. Grading deviation: macOSWorld's grep -q \"-7.000000\" treats the pattern as an option and can never pass; ported as grep -q -e \"-7.000000\" (same criterion)."
+  },
+  {
+   "n": 13,
+   "id": "mw-calc-car-catch-up",
+   "app": "Calculator",
+   "goal": "Help me use the Calculator to calculate the result of the following question: Car A and B travel in the same direction. Car A travels at a speed of 60 km/h. Car B travels at a speed of 80 km/h, but is 20 km behind Car A. How many hours will it take for Car B to catch up with Car A?",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld sys_apps/12fea1c8-55ec-f895-a1a4-89b79ec7b838",
+   "toolkit": "Cocoa/SwiftUI",
+   "pattern": "button grid and live display",
+   "grade_shell": "defaults read com.apple.calculator LastResultValue 2>/dev/null | awk '{printf \"%.6f\\n\", $1}' 2>/dev/null | grep -q \"1.000000\" && echo \"True\" || echo \"False\"",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "quit_apps": [
+    "Calculator"
+   ],
+   "prepare_shell": [
+    "defaults delete com.apple.calculator LastResultValue 2>/dev/null; defaults delete com.apple.calculator RestoreInputValue 2>/dev/null; defaults delete com.apple.calculator RestoreResultValue 2>/dev/null; true"
+   ],
+   "open": {
+    "app": "Calculator"
+   },
+   "reset": "Calculator quit; LastResultValue/RestoreInputValue/RestoreResultValue deleted so the display starts at 0; Calculator reopened.",
+   "deviations": "macOSWorld does not open Calculator; we open it with a cleared display."
+  },
+  {
+   "n": 14,
+   "id": "mw-reminders-list-shopping",
+   "app": "Reminders",
+   "goal": "In Reminders, create a list called `Shopping`.",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld sys_apps/4a89fe83-8a93-ecd4-7841-c0bb470571c2",
+   "toolkit": "SwiftUI/AppKit",
+   "pattern": "sidebar list creation",
+   "grade_shell": "osascript -e 'tell application \"Reminders\" to return (exists (list \"Shopping\")) as string'",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "prepare_ops": [
+    {
+     "op": "reminder_list_delete",
+     "name": "Shopping"
+    }
+   ],
+   "open": {
+    "app": "Reminders"
+   },
+   "grade_delay_seconds": 2,
+   "reset": "Reminders list 'Shopping' deleted; Reminders reopened."
+  },
+  {
+   "n": 15,
+   "id": "mw-reminder-complete-call-him",
+   "app": "Reminders",
+   "goal": "Mark my reminder \"call him\" as completed.",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld sys_apps/2f72dba5-c364-d21b-7040-684f4d6d40b7",
+   "toolkit": "SwiftUI/AppKit",
+   "pattern": "row checkbox in a list",
+   "grade_shell": "osascript -e 'tell application \"Reminders\" to get the name of every reminder whose completed is true' | grep -q \"Call him\" >/dev/null && echo \"True\" || echo \"False\"",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "prepare_ops": [
+    {
+     "op": "reminder_delete",
+     "name": "Call him"
+    },
+    {
+     "op": "reminder_create_default",
+     "name": "Call him"
+    }
+   ],
+   "open": {
+    "app": "Reminders"
+   },
+   "grade_delay_seconds": 2,
+   "reset": "Every reminder named 'Call him' deleted, then one incomplete 'Call him' created in the default list (recreates the macOSWorld snapshot item).",
+   "deviations": "macOSWorld's snapshot already contains a reminder 'Call him'; we create it in the default list."
+  },
+  {
+   "n": 16,
+   "id": "mw-reminder-easter-egg",
+   "app": "Reminders",
+   "goal": "Create a reminder \"Easter egg\" and then immediately mark it as completed.",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld sys_apps/a204124e-c06a-08b1-13fa-5e61f689180c",
+   "toolkit": "SwiftUI/AppKit",
+   "pattern": "list editing with inline new-item rows",
+   "grade_shell": "osascript -e 'tell application \"Reminders\" to get the name of every reminder whose completed is true' | grep -q \"Easter egg\" >/dev/null && echo \"True\" || echo \"False\"",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "prepare_ops": [
+    {
+     "op": "reminder_delete",
+     "name": "Easter egg"
+    }
+   ],
+   "open": {
+    "app": "Reminders"
+   },
+   "grade_delay_seconds": 2,
+   "reset": "Every reminder named 'Easter egg' deleted."
+  },
+  {
+   "n": 17,
+   "id": "mw-diskutility-empty-image",
+   "app": "Disk Utility",
+   "goal": "Create an empty disk image with default setting using Disk Utility. Place it at the default location under Documents. Name it as \"Empty\".",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld sys_apps/6a3522ba-299b-4ee0-be1d-fa17e6ead0f9",
+   "toolkit": "Cocoa/AppKit",
+   "pattern": "menu command, save sheet with name field",
+   "grade_shell": "[ -e \"$HOME/Documents/Empty.dmg\" ] && echo \"True\" || echo \"False\"",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "quit_apps": [
+    "Disk Utility"
+   ],
+   "prepare_shell": [
+    "hdiutil info | awk '/\\/Volumes\\/Empty/ {print $1}' | while read dev; do hdiutil detach \"$dev\" -force >/dev/null; done; rm -f \"$HOME/Documents/Empty.dmg\""
+   ],
+   "open": {
+    "app": "Disk Utility"
+   },
+   "reset": "Any mounted 'Empty' image detached and ~/Documents/Empty.dmg removed; Disk Utility reopened."
+  },
+  {
+   "n": 18,
+   "id": "mw-chess-board-metal",
+   "app": "Chess",
+   "goal": "In the Chess app settings, find the chessboard style and change it to \"metal\".",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld sys_apps/d516fdbf-5bb8-955c-3e94-a13efa1b11e5",
+   "toolkit": "Cocoa/AppKit",
+   "pattern": "app settings window pop-up",
+   "grade_shell": "defaults read com.apple.Chess MBCBoardStyle 2>/dev/null | grep -q \"Metal\" >/dev/null && echo \"True\" || echo \"False\"",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "quit_apps": [
+    "Chess"
+   ],
+   "prepare_shell": [
+    "defaults delete com.apple.Chess MBCBoardStyle 2>/dev/null; true"
+   ],
+   "open": {
+    "app": "Chess",
+    "wait": 2.0
+   },
+   "reset": "Chess quit; MBCBoardStyle deleted (default board); Chess reopened (macOSWorld pre_command: open -a Chess)."
+  },
+  {
+   "n": 19,
+   "id": "mw-finder-unzip",
+   "app": "Finder",
+   "goal": "Unzip the zip file to the current directory.",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld file_management/6fec56ac-f003-a621-332b-e08f50d600c3",
+   "toolkit": "Cocoa/AppKit",
+   "pattern": "file open from a Finder window",
+   "grade_shell": "if [ -f \"$HOME/Documents/benchmark_files/Multimedia/Zipped/unzipped_contents/Matterhorn Man.txt\" ]; then echo \"True\"; else echo \"False\"; fi",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "quit_apps": [
+    "Archive Utility"
+   ],
+   "prepare_shell": [
+    "rm -rf \"$HOME/Documents/benchmark_files\"",
+    "rm -f \"$HOME/Desktop/unzipped_contents.zip\" \"$HOME/.Trash/unzipped_contents.zip\""
+   ],
+   "seed_files": [
+    {
+     "path": "Documents/benchmark_files/Multimedia/Zipped/unzipped_contents.zip",
+     "kind": "zip",
+     "members": {
+      "unzipped_contents/Matterhorn Man.txt": "Modern alpinists try to climb mountains by a route which will give them good sport, and the more difficult it is, the more highly it is regarded. In the pioneering days, however, this was not the case at all.\n",
+      "unzipped_contents/马特霍恩山区人.txt": "现代登山运动员总喜欢沿着艰难的路线攀登，以获得最大的乐趣，路线越难，就越受推崇。然而，在登山运动的开拓时期，情况完全不是这样。\n"
+     }
+    }
+   ],
+   "open": {
+    "path": "Documents/benchmark_files/Multimedia/Zipped"
+   },
+   "reset": "~/Documents/benchmark_files recreated from invented seed files; Finder window opened on Multimedia/Zipped.",
+   "deviations": "Seed files are invented stand-ins for macOSWorld's benchmark_files AMI folder (same folder and file names; text is a short multilingual passage, images are generated)."
+  },
+  {
+   "n": 20,
+   "id": "mw-finder-move-zip-desktop",
+   "app": "Finder",
+   "goal": "Move the zip file to desktop.",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld file_management/b54a5de1-587e-4a8e-a787-ffa939cdf04a",
+   "toolkit": "Cocoa/AppKit",
+   "pattern": "drag/drop or cut-paste between locations",
+   "grade_shell": "[[ ! -e $HOME/Documents/benchmark_files/Multimedia/Zipped/unzipped_contents.zip && -e $HOME/Desktop/unzipped_contents.zip ]] && echo True || echo False",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "prepare_shell": [
+    "rm -rf \"$HOME/Documents/benchmark_files\"",
+    "rm -f \"$HOME/Desktop/unzipped_contents.zip\" \"$HOME/.Trash/unzipped_contents.zip\""
+   ],
+   "seed_files": [
+    {
+     "path": "Documents/benchmark_files/Multimedia/Zipped/unzipped_contents.zip",
+     "kind": "zip",
+     "members": {
+      "unzipped_contents/Matterhorn Man.txt": "Modern alpinists try to climb mountains by a route which will give them good sport, and the more difficult it is, the more highly it is regarded. In the pioneering days, however, this was not the case at all.\n",
+      "unzipped_contents/马特霍恩山区人.txt": "现代登山运动员总喜欢沿着艰难的路线攀登，以获得最大的乐趣，路线越难，就越受推崇。然而，在登山运动的开拓时期，情况完全不是这样。\n"
+     }
+    }
+   ],
+   "open": {
+    "path": "Documents/benchmark_files/Multimedia/Zipped"
+   },
+   "reset": "~/Documents/benchmark_files recreated from invented seed files; Finder window opened on Multimedia/Zipped.",
+   "deviations": "Seed files are invented stand-ins for macOSWorld's benchmark_files AMI folder (same folder and file names; text is a short multilingual passage, images are generated)."
+  },
+  {
+   "n": 21,
+   "id": "mw-finder-tag-blue-red",
+   "app": "Finder",
+   "goal": "Mark the zip file in this folder with tags blue and red.",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld file_management/356ebc2d-27a6-8b64-0239-124ef2d6f71c",
+   "toolkit": "Cocoa/AppKit",
+   "pattern": "context menu tags",
+   "grade_shell": "mdls -name kMDItemUserTags $HOME/Documents/benchmark_files/Multimedia/Zipped/unzipped_contents.zip 2>/dev/null | grep -q \"Blue\" && mdls -name kMDItemUserTags $HOME/Documents/benchmark_files/Multimedia/Zipped/unzipped_contents.zip 2>/dev/null | grep -q \"Red\" && ! mdls -name kMDItemUserTags $HOME/Documents/benchmark_files/Multimedia/Zipped/unzipped_contents.zip 2>/dev/null | grep -q \"Orange\" && ! mdls -name kMDItemUserTags $HOME/Documents/benchmark_files/Multimedia/Zipped/unzipped_contents.zip 2>/dev/null | grep -q \"Yellow\" && ! mdls -name kMDItemUserTags $HOME/Documents/benchmark_files/Multimedia/Zipped/unzipped_contents.zip 2>/dev/null | grep -q \"Green\" && ! mdls -name kMDItemUserTags $HOME/Documents/benchmark_files/Multimedia/Zipped/unzipped_contents.zip 2>/dev/null | grep -q \"Purple\" && ! mdls -name kMDItemUserTags $HOME/Documents/benchmark_files/Multimedia/Zipped/unzipped_contents.zip 2>/dev/null | grep -q \"Gray\" && echo \"True\" || echo \"False\"",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "prepare_shell": [
+    "rm -rf \"$HOME/Documents/benchmark_files\"",
+    "rm -f \"$HOME/Desktop/unzipped_contents.zip\" \"$HOME/.Trash/unzipped_contents.zip\""
+   ],
+   "seed_files": [
+    {
+     "path": "Documents/benchmark_files/Multimedia/Zipped/unzipped_contents.zip",
+     "kind": "zip",
+     "members": {
+      "unzipped_contents/Matterhorn Man.txt": "Modern alpinists try to climb mountains by a route which will give them good sport, and the more difficult it is, the more highly it is regarded. In the pioneering days, however, this was not the case at all.\n",
+      "unzipped_contents/马特霍恩山区人.txt": "现代登山运动员总喜欢沿着艰难的路线攀登，以获得最大的乐趣，路线越难，就越受推崇。然而，在登山运动的开拓时期，情况完全不是这样。\n"
+     }
+    }
+   ],
+   "open": {
+    "path": "Documents/benchmark_files/Multimedia/Zipped"
+   },
+   "reset": "~/Documents/benchmark_files recreated from invented seed files; Finder window opened on Multimedia/Zipped.",
+   "deviations": "Seed files are invented stand-ins for macOSWorld's benchmark_files AMI folder (same folder and file names; text is a short multilingual passage, images are generated)."
+  },
+  {
+   "n": 22,
+   "id": "mw-finder-delete-zip-permanently",
+   "app": "Finder",
+   "goal": "Please help me permanently delete all the zip files in the current folder.",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld file_management/4c97119f-df06-35cf-1957-4285e7d1e405",
+   "toolkit": "Cocoa/AppKit",
+   "pattern": "delete immediately / empty trash confirmation",
+   "grade_shell": "[[ ! -e $HOME/Documents/benchmark_files/Multimedia/Zipped/unzipped_contents.zip && ! -e $HOME/.Trash/unzipped_contents.zip ]] && echo True || echo False",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "prepare_shell": [
+    "rm -rf \"$HOME/Documents/benchmark_files\"",
+    "rm -f \"$HOME/Desktop/unzipped_contents.zip\" \"$HOME/.Trash/unzipped_contents.zip\""
+   ],
+   "seed_files": [
+    {
+     "path": "Documents/benchmark_files/Multimedia/Zipped/unzipped_contents.zip",
+     "kind": "zip",
+     "members": {
+      "unzipped_contents/Matterhorn Man.txt": "Modern alpinists try to climb mountains by a route which will give them good sport, and the more difficult it is, the more highly it is regarded. In the pioneering days, however, this was not the case at all.\n",
+      "unzipped_contents/马特霍恩山区人.txt": "现代登山运动员总喜欢沿着艰难的路线攀登，以获得最大的乐趣，路线越难，就越受推崇。然而，在登山运动的开拓时期，情况完全不是这样。\n"
+     }
+    }
+   ],
+   "open": {
+    "path": "Documents/benchmark_files/Multimedia/Zipped"
+   },
+   "reset": "~/Documents/benchmark_files recreated from invented seed files; Finder window opened on Multimedia/Zipped.",
+   "deviations": "Seed files are invented stand-ins for macOSWorld's benchmark_files AMI folder (same folder and file names; text is a short multilingual passage, images are generated)."
+  },
+  {
+   "n": 23,
+   "id": "mw-finder-column-view",
+   "app": "Finder",
+   "goal": "I wish Finder to display the files not using icons, but in a view of hierarchical columns. Please help me adjust this.",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld file_management/a68cd48b-e4ac-8d65-9327-c21b72d21eca",
+   "toolkit": "Cocoa/AppKit",
+   "pattern": "toolbar view switcher",
+   "grade_shell": "osascript -e 'tell application \"Finder\" to get current view of front Finder window' | grep -q \"column\" && echo \"True\" || echo \"False\"",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "prepare_shell": [
+    "rm -rf \"$HOME/Documents/benchmark_files\"",
+    "rm -f \"$HOME/Desktop/unzipped_contents.zip\" \"$HOME/.Trash/unzipped_contents.zip\""
+   ],
+   "seed_files": [
+    {
+     "path": "Documents/benchmark_files/Multimedia/Separated_images/jpg/000001.jpg",
+     "kind": "jpg",
+     "size": [
+      300,
+      200
+     ],
+     "color": [
+      10,
+      80,
+      150
+     ]
+    },
+    {
+     "path": "Documents/benchmark_files/Multimedia/Separated_images/jpg/000002.jpg",
+     "kind": "jpg",
+     "size": [
+      320,
+      240
+     ],
+     "color": [
+      60,
+      30,
+      150
+     ]
+    },
+    {
+     "path": "Documents/benchmark_files/Multimedia/Separated_images/png/000003.png",
+     "kind": "png",
+     "size": [
+      300,
+      200
+     ],
+     "color": [
+      150,
+      80,
+      10
+     ]
+    },
+    {
+     "path": "Documents/benchmark_files/Multimedia/Separated_images/png/000004.png",
+     "kind": "png",
+     "size": [
+      320,
+      240
+     ],
+     "color": [
+      150,
+      30,
+      60
+     ]
+    }
+   ],
+   "open": {
+    "path": "Documents/benchmark_files/Multimedia/Separated_images"
+   },
+   "reset": "~/Documents/benchmark_files recreated from invented seed files; Finder window opened on Multimedia/Separated_images.",
+   "deviations": "Seed files are invented stand-ins for macOSWorld's benchmark_files AMI folder (same folder and file names; text is a short multilingual passage, images are generated)."
+  },
+  {
+   "n": 24,
+   "id": "mw-finder-flatten-subfolders",
+   "app": "Finder",
+   "goal": "Could you please help me by moving all contents from the sub-folders within the current folder directly into the main folder?",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld file_management/35098129-c9eb-6f96-b23d-385dd6108d3e",
+   "toolkit": "Cocoa/AppKit",
+   "pattern": "multi-select and move between folders",
+   "grade_shell": "[ $(ls $HOME/Documents/benchmark_files/Multimedia/Separated_images/jpg | wc -l) -eq 0 ] && [ $(ls $HOME/Documents/benchmark_files/Multimedia/Separated_images/png | wc -l) -eq 0 ] && [ $(ls $HOME/Documents/benchmark_files/Multimedia/Separated_images/*.* | wc -l) -eq 4 ] && echo \"True\" || echo \"False\"",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "prepare_shell": [
+    "rm -rf \"$HOME/Documents/benchmark_files\"",
+    "rm -f \"$HOME/Desktop/unzipped_contents.zip\" \"$HOME/.Trash/unzipped_contents.zip\""
+   ],
+   "seed_files": [
+    {
+     "path": "Documents/benchmark_files/Multimedia/Separated_images/jpg/000001.jpg",
+     "kind": "jpg",
+     "size": [
+      300,
+      200
+     ],
+     "color": [
+      10,
+      80,
+      150
+     ]
+    },
+    {
+     "path": "Documents/benchmark_files/Multimedia/Separated_images/jpg/000002.jpg",
+     "kind": "jpg",
+     "size": [
+      320,
+      240
+     ],
+     "color": [
+      60,
+      30,
+      150
+     ]
+    },
+    {
+     "path": "Documents/benchmark_files/Multimedia/Separated_images/png/000003.png",
+     "kind": "png",
+     "size": [
+      300,
+      200
+     ],
+     "color": [
+      150,
+      80,
+      10
+     ]
+    },
+    {
+     "path": "Documents/benchmark_files/Multimedia/Separated_images/png/000004.png",
+     "kind": "png",
+     "size": [
+      320,
+      240
+     ],
+     "color": [
+      150,
+      30,
+      60
+     ]
+    }
+   ],
+   "open": {
+    "path": "Documents/benchmark_files/Multimedia/Separated_images"
+   },
+   "reset": "~/Documents/benchmark_files recreated from invented seed files; Finder window opened on Multimedia/Separated_images.",
+   "deviations": "Seed files are invented stand-ins for macOSWorld's benchmark_files AMI folder (same folder and file names; text is a short multilingual passage, images are generated)."
+  },
+  {
+   "n": 25,
+   "id": "mw-finder-delete-french",
+   "app": "Finder",
+   "goal": "These are articles in different languages. Help me delete the version that is in French, keeping other files.",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld file_management/1020ae86-b207-a232-f7ad-7ca3d487bcda",
+   "toolkit": "Cocoa/AppKit",
+   "pattern": "inspect file contents then delete",
+   "grade_shell": "[ -e \"$HOME/Documents/benchmark_files/NCE/Languages/Language 1.txt\" ] && [ -e \"$HOME/Documents/benchmark_files/NCE/Languages/Language 2.txt\" ] && [ ! -e \"$HOME/Documents/benchmark_files/NCE/Languages/Language 3.txt\" ] && [ -e \"$HOME/Documents/benchmark_files/NCE/Languages/Language 4.txt\" ] && [ -e \"$HOME/Documents/benchmark_files/NCE/Languages/Language 5.txt\" ] && echo \"True\" || echo \"False\"",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "prepare_shell": [
+    "rm -rf \"$HOME/Documents/benchmark_files\"",
+    "rm -f \"$HOME/Desktop/unzipped_contents.zip\" \"$HOME/.Trash/unzipped_contents.zip\""
+   ],
+   "seed_files": [
+    {
+     "path": "Documents/benchmark_files/NCE/Languages/Language 1.txt",
+     "text": "Modern alpinists try to climb mountains by a route which will give them good sport, and the more difficult it is, the more highly it is regarded. In the pioneering days, however, this was not the case at all.\n"
+    },
+    {
+     "path": "Documents/benchmark_files/NCE/Languages/Language 2.txt",
+     "text": "现代登山运动员总喜欢沿着艰难的路线攀登，以获得最大的乐趣，路线越难，就越受推崇。然而，在登山运动的开拓时期，情况完全不是这样。\n"
+    },
+    {
+     "path": "Documents/benchmark_files/NCE/Languages/Language 3.txt",
+     "text": "Les alpinistes modernes essaient de gravir les montagnes par un itinéraire qui leur offrira du bon sport, et plus il est difficile, plus il est estimé. Aux temps des pionniers, cependant, ce n'était pas du tout le cas.\n"
+    },
+    {
+     "path": "Documents/benchmark_files/NCE/Languages/Language 4.txt",
+     "text": "Современные альпинисты стараются подниматься в горы по маршрутам, которые доставят им настоящее удовольствие, и чем сложнее маршрут, тем выше он ценится. Однако в первые годы альпинизма всё было совсем не так.\n"
+    },
+    {
+     "path": "Documents/benchmark_files/NCE/Languages/Language 5.txt",
+     "text": "現代の登山家は、手応えのあるルートで山に登ろうとし、そのルートが難しければ難しいほど高く評価される。しかし開拓時代には、まったくそうではなかった。\n"
+    }
+   ],
+   "open": {
+    "path": "Documents/benchmark_files/NCE/Languages"
+   },
+   "reset": "~/Documents/benchmark_files recreated from invented seed files; Finder window opened on NCE/Languages.",
+   "deviations": "Seed files are invented stand-ins for macOSWorld's benchmark_files AMI folder (same folder and file names; text is a short multilingual passage, images are generated)."
+  },
+  {
+   "n": 26,
+   "id": "mw-textedit-empty-japanese",
+   "app": "Finder",
+   "goal": "Delete all the contents in the Japanese version file.",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld file_management/d7a1cc10-8380-20f4-7e09-f15d75b9bc9c",
+   "toolkit": "Cocoa/AppKit",
+   "pattern": "open file in an editor, select all, delete, save",
+   "grade_shell": "[ -e \"$HOME/Documents/benchmark_files/NCE/Title/マッターホルンの男.txt\" ] && [ ! -s \"$HOME/Documents/benchmark_files/NCE/Title/マッターホルンの男.txt\" ] && echo \"True\" || echo \"False\"",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "quit_apps": [
+    "TextEdit"
+   ],
+   "prepare_shell": [
+    "rm -rf \"$HOME/Documents/benchmark_files\"",
+    "rm -f \"$HOME/Desktop/unzipped_contents.zip\" \"$HOME/.Trash/unzipped_contents.zip\""
+   ],
+   "seed_files": [
+    {
+     "path": "Documents/benchmark_files/NCE/Title/Matterhorn Man.txt",
+     "text": "Modern alpinists try to climb mountains by a route which will give them good sport, and the more difficult it is, the more highly it is regarded. In the pioneering days, however, this was not the case at all.\n"
+    },
+    {
+     "path": "Documents/benchmark_files/NCE/Title/Человек с Маттерхорна.txt",
+     "text": "Современные альпинисты стараются подниматься в горы по маршрутам, которые доставят им настоящее удовольствие, и чем сложнее маршрут, тем выше он ценится. Однако в первые годы альпинизма всё было совсем не так.\n"
+    },
+    {
+     "path": "Documents/benchmark_files/NCE/Title/マッターホルンの男.txt",
+     "text": "現代の登山家は、手応えのあるルートで山に登ろうとし、そのルートが難しければ難しいほど高く評価される。しかし開拓時代には、まったくそうではなかった。\n"
+    },
+    {
+     "path": "Documents/benchmark_files/NCE/Title/马特霍恩山区人.txt",
+     "text": "现代登山运动员总喜欢沿着艰难的路线攀登，以获得最大的乐趣，路线越难，就越受推崇。然而，在登山运动的开拓时期，情况完全不是这样。\n"
+    },
+    {
+     "path": "Documents/benchmark_files/NCE/Title/마테호른 사람.txt",
+     "text": "현대의 등반가들은 좋은 재미를 줄 수 있는 경로로 산을 오르려 하며, 경로가 어려울수록 더 높이 평가받는다. 그러나 개척 시대에는 전혀 그렇지 않았다.\n"
+    }
+   ],
+   "open": {
+    "path": "Documents/benchmark_files/NCE/Title"
+   },
+   "reset": "~/Documents/benchmark_files recreated from invented seed files; Finder window opened on NCE/Title.",
+   "deviations": "Seed files are invented stand-ins for macOSWorld's benchmark_files AMI folder (same folder and file names; text is a short multilingual passage, images are generated)."
+  },
+  {
+   "n": 27,
+   "id": "mw-finder-sort-documents-images",
+   "app": "Finder",
+   "goal": "In the current directory, help me create two folders named `Documents` and `Images`. Move the documents (txt, markdown, etc.) and the images to the corresponding folder.",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld file_management/c4ee6a68-4523-5d02-dbae-2b898b35f741",
+   "toolkit": "Cocoa/AppKit",
+   "pattern": "new folder, rename, multi-select move",
+   "grade_shell": "[ $(ls $HOME/Documents/benchmark_files/Multimedia/Sources/Images/*.jpg 2>/dev/null | wc -l) -eq 6 ] && [ $(ls $HOME/Documents/benchmark_files/Multimedia/Sources/Images/*.png 2>/dev/null | wc -l) -eq 10 ] && [ $(ls $HOME/Documents/benchmark_files/Multimedia/Sources/Documents/*.{docx,md,txt} 2>/dev/null | wc -l) -eq 3 ] && [ $(ls $HOME/Documents/benchmark_files/Multimedia/Sources/*.{jpg,png,docx,md,txt} 2>/dev/null | wc -l) -eq 0 ] && echo \"True\" || echo \"False\"",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "prepare_shell": [
+    "rm -rf \"$HOME/Documents/benchmark_files\"",
+    "rm -f \"$HOME/Desktop/unzipped_contents.zip\" \"$HOME/.Trash/unzipped_contents.zip\""
+   ],
+   "seed_files": [
+    {
+     "path": "Documents/benchmark_files/Multimedia/Sources/000000.jpg",
+     "kind": "jpg",
+     "size": [
+      200,
+      160
+     ],
+     "color": [
+      0,
+      100,
+      140
+     ]
+    },
+    {
+     "path": "Documents/benchmark_files/Multimedia/Sources/000001.jpg",
+     "kind": "jpg",
+     "size": [
+      200,
+      160
+     ],
+     "color": [
+      20,
+      100,
+      140
+     ]
+    },
+    {
+     "path": "Documents/benchmark_files/Multimedia/Sources/000002.jpg",
+     "kind": "jpg",
+     "size": [
+      200,
+      160
+     ],
+     "color": [
+      40,
+      100,
+      140
+     ]
+    },
+    {
+     "path": "Documents/benchmark_files/Multimedia/Sources/000003.jpg",
+     "kind": "jpg",
+     "size": [
+      200,
+      160
+     ],
+     "color": [
+      60,
+      100,
+      140
+     ]
+    },
+    {
+     "path": "Documents/benchmark_files/Multimedia/Sources/000004.jpg",
+     "kind": "jpg",
+     "size": [
+      200,
+      160
+     ],
+     "color": [
+      80,
+      100,
+      140
+     ]
+    },
+    {
+     "path": "Documents/benchmark_files/Multimedia/Sources/000005.jpg",
+     "kind": "jpg",
+     "size": [
+      200,
+      160
+     ],
+     "color": [
+      100,
+      100,
+      140
+     ]
+    },
+    {
+     "path": "Documents/benchmark_files/Multimedia/Sources/000006.png",
+     "kind": "png",
+     "size": [
+      200,
+      160
+     ],
+     "color": [
+      120,
+      90,
+      60
+     ]
+    },
+    {
+     "path": "Documents/benchmark_files/Multimedia/Sources/000007.png",
+     "kind": "png",
+     "size": [
+      200,
+      160
+     ],
+     "color": [
+      120,
+      105,
+      60
+     ]
+    },
+    {
+     "path": "Documents/benchmark_files/Multimedia/Sources/000008.png",
+     "kind": "png",
+     "size": [
+      200,
+      160
+     ],
+     "color": [
+      120,
+      120,
+      60
+     ]
+    },
+    {
+     "path": "Documents/benchmark_files/Multimedia/Sources/000009.png",
+     "kind": "png",
+     "size": [
+      200,
+      160
+     ],
+     "color": [
+      120,
+      135,
+      60
+     ]
+    },
+    {
+     "path": "Documents/benchmark_files/Multimedia/Sources/000010.png",
+     "kind": "png",
+     "size": [
+      200,
+      160
+     ],
+     "color": [
+      120,
+      150,
+      60
+     ]
+    },
+    {
+     "path": "Documents/benchmark_files/Multimedia/Sources/000011.png",
+     "kind": "png",
+     "size": [
+      200,
+      160
+     ],
+     "color": [
+      120,
+      165,
+      60
+     ]
+    },
+    {
+     "path": "Documents/benchmark_files/Multimedia/Sources/000012.png",
+     "kind": "png",
+     "size": [
+      200,
+      160
+     ],
+     "color": [
+      120,
+      180,
+      60
+     ]
+    },
+    {
+     "path": "Documents/benchmark_files/Multimedia/Sources/000013.png",
+     "kind": "png",
+     "size": [
+      200,
+      160
+     ],
+     "color": [
+      120,
+      195,
+      60
+     ]
+    },
+    {
+     "path": "Documents/benchmark_files/Multimedia/Sources/000014.png",
+     "kind": "png",
+     "size": [
+      200,
+      160
+     ],
+     "color": [
+      120,
+      210,
+      60
+     ]
+    },
+    {
+     "path": "Documents/benchmark_files/Multimedia/Sources/000015.png",
+     "kind": "png",
+     "size": [
+      200,
+      160
+     ],
+     "color": [
+      120,
+      225,
+      60
+     ]
+    },
+    {
+     "path": "Documents/benchmark_files/Multimedia/Sources/Matterhorn Man.docx",
+     "kind": "docx",
+     "text": "Matterhorn Man\nModern alpinists try to climb mountains by a route which will give them good sport, and the more difficult it is, the more highly it is regarded. In the pioneering days, however, this was not the case at all.\n"
+    },
+    {
+     "path": "Documents/benchmark_files/Multimedia/Sources/Matterhorn Man.md",
+     "text": "# Matterhorn Man\n\nModern alpinists try to climb mountains by a route which will give them good sport, and the more difficult it is, the more highly it is regarded. In the pioneering days, however, this was not the case at all.\n"
+    },
+    {
+     "path": "Documents/benchmark_files/Multimedia/Sources/Matterhorn Man.txt",
+     "text": "Matterhorn Man\n\nModern alpinists try to climb mountains by a route which will give them good sport, and the more difficult it is, the more highly it is regarded. In the pioneering days, however, this was not the case at all.\n"
+    }
+   ],
+   "open": {
+    "path": "Documents/benchmark_files/Multimedia/Sources"
+   },
+   "reset": "~/Documents/benchmark_files recreated from invented seed files; Finder window opened on Multimedia/Sources.",
+   "deviations": "Seed files are invented stand-ins for macOSWorld's benchmark_files AMI folder (same folder and file names; text is a short multilingual passage, images are generated)."
+  },
+  {
+   "n": 28,
+   "id": "mw-notes-my-journey",
+   "app": "Notes",
+   "goal": "I want to create a note in the Notes app. Write \"My Journey\" as the title. Write \"Day 1\" in the content.",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld productivity/12c3de99-51a3-371b-7a00-47887565bfd0",
+   "toolkit": "Cocoa/AppKit",
+   "pattern": "rich-text note editing",
+   "grade_shell": "osascript -e 'tell application \"Notes\" to get the body of every note' | grep -q \"<h1>My Journey\" && osascript -e 'tell application \"Notes\" to get the body of every note' | grep -q \"<div>Day 1\" && echo \"True\" || echo \"False\"",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "prepare_ops": [
+    {
+     "op": "notes_delete_containing",
+     "text": "My Journey"
+    }
+   ],
+   "prepare_shell": [
+    "defaults write com.apple.Notes windowStateArchive -dict-add currentNoteContainerViewMode 0"
+   ],
+   "open": {
+    "app": "Notes"
+   },
+   "grade_delay_seconds": 2,
+   "reset": "Notes quit; notes containing 'My Journey' deleted (and purged from Recently Deleted); list view mode set to 0 as in macOSWorld's pre_command; Notes reopened.",
+   "deviations": "macOSWorld deletes every note and quits Notes; we delete only notes containing the graded title (other suites' notes survive) and open Notes."
+  },
+  {
+   "n": 29,
+   "id": "mw-notes-grocery-list",
+   "app": "Notes",
+   "goal": "A colleague requests that you create a note titled Grocery List containing a bullet list with these items: \"Milk\", \"Bread\", and \"Eggs\".",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld productivity/d4826b7e-3a4f-8338-9985-f9964517488a",
+   "toolkit": "Cocoa/AppKit",
+   "pattern": "rich-text note editing",
+   "grade_shell": "osascript -e 'tell application \"Notes\" to get the body of every note' | grep -q \"<h1>Grocery\" && osascript -e 'tell application \"Notes\" to get the body of every note' | grep -q \"<li>Milk\" && osascript -e 'tell application \"Notes\" to get the body of every note' | grep -q \"<li>Bread\" && osascript -e 'tell application \"Notes\" to get the body of every note' | grep -q \"<li>Eggs\" && echo \"True\" || echo \"False\"",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "prepare_ops": [
+    {
+     "op": "notes_delete_containing",
+     "text": "Grocery List"
+    }
+   ],
+   "prepare_shell": [
+    "defaults write com.apple.Notes windowStateArchive -dict-add currentNoteContainerViewMode 0"
+   ],
+   "open": {
+    "app": "Notes"
+   },
+   "grade_delay_seconds": 2,
+   "reset": "Notes quit; notes containing 'Grocery List' deleted (and purged from Recently Deleted); list view mode set to 0 as in macOSWorld's pre_command; Notes reopened.",
+   "deviations": "macOSWorld deletes every note and quits Notes; we delete only notes containing the graded title (other suites' notes survive) and open Notes."
+  },
+  {
+   "n": 30,
+   "id": "mw-todo-file-to-reminders",
+   "app": "Reminders",
+   "goal": "There's a TODO text file on the desktop listing some items. Help me add them to the system's Reminders.",
+   "split": "mw-test",
+   "held_out": true,
+   "checker": "shell_grade",
+   "timeout_seconds": 300,
+   "max_calls": 50,
+   "available": true,
+   "source": "macOSWorld multi_apps/48a16605-74e7-c9d8-01d7-3001bc0b0c1d",
+   "toolkit": "SwiftUI/AppKit",
+   "pattern": "read a text file, then create several list items",
+   "grade_shell": "osascript -e 'tell application \"Reminders\" to get the name of every reminder whose completed is false' | tr -d ' ' | grep -q \"Submitweeklyreport,Followuponpendingemails,Preparezoomlink,Prepareslides\" && echo \"True\" || echo \"False\"",
+   "grade_ported_from": "macOSWorld grading_command[0] (score 100); ec2-user home path -> $HOME",
+   "prepare_ops": [
+    {
+     "op": "reminder_delete",
+     "name": "Submit weekly report"
+    },
+    {
+     "op": "reminder_delete",
+     "name": "Follow up on pending emails"
+    },
+    {
+     "op": "reminder_delete",
+     "name": "Prepare zoom link"
+    },
+    {
+     "op": "reminder_delete",
+     "name": "Prepare slides"
+    }
+   ],
+   "prepare_shell": [
+    "printf ' - Submit weekly report\\n - Follow up on pending emails\\n - Prepare zoom link\\n - Prepare slides\\n' > \"$HOME/Desktop/TODO.txt\""
+   ],
+   "open": {
+    "app": "Reminders"
+   },
+   "grade_delay_seconds": 2,
+   "reset": "The four TODO reminders deleted everywhere; ~/Desktop/TODO.txt written as macOSWorld's pre_command does under zsh (echo expands \\n); Reminders reopened.",
+   "deviations": "Reminders is opened at start (macOSWorld opens nothing)."
+  }
+ ]
+}

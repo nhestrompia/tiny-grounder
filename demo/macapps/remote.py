@@ -27,6 +27,8 @@ import zlib
 
 HOME = Path.home()
 TASKS_PATH = Path(__file__).with_name("tasks.json")
+# Optional second task file: standard macOSWorld tasks ported onto the generic shell_grade checker.
+MW_TASKS_PATH = Path(__file__).with_name("macosworld.json")
 AXDUMP = HOME / "tg/grounder/extract/macos/.build/release/axdump"
 
 
@@ -34,8 +36,18 @@ def load() -> dict:
     return json.loads(TASKS_PATH.read_text(encoding="utf-8"))
 
 
+def load_mw() -> dict:
+    if not MW_TASKS_PATH.exists():
+        return {"tasks": []}
+    return json.loads(MW_TASKS_PATH.read_text(encoding="utf-8"))
+
+
+def all_task_specs() -> list[dict]:
+    return list(load()["tasks"]) + list(load_mw().get("tasks", []))
+
+
 def task_spec(task_id: str) -> dict:
-    for task in load()["tasks"]:
+    for task in all_task_specs():
         if task["id"] == task_id:
             return task
     raise KeyError(f"unknown task {task_id!r}")
@@ -172,10 +184,11 @@ def finder_close_all_windows() -> None:
 def quit_benchmark_apps() -> None:
     """Close every app used by any task so one attempt cannot inherit another attempt's windows."""
     apps = set()
-    for task in load()["tasks"]:
+    for task in all_task_specs():
         if task.get("available", True):
             apps.add(task_app_name(str(task.get("app", ""))))
             apps.update(task_app_name(str(name)) for name in task.get("apps", []))
+            apps.update(task_app_name(str(name)) for name in task.get("quit_apps", []))
     for app in sorted(apps):
         if app:
             quit_app(app)
@@ -2205,8 +2218,14 @@ def prepare(task: dict) -> None:
     quit_benchmark_apps()
     clear_task_window_restoration_state(task)
     reset_light_appearance()
+    # Settings touched by the macOSWorld port go back to the VM's recorded values before every task, so neither
+    # suite can inherit another task's system state.
+    restore_mw_baseline()
     if folder:
         fresh_dir(scratch(task, folder))
+    if checker == "shell_grade":
+        shell_grade_prepare(task)
+        return
     if prepare_expanded(task):
         return
     if checker == "finder_renamed":
@@ -2309,6 +2328,16 @@ def ui_ready(task: dict) -> tuple[bool, str]:
 def verify_clean(task: dict) -> tuple[bool, str]:
     checker = task["checker"]
     folder = task.get("folder", "")
+    if checker == "shell_grade":
+        try:
+            ok, message = shell_grade_verify_clean(task)
+        except Exception as exc:
+            return False, f"verification error: {exc}"
+        if ok:
+            ui_ok, ui_message = ui_ready(task)
+            if not ui_ok:
+                return False, ui_message
+        return ok, message
     try:
         expanded = verify_clean_expanded(task)
     except Exception as exc:
@@ -2404,6 +2433,8 @@ def check(task: dict, answer: str = "") -> tuple[bool, str, dict]:
     details: dict = {}
     if not task.get("available", True):
         return False, task.get("skip_reason", "required application is unavailable"), {"skipped": True}
+    if checker == "shell_grade":
+        return shell_grade_check(task)
     expanded = check_expanded(task)
     if expanded is not None:
         return expanded
@@ -2562,6 +2593,206 @@ end tell''', timeout=15)
     return False, f"checker {checker} has no implementation", details
 
 
+
+# --- Generic shell_grade checker (macOSWorld port, demo/macapps/macosworld.json) -----------------------------
+#
+# A shell_grade task carries macOSWorld's own full-score grading command (grade_shell) and our replacement for
+# macOSWorld's snapshot restore: prepare_ops (robust Python helpers), prepare_shell (zsh), seed_files and open.
+# Grading follows macOSWorld's evaluator: the command runs in the user's zsh, must exit 0, and passes when its
+# combined output contains "true" (case-insensitive).
+
+MW_SHELL = "/bin/zsh"
+
+
+def mw_shell(command: str, timeout: float = 30.0) -> subprocess.CompletedProcess:
+    env = dict(os.environ)
+    env.setdefault("HOME", str(HOME))
+    return subprocess.run([MW_SHELL, "-c", command], capture_output=True, text=True, timeout=timeout, env=env, check=False)
+
+
+def mw_home_path(rel: str) -> Path:
+    path = (HOME / rel).resolve()
+    if HOME.resolve() not in path.parents:
+        raise ValueError(f"seed path escapes the home directory: {rel}")
+    return path
+
+
+def mw_defaults_argv(entry: dict, verb: str) -> list[str]:
+    argv = ["defaults"]
+    if entry.get("current_host"):
+        argv.append("-currentHost")
+    return argv + [verb, entry["domain"], entry["key"]]
+
+
+def running_in_bench_vm() -> bool:
+    """True only for the copy deployed into the VM (~/bench-macapps); never touch a developer machine's settings."""
+    return Path(__file__).resolve().parent.name == "bench-macapps"
+
+
+def restore_mw_baseline() -> list[str]:
+    """Put every setting the macOSWorld port touches back to the VM's recorded value; return what changed."""
+    if not running_in_bench_vm():
+        return []
+    changed: list[str] = []
+    restarts: set[str] = set()
+    for entry in load_mw().get("baseline", []):
+        if "volume" in entry:
+            proc = run(["osascript", "-e", "get volume settings"], timeout=5)
+            want = f"output volume:{int(entry['volume'])},"
+            muted = "output muted:true" in proc.stdout
+            if want not in proc.stdout or muted != bool(entry.get("muted", False)):
+                suffix = " with output muted" if entry.get("muted") else " without output muted"
+                run(["osascript", "-e", f"set volume output volume {int(entry['volume'])}{suffix}"], timeout=5)
+                changed.append("volume")
+            continue
+        proc = run(mw_defaults_argv(entry, "read"), timeout=4)
+        current = proc.stdout.strip() if proc.returncode == 0 else None
+        desired = None if entry.get("absent") else str(entry["value"])
+        if current == desired:
+            continue
+        if desired is None:
+            run(mw_defaults_argv(entry, "delete"), timeout=4)
+        else:
+            run(mw_defaults_argv(entry, "write") + [entry.get("type", "-string"), desired], timeout=4, check=True)
+        changed.append(f"{entry['domain']} {entry['key']}")
+        if entry.get("restart"):
+            restarts.add(str(entry["restart"]))
+    for process in sorted(restarts):
+        subprocess.run(["killall", process], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    if restarts:
+        time.sleep(1.0)
+    return changed
+
+
+def mw_cleanup() -> None:
+    """End-of-run cleanup for the macOSWorld suite: close its apps, drop its leftovers, restore the baseline."""
+    if not running_in_bench_vm():
+        raise RuntimeError("cleanup runs only inside the benchmark VM (~/bench-macapps)")
+    quit_benchmark_apps()
+    for op in load_mw().get("cleanup_ops", []):
+        mw_run_op(op)
+    for command in load_mw().get("cleanup_shell", []):
+        mw_shell(command)
+    reset_light_appearance()
+    restore_mw_baseline()
+
+
+def mw_write_docx(path: Path, text: str) -> None:
+    paragraphs = "".join(f"<w:p><w:r><w:t>{html.escape(line)}</w:t></w:r></w:p>" for line in text.splitlines() or [""])
+    files = {
+        "[Content_Types].xml": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+        "_rels/.rels": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>',
+        "word/document.xml": '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' + paragraphs + "</w:body></w:document>",
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, body in files.items():
+            archive.writestr(name, body)
+
+
+def mw_seed_png(path: Path, width: int, height: int, color: list[int] | None = None) -> None:
+    base = tuple(color or (90, 140, 200))
+    def pixel(x: int, y: int) -> tuple[int, int, int]:
+        # A deterministic gradient keeps sizes (and therefore file sizes) distinct per image.
+        return ((base[0] + x) % 256, (base[1] + y) % 256, (base[2] + x * y) % 256)
+    write_png_pixels(path, width, height, pixel)
+
+
+def mw_seed_file(spec: dict) -> None:
+    path = mw_home_path(spec["path"])
+    kind = spec.get("kind", "text")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if kind == "dir":
+        path.mkdir(parents=True, exist_ok=True)
+    elif kind == "text":
+        path.write_text(spec.get("text", ""), encoding="utf-8")
+    elif kind == "png":
+        width, height = spec.get("size", [320, 240])
+        mw_seed_png(path, int(width), int(height), spec.get("color"))
+    elif kind == "jpg":
+        width, height = spec.get("size", [320, 240])
+        tmp = path.with_name(path.name + ".seed.png")
+        mw_seed_png(tmp, int(width), int(height), spec.get("color"))
+        run(["/usr/bin/sips", "-s", "format", "jpeg", str(tmp), "--out", str(path)], timeout=15, check=True)
+        tmp.unlink(missing_ok=True)
+    elif kind == "zip":
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+            for name, body in spec.get("members", {}).items():
+                archive.writestr(name, body)
+    elif kind == "docx":
+        mw_write_docx(path, spec.get("text", ""))
+    else:
+        raise ValueError(f"unknown seed kind {kind!r}")
+
+
+def mw_run_op(op: dict) -> None:
+    kind = op["op"]
+    if kind == "reminder_delete":
+        reminder_delete_everywhere(op["name"])
+    elif kind == "reminder_create_default":
+        reminders_osascript(
+            'tell application "Reminders" to tell default list to make new reminder with properties {name:'
+            + quote_script(op["name"]) + "}", timeout=10, check=True)
+    elif kind == "reminder_list_delete":
+        reminder_reset(op["name"])
+    elif kind == "notes_delete_containing":
+        notes_delete_containing(op["text"])
+        note_delete_recently_deleted(op["text"])
+    elif kind == "quit":
+        quit_app(op["app"])
+    elif kind == "sleep":
+        time.sleep(float(op.get("seconds", 0.5)))
+    else:
+        raise ValueError(f"unknown prepare op {kind!r}")
+
+
+def shell_grade_prepare(task: dict) -> None:
+    for app in task.get("quit_apps", []):
+        quit_app(app)
+    for op in task.get("prepare_ops", []):
+        mw_run_op(op)
+    for command in task.get("prepare_shell", []):
+        proc = mw_shell(command)
+        if proc.returncode:
+            raise RuntimeError(f"prepare_shell failed ({proc.returncode}): {command}: {(proc.stderr or proc.stdout).strip()[:300]}")
+    for spec in task.get("seed_files", []):
+        mw_seed_file(spec)
+    target = task.get("open", {})
+    if target.get("path"):
+        open_path(mw_home_path(target["path"]), float(target.get("wait", 1.2)))
+    elif target.get("app"):
+        open_app(target["app"], float(target.get("wait", 1.2)))
+
+
+def shell_grade_run(task: dict) -> tuple[bool, str, dict]:
+    command = task["grade_shell"]
+    try:
+        proc = mw_shell(command, timeout=float(task.get("grade_timeout", 20)))
+    except subprocess.TimeoutExpired:
+        return False, "grading command timed out", {"grade_returncode": None}
+    output = ((proc.stdout or "") + (proc.stderr or "")).strip()
+    passed = proc.returncode == 0 and "true" in output.lower()
+    details = {"grade_returncode": proc.returncode, "grade_output": output[-400:]}
+    return passed, f"grading command output: {output[-160:] or '(empty)'}", details
+
+
+def shell_grade_verify_clean(task: dict) -> tuple[bool, str]:
+    passed, message, _details = shell_grade_run(task)
+    if passed:
+        return False, "seed state already satisfies the grading command: " + message
+    for command in task.get("clean_shell", []):
+        proc = mw_shell(command)
+        if proc.returncode or "true" not in (proc.stdout or "").lower():
+            return False, f"seed state check failed: {command}"
+    return True, "clean"
+
+
+def shell_grade_check(task: dict) -> tuple[bool, str, dict]:
+    delay = min(float(task.get("grade_delay_seconds", 0)), 3.0)
+    if delay > 0:
+        time.sleep(delay)
+    return shell_grade_run(task)
+
 def emit(ok: bool, message: str, **extra) -> int:
     print(json.dumps({"ok": ok, "message": message, **extra}, ensure_ascii=False))
     return 0 if ok else 2
@@ -2569,11 +2800,16 @@ def emit(ok: bool, message: str, **extra) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("operation", choices=("prepare", "verify", "check", "reset"))
-    parser.add_argument("task_id")
+    parser.add_argument("operation", choices=("prepare", "verify", "check", "reset", "cleanup"))
+    parser.add_argument("task_id", nargs="?", default="")
     parser.add_argument("--answer", default="")
     args = parser.parse_args(argv)
     try:
+        if args.operation == "cleanup":
+            mw_cleanup()
+            return emit(True, "macOSWorld leftovers removed and VM settings baseline restored")
+        if not args.task_id:
+            return emit(False, f"{args.operation} needs a task id")
         task = task_spec(args.task_id)
         if args.operation == "prepare":
             if not task.get("available", True):

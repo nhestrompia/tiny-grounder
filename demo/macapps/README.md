@@ -127,3 +127,11 @@ The original 18-task suite had 12 dev and 6 held-out tasks. The expansion adds t
 Third-party benchmark applications are installed only in the VM user's home directory. LibreOffice 25.8.7.3 and VLC 3.0.21 were installed from their official macOS DMGs after SHA-256 verification; the exact checksums and signing teams are recorded in the relevant task metadata in `tasks.json`. Visual Studio Code 1.150.0 was already installed in the VM user's home directory and was verified as Microsoft-signed before the Electron tasks were enabled.
 
 For `settings-read-version`, the answer checker accepts prose when it contains the exact `sw_vers -productVersion` token (for example, "macOS Tahoe Version 26.6.2"). It still rejects missing, different, or digit-extended versions. The same checker is used for every arm.
+
+## macOSWorld held-out set
+
+`macosworld.json` holds 30 standard macOSWorld tasks (split `mw-test`, all held out, ids `mw-…`) on the generic
+`shell_grade` checker: the macOSWorld English instruction, its full-score grading command, and our own reset in
+place of macOSWorld's snapshot restore. Run it with `--task-file demo/macapps/macosworld.json`; the default
+`tasks.json` behaviour is unchanged. See [MACOSWORLD.md](MACOSWORLD.md) for the task table, deviations, dropped
+candidates, the scripted verification (`python -m demo.macapps.mw_verify`) and the matrix command.
