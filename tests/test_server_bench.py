@@ -110,6 +110,8 @@ def test_benchmark_schema_rejection_is_logged_terminal(fixture_server, tmp_path:
     )
     client = SyncMCP(extra_args=args).start()
     try:
+        blocked = call(client, "done", {"answer": {"task_type": "NAVIGATE"}})
+        assert blocked["data"]["acknowledged"] is False  # once: a blocked receipt keeps the episode open
         done = call(client, "done", {"answer": {"task_type": "NAVIGATE"}})
         assert done["error"]["code"] == "invalid_result"
         assert done["error"].get("field_errors") or done["error"]["recovery"].get("field_errors")
@@ -117,8 +119,8 @@ def test_benchmark_schema_rejection_is_logged_terminal(fixture_server, tmp_path:
         client.close()
     events = [json.loads(line) for line in log.read_text().splitlines()]
     summary = next(event for event in events if event["type"] == "summary")
-    done_call = next(event for event in events if event["type"] == "call" and event["name"] == "done")
-    assert done_call["is_error"] is True
+    done_calls = [event for event in events if event["type"] == "call" and event["name"] == "done"]
+    assert [event["is_error"] for event in done_calls] == [False, True]
     assert summary["reason"] == "done" and summary["done_called"] is True
     assert summary["answer_ok"] is False and summary["success"] is False
     assert json.loads(summary["answer"])["task_type"] == "NAVIGATE"

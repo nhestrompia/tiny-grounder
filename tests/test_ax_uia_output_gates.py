@@ -140,6 +140,7 @@ def test_find_row_expansion_is_uia_only():
     ax = _row_match(SurfaceState("ax-1", "ax", "desktop.window"), names, handles, {}, (1.0, collection, collection.rows[0]), "missing")
     uia = _row_match(SurfaceState("uia-1", "uia", "desktop.window"), names, handles, {}, (1.0, collection, collection.rows[0]), "missing")
     assert ax["cells"] == [{"column": f"c{index}", "text": ""} for index in range(3)]
+    # A label-less ref-less macOS row (a section separator) is not actionable: keep the read_rows pointer.
     assert ax["call"]["tool"] == "read_rows"
     assert uia["cells"] == [{"column": f"c{index}", "text": ""} for index in range(5)]
     assert uia["call"] == {"tool": "act", "arguments": {"action": {"op": "click", "ref": "r1", "collection": "C1"}}}

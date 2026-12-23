@@ -17,7 +17,7 @@ from grounder_tool.server.desktop_file_panel import file_panel_next_call, window
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.find_text import find_text_data, text_matches
 from grounder_tool.server.inputs import collection_candidates, normalize_max_pages, normalize_read_rows_plan, resolve_collection_name
-from grounder_tool.server.linked_reads import page_linked_read_hint, validate_linked_input
+from grounder_tool.server.linked_reads import page_linked_read_hint, primary_listing_collection, rank_linked_hint, validate_linked_input
 from grounder_tool.server.navigation import DestinationNavigator, NavigationResult
 from grounder_tool.server.navigation_model import Arrival, Destination, classify_menu_path, parse_destination, parse_view
 from grounder_tool.server.recovery import enrich_error_payload
@@ -61,6 +61,8 @@ from grounder_tool.server.uia_serialization import compact_uia_act_receipt, comp
 # Compact default projection for Windows UIA; see SnapshotOperationsMixin.snapshot. The budget is a
 # cap, not a target: sparse windows stay small while dense windows avoid losing controls too early.
 DEFAULT_UIA_SNAPSHOT_BUDGET = 600
+# How long a web read_rows that found no matching collection re-reads the page for rows still loading.
+LATE_COLLECTION_WAIT_SECONDS = 2.0
 DEFAULT_DESKTOP_SNAPSHOT_BUDGET = 2400
 DEFAULT_AX_SNAPSHOT_BUDGET = 1200
 from grounder_tool.server.sql_collection import resolve_sql_collection
@@ -170,6 +172,19 @@ def _target_without_reload(target: Any) -> Any:
     return out if len(out) != 1 or "url" not in out else out["url"]
 
 
+
+def _any_full_match(matches: list[dict[str, Any]], text: str) -> bool:
+    """Whether some find match carries the whole query text (its label, path or cells)."""
+    wanted = canonical_label(text)
+    if not wanted:
+        return True
+    for match in matches:
+        parts = [str(match.get("text") or ""), " ".join(str(part) for part in match.get("path") or [])]
+        parts.extend(str(cell.get("text") or "") for cell in match.get("cells") or [] if isinstance(cell, dict))
+        if any(wanted in canonical_label(part) for part in parts):
+            return True
+    return False
+
 class SnapshotOperationsMixin:
     """Primary five-tool API. These methods share storage, revision and traversal invariants with the core."""
 
@@ -198,7 +213,11 @@ class SnapshotOperationsMixin:
             explicit_platform = "desktop"
         if explicit_platform is not None:
             self._require_platform_available(explicit_platform)
-        surfaces = self._sync_surfaces()
+        listed_surfaces = self._sync_surfaces()
+        # Auxiliary shell chrome (the Windows taskbar) stays addressable by id but is never an implicit
+        # default unless it really holds foreground; otherwise its mere presence would make every
+        # single-window desktop ambiguous. Adapters without auxiliary surfaces are unaffected.
+        surfaces = [item for item in listed_surfaces if item.get("active") or not item.get("auxiliary")]
 
         def info_platform(info: dict[str, Any]) -> str:
             adapter = self.adapters.get(str(info.get("adapter") or ""))
@@ -297,7 +316,7 @@ class SnapshotOperationsMixin:
 
         if self._multi_platform():
             recent = self._recent_surface
-            if recent and any(item.get("id") == recent for item in surfaces):
+            if recent and any(item.get("id") == recent for item in listed_surfaces):
                 return self._state(recent)
             preferred = self.default_platform if use_default_platform else None
             if preferred is not None:
@@ -346,7 +365,9 @@ class SnapshotOperationsMixin:
                     state = self._resolve_surface(surface or root_surface or None, read_only=True, attach_frontmost=True, platform=validated_platform)
             else:
                 state = self._resolve_surface(surface or root_surface or None, read_only=True, attach_frontmost=True, platform=validated_platform)
-            page = self._extract(state)
+            # An explicit macOS snapshot is the agent asking for the current tree: always walk it, since
+            # asynchronous AX changes (pane loads, sheets, progress) never bump the dispatch counter.
+            page = self._extract(state, allow_cache=state.adapter != "ax")
             adapter = self._adapter(state)
             # UIA windows pack many actionable controls into one screen. AX keeps its pre-r67 desktop
             # default; web keeps the shared default. Callers that supply a budget (including 500) win.
@@ -641,6 +662,11 @@ class SnapshotOperationsMixin:
             raise ServerError("unsupported", f"adapter {adapter.name} cannot open {kind} targets")
         self._sync_surfaces()
         state = self._state(sid)
+        window_replaced = getattr(adapter, "take_window_replaced", None)
+        if callable(window_replaced) and window_replaced(sid):
+            # The surface id survived but its window did not (a windowless app was reopened): the
+            # committed page describes a closed window, so the next read must walk the new one.
+            state.mutations += 1
         if stability == "quick":
             self._extract_opened_quick(state)
         elif stability == "standard":
@@ -814,6 +840,16 @@ class SnapshotOperationsMixin:
         label = receipt_label(heading, 80)
         return {"heading": label} if label else {}
 
+    def _rank_hint(self, page: Page, intent: str) -> dict[str, Any] | None:
+        """When the request ranks by an attribute the page's listing does not show, a linked read over it."""
+        if not intent.strip():
+            return None
+        collection = primary_listing_collection(page)
+        if collection is None:
+            return None
+        name = semantic_collection_names(page).get(collection.id) or collection.label or collection.id
+        return rank_linked_hint(page, collection, name, intent, safety_policy=self.safety_policy)
+
     def _linked_detail_next_call(self, state: SurfaceState, page: Page) -> dict[str, Any] | None:
         detail_source = self._detail_navigation.repeated_detail_source(page)
         if detail_source is None:
@@ -957,6 +993,38 @@ class SnapshotOperationsMixin:
             return ""
         return text
 
+    def _exact_known_desktop_app(self, text: str, surfaces: list[dict[str, Any]]) -> str:
+        """The exact app a bare label names while a desktop window is active, or "" to keep it in-window.
+
+        Only adapters that can name running and installed apps answer (``known_app_name``). The label must
+        equal an app name exactly (case and spacing aside) and must not be the text of any element in the
+        active window: a same-named place there still wins, as before."""
+        if text != text.strip() or not text or text != self._desktop_application_name(text):
+            return ""
+        active = next((info for info in surfaces if info.get("active")), None)
+        if active is None:
+            return ""
+        adapter = self.adapters.get(str(active.get("adapter") or ""))
+        lookup = getattr(adapter, "known_app_name", None)
+        if not isinstance(adapter, DesktopAdapter) or lookup is None:
+            return ""
+        try:
+            exact = str(lookup(text) or "")
+        except (AdapterError, OSError, RuntimeError):
+            return ""
+        if not exact:
+            return ""
+        state = self.states.get(str(active.get("id") or ""))
+        if state is not None:
+            try:
+                page = state.page or self._extract(state)
+            except (AdapterError, ServerError, OSError, RuntimeError):
+                page = None
+            wanted = " ".join(text.casefold().split())
+            if page is not None and any(" ".join(str(element.text or "").casefold().split()) == wanted for element in page.elements):
+                return ""
+        return exact
+
     def _desktop_app_fallback_target(self, destination: Any, *, prefer_desktop: bool = False) -> Any:
         """Resolve bare desktop app/window names without confusing them for in-window navigation.
 
@@ -997,6 +1065,9 @@ class SnapshotOperationsMixin:
         if len(matches) > 1:
             active = [sid for sid, is_active in matches if is_active]
             return {"surface": active[0] if len(active) == 1 else sorted(sid for sid, _active in matches)[0]}
+        known_app = self._exact_known_desktop_app(text, surfaces)
+        if known_app:
+            return {"app": known_app}
         desktop_surface_open = any(
             isinstance(self.adapters.get(str(item.get("adapter") or "")), DesktopAdapter)
             for item in surfaces
@@ -1167,24 +1238,30 @@ class SnapshotOperationsMixin:
 
     def find_text(self, text: str, surface: str | None = None, k: int = 8, subgoal: str | None = None, platform: str | None = None) -> dict[str, Any]:
         def impl():
-            if isinstance(k, bool) or not isinstance(k, int) or not 1 <= k <= 20:
+            if isinstance(k, bool) or not isinstance(k, int) or k < 1:
                 raise ServerError("invalid_argument", "k must be an integer between 1 and 20")
+            # A larger k is a request for "more", not a malformed call: serve the maximum.
+            limit = min(k, 20)
             if not str(text or "").strip():
                 raise ServerError("invalid_argument", "text must be a non-empty search string")
             state = self._resolve_surface(surface, read_only=True, platform=platform)
             page = self._extract(state)
             self.views.remember_handles(state, page, text)
-            data = find_text_data(state, page, text, k)
+            data = find_text_data(state, page, text, limit)
             if isinstance(self._adapter(state), DesktopAdapter):
                 panel_batch = file_panel_next_call(page, self.session_context.goal)
                 if panel_batch is not None and (data.get("next_call") or {}).get("tool") == "read_rows":
                     data["next_call"] = panel_batch
-            if data["status"] != "ok":
+            if data["status"] != "ok" or (state.adapter == "web" and not _any_full_match(data.get("matches") or [], str(text))):
                 # Controls and rows are not the whole page: never call text absent while a person can read it.
+                # On web, a page passage that holds the whole query also beats matches that share only some words.
                 passages = text_matches(self._adapter(state).body_text(state.id), str(text).strip())
                 if passages:
+                    first = next((item for item in data.get("matches") or [] if item.get("type") != "text"), None)
+                    if data["status"] == "ok" and first is not None and first.get("hidden") and data.get("next_call") == first.get("call"):
+                        data.pop("next_call", None)  # the text is on this page; a partly matching hidden menu is not the next step
                     data["status"] = "ok"
-                    data["matches"] = [*passages, *data["matches"]][:k]
+                    data["matches"] = [*passages, *data["matches"]][:limit]
             intent = str(subgoal or text)
             bindings = []
             for collection in page.collections:
@@ -1196,6 +1273,9 @@ class SnapshotOperationsMixin:
             hint = page_linked_read_hint(page, safety_policy=self.safety_policy)
             if hint is not None and any(item.get("type") == "row" for item in data.get("matches") or []):
                 data["link_hint"] = hint
+            rank_hint = self._rank_hint(page, " ".join(part for part in (self.session_context.goal, subgoal) if part))
+            if rank_hint is not None:
+                data["rank_hint"] = rank_hint
             if state.adapter == "uia":
                 data = compact_uia_data(data)
             return self._envelope(state.id, state.revision, "find", data)
@@ -1282,7 +1362,7 @@ class SnapshotOperationsMixin:
         if op in REF_ACTION_KEYS:
             ref_error = ServerError("invalid_argument", f"act operation {op!r} requires a ref from the latest snapshot")
             if op != "type":
-                raise ref_error
+                raise self._ref_less_web_error(ref_error, validated_platform)
             try:
                 state = self._resolve_surface(action.get("surface"), platform=validated_platform)
             except ServerError:
@@ -1377,6 +1457,50 @@ class SnapshotOperationsMixin:
             out = normalize_uia_refs(out, state)
         return out
 
+    def _page_with_late_collections(self, state: SurfaceState, page: Any) -> Any | None:
+        """A web page re-read until a new collection appears, bounded by LATE_COLLECTION_WAIT_SECONDS, or None.
+
+        A click that loads rows asynchronously (a reviews tab) returns before they render; a read_rows that
+        follows at once found no collection and answered with an empty inventory."""
+        if isinstance(self._adapter(state), DesktopAdapter):
+            return None
+        before = {item.id for item in getattr(page, "collections", None) or []}
+        deadline = time.monotonic() + LATE_COLLECTION_WAIT_SECONDS
+        while time.monotonic() < deadline:
+            time.sleep(0.25)
+            try:
+                fresh = self._extract(state)
+            except Exception:
+                return None
+            if {item.id for item in fresh.collections or []} - before:
+                return fresh
+        return None
+
+    def _ref_less_web_error(self, error: ServerError, platform: str | None) -> ServerError:
+        """A ref-less click/hover before any web page was read: attach that page's snapshot, once.
+
+        Agents that open with a ref-less act always snapshot next; the refs they need ride on the error."""
+        if getattr(self, "_ref_less_snapshot_given", False):
+            return error
+        try:
+            state = self._resolve_surface(None, read_only=True, platform=platform)
+        except ServerError:
+            return error
+        if isinstance(self._adapter(state), DesktopAdapter) or state.page is not None:
+            return error
+        self._ref_less_snapshot_given = True
+        try:
+            snap = self.snapshot(surface=state.id)
+        except Exception:
+            return error
+        if not isinstance(snap, dict) or "error" in snap or not isinstance(snap.get("data"), dict):
+            return error
+        return ServerError(
+            error.code,
+            error.detail + "; the page's current snapshot is attached: retry with one of its refs",
+            {"snapshot": snap["data"], "surface": snap.get("surface"), "revision": snap.get("revision")},
+        )
+
     def _sibling_tool_action(self, action: dict[str, Any]) -> dict[str, Any] | None:
         op = str(action.get("op") or "").casefold()
         if op not in {"snapshot", "find", "open", "read_rows", "run", "done", "screenshot", "ocr", "surfaces", "context", "wait_for"}:
@@ -1410,6 +1534,10 @@ class SnapshotOperationsMixin:
         return out
 
     def act(self, action: dict[str, Any] | list[dict[str, Any]], detail: str = "full", platform: str | None = None) -> dict[str, Any]:
+        from grounder_tool.server.core import expand_wait_step
+
+        action = [expand_wait_step(item) for item in action] if isinstance(action, list) else expand_wait_step(action)
+
         def impl():
             validated_platform = self._validate_platform(platform)
             if isinstance(action, list):
@@ -1672,8 +1800,15 @@ class SnapshotOperationsMixin:
                     max_pages if max_pages is not None else DEFAULT_TRAVERSE_MAX_PAGES,
                 )
                 if fallback is None:
-                    raise
-                out, normalized = fallback
+                    settled = self._page_with_late_collections(state, page)
+                    if settled is None:
+                        raise
+                    # Rows that a tab or filter click loads asynchronously were missing from the first read.
+                    page = settled
+                    self.views.remember_handles(state, page, "")
+                    out, normalized = self._execute_read_rows(state, page, request, cursor, max_pages)
+                else:
+                    out, normalized = fallback
             if detail_note is not None:
                 normalized["interpreted_as"] = [detail_note, *normalized.get("interpreted_as", [])]
             if "error" in out:

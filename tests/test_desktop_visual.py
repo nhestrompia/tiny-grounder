@@ -680,10 +680,10 @@ def test_uia_key_sequence_literals_and_modifiers():
 
 
 def test_uia_key_sequence_refuses_invalid_and_global_chords():
-    for bad in ["", "ctrl+", "+a", "ctrl++a", "ctrl+ctrl+a", "meta+a", "win+e", "a+ctrl", "ctrl+alt+del-no-such", "ctrl+a+b", "ctrl+~", "ctrl+{"]:
+    for bad in ["", "ctrl+", "+a", "ctrl++a", "ctrl+ctrl+a", "cmd+a", "win+r", "a+ctrl", "ctrl+alt+del-no-such", "ctrl+a+b", "ctrl+~", "ctrl+{"]:
         with pytest.raises(AdapterError):
             uia_key_sequence(bad)
-    for global_chord in ["alt+tab", "alt+escape", "ctrl+escape", "controlormeta+esc"]:
+    for global_chord in ["alt+tab", "alt+escape", "ctrl+shift+escape", "ctrl+alt+del"]:
         with pytest.raises(AdapterError):
             uia_key_sequence(global_chord)
 

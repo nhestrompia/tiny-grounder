@@ -379,6 +379,29 @@ public func nearestRowLabel(for rect: [Double], candidates: [LabelledFrame], max
     return best?.text
 }
 
+/// Row title of a label-less switch or checkbox: the settings-row text to its left on the same row, at any
+/// horizontal distance (SwiftUI forms put the title at the leading edge and the switch at the trailing one).
+/// A two-line row (title over a description) yields the upper line. Nil when no sibling text shares the row.
+public func switchRowLabel(for rect: [Double], candidates: [LabelledFrame]) -> String? {
+    guard rect.count == 4 else { return nil }
+    let controlTop = rect[1], controlBottom = rect[1] + rect[3]
+    let controlY = (controlTop + controlBottom) / 2
+    let tolerance = max(10, rect[3] * 0.75)
+    var best: (text: String, top: Double)?
+    for candidate in candidates where candidate.frame.count == 4 {
+        let text = collapse(candidate.text, limit: maxTextChars)
+        guard !text.isEmpty else { continue }
+        let frame = candidate.frame
+        guard frame[0] + frame[2] <= rect[0] + 4 else { continue }
+        let labelY = frame[1] + frame[3] / 2
+        guard abs(labelY - controlY) <= tolerance else { continue }
+        if best == nil || frame[1] < best!.top {
+            best = (text, frame[1])
+        }
+    }
+    return best?.text
+}
+
 /// Context: window title, nearest titled ancestor group, optional positional row label, then sibling
 /// static texts; own text and duplicate fragments are removed; at most 120 chars.
 public func buildContext(windowTitle: String, groupTitle: String, siblingTexts: [String], ownText: String, leadingText: String = "") -> String {
@@ -482,3 +505,50 @@ public let cacheValidationAttributeNames = [
     "AXValue", "AXHelp", "AXPlaceholderValue",
     "AXPosition", "AXSize", "AXEnabled", "AXWindow",
 ]
+
+
+/// Compact slider number: integers without a decimal point, otherwise up to three decimals.
+public func formatSliderNumber(_ value: Double) -> String {
+    guard value.isFinite else { return "" }
+    if abs(value - value.rounded()) < 1e-9 { return String(Int64(value.rounded())) }
+    var text = String(format: "%.3f", value)
+    while text.hasSuffix("0") { text.removeLast() }
+    if text.hasSuffix(".") { text.removeLast() }
+    return text
+}
+
+/// Slider state as one readable value: "0.5 (min 0, max 1)", or the bare number when the range is unknown.
+/// End labels the app publishes for the extremes ("Long"/"Short", "Off"/"Fast") follow their number, so
+/// a goal phrased in the control's own words ("longest delay") maps to an end without guessing direction.
+public func sliderValueText(value: Double?, min: Double?, max: Double?,
+                            minLabel: String? = nil, maxLabel: String? = nil) -> String? {
+    guard let value, value.isFinite else { return nil }
+    let shown = formatSliderNumber(value)
+    if let min, let max, min.isFinite, max.isFinite, min <= max {
+        func end(_ number: Double, _ label: String?) -> String {
+            let text = collapse(label ?? "", limit: 24)
+            return text.isEmpty ? formatSliderNumber(number) : "\(formatSliderNumber(number)) = \(text)"
+        }
+        return "\(shown) (min \(end(min, minLabel)), max \(end(max, maxLabel)))"
+    }
+    return shown
+}
+
+/// Extreme labels from a slider's AXCustomContent entries (label, value) where the value is a position
+/// such as "0%" / "100%". Returns (minLabel, maxLabel); either is nil when the app names no such end.
+public func sliderEndLabels(_ entries: [(label: String, value: String)]) -> (String?, String?) {
+    func percent(_ text: String) -> Double? {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasSuffix("%") else { return nil }
+        return Double(trimmed.dropLast().trimmingCharacters(in: .whitespaces))
+    }
+    var low: String?
+    var high: String?
+    for entry in entries {
+        let label = collapse(entry.label, limit: 24)
+        guard !label.isEmpty, let position = percent(entry.value) else { continue }
+        if abs(position) < 1e-9 { low = low ?? label }
+        if abs(position - 100) < 1e-9 { high = high ?? label }
+    }
+    return (low, high)
+}

@@ -66,6 +66,9 @@ def _control_call(element: Element, ref: str) -> dict[str, Any]:
     Clicking an already-checked facet toggles it off. `set_checked`/`select` express the desired
     end state instead, so repeating a found control cannot undo a filter that is already active.
     """
+    if element.role == "slider" and element.source == "ax":
+        # Clicking a native slider moves it to wherever the pointer lands; adjust sets it exactly.
+        return {"tool": "act", "arguments": {"action": {"op": "adjust", "ref": ref, "value": "<number within min..max>"}}}
     if element.checked is not None:
         return {"tool": "act", "arguments": {"action": {"op": "set_checked", "ref": ref, "checked": True}}}
     if element.selected is not None and element.role in {"tab", "option", "menuitemradio", "radio"}:
@@ -81,6 +84,11 @@ def _control_match(state: SurfaceState, element: Element, score: float) -> dict[
         "type": "control",
         "text": element.text,
         "role": element.role,
+        **({"value": element.value} if element.role == "slider" and element.value not in (None, "") else {}),
+        # A text area whose content matched carries it in full (up to the extractor's value cap): the label
+        # stops at 80 characters, which cut a listed file's items mid-word.
+        **({"value": element.value} if element.role in {"textbox", "searchbox"} and isinstance(element.value, str)
+           and len(element.value) > len(element.text) and " ".join(element.value.split()).startswith(element.text[:40]) else {}),
         **({"parent": element.context} if element.context else {}),
         **({"checked": element.checked} if element.checked is not None else {}),
         **({"selected": element.selected} if element.selected is not None else {}),
@@ -96,6 +104,11 @@ def _navigation_match(state: SurfaceState, entry: DiscoveredPath, score: float, 
     parent = " > ".join(entry.path[:-1])
     direct_control = _direct_control_entry(entry)
     call = (_control_call(element, ref) if element is not None else {"tool": "act", "arguments": {"action": {"op": "click", "ref": ref}}}) if direct_control and ref else {"tool": "open", "arguments": {"destination": path}}
+    if getattr(state, "adapter", "") == "ax" and ref and not entry.edge.hidden and not direct_control:
+        # A visible macOS sidebar/outline row is one direct act away. An open() path has to re-derive the
+        # row from a label lineage that Finder and System Settings rebuild on every retitle, and it
+        # stalls on duplicate labels (the Desktop sidebar row and a Desktop folder icon).
+        call = {"tool": "act", "arguments": {"action": {"op": "select" if entry.edge.kind == "tree" else "click", "ref": ref}}}
     # On uia the destination string in `call` already carries the full lineage; serializing it twice
     # more as `parent` and `path` tripled the per-match cost of navigation finds.
     drop_lineage = getattr(state, "adapter", "") == "uia" and not direct_control
@@ -132,8 +145,17 @@ def _row_match(state: SurfaceState, names: dict[str, str], handles: dict[str, st
             cells = [{"column": cell.column, "text": cell.text[:100]} for cell in row.cells[:3]]
     name = names.get(collection.id, collection.label or collection.id)
     handle = handles.get(collection.id, collection.id)
+    ax_rows = str(getattr(state, "adapter", "") or "") == "ax"
     if first_element is not None and first_ref:
         call = _control_call(first_element, first_ref)
+        if ax_rows and call["arguments"]["action"]["op"] == "click" and first_element.selected is not None:
+            # A native list/outline row is chosen by selecting it; its text cell often has no AXPress.
+            call = {"tool": "act", "arguments": {"action": {"op": "select", "ref": first_ref}}}
+    elif ax_rows and any(cell.text for cell in row.cells):
+        # A sidebar/list row scrolled out of view has no backing element yet. The row key is still a
+        # target: act scrolls the owning list until the row is realized, then selects it. Label-less
+        # rows (section separators) are never actionable and keep the read_rows pointer.
+        call = {"tool": "act", "arguments": {"action": {"op": "select", "ref": row.key, "collection": handle}}}
     elif str(getattr(state, "adapter", "") or "") == "uia":
         # Unrealized desktop rows have no backing ref, yet they are still clickable through the row key:
         # row-scoped resolution scrolls direct-read rows into the realized slice on demand. Pointing
@@ -314,7 +336,13 @@ def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[s
         active_region = int(bool(element and element.active_region))
         interactive = int(bool(candidate.entry is not None or (element and element.enabled and element.role not in STATIC_ROLES)))
         action_value = _action_value(candidate)
-        key = (not boosted, -tier, -action_value, -relevance.bm25, -int(strong), -focused, -active_region, -interactive, source_order)
+        # A hidden menu item that shares only some of the query words is a guess about another page; on-page
+        # rows and controls of the same tier are what the caller can read now, so they rank first.
+        hidden_partial = int(bool(
+            candidate.entry is not None and candidate.entry.edge.hidden and tier < 2
+            and query.terms and relevance.hits < len(query.terms)
+        ))
+        key = (not boosted, -tier, hidden_partial, -action_value, -relevance.bm25, -int(strong), -focused, -active_region, -interactive, source_order)
         item = (key, candidate, relevance, tier, strong)
         if use_relevance:
             lexical_info.append(item)
@@ -345,7 +373,7 @@ def find_text_data(state: SurfaceState, page: Page, text: str, k: int) -> dict[s
                 item[0][-1]
                 for item in sorted(
                     lexical_info,
-                    key=lambda entry: (entry[0][1], entry[0][2], entry[0][3], entry[0][5], entry[0][6], entry[0][7], entry[0][8]),
+                    key=lambda entry: (entry[0][1], entry[0][2], entry[0][3], entry[0][4], entry[0][6], entry[0][7], entry[0][8], entry[0][9]),
                 )
             ]
             accepted = rerank_relevance(

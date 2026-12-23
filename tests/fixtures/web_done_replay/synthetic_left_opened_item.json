@@ -1,0 +1,50 @@
+{
+ "source": "synthetic",
+ "pages": [
+  {
+   "url": "http://localhost:7770/",
+   "title": "Store Home",
+   "listing": false,
+   "links": []
+  },
+  {
+   "url": "http://localhost:7770/catalogsearch/result/?q=mug+set",
+   "title": "Search results for: 'mug set'",
+   "listing": true,
+   "links": []
+  },
+  {
+   "url": "http://localhost:7770/catalogsearch/result/?q=blue+ceramic+mug",
+   "title": "Search results for: 'blue ceramic mug'",
+   "listing": true,
+   "links": [
+    "http://localhost:7770/blue-ceramic-mug-12-oz.html"
+   ]
+  },
+  {
+   "url": "http://localhost:7770/blue-ceramic-mug-12-oz.html",
+   "title": "Blue Ceramic Mug 12 oz",
+   "listing": false,
+   "links": []
+  },
+  {
+   "url": "http://localhost:7770/catalogsearch/result/?q=ceramic+mug",
+   "title": "Search results for: 'ceramic mug'",
+   "listing": true,
+   "links": [
+    "http://localhost:7770/blue-ceramic-mug-12-oz.html"
+   ]
+  }
+ ],
+ "done": {
+  "result": {
+   "answered": {
+    "task_type": "NAVIGATE",
+    "status": "SUCCESS",
+    "retrieved_data": null,
+    "error_details": null
+   }
+  },
+  "check": true
+ }
+}

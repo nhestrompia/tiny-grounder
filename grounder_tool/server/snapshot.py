@@ -1049,6 +1049,10 @@ def snapshot_data(state: SurfaceState, page: Page, *, text: str | None = None, r
             },
             element,
         )
+        if root and element.role in {"textbox", "searchbox"} and element.value not in (None, "") and str(element.value) != element.text:
+            # A rooted snapshot of an editor is a request for its content; the label is only its first
+            # 80 characters, so a document viewed in Quick Look or TextEdit read back cut mid-word.
+            payload["value"] = str(element.value)
         if element is grid_name_box:
             # The Name Box is needed to address cells even when a small snapshot budget is
             # otherwise spent on the application's much larger control tree.

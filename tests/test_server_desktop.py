@@ -1026,6 +1026,8 @@ def test_ax_open_uses_native_activation_without_osascript(monkeypatch):
 
     def fake_run(target, **kwargs):
         calls.append(target)
+        if "--list-windows" in target:
+            return {"pid": 1, "name": "FixtureApp", "windows": [{"title": "FixtureApp", "minimized": False}]}
         return {"pid": 1, "name": "FixtureApp", "frontmost": True}
 
     monkeypatch.setattr(AXHelper, "run", lambda self, target, **kwargs: fake_run(target, **kwargs))
@@ -1034,8 +1036,128 @@ def test_ax_open_uses_native_activation_without_osascript(monkeypatch):
 
     adapter._open_mac_app("FixtureApp")
 
-    assert calls == [["--app", "FixtureApp", "--activate-only"]]
+    # A running app that already shows a window is only activated: no reopen event, no AppleScript.
+    assert calls == [["--app", "FixtureApp", "--activate-only"], ["--pid", "1", "--list-windows"]]
     adapter.close()
+
+
+def test_ax_open_reopens_running_app_that_has_no_window(monkeypatch):
+    monkeypatch.setattr("grounder_tool.server.ax.sys.platform", "darwin")
+    state = {"windows": []}
+    launched = []
+
+    def fake_helper(self, target, **kwargs):
+        if "--list-windows" in target:
+            return {"pid": 7, "name": "Finder", "windows": list(state["windows"])}
+        return {"pid": 7, "name": "Finder", "frontmost": True}
+
+    def fake_subprocess(args, **kwargs):
+        launched.append(args)
+        state["windows"] = [{"title": "Recents", "minimized": False}]
+        return SimpleNamespace(returncode=0, stderr="", stdout="")
+
+    monkeypatch.setattr(AXHelper, "run", fake_helper)
+    monkeypatch.setattr("grounder_tool.server.ax.subprocess.run", fake_subprocess)
+    adapter = AXAdapter(opener=None, dumper=lambda **kwargs: fixture_page(), open_timeout=0.1)
+
+    adapter._open_mac_app("Finder")
+
+    assert launched == [["/usr/bin/open", "-a", "Finder"]]
+    assert "Finder" in adapter._reopened_apps
+    adapter.close()
+
+
+def test_ax_open_counts_only_unminimized_windows_and_never_guesses_zero(monkeypatch):
+    monkeypatch.setattr("grounder_tool.server.ax.sys.platform", "darwin")
+    adapter = AXAdapter(opener=None, dumper=lambda **kwargs: fixture_page(), open_timeout=0.1)
+    monkeypatch.setattr(AXHelper, "run", lambda self, target, **kwargs: {"windows": [{"title": "A", "minimized": True}]})
+    assert adapter._visible_window_count("App", 3) == 0
+
+    def failing(self, target, **kwargs):
+        raise AxdumpError("pid 3 is gone", 3)
+
+    monkeypatch.setattr(AXHelper, "run", failing)
+    assert adapter._visible_window_count("App", 3) is None
+    adapter.close()
+
+
+def test_ax_failed_window_open_leaves_no_dangling_active_surface():
+    def dumper(**kwargs):
+        if kwargs.get("window_title") == "Missing":
+            raise AxdumpError("pid 9 has no accessible window titled 'Missing'", 3)
+        return fixture_page()
+
+    adapter = AXAdapter(opener=lambda app: None, dumper=dumper, open_timeout=0.05)
+    first = adapter.open_target("app", "FixtureApp")
+    with pytest.raises(AdapterError) as excinfo:
+        adapter.open_target("window", "FixtureApp::Missing")
+
+    assert excinfo.value.code == "open_failed"
+    assert [info["id"] for info in adapter.surfaces()] == [first]
+    assert adapter.surfaces()[0]["active"] is True
+    # Later untargeted reads still bind to the window that exists.
+    assert adapter.snapshot(first).elements
+    adapter.close()
+
+
+def test_ax_reopened_window_is_not_served_from_the_cached_page():
+    window = {"title": "Old folder"}
+
+    def dumper(**kwargs):
+        page = fixture_page()
+        page.title = window["title"]
+        return page
+
+    adapter = AXAdapter(opener=lambda app: None, dumper=dumper, open_timeout=0.1)
+    core = GrounderCore(adapter)
+    first = core.open({"app": "Finder"}, detail="compact")
+    assert first["data"]["title"] == "Old folder"
+    # The app's last window closed; opening it again reopens a new window under the same surface id.
+    window["title"] = "Recents"
+    assert core.open({"app": "Finder"}, detail="compact")["data"]["title"] == "Old folder"  # no reopen: cached
+    adapter._reopened_apps.add("Finder")
+    again = core.open({"app": "Finder"}, detail="compact")
+    assert again["surface"] == first["surface"]
+    assert again["data"]["title"] == "Recents"
+    core.close()
+
+
+def test_bare_destination_naming_a_running_app_opens_that_app():
+    opened = []
+    adapter = AXAdapter(
+        opener=lambda app: opened.append(app),
+        dumper=lambda **kwargs: fixture_page(),
+        app_lister=lambda: [{"app": "Reminders", "windows": ["Reminders"]}, {"app": "Finder", "windows": []}],
+        open_timeout=0.1,
+    )
+    core = GrounderCore(adapter)
+    assert "error" not in core.open({"app": "Reminders"}, detail="compact")
+
+    out = core.open("finder", detail="compact")
+
+    assert "error" not in out, out
+    assert out["surface"] == "ax-finder"
+    assert opened == ["Reminders", "Finder"]
+    core.close()
+
+
+def test_bare_destination_matching_a_place_in_the_window_stays_in_window():
+    page = fixture_page()
+    label = next(element.text for element in page.elements if element.text.strip() and len(element.text.split()) <= 3)
+    adapter = AXAdapter(
+        opener=lambda app: None,
+        dumper=lambda **kwargs: fixture_page(),
+        app_lister=lambda: [{"app": "Reminders", "windows": ["Reminders"]}, {"app": label, "windows": []}],
+        open_timeout=0.1,
+    )
+    core = GrounderCore(adapter)
+    core.open({"app": "Reminders"}, detail="compact")
+    state = core.states["ax-reminders"]
+
+    assert core._exact_known_desktop_app(label, core._sync_surfaces()) == ""
+    assert core._exact_known_desktop_app("Reminders", core._sync_surfaces()) == "Reminders"
+    assert state.page is not None
+    core.close()
 
 
 def test_ax_open_launches_only_when_process_is_missing(monkeypatch):

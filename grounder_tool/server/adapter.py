@@ -20,9 +20,12 @@ SCREENSHOT_RETENTION_LIMIT = 16
 class AdapterError(Exception):
     """A live adapter operation failed. `code` is stable enough for the core to return to clients."""
 
-    def __init__(self, code: str, detail: str, pre_dispatch: bool = False) -> None:
+    def __init__(self, code: str, detail: str, pre_dispatch: bool = False, recovery: dict[str, Any] | None = None) -> None:
         self.code = code
         self.detail = detail
+        # Optional structured facts for the caller's recovery (for example the items of a menu whose
+        # requested entry was missing), merged into the error envelope so no re-read is needed.
+        self.recovery = dict(recovery) if isinstance(recovery, dict) else None
         # True only when the adapter proves the failure happened before any mutation: the action
         # deterministically never dispatched. Everything else keeps "dispatched unknown" semantics.
         self.pre_dispatch = pre_dispatch
@@ -135,6 +138,13 @@ class DesktopAdapter(ABC):
 
     def ocr(self, surface: str, node_id: str | None = None) -> dict[str, Any]:
         raise AdapterError("unsupported", f"{self.name} does not implement OCR")
+
+    def surface_image_digest(self, surface: str) -> str | None:
+        """A cheap fingerprint of the surface's pixels, or None when it cannot be taken.
+
+        The no-progress governor consults it before calling an action change-free: canvases and
+        document views change pixels without changing the accessibility tree."""
+        return None
 
     def store_screenshot(self, png: bytes) -> str:
         """Persist one verified capture in a private per-adapter directory, retaining at most 16 files."""

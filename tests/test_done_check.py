@@ -90,11 +90,12 @@ def test_answer_grounding_accepts_returned_count_sum_currency_and_prose():
 def test_answer_grounding_warns_but_never_blocks():
     evidence = read_evidence()
     envelope = {"task_type": "NAVIGATE", "status": "SUCCESS", "retrieved_data": None, "error_details": None}
-    for value in ("Zulu", envelope):
-        out = done_check_payload({"type": "answered", "value": value}, None, None, evidence)
-        assert out["ok"] is True and "issues" not in out
-        assert out["warnings"][0]["kind"] == "ungrounded_answer"
-        assert "text" in out["warnings"][0]["next_call"]["arguments"]
+    out = done_check_payload({"type": "answered", "value": "Zulu"}, None, None, evidence)
+    assert out["ok"] is True and "issues" not in out
+    assert out["warnings"][0]["kind"] == "ungrounded_answer"
+    assert "text" in out["warnings"][0]["next_call"]["arguments"]
+    # A label-only navigation outcome carries no values to ground, so it gets no warning.
+    assert done_check_payload({"type": "answered", "value": envelope}, None, None, evidence) == {"ok": True}
 
     partial = done_check_payload({"type": "answered", "value": ["Alpha", "Zulu"]}, None, None, evidence)
     assert partial["ok"] is True

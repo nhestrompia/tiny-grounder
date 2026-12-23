@@ -55,3 +55,31 @@ public func keyChordForCharacter(_ character: Character) -> String? {
     return text
 }
 
+
+/// One piece of text to type: a run of characters sent as Unicode, or a key that must be pressed.
+public enum TypedTextSegment: Equatable {
+    case text(String)
+    case key(String)
+}
+
+/// Split typed text so line breaks and tabs become Return and Tab key presses. "\r\n" is one Return.
+public func typedTextSegments(_ text: String) -> [TypedTextSegment] {
+    var segments: [TypedTextSegment] = []
+    var run = ""
+    for character in text {
+        let chord: String?
+        switch character {
+        case "\n", "\r", "\r\n": chord = "return"
+        case "\t": chord = "tab"
+        default: chord = nil
+        }
+        if let chord {
+            if !run.isEmpty { segments.append(.text(run)); run = "" }
+            segments.append(.key(chord))
+        } else {
+            run.append(character)
+        }
+    }
+    if !run.isEmpty { segments.append(.text(run)) }
+    return segments
+}

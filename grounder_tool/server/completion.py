@@ -358,6 +358,24 @@ def corrected_answer_example(value: Any, schema: dict[str, Any], errors: list[di
     return example
 
 
+def nest_bare_answer_example(given: Any, example: Any, schema: dict[str, Any]) -> Any:
+    """A bare data object (none of its keys are contract fields) belongs inside the contract's one list field.
+
+    `{"min": 1, "max": 2}` against a contract `{task_type, status, retrieved_data: [...], ...}` is the requested data,
+    not the envelope: the copyable example nests it as one list item and keeps placeholders for the envelope fields."""
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(given, dict) or not given or not isinstance(properties, dict) or set(given) & set(properties):
+        return example
+    lists = [key for key, item in properties.items() if isinstance(item, dict) and "array" in (
+        item.get("type") if isinstance(item.get("type"), list) else [item.get("type")]
+    )]
+    if len(lists) != 1:
+        return example
+    nested = {key: value for key, value in (example.items() if isinstance(example, dict) else []) if key in properties}
+    nested[lists[0]] = [given]
+    return nested
+
+
 def normalise_done(result: dict[str, Any]) -> dict[str, Any]:
     result = _parse_json_text(result)
     if not isinstance(result, dict):

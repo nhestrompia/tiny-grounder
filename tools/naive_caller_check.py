@@ -25,6 +25,9 @@ DEFAULT_OUT = REPO / "runs" / "tool-v2" / "naive-caller.json"
 
 def _classification(out: dict[str, Any]) -> str:
     error = out.get("error")
+    data = out.get("data") if isinstance(out.get("data"), dict) else {}
+    if not error and data.get("acknowledged") is False and (data.get("corrected_call") or (data.get("check") or {}).get("issues")):
+        return "helpful-error"  # a blocked done receipt: not submitted, with the fix to apply
     if not error:
         normalized = out.get("normalized_plan") or {}
         action = (out.get("data") or {}).get("normalized_action")

@@ -1019,3 +1019,94 @@ def test_ax_coordinate_frame_error_keeps_existing_recovery_shape():
     else:
         raise AssertionError("missing coordinate frame should fail")
     core.close()
+
+
+def test_web_batch_that_navigates_reports_arrival_not_element_diffs():
+    adapter = BatchAdapter()
+    many = [Element(i, "link", f"Item {i}", node_id=f"n{i}", source="dom") for i in range(3, 60)]
+    adapter.pages["s-1"] = make_page([
+        Element(0, "combobox", "Search", node_id="n1", source="dom"),
+        Element(1, "button", "Go", node_id="n2", source="dom"), *many,
+    ])
+
+    def effect(surface, action, node_id):
+        if action.get("op") == "type" and action.get("submit"):
+            moved = [Element(i, "button", f"Other {i}", node_id=f"n{i}", source="dom") for i in range(3, 60)]
+            adapter.pages[surface] = make_page(
+                [Element(0, "combobox", "Search", node_id="n1", source="dom", value="case"), *moved],
+                url=URL + "/search?q=case", title="Search results for: case",
+            )
+
+    adapter.effect = effect
+    core = GrounderCore(adapter)
+    ref = observe_ref(core, "s-1", "n1")
+    out = core.act([{"op": "click", "ref": ref}, {"op": "type", "ref": ref, "text": "case", "submit": True}], detail="compact")
+    assert "error" not in out, out
+    data = out["data"]
+    assert data["url"].endswith("/search?q=case") and data["title"] == "Search results for: case"
+    assert "url changed" in data["changed"]
+    assert "entries" not in data["record_diff"] and data["record_diff"]["changed"] is True
+    assert len(json.dumps(out)) < 3000
+    core.close()
+
+
+def test_web_batch_without_navigation_keeps_its_diff_entries():
+    adapter = BatchAdapter()
+
+    def effect(surface, action, node_id):
+        elements = base_elements()
+        elements[2] = Element(2, "static", "busy", node_id="n3", source="dom")
+        adapter.pages[surface] = make_page(elements)
+
+    adapter.effect = effect
+    core = GrounderCore(adapter)
+    ref1 = observe_ref(core, "s-1", "n1")
+    out = core.act([{"op": "click", "ref": ref1}], detail="compact")
+    assert "error" not in out, out
+    assert out["data"]["record_diff"].get("entries")
+    core.close()
+
+
+def test_ref_less_web_act_before_any_read_carries_the_snapshot_once():
+    core = GrounderCore(BatchAdapter())
+    first = core.act({"op": "hover"})
+    assert first["error"]["code"] == "invalid_argument"
+    snapshot = first["error"]["recovery"]["snapshot"]
+    refs = [item["ref"] for item in snapshot["other_controls"]]
+    assert "s-1:r1:n1" in refs
+    assert "error" not in core.act({"op": "click", "ref": refs[0]})
+    second = GrounderCore(BatchAdapter())
+    second.act({"op": "hover"})
+    assert "recovery" not in second.act({"op": "click"})["error"]
+    second.close()
+    core.close()
+
+
+def test_web_read_rows_waits_briefly_for_a_collection_that_loads_after_a_click():
+    adapter = BatchAdapter()
+    reviews = Collection(
+        id="list-1", kind="list", label="Customer Reviews", columns=[{"id": "author", "label": "Author"}],
+        rows=[Row("r1", key_quality="source_id", cells=[Cell("author", "Ann")])],
+        coverage={"seen": 1, "total": 1, "complete": True},
+    )
+    extracts = {"n": 0}
+    original = adapter.extract
+
+    def extract(surface):
+        extracts["n"] += 1
+        page = original(surface)
+        if extracts["n"] >= 3:  # the rows render a moment after the first read
+            return make_page(page.elements, [reviews])
+        return page
+
+    adapter.extract = extract
+    core = GrounderCore(adapter)
+    core.observe("s-1")
+    out = core.read_rows(collection="Customer Reviews", scope="visible")
+    assert "error" not in out, out
+    assert out["data"]["rows"] == [["Ann"]]
+    missing = GrounderCore(BatchAdapter())
+    missing.observe("s-1")
+    assert missing.read_rows(collection="Customer Reviews")["error"]["code"] == "unknown_collection"
+    missing.close()
+    core.close()

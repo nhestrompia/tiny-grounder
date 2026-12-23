@@ -15,7 +15,8 @@ from grounder_tool.server.refs import SurfaceState, ref_for_element
 from grounder_tool.server.semantic import canonical_label
 
 ROW_REF_RE = re.compile(r"^(?P<collection>.+?)_row_?(?P<row>\d+)(?::(?P<label>[A-Za-z0-9_ .-]+))?$", re.I)
-BARE_ROW_KEY_RE = re.compile(r"^row[_-]?\d+$", re.I)
+# `row-12` (positional keys) and `Sound@20` (macOS label@position keys); element refs always carry ':'.
+BARE_ROW_KEY_RE = re.compile(r"^(?:row[_-]?\d+|[^:\s][^:]*@\d+)$", re.I)
 CLICKABLE_ROLES = {"button", "link", "checkbox", "radio", "switch", "option", "menuitem", "tab"}
 CONTROL_LABEL_KEYS = ("control_label", "control", "button", "label", "target")
 

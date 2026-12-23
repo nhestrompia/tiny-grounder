@@ -266,10 +266,16 @@ def navigation_edges(page: Page, state: SurfaceState | None = None) -> list[Navi
                 )
     edges: list[NavigationEdge] = []
     native_surface = _native_desktop_surface(page)
+    # macOS element contexts start with the window title, and Finder/System Settings retitle the window
+    # after every navigation ("Recents", "Keyboard"). That title is the container, not a hop: keeping it
+    # as a parent makes find suggest open("Recents > Desktop"), a path whose first hop does not exist.
+    window_title = canonical_label(page.title) if str(page.url or "").startswith("ax:") else ""
     for element in page.elements:
         if element.id in disclosure_backing_ids or not is_navigation_element(element, members, native_surface):
             continue
         path = context_path(element.context)
+        if window_title and path and canonical_label(path[0]) == window_title:
+            path = path[1:]
         ref = element_ref(state, element) if state is not None else ""
         edges.append(NavigationEdge(
             element_id=element.id,

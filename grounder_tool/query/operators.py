@@ -176,9 +176,11 @@ def _predicate_matches(value: TValue, literal: TValue, op: str, info: ColumnInfo
     if value.kind == "null":
         return False
     if op in TEXT_OPS:
-        if info.kind not in {"string", "null"}:
+        if info.kind not in {"string", "null", "mixed"}:
             raise QueryError("type_mismatch", f"{op} is only valid for string columns, not {info.id!r}")
-        target = str(value.value).casefold()
+        # A free-text column whose cells sometimes parse as numbers or dates is "mixed"; a text operator
+        # still means the shown text there, so it matches the cell text instead of the typed value.
+        target = (value.text or str(value.value)).casefold() if info.kind == "mixed" else str(value.value).casefold()
         needle = str(literal.value).casefold()
         if op == "contains":
             return needle in target
@@ -216,11 +218,51 @@ def _date_period_matches(value: TValue, start: TValue, end: TValue, info: Column
     point = canonical_key(value, info)
     return canonical_key(start, info) <= point < canonical_key(end, info)
 
+_MONTHS = {name: index for index, names in enumerate(
+    (("jan", "january"), ("feb", "february"), ("mar", "march"), ("apr", "april"), ("may",), ("jun", "june"),
+     ("jul", "july"), ("aug", "august"), ("sep", "sept", "september"), ("oct", "october"), ("nov", "november"),
+     ("dec", "december")), start=1) for name in names}
+
+
+def date_period_text(raw: Any) -> tuple[date, date] | None:
+    """[start, end) of a year or month written as text: "2023", "2023-02", "02/2023", "Feb 2023", "February, 2023"."""
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip().casefold().replace(",", " ")
+    year = month = None
+    if match := re.fullmatch(r"(\d{4})", text):
+        year = int(match.group(1))
+    elif match := re.fullmatch(r"(\d{4})[-/.](\d{1,2})", text):
+        year, month = int(match.group(1)), int(match.group(2))
+    elif match := re.fullmatch(r"(\d{1,2})[-/.](\d{4})", text):
+        month, year = int(match.group(1)), int(match.group(2))
+    elif match := re.fullmatch(r"([a-z]+)\.?\s+(\d{4})", text):
+        month, year = _MONTHS.get(match.group(1)), int(match.group(2))
+        if month is None:
+            return None
+    else:
+        return None
+    if not 1000 <= year <= 9999 or (month is not None and not 1 <= month <= 12):
+        return None
+    if month is None:
+        return date(year, 1, 1), date(year + 1, 1, 1)
+    return date(year, month, 1), date(year + (month == 12), month % 12 + 1, 1)
+
+
 def coerce_filters(filters: list[dict[str, Any]], infos: dict[str, ColumnInfo]) -> list[tuple[dict[str, Any], list[TValue]]]:
     """Validate filter value shape and coerce literals to each column's inferred type."""
     coerced: list[tuple[dict[str, Any], list[TValue]]] = []
     for filt in filters:
         info = infos[filt["column"]]
+        period = date_period_text(filt["value"]) if info.kind in {"date", "datetime"} and filt["op"] in {"contains", "starts_with", "eq"} else None
+        if period is not None:
+            # Dates are typed values, not text: "contains 2023-02" on a date column means the month, so it
+            # reads as that period instead of failing as a text operator on a non-text column.
+            start, end = period
+            coerced.append(({**filt, "op": "date_in_period", "value": [start.isoformat(), end.isoformat()]}, [
+                TValue("date", start, text=start.isoformat()), TValue("date", end, text=end.isoformat()),
+            ]))
+            continue
         if filt["op"] not in TEXT_OPS and filt["value"] is not None:
             require_orderable(info)
         if filt["op"] in {"in", "between", "date_in_period"}:
@@ -234,6 +276,8 @@ def coerce_filters(filters: list[dict[str, Any]], infos: dict[str, ColumnInfo]) 
                 shape = "[min, max] values" if filt["op"] == "between" else "[start, end) values"
                 raise QueryError("invalid_query", f"{filt['op']} requires exactly {shape}")
             literals = [coerce_literal(info, value) for value in raw_values]
+        elif filt["op"] in TEXT_OPS and info.kind == "mixed" and filt["value"] is not None:
+            literals = [TValue("string", str(filt["value"]), text=str(filt["value"]))]
         else:
             literals = [coerce_literal(info, filt["value"])]
         coerced.append((filt, literals))

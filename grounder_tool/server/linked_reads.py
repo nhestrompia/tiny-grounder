@@ -621,3 +621,56 @@ def attach_linked_results(
     if return_state:
         return out, note, coverage, outcomes
     return out, note
+
+
+# Superlatives that select one item by an attribute. Time words map to a date probe; the rest name their attribute
+# in the next word ("largest capacity", "most storage").
+_TIME_CUE_RE = re.compile(r"\b(?:most\s+recent(?:ly)?|newest|latest|oldest|earliest|first\s+released|last\s+released|released|release\s+date)\b", re.I)
+_RANK_CUE_RE = re.compile(
+    r"\b(?:most|least|highest|lowest|largest|biggest|smallest|fewest|longest|shortest|heaviest|lightest|best|maximum|minimum|max|min)\s+([a-z][a-z-]{2,})",
+    re.I,
+)
+_RANK_ALIASES = {"rated": "rating", "reviewed": "review", "expensive": "price", "priced": "price", "costly": "price", "sold": "quantity"}
+_RANK_SKIP_WORDS = frozenset("of the a an one item items product products thing things for in on".split())
+
+
+def _label_stems(text: str) -> set[str]:
+    words = re.findall(r"[a-z0-9]+", canonical_label(text))
+    return {word[:-1] if len(word) > 3 and word.endswith("s") else word for word in words}
+
+
+def rank_attribute_term(intent: str, fields: list[str]) -> str | None:
+    """The attribute a ranking intent selects by, when none of the listing's fields shows it; else None."""
+    text = " ".join(str(intent or "").split())
+    if not text:
+        return None
+    shown = set().union(*(_label_stems(field) for field in fields)) if fields else set()
+    if _TIME_CUE_RE.search(text):
+        if not shown.intersection({"date", "year", "released", "release", "time", "added", "created", "updated"}):
+            return "date"
+        return None
+    match = _RANK_CUE_RE.search(text)
+    if match is None:
+        return None
+    word = match.group(1).casefold()
+    if word in _RANK_SKIP_WORDS:
+        return None
+    stem = word[:-1] if len(word) > 3 and word.endswith("s") else word
+    stem = _RANK_ALIASES.get(stem, stem)
+    if stem in shown:
+        return None
+    return word
+
+
+def rank_linked_hint(
+    page: Page, collection: Collection, collection_name: str, intent: str, *, safety_policy: SafetyPolicy | None = None,
+) -> dict[str, Any] | None:
+    """A linked read over the shown candidates when the request ranks by an attribute the listing does not show."""
+    fields = [str(column.get("label") or column.get("id") or "") for column in collection.columns or []]
+    term = rank_attribute_term(intent, fields)
+    if term is None or not collection.rows or not _same_origin_safe_detail_link(page, collection, safety_policy):
+        return None
+    return {
+        "note": f"the listing does not show '{term}'; read it from each candidate's own page, then open the chosen item",
+        "call": {"tool": "read_rows", "arguments": {"collection": collection_name or collection.label or collection.id, "linked": term}},
+    }
