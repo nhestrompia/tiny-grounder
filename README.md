@@ -131,6 +131,26 @@ Compared with computer-use-mcp: 16% higher task success, 48% less time, 50% lowe
 fewer tool calls. Rerun with this release on the same tasks (two runs each), tiny-grounder scored 94% (49/52) at 11.6 s,
 $0.0043, 117k input tokens and 8.8 tool calls.
 
+### macOSWorld port
+
+29 tasks ported from [macOSWorld](https://github.com/showlab/macosworld) across System Settings, Finder, Notes,
+Reminders, TextEdit, Preview, Calculator and other built-in apps, two runs each, with Claude Haiku 5.5 in a macOS VM.
+Each task uses macOSWorld's English instruction and its full-score grading command.
+
+| tool | success | median time | cost per task | input tokens | tool calls |
+|---|---:|---:|---:|---:|---:|
+| **tiny-grounder** | **97%** (56/58) | **10.5 s** | **$0.0054** | **167k** | **11.0** |
+| Cua Driver 0.73.0 | 91% (53/58) | 17.6 s | $0.0228 | 754k | 16.2 |
+| computer-use-mcp 7.8.0 | 88% (51/58) | 21.6 s | $0.0089 | 404k | 21.3 |
+| agent-desktop 1.4.0 | 86% (49/57) | 24.3 s | $0.0249 | 713k | 24.1 |
+| Peekaboo 4.9.10 | 81% (47/58) | 23.7 s | $0.0485 | 1067k | 21.6 |
+
+Compared with computer-use-mcp: 10% higher task success, 52% less time, 39% lower cost, 59% fewer input tokens and
+48% fewer tool calls. This is our port, not the official macOSWorld harness: we use our own reset in place of its
+snapshot restore, and tiny-grounder was developed against these tasks after a first run, so they are not held out for
+it. One agent-desktop attempt whose reset timed out is excluded. Tasks, deviations and dropped candidates are in
+`demo/macapps/MACOSWORLD.md`.
+
 ### Windows apps
 
 21 tasks in Explorer, Notepad, Paint, Calculator, Task Manager, Registry Editor, Event Viewer, Services, 7-Zip, VLC and

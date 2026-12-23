@@ -128,10 +128,10 @@ Third-party benchmark applications are installed only in the VM user's home dire
 
 For `settings-read-version`, the answer checker accepts prose when it contains the exact `sw_vers -productVersion` token (for example, "macOS Tahoe Version 26.6.2"). It still rejects missing, different, or digit-extended versions. The same checker is used for every arm.
 
-## macOSWorld held-out set
+## macOSWorld port
 
-`macosworld.json` holds 30 standard macOSWorld tasks (split `mw-test`, all held out, ids `mw-…`) on the generic
+`macosworld.json` holds 30 standard macOSWorld tasks (split `mw-test`, ids `mw-…`, 29 runnable) on the generic
 `shell_grade` checker: the macOSWorld English instruction, its full-score grading command, and our own reset in
 place of macOSWorld's snapshot restore. Run it with `--task-file demo/macapps/macosworld.json`; the default
 `tasks.json` behaviour is unchanged. See [MACOSWORLD.md](MACOSWORLD.md) for the task table, deviations, dropped
-candidates, the scripted verification (`python -m demo.macapps.mw_verify`) and the matrix command.
+candidates, the scripted verification (`python -m demo.macapps.mw_verify`), the matrix command and results.

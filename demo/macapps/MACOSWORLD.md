@@ -1,8 +1,10 @@
-# macOSWorld held-out set (`macosworld.json`, split `mw-test`)
+# macOSWorld port (`macosworld.json`, split `mw-test`)
 
-Thirty standard [macOSWorld](https://github.com/showlab/macosworld) tasks, ported into this benchmark so every arm
-can be run on tasks nobody tuned a tool against. All tasks are `held_out: true`, split `mw-test`, ids prefixed `mw-`,
-and each carries `"source": "macOSWorld <category>/<uuid>"`.
+Thirty standard [macOSWorld](https://github.com/showlab/macosworld) tasks ported into this benchmark; 29 are runnable
+(`mw-key-repeat-delay-longest` is marked unavailable, see its row). The tasks were added as a held-out set
+(`held_out: true`, split `mw-test`, ids prefixed `mw-`, each with `"source": "macOSWorld <category>/<uuid>"`), but
+tiny-grounder was then developed against their failures, so they are no longer held out for tiny-grounder. They were
+not used to tune the other arms.
 
 ## How a task is ported
 
@@ -176,18 +178,32 @@ Cleanup: `macOSWorld leftovers removed and VM settings baseline restored`.
 
 Dev tasks from `tasks.json` prepared and verified clean after the suite and its cleanup: `calculator-add` ✓, `finder-rename-file` ✓, `notes-append-line` ✓, `systemsettings-accent-color` ✓, `finder-icon-view` ✓.
 
-## Running the five-arm matrix (not run)
+## Running the five-arm matrix
 
 ```sh
 # from the repo root
-export MACVM_HOST=192.168.65.2 \
+export MACVM_HOST=<vm-ip> \
   MACVM_KEY=runs/macvm/ssh/id_ed25519 \
   MACVM_KNOWN_HOSTS=runs/macvm/ssh/known_hosts
 uv run python -m demo.macapps.bench --task-file demo/macapps/macosworld.json \
   --agent claude:claude-haiku-5-5 \
   --tools tiny-grounder computer-use-mcp cua-driver peekaboo agent-desktop \
-  --repeats 1 --out runs/macapps-macosworld-haiku55-r1
+  --repeats 2 --out runs/macapps-macosworld
 ```
 
-That is 30 tasks × 5 arms × 1 repeat = 150 attempts, interleaved per task as in the default suite. Without
-`--task-file`, `bench.py` still loads `tasks.json` and behaves as before.
+Attempts are interleaved per task as in the default suite. Without `--task-file`, `bench.py` still loads `tasks.json`
+and behaves as before.
+
+## Results (2026-12-23)
+
+29 runnable tasks, two runs each, Claude Haiku 5.5, all five arms in one session with the same prompt. The run
+predates marking `mw-key-repeat-delay-longest` unavailable; its attempts are excluded for every arm. One
+agent-desktop attempt is excluded because its reset timed out before the agent started (marked invalid).
+
+| tool | success | median time | cost per task | input tokens | tool calls |
+|---|---:|---:|---:|---:|---:|
+| tiny-grounder | 97% (56/58) | 10.5 s | $0.0054 | 167k | 11.0 |
+| Cua Driver | 91% (53/58) | 17.6 s | $0.0228 | 754k | 16.2 |
+| computer-use-mcp | 88% (51/58) | 21.6 s | $0.0089 | 404k | 21.3 |
+| agent-desktop | 86% (49/57) | 24.3 s | $0.0249 | 713k | 24.1 |
+| Peekaboo | 81% (47/58) | 23.7 s | $0.0485 | 1067k | 21.6 |
