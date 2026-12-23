@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 TASKS_FILE = Path(__file__).with_name("tasks.json")
+MACOSWORLD_FILE = Path(__file__).with_name("macosworld.json")
 
 
 @dataclass(frozen=True)
@@ -52,14 +53,26 @@ def validate_tasks(tasks: list[MacTask], data: dict[str, Any] | None = None) -> 
         raise ValueError("duplicate task ids")
     if sorted(task.n for task in tasks) != list(range(1, len(tasks) + 1)):
         raise ValueError("task numbers must be contiguous starting at 1")
+    # A separate suite file (e.g. macosworld.json) declares one split for all of its tasks and an id prefix;
+    # the original dev/held-out numbering rules apply only to tasks.json.
+    suite_split = str((data or {}).get("split", ""))
+    id_prefix = str((data or {}).get("id_prefix", ""))
     for task in tasks:
-        if task.n <= 12 and task.held_out:
-            raise ValueError(f"{task.id}: original dev tasks may not move to held-out")
-        if 13 <= task.n <= 18 and not task.held_out:
-            raise ValueError(f"{task.id}: original held-out tasks may not move to dev")
-        expected_split = "held-out" if task.held_out else "dev"
-        if task.split != expected_split:
-            raise ValueError(f"{task.id}: split label does not match held_out")
+        if suite_split:
+            if task.split != suite_split:
+                raise ValueError(f"{task.id}: split must be {suite_split!r} in this task file")
+            if id_prefix and not task.id.startswith(id_prefix):
+                raise ValueError(f"{task.id}: ids in this task file must start with {id_prefix!r}")
+            if not str(task.raw.get("source", "")).strip():
+                raise ValueError(f"{task.id}: ported tasks need a source reference")
+        else:
+            if task.n <= 12 and task.held_out:
+                raise ValueError(f"{task.id}: original dev tasks may not move to held-out")
+            if 13 <= task.n <= 18 and not task.held_out:
+                raise ValueError(f"{task.id}: original held-out tasks may not move to dev")
+            expected_split = "held-out" if task.held_out else "dev"
+            if task.split != expected_split:
+                raise ValueError(f"{task.id}: split label does not match held_out")
         if task.timeout_seconds < 30 or task.max_calls < 5:
             raise ValueError(f"{task.id}: timeout/call budget is unreasonably small")
         if not str(task.raw.get("toolkit", "")).strip() or not str(task.raw.get("pattern", "")).strip():

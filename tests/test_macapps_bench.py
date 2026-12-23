@@ -31,6 +31,7 @@ def block_unmocked_macos_osascript(monkeypatch):
     def blocked(*args, **kwargs):
         raise AssertionError("offline macOS benchmark test invoked real osascript")
     monkeypatch.setattr(remote, "osascript", blocked)
+    monkeypatch.setattr(remote, "restore_mw_baseline", lambda: [])
     monkeypatch.setattr(remote, "axdump", lambda app: (_ for _ in ()).throw(AssertionError("offline macOS benchmark test invoked real axdump")))
 
 
@@ -564,6 +565,7 @@ def test_vscode_cleanup_and_inspection_use_process_identity(monkeypatch) -> None
     inspections = []
     scripts = []
     monkeypatch.setattr(remote, "load", lambda: {"tasks": [{"app": "Electron app", "available": True}]})
+    monkeypatch.setattr(remote, "load_mw", lambda: {"tasks": []})
     monkeypatch.setattr(remote, "quit_app", lambda app: quits.append(app))
     monkeypatch.setattr(remote, "osascript", lambda script, **kwargs: scripts.append(script) or SimpleNamespace(stdout="", stderr="", returncode=0))
     remote.quit_benchmark_apps()
@@ -1136,3 +1138,63 @@ def test_quota_original_suffix_preserves_provenance(tmp_path) -> None:
     assert original.exists() and not target.exists()
     # results glob must not pick provenance files back up
     assert [p.name for p in tmp_path.glob("*.json")] == []
+
+
+def test_macosworld_suite_loads_as_held_out_shell_grade_tasks() -> None:
+    from demo.macapps.model import MACOSWORLD_FILE
+    from demo.macapps.mw_verify import SOLUTIONS
+    tasks = load_tasks(MACOSWORLD_FILE)
+    assert 24 <= len(tasks) <= 30
+    assert all(task.id.startswith("mw-") and task.split == "mw-test" and task.held_out for task in tasks)
+    assert all(task.checker == "shell_grade" and task.raw["grade_shell"] for task in tasks)
+    assert all(re.fullmatch(r"macOSWorld [a-z_]+/[0-9a-f-]{36}", task.raw["source"]) for task in tasks)
+    assert set(SOLUTIONS) >= {task.id for task in tasks}
+    data = json.loads(MACOSWORLD_FILE.read_text(encoding="utf-8"))
+    assert "/Users/" not in json.dumps(data)
+    assert not any("ec2-user" in task.goal or "ec2-user" in task.raw["grade_shell"] for task in tasks)
+    # Loading the default suite is unaffected by the second file.
+    assert all(not task.id.startswith("mw-") for task in load_tasks())
+
+
+def test_remote_resolves_macosworld_ids_and_cleanup_needs_no_task_id() -> None:
+    assert remote.task_spec("mw-accent-red")["checker"] == "shell_grade"
+    assert remote.task_spec("finder-rename-file")["checker"] == "finder_renamed"
+    command = remote_helper_command("cleanup")
+    assert command[2].endswith("remote.py cleanup")
+
+
+def test_shell_grade_follows_macosworld_true_in_output_rule(monkeypatch) -> None:
+    monkeypatch.setattr(remote, "MW_SHELL", "/bin/sh")
+    assert remote.shell_grade_run({"grade_shell": 'echo "True"'})[0]
+    assert remote.shell_grade_run({"grade_shell": "echo true"})[0]
+    assert not remote.shell_grade_run({"grade_shell": 'echo "False"'})[0]
+    assert not remote.shell_grade_run({"grade_shell": "echo True; exit 3"})[0]
+    clean, message = remote.shell_grade_verify_clean({"grade_shell": "echo True"})
+    assert not clean and "already satisfies" in message
+
+
+def test_shell_grade_seed_files_stay_inside_home(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(remote, "HOME", tmp_path)
+    monkeypatch.setattr(remote, "run", lambda argv, **kwargs: (_ for _ in ()).throw(AssertionError("unexpected subprocess")))
+    remote.mw_seed_file({"path": "Documents/x/a.txt", "text": "hi"})
+    remote.mw_seed_file({"path": "Documents/x/b.zip", "kind": "zip", "members": {"d/a.txt": "z"}})
+    remote.mw_seed_file({"path": "Documents/x/c.docx", "kind": "docx", "text": "doc"})
+    remote.mw_seed_file({"path": "Documents/x/d.png", "kind": "png", "size": [8, 6]})
+    assert (tmp_path / "Documents/x/a.txt").read_text() == "hi"
+    assert zipfile.ZipFile(tmp_path / "Documents/x/b.zip").namelist() == ["d/a.txt"]
+    assert "word/document.xml" in zipfile.ZipFile(tmp_path / "Documents/x/c.docx").namelist()
+    assert remote.png_dimensions(tmp_path / "Documents/x/d.png") == (8, 6)
+    with pytest.raises(ValueError):
+        remote.mw_seed_file({"path": "../escape.txt", "text": "no"})
+
+
+_REAL_RESTORE_MW_BASELINE = remote.restore_mw_baseline
+
+
+def test_baseline_restore_never_runs_outside_the_vm_copy(monkeypatch) -> None:
+    monkeypatch.setattr(remote, "run", lambda argv, **kwargs: (_ for _ in ()).throw(AssertionError("host settings touched")))
+    monkeypatch.setattr(remote, "quit_benchmark_apps", lambda: (_ for _ in ()).throw(AssertionError("host apps touched")))
+    assert not remote.running_in_bench_vm()
+    assert _REAL_RESTORE_MW_BASELINE() == []
+    with pytest.raises(RuntimeError):
+        remote.mw_cleanup()

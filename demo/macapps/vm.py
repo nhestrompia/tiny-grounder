@@ -113,6 +113,8 @@ def deploy(vm: VMConfig, sync_tiny_source: bool = True) -> None:
     base = Path(__file__).parent
     put(vm, base / "remote.py", f"{REMOTE_BENCH_DIR}/remote.py")
     put(vm, base / "tasks.json", f"{REMOTE_BENCH_DIR}/tasks.json")
+    # remote.py resolves task ids across both files and restores the macOSWorld settings baseline on every prepare.
+    put(vm, base / "macosworld.json", f"{REMOTE_BENCH_DIR}/macosworld.json")
     if sync_tiny_source:
         proc = run_vm(vm, ["sh", "-c", f'cd "$HOME/{REMOTE_TG}" && tar -xf -'], input_bytes=source_tar_bytes(), timeout=60)
         if proc.returncode:
@@ -141,10 +143,10 @@ def keep_awake(vm: VMConfig, seconds: int) -> None:
     )
 
 
-def remote_helper_command(operation: str, task_id: str, answer: str = "") -> list[str]:
+def remote_helper_command(operation: str, task_id: str = "", answer: str = "") -> list[str]:
     cmd = [
         "sh", "-c",
         'cd "$HOME/bench-macapps" && "$HOME/tg/.venv/bin/python" remote.py '
-        + operation + " " + shlex.quote(task_id) + (" --answer " + shlex.quote(answer) if answer else ""),
+        + operation + (" " + shlex.quote(task_id) if task_id else "") + (" --answer " + shlex.quote(answer) if answer else ""),
     ]
     return cmd

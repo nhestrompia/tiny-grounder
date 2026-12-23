@@ -22,7 +22,7 @@ import shlex
 from typing import Any
 
 from demo.cli_bench import Agent, FOREIGN_NOTE, claude_command, foreign, new_launch_id, parse_agent, parse_claude, read_server_log, run_agent, server_ready_at, slug
-from demo.macapps.model import interleave, load_tasks, selectable_tasks
+from demo.macapps.model import TASKS_FILE, interleave, load_tasks, selectable_tasks
 from demo.macapps.tools import DEFAULT_ARMS, install_table, tool_spec
 from demo.macapps.vm import VMConfig, deploy, gui_session_ready, keep_awake, remote_helper_command, remote_json, run_vm, VMSSH
 
@@ -236,6 +236,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tools", nargs="+", choices=DEFAULT_ARMS, default=["tiny-grounder"])
     parser.add_argument("--tasks", nargs="+")
     parser.add_argument("--split", choices=["all", "dev", "held-out"], default="all", help="restrict tasks selected implicitly or by --tasks to one benchmark split")
+    parser.add_argument("--task-file", default="", help="load tasks from this JSON file instead of tasks.json (e.g. demo/macapps/macosworld.json); "
+                        "a run from another file ends with the VM-side cleanup that restores the settings baseline")
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--timeout", type=int, default=None)
     parser.add_argument("--include-unavailable", action="store_true")
@@ -251,7 +253,8 @@ def main(argv: list[str] | None = None) -> int:
         print(install_table())
         return 0
 
-    all_tasks = load_tasks()
+    task_file = Path(args.task_file).resolve() if args.task_file else TASKS_FILE
+    all_tasks = load_tasks(task_file)
     if args.smoke:
         args.tools = ["tiny-grounder"]
         args.repeats = 1
@@ -290,6 +293,9 @@ def main(argv: list[str] | None = None) -> int:
             write_results_jsonl(out)
             return 2
     write_results_jsonl(out)
+    if task_file != TASKS_FILE:
+        cleaned = remote_json(vm, remote_helper_command("cleanup"), timeout=120)
+        print(f"VM cleanup: {cleaned.get('message', 'no response')}")
     print(f"wrote {out / RESULTS_FILE}")
     return 1 if failures else 0
 
