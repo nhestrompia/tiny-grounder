@@ -223,7 +223,7 @@
    "checker": "shell_grade",
    "timeout_seconds": 300,
    "max_calls": 50,
-   "available": true,
+   "available": false,
    "source": "macOSWorld sys_and_interface/957ae859-e96e-74b5-3754-2efd2bcdf027",
    "toolkit": "SwiftUI (System Settings)",
    "pattern": "slider in a settings pane",
@@ -239,7 +239,8 @@
     "app": "System Settings"
    },
    "reset": "InitialKeyRepeat seeded to 25 (a short delay), not deleted.",
-   "deviations": "macOSWorld quits System Settings first and opens nothing; we reopen it at its default page so the benchmark's 'app already open' prompt holds (no pane is preselected). Setup deviation: macOSWorld deletes InitialKeyRepeat, but on this macOS version the pane then already shows the Long end while the grader still needs an explicit 120, so a correct agent that sees nothing to change fails. We seed 25 instead so the task needs a real change; the grader is unchanged."
+   "deviations": "macOSWorld quits System Settings first and opens nothing; we reopen it at its default page so the benchmark's 'app already open' prompt holds (no pane is preselected). Setup deviation: macOSWorld deletes InitialKeyRepeat, but on this macOS version the pane then already shows the Long end while the grader still needs an explicit 120, so a correct agent that sees nothing to change fails. We seed 25 instead so the task needs a real change; the grader is unchanged.",
+   "skip_reason": "The Keyboard pane shows the live key-repeat setting, which a shell defaults write cannot reset; a setup that only changes the stored preference leaves the pane at Long while the grader reads the stored value, so correct agents fail."
   },
   {
    "n": 6,
