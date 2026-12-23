@@ -372,6 +372,12 @@ class TraversalProgress:
     last_page_content_fingerprint: str = ""
     last_resume_boundary: bool = False
     page_row_counts: list[int] = field(default_factory=list)
+    # Rows on a later page whose content already appeared on an earlier page of the same scan: the pager
+    # overlapped (or repeated) pages, so some rows of the population were likely never shown.
+    overlap_rows: int = 0
+    content_page: dict[str, int] = field(default_factory=dict)
+    pager_refound: bool = False
+    restart_at_boundary: Page | None = None
 
     @classmethod
     def initial(cls, collection_name: str, cursor_state: dict[str, Any] | None) -> "TraversalProgress":
@@ -544,6 +550,12 @@ def _merge_rows_on_page(collection: Collection, progress: TraversalProgress, con
     ordinal = progress.page_ordinal_offset + progress.pages_seen + 1
     before = len(progress.rows_by_key)
     for source_row in collection.rows:
+        row_fp = row_content_fingerprint(source_row)
+        first_page = progress.content_page.setdefault(row_fp, ordinal)
+        if first_page < ordinal:
+            progress.overlap_rows += 1
+            if source_row.key_quality == "position":
+                continue  # the same row shown again on a later page is not a new population member
         row = merge_row(source_row, ordinal)
         progress.rows_by_key.setdefault((row.key_quality, row.key), row)
     progress.page_row_counts.append(len(progress.rows_by_key) - before)
@@ -551,12 +563,17 @@ def _merge_rows_on_page(collection: Collection, progress: TraversalProgress, con
     progress.content_fingerprints_seen.add(content_fp)
 
 
+def _short_of_total(progress: TraversalProgress) -> bool:
+    return isinstance(progress.total, int) and len(progress.rows_by_key) < progress.total
+
+
 def _finish_without_next(progress: TraversalProgress) -> None:
     if isinstance(progress.total, int) and len(progress.rows_by_key) < progress.total:
         progress.stop_reason = "lost_next"
         progress.end_evidence = (
             f"the next control disappeared after {len(progress.rows_by_key)} of {progress.total} advertised rows; "
-            "coverage is incomplete"
+            "coverage is incomplete. If the listing is not on its first page, go to the first page (or raise its "
+            "page size) and read again"
         )
     else:
         progress.stop_reason = "no_next"
@@ -616,6 +633,25 @@ def _scan_population(
             progress.stop_reason = "row_bound"
             progress.end_evidence = f"stopped at the traverse row bound of {row_limit} rows with a next control still present"
             break
+        if next_ref is None and _short_of_total(progress) and not progress.pager_refound:
+            # A grid re-render (a column toggle, a late pager) can drop the pager from one extraction. Look again
+            # once before calling the population short.
+            progress.pager_refound = True
+            fresh = extract()
+            try:
+                fresh_collection = locate_collection(fresh)
+            except ServerError:
+                fresh_collection = None
+            if fresh_collection is not None and pager_next(fresh_collection) is not None:
+                page, collection, next_ref = fresh, fresh_collection, pager_next(fresh_collection)
+            elif (
+                fresh_collection is not None and pager_prev(fresh_collection) is not None
+                and not cursor_state and progress.pages_seen == 1
+            ):
+                # The scan began on a later page whose previous control was not visible at the start.
+                progress.restart_at_boundary = fresh
+                progress.stop_reason = "restart"
+                break
         if next_ref is None:
             _finish_without_next(progress)
             break
@@ -637,6 +673,10 @@ def _scan_population(
         prefetched_page = _wait_for_page_change(extract_candidate, locate_collection, page.url, content_fp)
 
 
+def _has_page_size_control(*collections: Collection | None) -> bool:
+    return any(isinstance(((item.pager or {}) if item is not None else {}).get("limiter"), dict) for item in collections)
+
+
 def _traversal_result(
     boundary_page: Page,
     boundary_collection: Collection,
@@ -647,9 +687,13 @@ def _traversal_result(
 ) -> tuple[Page, Collection, dict[str, Any]]:
     rows = list(progress.rows_by_key.values())
     final_collection = progress.last_collection or boundary_collection
+    # Repeated rows only make a read incomplete when the caller can do something about it: a page-size control
+    # that fits the population on one page. Without one (review pagers that re-show the last rows), the repeats
+    # are a fact about the pager, the end evidence still decides, and a hint would only send callers hunting.
+    overlap_actionable = bool(progress.overlap_rows) and _has_page_size_control(boundary_collection, final_collection)
     complete = progress.stop_reason == "no_next" and collection_state(final_collection) != "loading" and (
         progress.total is None or len(rows) >= progress.total
-    )
+    ) and not overlap_actionable
     state = "loading" if progress.stop_reason == "loading" else "empty" if complete and not rows else "loaded"
     coverage = {
         "seen": len(rows),
@@ -669,6 +713,15 @@ def _traversal_result(
         "_next_page_ordinal": progress.page_ordinal_offset + progress.pages_seen,
         "_page_row_counts": list(progress.page_row_counts),
     }
+    if overlap_actionable:
+        coverage["overlap_rows"] = progress.overlap_rows
+        coverage["coverage_note"] = (
+            f"later pages repeated {progress.overlap_rows} row(s) already shown on an earlier page, so some rows were "
+            "likely never shown; set the listing's page size (a 'Show N per page' or limit control) large enough "
+            "for one page and read again"
+        )
+    elif progress.overlap_rows:
+        coverage["overlap_rows"] = progress.overlap_rows
     merged = Collection(
         id=collection_name,
         kind=progress.kind if progress.kind in {"table", "grid", "cards", "list", "key_value"} else "table",
@@ -756,6 +809,29 @@ def traverse_collection(
             extract, extract_candidate, click_next, locate_collection, fingerprint_page,
             boundary_page, boundary_collection, progress, max_pages, row_limit, cursor_state, deadline, matched_stop,
         )
+        restart = progress.restart_at_boundary
+        if restart is not None and click_prev is not None:
+            previous = progress
+            progress = TraversalProgress.initial(collection_name, None)
+            progress.pager_refound = True
+            try:
+                restart_collection = locate_collection(restart)
+            except ServerError:
+                progress = previous
+                _finish_without_next(progress)
+                return _traversal_result(boundary_page, boundary_collection, progress, collection_name, row_limit, extract)
+            progress.first_page, progress.last_page, progress.last_collection = restart, restart, restart_collection
+            boundary_page, boundary_collection = _rewind_to_boundary(
+                extract, extract_candidate, click_prev, locate_collection,
+                restart, restart_collection, progress, max_pages, None,
+            )
+            if progress.stop_reason != "traversal_error":
+                _scan_population(
+                    extract, extract_candidate, click_next, locate_collection, fingerprint_page,
+                    boundary_page, boundary_collection, progress, max_pages, row_limit, None, deadline, matched_stop,
+                )
+        elif restart is not None:
+            _finish_without_next(progress)
     return _traversal_result(boundary_page, boundary_collection, progress, collection_name, row_limit, extract)
 
 

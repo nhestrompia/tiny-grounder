@@ -16,9 +16,9 @@ from typing import Any
 from urllib.parse import urldefrag, urljoin, urlparse
 
 from grounder.records import Collection, Page
-from grounder_tool.server.linked_reads import primary_listing_collection
+from grounder_tool.server.linked_reads import page_linked_read_hint, primary_listing_collection
 from grounder_tool.server.refs import SurfaceState
-from grounder_tool.server.semantic import active_view_state, canonical_navigation_hint, infer_breadcrumb, navigation_collection, navigation_edges, view_control_state
+from grounder_tool.server.semantic import active_view_state, canonical_navigation_hint, infer_breadcrumb, navigation_collection, navigation_edges, observable_navigation_edges, view_control_state
 
 MAX_EVIDENCE_KEYS = 4096
 MAX_ENTRIES_PER_KEY = 3
@@ -30,6 +30,8 @@ MAX_DUPLICATE_RECEIPTS = 4
 MAX_DUPLICATE_VALUES_PER_RECEIPT = 128
 MAX_DETAIL_ORIGINS = 8
 MAX_DETAIL_PAGES = 8
+MAX_VISITED_PAGES = 256
+MAX_MENU_SUGGESTIONS = 6
 
 _NUMBER_TEXT_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
 _WORD_RE = re.compile(r"[a-z0-9]+")
@@ -417,6 +419,11 @@ class DetailNavigationTracker:
         self.max_origins = max_origins
         self.max_details = max_details
         self.trails: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        # Detail pages reached through a listing's own row links, per origin. Unlike a trail's ``details`` this
+        # survives later listings, so a return to a listing after opening one of its items stays visible.
+        self.listed_details: OrderedDict[str, OrderedDict[str, dict[str, Any]]] = OrderedDict()
+        # Every page URL shown through open/act, bounded, so a done check can tell opened menu targets apart.
+        self.visited: OrderedDict[str, None] = OrderedDict()
 
     @staticmethod
     def _origin(url: str) -> str:
@@ -432,6 +439,8 @@ class DetailNavigationTracker:
     def _bound(self) -> None:
         while len(self.trails) > self.max_origins:
             self.trails.popitem(last=False)
+        while len(self.listed_details) > self.max_origins:
+            self.listed_details.popitem(last=False)
 
     def observe_collection(self, page: Page | None) -> None:
         if page is not None and _has_primary_row_collection(page):
@@ -461,9 +470,20 @@ class DetailNavigationTracker:
                     add(getattr(element, "href", ""))
         return links
 
+    def visited_key(self, url: str) -> bool:
+        return self._key(url) in self.visited
+
+    def _remember_visit(self, url: str) -> None:
+        key = self._key(url)
+        self.visited.pop(key, None)
+        self.visited[key] = None
+        while len(self.visited) > MAX_VISITED_PAGES:
+            self.visited.popitem(last=False)
+
     def observe(self, page: Page | None) -> None:
         if page is None or not page.url:
             return
+        self._remember_visit(page.url)
         origin = self._origin(page.url)
         if not origin:
             return
@@ -525,6 +545,16 @@ class DetailNavigationTracker:
                 while len(scan_details) >= self.max_details:
                     scan_details.popitem(last=False)
             scan_details[key] = details[key]
+            listed = self.listed_details.setdefault(origin, OrderedDict())
+            listed.pop(key, None)
+            while len(listed) >= self.max_details:
+                listed.popitem(last=False)
+            collection = trail.get("collection") or {}
+            listed[key] = {
+                **details[key],
+                "source": (collection.get("name"), tuple(collection.get("columns") or ())),
+            }
+            self.listed_details.move_to_end(origin)
         trail["current"] = key
         self.trails.move_to_end(origin)
         self._bound()
@@ -570,6 +600,33 @@ class DetailNavigationTracker:
         if key != newest:
             return None
         return {**details[newest], "count": len(details)}
+
+
+    def listing_after_listed_detail(self, page: Page | None) -> dict[str, Any] | None:
+        """The last detail page opened from a listing, when the page now shown is a listing that leads back to it.
+
+        "Leads back" means the shown listing links to that detail page, or is the same listing source (name and
+        columns) the detail page was opened from. The detail page itself, or any page that is not a listing, never
+        matches."""
+        if page is None or not page.url:
+            return None
+        origin = self._origin(page.url)
+        listed = self.listed_details.get(origin) if origin else None
+        if not listed:
+            return None
+        collection = _primary_row_collection(page)
+        if collection is None:
+            return None
+        key = self._key(page.url)
+        links = self._listing_links(page, collection)
+        source = (collection.label or collection.id, tuple(str(column.get("id") or "") for column in collection.columns or []))
+        for detail_key in reversed(listed):
+            if detail_key == key:
+                return None
+            detail = listed[detail_key]
+            if detail_key in links or detail.get("source") == source:
+                return {"title": detail.get("title") or "", "path": detail.get("path") or "/"}
+        return None
 
 
 def _tokens(text: Any) -> set[str]:
@@ -1022,6 +1079,271 @@ def wrong_final_page_issue(validated: dict[str, Any], page: Page | None, tracker
     )
 
 
+def _page_location(page: Page) -> tuple[str, str]:
+    """A shown page's title and path (with its query, which names a search or a view) for an issue message."""
+    parsed = urlparse(page.url or "")
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    return _display(page.title or "untitled")[:60], path[:90]
+
+
+def listing_return_issue(validated: dict[str, Any], page: Page | None, tracker: DetailNavigationTracker | None) -> dict[str, Any] | None:
+    """A navigation outcome that ends on a listing after one of its items was opened and then left."""
+    if page is None or tracker is None or not _displayed_page_is_outcome(validated):
+        return None
+    detail = tracker.listing_after_listed_detail(page)
+    if detail is None:
+        return None
+    title, path = _page_location(page)
+    detail_title = _display(detail.get("title") or "untitled")[:60]
+    detail_path = str(detail.get("path") or "/")[:90]
+    message = (
+        f"You are finishing on the listing '{title}' ({path}). Earlier you opened '{detail_title}' ({detail_path}) "
+        "from a listing and then left it. Which page does the task mean? If it is that item's page, open it again "
+        "before done; if it is this listing, call done again unchanged."
+    )
+    return _issue(
+        "wrong_final_page",
+        "block",
+        message,
+        "the final page is a listing; a detail page opened from a listing earlier in the session was left",
+        None,
+        detail_limit=420,
+        final_page={"title": title, "path": path},
+        detail_page={"title": detail_title, "path": detail_path},
+    )
+
+
+def final_page_confirm_issue(validated: dict[str, Any], page: Page | None) -> dict[str, Any] | None:
+    """For a checked navigation outcome that ends on a listing, show that page once before accepting it.
+    Detail and report pages are accepted directly: re-confirming them costs a call and invites second-guessing."""
+    if page is None or not page.url or not _displayed_page_is_outcome(validated):
+        return None
+    if _primary_row_collection(page) is None:
+        return None
+    title, path = _page_location(page)
+    message = (
+        f"The page on screen now is '{title}' ({path}); a navigation outcome is judged by this page. "
+        "If it is the page the task asks for, call done again unchanged; if not, open the right page first."
+    )
+    linked = page_linked_read_hint(page)
+    if linked is not None:
+        collection = str((linked.get("arguments") or {}).get("collection") or "")
+        message += (
+            " If the task picks one item by a property this listing does not show (a date, a size, a spec), read it "
+            f"from the items' own pages with read_rows(collection='{collection[:40]}', linked='<property>') and open "
+            "the chosen item."
+        )
+    return _issue(
+        "confirm_final_page",
+        "confirm",
+        message,
+        "checked navigation outcome: final page shown once before it is accepted",
+        None,
+        detail_limit=560,
+        final_page={"title": title, "path": path},
+    )
+
+
+_STATUS_SPLIT_RE = re.compile(r"[\s_-]+")
+_NOT_FOUND_LABEL_RE = re.compile(r"\bnot ?found\b")
+_SUCCESS_LABEL_RE = re.compile(r"^(?:success|successful|succeeded|ok|found|complete|completed|done)$")
+# Short English statements that the requested data does not exist. Error/issue/problem nouns are excluded so that
+# "no errors" filler never reads as absence of data.
+_ABSENCE_NOUN = r"(?!(?:longer|more|doubt|problems?|issues?|errors?|exceptions?)\b)[a-z]{2,}"
+_ABSENCE_RES = (
+    re.compile(r"^(?:there\s+(?:are|is|were|was)\s+)?no\s+" + _ABSENCE_NOUN),
+    re.compile(
+        r"\b(?:has|have|had|contains?|shows?|lists?|returned|returns|found|with|there\s+(?:are|is|were|was))\s+"
+        r"(?:currently\s+|yet\s+)?no\s+" + _ABSENCE_NOUN
+    ),
+    re.compile(r"^(?:none|nothing)\b(?:\s+(?:was\s+|were\s+)?(?:found|available|listed|matched|exists?|yet))?\s*[.!]?$"),
+    re.compile(
+        r"\b(?:could\s*n[o']?t|can\s*n[o']?t|cannot|unable\s+to|did\s*n[o']?t|does\s*n[o']?t|do\s*n[o']?t)\s+"
+        r"(?:find|locate|have\s+any|contain\s+any|show\s+any|list\s+any|exist)\b"
+    ),
+    re.compile(r"\b(?:not|never)\s+(?:been\s+)?(?:found|located)\b"),
+    re.compile(r"\b(?:0|zero)\s+(?:results|matches|records|entries)\b"),
+)
+_SENTENCE_END_RE = re.compile(r"(?<=[a-z0-9)'\"])[.!?;](?:\s|$)")
+MAX_ABSENCE_CHARS = 400
+
+
+def _status_label(value: Any) -> str:
+    return _STATUS_SPLIT_RE.sub(" ", str(value or "")).strip().casefold()
+
+
+def _answer_status_contract(schema: dict[str, Any] | None) -> tuple[str, Any, Any] | None:
+    """(status field, success member, not-found member) of an answer schema's status enum, if it has both."""
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(properties, dict):
+        return None
+    for field, spec in properties.items():
+        members = spec.get("enum") if isinstance(spec, dict) else None
+        if not isinstance(members, list):
+            continue
+        not_found = next((item for item in members if isinstance(item, str) and _NOT_FOUND_LABEL_RE.search(_status_label(item))), None)
+        success = next((item for item in members if isinstance(item, str) and _SUCCESS_LABEL_RE.match(_status_label(item))), None)
+        if not_found is not None and success is not None:
+            return str(field), success, not_found
+    return None
+
+
+def states_absence(text: Any) -> bool:
+    """Whether a short string only says that the requested thing does not exist ("no reviews", "none found")."""
+    if not isinstance(text, str):
+        return False
+    raw = text.strip()
+    if not raw or len(raw) > MAX_ABSENCE_CHARS:
+        return False
+    words = re.findall(r"[^\W\d_][\w'-]*", raw)
+    if len(words) >= 2 and all(word[0].isupper() for word in words):
+        return False  # Title Case reads as a name ("No Fear Poster"), not a sentence
+    folded = _SPACE_RE.sub(" ", _fold_text(raw))
+    first = _SENTENCE_END_RE.split(folded, maxsplit=1)[0].strip()
+    return any(pattern.search(first) for pattern in _ABSENCE_RES)
+
+
+def not_found_status_issue(validated: dict[str, Any], schema: dict[str, Any] | None) -> dict[str, Any] | None:
+    """A SUCCESS answer whose only data is an empty list, or a list that only states absence, when the caller's
+    answer contract has a not-found status for exactly that case. Null data is a navigation/action outcome and
+    is never flagged; so is any answer whose contract has no not-found status."""
+    if validated.get("type") != "answered":
+        return None
+    value = validated.get("value")
+    contract = _answer_status_contract(schema)
+    if contract is None or not isinstance(value, dict):
+        return None
+    status_field, success, not_found = contract
+    if _status_label(value.get(status_field)) != _status_label(success):
+        return None
+    properties = schema.get("properties") if isinstance(schema, dict) else {}
+    flagged: list[tuple[str, str]] = []
+    for field, item in value.items():
+        spec = properties.get(field) if isinstance(properties, dict) else None
+        if field == status_field or (isinstance(spec, dict) and isinstance(spec.get("enum"), list)):
+            continue
+        if item is None or isinstance(item, str) or item == {}:
+            continue
+        if not isinstance(item, list):
+            return None
+        if not item:
+            flagged.append((str(field), "empty"))
+        elif len(item) <= 3 and all(states_absence(part) for part in item):
+            flagged.append((str(field), _display(item[0])[:80]))
+        else:
+            return None
+    if not flagged:
+        return None
+    field, shown = flagged[0]
+    said = "is empty" if shown == "empty" else f"only says '{shown}'"
+    message = (
+        f"Your answer has {status_field}={_display(success)} but '{field}' {said}. The answer contract has "
+        f"{status_field}={_display(not_found)} for this: if the requested data truly does not exist, use that "
+        "status with the data left null; if it exists, answer with the data itself. To keep this answer, call done again unchanged."
+    )
+    return _issue(
+        "not_found_status",
+        "block",
+        message,
+        "success with empty or absence-only data while the schema's status enum has a not-found member",
+        None,
+        detail_limit=420,
+        status_field=status_field,
+        not_found_status=not_found,
+    )
+
+
+_NAVIGATE_LABEL_RE = re.compile(r"^navigat(?:e|ion|ing)$")
+# Prose words that say nothing about which page is meant.
+_MENU_STOP_WORDS = {
+    "page", "pages", "site", "website", "browser", "screen", "link", "links", "menu", "option", "options", "exist",
+    "exists", "existing", "found", "find", "locate", "located", "dedicated", "specific", "only", "also", "left", "made",
+    "change", "changes", "no", "not", "any", "there", "here", "this", "that", "these", "those", "it", "its", "is",
+    "are", "was", "were", "be", "been", "as", "at", "or", "but", "so", "all", "inside", "into", "appear", "appears",
+    "selectable", "available", "error", "nothing", "none", "which", "where", "while", "without",
+}
+
+
+def _navigation_not_found(value: Any) -> bool:
+    """A typed answer that declares a navigation task and a not-found status (by its own labels)."""
+    if not isinstance(value, dict):
+        return False
+    labels = [_status_label(item) for item in value.values() if isinstance(item, str) and len(item.split()) == 1]
+    return any(_NAVIGATE_LABEL_RE.match(label) for label in labels) and any(_NOT_FOUND_LABEL_RE.search(label) for label in labels)
+
+
+def _menu_words(texts: list[str]) -> dict[str, float]:
+    weights: dict[str, float] = {}
+    for index, text in enumerate(texts):
+        weight = 2.0 if index == 0 else 1.0
+        for token in _tokens(text):
+            if len(token) < 3 or token in _MENU_STOP_WORDS or token.isdigit():
+                continue
+            stem = _stem(token)
+            weights[stem] = max(weights.get(stem, 0.0), weight)
+    return weights
+
+
+def navigation_not_found_issue(
+    validated: dict[str, Any], page: Page | None, state: SurfaceState | None, tracker: DetailNavigationTracker | None,
+    goal: str = "",
+) -> dict[str, Any] | None:
+    """Before a navigation task is answered as not found, list unopened menu entries that share a word with the
+    goal (or, without a goal, with the answer's own explanation). Nothing is listed when no entry shares a word."""
+    if validated.get("type") != "answered" or page is None or not page.url:
+        return None
+    value = validated.get("value")
+    if not _navigation_not_found(value):
+        return None
+    prose = [item for item in result_texts(validated) if len(item.split()) > 1]
+    weights = _menu_words([goal, *prose] if goal else ["", *prose])
+    if not weights:
+        return None
+    current = urldefrag(page.url)[0]
+    origin = urlparse(page.url)
+    scored: list[tuple[float, int, str, str]] = []
+    seen: set[str] = set()
+    for edge in observable_navigation_edges(page, state):
+        href = str(edge.href or "").strip()
+        if not href or href.startswith(("#", "javascript:")):
+            continue
+        target = urldefrag(urljoin(page.url, href))[0]
+        parsed = urlparse(target)
+        if (parsed.scheme, parsed.netloc) != (origin.scheme, origin.netloc) or target == current:
+            continue
+        if tracker is not None and tracker.visited_key(target):
+            continue
+        leaf = sum(weights.get(stem, 0.0) for stem in _stemmed(edge.label))
+        if leaf <= 0:
+            continue
+        parents = sum(weights.get(stem, 0.0) for part in edge.parent_path for stem in _stemmed(part))
+        path = " > ".join([*edge.parent_path, edge.label]) if edge.parent_path else edge.label
+        if target in seen:
+            continue
+        seen.add(target)
+        scored.append((leaf + 0.5 * parents, len(scored), path[:100], urlparse(target).path[:80]))
+    if not scored:
+        return None
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    entries = [{"path": path, "url_path": url_path} for _score, _order, path, url_path in scored[:MAX_MENU_SUGGESTIONS]]
+    listing = "; ".join(f"{item['path']} ({item['url_path']})" for item in entries)
+    message = (
+        f"Before answering not found: these menu entries share a word with the request and were not opened: {listing}. "
+        "If one of them is the page asked for, open it and finish there; if none is, call done again unchanged."
+    )
+    return _issue(
+        "navigation_not_found",
+        "block",
+        message,
+        "navigation outcome answered not found while unopened same-site menu entries share a word with the request",
+        {"tool": "open", "arguments": {"destination": entries[0]["path"]}},
+        detail_limit=700,
+        menu_entries=entries,
+    )
+
+
 PAGE_TRANSCRIPTION_MESSAGE = "All these values are on the page now displayed. If the request was to show/open that page, finish as a navigation outcome without data; if it asked for these values, call done again unchanged."
 
 
@@ -1166,12 +1488,29 @@ def result_texts(validated: dict[str, Any]) -> list[str]:
     return texts
 
 
-def done_check_payload(validated: dict[str, Any], page: Page | None, state: SurfaceState | None, evidence: EvidenceIndex, detail_navigation: DetailNavigationTracker | None = None) -> dict[str, Any]:
+def done_check_payload(
+    validated: dict[str, Any], page: Page | None, state: SurfaceState | None, evidence: EvidenceIndex,
+    detail_navigation: DetailNavigationTracker | None = None, *, answer_schema: dict[str, Any] | None = None,
+    web: bool = False, confirm_final_page: bool = False, goal: str = "",
+) -> dict[str, Any]:
+    """``web`` enables the web-only checks (contract not-found status, listing return).
+    ``confirm_final_page`` (off by default) adds a one-time "is this the page?" confirm for checked navigation
+    outcomes on a listing. Live runs showed callers always re-submitted unchanged, so it only cost a round trip."""
     blocks = navigation_issues(result_texts(validated), page, state)
     duplicate = duplicate_answer_issue(validated, evidence)
     if duplicate is not None:
         blocks.append(duplicate)
+    if web:
+        not_found = not_found_status_issue(validated, answer_schema)
+        if not_found is not None:
+            blocks.append(not_found)
+    if web:
+        nav_not_found = navigation_not_found_issue(validated, page, state, detail_navigation, goal)
+        if nav_not_found is not None:
+            blocks.append(nav_not_found)
     wrong_final = wrong_final_page_issue(validated, page, detail_navigation)
+    if wrong_final is None and web:
+        wrong_final = listing_return_issue(validated, page, detail_navigation)
     if wrong_final is not None:
         blocks.append(wrong_final)
     transcription = page_transcription_issue(validated, page)
@@ -1179,9 +1518,15 @@ def done_check_payload(validated: dict[str, Any], page: Page | None, state: Surf
         blocks.append(transcription)
     grounding_blocks: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
-    if validated.get("type") == "answered":
+    if validated.get("type") == "answered" and not _displayed_page_is_outcome(validated):
+        # A label-only navigation outcome (type/status labels, empty data) has no values to ground; the warning
+        # only taught callers to ignore check output.
         grounding_blocks, warnings = grounding_issues(validated.get("value"), evidence)
     blocks.extend(grounding_blocks)
+    if web and confirm_final_page and not blocks:
+        confirm = final_page_confirm_issue(validated, page)
+        if confirm is not None:
+            blocks.append(confirm)
     blocks = blocks[:MAX_ISSUES]
     if blocks:
         out: dict[str, Any] = {"ok": False, "issues": blocks}
@@ -1195,5 +1540,6 @@ def done_check_payload(validated: dict[str, Any], page: Page | None, state: Surf
 
 __all__ = [
     "DetailNavigationTracker", "EvidenceIndex", "PAGE_TRANSCRIPTION_MESSAGE", "answer_atoms", "done_check_payload",
-    "duplicate_answer_issue", "grounding_issues", "navigation_issues", "repeated_list_scalars", "wrong_final_page_issue",
+    "duplicate_answer_issue", "final_page_confirm_issue", "grounding_issues", "listing_return_issue", "navigation_issues", "navigation_not_found_issue",
+    "not_found_status_issue", "repeated_list_scalars", "states_absence", "wrong_final_page_issue",
 ]

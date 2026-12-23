@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from grounder_tool.server.errors import ServerError
@@ -18,7 +19,7 @@ ALIAS_OPERATION_KEYS = {"input", "press"}
 # The public discriminated union. Host-only safety modifiers are explicit rather than invisible pass-throughs.
 ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
     "click": {"ref": (str,)},
-    "adjust": {"ref": (str,), "amount": (int,)},
+    "adjust": {"ref": (str,)},
     "type": {"ref": (str,), "text": (str,)},
     "fill": {"fields": (list,)},
     "select_option": {"ref": (str,), "values": (list,)},
@@ -44,6 +45,7 @@ ACTION_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
 }
 
 ACTION_OPTIONAL_SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
+    "adjust": {"amount": (int,), "value": (int, float)},
     "type": {"replace": (bool,), "submit": (bool,), "row": (int,), "column": (int,)},
     "select": {"additive": (bool,)},
     "click": {"additive": (bool,), "clicks": (int,), "button": (str,)},
@@ -66,7 +68,7 @@ HOST_SAFETY_KEYS: dict[str, tuple[type, ...]] = {
 ACTION_EXAMPLES = {
     "click": '{"type":"click","ref":"<ref>"} — add "clicks":2 for a double-click or "button":"right" for a right-click',
     "context_menu": '{"type":"context_menu","ref":"<ref>"}',
-    "adjust": '{"type":"adjust","ref":"<ref>","amount":5}',
+    "adjust": '{"type":"adjust","ref":"<ref>","amount":5} to step, or {"type":"adjust","ref":"<slider ref>","value":0.5} to set an absolute slider value within its min..max',
     "type": '{"type":"type","ref":"<ref>","text":"text","replace":true}',
     "fill": '{"type":"fill","fields":[{"name":"From","value":"01/01/2024"},{"ref":"<ref>","text":"text"}]}',
     "select_option": '{"type":"select_option","ref":"<ref>","values":["value"]}',
@@ -240,6 +242,11 @@ def _normalise_aliases(out: dict[str, Any]) -> dict[str, Any]:
             out["values"] = [str(value)]
     elif op == "select_option" and isinstance(out.get("values"), str):
         out["values"] = [out["values"]]
+    if op == "adjust" and isinstance(out.get("value"), str):
+        try:
+            out["value"] = float(out["value"].strip().rstrip("%"))
+        except ValueError:
+            pass
     if op == "set_checked" and "checked" not in out and "value" in out:
         out["checked"] = out.pop("value")
     if op == "key":
@@ -343,6 +350,14 @@ def _validate_semantics(out: dict[str, Any], allow_focused_type: bool = False) -
         raise _invalid("field action.ref must be a non-empty reference", op)
     if op == "key" and "amount" in out and (not isinstance(out.get("amount"), int) or isinstance(out.get("amount"), bool) or not 1 <= out["amount"] <= 100):
         raise _invalid("field action.amount must be an integer between 1 and 100", op)
+    if op == "adjust":
+        has_amount, has_value = "amount" in out, "value" in out
+        if has_amount == has_value:
+            raise _invalid("adjust requires exactly one of action.amount (a step delta) or action.value (an absolute slider value)", op)
+        if has_amount and out["amount"] == 0:
+            raise _invalid("field action.amount must be a non-zero integer", op)
+        if has_value and not math.isfinite(float(out["value"])):
+            raise _invalid("field action.value must be a finite number", op)
     if op == "select_option":
         values = out.get("values")
         if not values or not all(isinstance(item, str) and item for item in values):

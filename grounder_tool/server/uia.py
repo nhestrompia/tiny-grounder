@@ -7,6 +7,7 @@ pattern-selection logic without importing pywinauto.
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import math
@@ -268,22 +269,109 @@ UIA_NAMED_KEYS = {
 }
 
 
+UIA_WIN_KEY_TOKENS = {"WIN", "WINDOWS", "LWIN", "META", "SUPER"}
+UIA_MAC_COMMAND_TOKENS = {"CMD", "COMMAND"}
+# Windows-key chords that only open shell UI a user reaches by clicking the taskbar. The value names the
+# surface so receipts and refusals can say what each chord does. Anything that locks, signs out, opens
+# the power menu or the Run dialog (an arbitrary program launcher) stays refused.
+UIA_SHELL_CHORDS: dict[str, str] = {
+    "WIN": "Start",
+    "WIN+E": "File Explorer",
+    "WIN+I": "Settings",
+    "WIN+S": "Search",
+    "WIN+D": "show desktop",
+    "WIN+A": "quick settings",
+    "WIN+N": "notifications",
+}
+UIA_SHELL_CHORDS_OPENING_WINDOWS = {"WIN+E", "WIN+I"}
+UIA_SHELL_CHORD_ALTERNATIVES = (
+    "use WIN+E to open File Explorer, WIN+I for Settings, WIN+S for Search, WIN or CTRL+ESC for Start, "
+    "WIN+D for the desktop, or the Taskbar surface"
+)
+UIA_WIN_KEY_SEQUENCE = "{VK_LWIN}"
+
+
+def uia_shell_chord(chord: Any) -> str | None:
+    """The canonical allowed Windows-key chord ("WIN", "WIN+E", ...) a key chord names, else None.
+
+    Ctrl+Esc is the keyboard alias of the Windows key and canonicalises to "WIN". Refused or malformed
+    chords also return None; uia_key_sequence is the authority that explains a refusal."""
+    tokens = [token.strip().upper() for token in str(chord or "").split("+")]
+    if not tokens or any(not token for token in tokens):
+        return None
+    if len(tokens) == 2 and tokens[0] in {"CTRL", "CONTROL", "CONTROLORMETA"} and tokens[1] in {"ESC", "ESCAPE"}:
+        return "WIN"
+    if not any(token in UIA_WIN_KEY_TOKENS for token in tokens):
+        return None
+    rest = [token for token in tokens if token not in UIA_WIN_KEY_TOKENS]
+    if len(tokens) - len(rest) != 1 or tokens[0] not in UIA_WIN_KEY_TOKENS:
+        return None
+    canonical = "+".join(["WIN", *rest])
+    return canonical if canonical in UIA_SHELL_CHORDS else None
+
+
+def _uia_shell_chord_sequence(canonical: str) -> str:
+    if canonical == "WIN":
+        return UIA_WIN_KEY_SEQUENCE
+    letter = canonical.split("+", 1)[1].lower()
+    return "{VK_LWIN down}" + letter + "{VK_LWIN up}"
+
+
+def uia_key_strokes(chord: Any) -> list[str]:
+    """Split a key chord into its strokes: whitespace separates strokes, '+' (with optional spaces
+    around it) joins one stroke's keys. A lone space is the space key, one stroke."""
+    text = str(chord or "")
+    if not text.strip():
+        return [text]
+    joined = re.sub(r"\s*\+\s*", "+", text.strip())
+    return joined.split()
+
+
 def uia_key_sequence(chord: str) -> str:
     """Translate one key chord into a pywinauto type_keys sequence, refusing focus-global input.
 
     Modifiers map to pywinauto's ^/%/+ prefixes; literals are single ASCII letters/digits or explicitly
-    named keys. The Windows/Meta key and the global focus-sensitive chords Alt+Tab, Alt+Escape and
-    Ctrl+Esc are never generated.
+    named keys. The Windows key is generated only for the shell chords in UIA_SHELL_CHORDS (Ctrl+Esc is
+    its alias); Win+L/X/R and every other Windows-key chord, Alt+Tab, Alt+Escape and Ctrl+Alt+Delete are
+    refused with the allowed alternatives named.
+
+    A space-separated sequence of chords ("CTRL+K CTRL+S") is a multi-stroke shortcut: each stroke is
+    validated by the same rules and the strokes are sent in order as one key action. Shell chords stay
+    single-stroke.
     """
+    strokes = uia_key_strokes(chord)
+    if len(strokes) > 1:
+        if len(strokes) > 4:
+            raise AdapterError("invalid_argument", f"key sequence {chord!r} has more than 4 strokes")
+        sequences = []
+        for stroke in strokes:
+            if uia_shell_chord(stroke) is not None:
+                raise AdapterError("invalid_argument", f"shell chord {stroke!r} cannot be part of a multi-stroke sequence; send it alone")
+            sequences.append(uia_key_sequence(stroke))
+        return "".join(sequences)
     tokens = [token.strip().upper() for token in str(chord or "").split("+")]
     if not tokens or any(not token for token in tokens):
         raise AdapterError("invalid_argument", f"malformed key chord {chord!r}")
+    shell = uia_shell_chord(chord)
+    if shell is not None:
+        return _uia_shell_chord_sequence(shell)
+    if any(token in UIA_WIN_KEY_TOKENS for token in tokens):
+        shown = "+".join("WIN" if token in UIA_WIN_KEY_TOKENS else token for token in tokens)
+        reason = {
+            "WIN+L": "locks the session",
+            "WIN+X": "opens the power-user and shut-down menu",
+            "WIN+R": "opens the Run dialog, which launches arbitrary programs",
+        }.get(shown, "is not an allowed Windows-key chord")
+        raise AdapterError("invalid_argument", f"{shown} {reason} and is refused; {UIA_SHELL_CHORD_ALTERNATIVES}")
+    if any(token in UIA_MAC_COMMAND_TOKENS for token in tokens):
+        raise AdapterError(
+            "invalid_argument",
+            f"CMD is a macOS modifier; on Windows use CTRL for app shortcuts (CTRL+S, CTRL+C); for shell UI {UIA_SHELL_CHORD_ALTERNATIVES}",
+        )
     modifiers: list[str] = []
     seen_modifiers: set[str] = set()
     key_parts: list[str] = []
     for token in tokens:
-        if token in {"META", "WIN", "WINDOWS", "CMD", "COMMAND", "SUPER"}:
-            raise AdapterError("invalid_argument", "the Windows/Meta key is not supported in key chords")
         if token in UIA_KEY_MODIFIERS:
             if key_parts:
                 raise AdapterError("invalid_argument", f"modifier {token!r} must precede the key in {chord!r}")
@@ -308,10 +396,98 @@ def uia_key_sequence(chord: str) -> str:
         raise AdapterError("invalid_argument", f"key chord {chord!r} must end in exactly one key")
     key = key_parts[0]
     if "%" in seen_modifiers and key in {"{TAB}", "{ESC}"}:
-        raise AdapterError("invalid_argument", "Alt+Tab and Alt+Escape switch global focus and are refused")
+        raise AdapterError(
+            "invalid_argument",
+            "Alt+Tab and Alt+Escape switch global focus and are refused; open a listed window by its title "
+            f"or surface id, or {UIA_SHELL_CHORD_ALTERNATIVES}",
+        )
     if "^" in seen_modifiers and key == "{ESC}":
-        raise AdapterError("invalid_argument", "Ctrl+Esc opens the system menu and is refused")
+        raise AdapterError("invalid_argument", f"Ctrl+Esc with other modifiers is refused; {UIA_SHELL_CHORD_ALTERNATIVES}")
+    if "^" in seen_modifiers and "%" in seen_modifiers and key == "{DELETE}":
+        raise AdapterError("invalid_argument", "Ctrl+Alt+Delete opens the secure sign-out screen and is refused")
     return "".join(modifiers) + key
+
+
+# Shell surfaces `open` resolves before treating a name as an executable on PATH. Deliberately small and
+# fixed: OS shell surfaces and the user's known folders, never Start-menu or AppsFolder app launching.
+UIA_SHELL_APP_TARGETS: dict[str, dict[str, Any]] = {
+    "settings": {"startfile": "ms-settings:", "label": "Settings"},
+    "windows settings": {"startfile": "ms-settings:", "label": "Settings"},
+    "file explorer": {"argv": ["explorer.exe"], "label": "File Explorer"},
+    "windows explorer": {"argv": ["explorer.exe"], "label": "File Explorer"},
+    "explorer": {"argv": ["explorer.exe"], "label": "File Explorer"},
+}
+# name -> (KNOWNFOLDERID, shell: fallback name)
+UIA_KNOWN_FOLDERS: dict[str, tuple[str, str]] = {
+    "documents": ("{FDD39AD0-238F-46AF-ADB4-6C85480369C7}", "shell:Personal"),
+    "downloads": ("{374DE290-123F-4565-9164-39C4925E467B}", "shell:Downloads"),
+    "desktop": ("{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}", "shell:Desktop"),
+    "pictures": ("{33E28130-4E1E-4676-835A-98395C3BC3BB}", "shell:My Pictures"),
+    "music": ("{4BD8D571-6D19-48D3-BE97-422220080E43}", "shell:My Music"),
+    "videos": ("{18989B1D-99B5-455B-841C-AB7C74E4DDFC}", "shell:My Video"),
+}
+UIA_OPEN_TARGET_HINT = (
+    "open takes a program on PATH (notepad), Settings, File Explorer, a known folder "
+    "(Documents, Downloads, Desktop, Pictures, Music, Videos) or a listed window title"
+)
+
+
+def _known_folder_path(folder_id: str) -> str | None:
+    """SHGetKnownFolderPath for one KNOWNFOLDERID; None off-Windows or on failure."""
+    try:
+        import ctypes
+        import uuid
+
+        guid = (ctypes.c_byte * 16).from_buffer_copy(uuid.UUID(folder_id).bytes_le)
+        path = ctypes.c_wchar_p()
+        if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(path)) != 0:
+            return None
+        try:
+            return str(path.value or "") or None
+        finally:
+            ctypes.windll.ole32.CoTaskMemFree(path)
+    except Exception:
+        return None
+
+
+def uia_shell_launch(kind: str, target: Any, *, known_folder_path: Any = None) -> dict[str, Any] | None:
+    """The launch plan for an OS shell surface or known folder `target` names, else None.
+
+    Returns {"argv": [...]} for subprocess.Popen or {"startfile": uri} for os.startfile, plus "label".
+    App names resolve Settings and File Explorer; app and document names both resolve the user's known
+    folders, which open in File Explorer at their real (possibly redirected) path.
+    """
+    if kind not in {"app", "document"}:
+        return None
+    name = " ".join(str(target or "").casefold().split())
+    if not name:
+        return None
+    if kind == "app" and name in UIA_SHELL_APP_TARGETS:
+        plan = UIA_SHELL_APP_TARGETS[name]
+        return {key: (list(value) if isinstance(value, list) else value) for key, value in plan.items()}
+    folder = UIA_KNOWN_FOLDERS.get(name)
+    if folder is None:
+        return None
+    folder_id, shell_name = folder
+    resolve = known_folder_path or _known_folder_path
+    path = resolve(folder_id) or shell_name
+    return {"argv": ["explorer.exe", str(path)], "label": name.capitalize()}
+
+
+def uia_open_failure_detail(target: Any, exc: BaseException) -> str:
+    return f"could not launch {str(target)!r}: {exc}; {UIA_OPEN_TARGET_HINT}"
+
+
+UIA_SHELL_WINDOW_CLASSES = {"progman", "workerw", "shell_traywnd", "shell_secondarytraywnd"}
+
+
+def uia_refuse_shell_window_chord(sequence: str, class_name: str) -> None:
+    """Alt+F4 on the desktop or taskbar opens the Shut Down Windows dialog; refuse it there."""
+    if sequence.upper() == "%{F4}" and str(class_name or "").casefold() in UIA_SHELL_WINDOW_CLASSES:
+        raise AdapterError(
+            "invalid_argument",
+            "Alt+F4 on the desktop or taskbar opens the shut-down dialog and is refused; close app windows on their own surface",
+        )
 
 
 def foreground_window_handle() -> int | None:
@@ -413,6 +589,76 @@ def _modal_or_transition_for_window(window: Any) -> bool:
         return bool(foreground and foreground != owner)
 
 
+# Ops whose handler can open a modal confirmation (Folder Options' "Warning", "Replace file?").
+UIA_MODAL_TOLERANT_OPS = frozenset({"click", "set_checked", "select", "select_option", "expand", "toggle", "check"})
+_COM_ERROR_DETAIL_RE = re.compile(r"^\s*\(\s*-?\d{6,}\s*,")
+
+
+def _is_com_error(exc: BaseException) -> bool:
+    """A COM/UIA provider error (HRESULT tuple), as opposed to an adapter-level refusal."""
+    if type(exc).__name__ == "COMError":
+        return True
+    text = str(getattr(exc, "detail", None) or exc)
+    return bool(_COM_ERROR_DETAIL_RE.match(text))
+
+
+def _process_window_handles(window: Any) -> set[int] | None:
+    """Visible top-level windows of the target window's process (None when unknowable)."""
+    owner = _window_handle(window)
+    if owner is None:
+        return None
+    try:
+        import win32gui
+        import win32process
+
+        pid = int(win32process.GetWindowThreadProcessId(owner)[1])
+        found: list[int] = []
+
+        def enum_proc(hwnd: int, extra: list[int]) -> bool:
+            try:
+                if win32gui.IsWindowVisible(hwnd) and int(win32process.GetWindowThreadProcessId(hwnd)[1]) == pid:
+                    extra.append(int(hwnd))
+            except Exception:
+                pass
+            return True
+
+        win32gui.EnumWindows(enum_proc, found)
+        return set(found)
+    except Exception:
+        return None
+
+
+def _modal_opened_during_com_error(window: Any, before: set[int] | None, exc: BaseException, op: str) -> dict[str, Any] | None:
+    """Treat a provider COM error as a dispatched action when the action raised a modal dialog.
+
+    A pattern call whose handler opens a modal (a confirmation "Warning") commonly fails on the
+    provider side — the element turns disabled under the modal — after the action already took
+    effect. Report it as dispatched; the receipt names the new dialog so the next step answers it.
+    """
+    if before is None or not _is_com_error(exc):
+        return None
+    deadline = time.monotonic() + 0.6
+    while True:
+        after = _process_window_handles(window)
+        opened = sorted((after or set()) - before)
+        if opened:
+            title = ""
+            try:
+                import win32gui
+
+                title = str(win32gui.GetWindowText(opened[-1]) or "")
+            except Exception:
+                pass
+            return {
+                "method": f"{op} (provider error while a dialog opened)",
+                "dispatched": True,
+                "dialog_opened": title or "dialog",
+            }
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.1)
+
+
 def _guarded_provider_call(window: Any, control: Any, method: str, call: Any) -> dict[str, Any]:
     """Run one synchronous UIA pattern call without letting a blocking provider wedge the session.
 
@@ -493,8 +739,24 @@ def _window_combo_values(window: Any) -> dict[str, str]:
     return values
 
 
+# XAML popups (Windows 11 context menus, command-bar flyouts) are hosted in their own top-level
+# windows; class names differ between system XAML and WinUI, and the shell titles them "PopupHost".
+UIA_XAML_POPUP_CLASS_MARKERS = ("popupwindowsitebridge", "xaml_windowedpopupclass", "popuphost")
+
+
+def uia_is_popup_window(class_name: Any, title: Any = "") -> bool:
+    """Whether a top-level window is a transient menu/flyout popup rather than an application window."""
+    name = str(class_name or "")
+    if _popup_window_class(name):
+        return True
+    folded = name.casefold()
+    if any(marker in folded for marker in UIA_XAML_POPUP_CLASS_MARKERS):
+        return True
+    return " ".join(str(title or "").split()).casefold() == "popuphost"
+
+
 def _control_lives_in_popup(control: Any) -> bool:
-    """Whether the control's top-level window is a menu/combo popup.
+    """Whether the control's top-level window is a menu/combo/flyout popup.
 
     Activating the owning application window before input — correct for ordinary controls — is
     exactly what dismisses an open popup: the click then lands where the menu used to be and the
@@ -502,9 +764,117 @@ def _control_lives_in_popup(control: Any) -> bool:
     """
     try:
         top = control.top_level_parent()
-        return _popup_window_class(str(top.class_name() or ""))
+        try:
+            title = top.window_text()
+        except Exception:
+            title = ""
+        return uia_is_popup_window(str(top.class_name() or ""), title)
     except Exception:
         return False
+
+
+def _foreground_owned_popup(window: Any) -> tuple[int, tuple[int, int, int, int]] | None:
+    """The foreground popup window of the target window's process, with its screen rectangle.
+
+    While such a popup is open it holds foreground on purpose. Activating the owning window — the
+    usual pre-input step — dismisses it, so input meant for the popup must be sent without it.
+    """
+    owner = _window_handle(window)
+    if owner is None:
+        return None
+    try:
+        import win32gui
+        import win32process
+
+        foreground = int(win32gui.GetForegroundWindow() or 0)
+        if not foreground or foreground == owner:
+            return None
+        if int(win32process.GetWindowThreadProcessId(foreground)[1]) != int(win32process.GetWindowThreadProcessId(owner)[1]):
+            return None
+        if not uia_is_popup_window(win32gui.GetClassName(foreground), win32gui.GetWindowText(foreground)):
+            return None
+        left, top, right, bottom = (int(value) for value in win32gui.GetWindowRect(foreground))
+        return foreground, (left, top, right, bottom)
+    except Exception:
+        return None
+
+
+def uia_owned_modal_handle(owner: int, foreground: int, facts: Any) -> int | None:
+    """The foreground dialog that the owner window is waiting on, from plain Win32 facts.
+
+    facts exposes pid(hwnd), owner_of(hwnd), enabled(hwnd), visible(hwnd), class_name(hwnd) and
+    title(hwnd). A dialog qualifies when it holds foreground, is visible, is not a popup menu, the
+    window is disabled (the modal state), and the dialog is owned by the window or shares its process.
+    A modeless owned window (the owner stays enabled) does not qualify.
+    """
+    if not owner or not foreground or foreground == owner:
+        return None
+    try:
+        if not facts.visible(foreground) or facts.enabled(owner):
+            return None
+        if uia_is_popup_window(facts.class_name(foreground), facts.title(foreground)):
+            return None
+        if int(facts.owner_of(foreground) or 0) == int(owner) or int(facts.pid(foreground)) == int(facts.pid(owner)):
+            return int(foreground)
+    except Exception:
+        return None
+    return None
+
+
+class _Win32WindowFacts:
+    def __init__(self) -> None:
+        import win32gui
+        import win32process
+
+        self._gui, self._process = win32gui, win32process
+
+    def pid(self, hwnd: int) -> int:
+        return int(self._process.GetWindowThreadProcessId(hwnd)[1])
+
+    def owner_of(self, hwnd: int) -> int:
+        return int(self._gui.GetWindow(hwnd, 4) or 0)  # GW_OWNER
+
+    def enabled(self, hwnd: int) -> bool:
+        return bool(self._gui.IsWindowEnabled(hwnd))
+
+    def visible(self, hwnd: int) -> bool:
+        return bool(self._gui.IsWindowVisible(hwnd))
+
+    def class_name(self, hwnd: int) -> str:
+        return str(self._gui.GetClassName(hwnd) or "")
+
+    def title(self, hwnd: int) -> str:
+        return str(self._gui.GetWindowText(hwnd) or "")
+
+
+def _foreground_owned_modal(window: Any) -> tuple[int, str] | None:
+    """(handle, title) of the dialog this window is blocked on while it holds foreground, if any."""
+    owner = _window_handle(window)
+    foreground = foreground_window_handle()
+    if owner is None or not foreground:
+        return None
+    try:
+        facts = _Win32WindowFacts()
+    except Exception:
+        return None
+    handle = uia_owned_modal_handle(int(owner), int(foreground), facts)
+    if handle is None:
+        return None
+    try:
+        return handle, facts.title(handle)
+    except Exception:
+        return handle, ""
+
+
+def _point_in_owned_popup(window: Any, point: tuple[int, int] | None) -> bool:
+    """Whether a screen point lies on the target process's open foreground popup."""
+    popup = _foreground_owned_popup(window)
+    if popup is None:
+        return False
+    if point is None:
+        return True
+    left, top, right, bottom = popup[1]
+    return left <= int(point[0]) < right and top <= int(point[1]) < bottom
 
 
 def _mouse_click_at_point(center: tuple[int, int], *, button: str = "left", clicks: int = 1) -> None:
@@ -533,7 +903,8 @@ def _input_click_control(control: Any, window: Any = None, additive: bool = Fals
         rect = control.rectangle()
         if int(rect.right) <= int(rect.left) or int(rect.bottom) <= int(rect.top):
             return None
-        if window is not None and not _control_lives_in_popup(control):
+        center = (int((int(rect.left) + int(rect.right)) / 2), int((int(rect.top) + int(rect.bottom)) / 2))
+        if window is not None and not _control_lives_in_popup(control) and not _point_in_owned_popup(window, center):
             try:
                 activate_uia_window(window)
             except Exception:
@@ -763,17 +1134,31 @@ def _open_menu_item(item: Any) -> None:
 
 
 def _perform_uia_menu(window: Any, path: list[Any]) -> dict[str, Any]:
-    """Traverse menu items exposed through UIA rather than assuming a Win32 HMENU-backed menu bar."""
+    """Traverse menu items exposed through UIA rather than assuming a Win32 HMENU-backed menu bar.
+
+    Menubars drawn by the application itself (Chromium/Electron, Qt, LibreOffice's VCL) often expose no
+    UIA MenuItem for the bar, or realize popup items late and in a separate same-process window. When the
+    UIA walk cannot find a level, the path is walked by keyboard from the menubar instead
+    (_keyboard_menu_walk), matching items by their accessible names.
+    """
     parts = [str(part) for part in path if str(part).strip()]
     if not parts:
         raise AdapterError("invalid_argument", "menu requires a non-empty path")
     traversed: list[str] = []
+    owners: list[Any] = [window]
     for depth, part in enumerate(parts):
         # The first level is present while closed. Popup items materialize only after the parent opens,
-        # so each later lookup waits briefly for the provider to realize them.
+        # so each later lookup waits briefly for the provider to realize them, in any same-process popup.
         item = _find_menu_item(window, part, timeout=0.15 if depth == 0 else 0.8)
+        if item is None and depth > 0:
+            item, owners = _await_menu_item(window, owners, part, 0.7, refresh=True)
         if item is None:
-            raise AdapterError("not_found", f"menu path item {part!r} was not found after {'->'.join(traversed)!r}")
+            if depth > 0:
+                try:
+                    _send_key_sequence(window, "{ESC}" * depth, vk_packet=False)
+                except Exception:
+                    pass
+            return _keyboard_menu_fallback(window, parts, uia_missing=part, uia_traversed=traversed)
         if depth == len(parts) - 1:
             return _activate_leaf_menu_item(window, item)
         try:
@@ -782,6 +1167,145 @@ def _perform_uia_menu(window: Any, path: list[Any]) -> dict[str, Any]:
             raise AdapterError("not_found", f"menu path item {part!r} could not be opened: {exc}") from exc
         traversed.append(part)
     raise AdapterError("invalid_argument", "menu requires a non-empty path")
+
+
+UIA_MENU_WALK_MAX_STEPS = 40
+
+
+def _keyboard_menu_walk(
+    parts: list[str],
+    send: Any,
+    focused_name: Any,
+    *,
+    open_keys: tuple[str, ...] = ("{VK_MENU}", "{F10}"),
+    max_steps: int = UIA_MENU_WALK_MAX_STEPS,
+) -> dict[str, Any]:
+    """Walk a menu path by keyboard, matching the focused item's accessible name at every level.
+
+    send(keys) presses pywinauto key syntax; focused_name() reads the name of the control holding
+    keyboard focus. Alt (then F10) puts focus on the menubar; Right moves along the bar and Down/Enter
+    opens the matching top-level menu; inside a popup Down moves and Right opens a submenu, Enter
+    activates the leaf. A level whose item never takes focus within one full cycle is missing: the names
+    seen at that level are reported. Alt+<first letter> is the last resort for an unreachable top level.
+    Returns {"method", "walked"} on success, {"missing", "depth", "seen"} when a segment is missing.
+    """
+    def read() -> tuple[str, str]:
+        try:
+            raw = " ".join(str(focused_name() or "").split("\t", 1)[0].replace("&", "").split())
+        except Exception:
+            raw = ""
+        return _menu_label(raw), raw
+
+    def cycle(wanted: str, step_key: str) -> tuple[bool, list[str]]:
+        seen: list[str] = []
+        keys: list[str] = []
+        blank = 0
+        current, raw = read()
+        for _ in range(max_steps):
+            if current == wanted:
+                return True, seen
+            if current:
+                blank = 0
+                if keys and current == keys[0]:
+                    break  # wrapped around once: the item is not in this menu
+                if current not in keys:
+                    keys.append(current)
+                    seen.append(raw)
+            else:
+                blank += 1
+                if blank >= 3:
+                    break  # focus is unreadable here: walking further is blind
+            send(step_key)
+            time.sleep(0.05)
+            current, raw = read()
+        return current == wanted, seen
+
+    seen_top: list[str] = []
+    found = False
+    used_key = ""
+    for key in open_keys:
+        send(key)
+        time.sleep(0.12)
+        found, seen = cycle(_menu_label(parts[0]), "{RIGHT}")
+        seen_top = seen_top or seen
+        used_key = key
+        if found:
+            break
+        send("{ESC}")
+        time.sleep(0.05)
+    if not found:
+        letter = next((ch for ch in str(parts[0]).replace("&", "") if ch.isascii() and ch.isalnum()), "")
+        if not letter:
+            return {"missing": parts[0], "depth": 0, "seen": seen_top}
+        send("%" + letter.lower())
+        time.sleep(0.2)
+        if len(parts) == 1:
+            return {"method": f"keyboard Alt+{letter.upper()}", "walked": parts[:1], "unverified": True}
+        found_below, seen = cycle(_menu_label(parts[1]), "{DOWN}")
+        if not found_below:
+            send("{ESC}{ESC}")
+            return {"missing": parts[0], "depth": 0, "seen": seen_top}
+        used_key = "mnemonic"
+        start = 1
+    else:
+        if len(parts) == 1:
+            send("{ENTER}")
+            return {"method": "keyboard menubar", "walked": parts[:1]}
+        send("{DOWN}")
+        time.sleep(0.15)
+        start = 1
+    walked = [parts[0]]
+    for depth in range(start, len(parts)):
+        wanted = _menu_label(parts[depth])
+        found, seen = cycle(wanted, "{DOWN}")
+        if not found:
+            send("{ESC}" * (depth + 1))
+            return {"missing": parts[depth], "depth": depth, "seen": seen, "walked": walked}
+        walked.append(parts[depth])
+        if depth == len(parts) - 1:
+            send("{ENTER}")
+            break
+        send("{RIGHT}")
+        time.sleep(0.15)
+    return {"method": "keyboard menubar" if used_key != "mnemonic" else "keyboard mnemonic", "walked": walked}
+
+
+def _keyboard_menu_fallback(window: Any, parts: list[str], *, uia_missing: str, uia_traversed: list[str]) -> dict[str, Any]:
+    """Run _keyboard_menu_walk against the live window; report the menu's items when a segment is missing."""
+    handle = _window_handle(window)
+    if handle is None or foreground_window_handle() != handle:
+        try:
+            activate_uia_window(window)
+        except Exception:
+            pass
+    if handle is not None and foreground_window_handle() != handle:
+        raise AdapterError(
+            "not_found",
+            f"menu path item {uia_missing!r} was not found after {'->'.join(uia_traversed)!r} and the window "
+            "did not take focus for a keyboard menu walk",
+        )
+
+    def send(keys: str) -> None:
+        _send_key_sequence(window, keys, vk_packet=False)
+
+    def focused_name() -> str:
+        control = _focused_uia_control()
+        return _control_label(control) if control is not None else ""
+
+    outcome = _keyboard_menu_walk(parts, send, focused_name)
+    if "missing" in outcome:
+        seen = ", ".join(outcome.get("seen") or []) or "none readable"
+        after = "->".join(outcome.get("walked") or [])
+        where = f" under {after!r}" if after else " on the menubar"
+        raise AdapterError(
+            "not_found",
+            f"menu path item {outcome['missing']!r} was not found{where}; items there: {seen}",
+        )
+    result = {"method": outcome["method"], "menu_walk": "keyboard", "path": outcome["walked"]}
+    if outcome.get("unverified"):
+        result["unverified"] = True
+    result.update(_focused_editor_receipt())
+    return result
 
 
 def _menu_owner_windows(window: Any) -> list[Any]:
@@ -903,6 +1427,69 @@ def _menu_item_in(windows: list[Any], label: str) -> Any | None:
     return None
 
 
+MORE_OPTIONS_MENU_LABELS = ("show more options",)
+
+
+def _is_more_options_label(label: Any) -> bool:
+    """The Windows 11 compact context menu's entry that opens the classic (full) menu."""
+    return _menu_label(label) in MORE_OPTIONS_MENU_LABELS
+
+
+def _await_menu_item(window: Any, owners: list[Any], label: str, timeout: float, *, refresh: bool) -> tuple[Any | None, list[Any]]:
+    """Poll for one menu item, re-enumerating same-process popup windows when a new menu level is expected."""
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        if refresh:
+            try:
+                owners = _menu_owner_windows(window)
+            except Exception:
+                pass
+        item = _menu_item_in(owners, label)
+        if item is not None or time.monotonic() >= deadline:
+            return item, owners
+        time.sleep(0.05)
+
+
+def _visible_menu_item_entries(owners: list[Any], limit: int = 20) -> list[dict[str, Any]]:
+    """Top-level items of the open popup menu in screen order: name, submenu and enabled flags."""
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    all_menu_items = _popup_menu_items(owners)
+    ordered: list[tuple[int, int, Any, str]] = []
+    for menu_item in all_menu_items:
+        try:
+            label = str(menu_item.window_text() or getattr(menu_item.element_info, "name", "") or "").strip()
+            rect = menu_item.rectangle()
+            if not label or int(rect.right) <= int(rect.left) or int(rect.bottom) <= int(rect.top):
+                continue
+            try:
+                parent = menu_item.parent()
+                if any(_same_uia_control(parent, candidate) for candidate in all_menu_items):
+                    continue
+            except Exception:
+                pass
+            ordered.append((int(rect.top), int(rect.left), menu_item, label))
+        except Exception:
+            continue
+    for _top, _left, menu_item, label in sorted(ordered, key=lambda row: (row[0], row[1])):
+        if label.casefold() in seen:
+            continue
+        seen.add(label.casefold())
+        entry: dict[str, Any] = {"name": label}
+        try:
+            info = menu_item.element_info
+            if bool(getattr(info, "has_submenu", False)):
+                entry["has_submenu"] = True
+            if not bool(getattr(info, "enabled", True)):
+                entry["enabled"] = False
+        except Exception:
+            pass
+        items.append(entry)
+        if len(items) >= limit:
+            break
+    return items
+
+
 def _perform_uia_context_menu(window: Any, control: Any, path: list[Any]) -> dict[str, Any]:
     """Open the target's context menu with a real right-click, prove a menu appeared, then traverse it.
 
@@ -976,60 +1563,47 @@ def _perform_uia_context_menu(window: Any, control: Any, path: list[Any]) -> dic
     if not parts:
         # Return compact, actionable metadata for the realized top-level menu. The menu remains
         # open, and the next path call first dismisses it before reopening the requested path.
-        items: list[dict[str, Any]] = []
-        seen: set[str] = set()
-        all_menu_items = _popup_menu_items(owners)
-        ordered: list[tuple[int, int, Any, str]] = []
-        for menu_item in all_menu_items:
-            try:
-                label = str(menu_item.window_text() or getattr(menu_item.element_info, "name", "") or "").strip()
-                rect = menu_item.rectangle()
-                if not label or int(rect.right) <= int(rect.left) or int(rect.bottom) <= int(rect.top):
-                    continue
-                try:
-                    parent = menu_item.parent()
-                    if any(_same_uia_control(parent, candidate) for candidate in all_menu_items):
-                        continue
-                except Exception:
-                    pass
-                ordered.append((int(rect.top), int(rect.left), menu_item, label))
-            except Exception:
-                continue
-        for _top, _left, menu_item, label in sorted(ordered, key=lambda row: (row[0], row[1])):
-            if label.casefold() in seen:
-                continue
-            seen.add(label.casefold())
-            entry: dict[str, Any] = {"name": label}
-            try:
-                info = menu_item.element_info
-                if bool(getattr(info, "has_submenu", False)):
-                    entry["has_submenu"] = True
-                if not bool(getattr(info, "enabled", True)):
-                    entry["enabled"] = False
-            except Exception:
-                pass
-            items.append(entry)
-            if len(items) >= 20:
-                break
+        items = _visible_menu_item_entries(owners)
         return {"method": open_method + " context menu open", "menu_items": items,
                 "structure_mutating": False}
     traversed: list[str] = []
+    classic_menu = False
     try:
         for depth, part in enumerate(parts):
-            item = None
             # Depth-zero items realize asynchronously while the menu animates in; slow modern menus
-            # (Explorer) can take most of a second before UIA exposes their items at all.
-            item_deadline = time.monotonic() + (1.2 if depth == 0 else 1.0)
-            while time.monotonic() < item_deadline:
-                item = _menu_item_in(owners, part)
-                if item is not None:
-                    break
-                time.sleep(0.05)
+            # (Explorer) can take most of a second before UIA exposes their items at all. Deeper levels
+            # (submenus, and the classic menu behind the compact one) are new popup windows, so the
+            # owner list is re-enumerated while waiting for them.
+            item, owners = _await_menu_item(window, owners, part, 1.2 if depth == 0 else 1.0, refresh=depth > 0 or classic_menu)
+            if item is None and not classic_menu and not _is_more_options_label(part):
+                # Windows 11 compact menus hide most verbs behind "Show more options", which replaces the
+                # compact menu with the classic one. A path naming a classic-only verb continues there.
+                more = _menu_item_in(owners, next(iter(MORE_OPTIONS_MENU_LABELS)))
+                if more is not None:
+                    try:
+                        _open_menu_item(more)
+                    except Exception as exc:
+                        raise AdapterError("not_found", f"context-menu item 'Show more options' could not be opened: {exc}") from exc
+                    classic_menu = True
+                    item, owners = _await_menu_item(window, owners, part, 1.5, refresh=True)
             if item is None:
-                raise AdapterError("not_found", f"context-menu item {part!r} was not found after {'->'.join(traversed)!r}")
+                listed = _visible_menu_item_entries(owners)
+                names = [entry["name"] for entry in listed if entry.get("enabled") is not False]
+                detail = f"context-menu item {part!r} was not found after {'->'.join(traversed)!r}"
+                if names:
+                    detail += "; the open menu lists " + ", ".join(repr(name) for name in names[:20])
+                raise AdapterError("not_found", detail, recovery={
+                    "menu_items": listed,
+                    "action": "retry context_menu with a path built from menu_items; do not snapshot to look for them",
+                })
+            if _is_more_options_label(part):
+                classic_menu = True
             if depth == len(parts) - 1:
                 outcome = _activate_leaf_menu_item(window, item)
-                return {**outcome, "method": open_method + " context menu " + outcome["method"]}
+                result = {**outcome, "method": open_method + " context menu " + outcome["method"]}
+                if classic_menu and not _is_more_options_label(part):
+                    result["classic_menu"] = True
+                return result
             try:
                 _open_menu_item(item)
             except Exception as exc:
@@ -3315,7 +3889,32 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
         # Validate the chord before touching focus: an invalid chord must never move input focus.
         keys = uia_key_sequence(str(action.get("chord", "")))
         chord_text = str(action.get("chord", "")).upper().replace(" ", "")
+        shell_chord = uia_shell_chord(action.get("chord", ""))
+        if shell_chord is not None:
+            # The shell owns the Windows key: it acts the same whichever window has focus, so it
+            # neither moves focus to a ref nor requires the acted window to be foreground (a cloaked
+            # or shell window often cannot take it).
+            _send_key_sequence(window, keys, vk_packet=False)
+            return {"method": "SendInput", "shell_chord": shell_chord, "opens": UIA_SHELL_CHORDS[shell_chord]}
+        try:
+            uia_refuse_shell_window_chord(keys, str(window.class_name() or ""))
+        except AdapterError:
+            raise
+        except Exception:
+            pass
         target = control if control is not None else window
+        popup_input = control is None and _foreground_owned_popup(window) is not None
+        if popup_input:
+            # An open menu/flyout of this window holds foreground and keyboard focus: arrow keys,
+            # Enter and Escape belong to it. Activating the owner first would dismiss it.
+            _send_key_sequence(target, keys, vk_packet=False)
+            return {"method": "SendInput", "popup_input": True}
+        modal = _foreground_owned_modal(window) if control is None else None
+        if modal is not None:
+            # A dialog this window opened holds foreground and the owner is blocked on it: key input
+            # without a ref belongs to the dialog. Activating the owner would only flash it.
+            _send_key_sequence(window, keys, vk_packet=False)
+            return {"method": "SendInput", "modal_input": {"surface": f"uia-{modal[0]}", "title": modal[1][:100]}}
         if control is not None:
             control.set_focus()
         handle = _window_handle(window)
@@ -3325,6 +3924,13 @@ def perform_uia_action(window: Any, control: Any | None, action: dict[str, Any],
             except Exception:
                 pass
         if handle is None or foreground_window_handle() != handle:
+            blocking = _foreground_owned_modal(window)
+            if blocking is not None:
+                raise AdapterError(
+                    "unavailable",
+                    f"a dialog of this window holds focus: {blocking[1][:80]!r} (surface uia-{blocking[0]}); "
+                    "send the key without a ref to type into it, or act on that surface",
+                )
             raise AdapterError("unavailable", "the target window did not receive foreground focus; key input is refused")
         _send_key_sequence(target, keys, vk_packet=False)
         receipt: dict[str, Any] = {"method": "SendInput"}
@@ -3775,6 +4381,144 @@ def _is_uwp_core_info(info: dict[str, Any]) -> bool:
     return str(info.get("class_name") or "").casefold() in UWP_CORE_CLASS_NAMES
 
 
+# The taskbar has no window text, so title-based enumeration never listed it; it is the shell surface a
+# user clicks to reach Start, Search, pinned and running apps and the clock.
+UIA_TASKBAR_TITLES = {"shell_traywnd": "Taskbar", "shell_secondarytraywnd": "Taskbar (secondary display)"}
+UIA_WS_EX_LAYERED = 0x00080000
+
+
+def uia_window_title(title: Any, class_name: Any) -> str:
+    """The surface title for one top-level window: its own text, or the taskbar's shell name."""
+    text = str(title or "")
+    if text:
+        return text
+    return UIA_TASKBAR_TITLES.get(str(class_name or "").casefold(), "")
+
+
+def uia_is_taskbar_class(class_name: Any) -> bool:
+    return str(class_name or "").casefold() in UIA_TASKBAR_TITLES
+
+
+def uia_listable_windows(records: list[dict[str, Any]], pinned_cores: dict[int, int] | None = None) -> list[dict[str, Any]]:
+    """Filter enumerated top-level window facts down to windows a user can actually see, in order.
+
+    Each record carries handle, title, class_name, rect, cloaked (DWMWA_CLOAKED, truthy when DWM hides
+    the window), ex_style and alpha (layered alpha, None when unknown). Dropped: untitled windows other
+    than the taskbar; DWM-cloaked windows (suspended shell hosts such as the text-input experience,
+    windows on other virtual desktops), which capture as black and own no reachable controls; windows
+    with a degenerate (under 2px) rect; and layered windows at alpha 0. A cloaked hosted-app content
+    window that overlaps an uncloaked frame window of the same title is kept: it is the content projection
+    of a visible app, paired with its frame by _apply_hosted_window_groups. pinned_cores maps a content
+    window handle to the frame handle it was paired with earlier: while that frame stays visible, the
+    content window is still its content even after the titles drift apart (a suspended app retitling).
+    """
+    pinned = {int(core): int(frame) for core, frame in (pinned_cores or {}).items()}
+
+    def visible_frame_pairs(record: dict[str, Any]) -> bool:
+        if not _is_uwp_core_info(record):
+            return False
+        title = _normalized_window_title(record.get("title"))
+        pinned_frame = pinned.get(int(record.get("handle") or 0))
+        return any(
+            other is not record
+            and not other.get("cloaked")
+            and _is_uwp_frame_info(other)
+            and (
+                _normalized_window_title(other.get("title")) == title
+                or (pinned_frame is not None and int(other.get("handle") or 0) == pinned_frame)
+            )
+            and _rect_overlap_ratio(other.get("rect"), record.get("rect")) >= 0.35
+            for other in records
+        )
+
+    kept: list[dict[str, Any]] = []
+    for record in records:
+        title = uia_window_title(record.get("title"), record.get("class_name"))
+        if not title:
+            continue
+        taskbar = uia_is_taskbar_class(record.get("class_name"))
+        rect = record.get("rect")
+        if not taskbar and isinstance(rect, (list, tuple)) and len(rect) >= 4:
+            try:
+                width, height = float(rect[2]) - float(rect[0]), float(rect[3]) - float(rect[1])
+            except (TypeError, ValueError):
+                width = height = 2.0
+            if width < 2 or height < 2:
+                continue
+        alpha = record.get("alpha")
+        if int(record.get("ex_style") or 0) & UIA_WS_EX_LAYERED and alpha is not None and int(alpha) == 0:
+            continue
+        if record.get("cloaked") and not visible_frame_pairs(record):
+            continue
+        kept.append(dict(record, title=title))
+    return kept
+
+
+def _uia_window_record(win32gui: Any, hwnd: int) -> dict[str, Any] | None:
+    """Win32/DWM visibility facts for one top-level window, or None when it is not even a candidate."""
+    try:
+        if not win32gui.IsWindowVisible(hwnd):
+            return None
+        title = str(win32gui.GetWindowText(hwnd) or "")
+    except Exception:
+        return None
+    try:
+        class_name = str(win32gui.GetClassName(hwnd) or "")
+    except Exception:
+        class_name = ""
+    if not title and not uia_is_taskbar_class(class_name):
+        return None
+    record: dict[str, Any] = {"handle": int(hwnd), "title": title, "class_name": class_name, "cloaked": 0, "ex_style": 0, "alpha": None}
+    try:
+        record["rect"] = list(win32gui.GetWindowRect(hwnd))
+    except Exception:
+        record["rect"] = []
+    try:
+        import ctypes
+
+        cloaked = ctypes.c_uint(0)
+        if ctypes.windll.dwmapi.DwmGetWindowAttribute(ctypes.c_void_p(int(hwnd)), 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked)) == 0:  # DWMWA_CLOAKED
+            record["cloaked"] = int(cloaked.value)
+    except Exception:
+        pass
+    try:
+        ex_style = int(win32gui.GetWindowLong(hwnd, -20))  # GWL_EXSTYLE
+        record["ex_style"] = ex_style
+        if ex_style & UIA_WS_EX_LAYERED:
+            import ctypes
+
+            key, alpha, flags = ctypes.c_uint(0), ctypes.c_ubyte(0), ctypes.c_uint(0)
+            ok = ctypes.windll.user32.GetLayeredWindowAttributes(
+                ctypes.c_void_p(int(hwnd)), ctypes.byref(key), ctypes.byref(alpha), ctypes.byref(flags)
+            )
+            if ok and flags.value & 0x2:  # LWA_ALPHA
+                record["alpha"] = int(alpha.value)
+    except Exception:
+        pass
+    return record
+
+
+def uia_listable_window_handles(pinned_cores: dict[int, int] | None = None) -> list[int] | None:
+    """Visible top-level HWNDs in z-order after uia_listable_windows; None without pywin32."""
+    try:
+        import win32gui
+    except ImportError:
+        return None
+    records: list[dict[str, Any]] = []
+
+    def enum_proc(hwnd: int, extra: list[dict[str, Any]]) -> bool:
+        record = _uia_window_record(win32gui, hwnd)
+        if record is not None:
+            extra.append(record)
+        return True
+
+    try:
+        win32gui.EnumWindows(enum_proc, records)
+    except Exception as exc:
+        raise AdapterError("extract_failed", str(exc)) from exc
+    return [int(record["handle"]) for record in uia_listable_windows(records, pinned_cores)]
+
+
 def _surface_identity_strength(closed: dict[str, Any], candidate: dict[str, Any]) -> int:
     """Fail-closed same-app evidence for a replacement window, strongest first."""
     closed_pid = str(closed.get("pid") or "")
@@ -4117,6 +4861,7 @@ class UIAutomationAdapter(DesktopAdapter):
         self._surface_metadata: dict[int, dict[str, Any]] = {}
         self._surface_replacements: dict[str, str] = {}
         self._process_metadata_cache: dict[int, dict[str, str]] = {}
+        self.shell_opened_surfaces: set[str] = set()
         self.declared_apps = {str(app) for app in declared_apps if str(app).strip()}
         self.safety_policy = safety_policy or SafetyPolicy.default()
         self.created_documents = CreatedDocumentRegistry()
@@ -4135,25 +4880,26 @@ class UIAutomationAdapter(DesktopAdapter):
         self._last_uia_elements = {}
 
     def _window_handles(self) -> list[int] | None:
+        return uia_listable_window_handles(self._pinned_core_handles())
+
+    @staticmethod
+    def _handle_visible(handle: int) -> bool:
         try:
             import win32gui
-        except ImportError:
-            return None
-        handles: list[int] = []
 
-        def enum_proc(hwnd: int, extra: list[int]) -> bool:
+            return bool(win32gui.IsWindow(handle) and win32gui.IsWindowVisible(handle))
+        except Exception:
+            return False
+
+    def _pinned_core_handles(self) -> dict[int, int]:
+        """Content-window handle -> frame handle for every frame->core pin currently held."""
+        pinned: dict[int, int] = {}
+        for frame, core in dict(getattr(self, "_surface_replacements", None) or {}).items():
             try:
-                if win32gui.IsWindowVisible(hwnd) and win32gui.GetWindowText(hwnd):
-                    extra.append(int(hwnd))
-            except Exception:
-                pass
-            return True
-
-        try:
-            win32gui.EnumWindows(enum_proc, handles)
-            return handles
-        except Exception as exc:
-            raise AdapterError("extract_failed", str(exc)) from exc
+                pinned[int(str(core).removeprefix("uia-"))] = int(str(frame).removeprefix("uia-"))
+            except (TypeError, ValueError):
+                continue
+        return pinned
 
     def _content_child_handle(self, hwnd: int) -> int | None:
         """A UWP ApplicationFrameWindow is an empty shell: the content lives in a child
@@ -4266,6 +5012,7 @@ class UIAutomationAdapter(DesktopAdapter):
             class_name = str(win32gui.GetClassName(handle) or "")
         except Exception:
             class_name = ""
+        title = uia_window_title(title, class_name)
         try:
             rect = list(win32gui.GetWindowRect(handle))
         except Exception:
@@ -4294,6 +5041,7 @@ class UIAutomationAdapter(DesktopAdapter):
             "aumid": aumid,
             "app_key": app_key,
             "app_group": app_key,
+            **({"auxiliary": "taskbar"} if uia_is_taskbar_class(class_name) else {}),
         }
 
     @staticmethod
@@ -4405,6 +5153,25 @@ class UIAutomationAdapter(DesktopAdapter):
         except Exception:
             return True
 
+    def _surface_listable(self, surface: str, cache: list[list[int] | None]) -> bool:
+        """Whether a pin target is resolvable through the same lookup _window_for uses.
+
+        IsWindow alone keeps a suspended, cloaked content window "alive" after the listing stopped
+        showing it, so the pin resolved every call to a surface _window_for could no longer find. The
+        listing is computed once per chain walk; unverifiable (no pywin32) reads as listable.
+        """
+        try:
+            handle = int(str(surface).removeprefix("uia-"))
+        except (TypeError, ValueError):
+            return True
+        if not cache:
+            try:
+                cache.append(self._window_handles())
+            except Exception:
+                cache.append(None)
+        handles = cache[0]
+        return handles is None or handle in handles
+
     def _mapped_replacement(self, surface: str) -> str | None:
         """Follow the replacement chain, evicting pins whose target HWND is dead.
 
@@ -4416,13 +5183,14 @@ class UIAutomationAdapter(DesktopAdapter):
         mapping = self._replacement_store()
         target = str(surface)
         seen = {target}
+        listable: list[list[int] | None] = []
         while target in mapping:
             nxt = mapping[target]
             if nxt in seen:
                 mapping.pop(target, None)
                 return None
             seen.add(nxt)
-            if not self._surface_handle_alive(nxt):
+            if not self._surface_handle_alive(nxt) or not self._surface_listable(nxt, listable):
                 mapping.pop(target, None)
                 if nxt in mapping:
                     target = nxt
@@ -4504,7 +5272,8 @@ class UIAutomationAdapter(DesktopAdapter):
         close_reference = float(closed.get("last_seen", missing_since))
         matches: list[tuple[int, dict[str, Any]]] = []
         for candidate in infos:
-            if int(candidate.get("handle", 0)) == handle:
+            if int(candidate.get("handle", 0)) == handle or candidate.get("auxiliary"):
+                # Shell chrome shares explorer.exe with Explorer windows but never replaces one.
                 continue
             strength = _surface_identity_strength(closed, candidate)
             if not strength:
@@ -4540,7 +5309,7 @@ class UIAutomationAdapter(DesktopAdapter):
         UIA is still the authority for each returned window's control tree.
         """
         try:
-            import win32gui
+            import win32gui  # noqa: F401 - availability probe for the direct enumeration path
             from pywinauto.controls.uiawrapper import UIAWrapper
             from pywinauto.uia_element_info import UIAElementInfo
         except ImportError:
@@ -4549,18 +5318,7 @@ class UIAutomationAdapter(DesktopAdapter):
             except Exception as exc:
                 raise AdapterError("extract_failed", str(exc)) from exc
         try:
-
-            handles: list[int] = []
-
-            def enum_proc(hwnd: int, extra: list[int]) -> bool:
-                try:
-                    if win32gui.IsWindowVisible(hwnd) and win32gui.GetWindowText(hwnd):
-                        extra.append(int(hwnd))
-                except Exception:
-                    pass
-                return True
-
-            win32gui.EnumWindows(enum_proc, handles)
+            handles = uia_listable_window_handles() or []
             out = []
             for hwnd in handles:
                 try:
@@ -4599,6 +5357,12 @@ class UIAutomationAdapter(DesktopAdapter):
                          "pid": surface_info.get("pid"), "exe_base": str(surface_info.get("exe_base") or ""),
                          "class_name": str(surface_info.get("class_name") or ""), "rect": list(surface_info.get("rect") or []),
                          "owner_handle": int(surface_info.get("owner_handle") or 0)})
+            if surface_info.get("auxiliary"):
+                # Shell chrome (the taskbar) is listed and addressable by id, but never the implicit
+                # default surface unless it really holds foreground.
+                info["auxiliary"] = str(surface_info["auxiliary"])
+            else:
+                info.pop("auxiliary", None)
             try:
                 folder_paths = getattr(self, "_surface_folder_paths", None)
                 if folder_paths is None or time.monotonic() - getattr(self, "_surface_folder_paths_at", 0.0) > 5.0:
@@ -4613,6 +5377,7 @@ class UIAutomationAdapter(DesktopAdapter):
             except Exception:
                 pass
             out.append(dict(info, supported_operations=self.supported_operations()))
+        self._note_popup_owners(out)
         for sid in list(self._surfaces):
             if sid not in seen:
                 self._surfaces.pop(sid, None)
@@ -4623,6 +5388,54 @@ class UIAutomationAdapter(DesktopAdapter):
                 except Exception:
                     pass
         return out
+
+    def _note_popup_owners(self, infos: list[dict[str, Any]]) -> None:
+        """Remember which application window each open popup/flyout surface belongs to.
+
+        A popup is its own surface with its own revision, so opening or closing one never disturbs the
+        owner's refs. When the popup closes (a clicked menu item, Escape) its id keeps resolving to the
+        owner, so the rest of a batch and the next call continue on the window the popup served.
+        """
+        owners: dict[str, str] = getattr(self, "_popup_owners", None) or {}
+        last_active: dict[str, str] = getattr(self, "_last_active_window_by_pid", None) or {}
+        by_handle = {int(info.get("handle") or 0): info for info in infos}
+
+        def is_popup(info: dict[str, Any]) -> bool:
+            return uia_is_popup_window(info.get("class_name"), info.get("title"))
+
+        for info in infos:
+            if info.get("active") and not is_popup(info) and not info.get("auxiliary"):
+                last_active[str(info.get("pid") or "")] = str(info["id"])
+        live = {str(info["id"]) for info in infos}
+        for info in infos:
+            sid = str(info["id"])
+            if not is_popup(info):
+                continue
+            owner_info = by_handle.get(int(info.get("owner_handle") or 0))
+            owner = str(owner_info["id"]) if owner_info is not None and not is_popup(owner_info) else ""
+            pid = str(info.get("pid") or "")
+            if not owner and last_active.get(pid) in live:
+                owner = last_active[pid]
+            if not owner:
+                peers = [
+                    str(other["id"]) for other in infos
+                    if str(other.get("pid") or "") == pid and not is_popup(other) and not other.get("auxiliary")
+                ]
+                owner = peers[0] if len(peers) == 1 else ""
+            if owner and owner != sid:
+                owners.setdefault(sid, owner)
+        for sid, owner in list(owners.items()):
+            if owner not in live:
+                owners.pop(sid, None)
+        self._popup_owners = owners
+        self._last_active_window_by_pid = {pid: sid for pid, sid in last_active.items() if sid in live}
+
+    def popup_owner_for(self, surface: str) -> str | None:
+        """The live application window a (possibly closed) popup surface belonged to."""
+        owner = (getattr(self, "_popup_owners", None) or {}).get(str(surface))
+        if owner and owner != surface and self._surface_handle_alive(owner):
+            return owner
+        return None
 
     def _active_window(self) -> Any:
         handles = self._window_handles()
@@ -4662,6 +5475,7 @@ class UIAutomationAdapter(DesktopAdapter):
     def _window_for(self, surface: str):
         if surface in {"uia-active", "uia-focused"}:
             return self._active_window()
+        requested = str(surface)
         surface = self.canonical_surface(surface)
         try:
             handle = int(surface.removeprefix("uia-"))
@@ -4670,6 +5484,20 @@ class UIAutomationAdapter(DesktopAdapter):
         handles = self._window_handles()
         if handles is not None:
             if handle in handles:
+                return self._wrap_window_handle(handle)
+            if surface != requested:
+                # The pinned replacement is no longer listable but the requested window is: the pin is
+                # stale (a suspended content window), so drop it and serve the requested frame itself.
+                try:
+                    requested_handle = int(requested.removeprefix("uia-"))
+                except ValueError:
+                    requested_handle = None
+                if requested_handle is not None and requested_handle in handles:
+                    self._replacement_store().pop(requested, None)
+                    return self._wrap_window_handle(requested_handle)
+            if surface == requested and handle == foreground_window_handle() and self._handle_visible(handle):
+                # The foreground window is on screen by definition even when the listing filter
+                # missed it (a dialog mid fade-in, a layered toolkit window): it stays addressable.
                 return self._wrap_window_handle(handle)
         else:
             for window in self._windows():
@@ -4995,15 +5823,18 @@ class UIAutomationAdapter(DesktopAdapter):
         if not target:
             raise AdapterError("invalid_argument", f"{kind} target is empty")
         before = {info["id"] for info in self.surfaces()}
+        shell_plan = uia_shell_launch(kind, target)
         try:
-            if kind == "app":
+            if shell_plan is not None and shell_plan.get("startfile"):
+                os.startfile(str(shell_plan["startfile"]))  # type: ignore[attr-defined]
+            elif shell_plan is not None:
+                subprocess.Popen(list(shell_plan["argv"]), shell=False)
+            elif kind == "app":
                 subprocess.Popen([target], shell=False)
             else:
-                import os
-
                 os.startfile(target)  # type: ignore[attr-defined]
         except Exception as exc:
-            raise AdapterError("open_failed", str(exc)) from exc
+            raise AdapterError("open_failed", uia_open_failure_detail(target, exc)) from exc
         surface = self._wait_for_surface(before)
         try:
             activate_uia_window(self._activation_window_for(self._window_for(surface)))
@@ -5088,6 +5919,9 @@ class UIAutomationAdapter(DesktopAdapter):
             return receipt0
         before_page = self._last_pages.get(canonical)
         before = {"title": before_page.title if before_page else window.window_text(), "url": before_page.url if before_page else ""}
+        shell_chord = uia_shell_chord(action.get("chord")) if op == "key" else None
+        shell_before = {str(item["id"]) for item in self.surfaces()} if shell_chord and shell_chord != "WIN+D" else None
+        windows_before = _process_window_handles(window) if op in UIA_MODAL_TOLERANT_OPS else None
         try:
             action_window = self._activation_window_for(window) if op == "focus" else window
             if op == "click_at":
@@ -5098,10 +5932,18 @@ class UIAutomationAdapter(DesktopAdapter):
                 result = perform_uia_action(action_window, control, action, element, target_control)
             if action.get("discard_created_document") is True:
                 self.created_documents.discard(str(info.get("app", "")), str(info.get("title") or info.get("window_title") or ""))
-        except AdapterError:
-            raise
+        except AdapterError as exc:
+            tolerated = _modal_opened_during_com_error(window, windows_before, exc, op) if exc.code == "action_failed" else None
+            if tolerated is None:
+                raise
+            result = tolerated
         except Exception as exc:
-            raise AdapterError("action_failed", str(exc)) from exc
+            tolerated = _modal_opened_during_com_error(window, windows_before, exc, op)
+            if tolerated is None:
+                raise AdapterError("action_failed", str(exc)) from exc
+            result = tolerated
+        if shell_before is not None:
+            self._note_shell_chord_surface(shell_chord or "", shell_before, result)
         receipt = {"before": before, "after": dict(before), "dispatched_at": time.time(), **result}
         # Certify window survival so batch execution can defer per-step re-extraction for
         # non-structural actions. Without this signal every key/type step paid a full tree walk —
@@ -5119,6 +5961,23 @@ class UIAutomationAdapter(DesktopAdapter):
         if canonical != surface:
             receipt["surface_rebound"] = {"from": surface, "to": canonical}
         return receipt
+
+    def _note_shell_chord_surface(self, chord: str, before: set[str], result: dict[str, Any]) -> None:
+        """Wait for the window or flyout a Windows-key chord opens and name it in the receipt.
+
+        The shell opens it in its own process (Explorer, Settings, Start), so the generic same-process
+        arrival filter would hide it; shell_opened_surfaces lets the server disclose it."""
+        timeout = 6.0 if chord in UIA_SHELL_CHORDS_OPENING_WINDOWS else 2.0
+        try:
+            opened = self.wait_for_new_surface(before, timeout)
+        except Exception:
+            opened = ""
+        if not opened or opened in before:
+            self.shell_opened_surfaces = set()
+            return
+        self.shell_opened_surfaces = {opened}
+        title = str((self._surfaces.get(opened) or {}).get("title") or "")
+        result["shell_surface"] = {"surface": opened, **({"title": title} if title else {})}
 
     def _select_files_by_name(self, window: Any, canonical: str, names: list[str]) -> dict[str, Any]:
         """Ctrl+click Explorer rows whose names match `names`, in one deterministic pass.
@@ -5509,6 +6368,46 @@ class UIAutomationAdapter(DesktopAdapter):
             )
         except (AdapterError, TypeError, ValueError, OverflowError):
             return False
+
+    def modal_dialog_for(self, surface: str) -> dict[str, Any] | None:
+        """The dialog the surface's window is blocked on: its surface id, title and primary buttons."""
+        try:
+            window = self._window_for(surface)
+        except Exception:
+            return None
+        modal = _foreground_owned_modal(window)
+        if modal is None:
+            return None
+        handle, title = modal
+        out: dict[str, Any] = {"surface": self._surface_id_for_handle(handle), "title": title[:100], "modal": True}
+        try:
+            buttons = []
+            for button in self._wrap_window_handle(handle).descendants(control_type="Button"):
+                label = _control_label(button)
+                if label and label not in buttons:
+                    buttons.append(label[:40])
+                if len(buttons) >= 6:
+                    break
+            if buttons:
+                out["buttons"] = buttons
+        except Exception:
+            pass
+        return out
+
+    def surface_image_digest(self, surface: str) -> str | None:
+        """Fingerprint of a coarse grayscale grab of the window's screen rectangle (no helper process)."""
+        try:
+            from PIL import Image, ImageGrab
+
+            info = self._uia_window_info(self._window_for(surface))
+            left, top, width, height = [int(round(float(v))) for v in info["bounds"]][:4]
+            if width < 2 or height < 2:
+                return None
+            grab = ImageGrab.grab(bbox=(left, top, left + width, top + height), all_screens=True)
+            small = grab.convert("L").resize((96, 64), Image.BILINEAR)
+            return hashlib.sha1(small.tobytes()).hexdigest()
+        except Exception:
+            return None
 
     def _crop_for_window(self, surface: str, window: Any, node_id: str) -> list[float]:
         """The exact screen-space rectangle of one live crop element, revalidated against the snapshot."""

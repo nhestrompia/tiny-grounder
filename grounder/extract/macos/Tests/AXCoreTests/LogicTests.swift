@@ -22,6 +22,14 @@ final class LogicTests: XCTestCase {
         XCTAssertNil(keyChordForCharacter("é"))
     }
 
+    func testTypedTextSegmentsTurnLineBreaksAndTabsIntoKeys() {
+        XCTAssertEqual(typedTextSegments("plain"), [.text("plain")])
+        XCTAssertEqual(typedTextSegments("Title\nBody line"), [.text("Title"), .key("return"), .text("Body line")])
+        XCTAssertEqual(typedTextSegments("a\tb\r\nc\n"), [.text("a"), .key("tab"), .text("b"), .key("return"), .text("c"), .key("return")])
+        XCTAssertEqual(typedTextSegments("\n\n"), [.key("return"), .key("return")])
+        XCTAssertEqual(typedTextSegments(""), [])
+    }
+
     func testRoleMap() {
         XCTAssertEqual(mapRole("AXButton", parentRole: nil, actions: []), "button")
         XCTAssertEqual(mapRole("AXMenuButton", parentRole: nil, actions: []), "button")
@@ -141,6 +149,21 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(nearestRowLabel(for: control, candidates: candidates), "Starts:")
         XCTAssertEqual(nearestRowLabel(for: [663, 353, 80, 25], candidates: candidates), "Ends:")
         XCTAssertNil(nearestRowLabel(for: [200, 326, 80, 25], candidates: candidates))
+    }
+
+    func testSwitchRowLabelTakesTheRowTitleAtAnyDistanceAndNotTheNeighbourRow() {
+        let rows = [
+            LabelledFrame(text: "Minimize windows into application icon", frame: [400, 300, 260, 16]),
+            LabelledFrame(text: "Automatically hide and show the Dock", frame: [400, 330, 250, 16]),
+            LabelledFrame(text: "Show suggested and recent apps in Dock", frame: [400, 360, 260, 16]),
+            LabelledFrame(text: "Stage Manager", frame: [400, 400, 120, 16]),
+            LabelledFrame(text: "Arranges your recent windows into a single strip", frame: [400, 418, 300, 14]),
+        ]
+        XCTAssertEqual(switchRowLabel(for: [1000, 327, 26, 22], candidates: rows), "Automatically hide and show the Dock")
+        XCTAssertEqual(switchRowLabel(for: [1000, 300, 26, 22], candidates: rows), "Minimize windows into application icon")
+        XCTAssertEqual(switchRowLabel(for: [1000, 404, 26, 22], candidates: rows), "Stage Manager")
+        XCTAssertNil(switchRowLabel(for: [300, 327, 26, 22], candidates: rows))
+        XCTAssertNil(switchRowLabel(for: [1000, 500, 26, 22], candidates: rows))
         XCTAssertEqual(
             buildContext(windowTitle: "Calendar", groupTitle: "", siblingTexts: ["All Day:", "Starts:", "Ends:"], ownText: "2026-12-14 06:00:00", leadingText: "Starts:"),
             "Calendar · Starts: · All Day: Ends:"
@@ -343,5 +366,35 @@ final class CacheValidationAttributeTests: XCTestCase {
             XCTAssertTrue(cacheValidationAttributeNames.contains(required), required)
         }
         XCTAssertEqual(Set(cacheValidationAttributeNames).count, cacheValidationAttributeNames.count, "no duplicate fetches")
+    }
+}
+
+final class SliderValueTextTests: XCTestCase {
+    func testRangeIsShownWithCompactNumbers() {
+        XCTAssertEqual(sliderValueText(value: 0.5, min: 0, max: 1), "0.5 (min 0, max 1)")
+        XCTAssertEqual(sliderValueText(value: 50, min: 0, max: 100), "50 (min 0, max 100)")
+        XCTAssertEqual(sliderValueText(value: 0.33333, min: 0, max: 1), "0.333 (min 0, max 1)")
+    }
+
+    func testEndLabelsFollowTheirNumbers() {
+        XCTAssertEqual(sliderValueText(value: 1, min: 1, max: 6, minLabel: "Long", maxLabel: "Short"),
+                       "1 (min 1 = Long, max 6 = Short)")
+        XCTAssertEqual(sliderValueText(value: 7, min: 0, max: 7, minLabel: "Off", maxLabel: nil), "7 (min 0 = Off, max 7)")
+    }
+
+    func testEndLabelsComeFromZeroAndHundredPercentEntries() {
+        let entries: [(label: String, value: String)] = [("Off", "0%"), ("Slow", "14%"), ("Fast", "100%")]
+        let ends = sliderEndLabels(entries)
+        XCTAssertEqual(ends.0, "Off")
+        XCTAssertEqual(ends.1, "Fast")
+        let none = sliderEndLabels([("Volume", "50"), ("", "0%")])
+        XCTAssertNil(none.0)
+        XCTAssertNil(none.1)
+    }
+
+    func testMissingRangeOrValue() {
+        XCTAssertEqual(sliderValueText(value: 3, min: nil, max: 10), "3")
+        XCTAssertNil(sliderValueText(value: nil, min: 0, max: 1))
+        XCTAssertNil(sliderValueText(value: .nan, min: 0, max: 1))
     }
 }

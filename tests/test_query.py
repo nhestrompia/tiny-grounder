@@ -704,3 +704,38 @@ def test_query_package_reexports_public_api_and_keeps_modules_cohesive():
     module_dir = Path(query_package.__file__).parent
     assert module_dir.name == "query"
     assert max(len(path.read_text(encoding="utf-8").splitlines()) for path in module_dir.glob("*.py")) <= 500
+
+
+@pytest.mark.parametrize("needle", ["2023-02", "Feb 2023", "February, 2023", "02/2023"])
+def test_text_operator_on_a_date_column_reads_a_month_as_its_period(needle):
+    rows = [
+        row("o1", [cell("order", "161"), cell("date", "2/27/23")]),
+        row("o2", [cell("order", "157"), cell("date", "2/9/23")]),
+        row("o3", [cell("order", "170"), cell("date", "5/17/23")]),
+        row("o4", [cell("order", "150"), cell("date", "1/31/23")]),
+    ]
+    coll = collection([("order", "Order #"), ("date", "Date")], rows, cid="orders")
+    result = run_query(page_for(coll), "orders", columns=["order"], where=[("date", "contains", needle)])
+    assert sorted(item[0] for item in result.rows) == [157, 161]
+
+
+def test_text_operator_on_a_date_column_reads_a_year_as_its_period():
+    rows = [row("o1", [cell("date", "2/27/23")]), row("o2", [cell("date", "12/1/22")])]
+    coll = collection([("date", "Date")], rows, cid="orders")
+    result = run_query(page_for(coll), "orders", columns=["date"], where=[("date", "starts_with", "2022")])
+    assert len(result.rows) == 1
+
+
+def test_text_operator_on_a_mixed_free_text_column_matches_the_shown_text():
+    rows = [
+        row("r1", [cell("id", "1"), cell("review", "A decent pair of shoes")]),
+        row("r2", [cell("id", "2"), cell("review", "5")]),
+        row("r3", [cell("id", "3"), cell("review", "2/9/23")]),
+        row("r4", [cell("id", "4"), cell("review", "Not decent at all")]),
+        row("r5", [cell("id", "5"), cell("review", "Great")]),
+    ]
+    coll = collection([("id", "ID"), ("review", "Review")], rows, cid="reviews")
+    result = run_query(page_for(coll), "reviews", columns=["id"], where=[("review", "contains", "decent")])
+    assert sorted(item[0] for item in result.rows) == ["1", "4"]
+    numeric = run_query(page_for(coll), "reviews", columns=["id"], where=[("review", "contains", "5")])
+    assert [item[0] for item in numeric.rows] == ["2"]

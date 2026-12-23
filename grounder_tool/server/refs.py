@@ -227,6 +227,9 @@ class SurfaceState:
     multi_window: bool = False
     page: Page | None = None
     fingerprint: str = ""
+    # UIA only: fingerprint of the page without popup/menu subtrees and focus. A menu or flyout
+    # opening over the window does not bump the window's revision (see commit_page).
+    base_fingerprint: str = ""
     refs: dict[str, Element] = field(default_factory=dict)
     # Exact historical ref -> extracted identity. Revisioned refs are never rewritten to a different node;
     # this catalog lets a stale ref prove that it still denotes the same visible entity before re-resolution.
@@ -255,6 +258,11 @@ class SurfaceState:
     # (find, snapshot, read_rows without interleaved actions) from paying full tree walks per call.
     mutations: int = 0
     extracted_at_mutation: int = -1
+    # Monotonic clock of the last dispatch and of the last committed extraction. AX reads only reuse a
+    # committed page that was walked after asynchronous UI (a System Settings pane, a sheet) had time
+    # to settle; see GrounderCore._extract.
+    last_dispatch_at: float = 0.0
+    extracted_at: float = 0.0
     # Rolling worst full-extraction cost in milliseconds; surfaces with pathological trees (MMC
     # consoles materialize tens of thousands of nodes) report it so agents can price interaction
     # before grinding an attempt away against them.
@@ -357,13 +365,65 @@ def _remember_refs(state: SurfaceState, refs: dict[str, Element]) -> None:
         state.ref_history.pop(next(iter(state.ref_history)), None)
 
 
+POPUP_CONTEXT_SEGMENTS = frozenset({"popup", "context"})
+
+
+def uia_popup_element(element: Element) -> bool:
+    """Whether an extracted element belongs to an open popup/menu subtree grafted into a window page."""
+    segments = [part.strip().casefold() for part in str(element.context or "").split(" · ")]
+    if any(part in POPUP_CONTEXT_SEGMENTS for part in segments):
+        return True
+    return str(element.text or "").strip().casefold() in POPUP_CONTEXT_SEGMENTS and element.role in {
+        "menu", "other", "group", "window", "pane", "unknown",
+    }
+
+
+def base_fingerprint_page(page: Page) -> str:
+    """Fingerprint of the window content underneath any open popup.
+
+    Popup subtrees and focus are excluded, and elements are compared by identity and state rather than
+    by positional index, because an inserted popup shifts the indices of everything after it.
+    """
+    payload = page.to_dict()
+    payload["elements"] = [
+        [element.role, element.text, element.context, element.tag, element.href, element.node_id, element.value,
+         element.checked, element.selected, element.expanded, element.enabled, element.group]
+        for element in page.elements
+        if not uia_popup_element(element)
+    ]
+
+    def without_element_indices(value: Any) -> Any:
+        # Row actions and cell element links are positional element indices.
+        if isinstance(value, dict):
+            return {key: without_element_indices(item) for key, item in value.items() if key not in {"actions", "ref", "element", "element_id"}}
+        if isinstance(value, list):
+            return [without_element_indices(item) for item in value]
+        return value
+
+    payload["collections"] = without_element_indices(payload.get("collections") or [])
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 def commit_page(state: SurfaceState, page: Page) -> bool:
-    """Commit one extracted page, allocating revisioned refs only when content changed."""
+    """Commit one extracted page, allocating revisioned refs only when content changed.
+
+    On UIA windows a change confined to an open popup/menu subtree (or to focus moving into it) keeps
+    the window's revision: the popup is transient chrome over unchanged content.
+    """
     fingerprint = fingerprint_page(page)
     changed = fingerprint != state.fingerprint
     if state.refs:
         _remember_refs(state, state.refs)
-    if changed or not state.revision:
+    bump = changed or not state.revision
+    if changed and state.adapter == "uia":
+        previous_base = state.base_fingerprint or (base_fingerprint_page(state.page) if state.page is not None else "")
+        current_base = base_fingerprint_page(page)
+        state.base_fingerprint = current_base
+        if state.revision and previous_base and previous_base == current_base:
+            bump = False
+            state.fingerprint = fingerprint
+    if bump:
         state.revision += 1
         state.fingerprint = fingerprint
     state.page = page

@@ -144,7 +144,12 @@ def ax_action_arguments(
         if action.get("prefer_physical"):
             args.extend(["--prefer-physical", "true"])
     elif op == "adjust":
-        args.extend(["--amount", str(int(action.get("amount", 0)))])
+        if action.get("value") is not None:
+            args.extend(["--set-value", repr(float(action["value"]))])
+        else:
+            args.extend(["--amount", str(int(action.get("amount", 0)))])
+    elif op == "select" and action.get("additive"):
+        args.extend(["--additive", "true"])
     elif op == "select_option":
         for value in action.get("values", []):
             args.extend(["--value", str(value)])

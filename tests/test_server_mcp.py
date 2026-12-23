@@ -534,7 +534,12 @@ def test_done_schema_correction_and_field_errors(mcp_client, fixture_server):
     assert corrected["data"]["corrected"] is True
     assert corrected["data"]["result"]["value"] == {"count": 9, "label": "order"}
 
-    bad = call(mcp_client, "done", {"result": {"answered": {"count": "not-a-number", "extra": 1}}, "schema": schema})
+    bad_args = {"result": {"answered": {"count": "not-a-number", "extra": 1}}, "schema": schema}
+    blocked = call(mcp_client, "done", bad_args)
+    # The first rejection is a blocked receipt (hosts end the session on a done error); the second is the error.
+    assert blocked["data"]["acknowledged"] is False
+    assert blocked["data"]["check"]["issues"][0]["kind"] == "answer_schema"
+    bad = call(mcp_client, "done", bad_args)
     assert bad["error"]["code"] == "invalid_result"
     errors = bad["error"].get("field_errors") or bad["error"]["recovery"]["field_errors"]
     assert any(error["path"] == "$.count" for error in errors)

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Web: `done` blocks a SUCCESS answer with empty data or an absence sentence once when NOT_FOUND fits, flags finishing on a listing after opening one of its items, asks for a missing typed answer or a wrong-shape answer with a blocked receipt and a corrected example instead of ending the session, and no longer asks to confirm the final page. Navigating batches return a short arrival receipt, a ref-less first click attaches a snapshot, `read_rows` waits briefly for a collection that loads after a click, reports overlapping pages only when a page-size control exists, and date columns accept month/year text filters.
+- macOS: open apps that have no window, type newlines and tabs as real keys, re-read pages that change while loading, read and set slider values with named ends, name SwiftUI switches by their row, select off-screen rows by key, report windows an action opens and pastes that change nothing, and add Finder select/move/copy/new-folder operations.
+- Windows: Win-key chords and the Taskbar surface, shell `open` targets (Settings, File Explorer, known folders), context menus through "Show more options", multi-stroke key chords, keyboard menu walks for self-drawn menubars, modal dialog reporting and routing, several `click_at` steps per screenshot, pixel-change progress, and a one-time hold at `done` when a document shows unsaved changes.
+
 ## 0.2.0 - 2026-12-21
 
 - Windows UIA: smaller per-turn output (post-state deltas, deduplicated control examples, compact receipts and errors, a 600-element snapshot budget) and live-tested app workflows in Explorer, Notepad, Paint, Registry Editor, Services, Event Viewer, 7-Zip, VLC and LibreOffice. On the 21-task Windows benchmark it matches Windows-MCP on success with 27% less time and 11% lower cost.

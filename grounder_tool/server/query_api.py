@@ -18,7 +18,7 @@ from grounder_tool.server.adapter import AdapterError
 from grounder_tool.server.errors import ServerError
 from grounder_tool.server.collection_identity import unique_collection_source
 from grounder_tool.server.inputs import normalize_read_rows_plan
-from grounder_tool.server.linked_reads import LINKED_TIME_BUDGET_SECONDS, _retriable_error_outcome, attach_linked_results, collection_linked_read_hint, select_row_link
+from grounder_tool.server.linked_reads import LINKED_TIME_BUDGET_SECONDS, _retriable_error_outcome, attach_linked_results, collection_linked_read_hint, rank_linked_hint, select_row_link
 from grounder_tool.server.refs import SurfaceState, expand_ref, fingerprint_page, ref_for_element
 from grounder_tool.server.semantic import canonical_label
 from grounder_tool.server.serialization import jsonable
@@ -167,8 +167,58 @@ def _duplicate_row_groups(rows: list[Any], *, max_groups: int = 5) -> list[list[
     groups.sort(key=lambda indices: (indices[0], len(indices)))
     return groups[:max_groups]
 
+
+_ORDER_BY_RE = re.compile(r"\border\s+by\b", re.I)
+MAX_TIE_NOTE_VALUES = 6
+
+
+def _numeric_cell(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, dict) and isinstance(value.get("value"), (int, float)) and not isinstance(value.get("value"), bool):
+        return float(value["value"])
+    return None
+
+
+def rank_tie_note(rows: list[Any], columns: list[Any], sql: str) -> dict[str, Any] | None:
+    """For an ordered SQL result whose leading ranks tie, show how row rank and distinct-value rank differ.
+
+    "The 5th most" can mean the 5th row or the rows holding the 5th distinct value; with ties these differ."""
+    if not sql or not _ORDER_BY_RE.search(sql) or not rows or not all(isinstance(row, list) for row in rows):
+        return None
+    width = len(rows[0])
+    for index in range(width):
+        values = [_numeric_cell(row[index]) if index < len(row) else None for row in rows]
+        if any(value is None for value in values):
+            continue
+        descending = all(a >= b for a, b in zip(values, values[1:]))
+        ascending = all(a <= b for a, b in zip(values, values[1:]))
+        if not (descending or ascending) or len(set(values)) == len(values):
+            continue
+        head = values[: max(10, MAX_TIE_NOTE_VALUES * 2)]
+        if len(set(head)) == len(head):
+            continue  # ties only far down the result do not change a leading rank
+        distinct: list[dict[str, Any]] = []
+        for position, value in enumerate(values, start=1):
+            if distinct and distinct[-1]["value"] == value:
+                distinct[-1]["rows"][1] = position
+                continue
+            if len(distinct) >= MAX_TIE_NOTE_VALUES:
+                break
+            shown = int(value) if value == int(value) else value
+            distinct.append({"value": shown, "rows": [position, position]})
+        name = str(columns[index]) if index < len(columns) else str(index)
+        return {
+            "column": name.strip('"'),
+            "distinct_ranks": [{"rank": rank, "value": item["value"], "rows": f"{item['rows'][0]}-{item['rows'][1]}" if item["rows"][0] != item["rows"][1] else str(item["rows"][0])} for rank, item in enumerate(distinct, start=1)],
+            "note": "values tie, so the Nth row and the rows holding the Nth distinct value differ; for an 'Nth most/least' request, pick the reading it means",
+        }
+    return None
+
 MAX_RESULT_LINKS = 50
-COMPACT_COVERAGE_KEYS = ("seen", "total", "complete", "pages", "pages_expected", "state", "stop_reason", "scan_stop_reason", "population_scope", "query_sufficient", "best_first_definitive", "definitive_for", "native_sort")
+COMPACT_COVERAGE_KEYS = ("seen", "total", "complete", "overlap_rows", "coverage_note", "pages", "pages_expected", "state", "stop_reason", "scan_stop_reason", "population_scope", "query_sufficient", "best_first_definitive", "definitive_for", "native_sort")
 
 
 def _present(value: Any) -> bool:
@@ -1310,7 +1360,24 @@ class QueryOperationsMixin:
                     safety_policy=self.safety_policy,
                 )
             data = compact_query_data(data, page.url, hint)
+        self._attach_rank_hint(data, page, merged, query_request)
         return self._envelope(state.id, state.revision, "query", data, next_cursor), normalized
+
+    def _attach_rank_hint(self, data: dict[str, Any], page: Page, merged: Collection, request: QueryRequest) -> None:
+        if isinstance(data, dict) and request.sql:
+            note = rank_tie_note(list(data.get("rows") or []), list(data.get("columns") or data.get("headers") or []), str(request.sql))
+            if note is not None:
+                data["rank_ties"] = note
+        if request.linked or request.sql or not isinstance(data, dict):
+            return
+        context = getattr(self, "session_context", None)
+        intent = " ".join(part for part in (str(getattr(context, "goal", "") or ""), str(request.subgoal or "")) if part)
+        if not intent.strip():
+            return
+        name = str((request.collection_match or {}).get("name") or merged.label or request.collection)
+        hint = rank_linked_hint(page, merged, name, intent, safety_policy=getattr(self, "safety_policy", None))
+        if hint is not None:
+            data["rank_hint"] = hint
 
     def _select_page_size(self, state: SurfaceState, page: Page, collection: Collection, value: str) -> bool:
         limiter = (collection.pager or {}).get("limiter") or {}
@@ -1978,6 +2045,7 @@ class QueryOperationsMixin:
                     safety_policy=self.safety_policy,
                 )
             data = compact_query_data(data, page.url, hint)
+        self._attach_rank_hint(data, page, merged, request)
         return self._envelope(request.surface, state.revision, "query", data, next_cursor)
 
     def query(

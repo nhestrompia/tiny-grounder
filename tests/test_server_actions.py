@@ -478,7 +478,55 @@ def test_desktop_receipt_warns_on_repeated_no_progress() -> None:
     data2 = core.act({"op": "click", "ref": ref}).get("data", {})
     assert "no_progress" in data2
     assert data2["no_progress"]["count"] >= 2
-    assert "not responding" in data2["no_progress"]["warning"]
+    assert "accessibility tree did not change" in data2["no_progress"]["warning"]
+    assert "declare" not in data2["no_progress"]["warning"]
+    assert "screenshot" in data2["no_progress"]["warning"]
+
+
+def _no_change_uia_adapter(digests):
+    from grounder_tool.server.adapter import DesktopAdapter
+
+    class NoChangeDesktopAdapter(ActionAdapter, DesktopAdapter):
+        name = "uia"
+
+        def surfaces(self):
+            return self.list_surfaces()
+
+        def snapshot(self, surface):
+            return self.extract(surface)
+
+        def act(self, surface, action, node_id=None):
+            return self.dispatch(surface, action, node_id)
+
+        def open_target(self, kind, target, disposition="current"):
+            return "s-1"
+
+        def crop_bounds(self, surface, node_id):
+            return None
+
+        def surface_image_digest(self, surface):
+            return next(digests)
+
+    before = Page("p-1", "uia://x", "test", "X", [800, 600], [800, 600], [Element(0, "button", "OK", node_id="n1")])
+    return NoChangeDesktopAdapter(before, before)
+
+
+def test_pixel_change_without_tree_change_is_progress() -> None:
+    adapter = _no_change_uia_adapter(iter(["a", "b", "c", "d", "e"]))
+    core, ref, _revision = core_and_ref(adapter)
+    for _ in range(5):
+        data = core.act({"op": "click", "ref": ref}).get("data", {})
+        assert "no_progress" not in data
+
+
+def test_identical_pixels_and_tree_warn_without_declaring_blocked() -> None:
+    adapter = _no_change_uia_adapter(iter(["same"] * 5))
+    core, ref, _revision = core_and_ref(adapter)
+    core.act({"op": "click", "ref": ref})
+    data = core.act({"op": "click", "ref": ref}).get("data", {})
+    warning = data["no_progress"]["warning"]
+    assert "neither the accessibility tree nor the window image changed" in warning
+    assert "declare" not in warning and "screenshot" in warning
 
 
 def test_desktop_mru_surface_resolution_avoids_ambiguity():

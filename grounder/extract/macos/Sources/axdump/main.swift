@@ -1,3 +1,4 @@
+import Accessibility
 import AppKit
 import ApplicationServices
 import AXCore
@@ -33,6 +34,8 @@ struct ActionSpec {
     var expectedWindowBounds: [Double] = []
     var cacheWalk = ""
     var preferPhysical = false
+    var setValue: Double?
+    var additive = false
 }
 
 struct Options {
@@ -136,6 +139,9 @@ func parseOptions(_ args: [String]) throws -> Options {
         case "--amount": opts.action?.amount = Int(try value()) ?? 0
         case "--expanded": opts.action?.expanded = parseBool(try value(), fallback: false)
         case "--path": opts.action?.path = try value()
+        case "--set-value":
+            let parsed = Double(try value())
+            if let parsed, parsed.isFinite { opts.action?.setValue = parsed }
         case "--direction": opts.action?.direction = try value()
         case "--pages":
             let parsed = Double(try value()) ?? 1.0
@@ -162,6 +168,7 @@ func parseOptions(_ args: [String]) throws -> Options {
             opts.action?.expectedWindowBounds = try value().split(separator: ",").compactMap { Double($0) }
         case "--cache-walk": opts.action?.cacheWalk = try value()
         case "--prefer-physical": opts.action?.preferPhysical = parseBool(try value(), fallback: false)
+        case "--additive": opts.action?.additive = parseBool(try value(), fallback: false)
         case "--no-manual-accessibility": opts.manualAccessibility = false
         default: throw RequestError(message: "usage: axdump --pid <pid> | --app <name> | --frontmost [--max-depth N] [--max-elements N] [--timeout SECONDS] [--act ACTION options]", code: 1)
         }
@@ -506,6 +513,25 @@ func popupSelectedTitle(_ el: AXUIElement, depth: Int = 0) -> String? {
 }
 
 /// Editable text and popup values exposed separately from the label. Secure text values are never read into the record.
+/// (label, value) pairs a control publishes through AXCustomContent (an archived [AXCustomContent]).
+/// System Settings sliders name their ends this way ("Long" at 0%, "Short" at 100%) and nowhere else.
+func customContentEntries(_ el: AXUIElement) -> [(label: String, value: String)] {
+    guard let raw = attribute(el, "AXCustomContent"), CFGetTypeID(raw) == CFDataGetTypeID() else { return [] }
+    let data = (raw as! CFData) as Data
+    // The archive nests attributed strings (with attribute dictionaries) inside each entry, so secure
+    // decoding must allow those container classes alongside AXCustomContent itself.
+    let classes: [AnyClass] = [NSArray.self, AXCustomContent.self, NSAttributedString.self, NSDictionary.self, NSString.self]
+    guard let object = try? NSKeyedUnarchiver.unarchivedObject(ofClasses: classes, from: data),
+          let items = object as? [AXCustomContent] else { return [] }
+    return items.map { (label: $0.label, value: $0.value) }
+}
+
+func sliderText(value: Double?, element el: AXUIElement) -> String? {
+    let ends = sliderEndLabels(customContentEntries(el))
+    return sliderValueText(value: value, min: number(el, "AXMinValue")?.doubleValue, max: number(el, "AXMaxValue")?.doubleValue,
+                           minLabel: ends.0, maxLabel: ends.1)
+}
+
 func elementStateValue(_ el: AXUIElement, axRole: String, secure: Bool) -> String? {
     guard !secure else { return nil }
     if ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXDateTimeArea"].contains(axRole) {
@@ -513,6 +539,9 @@ func elementStateValue(_ el: AXUIElement, axRole: String, secure: Bool) -> Strin
     }
     if axRole == "AXPopUpButton" {
         return cappedValue(popupSelectedTitle(el) ?? valueString(el, kAXValueAttribute))
+    }
+    if axRole == "AXSlider" {
+        return sliderText(value: number(el, kAXValueAttribute)?.doubleValue, element: el)
     }
     return nil
 }
@@ -683,6 +712,11 @@ func elementStateValue(_ attrs: AXAttributes, element el: AXUIElement, axRole: S
     }
     if axRole == "AXPopUpButton" {
         return cappedValue(popupSelectedTitle(el) ?? attrs.valueString(kAXValueAttribute))
+    }
+    if axRole == "AXSlider" {
+        // Sliders expose their position only as AXValue inside AXMinValue...AXMaxValue; without it an
+        // agent cannot aim an adjust or read back where the control landed.
+        return sliderText(value: attrs.number(kAXValueAttribute)?.doubleValue, element: el)
     }
     return nil
 }
@@ -872,9 +906,18 @@ struct Walker {
             if text.isEmpty, isWindowChrome(axRole: axRole, subrole: axSubrole) {
                 text = windowChromeText(subrole: axSubrole)
             }
-            let ownText = text
+            var ownText = text
             if text.isEmpty, let associatedLabel {
                 text = collapse(associatedLabel, limit: maxTextChars)
+            }
+            // A SwiftUI settings switch has no title or description; its only text is AXValue ("0"/"1"),
+            // which names nothing and flips on every toggle. Borrow the row title instead so find/snapshot
+            // name the switch and its identity survives the toggle. Borrowed text is never cache-eligible.
+            if axRole == "AXCheckBox", (title ?? "").isEmpty, (description ?? "").isEmpty,
+               let row = associatedLabel.map({ collapse($0, limit: maxTextChars) }).flatMap({ $0.isEmpty ? nil : $0 })
+                ?? switchRowLabel(for: rect, candidates: siblings) {
+                text = row
+                ownText = ""
             }
             let visible = pickVisibleText(title: title, value: value,
                                           staticLabel: associatedLabel, isSecure: secure)
@@ -1292,7 +1335,7 @@ func keyEvents(for chord: String) -> (down: CGEvent, up: CGEvent)? {
         switch token.lowercased() {
         case "command", "cmd", "meta", "controlormeta": flags.insert(.maskCommand)
         case "shift": flags.insert(.maskShift)
-        case "option", "alt": flags.insert(.maskAlternate)
+        case "option", "opt", "alt": flags.insert(.maskAlternate)
         case "control", "ctrl": flags.insert(.maskControl)
         default: break
         }
@@ -1331,6 +1374,56 @@ func keyboardTypePhysicalKeys(_ desired: String, pid: pid_t, selectExisting: Boo
 }
 
 func postUnicodeText(_ text: String, to pid: pid_t) {
+    let segments = typedTextSegments(text)
+    guard segments.contains(where: { if case .key = $0 { return true } else { return false } }) else {
+        postUnicodeRun(text, to: pid)
+        return
+    }
+    // Line breaks and tabs are keys, not text: rich-text editors switch paragraph style (Notes title ->
+    // body, list items, table cells) only on a real Return, and a Tab inserted as text never indents or
+    // moves to the next cell. Send each one as its key event and the runs between them as Unicode.
+    let app = AXUIElementCreateApplication(pid)
+    for segment in segments {
+        switch segment {
+        case .text(let run):
+            postUnicodeRunEnsuringInsertion(run, app: app, pid: pid)
+        case .key(let chord):
+            // The HID tap is the path a physical key takes, the same one the `key` op and submit use.
+            // Settle on both sides so the pid-posted text around it is processed in order.
+            Thread.sleep(forTimeInterval: 0.06)
+            _ = postKey(chord, to: pid)
+            Thread.sleep(forTimeInterval: 0.06)
+        }
+    }
+}
+
+/// Post one Unicode run and confirm the focused editor changed. Some editors ignore synthetic Unicode
+/// key events in places (the title line of a new Notes note drops them while later lines accept them).
+/// Overwriting the whole value afterwards would drop the paragraph styles the keys just created, so a
+/// run that visibly did not land is inserted at the caret through the editor's AXSelectedText instead,
+/// which is how assistive input inserts text and keeps the current typing attributes.
+func postUnicodeRunEnsuringInsertion(_ run: String, app: AXUIElement, pid: pid_t) {
+    struct TextState: Equatable { let value: String?; let count: Int? }
+    func textState(_ element: AXUIElement) -> TextState {
+        TextState(value: valueString(element, kAXValueAttribute), count: intAttribute(element, kAXNumberOfCharactersAttribute))
+    }
+    let editor = focusedElement(app: app)
+    let before = editor.map(textState)
+    postUnicodeRun(run, to: pid)
+    guard let editor, let before, isSettable(editor, kAXSelectedTextAttribute) else { return }
+    let deadline = Date().addingTimeInterval(0.35)
+    var after = textState(editor)
+    while after == before, Date() < deadline {
+        Thread.sleep(forTimeInterval: 0.03)
+        after = textState(editor)
+    }
+    // An unreadable editor proves nothing either way. Only a readable, unchanged text (an empty editor
+    // still reports its character count) shows that the run was dropped.
+    guard after == before, after.value != nil || after.count != nil else { return }
+    _ = setAttribute(editor, kAXSelectedTextAttribute, run as CFString)
+}
+
+func postUnicodeRun(_ text: String, to pid: pid_t) {
     // One keyboard event carries a multi-character Unicode string, so type in chunks of whole
     // characters instead of one event pair per character. Verification after input is what proves
     // delivery; a chunk an application drops or reorders fails that exact-match read and the caller
@@ -2134,6 +2227,37 @@ func selectElement(_ element: AXUIElement) throws -> String {
     throw RequestError(message: "not_actionable: the row or item does not support selection", code: 6)
 }
 
+/// The AXOutline a selectable row belongs to (directly or through one cell level).
+func enclosingOutline(_ element: AXUIElement) -> AXUIElement? {
+    var node = parentElement(element)
+    for _ in 0..<3 {
+        guard let current = node else { return nil }
+        let role = string(current, kAXRoleAttribute) ?? ""
+        if role == "AXOutline" { return current }
+        if role == "AXTable" || role == "AXWindow" { return nil }
+        node = parentElement(current)
+    }
+    return nil
+}
+
+/// A source-list sidebar: an outline (or its scroll area) anchored at the window's leading edge and
+/// narrower than 40% of the window. Content outlines (Finder list view) sit right of the sidebar.
+func isLeadingSidebar(_ outline: AXUIElement, windowRect: [Double]) -> Bool {
+    guard windowRect.count == 4, windowRect[2] > 0 else { return false }
+    let container = parentElement(outline).flatMap { string($0, kAXRoleAttribute) == "AXScrollArea" ? $0 : nil } ?? outline
+    guard let rect = frame(container) ?? frame(outline), rect.count == 4 else { return false }
+    return rect[0] - windowRect[0] <= 24 && rect[2] <= windowRect[2] * 0.4
+}
+
+func waitForWindowTitleChange(_ window: AXUIElement, from before: String, timeout: TimeInterval) -> Bool {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        if (string(window, kAXTitleAttribute) ?? "") != before { return true }
+        Thread.sleep(forTimeInterval: 0.05)
+    }
+    return (string(window, kAXTitleAttribute) ?? "") != before
+}
+
 func waitForSelectedState(_ element: AXUIElement, desired: Bool = true, timeout: TimeInterval = 0.6) -> Bool {
     let deadline = Date().addingTimeInterval(timeout)
     while Date() < deadline {
@@ -2551,7 +2675,12 @@ func cgWindowID(forPID pid: pid_t, axBounds: [Double]) throws -> CGWindowID {
     guard axBounds.count == 4 else {
         throw RequestError(message: "invalid_bounds: the AX window frame is missing", code: 5)
     }
-    let matches = cgWindowIDsMatching(forPID: pid, axBounds: axBounds, requireLayerZero: true)
+    var matches = cgWindowIDsMatching(forPID: pid, axBounds: axBounds, requireLayerZero: true)
+    if matches.isEmpty {
+        // Floating panels (Finder's Quick Look, inspectors, HUDs) live above layer 0. The same exact
+        // same-process frame match still binds them uniquely; ambiguity keeps failing closed below.
+        matches = cgWindowIDsMatching(forPID: pid, axBounds: axBounds, requireLayerZero: false)
+    }
     guard matches.count == 1, let match = matches.first else {
         throw RequestError(message: "invalid_bounds: no unique on-screen window matches the AX window frame", code: 5)
     }
@@ -2613,6 +2742,53 @@ func validateUncoveredCoordinate(_ point: CGPoint, surfaceBounds: [Double], allo
     guard let coveringId = covering.first?.id, allowedWindowIDs.contains(coveringId) else {
         throw RequestError(message: "invalid_bounds: the target pixel is covered by another window", code: 5)
     }
+}
+
+/// Move a slider to an absolute value: set AXValue when it is settable, otherwise (or when the app
+/// snaps the written value elsewhere) step with AXIncrement/AXDecrement until the value reaches or crosses
+/// the target, keeping whichever of the last two positions is closer.
+func setSliderValue(_ el: AXUIElement, target: Double) throws -> String {
+    let low = number(el, "AXMinValue")?.doubleValue
+    let high = number(el, "AXMaxValue")?.doubleValue
+    if let low, let high, low <= high, target < low - 1e-9 || target > high + 1e-9 {
+        throw RequestError(message: "invalid_argument: value \(formatSliderNumber(target)) is outside the slider range \(formatSliderNumber(low))–\(formatSliderNumber(high))", code: 4)
+    }
+    let tolerance = (low != nil && high != nil) ? max(1e-6, abs(high! - low!) / 1000) : 1e-6
+    var settable: DarwinBoolean = false
+    if AXUIElementIsAttributeSettable(el, kAXValueAttribute as CFString, &settable) == .success, settable.boolValue,
+       setAttribute(el, kAXValueAttribute, NSNumber(value: target)) {
+        usleep(60_000)
+        if let now = number(el, kAXValueAttribute)?.doubleValue, abs(now - target) <= tolerance {
+            return "AXValue set"
+        }
+    }
+    guard var current = number(el, kAXValueAttribute)?.doubleValue else {
+        throw RequestError(message: "not_actionable: the element exposes no numeric AXValue to adjust", code: 6)
+    }
+    if abs(current - target) <= tolerance { return "AXValue already at target" }
+    var steps = 0
+    var lastAction = ""
+    while steps < 200 {
+        let action = current < target ? "AXIncrement" : "AXDecrement"
+        guard performAXAction(el, action) else { break }
+        lastAction = action
+        steps += 1
+        usleep(15_000)
+        guard let next = number(el, kAXValueAttribute)?.doubleValue else { break }
+        if abs(next - current) <= 1e-12 { break }
+        let crossed = (current < target) != (next < target) || abs(next - target) <= tolerance
+        if crossed {
+            if abs(current - target) < abs(next - target) {
+                _ = performAXAction(el, action == "AXIncrement" ? "AXDecrement" : "AXIncrement")
+            }
+            break
+        }
+        current = next
+    }
+    guard steps > 0 else {
+        throw RequestError(message: "not_actionable: the slider value is not settable and does not support AXIncrement/AXDecrement", code: 6)
+    }
+    return "\(lastAction) x\(steps) toward \(formatSliderNumber(target))"
 }
 
 /// One validated coordinate drag inside the captured window. Both endpoints are bound to the same
@@ -2830,13 +3006,17 @@ func validatedElementInteractionPoint(element: AXUIElement, elementFrame: [Doubl
     return point
 }
 
-func clickElementCenterValidated(element: AXUIElement, elementFrame: [Double], app: AXUIElement, window: AXUIElement, windowRect: [Double], pid: pid_t) throws -> String {
+func clickElementCenterValidated(element: AXUIElement, elementFrame: [Double], app: AXUIElement, window: AXUIElement, windowRect: [Double], pid: pid_t, flags: CGEventFlags = []) throws -> String {
     let point = try validatedElementInteractionPoint(element: element, elementFrame: elementFrame, app: app, window: window, windowRect: windowRect, pid: pid)
     let source = CGEventSource(stateID: .hidSystemState)
     guard let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left),
           let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
           let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left) else {
         throw RequestError(message: "action_failed: could not create the click event", code: 6)
+    }
+    if !flags.isEmpty {
+        down.flags = flags
+        up.flags = flags
     }
     move.post(tap: .cghidEventTap)
     usleep(30_000)
@@ -3034,6 +3214,9 @@ func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIEl
         throw RequestError(message: "action_failed: the contextual click did not open a menu", code: 6)
     case "adjust":
         guard let element else { throw RequestError(message: "invalid_argument: adjust requires --node", code: 4) }
+        if let target = spec.setValue {
+            return (try setSliderValue(element, target: target), true)
+        }
         guard spec.amount != 0 else {
             throw RequestError(message: "invalid_argument: adjust amount must be a non-zero integer", code: 4)
         }
@@ -3054,7 +3237,35 @@ func performSpecifiedAction(_ spec: ActionSpec, app: AXUIElement, window: AXUIEl
         return (try typeText(spec, element: element, app: app, window: window, windowRect: windowRect, pid: pid), true)
     case "select":
         guard let element else { throw RequestError(message: "invalid_argument: select requires --node", code: 4) }
-        return (try selectElement(element), true)
+        if spec.additive {
+            // Adding to a multi-selection is a Command-click in every native collection; AXSelected writes
+            // replace the selection in some views and are ignored in Finder's icon view.
+            guard let clickFrame = frame(element) else {
+                throw RequestError(message: "invalid_bounds: the item has no frame for an additive selection", code: 5)
+            }
+            if bool(element, "AXSelected") == true { return ("already selected", true) }
+            let method = try clickElementCenterValidated(element: element, elementFrame: clickFrame, app: app, window: window, windowRect: windowRect, pid: pid, flags: .maskCommand)
+            _ = waitForSelectedState(element)
+            return ("Command-" + method, true)
+        }
+        let wasSelected = bool(element, "AXSelected")
+        let titleBefore = string(window, kAXTitleAttribute) ?? ""
+        let method = try selectElement(element)
+        // Some views accept the AXSelected write and ignore it (Finder icon view): fall back to a plain
+        // validated click, which is what selecting an item means to the user.
+        if attribute(element, "AXSelected") != nil, !waitForSelectedState(element, timeout: 0.3), let clickFrame = frame(element) {
+            let clicked = try clickElementCenterValidated(element: element, elementFrame: clickFrame, app: app, window: window, windowRect: windowRect, pid: pid)
+            if waitForSelectedState(element) { return (method + "+" + clicked, true) }
+        }
+        // A sidebar row navigates the window. Finder's sidebar accepts the AXSelected write, highlights the
+        // row and never changes the folder shown; System Settings navigates on the write itself. When the
+        // window keeps its title, click the row as a user would (sidebar rows have no click-to-rename).
+        if wasSelected == false, let outline = enclosingOutline(element), isLeadingSidebar(outline, windowRect: windowRect),
+           !waitForWindowTitleChange(window, from: titleBefore, timeout: 0.5), let clickFrame = frame(element) {
+            let clicked = try clickElementCenterValidated(element: element, elementFrame: clickFrame, app: app, window: window, windowRect: windowRect, pid: pid)
+            return (method + "+sidebar " + clicked, true)
+        }
+        return (method, true)
     case "select-option":
         guard let element else { throw RequestError(message: "invalid_argument: select_option requires --node", code: 4) }
         if isMenuItem(element) { return (try selectMenuSubmenuOption(spec, element: element, pid: pid), true) }

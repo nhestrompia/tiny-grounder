@@ -1,0 +1,38 @@
+{
+ "source": "synthetic",
+ "pages": [
+  {
+   "url": "http://localhost:7770/",
+   "title": "Store Home",
+   "listing": true,
+   "links": []
+  },
+  {
+   "url": "http://localhost:7770/catalogsearch/result/?q=blue+ceramic+mug",
+   "title": "Search results for: 'blue ceramic mug'",
+   "listing": true,
+   "links": [
+    "http://localhost:7770/blue-ceramic-mug-12-oz.html"
+   ]
+  },
+  {
+   "url": "http://localhost:7770/blue-ceramic-mug-12-oz.html",
+   "title": "Blue Ceramic Mug 12 oz",
+   "listing": false,
+   "links": []
+  }
+ ],
+ "done": {
+  "result": {
+   "answered": {
+    "task_type": "RETRIEVE",
+    "status": "SUCCESS",
+    "retrieved_data": [
+     "The Blue Ceramic Mug product page has no customer reviews. The Reviews tab shows only the review form and reads 'Be the first to review this product', so there is nothing to summarize."
+    ],
+    "error_details": null
+   }
+  },
+  "check": false
+ }
+}

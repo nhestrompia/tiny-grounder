@@ -58,9 +58,17 @@ AX_CAPABILITIES: dict[str, bool] = {
     "modal_ownership": False,
     "window_switch": True,
     "crop_bounds": True,
+    "new_folder": True,
+    "select_files": True,
+    "move_files": True,
+    "copy_files": True,
 }
 
+AX_FILE_OPS = frozenset({"new_folder", "select_files", "move_files", "copy_files"})
+
 AX_OPEN_POLL_INTERVAL_SECONDS = 0.15
+# Dispatches that can open another window or app (Cmd+O, Return on a file, a menu command).
+AX_WINDOW_OPENING_OPS = frozenset({"key", "click", "menu"})
 
 AX_CAPABILITY_NOTES: dict[str, str] = {
     "open_document": "macOS can open documents, but document targets are not yet attributed to one safe window",
@@ -68,6 +76,10 @@ AX_CAPABILITY_NOTES: dict[str, str] = {
     "modal_ownership": "axdump does not yet expose modal ownership",
     "click_at": "coordinate input is gated behind the allow_desktop_click_at safety policy",
     "drag": "coordinate input is gated behind the allow_desktop_click_at safety policy",
+    "new_folder": "Finder windows only",
+    "select_files": "Finder windows only",
+    "move_files": "Finder windows only",
+    "copy_files": "Finder windows only",
 }
 
 
@@ -250,6 +262,10 @@ class AXAdapter(DesktopAdapter):
         self._surfaces: dict[str, dict[str, Any]] = {}
         self._counter = 1
         self._last_pages: dict[str, Page] = {}
+        self._reopened_apps: set[str] = set()
+        self._replaced_surfaces: set[str] = set()
+        # Window inventory captured right before a dispatch that can open windows (see opened_since_dispatch).
+        self._dispatch_windows: dict[str, set[tuple[str, str]]] = {}
         self.safety_policy = safety_policy or SafetyPolicy.default()
         self.created_documents = CreatedDocumentRegistry()
         self.capabilities = dict(self.capabilities, click_at=self.safety_policy.allow_desktop_click_at, drag=self.safety_policy.allow_desktop_click_at)
@@ -282,21 +298,73 @@ class AXAdapter(DesktopAdapter):
         if sys.platform != "darwin":
             raise AdapterError("unsupported", "the AX adapter requires macOS")
         # Activate through the native helper instead of AppleScript: application-targeted osascript
-        # activation can hang for Finder even while the process is healthy. `open -a` remains only for
-        # genuinely missing apps because document apps may answer its reopen event with a blank document.
+        # activation can hang for Finder even while the process is healthy. `open -a` is used only for
+        # missing apps and for running apps with no window, because document apps may answer its reopen
+        # event with a blank document; when the app shows no window that new window is what was asked for.
         try:
-            self._helper.run(["--app", app, "--activate-only"], binary=self.axdump_binary, timeout=2.0)
-            return
+            activated = self._helper.run(["--app", app, "--activate-only"], binary=self.axdump_binary, timeout=2.0)
         except AxdumpError as exc:
             detail = str(exc).strip()
             if "no running app" not in detail:
                 raise AdapterError("open_failed", detail or f"could not activate app {app!r}") from exc
+        else:
+            pid = int(activated.get("pid") or 0) if isinstance(activated, dict) else 0
+            if self._visible_window_count(app, pid or None) == 0:
+                # A running app with no open window (Finder after its last window closed, a document app
+                # with every document closed) ignores activation. `open -a` sends it the reopen event, the
+                # same as clicking its Dock icon, which makes it show a window.
+                self._run_open_a(app)
+                wait_until(lambda: self._visible_window_count(app, pid or None) != 0, 3.0, interval=AX_OPEN_POLL_INTERVAL_SECONDS)
+                self._reopened_apps.add(app)
+            return
+        self._run_open_a(app)
+
+    @staticmethod
+    def _run_open_a(app: str) -> None:
         try:
             proc = subprocess.run(["/usr/bin/open", "-a", app], check=False, capture_output=True, text=True, timeout=5)
         except subprocess.TimeoutExpired as exc:
             raise AdapterError("open_failed", "open -a timed out after 5s") from exc
         if proc.returncode != 0:
             raise AdapterError("open_failed", proc.stderr.strip() or f"could not open app {app!r}")
+
+    def _visible_window_count(self, app: str, pid: int | None) -> int | None:
+        """Non-minimised AX windows of the app, or None when they cannot be listed (never guess zero)."""
+        target = (["--pid", str(pid)] if pid else ["--app", app]) + ["--list-windows"]
+        try:
+            raw = self._helper.run(target, binary=self.axdump_binary, timeout=3.0)
+        except (AxdumpError, OSError, RuntimeError):
+            return None
+        rows = raw.get("windows") if isinstance(raw, dict) else None
+        if not isinstance(rows, list):
+            return None
+        return sum(1 for row in rows if isinstance(row, dict) and row.get("minimized") is not True)
+
+    _APPLICATION_DIRS: ClassVar[tuple[str, ...]] = (
+        "/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities",
+        "/System/Library/CoreServices", "~/Applications",
+    )
+
+    def known_app_name(self, name: str) -> str:
+        """The exact name of a running or installed app that ``name`` names, ignoring case, else ""."""
+        wanted = " ".join(str(name or "").casefold().split())
+        if not wanted:
+            return ""
+        for entry in self.desktop_apps():
+            app = str(entry.get("app") or "")
+            if " ".join(app.casefold().split()) == wanted:
+                return app
+        if self.opener is not None or sys.platform != "darwin":
+            return ""
+        for directory in self._APPLICATION_DIRS:
+            try:
+                names = os.listdir(os.path.expanduser(directory))
+            except OSError:
+                continue
+            for entry in names:
+                if entry.endswith(".app") and " ".join(entry[:-4].casefold().split()) == wanted:
+                    return entry[:-4]
+        return ""
 
 
     def surfaces(self) -> list[dict[str, Any]]:
@@ -331,6 +399,25 @@ class AXAdapter(DesktopAdapter):
             info["active"] = info["id"] == sid
         return sid
 
+
+    def take_window_replaced(self, surface: str) -> bool:
+        """Whether the last open showed a new window for this already registered surface (once).
+
+        A running app with no windows is reopened by ``open``; its surface id stays the same, so the caller
+        must not serve the page it extracted from the window that has since closed."""
+        if surface in self._replaced_surfaces:
+            self._replaced_surfaces.discard(surface)
+            return True
+        return False
+
+    def _restore_surfaces(self, previous: dict[str, dict[str, Any]]) -> None:
+        """Undo a tentative registration: drop surfaces added since ``previous`` and restore active flags."""
+        for sid in [sid for sid in self._surfaces if sid not in previous]:
+            self._surfaces.pop(sid, None)
+            self._last_pages.pop(sid, None)
+        for sid, info in previous.items():
+            if sid in self._surfaces:
+                self._surfaces[sid]["active"] = bool(info.get("active"))
 
     def register_created_document(self, app: str, window_title: str, path: str = "") -> None:
         """Declare an unsaved document created through this adapter as safe for its own discard action."""
@@ -438,6 +525,9 @@ class AXAdapter(DesktopAdapter):
             if target not in self._surfaces:
                 raise AdapterError("unknown_surface", f"unknown AX surface {target!r}")
             self.act(target, {"op": "focus"}, None)
+            # Opening a known surface makes it the one untargeted calls address, as opening an app does.
+            for info in self._surfaces.values():
+                info["active"] = info["id"] == target
             return target
         if kind == "menu":
             surface = next((sid for sid, info in self._surfaces.items() if info.get("active")), None)
@@ -451,6 +541,9 @@ class AXAdapter(DesktopAdapter):
             if not sep or not app or not window_title:
                 raise AdapterError("invalid_argument", "window targets use the form 'App::exact window title'")
             self._open_mac_app(app)
+            reopened = app in self._reopened_apps
+            self._reopened_apps.discard(app)
+            previous = {sid: dict(info) for sid, info in self._surfaces.items()}
             surface = self._register(app, window_title)
             last_error: Exception | None = None
 
@@ -464,8 +557,15 @@ class AXAdapter(DesktopAdapter):
                     return False
 
             if not wait_until(window_ready, self.open_timeout, interval=AX_OPEN_POLL_INTERVAL_SECONDS):
+                # Never leave the missing window registered or active: later untargeted calls would all bind
+                # to it and fail with the same "no accessible window titled ..." error.
+                self._restore_surfaces(previous)
                 detail = str(last_error) if last_error else "the exact window did not appear"
-                raise AdapterError("open_failed", f"{app!r} window {window_title!r} did not become observable: {detail}")
+                titles = [str(item.get("title")) for item in self.list_windows(app) if item.get("title")]
+                listed = f"; its open windows are {titles!r}" if titles else ""
+                raise AdapterError("open_failed", f"{app!r} window {window_title!r} did not become observable: {detail}{listed}")
+            if reopened and surface in previous:
+                self._replaced_surfaces.add(surface)
             self.act(surface, {"op": "focus"}, None)
             return surface
         if kind != "app":
@@ -479,7 +579,12 @@ class AXAdapter(DesktopAdapter):
         if existing is not None:
             for info in self._surfaces.values():
                 info["active"] = info["id"] == existing
+            if app in self._reopened_apps:
+                self._reopened_apps.discard(app)
+                self._last_pages.pop(existing, None)
+                self._replaced_surfaces.add(existing)
             return existing
+        self._reopened_apps.discard(app)
         last_error: Exception | None = None
 
         def app_ready() -> bool:
@@ -582,6 +687,8 @@ class AXAdapter(DesktopAdapter):
         op = str(action.get("op", ""))
         if not self.capabilities.get(op):
             raise AdapterError("unsupported", self.capability_notes.get(op, f"AX action {op!r} is not implemented"))
+        if op in AX_FILE_OPS:
+            return self._finder_file_op(surface, info, action)
         element = self._element_for_action(surface, node_id)
         enforce_desktop_safety(
             element,
@@ -591,6 +698,8 @@ class AXAdapter(DesktopAdapter):
             window_title=str(info.get("window_title") or ""),
             created_documents=self.created_documents,
         )
+        if op == "drag" and "x" not in action and action.get("_to_node_id"):
+            action = self._ref_drag_action(surface, info, action, element)
         if op in {"click_at", "drag"}:
             frame, x, y = coordinate_target(action)
             page = self._last_pages.get(surface) or self.snapshot(surface)
@@ -627,7 +736,21 @@ class AXAdapter(DesktopAdapter):
                 # focus across that boundary, so the Swift side should type physically first.
                 action = dict(action)
                 action["prefer_physical"] = True
-        result = self._run_action(target_app, action, node_id, element, window_title, pid, cache_walk)
+        self._dispatch_windows.pop(surface, None)
+        if op in AX_WINDOW_OPENING_OPS and self._app_listing_enabled:
+            inventory = self._window_inventory()
+            if inventory is not None:
+                self._dispatch_windows[surface] = inventory
+        try:
+            result = self._run_action(target_app, action, node_id, element, window_title, pid, cache_walk)
+        except AdapterError as exc:
+            row = self._row_backing_element(surface, element) if op == "click" and exc.code == "not_actionable" else None
+            if row is None:
+                raise
+            # A list/outline row's text or cell rarely supports AXPress (System Settings sidebar labels);
+            # choosing the row is what the click means, so select the owning row instead.
+            result = self._run_action(target_app, {"op": "select"}, row.node_id, row, window_title, pid, cache_walk)
+            result = dict(result, method=f"{result.get('method', 'AX')} (row select fallback)")
         if action.get("discard_created_document") is True:
             self.created_documents.discard(str(info["app"]), str(info.get("window_title") or ""))
         after = dict(before)
@@ -641,6 +764,351 @@ class AXAdapter(DesktopAdapter):
             if key in result:
                 outcome[key] = result[key]
         return outcome
+
+    def _ref_drag_action(self, surface: str, info: dict[str, Any], action: dict[str, Any], source: Element | None) -> dict[str, Any]:
+        """Turn a ref-to-ref drag into the validated coordinate drag between the two element centres.
+
+        The frame comes from a fresh window-info binding (pid, CG window id, interaction bounds), so the
+        helper re-proves the same window identity, focus and non-occlusion it requires for screenshot
+        coordinates; the source ref is still validated by tag, label and bounds before the mouse moves."""
+        target = self._element_for_action(surface, str(action.get("_to_node_id") or ""))
+        if source is None or target is None:
+            raise AdapterError("invalid_argument", "drag requires a source ref and a to_ref on the same surface")
+        enforce_desktop_safety(
+            target, action, self.safety_policy, app=str(info["app"]),
+            window_title=str(info.get("window_title") or ""), created_documents=self.created_documents,
+        )
+        window = self._window_info(surface)
+        origin = capture_bounds(window)
+        if len(origin) != 4 or origin[2] <= 0 or origin[3] <= 0:
+            raise AdapterError("invalid_bounds", "the window has no frame to drag within")
+
+        def centre(element: Element) -> tuple[float, float]:
+            box = [float(v) for v in element.abs_box]
+            return box[0] + box[2] / 2 - origin[0], box[1] + box[3] / 2 - origin[1]
+
+        x, y = centre(source)
+        to_x, to_y = centre(target)
+        out = {key: value for key, value in action.items() if key not in {"to_ref", "_to_node_id"}}
+        out.update({
+            "x": x, "y": y, "to_x": to_x, "to_y": to_y,
+            "_coordinate_frame": {
+                "scope": "window", "viewport": [origin[2], origin[3]], "window_bounds": origin,
+                "pid": int(window["pid"]), "window_id": int(window["window_id"]),
+            },
+        })
+        return out
+
+    def _window_inventory(self) -> set[tuple[str, str]] | None:
+        """Every visible (app, window title) pair, plus (app, "") for each app, uncached; None if unlistable."""
+        try:
+            raw = self._list_apps_fast()
+            if raw is None:
+                raw = self.app_lister() if self.app_lister is not None else list_running_gui_apps()
+        except (OSError, RuntimeError):
+            return None
+        if not isinstance(raw, list):
+            return None
+        out: set[tuple[str, str]] = set()
+        for row in raw:
+            if not isinstance(row, dict) or not str(row.get("app") or "").strip():
+                continue
+            app = str(row["app"]).strip()
+            out.add((app, ""))
+            out.update((app, str(title).strip()) for title in row.get("windows") or [] if str(title).strip())
+        return out
+
+    def opened_since_dispatch(self, surface: str) -> list[dict[str, Any]]:
+        """Windows and apps that appeared since the last window-opening dispatch on ``surface`` (once).
+
+        Cmd+O in Finder opens the document in another app; the Finder-scoped receipt alone looked like
+        nothing happened. The caller reports these with an open target so the agent switches directly."""
+        before = self._dispatch_windows.pop(surface, None)
+        if before is None:
+            return []
+        after = self._window_inventory()
+        if after is None:
+            return []
+        own_app = str((self._surfaces.get(surface) or {}).get("app") or "")
+        own_title = str((self._last_pages.get(surface).title if self._last_pages.get(surface) else "") or "")
+        new_apps = {app for app, title in after - before if not title}
+        opened: list[dict[str, Any]] = []
+        for app, title in sorted(after - before):
+            if not title and any(a == app and t for a, t in after - before):
+                continue  # the app's new window entry names it better
+            if app == own_app and title == own_title:
+                continue
+            entry: dict[str, Any] = {"app": app}
+            if title:
+                entry["window"] = title
+                entry["target"] = f"{app}::{title}"
+            else:
+                entry["target"] = app
+            if app in new_apps:
+                entry["launched"] = True
+            opened.append(entry)
+        if opened:
+            self._desktop_apps_cache = (0.0, [])
+        return opened[:4]
+
+    # ---- Finder file operations ----------------------------------------------------------
+
+    @staticmethod
+    def _norm_name(text: Any) -> str:
+        return " ".join(str(text or "").casefold().split())
+
+    def _finder_items(self, page: Page) -> dict[str, Element]:
+        """Current-folder items by normalised name (the row key or the item label), sidebar excluded."""
+        by_id = {element.id: element for element in page.elements}
+        items: dict[str, Element] = {}
+        for collection in page.collections:
+            if self._norm_name(collection.label) == "sidebar":
+                continue
+            for row in collection.rows:
+                element = next((by_id[i] for i in row.actions if i in by_id and by_id[i].node_id), None)
+                if element is None:
+                    continue
+                for name in (row.key, element.text, *(cell.text for cell in row.cells)):
+                    key = self._norm_name(name)
+                    if key:
+                        items.setdefault(key, element)
+        return items
+
+    def _finder_match(self, items: dict[str, Element], name: str) -> Element | None:
+        wanted = self._norm_name(name)
+        if wanted in items:
+            return items[wanted]
+        # Finder hides known extensions by default: accept the stem when exactly one item has it.
+        stem = wanted.rsplit(".", 1)[0] if "." in wanted else ""
+        candidates = {id(e): e for k, e in items.items() if stem and (k == stem or k.rsplit(".", 1)[0] == stem)}
+        if not stem:
+            candidates = {id(e): e for k, e in items.items() if "." in k and k.rsplit(".", 1)[0] == wanted}
+        return next(iter(candidates.values())) if len(candidates) == 1 else None
+
+    def _finder_run(self, surface: str, info: dict[str, Any], action: dict[str, Any], element: Element | None = None) -> dict[str, Any]:
+        pid = int(info["pid"]) if info.get("pid") else None
+        node = element.node_id if element is not None else None
+        cache_walk = str(info.get("cache_walk") or "") if node and info.get("cache_walk") == self._active_walk else ""
+        return self._run_action(str(info["app"]), action, node, element, str(info.get("window_title") or ""), pid, cache_walk)
+
+    def _finder_select(self, surface: str, info: dict[str, Any], names: list[str]) -> tuple[list[str], list[str]]:
+        page = self.snapshot(surface)
+        items = self._finder_items(page)
+        targets = [(name, self._finder_match(items, name)) for name in names]
+        missing = [name for name, element in targets if element is None]
+        found = [(name, element) for name, element in targets if element is not None]
+
+        def extras(current: dict[str, Element]) -> list[str]:
+            # Only file items count: same element kind as the targets (the path bar and toolbar never do).
+            wanted_items = [self._finder_match(current, name) for name, _e in found]
+            wanted = {id(item) for item in wanted_items if item is not None}
+            tags = {item.tag for item in wanted_items if item is not None}
+            out, seen = [], set()
+            for label, item in current.items():
+                if item.selected is True and id(item) not in wanted and item.tag in tags and id(item) not in seen:
+                    seen.add(id(item))
+                    out.append(item.text or label)
+            return out
+
+        if found and extras(items):
+            # Finder keeps the folder it just came back from (Cmd+Up) selected, and an AXSelected write on
+            # another icon adds to that selection instead of replacing it; a move would carry the stray
+            # folder along. Deselect All (Cmd+Option+A) first, then re-resolve the targets.
+            self._finder_run(surface, info, {"op": "key", "chord": "cmd+option+a"})
+            time.sleep(0.15)
+            page = self.snapshot(surface)
+            items = self._finder_items(page)
+            found = [(name, element) for name, element in ((n, self._finder_match(items, n)) for n, _e in found) if element is not None]
+        for index, (_name, element) in enumerate(found):
+            self._finder_run(surface, info, {"op": "select", **({"additive": True} if index else {})}, element)
+        if not found:
+            return [], missing
+        page = self.snapshot(surface)
+        items = self._finder_items(page)
+        stray = extras(items)
+        if stray:
+            raise AdapterError("action_failed", "other items stayed selected with the requested files: " + ", ".join(stray[:8]))
+        selected = []
+        for name, _element in found:
+            now = self._finder_match(items, name)
+            if now is not None and now.selected is not False:
+                selected.append(name)
+        unselected = [name for name, _e in found if name not in selected]
+        return selected, missing + unselected
+
+    def _finder_wait(self, surface: str, done: Callable[[Page], bool], timeout: float) -> Page | None:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                page = self.snapshot(surface)
+            except AdapterError:
+                page = None
+            if page is not None and done(page):
+                return page
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.25)
+
+    def _finder_enter(self, surface: str, info: dict[str, Any], destination: str) -> None:
+        """Make the Finder window show ``destination``: a subfolder of the current view, or a full path."""
+        leaf = destination.rstrip("/").rsplit("/", 1)[-1] or destination
+        if destination.startswith(("/", "~")):
+            self._finder_run(surface, info, {"op": "key", "chord": "cmd+shift+g"})
+            time.sleep(0.35)
+            self._finder_run(surface, info, {"op": "type", "text": destination, "submit": True})
+        else:
+            page = self.snapshot(surface)
+            folder = self._finder_match(self._finder_items(page), destination)
+            if folder is None:
+                raise AdapterError("action_failed", f"the destination folder {destination!r} is not in the current Finder view")
+            self._finder_run(surface, info, {"op": "select"}, folder)
+            self._finder_run(surface, info, {"op": "key", "chord": "cmd+down"})
+        if self._finder_wait(surface, lambda page: self._norm_name(page.title) == self._norm_name(leaf), 4.0) is None:
+            raise AdapterError("action_failed", f"the Finder window did not open {destination!r}")
+
+    def _finder_file_op(self, surface: str, info: dict[str, Any], action: dict[str, Any]) -> dict[str, Any]:
+        """Finder composites with the Windows op names: select_files, move_files, copy_files, new_folder.
+
+        Selection is by item name in the current Finder window (first item selected, the rest Command-
+        clicked). A move is Cmd+C then Cmd+Option+V in the destination (Finder has no cut for files); a copy
+        pastes with Cmd+V. new_folder is Cmd+Shift+N then the name. The receipt reports what arrived."""
+        op = str(action.get("op"))
+        if str(info.get("app")) != "Finder":
+            raise AdapterError("unsupported", f"{op} works in Finder windows; open Finder first")
+        before_page = self._last_pages.get(surface)
+        before = {"title": before_page.title if before_page else info.get("title", ""), "url": before_page.url if before_page else ""}
+        if op == "new_folder":
+            name = str(action.get("name") or "").strip()
+            if not name or "/" in name or ":" in name:
+                raise AdapterError("invalid_argument", "new_folder requires a folder name without / or :")
+            self._finder_run(surface, info, {"op": "key", "chord": "cmd+shift+n"})
+            # The inline name editor appears a beat after the folder does (longer in a busy icon view).
+            # A Cmd+A sent before it exists selects every file in the view instead of the name, so wait
+            # for the focused editor by retrying the ref-less replace-type, which fails pre-dispatch
+            # while nothing editable has focus.
+            deadline = time.monotonic() + 3.0
+            while True:
+                time.sleep(0.3)
+                try:
+                    self._finder_run(surface, info, {"op": "type", "text": name, "replace": True, "submit": True})
+                    break
+                except AdapterError as exc:
+                    if "focused" not in str(exc.detail) or time.monotonic() >= deadline:
+                        raise
+            created = self._finder_wait(surface, lambda page: self._finder_match(self._finder_items(page), name) is not None, 3.0)
+            report: dict[str, Any] = {"op": op, "name": name, "created": created is not None}
+            method = "cmd+shift+n, type name, return"
+        else:
+            names = action.get("names")
+            if not isinstance(names, list) or not names or not all(isinstance(n, str) and n.strip() for n in names):
+                raise AdapterError("invalid_argument", f"{op} requires names: a non-empty list of file names")
+            names = [n.strip() for n in names]
+            selected, missing = self._finder_select(surface, info, names)
+            report = {"op": op, "selected": selected, **({"missing": missing} if missing else {})}
+            method = "select by name"
+            if op in {"move_files", "copy_files"}:
+                destination = str(action.get("destination") or "").strip()
+                if not destination:
+                    raise AdapterError("invalid_argument", f"{op} requires destination: a subfolder name or a full folder path")
+                if missing:
+                    raise AdapterError("action_failed", "these files are not in the current Finder view: " + ", ".join(missing))
+                move = op == "move_files"
+                self._finder_run(surface, info, {"op": "key", "chord": "cmd+c"})
+                time.sleep(0.15)
+                self._finder_enter(surface, info, destination)
+                self._finder_run(surface, info, {"op": "key", "chord": "cmd+option+v" if move else "cmd+v"})
+                arrived = self._finder_wait(
+                    surface, lambda page: all(self._finder_match(self._finder_items(page), n) is not None for n in names), 6.0,
+                )
+                final = arrived or self._last_pages.get(surface)
+                present = self._finder_items(final) if final is not None else {}
+                transferred = [n for n in names if self._finder_match(present, n) is not None]
+                leaf = destination.rstrip("/").rsplit("/", 1)[-1] or destination
+                if not transferred and final is not None and self._norm_name(final.title) != self._norm_name(leaf):
+                    # Finder answered with an alert ("The operation can't be completed ...") instead of
+                    # showing the destination. Report it as a failure with the alert text rather than a
+                    # settled receipt whose only hint is an "unverified" list.
+                    message = next((e.context for e in final.elements if e.role == "button" and e.context), "") or final.title
+                    raise AdapterError(
+                        "action_failed",
+                        f"Finder showed {final.title!r} instead of {leaf!r}; nothing was moved: {message[:160]}",
+                    )
+                report.update({
+                    "transferred": transferred, "destination": destination,
+                    **({"unverified": [n for n in names if n not in transferred]} if len(transferred) < len(names) else {}),
+                })
+                method = "select, cmd+c, open destination, " + ("cmd+option+v" if move else "cmd+v")
+        after_page = self._last_pages.get(surface)
+        return {
+            "before": before,
+            "after": {"title": after_page.title if after_page else before["title"], "url": after_page.url if after_page else before["url"]},
+            "dispatched_at": time.time(),
+            "method": method,
+            "file_op": report,
+            "window_open": True,
+            "window_changed": False,
+        }
+
+    def _row_backing_element(self, surface: str, element: Element | None) -> Element | None:
+        """The selectable AXRow owning a collection-row element, when it is a different element."""
+        page = self._last_pages.get(surface)
+        if element is None or page is None or not element.collection_row:
+            return None
+        by_id = {item.id: item for item in page.elements}
+        for collection in page.collections:
+            for row in collection.rows:
+                ids = list(row.actions) + [cell.ref for cell in row.cells if cell.ref is not None]
+                if element.id not in ids:
+                    continue
+                backing = next((by_id[i] for i in row.actions if i in by_id and by_id[i].tag in {"AXRow", "AXOutlineRow"}), None)
+                if backing is not None and backing.node_id != element.node_id:
+                    return backing
+                return None
+        return None
+
+    def ensure_row_visible(self, surface: str, label: str, index: int) -> bool:
+        """Scroll a collection until its 1-based row ``index`` has a realized element (bounded).
+
+        AX only exports rows inside the visible scroll frame, so a sidebar row below the fold (System
+        Settings > Sound) has a row key but no ref. Scroll over the nearest realized row toward it and
+        re-walk, at most six pages. True when the row is realized; the caller re-extracts and resolves."""
+        info = self._surfaces.get(surface)
+        if info is None or index < 1:
+            return False
+
+        def locate(page: Page):
+            matches = [c for c in page.collections if (c.label or "") == label and len(c.rows) >= index]
+            if not matches:
+                matches = [c for c in page.collections if len(c.rows) >= index]
+            return matches[0] if len(matches) == 1 or (matches and label) else None
+
+        page = self._last_pages.get(surface) or self.snapshot(surface)
+        by_id = {item.id: item for item in page.elements}
+        for _attempt in range(6):
+            collection = locate(page)
+            if collection is None:
+                return False
+            if collection.rows[index - 1].actions:
+                return True
+            realized = [i for i, row in enumerate(collection.rows, 1) if any(a in by_id for a in row.actions)]
+            if not realized:
+                return False
+            if realized[0] < index < realized[-1]:
+                return False  # inside the realized slice yet unrealized: a separator, not a hidden row
+            direction = "down" if index > realized[-1] else "up"
+            anchor_row = collection.rows[(realized[-1] if direction == "down" else realized[0]) - 1]
+            anchor = next((by_id[a] for a in anchor_row.actions if a in by_id), None)
+            if anchor is None:
+                return False
+            pid = int(info["pid"]) if info.get("pid") else None
+            cache_walk = str(info.get("cache_walk") or "") if info.get("cache_walk") == self._active_walk else ""
+            self._run_action(str(info["app"]), {"op": "scroll", "direction": direction, "pages": 1},
+                             anchor.node_id, anchor, str(info.get("window_title") or ""), pid, cache_walk)
+            time.sleep(0.12)
+            page = self.snapshot(surface)
+            by_id = {item.id: item for item in page.elements}
+        collection = locate(page)
+        return collection is not None and bool(collection.rows[index - 1].actions)
 
     def cached_action_available(self, surface: str, node_id: str) -> bool:
         """Whether the persistent helper still has the walk generation that exported this node."""
@@ -665,21 +1133,49 @@ class AXAdapter(DesktopAdapter):
         if info is None:
             raise AdapterError("unknown_surface", f"unknown AX surface {surface!r}")
         element = self._element_for_action(surface, node_id) if node_id else None
-        window_title = str(info.get("window_title") or "")
+        registered_title = str(info.get("window_title") or "")
+        window_title = registered_title
         if not window_title:
             page = self._last_pages.get(surface)
             window_title = str(page.title) if page is not None and page.title else ""
-        if not window_title:
-            raise AdapterError(
-                "unavailable",
-                "the exact window title is unknown; refusing to bind a capture target that could be an anonymous sibling",
-            )
         pid = int(info["pid"]) if info.get("pid") else None
         cache_walk = str(info.get("cache_walk") or "") if node_id and info.get("cache_walk") == self._active_walk else ""
-        result = self._run_action(str(info["app"]), {"op": "window_info"}, node_id, element, window_title, pid, cache_walk)
+        if not window_title:
+            # An empty AX title (System Settings while a pane loads, untitled utility windows) cannot name
+            # the window, but a process with exactly one visible window has nothing to confuse it with:
+            # bind by process, and the helper returns that window's CG id for the capture.
+            if not self._single_window_process(str(info["app"]), pid):
+                raise AdapterError(
+                    "unavailable",
+                    "the exact window title is unknown and the app has several windows; refusing to bind a capture target that could be an anonymous sibling",
+                )
+        try:
+            result = self._run_action(str(info["app"]), {"op": "window_info"}, node_id, element, window_title, pid, cache_walk)
+        except AdapterError as exc:
+            # The title last extracted can be stale (System Settings retitles the window per pane). When
+            # the title was only inferred from the page and the process has one window, bind by process.
+            stale_title = exc.code == "unavailable" and "no accessible window titled" in exc.detail
+            if not (stale_title and not registered_title and window_title and self._single_window_process(str(info["app"]), pid)):
+                raise
+            result = self._run_action(str(info["app"]), {"op": "window_info"}, node_id, element, "", pid, cache_walk)
         if not isinstance(result.get("window_id"), int) or not isinstance(result.get("bounds"), list):
             raise AdapterError("action_failed", f"window-info returned an unexpected payload: {result!r}")
         return result
+
+    def _single_window_process(self, app: str, pid: int | None) -> bool:
+        """Whether the app shows exactly one non-minimised window, so a title-less binding is unambiguous."""
+        if self.window_lister is not None:
+            try:
+                raw = self.window_lister(app=app, pid=pid)
+            except (AxdumpError, OSError, RuntimeError):
+                return False
+            rows = raw.get("windows") if isinstance(raw, dict) else None
+            if not isinstance(rows, list):
+                return False
+            return sum(1 for row in rows if isinstance(row, dict) and row.get("minimized") is not True) == 1
+        if not self._window_listing_enabled:
+            return False
+        return self._visible_window_count(app, pid) == 1
 
     @staticmethod
     def _require_same_window(before: dict[str, Any], after: dict[str, Any]) -> None:

@@ -126,7 +126,11 @@ def coordinate_target(action: dict[str, Any]) -> tuple[dict[str, Any], float, fl
         for key, value in points:
             inside = 0 <= value < (iw if key in {"x", "to_x"} else ih)
             if not inside:
-                raise AdapterError("invalid_bounds", f"coordinates ({key}={value:g}) are outside the delivered image size {size}")
+                raise AdapterError(
+                    "invalid_bounds",
+                    f"{op} {key}={value:g} is outside the screenshot, which is {iw:g}x{ih:g} pixels; "
+                    f"use pixel coordinates of that image (x 0-{max(0.0, iw - 1):g}, y 0-{max(0.0, ih - 1):g}), not screen coordinates",
+                )
         mapped = {key: float(offset[0 if key in {"x", "to_x"} else 1]) + value / (sx if key in {"x", "to_x"} else sy) for key, value in points}
         normalized_frame = dict(frame)
         normalized_frame.update({"scope": "window", "viewport": window_viewport, "capture_offset": [0.0, 0.0]})

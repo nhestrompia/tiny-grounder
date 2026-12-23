@@ -218,7 +218,29 @@ def compact_open_receipt(data: dict[str, Any]) -> dict[str, Any]:
         failed = [item for item in data["requested_predicates"] if item.get("satisfied") is False]
         if failed:
             out["failed_predicates"] = failed[:3]
+    failure = open_failure_reason(data)
+    if failure:
+        out["failure"] = failure
     return _drop_empty(out)
+
+
+OPEN_FAILURE_REASON_CHARS = 320
+
+
+def open_failure_reason(data: dict[str, Any]) -> str:
+    """One short reason why an open did not arrive, from the navigator's failure list.
+
+    Arrived opens carry none, so successful receipts are unchanged. A failed launch fallback is the most
+    specific reason (it names the OS error), otherwise the last recorded failure wins."""
+    if data.get("status") == "arrived":
+        return ""
+    failures = [str(item).strip() for item in data.get("failures") or [] if str(item or "").strip()]
+    if not failures:
+        return ""
+    reason = next((item for item in reversed(failures) if item.startswith("desktop application fallback failed")), failures[-1])
+    if len(reason) > OPEN_FAILURE_REASON_CHARS:
+        reason = reason[: OPEN_FAILURE_REASON_CHARS - 1].rstrip() + "…"
+    return reason
 
 
 def _act_changes(data: dict[str, Any]) -> list[str]:
@@ -406,7 +428,7 @@ def _desktop_control_with_state(state: SurfaceState, control: dict[str, Any]) ->
         elif element.tag == "AXTextArea" and element.context and len(element.abs_box) == 4 and element.abs_box[2] >= 250:
             item["input_hint"] = "type directly on this document text area ref; do not use coordinates"
         if element.tag in {"AXTextArea", "AXTextField"} and any(separator in str(element.value or "") for separator in ("\n", "\u2028", "\u2029")):
-            item["shortcut_hint"] = "macOS line ends: CMD+LEFT/RIGHT, add SHIFT to select; HOME/END are document ends"
+            item["shortcut_hint"] = "macOS line ends: CMD+LEFT/RIGHT; document start/end: CMD+UP/DOWN; add SHIFT to select. HOME/END only scroll"
         if element.context and ((element.tag == "AXTextArea" and len(element.abs_box) == 4 and element.abs_box[2] >= 250) or (element.value not in (None, "") and element.text == str(element.value))):
             # Large native document areas and value-labelled inputs are ambiguous without their
             # surrounding window/form labels. Include the compact context only for those.
@@ -724,7 +746,16 @@ def _copy_desktop_document(out: dict[str, Any], post: dict[str, Any]) -> None:
         out["document_edited"] = post["document_edited"]
 
 
-def desktop_slim_view_state(view: Any) -> dict[str, Any]:
+_DESKTOP_FILTER_WORDS = ("filter", "facet", "refine", "narrow", "show only", "search")
+
+
+def _desktop_filter_context(item: dict[str, Any]) -> bool:
+    """Whether a checked desktop checkbox sits in a group that is explicitly about filtering the view."""
+    text = " ".join(str(item.get(key) or "") for key in ("field", "label")).casefold()
+    return any(word in text for word in _DESKTOP_FILTER_WORDS)
+
+
+def desktop_slim_view_state(view: Any, *, drop_form_switches: bool = False) -> dict[str, Any]:
     """Keep meaningful native view controls; suppress numeric calendar-grid noise and exact duplicates."""
     if not isinstance(view, dict):
         return {}
@@ -741,6 +772,11 @@ def desktop_slim_view_state(view: Any) -> dict[str, Any]:
             label = str(item.get("label") or item.get("value") or "").strip()
             if not label or (len(label) <= 2 and label.isdigit()):
                 continue
+            if drop_form_switches and item.get("kind") == "filter" and not _desktop_filter_context(item):
+                # A checked native switch or checkbox in a form (System Settings rows) is a setting, not a
+                # view filter; its checked state already rides on the control handle, so repeating every
+                # checked row here only grows the receipt.
+                continue
             key = (section, str(item.get("ref") or ""), label, str(item.get("value") or ""), item.get("active"))
             if key in seen:
                 continue
@@ -751,8 +787,8 @@ def desktop_slim_view_state(view: Any) -> dict[str, Any]:
     return out
 
 
-def apply_desktop_view_state(out: dict[str, Any]) -> None:
-    slim = desktop_slim_view_state(out.get("view_state"))
+def apply_desktop_view_state(out: dict[str, Any], adapter: str = "") -> None:
+    slim = desktop_slim_view_state(out.get("view_state"), drop_form_switches=adapter == "ax")
     if slim:
         out["view_state"] = slim
     else:
@@ -1036,7 +1072,7 @@ def enrich_desktop_open_receipt(out: dict[str, Any], data: dict[str, Any], state
     collection_rows = ((out.get("collection") or {}).get("first_rows") or []) if isinstance(out.get("collection"), dict) else []
     if first and collection_rows and first.get("key") == collection_rows[0].get("key"):
         out.pop("first_relevant_row", None)
-    apply_desktop_view_state(out)
+    apply_desktop_view_state(out, state.adapter)
     out.update(desktop_focus_and_selection(state, page))
     out["hint"] = DESKTOP_ACT_HINT
     return _drop_empty(out)
@@ -1096,6 +1132,16 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
         out["dialog"] = _drop_empty({"count": dialog.get("count"), "text": receipt_label(str(dialog.get("text") or ""), 100)})
     if data.get("new_alerts"):
         out["new_alerts"] = [receipt_label(str(text), 100) for text in data["new_alerts"][:3]]
+    if data.get("opened"):
+        out["opened"] = data["opened"]
+        first = data["opened"][0]
+        target = str(first.get("target") or first.get("app") or "")
+        destination = {"window": target} if "::" in target else {"app": target}
+        out["next_call"] = {"tool": "open", "arguments": {"destination": destination}, "reason": "the action opened this window; switch to it"}
+    if data.get("paste_effect"):
+        out["paste_effect"] = data["paste_effect"]
+    if data.get("file_op"):
+        out["file_op"] = data["file_op"]
     out.update(desktop_focus_and_selection(state, page))
     record_diff = data.get("record_diff")
     stashed_entries = getattr(state, "last_diff_entries", None)
@@ -1113,7 +1159,7 @@ def enrich_desktop_act_receipt(out: dict[str, Any], data: dict[str, Any], state:
         out["handles"] = handles
     elif post:
         out.pop("handles", None)
-    apply_desktop_view_state(out)
+    apply_desktop_view_state(out, state.adapter)
     action = out.get("action")
     if isinstance(action, dict):
         out["action"] = action.get("op")
@@ -1272,6 +1318,9 @@ def _compact_desktop_batch_step(step: dict[str, Any], *, uia: bool = False) -> d
     readback = compact_desktop_readback(step.get("readback"))
     if readback:
         out["readback"] = readback
+    for key in ("opened", "paste_effect", "file_op"):
+        if step.get(key):
+            out[key] = step[key]
     error = step.get("error")
     if isinstance(error, dict):
         out["error"] = compact_desktop_error(error, uia=uia)
@@ -1314,7 +1363,7 @@ def compact_desktop_batch_receipt(data: dict[str, Any], state: SurfaceState, pag
     handles = desktop_handles(state, post, form, exclude_handles=reported)
     if handles:
         out["handles"] = handles
-    apply_desktop_view_state(out)
+    apply_desktop_view_state(out, state.adapter)
     inline_batch = (desktop_inline_creation_batch(state, page, goal) or desktop_calendar_apply_batch(state, page)
                     or desktop_calendar_event_editor_commit_batch(page, goal)
                     or desktop_inline_commit_batch(page)

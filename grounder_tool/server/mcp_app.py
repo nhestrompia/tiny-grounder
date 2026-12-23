@@ -135,7 +135,7 @@ WINDOWS_DESKTOP_ACTION_DESCRIPTION = (
     "End a batch with {\"op\":\"snapshot\"}, {\"op\":\"find\",\"text\":\"…\"}, {\"op\":\"screenshot\"} or {\"op\":\"ocr\"} to read in one call. "
     "Menus in one op: {\"op\":\"context_menu\",\"ref\":\"R\",\"path\":[\"New\",\"Key\"]} or {\"op\":\"menu\",\"path\":[\"Edit\",\"New\",\"Key\"]}; batch a ref-less type after it to name the new item. "
     "Key {\"op\":\"key\",\"chord\":\"CTRL+S\"} saves; prefer key chords over menus. "
-    "Wait: {\"op\":\"wait\",\"ms\":500} or {\"op\":\"wait\",\"text\":\"Save\"} polls for text (gone=true: until gone). "
+    "Wait in act after the step: {\"wait\":1} (seconds, max 5) or {\"wait\":\"Save\"} until shown. "
     "read_text reads editors; replace_text rewrites exact text; omit replace. "
     "type without ref types into whatever has focus (grids, canvases) — one op for the text. "
     "Batched row clicks multi-select (ctrl+click). "
@@ -269,6 +269,7 @@ ACTION_PROPERTIES = {
     "values": {"type": "array", "items": {"type": "string"}},
     "checked": {"type": "boolean"},
     "amount": {"type": "integer"},
+    "value": {"type": "number"},
     "row": {"type": "integer"},
     "column": {"type": "integer"},
     "expanded": {"type": "boolean"},
@@ -287,7 +288,7 @@ ACTION_PROPERTIES = {
     "to_y": {"type": "number"},
 }
 ACTION_OPERATION_PROPERTIES = {
-    "click": {"ref"}, "context_menu": {"ref"}, "adjust": {"ref", "amount"}, "type": {"ref", "text", "replace", "submit"}, "fill": {"fields"},
+    "click": {"ref"}, "context_menu": {"ref"}, "adjust": {"ref", "amount", "value"}, "type": {"ref", "text", "replace", "submit"}, "fill": {"fields"},
     "select_option": {"ref", "values"}, "set_checked": {"ref", "checked"}, "select": {"ref"},
     "expand": {"ref", "expanded"}, "menu": {"path"}, "context_menu": {"ref", "path"}, "focus": {"ref"}, "key": {"ref", "chord"},
     "back": set(), "scroll": {"ref", "direction", "pages"}, "click_at": {"x", "y"}, "hover": {"ref"}, "drag": {"ref", "to_ref", "x", "y", "to_x", "to_y"},
@@ -353,7 +354,7 @@ def forgive_act_shape(arguments: dict[str, Any]) -> dict[str, Any]:
         return fixed
     if fixed.get("action") is None and fixed.get("actions") is None:
         bare = {key: value for key, value in fixed.items() if key not in _ACT_TOOL_LEVEL_KEYS}
-        if "op" in bare:
+        if "op" in bare or "wait" in bare:
             detail = fixed.get("detail")
             fixed = {"action": bare, "actions": None}
             if detail is not None:

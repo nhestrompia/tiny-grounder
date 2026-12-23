@@ -168,7 +168,12 @@ API_CORRECTIONS = {
     "fetch_rows": ("fetchRows", "return await fetchRows(url, 'Products', {limit: 5})"),
     "lookup_rows": ("lookupRows", "return await lookupRows('Orders', {scope: 'traverse', linked: 'item'})"),
     "browser_evaluate": ("page.evaluate", "return await page.evaluate(() => document.title)"),
+    "evaluate": ("page.evaluate", "return await page.evaluate(() => document.title)"),
 }
+# One line naming every function a run script can call, for any "<name> is not defined" error.
+AVAILABLE_FUNCTIONS = (
+    "available: open, snapshot, act, rows, fetchRows, lookupRows, page.evaluate, checkpoint, timeLeft, helpers.mapSeries"
+)
 
 
 def _balanced_call_text(text: str) -> bool:
@@ -218,6 +223,10 @@ def _script_error(detail: str, script: str) -> dict[str, Any]:
         out["corrected_example"] = "return await rows('Products', {scope: 'traverse', limit: 100})"
         out["fetch_rows_example"] = "return await fetchRows(url, 'Products', {limit: 100})"
         out["api_signature"] = API_SIGNATURES["rows"]
+    undefined = re.search(r"\b[\"']?([A-Za-z_$][\w$]*)[\"']?\s+is not defined\b", first)
+    if undefined and undefined.group(1) not in {"document", "window"}:
+        out["message"] = f"{first}; {AVAILABLE_FUNCTIONS}"
+        out["available_functions"] = AVAILABLE_FUNCTIONS
     for wrong, (right, example) in API_CORRECTIONS.items():
         if re.search(rf"\b[\"']?{re.escape(wrong)}[\"']?\s+is not defined\b", first):
             out["corrected_example"] = _specific_api_correction(wrong, right, example, failing_line)

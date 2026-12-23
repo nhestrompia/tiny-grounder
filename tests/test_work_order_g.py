@@ -251,7 +251,12 @@ def test_g8_old_frame_is_accepted_only_when_window_bounds_are_unchanged(monkeypa
         adapter.screenshot_frame_unchanged = lambda _surface, _frame: True
         monkeypatch.setattr("grounder_tool.server.core.coordinate_target", lambda spec: {**spec, "x": 1})
         core._validate_desktop_click_at(state, 2, {"op": "click_at", "x": 5, "y": 5})
-        assert state.image_revision is None
+        # The pixel frame survives the click; the next dispatch revokes the revision so the following
+        # click_at revalidates the window geometry again.
+        assert state.image_frame is not None
+        core._dispatch_with_failure_accounting(state, adapter, {"op": "click_at"}, None, None)
+        assert state.image_revision is None and state.image_frame is not None
+        core._validate_desktop_click_at(state, 2, {"op": "click_at", "x": 6, "y": 6})
 
         state.image_revision = 1
         state.image_frame = {

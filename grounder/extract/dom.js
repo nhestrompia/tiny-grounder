@@ -1137,7 +1137,8 @@
       if (!((direction === "next" && next) || (direction === "prev" && prev))) continue;
       if (!isVisible(control) || control.matches(':disabled,[aria-disabled="true"],.disabled') || control.closest('[disabled],[aria-disabled="true"],.disabled')) continue;
       const refs = refsIn(control, idByNode);
-      return refs.length ? refs[0] : null;
+      if (refs.length) return refs[0];
+      // An unindexed copy (a sticky header duplicate) must not hide the indexed control after it.
     }
     return null;
   }
@@ -1352,13 +1353,19 @@
     return keyed;
   }
 
-  function footerKeyValueEntries(table) {
+  function footerKeyValueEntries(table, collection) {
     if (table.tagName !== "TABLE") return [];
     const rows = [...table.querySelectorAll("tfoot tr")].filter((row) => row.closest("table") === table && isVisible(row));
-    if (rows.length < 2) return [];
+    if (!rows.length) return [];
     const entries = rows.map((row) => rowCells(row, false)).filter((cells) => cells.length === 2);
     const keyed = entries.filter(([name, value]) => name.tagName === "TH" && value.tagName === "TD");
-    return keyed.length >= 2 && keyed.length / rows.length >= 0.75 ? keyed : [];
+    if (keyed.length >= 2 && keyed.length / rows.length >= 0.75) return keyed;
+    // A label/value body (totals, summaries) often ends in a footer row such as a grand total whose cells are
+    // plain TDs. Keep those rows reachable when the body itself is a two-column label/value table.
+    const labelValueBody = collection && (collection.kind === "key_value" || (collection.columns || []).length === 2);
+    if (!labelValueBody || entries.length !== rows.length) return [];
+    const labelled = entries.filter(([name, value]) => flat(name.textContent) && flat(value.textContent) && !/^[\d\s.,$€£¥%+-]+$/.test(flat(name.textContent)));
+    return labelled.length === entries.length ? labelled : [];
   }
 
   function keyValueCollection(table, index, entries, truncated, label = "", idSuffix = "") {
@@ -2643,7 +2650,7 @@
     try {
       const collection = tableCollection(table, index + 1, idByNode, truncated);
       if (collection) tableCollections.push(collection);
-      const footerEntries = footerKeyValueEntries(table);
+      const footerEntries = footerKeyValueEntries(table, collection);
       if (footerEntries.length && collection) {
         tableCollections.push(keyValueCollection(table, index + 1, footerEntries, truncated, `${collection.label} Totals`, "-totals"));
       }
