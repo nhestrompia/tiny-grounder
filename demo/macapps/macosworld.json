@@ -233,13 +233,13 @@
     "System Settings"
    ],
    "prepare_shell": [
-    "defaults delete -g InitialKeyRepeat 2>/dev/null; true"
+    "defaults write -g InitialKeyRepeat -int 25"
    ],
    "open": {
     "app": "System Settings"
    },
-   "reset": "macOSWorld pre_command: InitialKeyRepeat deleted.",
-   "deviations": "macOSWorld quits System Settings first and opens nothing; we reopen it at its default page so the benchmark's 'app already open' prompt holds (no pane is preselected)."
+   "reset": "InitialKeyRepeat seeded to 25 (a short delay), not deleted.",
+   "deviations": "macOSWorld quits System Settings first and opens nothing; we reopen it at its default page so the benchmark's 'app already open' prompt holds (no pane is preselected). Setup deviation: macOSWorld deletes InitialKeyRepeat, but on this macOS version the pane then already shows the Long end while the grader still needs an explicit 120, so a correct agent that sees nothing to change fails. We seed 25 instead so the task needs a real change; the grader is unchanged."
   },
   {
    "n": 6,

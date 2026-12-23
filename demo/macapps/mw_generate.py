@@ -134,8 +134,8 @@ TASKS = [
         ["defaults delete -g KeyRepeat 2>/dev/null; true"],
         "macOSWorld pre_command: KeyRepeat deleted.", "slider in a settings pane")),
     ("mw-key-repeat-delay-longest", settings("sys_and_interface", "957ae859-e96e-74b5-3754-2efd2bcdf027",
-        ["defaults delete -g InitialKeyRepeat 2>/dev/null; true"],
-        "macOSWorld pre_command: InitialKeyRepeat deleted.", "slider in a settings pane")),
+        ["defaults write -g InitialKeyRepeat -int 25"],
+        "InitialKeyRepeat seeded to 25 (a short delay), not deleted.", "slider in a settings pane")),
     ("mw-notification-previews-never", settings("sys_and_interface", "17fed363-d017-b26c-22f2-ec1865306075",
         ["defaults write com.apple.ncprefs content_visibility -int 2"],
         "macOSWorld pre_command: ncprefs content_visibility = 2.", "pop-up menu in a settings pane")),
@@ -225,6 +225,7 @@ TASKS = [
 ]
 
 DEVIATIONS = {
+    "mw-key-repeat-delay-longest": "Setup deviation: macOSWorld deletes InitialKeyRepeat, but on this macOS version the pane then already shows the Long end while the grader still needs an explicit 120, so a correct agent that sees nothing to change fails. We seed 25 instead so the task needs a real change; the grader is unchanged.",
     "mw-dark-theme": "",
     "mw-calc-3-minus-5x2": "Grading deviation: macOSWorld's grep -q \"-7.000000\" treats the pattern as an option and can never pass; ported as grep -q -e \"-7.000000\" (same criterion).",
     "mw-reminder-complete-call-him": "macOSWorld's snapshot already contains a reminder 'Call him'; we create it in the default list.",

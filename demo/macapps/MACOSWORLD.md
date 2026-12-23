@@ -60,7 +60,7 @@ usually opens nothing. "Settings" below means System Settings, opened at its def
 | 2 | mw-dark-theme | Settings | sys_and_interface/ce71ae98-6947-6c18-87ac-cdecb1750e5a | `AppleInterfaceStyle` = Dark | – |
 | 3 | mw-dock-autohide | Settings | sys_and_interface/4fe32b2b-7f05-cbc6-47e5-b8a1bbad5bc2 | dock `autohide` contains 1 | – |
 | 4 | mw-minimize-scale | Settings | sys_and_interface/694e8aa5-9106-dc74-86c1-2dd71435c093 | dock `mineffect` = scale | – |
-| 5 | mw-key-repeat-delay-longest | Settings | sys_and_interface/957ae859-e96e-74b5-3754-2efd2bcdf027 | `InitialKeyRepeat` contains 120 | – |
+| 5 | mw-key-repeat-delay-longest | Settings | sys_and_interface/957ae859-e96e-74b5-3754-2efd2bcdf027 | `InitialKeyRepeat` contains 120 | Setup seeds `InitialKeyRepeat` 25 instead of deleting it: after a delete the pane already shows Long, but the grader needs an explicit 120. |
 | 6 | mw-zoom-shortcuts | Settings | sys_and_interface/c92420a8-812d-fee1-db6b-c4d21d5af7f7 | universalaccess `closeViewHotkeysEnabled` contains 1 | – |
 | 7 | mw-hover-text | Settings | sys_and_interface/ac8d6f81-091e-49cf-b476-9de549dbb770 | universalaccess `hoverTextEnabled` contains 1 | – |
 | 8 | mw-volume-half | Settings | sys_and_interface/2c70d1c2-8430-d2e0-e802-e32443cc6022 | output volume within 45–55 | starts at 71, unmuted |
