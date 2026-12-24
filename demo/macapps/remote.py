@@ -29,6 +29,8 @@ HOME = Path.home()
 TASKS_PATH = Path(__file__).with_name("tasks.json")
 # Optional second task file: standard macOSWorld tasks ported onto the generic shell_grade checker.
 MW_TASKS_PATH = Path(__file__).with_name("macosworld.json")
+# Optional third task file: the first-demo invoice scenario (seeded ~/Downloads, checker in ./invoice).
+INV_TASKS_PATH = Path(__file__).with_name("invoice_demo.json")
 AXDUMP = HOME / "tg/grounder/extract/macos/.build/release/axdump"
 
 
@@ -42,8 +44,14 @@ def load_mw() -> dict:
     return json.loads(MW_TASKS_PATH.read_text(encoding="utf-8"))
 
 
+def load_inv() -> dict:
+    if not INV_TASKS_PATH.exists():
+        return {"tasks": []}
+    return json.loads(INV_TASKS_PATH.read_text(encoding="utf-8"))
+
+
 def all_task_specs() -> list[dict]:
-    return list(load()["tasks"]) + list(load_mw().get("tasks", []))
+    return list(load()["tasks"]) + list(load_mw().get("tasks", [])) + list(load_inv().get("tasks", []))
 
 
 def task_spec(task_id: str) -> dict:
@@ -2226,6 +2234,9 @@ def prepare(task: dict) -> None:
     if checker == "shell_grade":
         shell_grade_prepare(task)
         return
+    if checker == "invoice_demo":
+        invoice_prepare(task)
+        return
     if prepare_expanded(task):
         return
     if checker == "finder_renamed":
@@ -2338,6 +2349,16 @@ def verify_clean(task: dict) -> tuple[bool, str]:
             if not ui_ok:
                 return False, ui_message
         return ok, message
+    if checker == "invoice_demo":
+        try:
+            ok, message = invoice_verify_clean(task)
+        except Exception as exc:
+            return False, f"verification error: {exc}"
+        if ok:
+            ui_ok, ui_message = ui_ready(task)
+            if not ui_ok:
+                return False, ui_message
+        return ok, message
     try:
         expanded = verify_clean_expanded(task)
     except Exception as exc:
@@ -2435,6 +2456,8 @@ def check(task: dict, answer: str = "") -> tuple[bool, str, dict]:
         return False, task.get("skip_reason", "required application is unavailable"), {"skipped": True}
     if checker == "shell_grade":
         return shell_grade_check(task)
+    if checker == "invoice_demo":
+        return invoice_check_task(task, answer)
     expanded = check_expanded(task)
     if expanded is not None:
         return expanded
@@ -2793,6 +2816,63 @@ def shell_grade_check(task: dict) -> tuple[bool, str, dict]:
         time.sleep(delay)
     return shell_grade_run(task)
 
+# --- First-demo invoice scenario (demo/macapps/invoice_demo.json, checker in demo/invoice) ---------------------
+#
+# The seeder and checker are deployed next to this file as the ``invoice`` package. Only the copy deployed into
+# the VM may seed the real ~/Downloads; the private manifest lives outside it, under ~/bench-private.
+
+def invoice_modules():
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        from invoice import check as inv_check, seed as inv_seed  # deployed layout (bench-macapps/invoice)
+    except ImportError:
+        from demo.invoice import check as inv_check, seed as inv_seed  # repository layout
+    return inv_seed, inv_check
+
+
+def invoice_paths() -> tuple[Path, Path]:
+    data = load_inv()
+    return HOME / data.get("downloads", "Downloads"), HOME / data.get("manifest", "bench-private/invoice-demo/manifest.json")
+
+
+def invoice_prepare(task: dict) -> None:
+    if not running_in_bench_vm():
+        raise RuntimeError("the invoice demo seeds ~/Downloads and runs only inside the benchmark VM (~/bench-macapps)")
+    inv_seed, _ = invoice_modules()
+    downloads, manifest = invoice_paths()
+    inv_seed.seed(downloads, manifest, int(task.get("seed", 4127)), str(task.get("variant", "unique")))
+    open_path(downloads, 1.2)
+    if task.get("focus_app"):
+        open_app(str(task["focus_app"]), 1.0)
+
+
+def invoice_verify_clean(task: dict) -> tuple[bool, str]:
+    _, inv_check = invoice_modules()
+    downloads, manifest_path = invoice_paths()
+    manifest = inv_check.load_manifest(manifest_path)
+    if manifest.get("variant") != task.get("variant") or int(manifest.get("seed", -1)) != int(task.get("seed", 4127)):
+        return False, "manifest does not match this task's variant/seed"
+    reasons = inv_check.diagnose(manifest, inv_check.snapshot(downloads))
+    return (not reasons), ("clean" if not reasons else "seed state differs: " + ", ".join(reasons))
+
+
+def invoice_check_task(task: dict, answer: str = "") -> tuple[bool, str, dict]:
+    _, inv_check = invoice_modules()
+    downloads, manifest_path = invoice_paths()
+    out = inv_check.check(downloads, inv_check.load_manifest(manifest_path), task["expect"], task.get("target", ""), answer)
+    return bool(out["passed"]), out["message"], out["details"]
+
+
+def invoice_cleanup() -> None:
+    downloads, manifest = invoice_paths()
+    if manifest.exists():
+        inv_seed, _ = invoice_modules()
+        inv_seed.clear(downloads, manifest)
+        manifest.unlink(missing_ok=True)
+
+
 def emit(ok: bool, message: str, **extra) -> int:
     print(json.dumps({"ok": ok, "message": message, **extra}, ensure_ascii=False))
     return 0 if ok else 2
@@ -2807,7 +2887,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.operation == "cleanup":
             mw_cleanup()
-            return emit(True, "macOSWorld leftovers removed and VM settings baseline restored")
+            invoice_cleanup()
+            return emit(True, "macOSWorld leftovers removed, invoice demo seed cleared and VM settings baseline restored")
         if not args.task_id:
             return emit(False, f"{args.operation} needs a task id")
         task = task_spec(args.task_id)
