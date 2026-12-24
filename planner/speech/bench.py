@@ -198,6 +198,54 @@ def apple_run(vm, clips: list[Clip], args, *, kill_service: bool) -> tuple[list[
     return [(c, utts.get(f"clips/{c.key}", Utterance(error="no output"))) for c in clips], summary
 
 
+_STREAM_SAMPLER = r"""
+rm -f /tmp/speech-rss.stop; : > /tmp/speech-rss.txt
+while [ ! -f /tmp/speech-rss.stop ]; do
+  ps -axo rss=,comm= | awk '/localspeechrecognition|corespeechd|siriinferenced/ {s+=$1} END {print s+0}' >> /tmp/speech-rss.txt
+  sleep 0.25
+done
+echo "{\"event\":\"service_rss\",\"peak_kb\":$(sort -n /tmp/speech-rss.txt | tail -1),\"idle_kb\":$(head -1 /tmp/speech-rss.txt)}"
+"""
+
+
+def apple_stream_run(vm, clips: list[Clip], args, *, kill_service: bool) -> tuple[list[tuple[Clip, Utterance]], dict]:
+    """Live path: one persistent ``speechcli stream`` in the VM, audio pushed over ssh in real time.
+
+    Event times are on the host clock, so they include the ssh transport both ways.
+    """
+    from grounder_planner.speech.backends.apple import AppleSpeechInput
+
+    if kill_service:
+        _vmssh(vm, "sh", "-c", "killall localspeechrecognition 2>/dev/null; sleep 1")
+    sampler = subprocess.Popen([str(REPO / "demo/macapps/vmssh.sh"), "exec", "sh", "-c", _STREAM_SAMPLER],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=vm.env())
+    b = AppleSpeechInput([str(REPO / "demo/macapps/vmssh.sh"), "exec", f"{VM_DIR}/apple/.build/release/speechcli"],
+                         module=args.apple_module)
+    out: list[tuple[Clip, Utterance]] = []
+    summary: dict = {}
+    try:
+        b.load()
+        summary["helper_start_s"] = b.helper_start_s
+        for c in clips:
+            try:
+                out.append((c, b.transcribe_file(c.path, realtime=True)))
+            except Exception as exc:  # keep going; the row records the failure
+                out.append((c, Utterance(error=f"{type(exc).__name__}: {exc}")))
+                b.close()
+    finally:
+        b.close()
+        _vmssh(vm, "sh", "-c", "touch /tmp/speech-rss.stop")
+        try:
+            line = sampler.communicate(timeout=30)[0].decode().strip().splitlines()[-1]
+            summary["service_rss"] = json.loads(line)
+        except Exception:
+            sampler.kill()
+    summary.update(b.last_summary)
+    summary["prepare_s"] = b.prepare_s
+    summary["stderr"] = b.stderr_tail[-1000:]
+    return out, summary
+
+
 def apple_status(vm) -> dict:
     proc = _vmssh(vm, "sh", "-c", f"~/{VM_DIR}/apple/.build/release/speechcli status")
     try:
@@ -328,17 +376,28 @@ def cmd_run(args) -> int:
         vm = _vm()
         apple_prepare_vm(vm, clips)
         extra["status"] = apple_status(vm)
-        cold_lat = []
+        run = apple_run if args.no_realtime else apple_stream_run
+        extra["apple_path"] = "batch transcribe" if args.no_realtime else "live stream (stdin over ssh)"
+        cold_lat, cold_start, cold_prepare = [], [], []
         for k in range(args.cold_runs):
             c = clips[(k * 7) % len(clips)]
-            res, summ = apple_run(vm, [c], args, kill_service=True)
+            res, summ = run(vm, [c], args, kill_service=True)
             cold_lat.append(res[0][1].final_latency_s)
+            cold_start.append(summ.get("helper_start_s"))
+            cold_prepare.append((summ.get("prepare_s") or [None])[0])
         extra["cold_first_final_latency_s"] = cold_lat
-        res, summ = apple_run(vm, clips, args, kill_service=False)
+        extra["cold_helper_start_s"] = cold_start
+        extra["cold_prepare_s"] = cold_prepare
+        res, summ = run(vm, clips, args, kill_service=False)
         for i, (c, u) in enumerate(res):
             row = score_clip(c, u)
             row["cold"] = i == 0
             rows.append(row)
+        extra["helper_start_s"] = summ.get("helper_start_s")
+        prep = [p for p in (summ.get("prepare_s") or []) if p is not None]
+        if prep:
+            extra["prepare_first_s"] = prep[0]
+            extra["prepare_rewarm_p50_s"] = percentile(prep[1:], 50) if len(prep) > 1 else None
         peak = summ.get("peak_rss_bytes")
         extra["apple_module"] = summ.get("module")
         extra["helper_peak_rss_bytes"] = peak
@@ -346,7 +405,7 @@ def cmd_run(args) -> int:
         extra["service_peak_rss_bytes"] = (svc.get("peak_kb") or 0) * 1024
         extra["service_idle_rss_bytes"] = (svc.get("idle_kb") or 0) * 1024
         extra["vm_returncode"] = summ.get("returncode")
-        if summ.get("stderr"):
+        if summ.get("stderr") and any(r["error"] for r in rows):
             extra["vm_stderr"] = summ["stderr"]
         peak = (peak or 0) + extra["service_peak_rss_bytes"]
         extra["host"] = "macOS test VM"

@@ -2,6 +2,10 @@
 //
 //   speechcli status [--locale en-US]
 //   speechcli transcribe [--module auto|speech|dictation|sf] [--realtime] [--chunk-ms 100] [--locale en-US] FILE...
+//   speechcli stream [--module auto|speech|dictation] [--locale en-US] [--raw [--id NAME]]
+//
+// `stream` reads live audio from stdin (see Stream.swift for the framing) and emits the same events
+// as they happen, so a caller sees partials while the user is still speaking.
 //
 // Each transcribe event is one JSON object per line on stdout:
 //   {"event":"start","file":...,"module":...,"audio_s":...}
@@ -21,7 +25,11 @@ func now() -> Double {
     return Double(Int64(DispatchTime.now().uptimeNanoseconds) - Int64(base)) / 1e9
 }
 
+let emitLock = NSLock()
+
 func emit(_ obj: [String: Any]) {
+    emitLock.lock()
+    defer { emitLock.unlock() }
     if let data = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]),
        let line = String(data: data, encoding: .utf8) {
         print(line)
@@ -42,6 +50,8 @@ struct Options {
     var chunkMs = 100
     var locale = "en-US"
     var files: [String] = []
+    var raw = false
+    var id = "utt"
 }
 
 func parseArgs() -> Options {
@@ -59,6 +69,8 @@ func parseArgs() -> Options {
         case "--realtime": opts.realtime = true
         case "--chunk-ms": i += 1; opts.chunkMs = Int(args[i]) ?? 100
         case "--locale": i += 1; opts.locale = args[i]
+        case "--raw": opts.raw = true
+        case "--id": i += 1; opts.id = args[i]
         default: opts.files.append(a)
         }
         i += 1
@@ -247,6 +259,10 @@ struct Main {
             return
         }
         let module = resolveModule(opts.module)
+        if opts.command == "stream" {
+            await runStream(module: module == "sf" ? "dictation" : module, opts: opts)
+            return
+        }
         var failures = 0
         for file in opts.files {
             do {
