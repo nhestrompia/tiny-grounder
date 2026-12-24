@@ -903,31 +903,33 @@ def _input_click_control(control: Any, window: Any = None, additive: bool = Fals
         rect = control.rectangle()
         if int(rect.right) <= int(rect.left) or int(rect.bottom) <= int(rect.top):
             return None
-        center = (int((int(rect.left) + int(rect.right)) / 2), int((int(rect.top) + int(rect.bottom)) / 2))
+        center = _control_hit_point(control) or (
+            int((int(rect.left) + int(rect.right)) / 2), int((int(rect.top) + int(rect.bottom)) / 2))
+        middle = (int((int(rect.left) + int(rect.right)) / 2), int((int(rect.top) + int(rect.bottom)) / 2))
+        # Only rows get an off-centre hit point; everything else keeps pywinauto's default centre click.
+        hit = {"coords": (center[0] - int(rect.left), center[1] - int(rect.top))} if center != middle else {}
         if window is not None and not _control_lives_in_popup(control) and not _point_in_owned_popup(window, center):
             try:
                 activate_uia_window(window)
             except Exception:
                 pass
         if button != "left" or clicks != 1:
-            x = int((int(rect.left) + int(rect.right)) / 2)
-            y = int((int(rect.top) + int(rect.bottom)) / 2)
-            _mouse_click_at_point((x, y), button=button, clicks=clicks)
+            _mouse_click_at_point(center, button=button, clicks=clicks)
             flavor = ("double " if clicks >= 2 else "") + (button + " " if button != "left" else "")
             return {"method": f"SendInput element {flavor}click".replace("  ", " ")}
         if additive:
             try:
-                control.click_input(pressed="ctrl")
+                control.click_input(pressed="ctrl", **hit)
             except TypeError:
                 # Older pywinauto without modifier support: hold CTRL around the click manually.
                 import pywinauto.keyboard as _kbd
                 _kbd.send_keys("{VK_CONTROL down}", pause=0)
                 try:
-                    control.click_input()
+                    control.click_input(**hit)
                 finally:
                     _kbd.send_keys("{VK_CONTROL up}", pause=0)
         else:
-            control.click_input()
+            control.click_input(**hit)
         return {"method": "SendInput element ctrl+click" if additive else "SendInput element click"}
     except Exception:
         return None
@@ -1498,7 +1500,7 @@ def _perform_uia_context_menu(window: Any, control: Any, path: list[Any]) -> dic
     and every later path level is verified against the realized menu items before activation.
     """
     parts = [str(part) for part in path if str(part).strip()]
-    center = _control_center(control)
+    center = _control_hit_point(control)
     owners: list[Any] = []
     open_method = "right-click"
 
@@ -1829,6 +1831,44 @@ def _control_center(control: Any) -> tuple[int, int] | None:
         return int((rect.left + rect.right) / 2), int((rect.top + rect.bottom) / 2)
     except Exception:
         return None
+
+
+ROW_CONTROL_TYPES = frozenset({"ListItem", "DataItem"})
+
+
+def _control_hit_point(control: Any) -> tuple[int, int] | None:
+    """Screen point a user would click to act on this control.
+
+    For report-view rows (ListItem/DataItem) the frame spans every column, and its centre usually lands
+    in a later column. Without full-row select (Registry Editor's value list) a click there selects
+    nothing and a right-click opens the background menu ("New" only), so rows are hit on their first
+    cell: the first child's centre when it has a frame inside the row, else a point near the left edge.
+    """
+    center = _control_center(control)
+    if center is None:
+        return None
+    try:
+        control_type = str(control.element_info.control_type or "")
+    except Exception:
+        return center
+    if control_type not in ROW_CONTROL_TYPES:
+        return center
+    try:
+        rect = control.rectangle()
+        left, top, right, bottom = int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+    except Exception:
+        return center
+    if right - left < 120:
+        return center
+    try:
+        children = control.children()
+    except Exception:
+        children = []
+    for child in children[:1]:
+        point = _control_center(child)
+        if point is not None and left <= point[0] < right and top <= point[1] < bottom:
+            return point
+    return left + min(40, (right - left) // 4), (top + bottom) // 2
 
 
 def _send_key_sequence(target: Any, sequence: str, *, pause: float = 0.02, vk_packet: bool = True) -> None:
@@ -2760,26 +2800,54 @@ def _surface_document_control(window: Any) -> Any | None:
 
     Refless read_text targets the largest Edit/Document descendant exposing a text pattern; surfaces
     without one (Explorer, dialogs) legitimately report no target rather than guessing at panes.
+
+    The search is breadth-first with a node and time budget, and never descends into row containers.
+    A full ``descendants()`` walk of Event Viewer's event list ran past the 45 s call cap, and the
+    abandoned walk kept the app's UIA provider busy, so every later call on the fresh worker timed out too.
     """
     best = None
     best_area = 0
-    for control_type in ("Document", "Edit"):
+    deadline = time.monotonic() + DOCUMENT_SEARCH_SECONDS
+    queue = [window]
+    visited = 0
+    while queue and visited < DOCUMENT_SEARCH_NODES and time.monotonic() < deadline:
+        node = queue.pop(0)
         try:
-            wrappers = window.descendants(control_type=control_type)
+            children = node.children()
         except Exception:
             continue
-        for wrapper in wrappers:
+        for child in children:
+            visited += 1
+            if visited > DOCUMENT_SEARCH_NODES:
+                break
             try:
-                if _text_pattern_document_range(wrapper) is None:
-                    continue
-                rect = wrapper.rectangle()
-                area = max(0, int(rect.width())) * max(0, int(rect.height()))
-                if area > best_area:
-                    best = wrapper
-                    best_area = area
+                control_type = str(child.element_info.control_type or "")
             except Exception:
                 continue
+            if control_type in ("Document", "Edit"):
+                try:
+                    if _text_pattern_document_range(child) is None:
+                        continue
+                    rect = child.rectangle()
+                    area = max(0, int(rect.width())) * max(0, int(rect.height()))
+                    if area > best_area:
+                        best = child
+                        best_area = area
+                except Exception:
+                    continue
+            elif control_type not in DOCUMENT_SEARCH_SKIP:
+                queue.append(child)
     return best
+
+
+# Bounds for the refless read_text document search, and container types it never enters: their
+# children are rows or commands, never the main document, and lists can hold thousands of items.
+DOCUMENT_SEARCH_NODES = 600
+DOCUMENT_SEARCH_SECONDS = 3.0
+DOCUMENT_SEARCH_SKIP = frozenset({
+    "List", "ListItem", "DataGrid", "DataItem", "Table", "Tree", "TreeItem", "Menu", "MenuBar",
+    "MenuItem", "ToolBar", "Header", "HeaderItem", "TitleBar", "ScrollBar", "StatusBar",
+})
 
 
 def _replace_text_in_control(window: Any, control: Any, find: str, text: str) -> dict[str, Any]:
