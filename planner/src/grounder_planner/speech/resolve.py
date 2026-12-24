@@ -79,6 +79,44 @@ class Resolution:
 
 
 # ---------------------------------------------------------------------------------------------
+# extensions
+
+KNOWN_EXTENSIONS = {
+    "pdf", "docx", "doc", "xlsx", "xls", "pptx", "ppt", "txt", "rtf", "csv", "md", "json", "key", "numbers", "pages",
+    "png", "jpg", "jpeg", "gif", "heic", "mov", "mp4", "mp3", "wav", "zip", "html",
+}
+_EXT_START = re.compile(r"\.|\s+dot\s+", re.IGNORECASE)
+_PIECE = re.compile(r"\s*([A-Za-z]{1,4})(?=$|[\s,.;:!?])")
+
+
+def repair_extensions(text: str) -> str:
+    """Join a spoken or split extension into its written form: "draft.XLS X" -> "draft.xlsx".
+
+    Only 2-4 pieces that join exactly into a known extension are touched, so this never changes
+    letters or guesses between extensions ("docs" stays "docs"; ``resolve_entities`` handles real names).
+    """
+    out, pos = [], 0
+    for m in _EXT_START.finditer(text):
+        if m.start() < pos or m.start() == 0 or not text[m.start() - 1].isalnum():
+            continue
+        pieces, end = [], m.end()
+        while len(pieces) < 4:
+            pm = _PIECE.match(text, end)
+            if not pm or (pieces and not text[end:pm.start(1)].isspace()):
+                break
+            pieces.append((pm.group(1), pm.end()))
+            end = pm.end()
+        for k in range(len(pieces), 1, -1):
+            joined = "".join(p for p, _ in pieces[:k]).lower()
+            if joined in KNOWN_EXTENSIONS:
+                out.append(text[pos:m.start()] + "." + joined)
+                pos = pieces[k - 1][1]
+                break
+    out.append(text[pos:])
+    return "".join(out)
+
+
+# ---------------------------------------------------------------------------------------------
 # similarity
 
 _VOICING = str.maketrans({"d": "t", "b": "p", "g": "k", "v": "f", "z": "s", "q": "k", "j": "k"})

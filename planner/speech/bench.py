@@ -245,7 +245,7 @@ def apple_stream_run(vm, clips: list[Clip], args, *, kill_service: bool) -> tupl
         _vmssh(vm, "sh", "-c", "killall localspeechrecognition 2>/dev/null; sleep 1")
     sampler = subprocess.Popen([str(REPO / "demo/macapps/vmssh.sh"), "exec", "sh", "-c", _STREAM_SAMPLER],
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=vm.env())
-    b = AppleSpeechInput([str(REPO / "demo/macapps/vmssh.sh"), "exec", f"{VM_DIR}/apple/.build/release/speechcli"],
+    b = AppleSpeechInput([str(REPO / "demo/macapps/vmssh.sh"), "exec", args.apple_bin or f"{VM_DIR}/apple/.build/release/speechcli"],
                          module=args.apple_module, prepare=args.apple_prepare, retention=args.apple_retention)
     ctx_set = load_context_set(args.context_set) if args.context_set else None
     out: list[tuple[Clip, Utterance]] = []
@@ -559,6 +559,10 @@ def _read_rows(p) -> tuple[dict, list[dict]]:
     return json.loads(lines[0]), [json.loads(l) for l in lines[1:] if l.strip()]
 
 
+def _contains_seq(hay: list[str], needle: list[str]) -> bool:
+    return any(hay[i:i + len(needle)] == needle for i in range(len(hay) - len(needle) + 1))
+
+
 def cmd_resolve(args) -> int:
     """Post-recognition name repair on stored transcripts: critical words before/after, wrong resolutions.
 
@@ -566,7 +570,7 @@ def cmd_resolve(args) -> int:
     A resolution is wrong when the name it substitutes is not what was said (not in the reference),
     or when it turns a correct critical word into a wrong one.
     """
-    from grounder_planner.speech.resolve import resolve_entities
+    from grounder_planner.speech.resolve import repair_extensions, resolve_entities
     from grounder_planner.speech.scoring import critical_hits, normalize
 
     ctx_set = load_context_set(args.context_set)
@@ -575,18 +579,30 @@ def cmd_resolve(args) -> int:
     for p in args.results:
         head, rows = _read_rows(p)
         tot = before = after = 0
-        resolved = ambiguous = wrong = fixed_words = broken_words = 0
+        resolved = ambiguous = wrong = fixed_words = broken_words = insertions = 0
+        after_ext = ext_fixed = ext_broken = 0
         details = []
         for r in rows:
             cmd = commands[r["id"]]
             crit = list(cmd.critical)
             cands = r.get("context") or context_for(ctx_set, r["id"])
-            res = resolve_entities(r["hyp"], cands)
-            h0, h1 = critical_hits(crit, r["hyp"]), critical_hits(crit, res.text)
-            tot += len(crit); before += sum(h0); after += sum(h1)
+            ext = repair_extensions(r["hyp"])
+            res = resolve_entities(ext, cands)
+            h0, hx, h1 = critical_hits(crit, r["hyp"]), critical_hits(crit, ext), critical_hits(crit, res.text)
+            tot += len(crit); before += sum(h0); after += sum(h1); after_ext += sum(hx)
+            ext_fixed += sum(1 for a, b in zip(h0, hx) if not a and b)
+            ext_broken += sum(1 for a, b in zip(h0, hx) if a and not b)
+            if ext != r["hyp"]:
+                details.append({"clip": r["clip"], "status": "extension", "hyp": r["hyp"], "text": ext})
             fixed_words += sum(1 for a, b in zip(h0, h1) if not a and b)
             broken_words += sum(1 for a, b in zip(h0, h1) if a and not b)
             ref = normalize(cmd.text)
+            hyp_n = normalize(r["hyp"])
+            for c in (r.get("context") or []):  # names the recognizer wrote out that the speaker never said
+                cn = normalize(c)
+                if cn and _contains_seq(hyp_n, cn) and not _contains_seq(ref, cn):
+                    insertions += 1
+                    details.append({"clip": r["clip"], "status": "context-insertion", "hyp": r["hyp"], "name": c})
             for m in res.matches:
                 if m.status == "ambiguous":
                     ambiguous += 1
@@ -600,13 +616,17 @@ def cmd_resolve(args) -> int:
                     details.append({"clip": r["clip"], "status": "wrong" if bad else "resolved", "hyp": r["hyp"], "text": res.text,
                                     "candidate": m.candidate, "score": m.score})
         res_row = {"file": Path(p).name, "backend": head.get("backend"), "context_set": head.get("context_set"),
-                   "critical_total": tot, "critical_before": before, "critical_after": after,
+                   "critical_total": tot, "critical_before": before, "critical_after_extensions": after_ext,
+                   "critical_after": after, "extension_fixed": ext_fixed, "extension_broken": ext_broken,
                    "misses_before": tot - before, "misses_after": tot - after, "fixed_words": fixed_words,
                    "broken_words": broken_words, "resolutions": resolved, "wrong_resolutions": wrong, "ambiguous": ambiguous,
+                   "context_insertions": insertions,
                    "details": details}
         out.append(res_row)
-        print(f"{Path(p).name}: critical {before}/{tot} -> {after}/{tot} ({100 * before / tot:.1f}% -> {100 * after / tot:.1f}%), "
-              f"fixed {fixed_words}, broken {broken_words}, resolutions {resolved} (wrong {wrong}), ambiguous {ambiguous}")
+        print(f"{Path(p).name}: critical {before}/{tot} -> extensions {after_ext} -> names {after}/{tot} "
+              f"({100 * before / tot:.1f}% -> {100 * after / tot:.1f}%), extension fixed {ext_fixed} broken {ext_broken}, "
+              f"fixed {fixed_words}, broken {broken_words}, resolutions {resolved} (wrong {wrong}), ambiguous {ambiguous}, "
+              f"context insertions {insertions}")
         for d in details:
             print("   ", json.dumps(d))
     if args.out:
@@ -713,6 +733,7 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--apple-prepare", default="after-final", choices=["after-final", "at-begin"])
             p.add_argument("--apple-retention", default="default", choices=["default", "whileInUse", "lingering", "processLifetime"])
             p.add_argument("--apple-skip-build", action="store_true", help="reuse the speechcli build and clips already in the VM")
+            p.add_argument("--apple-bin", default="", help="helper path in the VM, relative to home (default: the fresh build)")
             p.add_argument("--apple-batch", action="store_true", help="batch `transcribe --realtime` path instead of the live stream")
         else:
             p.add_argument("--out", type=Path, required=True)

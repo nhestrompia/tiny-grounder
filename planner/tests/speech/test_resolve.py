@@ -88,3 +88,18 @@ def test_similarity_and_phonetic():
     assert similarity("December notes", "November notes") == 0.0
     assert similarity("text edit", "TextEdit") == 1.0
     assert 0.85 < similarity("final dot docs", "final.docx") < 1.0
+
+
+@pytest.mark.parametrize("heard,expected", [
+    ("Rename it to budget 2027 draft.XLS X", "Rename it to budget 2027 draft.xlsx"),
+    ("Save it as meeting notes December dot T X T", "Save it as meeting notes December.txt"),
+    ("Attach invoice 4471 dot P D F to the email", "Attach invoice 4471.pdf to the email"),
+    ("Open quarterly report final dot docs", "Open quarterly report final dot docs"),  # not a split: left alone
+    ("Open the PDF in Preview", "Open the PDF in Preview"),
+    ("go to the dot com bubble", "go to the dot com bubble"),
+    ("Savage is meeting notes to send.tXT", "Savage is meeting notes to send.tXT"),  # one piece: no join needed
+])
+def test_repair_extensions(heard, expected):
+    from grounder_planner.speech.resolve import repair_extensions
+
+    assert repair_extensions(heard) == expected
