@@ -1,0 +1,74 @@
+import json
+
+from conftest import FakeProvider
+from grounder_planner.client import GrounderClient
+from grounder_planner.providers.base import ProviderTurn, ToolCall
+from grounder_planner.session import Limits, PlannerSession, Trace
+
+
+async def run(cmd, turns, tmp_path, **limits):
+    provider = FakeProvider(turns)
+    async with GrounderClient(cmd) as client:
+        trace = Trace(tmp_path / "trace.jsonl")
+        result = await PlannerSession(client, provider, "Goal: test", "web", Limits(**limits), trace).run()
+    events = [json.loads(line) for line in (tmp_path / "trace.jsonl").read_text().splitlines()]
+    return result, provider, events
+
+
+async def test_discovers_tools_and_instructions(fake_server_cmd):
+    async with GrounderClient(fake_server_cmd) as client:
+        assert set(client.tools) == {"snapshot", "act", "read_rows", "done"}
+        assert client.tools["act"].schema["properties"]["actions"]["type"] == "array"
+        assert "Fake server" in client.instructions
+
+
+async def test_happy_path_done(fake_server_cmd, tmp_path):
+    turns = [("snapshot", {}), ("act", {"actions": [{"op": "click", "ref": "web-1:r1:n1"}]}),
+             ("read_rows", {"collection": "Rows"}), ("done", {"result": {"answered": "b"}})]
+    result, provider, events = await run(fake_server_cmd, turns, tmp_path)
+    assert result.outcome == "done" and result.answer == "b" and result.calls == 4 and result.error_calls == 0
+    assert result.first_dispatch_ms is not None and result.cached_tokens == 320 and result.cache_hit_rate == 0.8
+    # The stable prefix is never rewritten: each prompt extends the previous one.
+    for earlier, later in zip(provider.prompts, provider.prompts[1:]):
+        assert later[: len(earlier)] == earlier
+    assert "Fake server" in provider.prompts[0][0]["content"]
+    kinds = [e["type"] for e in events]
+    assert kinds[0] == "session_start" and kinds[-1] == "session_end" and kinds.count("call") == 4
+
+
+async def test_stale_ref_goes_back_to_model(fake_server_cmd, tmp_path):
+    turns = [("act", {"actions": [{"op": "click", "ref": "web-1:r0:n1"}]}), ("done", {"result": {"answered": "x"}})]
+    result, provider, _ = await run(fake_server_cmd, turns, tmp_path)
+    assert result.errors_by_code == {"stale_ref": 1}
+    tool_msg = [m for m in provider.prompts[1] if m["role"] == "tool"][0]
+    assert "stale_ref" in tool_msg["content"]
+
+
+async def test_repeat_returns_previous_evidence_then_stops(fake_server_cmd, tmp_path):
+    turns = [("snapshot", {}), ("snapshot", {}), ("snapshot", {}), ("done", {"result": {"answered": "x"}})]
+    result, provider, events = await run(fake_server_cmd, turns, tmp_path)
+    assert result.outcome == "stalled" and result.calls == 1 and result.repeats == 2
+    repeat_reply = [m for m in provider.prompts[2] if m["role"] == "tool"][-1]["content"]
+    assert repeat_reply.startswith("Repeated call") and '"kind": "snapshot"' in repeat_reply
+    assert [e["type"] for e in events].count("repeat") == 2
+
+
+async def test_same_call_in_new_state_is_not_a_repeat(fake_server_cmd, tmp_path):
+    turns = [("snapshot", {}), ("act", {"actions": [{"op": "click", "ref": "web-1:r1:n1"}]}), ("snapshot", {}),
+             ("done", {"result": {"answered": "x"}})]
+    result, _, _ = await run(fake_server_cmd, turns, tmp_path)
+    assert result.outcome == "done" and result.repeats == 0
+
+
+async def test_turn_cap_and_nudge(fake_server_cmd, tmp_path):
+    result, _, _ = await run(fake_server_cmd, [("snapshot", {}), ("read_rows", {"collection": "Rows"})] * 3, tmp_path, max_turns=2)
+    assert result.outcome == "turn_cap" and result.turns == 2
+    result, provider, _ = await run(fake_server_cmd, ["thinking out loud", "the answer is b"], tmp_path)
+    assert result.outcome == "no_tool_call" and result.nudges == 1 and result.answer == "the answer is b"
+
+
+async def test_invalid_and_unknown_calls_are_not_dispatched(fake_server_cmd, tmp_path):
+    turns = [ProviderTurn("", [ToolCall("act", {}, invalid="arguments are not JSON")]), ("bash", {"cmd": "ls"}),
+             ("done", {"result": {"answered": "x"}})]
+    result, _, _ = await run(fake_server_cmd, turns, tmp_path)
+    assert result.invalid_calls == 2 and result.calls == 1 and result.outcome == "done"
