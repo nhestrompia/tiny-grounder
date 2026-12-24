@@ -382,3 +382,65 @@ def test_behavior_rules_are_appended_only_for_the_grounder_arm():
     assert system_prompt("grounder", options).endswith("1. Snapshot first.")
     assert system_prompt("pw-mcp", options) == SYSTEM_PROMPT
     assert system_prompt("grounder", AgentOptions()) == SYSTEM_PROMPT
+
+
+def test_evidence_checks_reject_fabricated_and_partial_support():
+    from tools.local_agent_bench import QuietFixtureHandler, evidence_issues, reset_fixture_log
+
+    tasks = {task.id: task for task in fixture_tasks("http://fixture.test")}
+    reset_fixture_log()
+    form = tasks["fixture-form-confirmation"]
+    assert evidence_issues(form, "FORM-8842", ["no code here"]) == [
+        "required_submission_missing", "answer_not_in_receipts"]
+    QuietFixtureHandler.submissions.append({"email": "ada@example.com", "name": "Ada Lovelace", "shipping": "express"})
+    assert evidence_issues(form, "FORM-8842", ["Confirmation code: FORM-8842"]) == []
+
+    table = tasks["fixture-table-grand-total"]
+    QuietFixtureHandler.requests.append("/collection_noid_table_page2.html")
+    assert evidence_issues(table, "$1,008.00", []) == ["page_not_served:/collection_noid_table_page3.html"]
+    QuietFixtureHandler.requests.append("/collection_noid_table_page3.html")
+    assert evidence_issues(table, "$1,008.00", []) == []
+    reset_fixture_log()
+
+
+def test_correct_answer_without_evidence_is_unsupported_not_correct(tmp_path):
+    from tools.local_agent_bench import reset_fixture_log
+
+    reset_fixture_log()
+    task = next(t for t in fixture_tasks("http://fixture.test") if t.id == "fixture-reviews-lowest-author")
+    session = FakeSession({"snapshot": '{"data": {"sample_row": {"Author": "A. Lee"}}}'})
+    result = agent_result(
+        [response(calls=[call("snapshot", {})]), response(calls=[call("done", {"answer": "B. Kim"})])],
+        task=task, session=session, tmp_path=tmp_path,
+    )
+    assert result["outcome"] == "unsupported"
+    assert result["success"] is False
+    assert result["answer_correct"] is True
+    assert result["evidence_issues"] == ["answer_not_in_receipts"]
+
+
+def test_scripted_chat_plays_a_policy_against_receipts():
+    from tools.scripted_agent import ScriptedChat
+
+    goal = next(t.goal for t in fixture_tasks("http://fixture.test") if t.id == "fixture-reviews-lowest-author")
+    chat = ScriptedChat(lambda _content: "fixture-reviews-lowest-author")
+    messages = [{"role": "system", "content": "s"}, {"role": "user", "content": f"Task: {goal}"}]
+    first = chat.chat("scripted:correct", messages, [], 1.0)["message"]["tool_calls"][0]["function"]
+    assert first == {"name": "snapshot", "arguments": {}}
+    snap = json.dumps({"data": {"collections": [{"name": "Customer Reviews"}]}})
+    messages += [{"role": "assistant", "content": ""}, {"role": "tool", "name": "snapshot", "content": snap}]
+    second = chat.chat("scripted:correct", messages, [], 1.0)["message"]["tool_calls"][0]["function"]
+    assert second == {"name": "read_rows", "arguments": {"collection": "Customer Reviews"}}
+    rows = json.dumps({"data": {"headers": ["rating", "author"], "rows": [
+        [{"value": 4}, "A. Lee"], [{"value": 2}, "B. Kim"], [{"value": 5}, "C. Pat"]]}})
+    messages += [{"role": "assistant", "content": ""}, {"role": "tool", "name": "read_rows", "content": rows}]
+    final = chat.chat("scripted:correct", messages, [], 1.0)["message"]["tool_calls"][0]["function"]
+    assert final == {"name": "done", "arguments": {"result": {"answered": "B. Kim"}}}
+
+
+def test_scripted_models_refuse_to_mix_with_real_models(tmp_path):
+    from tools.local_agent_bench import parse_args, run_benchmark
+
+    args = parse_args(["--models", "scripted:correct", "qwen3:8b", "--out", str(tmp_path)])
+    with pytest.raises(ValueError, match="scripted models run alone"):
+        asyncio.run(run_benchmark(args))
