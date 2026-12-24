@@ -175,7 +175,7 @@ All three were found through small models. None of them affects Haiku's result.
 ## Tests
 
 - `cd planner && uv run pytest`: 93 passed, 5 skipped after merging the speech branch. This branch's 23 tests (unit tests and 4 contract tests against the real tiny-grounder) all pass. The 5 skips are speech tests that need the `speech` extra.
-- Root `uv run pytest -q --deselect tests/test_desktop_live.py`: 2,803 passed, 78 skipped, 0 failed (7 min 25 s). No failures on this branch, so none needed checking against origin/main.
+- Root `uv run pytest -q --deselect tests/test_desktop_live.py`, before the merge: 2,803 passed, 78 skipped, 0 failed. After merging `t3/local-agent-mvp`: 3,053 passed, 78 skipped, 1 failed. The failure is `tests/test_relevance_latency.py::test_cold_ranker_cpu_p95_stays_below_seven_ms_for_2000_documents` (p95 10.8 ms against a 7 ms limit). It also fails 4 times out of 4 on an unmodified checkout of `t3/local-agent-mvp`, with the host load average around 11 from other sessions, and this branch does not change `grounder/` or `grounder_tool/`.
 
 ## Next
 
