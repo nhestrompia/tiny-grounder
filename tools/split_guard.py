@@ -182,6 +182,10 @@ class Guard:
         fid, fam_split = self.family_split(platform, task_id) if task_id else (None, None)
         if fam_split and fam_split != "dev":
             problems.append(f"family:{fam_split}")
+        if not scope and fid is None:
+            # Without a site or app, paraphrase detection drops to 33-81% (docs/planner-data-freeze.md), so an
+            # example of an unknown task must say where it ran before it may enter training.
+            problems.append("missing_scope")
         if task_id and fam_split is None:
             for prefix, label in HELD_OUT_PREFIXES.items():
                 if task_id.startswith(prefix):

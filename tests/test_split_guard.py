@@ -67,8 +67,9 @@ def test_exact_duplicates_by_id_and_by_goal(guard):
 
 
 def test_unknown_benchmark_prefixes_fail(guard):
-    assert check(guard, platform="windows", task_id="waa-new-task", goal="something unrelated") == ["family:held_out"]
-    assert check(guard, platform="mac", task_id="mw-new-task") == ["family:held_out"]
+    assert check(guard, platform="windows", task_id="waa-new-task", goal="something unrelated", app="notepad") == ["family:held_out"]
+    assert check(guard, platform="mac", task_id="mw-new-task", app="finder") == ["family:held_out"]
+    assert "family:held_out" in check(guard, platform="mac", task_id="mw-new-task")  # and missing_scope
 
 
 def test_paraphrases_fail(guard):
@@ -130,3 +131,9 @@ def test_cli_exit_codes(tmp_path, monkeypatch, guard, capsys):
     lines = [json.loads(line) for line in report.read_text().splitlines()]
     assert lines == [{"index": 1, "task_id": "v2-explorer-count-txt", "problems": ["family:validation"]}]
     assert '"failing": 1' in capsys.readouterr().out
+
+
+def test_unknown_task_without_scope_fails(guard):
+    example = {"platform": "web", "task_id": "brand-new-task", "goal": "Find the cheapest blue kettle on the site"}
+    assert "missing_scope" in guard.check(example)
+    assert "missing_scope" not in guard.check({**example, "site": "shop.example.test"})

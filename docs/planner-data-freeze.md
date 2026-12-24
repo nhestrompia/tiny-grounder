@@ -264,7 +264,7 @@ Each version was checked with and without its scope.
 | Validation + confirmation, Mac | 43 | 100% | 100% | 93.0% | 74.4% |
 | Validation + confirmation, Windows | 52 | 100% | 100% | 86.5% | 61.5% |
 
-Paraphrases without a scope are the weak case. Training files should therefore always carry the site or app. The pool written by the freeze does.
+Paraphrases without a scope are the weak case. The guard therefore rejects an example of an unknown task that carries no site, app or start URL (`missing_scope`); examples of known tasks take their scope from the task spec. The pool written by the freeze carries it.
 
 **False positives.** The guard was also run on every dev task's own goal with its id removed, as if it were a new task:
 
