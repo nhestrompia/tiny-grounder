@@ -279,3 +279,55 @@ def test_apple_live_stream_survives_a_failing_event_callback(tmp_path):
         assert b.ptt_end().text == "wait, stop. 800"
     finally:
         b.close()
+
+
+CONTEXT_HELPER = r"""
+import json, struct, sys
+def emit(**kw):
+    sys.stdout.write(json.dumps(kw) + chr(10)); sys.stdout.flush()
+inp = sys.stdin.buffer
+emit(event="ready", prepare_s=0.01, argv=sys.argv[1:])
+ctx, cur = [], None
+while True:
+    hdr = inp.read(5)
+    if len(hdr) < 5:
+        break
+    kind, length = hdr[:1], struct.unpack("<I", hdr[1:])[0]
+    payload = inp.read(length) if length else b""
+    if kind == b"C":
+        ctx = payload.decode().split(chr(10)) if payload else []
+    elif kind == b"B":
+        cur = payload.decode()
+        emit(event="context", file=cur, n=len(ctx), seconds=0.0)
+    elif kind == b"E":
+        emit(event="final", file=cur, t=0.01, text="|".join(ctx) + " " + " ".join(sys.argv[1:]), finalize_s=0.01, rss_bytes=5)
+        ctx = []
+        emit(event="ready", prepare_s=0.01)
+"""
+
+
+def test_apple_live_stream_sends_context_and_options(tmp_path):
+    import sys
+
+    from grounder_planner.speech.backends.apple import AppleSpeechInput, context_payload
+
+    assert context_payload(["quarterly report\nfinal.docx", " ", "TextEdit"]) == b"quarterly report final.docx\nTextEdit"
+    helper = tmp_path / "ctx_speechcli.py"
+    helper.write_text(CONTEXT_HELPER)
+    b = AppleSpeechInput([sys.executable, str(helper)], prepare="at-begin", retention="processLifetime")
+    assert b.supports_context
+    try:
+        b.ptt_start(context=["TextEdit", "quarterly report final.docx"])
+        b.push_audio([0.0] * 160)
+        u = b.ptt_end()
+        assert u.text.startswith("TextEdit|quarterly report final.docx ")
+        assert "--prepare at-begin" in u.text and "--retention processLifetime" in u.text
+        b.ptt_start()  # context applies to one utterance only
+        b.push_audio([0.0] * 160)
+        assert b.ptt_end().text.startswith(" stream")
+        finals = [e for e in b.helper_events if e.get("event") == "final"]
+        assert len(finals) == 2 and finals[0]["finalize_s"] == 0.01
+    finally:
+        b.close()
+    with pytest.raises(ValueError):
+        AppleSpeechInput(["x"], prepare="sometimes")

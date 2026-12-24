@@ -54,6 +54,17 @@ BUDGET_BYTES = 4 * 1024**3
 PLANNER_Q4_BYTES = int(2.84 * 1000**3)
 
 
+def load_context_set(path: Path) -> dict:
+    """speech/context.json: per-command relevant names plus shared distractors."""
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def context_for(ctx_set: dict, command_id: str) -> list[str]:
+    from grounder_planner.speech.context import dedupe
+
+    return dedupe([*ctx_set.get("relevant", {}).get(command_id, []), *ctx_set.get("distractors", [])])
+
+
 # ---------------------------------------------------------------------------------------------
 # backends
 
@@ -97,8 +108,10 @@ def cmd_worker(args) -> int:
     load_s = time.perf_counter() - t
     with open(args.out, "w", encoding="utf-8") as f:
         f.write(json.dumps({"kind": "load", "backend": backend.name, "load_s": load_s}) + "\n")
+        ctx_set = load_context_set(args.context_set) if args.context_set else None
         for i, clip in enumerate(clips):
-            u = backend.transcribe_file(clip.path, realtime=not args.no_realtime)
+            u = backend.transcribe_file(clip.path, realtime=not args.no_realtime,
+                                        context=context_for(ctx_set, clip.command.id) if ctx_set else None)
             f.write(json.dumps({"kind": "clip", **_utt_row(clip, u, i)}) + "\n")
             f.flush()
         extra = {}
@@ -115,6 +128,8 @@ def run_worker(backend: str, args, out: Path, clips: list[str] | None = None, li
             "--commands", str(args.commands), "--out", str(out)]
     if args.no_realtime:
         argv.append("--no-realtime")
+    if args.context_set:
+        argv += ["--context-set", str(args.context_set)]
     if clips:
         argv += ["--clips", ",".join(clips)]
     if limit:
@@ -155,7 +170,11 @@ def _tar(paths: list[tuple[Path, str]]) -> bytes:
     return buf.getvalue()
 
 
-def apple_prepare_vm(vm, clips: list[Clip]) -> None:
+def apple_prepare_vm(vm, clips: list[Clip], *, skip_build: bool = False) -> None:
+    if skip_build:
+        proc = _vmssh(vm, "sh", "-c", f"test -x ~/{VM_DIR}/apple/.build/release/speechcli && ls ~/{VM_DIR}/clips | wc -l")
+        if proc.returncode == 0 and int(proc.stdout.decode().strip() or 0) >= len(clips):
+            return
     src = HERE / "apple"
     files = [(src / "Package.swift", "apple/Package.swift"), (src / "Sources", "apple/Sources")]
     files += [(c.path, f"clips/{c.key}") for c in clips]
@@ -181,8 +200,15 @@ def apple_run(vm, clips: list[Clip], args, *, kill_service: bool) -> tuple[list[
     files = " ".join(shlex.quote(f"clips/{c.key}") for c in clips)
     kill = "killall localspeechrecognition 2>/dev/null; sleep 1; " if kill_service else ""
     realtime = "" if args.no_realtime else "--realtime"
+    ctx_arg = ""
+    if args.context_set:
+        ctx_set = load_context_set(args.context_set)
+        cmap = {f"clips/{c.key}": context_for(ctx_set, c.command.id) for c in clips}
+        _vmssh(vm, "sh", "-c", f"cat > ~/{VM_DIR}/context-map.json", input_bytes=json.dumps(cmap).encode())
+        ctx_arg = "--context-map context-map.json "
+    retention = f"--retention {args.apple_retention} " if args.apple_retention != "default" else ""
     script = (f"cd ~/{VM_DIR} && {kill}{_SAMPLER}"
-              f"apple/.build/release/speechcli transcribe --module {args.apple_module} {realtime} {files}; rc=$?; "
+              f"apple/.build/release/speechcli transcribe --module {args.apple_module} {realtime} {ctx_arg}{retention}{files}; rc=$?; "
               "kill $SP 2>/dev/null; "
               "echo \"{\\\"event\\\":\\\"service_rss\\\",\\\"peak_kb\\\":$(sort -n /tmp/speech-rss.txt | tail -1),"
               "\\\"idle_kb\\\":$(head -1 /tmp/speech-rss.txt)}\"; exit $rc")
@@ -220,18 +246,25 @@ def apple_stream_run(vm, clips: list[Clip], args, *, kill_service: bool) -> tupl
     sampler = subprocess.Popen([str(REPO / "demo/macapps/vmssh.sh"), "exec", "sh", "-c", _STREAM_SAMPLER],
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=vm.env())
     b = AppleSpeechInput([str(REPO / "demo/macapps/vmssh.sh"), "exec", f"{VM_DIR}/apple/.build/release/speechcli"],
-                         module=args.apple_module)
+                         module=args.apple_module, prepare=args.apple_prepare, retention=args.apple_retention)
+    ctx_set = load_context_set(args.context_set) if args.context_set else None
     out: list[tuple[Clip, Utterance]] = []
-    summary: dict = {}
+    summary: dict = {"helper_finals": []}
     try:
         b.load()
         summary["helper_start_s"] = b.helper_start_s
         for c in clips:
+            n0 = len(b.helper_events)
             try:
-                out.append((c, b.transcribe_file(c.path, realtime=True)))
+                out.append((c, b.transcribe_file(c.path, realtime=True,
+                                                 context=context_for(ctx_set, c.command.id) if ctx_set else None)))
             except Exception as exc:  # keep going; the row records the failure
                 out.append((c, Utterance(error=f"{type(exc).__name__}: {exc}")))
                 b.close()
+            fin = next((e for e in b.helper_events[n0:] if e.get("event") == "final"), {})
+            ctx_ev = next((e for e in b.helper_events[n0:] if e.get("event") == "context"), {})
+            summary["helper_finals"].append({"final_t": fin.get("t"), "finalize_s": fin.get("finalize_s"),
+                                             "rss_bytes": fin.get("rss_bytes"), "context_s": ctx_ev.get("seconds")})
     finally:
         b.close()
         _vmssh(vm, "sh", "-c", "touch /tmp/speech-rss.stop")
@@ -343,7 +376,9 @@ def cmd_run(args) -> int:
     stamp = time.strftime("%Y%m%d-%H%M%S")
     label = args.label or f"{args.backend}-{stamp}"
     rows: list[dict] = []
-    extra: dict = {"manifest": str(args.manifest), "realtime": not args.no_realtime}
+    extra: dict = {"manifest": str(args.manifest), "realtime": not args.no_realtime,
+                   "context_set": str(args.context_set) if args.context_set else None,
+                   "load_avg_start": os.getloadavg()}
     load_s = peak = None
     if args.backend in ("parakeet", "whisper"):
         with tempfile.TemporaryDirectory() as tmp:
@@ -374,10 +409,13 @@ def cmd_run(args) -> int:
         if not args.apple_vm:
             raise SystemExit("apple runs only in the macOS test VM here: pass --apple-vm (never on the host desktop)")
         vm = _vm()
-        apple_prepare_vm(vm, clips)
+        apple_prepare_vm(vm, clips, skip_build=args.apple_skip_build)
         extra["status"] = apple_status(vm)
-        run = apple_run if args.no_realtime else apple_stream_run
-        extra["apple_path"] = "batch transcribe" if args.no_realtime else "live stream (stdin over ssh)"
+        batch = args.no_realtime or args.apple_batch
+        run = apple_run if batch else apple_stream_run
+        extra["apple_path"] = "batch transcribe" if batch else "live stream (stdin over ssh)"
+        extra["apple_prepare"] = args.apple_prepare
+        extra["apple_retention"] = args.apple_retention
         cold_lat, cold_start, cold_prepare = [], [], []
         for k in range(args.cold_runs):
             c = clips[(k * 7) % len(clips)]
@@ -389,9 +427,12 @@ def cmd_run(args) -> int:
         extra["cold_helper_start_s"] = cold_start
         extra["cold_prepare_s"] = cold_prepare
         res, summ = run(vm, clips, args, kill_service=False)
+        helper = summ.get("helper_finals") or []
         for i, (c, u) in enumerate(res):
             row = score_clip(c, u)
             row["cold"] = i == 0
+            if i < len(helper):
+                row["helper"] = helper[i]
             rows.append(row)
         extra["helper_start_s"] = summ.get("helper_start_s")
         prep = [p for p in (summ.get("prepare_s") or []) if p is not None]
@@ -411,6 +452,11 @@ def cmd_run(args) -> int:
         extra["host"] = "macOS test VM"
     else:
         raise SystemExit(f"unknown backend {args.backend}")
+    extra["load_avg_end"] = os.getloadavg()
+    if args.context_set:
+        ctx_set = load_context_set(args.context_set)
+        for r in rows:
+            r["context"] = context_for(ctx_set, r["id"])
     summary = summarize(args.backend, rows, load_s=load_s, peak_rss=peak, extra=extra)
     out_file = args.out_dir / f"{label}.jsonl"
     with out_file.open("w", encoding="utf-8") as f:
@@ -508,6 +554,110 @@ def cmd_stop_ack(args) -> int:
     return 0
 
 
+def _read_rows(p) -> tuple[dict, list[dict]]:
+    lines = Path(p).read_text(encoding="utf-8").splitlines()
+    return json.loads(lines[0]), [json.loads(l) for l in lines[1:] if l.strip()]
+
+
+def cmd_resolve(args) -> int:
+    """Post-recognition name repair on stored transcripts: critical words before/after, wrong resolutions.
+
+    Candidates for each clip are its context strings (the row's ``context``, else ``--context-set``).
+    A resolution is wrong when the name it substitutes is not what was said (not in the reference),
+    or when it turns a correct critical word into a wrong one.
+    """
+    from grounder_planner.speech.resolve import resolve_entities
+    from grounder_planner.speech.scoring import critical_hits, normalize
+
+    ctx_set = load_context_set(args.context_set)
+    commands = load_commands(args.commands)
+    out = []
+    for p in args.results:
+        head, rows = _read_rows(p)
+        tot = before = after = 0
+        resolved = ambiguous = wrong = fixed_words = broken_words = 0
+        details = []
+        for r in rows:
+            cmd = commands[r["id"]]
+            crit = list(cmd.critical)
+            cands = r.get("context") or context_for(ctx_set, r["id"])
+            res = resolve_entities(r["hyp"], cands)
+            h0, h1 = critical_hits(crit, r["hyp"]), critical_hits(crit, res.text)
+            tot += len(crit); before += sum(h0); after += sum(h1)
+            fixed_words += sum(1 for a, b in zip(h0, h1) if not a and b)
+            broken_words += sum(1 for a, b in zip(h0, h1) if a and not b)
+            ref = normalize(cmd.text)
+            for m in res.matches:
+                if m.status == "ambiguous":
+                    ambiguous += 1
+                    details.append({"clip": r["clip"], "status": "ambiguous", "hyp": r["hyp"], "alternatives": m.alternatives})
+                elif m.status == "resolved":
+                    resolved += 1
+                    form = normalize(m.form)
+                    ok = any(ref[i:i + len(form)] == form for i in range(len(ref) - len(form) + 1))
+                    bad = not ok or any(a and not b for a, b in zip(h0, h1))
+                    wrong += int(bad)
+                    details.append({"clip": r["clip"], "status": "wrong" if bad else "resolved", "hyp": r["hyp"], "text": res.text,
+                                    "candidate": m.candidate, "score": m.score})
+        res_row = {"file": Path(p).name, "backend": head.get("backend"), "context_set": head.get("context_set"),
+                   "critical_total": tot, "critical_before": before, "critical_after": after,
+                   "misses_before": tot - before, "misses_after": tot - after, "fixed_words": fixed_words,
+                   "broken_words": broken_words, "resolutions": resolved, "wrong_resolutions": wrong, "ambiguous": ambiguous,
+                   "details": details}
+        out.append(res_row)
+        print(f"{Path(p).name}: critical {before}/{tot} -> {after}/{tot} ({100 * before / tot:.1f}% -> {100 * after / tot:.1f}%), "
+              f"fixed {fixed_words}, broken {broken_words}, resolutions {resolved} (wrong {wrong}), ambiguous {ambiguous}")
+        for d in details:
+            print("   ", json.dumps(d))
+    if args.out:
+        args.out.write_text("".join(json.dumps(o) + "\n" for o in out), encoding="utf-8")
+    return 0
+
+
+def cmd_stops(args) -> int:
+    """Replay stored partials through the spoken-stop hold for each setting (no audio is re-run).
+
+    Release (push-to-talk end) is the clip end, ``end_audio_t``. Delay from intent is fire time minus
+    the first partial that read as a stop: 0 for the immediate default.
+    """
+    from grounder_planner.speech.base import simulate_spoken_stop
+
+    holds = [float(h) / 1000 for h in args.hold_ms.split(",")]
+    res = []
+    for p in args.results:
+        head, rows = _read_rows(p)
+        for hold in holds:
+            caught, false, delays, from_intent, reasons = 0, [], [], [], {}
+            n_stop = sum(1 for r in rows if r["is_stop"])
+            for r in rows:
+                evs = [TranscriptEvent(**e) for e in r["events"]]
+                release = r.get("end_audio_t")
+                if release is None:  # older rows: audio end relative to the first chunk
+                    release = r.get("audio_s")
+                got = simulate_spoken_stop(evs, release, hold)
+                if got is None:
+                    continue
+                fire_t, first_t, why = got
+                if r["is_stop"]:
+                    caught += 1
+                    delays.append(fire_t - r["speech_end_s"])
+                    from_intent.append(fire_t - first_t)
+                    reasons[why] = reasons.get(why, 0) + 1
+                else:
+                    false.append(r["clip"])
+            row = {"file": Path(p).name, "backend": head.get("backend"), "hold_ms": round(hold * 1000), "stop_clips": n_stop,
+                   "caught": caught, "false_stops": len(false), "false_clips": false,
+                   "delay_from_speech_end_p50_s": percentile(delays, 50), "delay_from_speech_end_p95_s": percentile(delays, 95),
+                   "added_from_intent_p50_ms": 1000 * (percentile(from_intent, 50) or 0),
+                   "added_from_intent_p95_ms": 1000 * (percentile(from_intent, 95) or 0),
+                   "added_from_intent_max_ms": 1000 * max(from_intent or [0]), "fired_by": reasons}
+            res.append(row)
+            print(json.dumps(row))
+    if args.out:
+        args.out.write_text("".join(json.dumps(o) + "\n" for o in res), encoding="utf-8")
+    return 0
+
+
 def _fmt(v, unit="", scale=1.0, digits=2):
     if v is None:
         return "—"
@@ -552,12 +702,18 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--commands", type=Path, default=HERE / "commands.jsonl")
         p.add_argument("--limit", type=int, default=0)
         p.add_argument("--no-realtime", action="store_true", help="feed audio as fast as possible (latencies are then meaningless)")
+        p.add_argument("--context-set", type=Path, default=None,
+                       help="speech/context.json: pass each command's names plus distractors as context")
         if name == "run":
             p.add_argument("--out-dir", type=Path, default=DEFAULT_OUT)
             p.add_argument("--label", default="")
             p.add_argument("--cold-runs", type=int, default=3)
             p.add_argument("--apple-vm", action="store_true")
             p.add_argument("--apple-module", default="auto", choices=["auto", "speech", "dictation", "sf"])
+            p.add_argument("--apple-prepare", default="after-final", choices=["after-final", "at-begin"])
+            p.add_argument("--apple-retention", default="default", choices=["default", "whileInUse", "lingering", "processLifetime"])
+            p.add_argument("--apple-skip-build", action="store_true", help="reuse the speechcli build and clips already in the VM")
+            p.add_argument("--apple-batch", action="store_true", help="batch `transcribe --realtime` path instead of the live stream")
         else:
             p.add_argument("--out", type=Path, required=True)
             p.add_argument("--clips", default="")
@@ -569,10 +725,20 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("rescore")
     p.add_argument("results", nargs="+")
     p.add_argument("--commands", type=Path, default=HERE / "commands.jsonl")
+    p = sub.add_parser("resolve")
+    p.add_argument("results", nargs="+")
+    p.add_argument("--context-set", type=Path, default=HERE / "context.json")
+    p.add_argument("--commands", type=Path, default=HERE / "commands.jsonl")
+    p.add_argument("--out", type=Path)
+    p = sub.add_parser("stops")
+    p.add_argument("results", nargs="+")
+    p.add_argument("--hold-ms", default="0,150,300")
+    p.add_argument("--out", type=Path)
     p = sub.add_parser("table")
     p.add_argument("results", nargs="+")
     args = ap.parse_args(argv)
-    return {"run": cmd_run, "worker": cmd_worker, "stop-ack": cmd_stop_ack, "table": cmd_table, "rescore": cmd_rescore}[args.cmd](args)
+    return {"run": cmd_run, "worker": cmd_worker, "stop-ack": cmd_stop_ack, "table": cmd_table, "rescore": cmd_rescore,
+            "resolve": cmd_resolve, "stops": cmd_stops}[args.cmd](args)
 
 
 if __name__ == "__main__":
