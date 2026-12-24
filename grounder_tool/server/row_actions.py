@@ -155,21 +155,33 @@ def _page_controls(page: Page) -> list[Element]:
     ]
 
 
-def _bare_row_key_target(page: Page, key: str) -> tuple[Collection, Row]:
+def _bare_row_key_target(page: Page, key: str, state: SurfaceState | None = None, collection_name: str = "") -> tuple[Collection, Row]:
     """Resolve a bare displayed row key (row-253) to its row. Keys are unique within one
-    collection; across collections the match must be unique or the shorthand is honestly ambiguous."""
+    collection; across collections the match must be unique or the shorthand is honestly ambiguous.
+    An explicit collection= narrows the search, as the ambiguity error tells the caller to do."""
     matches = [
         (collection, row)
         for collection in page.collections
         for row in collection.rows
         if row.key == key
     ]
+    if len(matches) > 1 and collection_name:
+        try:
+            collection_id, _match = resolve_collection_name(page, collection_name, state)
+        except ServerError:
+            collection_id = None
+        scoped = [(collection, row) for collection, row in matches if collection.id == collection_id]
+        if len(scoped) == 1:
+            matches = scoped
     if len(matches) == 1:
         return matches[0]
     if not matches:
         raise ServerError("unknown_row", f"no visible row has key {key!r}; capture a fresh snapshot or use find first", {"dispatched": False})
     names = sorted({collection.label or collection.id for collection, _row in matches})
-    raise ServerError("ambiguous_row", f"row key {key!r} matches rows in multiple collections: {', '.join(names)}; pass collection= to disambiguate", {"dispatched": False})
+    raise ServerError("ambiguous_row", f"row key {key!r} matches rows in multiple collections: {', '.join(names)}; pass collection= to disambiguate", {
+        "dispatched": False,
+        "collections": [collection.id for collection, _row in matches],
+    })
 
 
 # Ops that name sibling tools rather than actions. Agents write {"op": "find"} / {"op": "snapshot"}
@@ -208,7 +220,7 @@ def resolve_row_scoped_action(action: dict[str, Any], page: Page, state: Surface
     row: Row | None = None
     collection: Collection | None = None
     if bare_key:
-        collection, row = _bare_row_key_target(page, bare_key)
+        collection, row = _bare_row_key_target(page, bare_key, state, collection_name)
         controls = _row_controls(page, row)
         row_number = collection.rows.index(row) + 1
         scope_detail = f"row {bare_key!r} of {collection.label or collection.id!r}"
