@@ -79,3 +79,10 @@ async def test_error_envelope_does_not_reset_state(fake_server_cmd, tmp_path):
     result, _, events = await run(fake_server_cmd, turns, tmp_path)
     # The second snapshot is in the same state as the first, so it is a repeat, not a new dispatch.
     assert result.repeats == 1 and [e["type"] for e in events].count("call") == 3
+
+
+async def test_progress_between_repeats_resets_the_stall_count(fake_server_cmd, tmp_path):
+    turns = [("snapshot", {}), ("snapshot", {}), ("act", {"actions": [{"op": "click", "ref": "web-1:r1:n1"}]}),
+             ("snapshot", {}), ("snapshot", {}), ("done", {"result": {"answered": "x"}})]
+    result, _, _ = await run(fake_server_cmd, turns, tmp_path)
+    assert result.outcome == "done" and result.repeats == 2

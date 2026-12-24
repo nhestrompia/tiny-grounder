@@ -1,7 +1,8 @@
 """The plain-MCP planner loop: the model picks tool calls, the server's receipts go back verbatim.
 
 Text only. Caps on turns and wall time, repeat detection (same call in the same state: return the previous
-evidence without dispatching and ask for a different action; on the next stall, stop), and a JSONL trace.
+evidence without dispatching and ask for a different action; on a second stall without a state change in between,
+stop), and a JSONL trace.
 """
 from __future__ import annotations
 
@@ -217,7 +218,10 @@ class PlannerSession:
                 no_call_streak = 0
                 stop = False
                 for call in turn.tool_calls:
+                    before = self.state
                     status = await self._dispatch(call, result, started)
+                    if status == "ok" and self.state != before:
+                        stalls = 0  # progress: a later repeat is a fresh stall, not the second one
                     if status == "done":
                         result.outcome = "done"
                         stop = True
