@@ -169,7 +169,10 @@ class AppleSpeechInput(SpeechInput):
                 te = TranscriptEvent(kind, ev.get("text", ""), t, bool(ev.get("stable", kind == "final")))
                 utt.events.append(te)
                 if cb is not None:
-                    cb(te)  # straight from the reader thread: no waiting for the utterance to end
+                    try:
+                        cb(te)  # straight from the reader thread: no waiting for the utterance to end
+                    except Exception as exc:  # a failing callback must not kill the reader and hang ptt_end
+                        utt.error = utt.error or f"on_event failed: {type(exc).__name__}: {exc}"
                 if kind == "final":
                     self._done.set()
             elif kind == "error":
@@ -190,7 +193,8 @@ class AppleSpeechInput(SpeechInput):
         if self._open:
             raise RuntimeError("ptt_start called while the previous utterance is still open; call ptt_end first")
         self.load()
-        self._ready.wait(self.ready_timeout)  # the helper prewarms the next recognizer after each final
+        if not self._ready.wait(self.ready_timeout):  # the helper prewarms the next recognizer after each final
+            raise HelperError(f"speechcli stream not ready for a new utterance after {self.ready_timeout} s")
         uid = uuid.uuid4().hex[:12]
         with self._lock:
             self._cur_id = uid

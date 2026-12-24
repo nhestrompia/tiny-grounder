@@ -253,3 +253,29 @@ def test_say_output_is_cancellable(tmp_path):
     assert h2.wait(10.0)
     samples, rate = read_wav(tmp_path / "reply.wav")
     assert rate == 16000 and len(samples) > 1600
+
+
+def test_apple_live_stream_survives_a_failing_event_callback(tmp_path):
+    import sys
+
+    from grounder_planner.speech.backends.apple import AppleSpeechInput
+
+    helper = tmp_path / "fake_speechcli.py"
+    helper.write_text(FAKE_HELPER)
+    b = AppleSpeechInput([sys.executable, str(helper)], final_timeout=5)
+
+    def broken(_ev):
+        raise ValueError("boom")
+
+    try:
+        b.ptt_start(broken)
+        b.push_audio([0.0] * 1600)
+        started = time.perf_counter()
+        u = b.ptt_end()
+        assert time.perf_counter() - started < 4, "a failing callback must not hang ptt_end until the timeout"
+        assert u.final is not None and "on_event failed: ValueError: boom" in u.error
+        b.ptt_start()  # the reader thread is still alive for the next utterance
+        b.push_audio([0.1] * 800)
+        assert b.ptt_end().text == "wait, stop. 800"
+    finally:
+        b.close()
