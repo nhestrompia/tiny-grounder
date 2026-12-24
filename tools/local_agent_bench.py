@@ -33,6 +33,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from demo.browser import blind_answer_schema
+from tools.scripted_agent import ScriptedChat, is_scripted
 
 REPO = Path(__file__).resolve().parent.parent
 FIXTURES = REPO / "tests" / "fixtures"
@@ -91,6 +92,12 @@ class BenchTask:
     site: str = ""
     family: str = ""
     tags: tuple[str, ...] = ()
+    # Evidence checks, applied on top of the answer check (fixture tasks only):
+    # pages the fixture server must have served, a form submission it must have received, and whether
+    # the final answer must appear verbatim in some tool receipt before done.
+    required_paths: tuple[str, ...] = ()
+    required_submission: tuple[tuple[str, str], ...] = ()
+    answer_observed: bool = False
 
 
 @dataclass(frozen=True)
@@ -149,6 +156,8 @@ def fixture_tasks(base_url: str) -> list[BenchTask]:
             AnswerCheck("exact", "FORM-8842"),
             allow_actions=True,
             tags=("form",),
+            required_submission=(("email", "ada@example.com"), ("name", "Ada Lovelace"), ("shipping", "express")),
+            answer_observed=True,
         ),
         BenchTask(
             "fixture-reviews-lowest-author",
@@ -157,6 +166,7 @@ def fixture_tasks(base_url: str) -> list[BenchTask]:
             "Answer with only the author's exact name.",
             AnswerCheck("exact", "B. Kim"),
             tags=("reviews",),
+            answer_observed=True,
         ),
         BenchTask(
             "fixture-table-grand-total",
@@ -165,6 +175,7 @@ def fixture_tasks(base_url: str) -> list[BenchTask]:
             "with only the grand total in dollars, for example $123.00.",
             AnswerCheck("regex", r"\$?1,?008(?:\.00)?"),
             tags=("multi-page-table",),
+            required_paths=("/collection_noid_table_page2.html", "/collection_noid_table_page3.html"),
         ),
         BenchTask(
             "fixture-products-final-80",
@@ -173,12 +184,15 @@ def fixture_tasks(base_url: str) -> list[BenchTask]:
             "Answer with only the exact product name.",
             AnswerCheck("exact", "Iota Headset"),
             tags=("multi-page-products",),
+            required_paths=("/collection_multipage_page3.html",),
+            answer_observed=True,
         ),
     ]
 
 
 class QuietFixtureHandler(SimpleHTTPRequestHandler):
     submissions: list[dict[str, str]] = []
+    requests: list[str] = []
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, directory=str(FIXTURES), **kwargs)
@@ -190,6 +204,7 @@ class QuietFixtureHandler(SimpleHTTPRequestHandler):
         from urllib.parse import parse_qs, urlparse
 
         parsed = urlparse(self.path)
+        self.requests.append(parsed.path)
         if parsed.path != "/agent-form-submit":
             return super().do_GET()
         query = {key: values[0] for key, values in parse_qs(parsed.query).items()}
@@ -212,7 +227,7 @@ class QuietFixtureHandler(SimpleHTTPRequestHandler):
 
 @contextmanager
 def serve_fixtures() -> Iterable[str]:
-    QuietFixtureHandler.submissions = []
+    reset_fixture_log()
     server = ThreadingHTTPServer(("127.0.0.1", 0), QuietFixtureHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -222,6 +237,35 @@ def serve_fixtures() -> Iterable[str]:
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def reset_fixture_log() -> None:
+    QuietFixtureHandler.submissions.clear()
+    QuietFixtureHandler.requests.clear()
+
+
+def has_evidence_checks(task: BenchTask) -> bool:
+    return bool(task.required_paths or task.required_submission or task.answer_observed)
+
+
+def evidence_issues(task: BenchTask, answer: str, receipts: Iterable[str]) -> list[str]:
+    """Independent support checks for a fixture answer, separate from whether the answer matches.
+
+    Reads the fixture server's own request and submission log, so a correct-looking answer that the
+    agent never gathered evidence for is reported rather than credited.
+    """
+    issues = []
+    served = set(QuietFixtureHandler.requests)
+    for path in task.required_paths:
+        if path not in served:
+            issues.append(f"page_not_served:{path}")
+    if task.required_submission and dict(task.required_submission) not in QuietFixtureHandler.submissions:
+        issues.append("required_submission_missing")
+    if task.answer_observed:
+        wanted = norm_text(answer)
+        if not wanted or not any(wanted in norm_text(text) for text in receipts):
+            issues.append("answer_not_in_receipts")
+    return issues
 
 
 class OllamaError(RuntimeError):
@@ -694,6 +738,13 @@ async def run_agent(
         outcome = capped_outcome(metrics, started, options, outcome)
     if outcome in {"no_done", "wrong_answer"}:
         outcome = capped_outcome(metrics, started, options, outcome)
+    if metrics["done_called"] and has_evidence_checks(task):
+        receipts = [m["content"] for m in messages if m.get("role") == "tool" and m.get("name") != "done"]
+        issues = evidence_issues(task, metrics["final_answer"], receipts)
+        metrics["answer_correct"] = answer_matches(task.check, metrics["final_answer"])
+        metrics["evidence_issues"] = issues
+        if outcome == "correct" and issues:
+            outcome = "unsupported"
     result = finish_metrics(metrics, started, outcome, metrics["final_answer"])
     transcript.write("end", **{k: result[k] for k in ("outcome", "success", "final_answer", "wall_seconds")})
     return result
@@ -814,6 +865,8 @@ async def run_one(
     logs_dir = out_dir / "logs"
     transcript = Transcript(logs_dir / f"{ctx.run_id}.transcript.jsonl")
     started = time.monotonic()
+    if has_evidence_checks(task):
+        reset_fixture_log()
     try:
         async with arm_session(ctx.arm, task, logs_dir, ctx.run_id, options.grounder_profile) as session:
             listed = await session.list_tools()
@@ -1010,8 +1063,15 @@ async def run_benchmark(args: argparse.Namespace) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     options = AgentOptions(args.max_turns, args.max_wall_seconds, args.request_timeout, args.temperature, think=args.think, grounder_profile=args.grounder_profile,
                            grounder_rules=Path(args.grounder_rules).read_text(encoding="utf-8") if args.grounder_rules else "")
-    ollama = OllamaChat(args.ollama_url)
-    await asyncio.to_thread(warm_models, ollama, args.models)
+    scripted = [m for m in args.models if is_scripted(m)]
+    if scripted and (args.webarena_dev or len(scripted) != len(args.models)):
+        raise ValueError("scripted models run alone, on the fixture tasks only")
+    if scripted:
+        ollama = ScriptedChat(lambda content: fixture_task_id_for(content, tasks_by_goal))
+    else:
+        ollama = OllamaChat(args.ollama_url)
+        await asyncio.to_thread(warm_models, ollama, args.models)
+    tasks_by_goal: dict[str, str] = {}
     rows: list[dict[str, Any]] = []
     done = completed_results(out_dir)
     if args.webarena_dev:
@@ -1024,12 +1084,20 @@ async def run_benchmark(args: argparse.Namespace) -> Path:
     else:
         with serve_fixtures() as base:
             tasks = select_tasks(args, fixture_tasks(base))
+            tasks_by_goal.update({task.goal: task.id for task in tasks})
             for model, arm, task, repeat in iter_jobs(args, tasks):
                 ctx = RunContext(model, arm, repeat, f"{slug(model)}__{arm}__{task.id}__{repeat}")
                 rows.append(done.get(ctx.run_id) or await run_one(task, ctx, ollama, options, out_dir))
     (out_dir / "summary.md").write_text(summary_markdown(rows, out_dir), encoding="utf-8")
     (out_dir / "config.json").write_text(json.dumps(vars(args), indent=2, default=str) + "\n", encoding="utf-8")
     return out_dir
+
+
+def fixture_task_id_for(user_message: str, tasks_by_goal: dict[str, str]) -> str:
+    for goal, task_id in tasks_by_goal.items():
+        if user_message.endswith(f"Task: {goal}"):
+            return task_id
+    raise ValueError("scripted model got a task it has no policy for")
 
 
 def select_tasks(args: argparse.Namespace, tasks: list[BenchTask]) -> list[BenchTask]:

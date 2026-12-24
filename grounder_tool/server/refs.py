@@ -721,6 +721,14 @@ def validate_ref(
         # Batch steps must never rebind to a lookalike: exactly one identity match at the original node id,
         # with stable row membership when the control belongs to a collection row.
         matches = identity_candidates(state.page, stale)
+        if len(matches) > 1 and stale.role in VALUE_VISIBLE_ROLES and stale.text:
+            # Editable identity ignores visible text because an edit can rewrite it, which makes two
+            # same-context fields (Email address, Full name) match each other. An unchanged exact label
+            # that singles out one of them is stronger evidence, so a form batch can continue past its
+            # first edit; if the label does not narrow to one, the step still fails closed.
+            exact = [element for element in matches if element.text == stale.text]
+            if len(exact) == 1:
+                matches = exact
         if len(matches) != 1 and isinstance(adapter, DesktopAdapter) and state.page is not None:
             # Native sibling/context text often includes the very display value that the previous click
             # changed (Calculator is the clearest case). The same traversal node with the same role,
