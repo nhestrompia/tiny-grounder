@@ -395,34 +395,53 @@ def cmd_rescore(args) -> int:
 
 
 def cmd_stop_ack(args) -> int:
-    """Key event -> acknowledgement latency while a "generation" thread holds the CPU and a lock."""
-    gen_lock = threading.Lock()
+    """Stop-event -> acknowledgement latency while a pure-Python "generation" thread spins.
+
+    The event is written to a pipe by the main thread; a listener thread (the key handler or the
+    speech thread) blocks on the pipe and calls the controller. So the measurement includes the
+    wake-up and the GIL hand-off from the busy generation thread, not just a function call.
+    """
+    if args.switch_interval:
+        sys.setswitchinterval(args.switch_interval)
     stop_spin = threading.Event()
 
     def generation():
-        with gen_lock:  # a planner step that never yields the lock
-            while not stop_spin.is_set():
-                sum(i * i for i in range(2000))
+        while not stop_spin.is_set():  # a planner step that never sleeps or releases the GIL voluntarily
+            sum(i * i for i in range(2000))
 
-    lat_key, lat_speech = [], []
-    th = threading.Thread(target=generation, daemon=True)
-    th.start()
-    for i in range(args.trials):
-        ctl = StopController(on_ack=lambda src: None)
-        t = time.perf_counter()
-        if i % 2:
-            ctl.key_event(t)
-            lat_key.append(ctl.event.ack_latency_s)
-        else:
-            ctl.observe_partial("wait, stop", t=t)
-            lat_speech.append(ctl.event.ack_latency_s)
+    gens = [threading.Thread(target=generation, daemon=True) for _ in range(args.busy_threads)]
+    for g in gens:
+        g.start()
+    results: dict[str, list[float]] = {"key": [], "speech": []}
+    for source in ("key", "speech"):
+        for _ in range(args.trials):
+            r, w = os.pipe()
+            ctl = StopController(on_ack=lambda src: None)
+            sent = [0.0]
+
+            def listener():
+                os.read(r, 1)
+                if source == "key":
+                    ctl.key_event(sent[0])  # trigger time = when the OS delivered the event
+                else:
+                    ctl.observe_partial("wait, stop", t=sent[0])
+
+            th = threading.Thread(target=listener)
+            th.start()
+            time.sleep(0.001)
+            sent[0] = time.perf_counter()
+            os.write(w, b"x")
+            th.join()
+            os.close(r); os.close(w)
+            results[source].append(ctl.event.ack_t - sent[0])
     stop_spin.set()
-    th.join()
-    res = {"kind": "stop_ack", "trials": args.trials,
-           "key_ack_p50_ms": 1000 * statistics.median(lat_key), "key_ack_p95_ms": 1000 * percentile(lat_key, 95),
-           "key_ack_max_ms": 1000 * max(lat_key),
-           "speech_ack_p50_ms": 1000 * statistics.median(lat_speech), "speech_ack_p95_ms": 1000 * percentile(lat_speech, 95),
-           "speech_ack_max_ms": 1000 * max(lat_speech)}
+    for g in gens:
+        g.join()
+    res = {"kind": "stop_ack", "trials": args.trials, "busy_threads": args.busy_threads,
+           "switch_interval_s": sys.getswitchinterval()}
+    for k, v in results.items():
+        res.update({f"{k}_ack_p50_ms": 1000 * statistics.median(v), f"{k}_ack_p95_ms": 1000 * percentile(v, 95),
+                    f"{k}_ack_max_ms": 1000 * max(v)})
     print(json.dumps(res, indent=1))
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -484,7 +503,9 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--out", type=Path, required=True)
             p.add_argument("--clips", default="")
     p = sub.add_parser("stop-ack")
-    p.add_argument("--trials", type=int, default=2000)
+    p.add_argument("--trials", type=int, default=300)
+    p.add_argument("--busy-threads", type=int, default=1)
+    p.add_argument("--switch-interval", type=float, default=0.0, help="sys.setswitchinterval for the run (default: Python's 5 ms)")
     p.add_argument("--out", type=Path)
     p = sub.add_parser("rescore")
     p.add_argument("results", nargs="+")

@@ -5,7 +5,7 @@ Runtime choice, measured on the M5 host (see docs/planner-speech-report.md):
 * ``onnx-asr`` + onnxruntime, int8 weights, weight prepacking off: about 0.88 GB peak RSS for the
   whole worker process, 0.19 s to decode 3 s of audio. Chosen.
 * The same with prepacking on: about 1.03 GB, 0.13 s. Set ``PARAKEET_PREPACK=1`` to trade memory for speed.
-* sherpa-onnx with its int8 export: 1.6-1.8 GB peak RSS, because it keeps the model bytes resident
+* sherpa-onnx with its int8 export: 1.6-1.7 GiB peak RSS, because it keeps the model bytes resident
   beside the session. Rejected for the 4 GB budget.
 * parakeet-mlx: Mac only and bf16 weights (about 1.2 GB); not 8-bit and not portable to Windows.
 

@@ -199,6 +199,11 @@ class StopController:
     Either one sets ``stopped`` (which the dispatcher checks before every action), runs the
     acknowledgement callback in the calling thread, then the cancel listeners (cancel generation,
     cancel speech output). It fires once until ``reset()``.
+
+    In CPython the listener thread still needs the GIL. Native inference (llama.cpp, onnxruntime)
+    releases it, but busy pure-Python threads can delay the ack by several 5 ms switch intervals;
+    ``bench.py stop-ack`` measured a 131 ms worst case with three of them, and 36 ms after
+    ``sys.setswitchinterval(0.001)``. The interactive entry point should set that interval.
     """
 
     def __init__(self, on_ack: Callable[[str], None] | None = None, *, clock: Clock = time.perf_counter):

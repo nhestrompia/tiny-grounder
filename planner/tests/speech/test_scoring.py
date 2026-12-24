@@ -31,6 +31,7 @@ def test_edit_distance():
     ("Attach invoice 4471.pdf", "Attach invoice4471.pdf"),
     ("budget 2027 draft.xlsx", "budget2027draft.xlsx"),
     ("November 14th 2026", "November 14, 2026"),
+    ("Find the cancelled invoice", "Find the canceled invoice"),
 ])
 def test_normalize_equivalences(a, b):
     assert normalize(a) == normalize(b)

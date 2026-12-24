@@ -22,6 +22,9 @@ _ORD_WORDS = {
 }
 _ORD_TENS_PREFIX = {"twenty": 20, "thirty": 30}
 _ORD_SUFFIX = re.compile(r"^(\d+)(st|nd|rd|th)$")
+# US/UK spelling variants that mean the same word.
+_SPELLING = {"canceled": "cancelled", "canceling": "cancelling", "color": "colour", "favorite": "favourite",
+             "catalog": "catalogue", "organize": "organise", "organized": "organised"}
 _SPOKEN_SYMBOLS = {"%": " percent ", "&": " and ", "@": " at ", "+": " plus ", "#": " number "}
 
 
@@ -120,7 +123,7 @@ def normalize(text: str) -> list[str]:
         run = []
         if t:
             spelled.append(t)
-    tokens = _words_to_numbers(spelled)
+    tokens = _words_to_numbers([_SPELLING.get(t, t) for t in spelled])
     # Numbers read in pairs: "twenty twenty six" -> 2026, "forty four seventy one" -> 4471.
     # Only two-digit pairs merge, so "14, 2026" and "3 30" stay apart on both sides.
     merged: list[str] = []
