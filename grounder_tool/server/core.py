@@ -3710,7 +3710,9 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                         kwargs["budget"] = trailing_read["budget"]
                     read_envelope = self.snapshot(**kwargs)
                 elif read_op == "find":
-                    read_envelope = self.find(read_surface, str(trailing_read.get("text", trailing_read.get("query"))))
+                    # The same text grep the public find tool serves, so a trailing find returns the
+                    # rows and next_call an agent gets from find, not the semantic subgoal ranker.
+                    read_envelope = self.find_text(str(trailing_read.get("text", trailing_read.get("query"))), read_surface)
                 elif read_op == "ocr":
                     read_envelope = self.ocr(read_surface, trailing_read.get("ref"))
                 else:

@@ -194,7 +194,11 @@ def test_uia_batch_click_then_find_returns_find_data():
         out = core.act([{"op": "click", "ref": ref}, {"op": "find", "query": "Name"}])
         assert "error" not in out, out
         assert out["data"]["then"]["kind"] == "find"
-        assert out["data"]["then"]["data"]["results"]
+        then_data = out["data"]["then"]["data"]
+        # A trailing find serves the public find tool's text grep, not the semantic ranker.
+        assert then_data["query"] == "Name"
+        assert then_data["matches"]
+        assert "results" not in then_data
     finally:
         core.close()
 
