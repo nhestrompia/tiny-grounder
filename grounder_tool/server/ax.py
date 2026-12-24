@@ -1066,7 +1066,7 @@ class AXAdapter(DesktopAdapter):
                 return None
         return None
 
-    def ensure_row_visible(self, surface: str, label: str, index: int) -> bool:
+    def ensure_row_visible(self, surface: str, label: str, index: int, row_name: str = "") -> bool:
         """Scroll a collection until its 1-based row ``index`` has a realized element (bounded).
 
         AX only exports rows inside the visible scroll frame, so a sidebar row below the fold (System

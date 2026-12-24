@@ -4342,6 +4342,48 @@ def explorer_shell_rows(root_hwnd: int, *, realized_names: list[str] | None = No
     return None
 
 
+EXPLORER_SELECT_REVEAL = 1 | 4 | 8 | 16  # SVSI_SELECT | DESELECTOTHERS | ENSUREVISIBLE | FOCUSED
+
+
+def explorer_reveal_item(surface: str, name: str) -> bool:
+    """Select, focus and scroll one named item into the realized slice of a File Explorer window.
+
+    The shell rows of a large folder reach the agent from the filesystem, but UIA only realizes the
+    visible slice, so an offscreen row has a key and no clickable element. IShellFolderViewDual's
+    SelectItem with ENSUREVISIBLE is the supported way to bring it into view. Returns True when the
+    item was found and the call returned; the caller re-extracts and re-resolves.
+    """
+    try:
+        handle = int(str(surface).removeprefix("uia-"))
+    except Exception:
+        return False
+    if not name:
+        return False
+    try:
+        import pythoncom
+        import win32com.client
+    except Exception:
+        return False
+    try:
+        pythoncom.CoInitialize()
+        shell = win32com.client.Dispatch("Shell.Application")
+        for shell_window in shell.Windows():
+            try:
+                if int(shell_window.HWND) != handle:
+                    continue
+                document = shell_window.Document
+                item = document.Folder.ParseName(name)
+                if item is None:
+                    return False
+                document.SelectItem(item, EXPLORER_SELECT_REVEAL)
+                return True
+            except Exception:
+                continue
+    except Exception:
+        return False
+    return False
+
+
 def validate_live_node(node: dict[str, Any], element: Element) -> None:
     """Ensure the freshly resolved UIA node is the same control captured in the live reference."""
     control_type = str(node.get("control_type", "")).casefold()
@@ -5290,7 +5332,7 @@ class UIAutomationAdapter(DesktopAdapter):
         replacement = self._wait_for_replacement_surface(handle)
         return self._surface_id_for_handle(replacement) if replacement is not None else None
 
-    def ensure_row_visible(self, surface: str, label: str, index: int) -> bool:
+    def ensure_row_visible(self, surface: str, label: str, index: int, row_name: str = "") -> bool:
         """Scroll one direct-read listview row into the realized slice so UIA materializes a backing
         element for it. Virtualized SysListView32 rows exist in the direct-read data without any
         clickable UIA node until they enter the viewport; LVM_ENSUREVISIBLE forces exactly that.
@@ -5302,7 +5344,9 @@ class UIAutomationAdapter(DesktopAdapter):
         registry = getattr(self, "_direct_listviews", {}) or {}
         entries = list(registry.get(canonical) or registry.get(surface) or [])
         if not entries:
-            return False
+            # File Explorer's items view is DirectUI, not a listview: its shell rows come from the
+            # Shell Automation object, so reveal the named item through the same object.
+            return bool(row_name) and explorer_reveal_item(canonical, row_name)
         matched = [entry for entry in entries if label and entry.get("label") == label]
         try:
             from grounder.extract.win32_listview import ensure_listview_row_visible

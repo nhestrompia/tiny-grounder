@@ -63,8 +63,8 @@ def test_retry_helper_contract(monkeypatch):
         def __init__(self):
             self.calls = []
 
-        def ensure_row_visible(self, surface, label, index):
-            self.calls.append((surface, label, index))
+        def ensure_row_visible(self, surface, label, index, row_name=""):
+            self.calls.append((surface, label, index, row_name))
             return True
 
     adapter = FakeAdapter()
@@ -84,10 +84,33 @@ def test_retry_helper_contract(monkeypatch):
     import time
     monkeypatch.setattr(time, "sleep", lambda s: None)
     assert core._retry_row_resolution_offscreen(state, error) is True
-    assert adapter.calls == [("uia-1", "Services", 253)]
+    assert adapter.calls == [("uia-1", "Services", 253, "Service253")]
 
     # non-row errors never trigger a scroll
     adapter.calls.clear()
     other = ServerError("stale_revision", "nope", {})
     assert core._retry_row_resolution_offscreen(state, other) is False
     assert adapter.calls == []
+
+
+def test_uia_ensure_row_visible_reveals_explorer_items_without_listviews(monkeypatch):
+    """Explorer's DirectUI items view has no direct listview; the named item is revealed through the shell."""
+    from grounder_tool.server import uia
+
+    adapter = uia.UIAutomationAdapter.__new__(uia.UIAutomationAdapter)
+    adapter._direct_listviews = {}
+    monkeypatch.setattr(uia.UIAutomationAdapter, "canonical_surface", lambda self, surface: surface)
+    revealed = []
+    monkeypatch.setattr(uia, "explorer_reveal_item", lambda surface, name: revealed.append((surface, name)) or True)
+    assert adapter.ensure_row_visible("uia-77", "Items View", 400, row_name="cartographer-target.txt") is True
+    assert revealed == [("uia-77", "cartographer-target.txt")]
+    revealed.clear()
+    assert adapter.ensure_row_visible("uia-77", "Items View", 400) is False
+    assert revealed == []
+
+
+def test_explorer_reveal_item_rejects_bad_surface():
+    from grounder_tool.server import uia
+
+    assert uia.explorer_reveal_item("not-a-handle", "a.txt") is False
+    assert uia.explorer_reveal_item("uia-12", "") is False

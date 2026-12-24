@@ -3040,12 +3040,17 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
         collection_id = str(row_info.get("collection") or "")
         page = row_state.page
         label = ""
+        row_name = ""
+        index = int(match.group(1))
         if page is not None:
             collection = next((item for item in page.collections if item.id == collection_id), None)
             if collection is not None:
                 label = collection.label or ""
+                row = next((item for item in collection.rows if item.key == row_key), None)
+                if row is not None and row.cells:
+                    row_name = str(row.cells[0].text or "")
         try:
-            if not ensure(row_state.id, label, int(match.group(1))):
+            if not ensure(row_state.id, label, index, row_name=row_name):
                 return False
         except Exception:
             return False
