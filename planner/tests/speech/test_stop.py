@@ -95,10 +95,44 @@ def test_stop_does_not_wait_for_blocked_generation():
     assert generation_saw_stop.is_set()
 
 
-def test_failing_listener_does_not_block_others():
+def test_failing_listener_does_not_block_others_and_is_recorded():
     seen = []
-    ctl = StopController()
-    ctl.add_listener(lambda ev: 1 / 0)
+
+    def broken(ev):
+        raise ValueError("listener broke")
+
+    ctl = StopController(on_ack=lambda src: 1 / 0)
+    ctl.add_listener(broken)
     ctl.add_listener(seen.append)
-    ctl.key_event()
-    assert len(seen) == 1
+    assert ctl.key_event()
+    assert len(seen) == 1 and ctl.event.ack_t is not None
+    errors = {e.callback: e.error for e in ctl.listener_errors}
+    assert isinstance(errors[broken.__qualname__], ValueError) and isinstance(errors["on_ack"], ZeroDivisionError)
+    ctl.reset()
+    assert ctl.listener_errors == []
+
+
+def test_cancel_runs_before_a_slow_acknowledgement():
+    order = []
+    ctl = StopController(on_ack=lambda src: (time.sleep(0.2), order.append("ack")))
+    ctl.add_listener(lambda ev: order.append(("cancel", ev.ack_t)))
+    t = time.perf_counter()
+    ctl.key_event(t)
+    assert order[0] == ("cancel", None) and order[1] == "ack"  # cancel ran before the ack started
+    ev = ctl.event
+    assert ev.cancel_latency_s < 0.05  # the 200 ms earcon did not delay cancellation
+    assert ev.cancel_done_t <= ev.ack_t <= ev.ack_done_t and ev.ack_latency_s < 0.05
+    assert ev.ack_done_t - ev.ack_t >= 0.19
+
+
+def test_configure_realtime():
+    import sys
+
+    from grounder_planner.speech import configure_realtime
+
+    old = sys.getswitchinterval()
+    try:
+        configure_realtime()
+        assert sys.getswitchinterval() == pytest.approx(0.001)
+    finally:
+        sys.setswitchinterval(old)

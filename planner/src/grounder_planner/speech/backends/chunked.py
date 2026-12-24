@@ -48,6 +48,9 @@ class ChunkedSpeechInput(SpeechInput):
 
     # -- live push-to-talk -------------------------------------------------------------------
     def ptt_start(self, on_event: EventCallback | None = None) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            raise RuntimeError(f"{self.name}: ptt_start called while the previous utterance is still decoding; "
+                               "call ptt_end first")
         self.load()
         with self._cond:
             self._chunks, self._n, self._ended = [], 0, False

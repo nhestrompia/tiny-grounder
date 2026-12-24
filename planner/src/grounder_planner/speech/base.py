@@ -174,36 +174,57 @@ def is_stop_intent(text: str) -> bool:
     return False
 
 
-@dataclass(frozen=True)
+@dataclass
 class StopEvent:
+    """One stop. Listeners receive it before the acknowledgement runs, so ``ack_*`` are filled in later."""
+
     source: Literal["key", "speech"]
     trigger_t: float  # when the key event arrived or the stop intent was recognised
-    ack_t: float  # when the acknowledgement callback started
-    ack_done_t: float  # when it returned
     text: str = ""  # the partial transcript that carried the stop (speech only)
     spoken_t: float | None = None  # when the stop was spoken, if the caller knows (e.g. end of speech)
+    cancel_done_t: float | None = None  # when every cancel listener had returned
+    ack_t: float | None = None  # when the acknowledgement callback started
+    ack_done_t: float | None = None  # when it returned
 
     @property
-    def ack_latency_s(self) -> float:
-        return self.ack_t - self.trigger_t
+    def ack_latency_s(self) -> float | None:
+        return None if self.ack_t is None else self.ack_t - self.trigger_t
+
+    @property
+    def cancel_latency_s(self) -> float | None:
+        return None if self.cancel_done_t is None else self.cancel_done_t - self.trigger_t
 
     @property
     def recognition_delay_s(self) -> float | None:
         return None if self.spoken_t is None else self.trigger_t - self.spoken_t
 
 
+@dataclass(frozen=True)
+class ListenerError:
+    callback: str
+    error: BaseException
+
+
 class StopController:
     """Stop path that never waits on planner generation.
 
     ``key_event()`` is called from the key handler and ``observe_partial()`` from the speech thread.
-    Either one sets ``stopped`` (which the dispatcher checks before every action), runs the
-    acknowledgement callback in the calling thread, then the cancel listeners (cancel generation,
-    cancel speech output). It fires once until ``reset()``.
+    Either one, in the calling thread:
 
-    In CPython the listener thread still needs the GIL. Native inference (llama.cpp, onnxruntime)
+    1. sets ``stopped``, which the dispatcher checks before every action;
+    2. runs the cancel listeners (cancel generation, cancel spoken output);
+    3. runs the acknowledgement callback (an earcon or "Stopping.").
+
+    Cancellation comes before the acknowledgement, so a slow earcon or TTS call can never delay it.
+    ``ack_latency_s`` is still measured from the trigger to the start of the acknowledgement. A
+    listener or acknowledgement that raises does not stop the rest; its error is kept in
+    ``listener_errors``. The controller fires once until ``reset()``.
+
+    In CPython the calling thread still needs the GIL. Native inference (llama.cpp, onnxruntime)
     releases it, but busy pure-Python threads can delay the ack by several 5 ms switch intervals;
     ``bench.py stop-ack`` measured a 131 ms worst case with three of them, and 36 ms after
-    ``sys.setswitchinterval(0.001)``. The interactive entry point should set that interval.
+    ``configure_realtime()`` (``sys.setswitchinterval(0.001)``), which the interactive entry point
+    should call.
     """
 
     def __init__(self, on_ack: Callable[[str], None] | None = None, *, clock: Clock = time.perf_counter):
@@ -213,6 +234,7 @@ class StopController:
         self._lock = threading.Lock()
         self.stopped = threading.Event()
         self.event: StopEvent | None = None
+        self.listener_errors: list[ListenerError] = []
 
     def add_listener(self, fn: Callable[[StopEvent], None]) -> None:
         self._listeners.append(fn)
@@ -230,20 +252,25 @@ class StopController:
             if self.stopped.is_set():
                 return False
             self.stopped.set()  # first: no further dispatch, whatever the planner is doing
-        ack_t = self._clock()
-        if self._on_ack is not None:
-            self._on_ack(source)  # e.g. a short earcon or "Stopping."
-        ack_done = self._clock()
-        ev = StopEvent(source, trigger_t, ack_t, ack_done, text=text, spoken_t=spoken_t)
-        self.event = ev
+            ev = StopEvent(source, trigger_t, text=text, spoken_t=spoken_t)
+            self.event = ev
         for fn in list(self._listeners):
             try:
                 fn(ev)
-            except Exception:  # a broken listener must not block the others
-                pass
+            except Exception as exc:  # a broken listener must not block the others
+                self.listener_errors.append(ListenerError(getattr(fn, "__qualname__", repr(fn)), exc))
+        ev.cancel_done_t = self._clock()
+        ev.ack_t = self._clock()
+        if self._on_ack is not None:
+            try:
+                self._on_ack(source)
+            except Exception as exc:
+                self.listener_errors.append(ListenerError("on_ack", exc))
+        ev.ack_done_t = self._clock()
         return True
 
     def reset(self) -> None:
         with self._lock:
             self.stopped.clear()
             self.event = None
+            self.listener_errors = []

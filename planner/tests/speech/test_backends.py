@@ -81,6 +81,115 @@ def test_chunked_streaming_with_fake_decoder(tmp_path):
     assert all(a.t <= b.t for a, b in zip(u.events, u.events[1:]))
 
 
+def test_chunked_ptt_start_refuses_overlap():
+    np = pytest.importorskip("numpy")
+    import threading
+
+    from grounder_planner.speech.backends.chunked import ChunkedSpeechInput
+
+    gate = threading.Event()
+
+    class Slow(ChunkedSpeechInput):
+        name = "slow"
+        step_s = 0.05
+        min_partial_s = 0.01
+
+        def _load(self):
+            pass
+
+        def _decode(self, samples):
+            gate.wait(5)
+            return "x"
+
+    b = Slow()
+    b.ptt_start()
+    b.push_audio(np.zeros(1600, dtype=np.float32))
+    time.sleep(0.05)  # the decode thread is now blocked in _decode
+    with pytest.raises(RuntimeError, match="still decoding"):
+        b.ptt_start()
+    gate.set()
+    assert b.ptt_end().text == "x"
+    b.ptt_start()  # fine once the previous utterance has finished
+    gate.set()
+    b.ptt_end()
+
+
+FAKE_HELPER = r"""
+import json, struct, sys, time
+def emit(**kw):
+    sys.stdout.write(json.dumps(kw) + chr(10)); sys.stdout.flush()
+inp = sys.stdin.buffer
+emit(event="ready", prepare_s=0.01)
+cur, t0, n = None, 0.0, 0
+while True:
+    hdr = inp.read(5)
+    if len(hdr) < 5:
+        break
+    kind, length = hdr[:1], struct.unpack("<I", hdr[1:])[0]
+    payload = inp.read(length) if length else b""
+    if kind == b"B":
+        cur, t0, n = payload.decode(), time.monotonic(), 0
+        emit(event="start", file=cur, module="fake")
+    elif kind == b"A":
+        n += len(payload) // 2
+        if n >= 3200 and n - len(payload) // 2 < 3200:
+            emit(event="partial", file=cur, t=time.monotonic() - t0, text="wait stop", stable=False)
+    elif kind == b"E":
+        emit(event="end_audio", file=cur, t=time.monotonic() - t0)
+        time.sleep(0.3)
+        emit(event="final", file=cur, t=time.monotonic() - t0, text="wait, stop. %d" % n)
+        emit(event="ready", prepare_s=0.01)
+emit(event="summary", module="fake", peak_rss_bytes=1, utterances=1)
+"""
+
+
+def test_apple_live_stream_delivers_partials_before_ptt_end(tmp_path):
+    import sys
+    import threading
+
+    from grounder_planner.speech.backends.apple import AppleSpeechInput
+    from grounder_planner.speech.base import StopController
+
+    helper = tmp_path / "fake_speechcli.py"
+    helper.write_text(FAKE_HELPER)
+    # the fake ignores "stream --module auto" arguments
+    b = AppleSpeechInput([sys.executable, str(helper)])
+    ctl = StopController()
+    seen = []
+
+    def on_event(ev):
+        seen.append((ev.kind, time.perf_counter()))
+        ctl.observe_partial(ev.text, t=ev.t)
+
+    try:
+        b.ptt_start(on_event)
+        for _ in range(4):
+            b.push_audio([0.0] * 1600)  # 0.4 s of audio in 100 ms chunks
+            time.sleep(0.05)
+        deadline = time.time() + 2
+        while not ctl.stopped.is_set() and time.time() < deadline:
+            time.sleep(0.01)
+        assert ctl.stopped.is_set(), "the spoken stop must arrive while push-to-talk is still held"
+        t_end_call = time.perf_counter()
+        u = b.ptt_end()
+        t_end_return = time.perf_counter()
+        assert seen[0][0] == "partial" and seen[0][1] < t_end_call
+        assert t_end_return - t_end_call >= 0.25  # ptt_end waited for the delayed final
+        assert u.text == "wait, stop. 6400" and u.final_latency_s >= 0.25 and u.audio_s == pytest.approx(0.4)
+        assert ctl.event.source == "speech" and ctl.event.trigger_t < u.end_audio_t
+        # the helper is persistent: a second utterance reuses the same process
+        pid = b._proc.pid
+        b.ptt_start()
+        with pytest.raises(RuntimeError, match="still open"):
+            b.ptt_start()
+        b.push_audio([0.1] * 800)
+        u2 = b.ptt_end()
+        assert b._proc.pid == pid and u2.text == "wait, stop. 800" and b.helper_start_s is not None
+    finally:
+        b.close()
+    assert b.last_summary.get("event") == "summary"
+
+
 def test_parakeet_integration(command_wav):
     from grounder_planner.speech.backends import parakeet
 
@@ -112,9 +221,22 @@ def test_apple_integration_in_vm(command_wav):
     from grounder_planner.speech.backends.apple import AppleSpeechInput
 
     b = AppleSpeechInput([vmssh, "exec", "speech-bench/apple/.build/release/speechcli"], path_map=lambda p: "/tmp/tg-speech-test.wav")
-    u = b.transcribe_file(command_wav, realtime=True)
+    batch = b.transcribe_file(command_wav, realtime=False)  # helper reads the uploaded file
+    assert not batch.error and all(critical_hits(CRITICAL, batch.text)), batch.text
+    seen_before_end = []
+    try:
+        b.ptt_start(lambda ev: seen_before_end.append(ev))
+        samples, rate = read_wav(command_wav)
+        from grounder_planner.speech.audio import feed_realtime
+
+        feed_realtime(samples, rate, b.push_audio, start=b._t0)
+        n_partials_at_release = sum(1 for ev in seen_before_end if ev.kind == "partial")
+        u = b.ptt_end()
+    finally:
+        b.close()
     assert not u.error, u.error
     assert all(critical_hits(CRITICAL, u.text)), u.text
+    assert n_partials_at_release > 0, "partials must stream while audio is still being pushed"
     assert u.final_latency_s is not None and u.final_latency_s < 2.0
 
 
