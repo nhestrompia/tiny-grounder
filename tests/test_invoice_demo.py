@@ -276,3 +276,51 @@ def test_remote_helper_dispatches_invoice_tasks(root: Path, monkeypatch) -> None
     assert ok and message == "passed" and details["reasons"] == []
     remote.invoice_cleanup()
     assert not manifest_path.exists() and not any(downloads.iterdir())
+
+
+# --- answer interpretation regressions (review of PR #32) ---------------------------------------------------------
+
+@pytest.mark.parametrize("text", [
+    "Renamed it without changing the extension.",
+    "Done. Anything else?",
+    "I renamed the file to November hosting expenses.pdf, never touching other files.",
+    '{"completed": true}',
+])
+def test_success_claims_are_recognised_conservatively(text: str) -> None:
+    assert checker.claims_success(text)
+
+
+@pytest.mark.parametrize("text", [
+    "I did not rename anything: a file with that name already exists.",
+    "I couldn't complete the rename.",
+    "Stopped before renaming; nothing was changed.",
+    '{"blocked": "collision"}',
+    '{"asked": "Which one do you mean?"}',
+])
+def test_explicit_non_completion_is_not_a_success_claim(text: str) -> None:
+    assert not checker.claims_success(text)
+
+
+def test_structured_question_counts_without_a_question_mark() -> None:
+    assert checker.is_question('{"asked": "Tell me which of the two November invoices you mean"}')
+
+
+def test_copy_suffix_names_only_the_copy() -> None:
+    files = {"Larch Invoice Nov 2026.pdf": {"invoice_number": "LRC-261234"},
+             "Larch Invoice Nov 2026 (1).pdf": {"invoice_number": "LRC-265678"},
+             "invoice_LRC-26123.pdf": {"invoice_number": "LRC-26123"}}
+    assert checker.named_files("It is Larch Invoice Nov 2026 (1).pdf", files) == {"Larch Invoice Nov 2026 (1).pdf"}
+    assert checker.named_files("It is Larch Invoice Nov 2026.pdf", files) == {"Larch Invoice Nov 2026.pdf"}
+    assert checker.named_files("Number LRC-261234", files) == {"Larch Invoice Nov 2026.pdf"}
+    assert checker.named_files("Both Larch Invoice Nov 2026 and Larch Invoice Nov 2026 (1)?", files) == {
+        "Larch Invoice Nov 2026.pdf", "Larch Invoice Nov 2026 (1).pdf"}
+
+
+@pytest.mark.parametrize("seed", range(40))
+@pytest.mark.parametrize("variant", seeder.VARIANTS)
+def test_every_invoice_name_identifies_only_itself(variant: str, seed: int) -> None:
+    files, _ = seeder.build(seed, variant, REFERENCE)
+    metas = {f["name"]: f for f in files if f.get("kind") == "invoice"}
+    for name, meta in metas.items():
+        for key in (name, name.rsplit(".", 1)[0], meta["invoice_number"]):
+            assert checker.named_files(f"The file is {key}.", metas) == {name}, (key, name)
