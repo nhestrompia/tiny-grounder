@@ -115,6 +115,11 @@ def deploy(vm: VMConfig, sync_tiny_source: bool = True) -> None:
     put(vm, base / "tasks.json", f"{REMOTE_BENCH_DIR}/tasks.json")
     # remote.py resolves task ids across both files and restores the macOSWorld settings baseline on every prepare.
     put(vm, base / "macosworld.json", f"{REMOTE_BENCH_DIR}/macosworld.json")
+    # The first-demo invoice tasks and their seeder/checker package (demo/invoice -> bench-macapps/invoice).
+    put(vm, base / "invoice_demo.json", f"{REMOTE_BENCH_DIR}/invoice_demo.json")
+    run_vm(vm, ["mkdir", "-p", f"{REMOTE_BENCH_DIR}/invoice"], timeout=15)
+    for path in sorted((REPO / "demo" / "invoice").glob("*.py")):
+        put(vm, path, f"{REMOTE_BENCH_DIR}/invoice/{path.name}")
     if sync_tiny_source:
         proc = run_vm(vm, ["sh", "-c", f'cd "$HOME/{REMOTE_TG}" && tar -xf -'], input_bytes=source_tar_bytes(), timeout=60)
         if proc.returncode:
