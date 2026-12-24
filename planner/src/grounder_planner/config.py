@@ -1,0 +1,156 @@
+"""Pinned run configuration, loaded from TOML and written verbatim into every trace."""
+from __future__ import annotations
+
+import os
+import shlex
+import shutil
+import subprocess
+import tomllib
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+
+@dataclass(frozen=True)
+class ModelConfig:
+    repo: str = ""
+    revision: str = ""
+    file: str = ""
+    quant: str = ""
+    path: str = ""  # explicit GGUF path; else resolved from the Hugging Face cache
+
+    def resolved_path(self) -> Path:
+        if self.path:
+            return Path(os.path.expanduser(self.path))
+        hub = Path(os.environ.get("HF_HUB_CACHE") or Path(os.environ.get("HF_HOME", "~/.cache/huggingface")).expanduser() / "hub")
+        return hub.expanduser() / f"models--{self.repo.replace('/', '--')}" / "snapshots" / self.revision / self.file
+
+
+@dataclass(frozen=True)
+class RuntimeConfig:
+    provider: str = "llamacpp"
+    llama_cpp_build: str = ""
+    base_url: str = "http://127.0.0.1:8091"
+    port: int = 8091
+    ctx: int = 32768
+    gpu_layers: int = 99
+    chat_template: str = "embedded"  # the GGUF's own Jinja template, rendered by llama-server --jinja
+    extra_args: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class SamplingConfig:
+    temperature: float = 0.0
+    top_p: float = 1.0
+    top_k: int = 0
+    seed: int = 0
+    max_tokens: int = 1024
+
+
+@dataclass(frozen=True)
+class PlannerConfig:
+    thinking: bool = False
+    max_turns: int = 25
+    max_wall_seconds: float = 300.0
+    result_chars: int = 12000
+    include_server_instructions: bool = True
+
+
+@dataclass(frozen=True)
+class ServerConfig:
+    command: tuple[str, ...] = ()  # empty: the installed tiny-grounder executable
+    profile: str = "small"
+
+
+@dataclass(frozen=True)
+class RunConfig:
+    name: str = ""
+    model: ModelConfig = field(default_factory=ModelConfig)
+    runtime: RuntimeConfig = field(default_factory=RuntimeConfig)
+    sampling: SamplingConfig = field(default_factory=SamplingConfig)
+    planner: PlannerConfig = field(default_factory=PlannerConfig)
+    server: ServerConfig = field(default_factory=ServerConfig)
+    hardware: str = ""
+    tool_commit: str = ""
+    source: str = ""
+
+    def record(self) -> dict[str, Any]:
+        out = asdict(self)
+        out["model"]["resolved_path"] = str(self.model.resolved_path())
+        return out
+
+
+def _section(cls: type, data: dict[str, Any]) -> Any:
+    known = {f for f in cls.__dataclass_fields__}
+    unknown = set(data) - known
+    if unknown:
+        raise ValueError(f"unknown {cls.__name__} keys: {', '.join(sorted(unknown))}")
+    values = {k: tuple(v) if isinstance(v, list) else v for k, v in data.items()}
+    return cls(**values)
+
+
+def load_config(path: str | Path | None, overrides: dict[str, Any] | None = None) -> RunConfig:
+    data: dict[str, Any] = {}
+    if path:
+        data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    for dotted, value in (overrides or {}).items():
+        node = data
+        *parents, leaf = dotted.split(".")
+        for part in parents:
+            node = node.setdefault(part, {})
+        node[leaf] = value
+    cfg = RunConfig(
+        name=str(data.get("name", "")),
+        model=_section(ModelConfig, data.get("model", {})),
+        runtime=_section(RuntimeConfig, data.get("runtime", {})),
+        sampling=_section(SamplingConfig, data.get("sampling", {})),
+        planner=_section(PlannerConfig, data.get("planner", {})),
+        server=_section(ServerConfig, data.get("server", {})),
+        hardware=str(data.get("hardware", "")),
+        tool_commit=str(data.get("tool_commit", "")),
+        source=str(path or ""),
+    )
+    if cfg.tool_commit in ("", "auto"):
+        cfg = RunConfig(**{**cfg.__dict__, "tool_commit": git_commit(Path(path).resolve().parent if path else None)})
+    if cfg.hardware in ("", "auto"):
+        cfg = RunConfig(**{**cfg.__dict__, "hardware": hardware_string()})
+    return cfg
+
+
+def git_commit(cwd: str | Path | None = None) -> str:
+    try:
+        proc = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10, cwd=cwd)
+        dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], capture_output=True, text=True, timeout=10, cwd=cwd)
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
+    sha = proc.stdout.strip() or "unknown"
+    return sha + ("-dirty" if dirty.stdout.strip() else "")
+
+
+def hardware_string() -> str:
+    def sysctl(key: str) -> str:
+        try:
+            return subprocess.run(["sysctl", "-n", key], capture_output=True, text=True, timeout=5).stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+
+    chip = sysctl("machdep.cpu.brand_string")
+    mem = sysctl("hw.memsize")
+    try:
+        osv = subprocess.run(["sw_vers", "-productVersion"], capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        osv = ""
+    gb = f"{int(mem) // 2**30} GB" if mem.isdigit() else ""
+    return ", ".join(part for part in (chip, gb, f"macOS {osv}" if osv else "") if part) or "unknown"
+
+
+def server_command(cfg: RunConfig, extra: list[str] | None = None) -> list[str]:
+    """The tiny-grounder launch command: configured, else the installed executable with the configured profile."""
+    if cfg.server.command:
+        cmd = list(cfg.server.command)
+    else:
+        exe = os.environ.get("TINY_GROUNDER") or shutil.which("tiny-grounder")
+        if not exe:
+            raise FileNotFoundError("tiny-grounder executable not found; install it or set TINY_GROUNDER")
+        cmd = [*shlex.split(exe), "--profile", cfg.server.profile]
+    return cmd + list(extra or [])

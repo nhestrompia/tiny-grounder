@@ -1,0 +1,168 @@
+"""llama.cpp provider: llama-server's OpenAI-compatible /v1/chat/completions with tools.
+
+Chosen over /completion because llama-server renders the model's own chat template (``--jinja``) and parses
+tool calls for us, while ``cache_prompt`` still reuses the longest matching token prefix in the slot. The
+planner only ever appends messages, so the stable prefix (system prompt, tool schemas, goal) is reused on
+every step and only the new receipt is prefilled. One slot (``-np 1``) keeps that cache from being shared.
+"""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from .base import ProviderError, ProviderTurn, StepUsage, ToolCall
+
+
+@dataclass
+class LlamaCppProvider:
+    base_url: str = "http://127.0.0.1:8091"
+    temperature: float = 0.0
+    top_p: float = 1.0
+    top_k: int = 0
+    seed: int = 0
+    max_tokens: int = 1024
+    timeout: float = 180.0
+    extra: dict[str, Any] = field(default_factory=dict)
+    client: Any = None
+
+    def __post_init__(self) -> None:
+        self.base_url = self.base_url.rstrip("/")
+        if self.client is None:
+            self.client = httpx.Client(timeout=self.timeout)
+
+    def payload(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], thinking: bool) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "messages": messages,
+            "temperature": self.temperature,
+            "top_p": self.top_p,
+            "top_k": self.top_k,
+            "seed": self.seed,
+            "max_tokens": self.max_tokens,
+            "cache_prompt": True,
+            "stream": False,
+            "chat_template_kwargs": {"enable_thinking": bool(thinking)},
+        }
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = "auto"
+            body["parallel_tool_calls"] = False
+        body.update(self.extra)
+        return body
+
+    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], *, thinking: bool = False) -> ProviderTurn:
+        started = time.perf_counter()
+        try:
+            response = self.client.post(f"{self.base_url}/v1/chat/completions", json=self.payload(messages, tools, thinking))
+        except httpx.HTTPError as exc:
+            raise ProviderError(f"llama-server request failed: {type(exc).__name__}: {exc}") from exc
+        wall_ms = (time.perf_counter() - started) * 1000
+        if response.status_code != 200:
+            raise ProviderError(f"llama-server HTTP {response.status_code}: {response.text[:600]}")
+        try:
+            data = response.json()
+        except json.JSONDecodeError as exc:
+            raise ProviderError("llama-server returned non-JSON") from exc
+        return parse_response(data, wall_ms)
+
+    def describe(self) -> dict[str, Any]:
+        info: dict[str, Any] = {"provider": "llamacpp", "base_url": self.base_url}
+        try:
+            props = self.client.get(f"{self.base_url}/props", timeout=10).json()
+            info["build_info"] = props.get("build_info")
+            info["model_path"] = props.get("model_path")
+            gen = props.get("default_generation_settings") or {}
+            info["n_ctx"] = gen.get("n_ctx")
+            template = props.get("chat_template") or ""
+            info["chat_template_chars"] = len(template)
+            import hashlib
+
+            info["chat_template_sha256"] = hashlib.sha256(template.encode()).hexdigest() if template else ""
+        except Exception as exc:  # describing the server must never fail a run
+            info["describe_error"] = f"{type(exc).__name__}: {exc}"
+        return info
+
+
+def parse_tool_calls(raw_calls: list[Any]) -> list[ToolCall]:
+    calls = []
+    for raw in raw_calls or []:
+        fn = raw.get("function") if isinstance(raw, dict) else None
+        fn = fn if isinstance(fn, dict) else {}
+        name = str(fn.get("name") or "")
+        args: Any = fn.get("arguments", {})
+        invalid = "" if name else "missing tool name"
+        if isinstance(args, str):
+            try:
+                args = json.loads(args) if args.strip() else {}
+            except json.JSONDecodeError:
+                invalid, args = f"arguments are not JSON: {args[:200]}", {}
+        if args is None:
+            args = {}
+        if not isinstance(args, dict):
+            invalid, args = "arguments are not a JSON object", {}
+        calls.append(ToolCall(name, args, str(raw.get("id") or "") if isinstance(raw, dict) else "", invalid))
+    return calls
+
+
+def parse_response(data: dict[str, Any], wall_ms: float = 0.0) -> ProviderTurn:
+    choices = data.get("choices") or []
+    if not choices or not isinstance(choices[0].get("message"), dict):
+        raise ProviderError("llama-server response has no message")
+    message = choices[0]["message"]
+    timings = data.get("timings") or {}
+    usage = data.get("usage") or {}
+    cached = int(timings.get("cache_n") or (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+    prefill = int(timings.get("prompt_n") or 0)
+    step = StepUsage(
+        prompt_tokens=cached + prefill if timings else int(usage.get("prompt_tokens") or 0),
+        cached_tokens=cached,
+        prefill_tokens=prefill,
+        generated_tokens=int(timings.get("predicted_n") or usage.get("completion_tokens") or 0),
+        prefill_ms=round(float(timings.get("prompt_ms") or 0.0), 1),
+        decode_ms=round(float(timings.get("predicted_ms") or 0.0), 1),
+        wall_ms=round(wall_ms, 1),
+    )
+    return ProviderTurn(
+        content=str(message.get("content") or ""),
+        tool_calls=parse_tool_calls(message.get("tool_calls") or []),
+        usage=step,
+        reasoning=str(message.get("reasoning_content") or ""),
+        raw_message={k: v for k, v in message.items() if k in ("role", "content", "tool_calls")},
+    )
+
+
+def llama_server_argv(model_path: str | Path, *, port: int, ctx: int, host: str = "127.0.0.1",
+                      gpu_layers: int = 99, binary: str = "llama-server", extra: list[str] | None = None) -> list[str]:
+    exe = shutil.which(binary) or binary
+    return [exe, "-m", str(model_path), "--host", host, "--port", str(port), "-c", str(ctx), "-ngl", str(gpu_layers),
+            "-np", "1", "--jinja", "--no-webui", *(extra or [])]
+
+
+def llama_server_version(binary: str = "llama-server") -> str:
+    try:
+        proc = subprocess.run([shutil.which(binary) or binary, "--version"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    lines = [line for line in (proc.stdout + proc.stderr).splitlines() if line.startswith("version:")]
+    return lines[0].removeprefix("version:").strip() if lines else ""
+
+
+def wait_healthy(base_url: str, timeout: float = 180.0) -> None:
+    deadline = time.monotonic() + timeout
+    last = ""
+    while time.monotonic() < deadline:
+        try:
+            r = httpx.get(f"{base_url.rstrip('/')}/health", timeout=5)
+            if r.status_code == 200:
+                return
+            last = r.text[:200]
+        except httpx.HTTPError as exc:
+            last = str(exc)
+        time.sleep(0.5)
+    raise ProviderError(f"llama-server at {base_url} did not become healthy: {last}")

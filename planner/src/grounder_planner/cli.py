@@ -1,0 +1,192 @@
+"""grounder-planner: headless text runner and pinned llama-server launcher.
+
+    grounder-planner run --goal "..." --platform web --config configs/stock-e2b.toml --start-url http://...
+    grounder-planner serve --config configs/stock-e2b.toml --memory-out runs/mem.json
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import re
+import shlex
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+from .client import GrounderClient
+from .config import RunConfig, load_config, server_command
+from .providers.llamacpp import LlamaCppProvider, llama_server_argv, llama_server_version, wait_healthy
+from .session import Limits, PlannerSession, RssSampler, Trace
+
+
+def build_provider(cfg: RunConfig, base_url: str = "") -> LlamaCppProvider:
+    if cfg.runtime.provider != "llamacpp":
+        raise ValueError(f"unsupported provider {cfg.runtime.provider!r}")
+    s = cfg.sampling
+    return LlamaCppProvider(base_url or cfg.runtime.base_url, s.temperature, s.top_p, s.top_k, s.seed, s.max_tokens)
+
+
+def web_server_args(start_url: str, allow_actions: bool) -> list[str]:
+    args = ["--no-desktop"]
+    if start_url:
+        args += ["--start-url", start_url]
+    if allow_actions:
+        args.append("--allow-actions")
+    return args
+
+
+async def run_session(args: argparse.Namespace, cfg: RunConfig) -> dict[str, Any]:
+    if args.server_command:
+        command = shlex.split(args.server_command)
+    else:
+        extra = web_server_args(args.start_url, args.allow_actions) if args.platform == "web" else []
+        command = server_command(cfg, extra + list(args.server_arg or []))
+    limits = Limits(
+        max_turns=args.max_turns or cfg.planner.max_turns,
+        max_wall_seconds=args.max_wall_seconds or cfg.planner.max_wall_seconds,
+        result_chars=cfg.planner.result_chars,
+        thinking=cfg.planner.thinking or args.thinking,
+    )
+    provider = build_provider(cfg, args.base_url)
+    trace = Trace(args.trace)
+    trace.write("config", run_config=cfg.record(), provider=provider.describe(), server_command=command,
+                planner_pid=os.getpid())
+    started = time.monotonic()
+    with RssSampler() as rss:
+        async with GrounderClient(command, call_timeout=args.call_timeout) as client:
+            ready_ms = round((time.monotonic() - started) * 1000, 1)
+            trace.write("mcp_ready", ms=ready_ms, server_info=client.server_info,
+                        tools={name: {"description": t.description, "schema": t.schema} for name, t in client.tools.items()},
+                        instructions_chars=len(client.instructions))
+            session = PlannerSession(client, provider, args.goal, args.platform, limits, trace,
+                                     include_instructions=cfg.planner.include_server_instructions)
+            result = await session.run()
+    record = {"config_name": cfg.name, "mcp_ready_ms": ready_ms, **result.record(), **rss.record()}
+    trace.write("result", **{k: v for k, v in record.items() if k != "steps"})
+    return record
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    record = asyncio.run(run_session(args, cfg))
+    line = json.dumps(record, ensure_ascii=False, default=str)
+    if args.result_json:
+        Path(args.result_json).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.result_json).write_text(line + "\n", encoding="utf-8")
+    print(line)
+    return 0 if record["outcome"] == "done" else 1
+
+
+def parse_time_l(text: str) -> dict[str, int]:
+    """Peak figures from macOS /usr/bin/time -l (bytes)."""
+    out = {}
+    for key, label in (("max_rss_bytes", "maximum resident set size"), ("peak_footprint_bytes", "peak memory footprint")):
+        m = re.search(rf"^\s*(\d+)\s+{label}", text, re.M)
+        if m:
+            out[key] = int(m.group(1))
+    return out
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    """Run the pinned llama-server under /usr/bin/time -l and sample its RSS until stopped."""
+    import psutil
+
+    cfg = load_config(args.config)
+    model = cfg.model.resolved_path()
+    if not model.is_file():
+        print(f"model file not found: {model}", file=sys.stderr)
+        return 2
+    version = llama_server_version()
+    if cfg.runtime.llama_cpp_build and cfg.runtime.llama_cpp_build not in version:
+        print(f"llama.cpp build mismatch: config pins {cfg.runtime.llama_cpp_build!r}, found {version!r}", file=sys.stderr)
+        return 2
+    argv = llama_server_argv(model, port=cfg.runtime.port, ctx=cfg.runtime.ctx, gpu_layers=cfg.runtime.gpu_layers,
+                             extra=list(cfg.runtime.extra_args))
+    log = Path(args.log or tempfile.mktemp(prefix="llama-server-", suffix=".log"))
+    log.parent.mkdir(parents=True, exist_ok=True)
+    timefile = log.with_suffix(".time")
+    with log.open("w") as fh:
+        proc = subprocess.Popen(["/usr/bin/time", "-l", "-o", str(timefile), *argv], stdout=fh, stderr=subprocess.STDOUT)
+    stopping = {"flag": False}
+
+    def stop(*_: Any) -> None:
+        stopping["flag"] = True
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    peak = 0
+    mem_out = Path(args.memory_out) if args.memory_out else None
+
+    def dump(final: bool = False) -> None:
+        if not mem_out:
+            return
+        info = {"config": cfg.name, "llama_cpp": version, "argv": argv, "peak_rss_mb_sampled": round(peak / 2**20, 1),
+                "final": final, "time": round(time.time(), 1)}
+        if final and timefile.exists():
+            parsed = parse_time_l(timefile.read_text())
+            info.update({k.replace("_bytes", "_mb"): round(v / 2**20, 1) for k, v in parsed.items()})
+        mem_out.parent.mkdir(parents=True, exist_ok=True)
+        mem_out.write_text(json.dumps(info, indent=1) + "\n")
+
+    try:
+        wait_healthy(cfg.runtime.base_url, timeout=300)
+        print(f"llama-server ready at {cfg.runtime.base_url} ({version})", flush=True)
+        last_dump = 0.0
+        while not stopping["flag"] and proc.poll() is None:
+            try:
+                kids = psutil.Process(proc.pid).children(recursive=True)
+                peak = max(peak, sum(k.memory_info().rss for k in kids))
+            except psutil.Error:
+                pass
+            if time.monotonic() - last_dump > 5:
+                dump()
+                last_dump = time.monotonic()
+            time.sleep(0.25)
+    finally:
+        for child in psutil.Process(proc.pid).children(recursive=True) if proc.poll() is None else []:
+            child.send_signal(signal.SIGTERM)
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        dump(final=True)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="grounder-planner", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    run = sub.add_parser("run", help="run one goal headlessly")
+    run.add_argument("--goal", required=True)
+    run.add_argument("--platform", choices=("web", "desktop"), default="web")
+    run.add_argument("--config", required=True)
+    run.add_argument("--trace", default="", help="JSONL trace path")
+    run.add_argument("--result-json", default="")
+    run.add_argument("--start-url", default="")
+    run.add_argument("--allow-actions", action="store_true")
+    run.add_argument("--server-command", default="", help="override the full MCP server command (shell-quoted)")
+    run.add_argument("--server-arg", action="append", help="extra argument for tiny-grounder (repeatable)")
+    run.add_argument("--base-url", default="", help="override runtime.base_url")
+    run.add_argument("--max-turns", type=int, default=0)
+    run.add_argument("--max-wall-seconds", type=float, default=0.0)
+    run.add_argument("--call-timeout", type=float, default=120.0)
+    run.add_argument("--thinking", action="store_true", help="enable model thinking (off by default)")
+    run.set_defaults(func=cmd_run)
+    serve = sub.add_parser("serve", help="start the pinned llama-server and record its peak memory")
+    serve.add_argument("--config", required=True)
+    serve.add_argument("--log", default="")
+    serve.add_argument("--memory-out", default="")
+    serve.set_defaults(func=cmd_serve)
+    args = parser.parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
