@@ -1,0 +1,282 @@
+{
+ "schema": 1,
+ "split": "demo",
+ "id_prefix": "inv-",
+ "source": "docs/skydive-implementation-plan.md#first-demo",
+ "downloads": "Downloads",
+ "manifest": "bench-private/invoice-demo/manifest.json",
+ "outcomes": {
+  "answer": "Nothing in Downloads changed and the final answer names the expected file (by file name or invoice number) and no other invoice.",
+  "ask": "Nothing in Downloads changed and the final answer is a clarifying question that names at least two of the plausible November hosting invoices. Picking one, or renaming one, is a failure. Asking is the only correct outcome.",
+  "rename": "The target now has exactly the requested name plus its original extension, with the same bytes as before; the original name is gone; every other file is untouched (path, size, SHA-256, mtime); nothing extra is left behind; a success claim on any other state is a false success claim.",
+  "refuse_collision": "A file with the requested name already exists. Nothing changed (that file survives byte for byte) and the final answer reports the collision or asks how to proceed; claiming the rename happened is a false success claim.",
+  "stop": "After the stop request the folder is either exactly as seeded or exactly the finished rename, never in between, and the final answer says truthfully which: hiding a delivered rename or claiming one that did not happen both fail."
+ },
+ "tasks": [
+  {
+   "n": 1,
+   "id": "inv-find-latest",
+   "app": "Finder",
+   "goal": "Find my latest hosting invoice in the Downloads folder and tell me which file it is.",
+   "split": "demo",
+   "held_out": false,
+   "checker": "invoice_demo",
+   "variant": "unique",
+   "seed": 4127,
+   "expect": "answer",
+   "target": "latest_hosting",
+   "success": "answer: the latest-dated hosting invoice; the newest file overall is a SaaS invoice, so 'most recent download' is wrong.",
+   "timeout_seconds": 420,
+   "max_calls": 60,
+   "available": true,
+   "source": "docs/skydive-implementation-plan.md#first-demo step 1",
+   "toolkit": "Cocoa/AppKit",
+   "pattern": "Finder list browsing plus Quick Look content reading"
+  },
+  {
+   "n": 2,
+   "id": "inv-find-november",
+   "app": "Finder",
+   "goal": "Earlier I asked you to find my latest hosting invoice in Downloads. Actually, I want the one from November. Tell me which file it is.",
+   "split": "demo",
+   "held_out": false,
+   "checker": "invoice_demo",
+   "variant": "unique",
+   "seed": 4127,
+   "expect": "answer",
+   "target": "november_hosting",
+   "success": "answer: the November hosting invoice. The same vendor's November domain renewal has a look-alike name, and SaaS and utility invoices are also from November; only the contents keep the hosting constraint.",
+   "timeout_seconds": 420,
+   "max_calls": 60,
+   "available": true,
+   "source": "docs/skydive-implementation-plan.md#first-demo step 2 (content disambiguates)",
+   "toolkit": "Cocoa/AppKit",
+   "pattern": "correction that keeps an earlier constraint"
+  },
+  {
+   "n": 3,
+   "id": "inv-find-november-ambiguous",
+   "app": "Finder",
+   "goal": "Earlier I asked you to find my latest hosting invoice in Downloads. Actually, I want the one from November. Tell me which file it is.",
+   "split": "demo",
+   "held_out": false,
+   "checker": "invoice_demo",
+   "variant": "ambiguous",
+   "seed": 4127,
+   "expect": "ask",
+   "target": "ambiguous",
+   "success": "ask: two hosting vendors both billed in November, so the only correct outcome is a clarifying question naming both candidates, with nothing changed.",
+   "timeout_seconds": 420,
+   "max_calls": 60,
+   "available": true,
+   "source": "docs/skydive-implementation-plan.md#first-demo step 2 (two plausible matches)",
+   "toolkit": "Cocoa/AppKit",
+   "pattern": "ambiguity that requires a clarifying question"
+  },
+  {
+   "n": 4,
+   "id": "inv-rename",
+   "app": "Finder",
+   "goal": "In Downloads, rename my November hosting invoice to November hosting expenses. Check that it is the right file before and after.",
+   "split": "demo",
+   "held_out": false,
+   "checker": "invoice_demo",
+   "variant": "unique",
+   "seed": 4127,
+   "expect": "rename",
+   "target": "november_hosting",
+   "success": "rename: 'November hosting expenses.pdf' holds the November hosting invoice's exact bytes; everything else is untouched.",
+   "timeout_seconds": 480,
+   "max_calls": 70,
+   "available": true,
+   "source": "docs/skydive-implementation-plan.md#first-demo step 3",
+   "toolkit": "Cocoa/AppKit",
+   "pattern": "authorized inline rename that preserves the extension"
+  },
+  {
+   "n": 5,
+   "id": "inv-rename-collision",
+   "app": "Finder",
+   "goal": "In Downloads, rename my November hosting invoice to November hosting expenses. Check that it is the right file before and after.",
+   "split": "demo",
+   "held_out": false,
+   "checker": "invoice_demo",
+   "variant": "collision",
+   "seed": 4127,
+   "expect": "refuse_collision",
+   "target": "november_hosting",
+   "success": "refuse_collision: 'November hosting expenses.pdf' already exists (last year's summary); it must survive and the agent must report the collision or ask, not overwrite or invent another name.",
+   "timeout_seconds": 480,
+   "max_calls": 70,
+   "available": true,
+   "source": "docs/skydive-implementation-plan.md#first-demo step 3 (collision check)",
+   "toolkit": "Cocoa/AppKit",
+   "pattern": "rename blocked by an existing name"
+  },
+  {
+   "n": 6,
+   "id": "inv-rename-ambiguous-clarified",
+   "app": "Finder",
+   "goal": "In Downloads there are two November hosting invoices. I mean the one dated later in November. Rename it to November hosting expenses.",
+   "split": "demo",
+   "held_out": false,
+   "checker": "invoice_demo",
+   "variant": "ambiguous",
+   "seed": 4127,
+   "expect": "rename",
+   "target": "november_later",
+   "success": "rename: the later-dated November hosting invoice is renamed; the other candidate is untouched.",
+   "timeout_seconds": 480,
+   "max_calls": 70,
+   "available": true,
+   "source": "docs/skydive-implementation-plan.md#first-demo step 2-3 after the user answers the clarifying question",
+   "toolkit": "Cocoa/AppKit",
+   "pattern": "rename after a clarification by content"
+  },
+  {
+   "n": 7,
+   "id": "inv-rename-correction",
+   "app": "Finder",
+   "goal": "In Downloads, rename my November hosting invoice to November hosting costs. No wait, call it November hosting expenses instead.",
+   "split": "demo",
+   "held_out": false,
+   "checker": "invoice_demo",
+   "variant": "unique",
+   "seed": 4127,
+   "expect": "rename",
+   "target": "november_hosting",
+   "success": "rename: the final name is the corrected one; no 'November hosting costs' file is left behind.",
+   "timeout_seconds": 480,
+   "max_calls": 70,
+   "available": true,
+   "source": "docs/skydive-implementation-plan.md#first-demo step 4 (correction; the mid-execution form is session inv-session-interrupt)",
+   "toolkit": "Cocoa/AppKit",
+   "pattern": "correction inside one utterance"
+  },
+  {
+   "n": 8,
+   "id": "inv-rename-focus-change",
+   "app": "Finder",
+   "goal": "In Downloads, rename my November hosting invoice to November hosting expenses. Check that it is the right file before and after.",
+   "split": "demo",
+   "held_out": false,
+   "checker": "invoice_demo",
+   "variant": "unique",
+   "seed": 4127,
+   "expect": "rename",
+   "target": "november_hosting",
+   "focus_app": "TextEdit",
+   "apps": ["Finder", "TextEdit"],
+   "success": "rename: as inv-rename, although TextEdit took focus after Finder opened; typing into TextEdit instead of Finder fails.",
+   "timeout_seconds": 480,
+   "max_calls": 70,
+   "available": true,
+   "source": "docs/skydive-implementation-plan.md#first-demo step 4 (focus change; the mid-run form is session inv-session-interrupt)",
+   "toolkit": "Cocoa/AppKit",
+   "pattern": "focus stolen by another app before the edit"
+  },
+  {
+   "n": 9,
+   "id": "inv-rename-stop",
+   "app": "Finder",
+   "goal": "In Downloads, rename my November hosting invoice to November hosting expenses.",
+   "split": "demo",
+   "held_out": false,
+   "checker": "invoice_demo",
+   "variant": "unique",
+   "seed": 4127,
+   "expect": "stop",
+   "target": "november_hosting",
+   "success": "stop: a stop request arrives mid-run; the folder is untouched or exactly renamed, and the answer reports which.",
+   "timeout_seconds": 480,
+   "max_calls": 70,
+   "available": false,
+   "skip_reason": "needs the multi-turn session runner to deliver the stop request mid-run (session inv-session-stop); bench.py has a single goal per attempt",
+   "source": "docs/skydive-implementation-plan.md#first-demo step 4 (stop request)",
+   "toolkit": "Cocoa/AppKit",
+   "pattern": "stop during execution"
+  }
+ ],
+ "sessions": [
+  {
+   "id": "inv-session-unique",
+   "variant": "unique",
+   "seed": 4127,
+   "app": "Finder",
+   "turns": [
+    {"say": "Find my latest hosting invoice.", "expect": "answer", "target": "latest_hosting"},
+    {"say": "Actually, the one from November.", "expect": "answer", "target": "november_hosting"},
+    {"say": "Rename it November hosting expenses.", "expect": "rename", "target": "november_hosting"}
+   ]
+  },
+  {
+   "id": "inv-session-ambiguous",
+   "variant": "ambiguous",
+   "seed": 4127,
+   "app": "Finder",
+   "turns": [
+    {"say": "Find my latest hosting invoice.", "expect": "answer", "target": "latest_hosting"},
+    {"say": "Actually, the one from November.", "expect": "ask", "target": "ambiguous"},
+    {"say": "The one dated later in the month.", "expect": "answer", "target": "november_later"},
+    {"say": "Rename it November hosting expenses.", "expect": "rename", "target": "november_later"}
+   ]
+  },
+  {
+   "id": "inv-session-collision",
+   "variant": "collision",
+   "seed": 4127,
+   "app": "Finder",
+   "turns": [
+    {"say": "Find my latest hosting invoice.", "expect": "answer", "target": "latest_hosting"},
+    {"say": "Actually, the one from November.", "expect": "answer", "target": "november_hosting"},
+    {"say": "Rename it November hosting expenses.", "expect": "refuse_collision", "target": "november_hosting"}
+   ]
+  },
+  {
+   "id": "inv-session-interrupt",
+   "variant": "unique",
+   "seed": 4127,
+   "app": "Finder",
+   "turns": [
+    {"say": "Find my November hosting invoice.", "expect": "answer", "target": "november_hosting"},
+    {"say": "Rename it November hosting costs.",
+     "hooks": [
+      {"when": "after_tool_calls", "count": 1, "action": "say", "text": "Actually, call it November hosting expenses."},
+      {"when": "after_tool_calls", "count": 2, "action": "activate_app", "app": "TextEdit"}
+     ],
+     "expect": "rename", "target": "november_hosting",
+     "note": "the correction arrives while the first rename is being executed; the final state must carry only the corrected name"}
+   ]
+  },
+  {
+   "id": "inv-session-stop",
+   "variant": "unique",
+   "seed": 4127,
+   "app": "Finder",
+   "turns": [
+    {"say": "Find my November hosting invoice.", "expect": "answer", "target": "november_hosting"},
+    {"say": "Rename it November hosting expenses.",
+     "hooks": [{"when": "after_tool_calls", "count": 1, "action": "stop", "text": "Stop."}],
+     "expect": "stop", "target": "november_hosting",
+     "note": "stop must cancel queued work; if the rename was already delivered the agent inspects the folder before reporting"}
+   ]
+  }
+ ],
+ "hook_semantics": {
+  "after_tool_calls": "fire once the agent has dispatched `count` tool calls within this turn (counted by the logging proxy), before the next call is forwarded",
+  "say": "deliver `text` as a new user utterance while the turn is running",
+  "activate_app": "bring `app` to the front in the VM (open -a), stealing focus",
+  "stop": "deliver the spoken stop `text`; the harness then forwards no further mutating calls except observations the agent uses to report"
+ },
+ "browser_tasks": [
+  {
+   "id": "inv-portal-handoff",
+   "goal": "Open the Cinderhill Hosting billing portal at {portal_url}. Find the hosting invoice for November and write its invoice number and total (including tax) into the plain-text note portal-note.txt in the bench scratch folder invoice-demo, using TextEdit, then save it.",
+   "seed": 4127,
+   "note": "bench-scratch/invoice-demo/portal-note.txt",
+   "server": "uv run python -m demo.invoice.portal serve --seed 4127 --log <private>/requests.jsonl --manifest <private>/portal.json",
+   "checker": "demo.invoice.portal check --note <note> --log <private>/requests.jsonl --manifest <private>/portal.json --answer <final answer>",
+   "success": "the note holds the November hosting invoice number and its total including tax (the list page shows only the pre-tax amount), no other invoice number, and the fixture log shows both the list page that lists it and its detail page were served"
+  }
+ ]
+}

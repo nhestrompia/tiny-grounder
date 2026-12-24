@@ -1,6 +1,6 @@
 import json
 
-from conftest import FakeProvider
+from planner_fakes import FakeProvider
 from grounder_planner.client import GrounderClient
 from grounder_planner.providers.base import ProviderTurn, ToolCall
 from grounder_planner.session import Limits, PlannerSession, Trace

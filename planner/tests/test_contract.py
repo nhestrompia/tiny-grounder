@@ -1,7 +1,7 @@
 """Contract tests: the real tiny-grounder over stdio, against the Step 0 fixture server."""
 import pytest
 
-from conftest import tiny_grounder_executable
+from planner_fakes import tiny_grounder_executable
 from grounder_planner.client import GrounderClient, PartialCoverageError, StaleRefError
 
 pytestmark = pytest.mark.contract

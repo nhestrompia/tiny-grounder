@@ -174,7 +174,7 @@ All three were found through small models. None of them affects Haiku's result.
 
 ## Tests
 
-- `cd planner && uv run pytest`: 23 passed (unit tests and 4 contract tests against the real tiny-grounder).
+- `cd planner && uv run pytest`: 93 passed, 5 skipped after merging the speech branch. This branch's 23 tests (unit tests and 4 contract tests against the real tiny-grounder) all pass. The 5 skips are speech tests that need the `speech` extra.
 - Root `uv run pytest -q --deselect tests/test_desktop_live.py`: 2,803 passed, 78 skipped, 0 failed (7 min 25 s). No failures on this branch, so none needed checking against origin/main.
 
 ## Next

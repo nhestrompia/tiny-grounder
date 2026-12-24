@@ -10,6 +10,19 @@ dependencies = [
     "psutil>=5.9",
 ]
 
+[project.optional-dependencies]
+speech = [
+    "numpy>=1.26",
+    # Parakeet TDT 0.6B int8 (ONNX) on the CPU; see docs/planner-speech-report.md for the runtime choice.
+    "onnx-asr[hub]>=0.13",
+    "onnxruntime>=1.20",
+    "psutil>=5.9",
+]
+# Accuracy reference only: Whisper large-v3-turbo is outside the 4 GB memory budget.
+speech-reference = [
+    "mlx-whisper>=0.4; sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
+
 [project.scripts]
 grounder-planner = "grounder_planner.cli:main"
 
