@@ -228,7 +228,7 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
         if agent.kind == "planner":
             # Same proxy command, prompt, budget and timeout as the claude agent; the planner runs on the host.
             trace = (logs / f"{launch_id}.planner.jsonl").resolve()
-            result_json = (logs / f"{launch_id}.planner-result.json").resolve()
+            result_json = (logs / f"{launch_id}.planner-result.jsonl").resolve()
             server_env = mcp_config(argv, vm)["mcpServers"]["ui"]["env"]
             cmd = planner_agent.planner_command(agent.name, prompt, "desktop", [sys.executable, *argv], trace, result_json,
                                                 task.max_calls, max(30, timeout - 15))

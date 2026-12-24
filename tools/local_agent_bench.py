@@ -868,7 +868,7 @@ async def run_planner_one(task: BenchTask, ctx: RunContext, options: AgentOption
     if has_evidence_checks(task):
         reset_fixture_log()
     trace = logs_dir / f"{ctx.run_id}.planner.jsonl"
-    result_json = logs_dir / f"{ctx.run_id}.planner-result.json"
+    result_json = logs_dir / f"{ctx.run_id}.planner-result.jsonl"
     for stale in (trace, result_json):
         stale.unlink(missing_ok=True)
     params = grounder_params(task, logs_dir, ctx.run_id, options.grounder_profile)

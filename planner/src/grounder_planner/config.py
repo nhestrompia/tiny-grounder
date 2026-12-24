@@ -111,7 +111,7 @@ def load_config(path: str | Path | None, overrides: dict[str, Any] | None = None
         source=str(path or ""),
     )
     if cfg.tool_commit in ("", "auto"):
-        cfg = RunConfig(**{**cfg.__dict__, "tool_commit": git_commit()})
+        cfg = RunConfig(**{**cfg.__dict__, "tool_commit": git_commit(Path(path).resolve().parent if path else None)})
     if cfg.hardware in ("", "auto"):
         cfg = RunConfig(**{**cfg.__dict__, "hardware": hardware_string()})
     return cfg
