@@ -136,3 +136,91 @@ def test_configure_realtime():
         assert sys.getswitchinterval() == pytest.approx(0.001)
     finally:
         sys.setswitchinterval(old)
+
+
+# -- spoken-stop hold ---------------------------------------------------------------------------
+
+from grounder_planner.speech.base import StopHold, TranscriptEvent, simulate_spoken_stop  # noqa: E402
+
+
+def test_trailing_the_is_not_a_stop():
+    assert not is_stop_intent("Stop the")
+    assert is_stop_intent("stop it") and is_stop_intent("stop that") and is_stop_intent("stop all")
+
+
+def test_hold_zero_fires_on_first_stop_partial():
+    h = StopHold(0.0)
+    assert h.on_text("Stop.", 1.0) == "fire" and h.first_t == 1.0
+
+
+def test_hold_drops_when_partial_grows_into_a_command():
+    h = StopHold(0.3)
+    assert h.on_text("Stop.", 1.0) == "hold"
+    assert h.on_text("Stop the timer", 1.2) == "" and not h.pending
+
+
+def test_hold_fires_on_repeat_final_and_release():
+    h = StopHold(0.3)
+    assert h.on_text("Stop.", 1.0) == "hold" and h.on_text("Stop, stop", 1.1) == "fire"
+    h = StopHold(0.3)
+    assert h.on_text("Cancel", 1.0, final=True) == "fire"
+    h = StopHold(0.3)
+    h.on_text("Stop.", 1.0)
+    assert h.on_release() == "fire" and StopHold(0.3).on_release() == ""
+
+
+def _evs(*pairs):
+    return [TranscriptEvent("final" if k == "F" else "partial", text, t) for t, k, text in pairs]
+
+
+def test_simulate_catches_stop_the_timer_with_a_long_enough_hold():
+    evs = _evs((1.148, "P", "Stop"), (1.35, "P", "Stop the"), (1.671, "P", "Stop the timer"), (2.64, "F", "Stop the timer at 10 minutes"))
+    assert simulate_spoken_stop(evs, 2.7, 0.0) == (1.148, 1.148, "partial")  # the false stop we have today
+    t, first, why = simulate_spoken_stop(evs, 2.7, 0.15)
+    assert why == "timeout" and t == pytest.approx(1.298)  # 150 ms is too short for Apple's partial spacing
+    assert simulate_spoken_stop(evs, 2.7, 0.3) is None  # "Stop the" arrives within 300 ms and drops it
+
+
+def test_simulate_release_and_timeout():
+    evs = _evs((0.9, "P", "Stop."), (1.3, "P", "Stop."), (1.4, "F", "Stop."))
+    assert simulate_spoken_stop(evs, 1.0, 0.3) == (1.0, 0.9, "release")  # released before the hold ran out
+    assert simulate_spoken_stop(evs, 2.0, 0.3)[2] == "timeout"
+    assert simulate_spoken_stop(evs, 2.0, 0.5) == (1.3, 0.9, "repeat")
+    assert simulate_spoken_stop(_evs((0.5, "P", "Open mail")), 1.0, 0.3) is None
+
+
+def test_controller_hold_fires_from_timer_and_keeps_trigger_time():
+    acks = []
+    ctl = StopController(on_ack=acks.append, speech_hold_s=0.05)
+    t0 = time.perf_counter()
+    assert not ctl.observe_partial("Stop.", t=t0)
+    assert not ctl.stopped.is_set()
+    assert ctl.stopped.wait(1.0)
+    ev = ctl.event
+    assert ev.fired_by == "timeout" and ev.trigger_t == t0 and ev.held_s >= 0.04 and acks == ["speech"]
+    assert ev.ack_latency_s >= 0.04  # the hold counts against the acknowledgement target
+
+
+def test_controller_hold_dropped_by_command_and_fired_by_release():
+    ctl = StopController(speech_hold_s=0.2)
+    ctl.observe_partial("Stop.")
+    ctl.observe_partial("Stop the timer at 10")
+    time.sleep(0.3)
+    assert not ctl.stopped.is_set()  # it was a command, not a stop
+    ctl.observe_partial("stop")
+    assert ctl.ptt_released() and ctl.event.fired_by == "release" and ctl.event.held_s < 0.2
+    ctl.reset()
+    assert not ctl.ptt_released()  # nothing held
+
+
+def test_controller_hold_repeat_and_key_stay_immediate():
+    ctl = StopController(speech_hold_s=5.0)
+    ctl.observe_partial("Stop.", t=1.0)
+    assert ctl.observe_partial("Stop, stop", t=1.1) and ctl.event.fired_by == "repeat"
+    assert ctl.event.held_s == pytest.approx(0.1)
+    ctl.reset()
+    ctl.observe_partial("Stop.")
+    t = time.perf_counter()
+    assert ctl.key_event(t) and ctl.event.source == "key" and ctl.event.ack_latency_s < 0.1
+    time.sleep(0.01)
+    assert ctl._timer is None  # the pending hold was cancelled with the stop
