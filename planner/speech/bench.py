@@ -367,6 +367,33 @@ def _row_to_utt(r: dict) -> Utterance:
     return Utterance(events=[TranscriptEvent(**e) for e in r["events"]], audio_s=r["audio_s"], end_audio_t=r["end_audio_t"], error=r["error"])
 
 
+def cmd_rescore(args) -> int:
+    """Re-score stored transcripts with the current scorer (no audio is re-run)."""
+    for p in args.results:
+        lines = Path(p).read_text(encoding="utf-8").splitlines()
+        old = json.loads(lines[0])
+        rows = [json.loads(l) for l in lines[1:] if l.strip()]
+        commands = load_commands(args.commands)
+        for r in rows:
+            cmd = commands.get(r["id"])
+            crit = list(cmd.critical) if cmd else []
+            sc = CorpusScore()
+            d = sc.add(r["ref"], r["hyp"], crit)
+            r.update(wer=d["wer"], critical_hits=d["critical_hits"], all_critical=d["all_critical"],
+                     edits_ref_words=[sc.edits, sc.ref_words])
+            u = _row_to_utt({"events": r["events"], "audio_s": r["audio_s"], "end_audio_t": 0.0, "error": r["error"]})
+            st = stop_detection(u)
+            r["stop_detected"] = st is not None
+            r["stop_delay_from_speech_end_s"] = (st - r["speech_end_s"]) if st is not None else None
+        keep = {k: v for k, v in old.items() if k not in summarize(old["backend"], rows, load_s=None, peak_rss=None, extra={})
+                or k in ("load_s", "peak_rss_bytes")}
+        new = summarize(old["backend"], rows, load_s=old.get("load_s"), peak_rss=old.get("peak_rss_bytes"), extra=keep)
+        new["rescored"] = True
+        Path(p).write_text("".join(json.dumps(x) + "\n" for x in [new, *rows]), encoding="utf-8")
+        print(f"rescored {p}: critical {old['critical_accuracy']:.3f} -> {new['critical_accuracy']:.3f}, wer {old['wer']:.3f} -> {new['wer']:.3f}")
+    return 0
+
+
 def cmd_stop_ack(args) -> int:
     """Key event -> acknowledgement latency while a "generation" thread holds the CPU and a lock."""
     gen_lock = threading.Lock()
@@ -459,10 +486,13 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("stop-ack")
     p.add_argument("--trials", type=int, default=2000)
     p.add_argument("--out", type=Path)
+    p = sub.add_parser("rescore")
+    p.add_argument("results", nargs="+")
+    p.add_argument("--commands", type=Path, default=HERE / "commands.jsonl")
     p = sub.add_parser("table")
     p.add_argument("results", nargs="+")
     args = ap.parse_args(argv)
-    return {"run": cmd_run, "worker": cmd_worker, "stop-ack": cmd_stop_ack, "table": cmd_table}[args.cmd](args)
+    return {"run": cmd_run, "worker": cmd_worker, "stop-ack": cmd_stop_ack, "table": cmd_table, "rescore": cmd_rescore}[args.cmd](args)
 
 
 if __name__ == "__main__":

@@ -26,7 +26,9 @@ _SPOKEN_SYMBOLS = {"%": " percent ", "&": " and ", "@": " at ", "+": " plus ", "
 
 
 def _ordinal(n: int) -> str:
-    return f"{n}th"  # canonical: 1st/first/one-st all -> "1th"; only used for comparison
+    # Canonical form drops the ordinal: "3rd", "third" and "3" compare equal. A recognizer writing
+    # "March 3" for "March third" is not an error a planner would act on differently.
+    return f"{n}#"  # "#" keeps an ordinal from pairing with the next number; stripped in normalize()
 
 
 def _words_to_numbers(tokens: list[str]) -> list[str]:
@@ -92,13 +94,21 @@ def normalize(text: str) -> list[str]:
     s = s.lower().replace("’", "'")
     for sym, word in _SPOKEN_SYMBOLS.items():
         s = s.replace(sym, word)
+    s = re.sub(r"\$(\d[\d,]*)", r"\1 dollars", s)  # $250 -> 250 dollars
+    s = re.sub(r"(?<=\d)[.:](?=\d)", " ", s)  # 3:30 and 3.30 -> 3 30
     s = re.sub(r"(?<=\w)\.(?=[a-z0-9])", " dot ", s)  # file extensions and dotted names
     s = re.sub(r"(?<=\d),(?=\d{3})", "", s)  # 1,200 -> 1200
-    s = re.sub(r"(?<=\d):(?=\d)", " ", s)  # 3:30 -> 3 30
     s = s.replace("-", " ").replace("_", " ").replace("/", " ")
     s = re.sub(r"[^a-z0-9' ]+", " ", s)
-    tokens = [t.strip("'") for t in s.split()]
-    tokens = [t for t in tokens if t]
+    tokens = []
+    for t in s.split():
+        t = t.strip("'")
+        if not t:
+            continue
+        if _ORD_SUFFIX.match(t):
+            tokens.append(t)
+        else:  # "invoice4471" -> "invoice 4471", "budget2027draft" -> "budget 2027 draft"
+            tokens.extend(x for x in re.split(r"(?<=[a-z])(?=\d)|(?<=\d)(?=[a-z])", t) if x)
     # Spelled letters: "t x t" -> "txt", "p d f" -> "pdf".
     spelled: list[str] = []
     run: list[str] = []
@@ -111,14 +121,17 @@ def normalize(text: str) -> list[str]:
         if t:
             spelled.append(t)
     tokens = _words_to_numbers(spelled)
-    # Merge adjacent bare numbers so "3 30" == "330" == "three thirty" and "20 26" == "2026".
+    # Numbers read in pairs: "twenty twenty six" -> 2026, "forty four seventy one" -> 4471.
+    # Only two-digit pairs merge, so "14, 2026" and "3 30" stay apart on both sides.
     merged: list[str] = []
     for t in tokens:
-        if merged and t.isdigit() and merged[-1].isdigit():
-            merged[-1] = merged[-1] + t
+        prev = merged[-1] if merged else ""
+        if (t.isdigit() and prev.isdigit() and len(t) == 2 and len(prev) == 2 and not t.startswith("0")
+                and not prev.startswith("0")):
+            merged[-1] = prev + t
         else:
             merged.append(t)
-    return merged
+    return [t.rstrip("#") for t in merged]
 
 
 def edit_distance(ref: list[str], hyp: list[str]) -> int:

@@ -25,6 +25,12 @@ def test_edit_distance():
     ("Open the 2nd result", "open the second result"),
     ("open TextEdit", "open text edit"),
     ("1,200 files", "1200 files"),
+    ("over 250 dollars", "over $250."),
+    ("March 3rd", "March 3."),
+    ("Friday at 3:30", "Friday at 3.30"),
+    ("Attach invoice 4471.pdf", "Attach invoice4471.pdf"),
+    ("budget 2027 draft.xlsx", "budget2027draft.xlsx"),
+    ("November 14th 2026", "November 14, 2026"),
 ])
 def test_normalize_equivalences(a, b):
     assert normalize(a) == normalize(b)
@@ -64,3 +70,10 @@ def test_percentile():
     assert percentile([3.0], 95) == 3.0
     assert percentile([1, 2, 3, 4], 50) == pytest.approx(2.5)
     assert percentile([0, 10], 95) == pytest.approx(9.5)
+
+
+def test_number_pairs_merge_only_when_both_are_two_digit():
+    assert normalize("November 14, 2026") == ["november", "14", "2026"]
+    assert normalize("three thirty") == ["3", "30"]
+    assert normalize("forty four seventy one") == ["4471"]
+    assert normalize("November fourteenth twenty twenty six") == ["november", "14", "2026"]
