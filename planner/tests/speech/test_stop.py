@@ -224,3 +224,15 @@ def test_controller_hold_repeat_and_key_stay_immediate():
     assert ctl.key_event(t) and ctl.event.source == "key" and ctl.event.ack_latency_s < 0.1
     time.sleep(0.01)
     assert ctl._timer is None  # the pending hold was cancelled with the stop
+
+
+def test_bare_only_hold_fires_phrases_at_once():
+    h = StopHold(0.3, bare_only=True)
+    assert h.on_text("Wait, stop", 1.0) == "fire"
+    h = StopHold(0.3, bare_only=True)
+    assert h.on_text("Stop.", 1.0) == "hold"
+    evs = _evs((1.148, "P", "Stop"), (1.35, "P", "Stop the"), (1.671, "P", "Stop the timer"))
+    assert simulate_spoken_stop(evs, 2.7, 0.3, bare_only=True) is None
+    assert simulate_spoken_stop(_evs((1.0, "P", "No, cancel that")), 2.0, 0.3, bare_only=True) == (1.0, 1.0, "partial")
+    ctl = StopController(speech_hold_s=5.0, hold_bare_only=True)
+    assert ctl.observe_partial("hold on, stop it now") and ctl.event.held_s == 0.0

@@ -642,11 +642,13 @@ def cmd_stops(args) -> int:
     """
     from grounder_planner.speech.base import simulate_spoken_stop
 
-    holds = [float(h) / 1000 for h in args.hold_ms.split(",")]
+    holds = []
+    for h in args.hold_ms.split(","):  # "300" holds every first stop partial; "300b" only a lone "Stop."
+        holds.append((float(h.rstrip("b")) / 1000, h.endswith("b")))
     res = []
     for p in args.results:
         head, rows = _read_rows(p)
-        for hold in holds:
+        for hold, bare in holds:
             caught, false, delays, from_intent, reasons = 0, [], [], [], {}
             n_stop = sum(1 for r in rows if r["is_stop"])
             for r in rows:
@@ -654,7 +656,7 @@ def cmd_stops(args) -> int:
                 release = r.get("end_audio_t")
                 if release is None:  # older rows: audio end relative to the first chunk
                     release = r.get("audio_s")
-                got = simulate_spoken_stop(evs, release, hold)
+                got = simulate_spoken_stop(evs, release, hold, bare_only=bare)
                 if got is None:
                     continue
                 fire_t, first_t, why = got
@@ -665,12 +667,14 @@ def cmd_stops(args) -> int:
                     reasons[why] = reasons.get(why, 0) + 1
                 else:
                     false.append(r["clip"])
-            row = {"file": Path(p).name, "backend": head.get("backend"), "hold_ms": round(hold * 1000), "stop_clips": n_stop,
+            row = {"file": Path(p).name, "backend": head.get("backend"), "hold_ms": round(hold * 1000), "bare_only": bare,
+                   "stop_clips": n_stop,
                    "caught": caught, "false_stops": len(false), "false_clips": false,
                    "delay_from_speech_end_p50_s": percentile(delays, 50), "delay_from_speech_end_p95_s": percentile(delays, 95),
                    "added_from_intent_p50_ms": 1000 * (percentile(from_intent, 50) or 0),
                    "added_from_intent_p95_ms": 1000 * (percentile(from_intent, 95) or 0),
-                   "added_from_intent_max_ms": 1000 * max(from_intent or [0]), "fired_by": reasons}
+                   "added_from_intent_max_ms": 1000 * max(from_intent or [0]),
+                   "over_100ms_from_intent": sum(1 for d in from_intent if d > 0.1), "fired_by": reasons}
             res.append(row)
             print(json.dumps(row))
     if args.out:
@@ -753,7 +757,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", type=Path)
     p = sub.add_parser("stops")
     p.add_argument("results", nargs="+")
-    p.add_argument("--hold-ms", default="0,150,300")
+    p.add_argument("--hold-ms", default="0,150,300,150b,300b")
     p.add_argument("--out", type=Path)
     p = sub.add_parser("table")
     p.add_argument("results", nargs="+")

@@ -235,8 +235,9 @@ class StopHold:
     Times are the caller's; ``first_t`` is when the stop intent was first recognised.
     """
 
-    def __init__(self, hold_s: float = 0.0) -> None:
+    def __init__(self, hold_s: float = 0.0, *, bare_only: bool = False) -> None:
         self.hold_s = hold_s
+        self.bare_only = bare_only  # hold only a lone "Stop."/"Cancel"; "wait, stop" fires at once
         self.first_t: float | None = None
         self.text = ""
 
@@ -259,7 +260,7 @@ class StopHold:
             return ""
         if self.first_t is None:
             self.first_t, self.text = t, text
-            if self.hold_s <= 0 or final:
+            if self.hold_s <= 0 or final or (self.bare_only and len(_tokens(text)) > 1):
                 return "fire"
             return "hold"
         self.text = text
@@ -269,12 +270,13 @@ class StopHold:
         return "fire" if self.first_t is not None else ""
 
 
-def simulate_spoken_stop(events: Iterable[TranscriptEvent], release_t: float | None, hold_s: float) -> tuple[float, float, str] | None:
+def simulate_spoken_stop(events: Iterable[TranscriptEvent], release_t: float | None, hold_s: float, *,
+                         bare_only: bool = False) -> tuple[float, float, str] | None:
     """Replay recorded events through ``StopHold``. Returns (fire time, first stop-intent time, reason) or None.
 
     ``release_t`` is the push-to-talk release on the same clock as the events (None: never released).
     """
-    hold = StopHold(hold_s)
+    hold = StopHold(hold_s, bare_only=bare_only)
     timeline = sorted(events, key=lambda e: e.t)
     released = False
     for ev in timeline:
@@ -287,7 +289,9 @@ def simulate_spoken_stop(events: Iterable[TranscriptEvent], release_t: float | N
         prev = hold.first_t
         act = hold.on_text(ev.text, ev.t, final=ev.kind == "final")
         if act == "fire":
-            reason = "partial" if hold_s <= 0 else ("final" if ev.kind == "final" and prev is None else "repeat")
+            reason = "partial" if hold_s <= 0 or prev is None else "repeat"
+            if hold_s > 0 and prev is None and ev.kind == "final":
+                reason = "final"
             return ev.t, hold.first_t, reason
     if hold.pending:
         dl = hold.deadline
@@ -320,10 +324,10 @@ class StopController:
     """
 
     def __init__(self, on_ack: Callable[[str], None] | None = None, *, clock: Clock = time.perf_counter,
-                 speech_hold_s: float = 0.0):
+                 speech_hold_s: float = 0.0, hold_bare_only: bool = False):
         self._clock = clock
         self.speech_hold_s = speech_hold_s
-        self._hold = StopHold(speech_hold_s)
+        self._hold = StopHold(speech_hold_s, bare_only=hold_bare_only)
         self._timer: threading.Timer | None = None
         self._on_ack = on_ack
         self._listeners: list[Callable[[StopEvent], None]] = []
@@ -362,7 +366,9 @@ class StopController:
             if act != "fire":
                 return False
             first = self._hold.first_t
-            reason = "partial" if self.speech_hold_s <= 0 else ("final" if final and first == now else "repeat")
+            reason = "partial" if self.speech_hold_s <= 0 or first == now else "repeat"
+            if self.speech_hold_s > 0 and final and first == now:
+                reason = "final"
         return self._fire("speech", first, text=text, spoken_t=spoken_t, held_s=now - first, fired_by=reason)
 
     def ptt_released(self, t: float | None = None) -> bool:
