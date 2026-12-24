@@ -33,6 +33,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from demo.browser import blind_answer_schema
+from tools import planner_agent
 from tools.scripted_agent import ScriptedChat, is_scripted
 
 REPO = Path(__file__).resolve().parent.parent
@@ -710,7 +711,7 @@ async def run_agent(
 ) -> dict[str, Any]:
     tools = {spec.name: spec for spec in specs}
     metrics = initial_metrics(ctx, task, specs, synthetic_done)
-    user = f"The browser is already open at the task start page: {task.start_url}\n\nTask: {task.goal}"
+    user = task_user_message(task)
     messages = [{"role": "system", "content": system_prompt(ctx.arm, options)}, {"role": "user", "content": user}]
     turn_cap = min(options.max_turns, task.max_steps)
     metrics["turn_cap"] = turn_cap
@@ -846,13 +847,84 @@ def write_run_record(logs_dir: Path, result: dict[str, Any], task: BenchTask) ->
     record = {
         **result,
         "task": task.id,
-        "agent": f"ollama:{result['model']}",
+        "agent": result["model"] if planner_agent.is_planner(result["model"]) else f"ollama:{result['model']}",
         "answer": result.get("final_answer", ""),
         "input_tokens": result.get("prompt_tokens", 0),
         "output_tokens": result.get("completion_tokens", 0),
         "tool_errors": result.get("error_calls", 0),
     }
     (logs_dir / f"{result['run_id']}.json").write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n")
+
+
+def task_user_message(task: BenchTask) -> str:
+    return f"The browser is already open at the task start page: {task.start_url}\n\nTask: {task.goal}"
+
+
+async def run_planner_one(task: BenchTask, ctx: RunContext, options: AgentOptions, out_dir: Path) -> dict[str, Any]:
+    """One attempt by the local planner (``planner:<config>``), run as its own process against tiny-grounder."""
+    logs_dir = out_dir / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    if has_evidence_checks(task):
+        reset_fixture_log()
+    trace = logs_dir / f"{ctx.run_id}.planner.jsonl"
+    result_json = logs_dir / f"{ctx.run_id}.planner-result.json"
+    for stale in (trace, result_json):
+        stale.unlink(missing_ok=True)
+    params = grounder_params(task, logs_dir, ctx.run_id, options.grounder_profile)
+    turn_cap = min(options.max_turns, task.max_steps)
+    cmd = planner_agent.planner_command(ctx.model, task_user_message(task), "web", [params.command, *params.args],
+                                        trace, result_json, turn_cap, options.max_wall_seconds, options.request_timeout)
+    metrics = initial_metrics(ctx, task, [], False)
+    metrics["turn_cap"] = turn_cap
+    proc = await asyncio.create_subprocess_exec(*cmd, cwd=str(REPO), env=params.env,
+                                                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+    try:
+        _, stderr = await asyncio.wait_for(proc.communicate(), options.max_wall_seconds + 90)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        stderr = b"planner process timed out"
+    record = planner_agent.read_result(result_json)
+    events = planner_agent.read_trace(trace)
+    tools = next((e.get("tools") for e in events if e.get("type") == "mcp_ready"), {}) or {}
+    metrics["tools_offered"] = metrics["server_tools"] = sorted(tools)
+    outcome = "harness_error"
+    if record:
+        metrics.update(
+            turns=record.get("turns", 0), tool_calls=record.get("calls", 0), error_calls=record.get("error_calls", 0),
+            errors_by_code=record.get("errors_by_code") or {}, invalid_json_calls=record.get("invalid_calls", 0),
+            prompt_tokens=record.get("prompt_tokens", 0), completion_tokens=record.get("generated_tokens", 0),
+            done_called=bool(record.get("done_called")), final_answer=planner_agent.answer_text(record.get("answer")),
+        )
+        first = next((e for e in events if e.get("type") in ("call", "invalid_call")), None)
+        metrics["first_call_valid"] = None if first is None else bool(first.get("type") == "call" and first.get("ok"))
+        outcome = {"turn_cap": "turn_cap", "wall_cap": "wall_cap", "model_error": "model_error",
+                   "no_tool_call": "textual_final", "stalled": "stalled"}.get(record.get("outcome"), "no_done")
+        if metrics["done_called"]:
+            outcome = "correct" if answer_matches(task.check, metrics["final_answer"]) else "wrong_answer"
+            if has_evidence_checks(task):
+                issues = evidence_issues(task, metrics["final_answer"], planner_agent.trace_receipts(events))
+                metrics["answer_correct"] = outcome == "correct"
+                metrics["evidence_issues"] = issues
+                if outcome == "correct" and issues:
+                    outcome = "unsupported"
+    else:
+        metrics["harness_error"] = stderr.decode(errors="replace")[-800:]
+    metrics.update(planner_agent.planner_fields(record))
+    result = finish_metrics(metrics, started, outcome, metrics["final_answer"])
+    if record and record.get("wall_seconds") is not None:
+        result["planner_wall_seconds"] = record["wall_seconds"]
+    result["transcript"] = f"logs/{trace.name}"
+    write_run_record(logs_dir, result, task)
+    append_jsonl(out_dir / "results.jsonl", result)
+    return result
+
+
+async def dispatch_one(task: BenchTask, ctx: RunContext, ollama: Any, options: AgentOptions, out_dir: Path) -> dict[str, Any]:
+    if planner_agent.is_planner(ctx.model):
+        return await run_planner_one(task, ctx, options, out_dir)
+    return await run_one(task, ctx, ollama, options, out_dir)
 
 
 async def run_one(
@@ -1066,11 +1138,15 @@ async def run_benchmark(args: argparse.Namespace) -> Path:
     scripted = [m for m in args.models if is_scripted(m)]
     if scripted and (args.webarena_dev or len(scripted) != len(args.models)):
         raise ValueError("scripted models run alone, on the fixture tasks only")
+    if any(planner_agent.is_planner(m) for m in args.models) and "pw-mcp" in args.arms:
+        raise ValueError("planner:<config> agents run on the grounder arm only")
     if scripted:
         ollama = ScriptedChat(lambda content: fixture_task_id_for(content, tasks_by_goal))
     else:
         ollama = OllamaChat(args.ollama_url)
-        await asyncio.to_thread(warm_models, ollama, args.models)
+        ollama_models = [m for m in args.models if not planner_agent.is_planner(m)]
+        if ollama_models:
+            await asyncio.to_thread(warm_models, ollama, ollama_models)
     tasks_by_goal: dict[str, str] = {}
     rows: list[dict[str, Any]] = []
     done = completed_results(out_dir)
@@ -1078,7 +1154,7 @@ async def run_benchmark(args: argparse.Namespace) -> Path:
         tasks = select_tasks(args, load_webarena_dev_tasks(Path(args.webarena_tasks)))
         for model, arm, task, repeat in iter_jobs(args, tasks):
             ctx = RunContext(model, arm, repeat, f"{slug(model)}__{arm}__{task.id}__{repeat}")
-            rows.append(done.get(ctx.run_id) or await run_one(task, ctx, ollama, options, out_dir))
+            rows.append(done.get(ctx.run_id) or await dispatch_one(task, ctx, ollama, options, out_dir))
         scores = score_webarena(out_dir)
         rows = apply_official_scores(list(completed_results(out_dir).values()), scores)
     else:
@@ -1087,7 +1163,7 @@ async def run_benchmark(args: argparse.Namespace) -> Path:
             tasks_by_goal.update({task.goal: task.id for task in tasks})
             for model, arm, task, repeat in iter_jobs(args, tasks):
                 ctx = RunContext(model, arm, repeat, f"{slug(model)}__{arm}__{task.id}__{repeat}")
-                rows.append(done.get(ctx.run_id) or await run_one(task, ctx, ollama, options, out_dir))
+                rows.append(done.get(ctx.run_id) or await dispatch_one(task, ctx, ollama, options, out_dir))
     (out_dir / "summary.md").write_text(summary_markdown(rows, out_dir), encoding="utf-8")
     (out_dir / "config.json").write_text(json.dumps(vars(args), indent=2, default=str) + "\n", encoding="utf-8")
     return out_dir
@@ -1120,7 +1196,8 @@ def iter_jobs(args: argparse.Namespace, tasks: list[BenchTask]) -> Iterable[tupl
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--models", nargs="+", default=list(DEFAULT_MODELS))
+    parser.add_argument("--models", nargs="+", default=list(DEFAULT_MODELS),
+                        help="Ollama models, scripted:<policy>, or planner:<config> (planner/configs/<config>.toml)")
     parser.add_argument("--arms", nargs="+", default=list(ARMS), choices=ARMS)
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--limit", type=int, default=0, help="only the first N tasks (development smoke test)")

@@ -312,7 +312,7 @@ class PlannerSession:
                          surface=receipt.surface, revision=receipt.revision, error_code=receipt.error_code,
                          partial=receipt.partial, refs=len(receipt.refs), elapsed_ms=round(receipt.elapsed_ms, 1),
                          done=receipt.done, receipt=receipt.text)
-        if receipt.surface or receipt.revision is not None:
+        if receipt.surface:  # error envelopes report surface "" and revision 0: they carry no state
             if self.state == ("", None):
                 # The first call ran before any state was known; it observed the state its receipt reports.
                 self.seen[call_key(call, receipt.state_key)] = content

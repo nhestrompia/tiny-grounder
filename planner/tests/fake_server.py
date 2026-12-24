@@ -14,7 +14,7 @@ def receipt(kind: str, data: dict) -> str:
 
 
 def error(code: str, detail: str) -> str:
-    return json.dumps({"surface": "web-1", "revision": STATE["revision"], "error": {"code": code, "detail": detail}})
+    return json.dumps({"surface": "", "revision": 0, "error": {"code": code, "detail": detail}})
 
 
 @app.tool(description="Observe the page.")

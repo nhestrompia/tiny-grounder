@@ -72,3 +72,10 @@ async def test_invalid_and_unknown_calls_are_not_dispatched(fake_server_cmd, tmp
              ("done", {"result": {"answered": "x"}})]
     result, _, _ = await run(fake_server_cmd, turns, tmp_path)
     assert result.invalid_calls == 2 and result.calls == 1 and result.outcome == "done"
+
+
+async def test_error_envelope_does_not_reset_state(fake_server_cmd, tmp_path):
+    turns = [("snapshot", {}), ("read_rows", {"collection": "nope"}), ("snapshot", {}), ("done", {"result": {"answered": "x"}})]
+    result, _, events = await run(fake_server_cmd, turns, tmp_path)
+    # The second snapshot is in the same state as the first, so it is a repeat, not a new dispatch.
+    assert result.repeats == 1 and [e["type"] for e in events].count("call") == 3
