@@ -51,6 +51,7 @@ class FakeDocs:
     lazy: int | None = None  # when set, the snapshot lists only rows within this many rows of the view
     pages: dict[str, int] = field(default_factory=dict)  # page counts other than 1
     listed_cap: int = 99  # receipts list at most this many of an app's windows (the VM's list was a stale cache)
+    icons: bool = False  # the folder window is in icon view (CMD+2 switches it to list view)
     stale_after: int = 0  # when >0, row refs older than this many revisions are stale
     instructions: str = "Fake desktop."
 
@@ -79,11 +80,11 @@ class FakeDocs:
         shown = names  # AX lists rows scrolled out of view too...
         if self.lazy is not None:  # ...but only those near the view
             shown = names[max(0, self.top - self.lazy): self.top + self.view + self.lazy]
-        controls = [{"ref": "ax-finder:r%d:ax38" % self.revision, "role": "other", "label": "list view"}]
+        controls = [] if self.icons else [{"ref": "ax-finder:r%d:ax38" % self.revision, "role": "other", "label": "list view"}]
         for name in shown:
             i = names.index(name)
-            controls.append({"ref": self.ref(i), "role": "textbox", "label": name, "operations": ["type", "select"],
-                             "selected": name == self.selected})
+            controls.append({"ref": self.ref(i), "role": "image" if self.icons else "textbox", "label": name,
+                             "operations": ["type", "select"], "selected": name == self.selected})
         data = {"surface": {"id": "ax-finder", "title": "Downloads"}, "other_controls": controls,
                 "collections": [{"name": "list view", "handle": "C2", "kind": "table",
                                  "coverage": {"complete": True, "seen": len(names) + 1, "total": len(names) + 1}}]}
@@ -143,6 +144,11 @@ class FakeDocs:
     def finder_ocr(self) -> Any:
         names = self.names()
         lines = [{"text": "Downloads", "center": [550, 26.8]}, {"text": "Name", "center": [483, 64.9]}]
+        if self.icons:  # icon view: names under icons in a grid, no column header
+            lines = [{"text": "Downloads", "center": [550, 26.8]}]
+            lines += [{"text": n, "center": [120 + 140 * (k % 4), 140 + 110 * (k // 4)]} for k, n in enumerate(names)]
+            return self.env("ax-finder", "ocr", {"coordinate_frame": {"scope": "window", "viewport": [920.0, 600.0]},
+                                                 "lines": lines})
         if self.top > 0:  # the row above the view peeks out under the header
             lines.append({"text": names[self.top - 1], "center": [543, 70.0]})
         for k, name in enumerate(names[self.top:self.top + self.view]):
@@ -189,6 +195,8 @@ class FakeDocs:
                     old = names[i]
                     self.files[str(step["text"])] = self.files.pop(old)
                     readback = {"value": step["text"]}
+            elif op == "key" and step.get("chord") == "CMD+2" and self.finder_front:
+                self.icons = False
             elif op == "key" and step.get("chord") == "CMD+OPTION+A" and self.finder_front:
                 self.selection = []
             elif op == "key" and step.get("chord") == "CMD+O" and self.finder_front and self.selection:

@@ -394,3 +394,12 @@ def test_the_evidence_policy_returns_to_finder_when_another_app_is_in_front():
     fake.finder_front = False
     result = run(session(fake, EvidenceProvider("correct"), LATEST).run())
     assert result.done_args == {"result": {"answered": "invoice_CRH-261159.pdf"}}
+
+
+def test_a_folder_in_icon_view_is_switched_to_list_view_before_reading():
+    fake = FakeDocs(icons=True)
+    memory = DocumentMemory()
+    run(reader_for(fake, memory).read())
+    assert not fake.icons
+    assert any(c[0] == "act" and "CMD+2" in json.dumps(c[1]) for c in fake.calls)
+    assert not memory.failed() and not memory.unread()

@@ -501,6 +501,10 @@ class DocumentReader:
         await self._call("open", {"destination": {"app": "Finder"}}, "read: bring the folder to the front")
         first = await self.listing()
         first = await self._close_quick_look(first)
+        if first is not None and first.ok and not self.list_ref and self.rows:
+            # icon (or gallery) view: no list to scroll and no rows OCR can place, so switch the window to list view
+            await self._call("act", {"actions": [{"op": "key", "chord": "CMD+2"}]}, "read: show the folder as a list")
+            first = await self.listing()
         if first is None or not first.ok or not self.list_ref:
             return
         await self._call("act", {"actions": [{"op": "scroll", "direction": "up", "pages": 10, "ref": self.list_ref}]},

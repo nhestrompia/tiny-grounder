@@ -42,6 +42,8 @@ class EvidenceProvider:
     def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], *, thinking: bool = False,
              response_format: dict[str, Any] | None = None, cancel: Any = None) -> ProviderTurn:
         user = next(m["content"] for m in messages if m["role"] == "user")
+        if "--- Current state" not in user:  # a goal-writer request: no rewrite, so the template goal stays
+            return ProviderTurn("", usage=StepUsage())
         goal, _, state = user.partition("--- Current state")
         return self.decide(goal, state)
 
