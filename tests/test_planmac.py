@@ -158,3 +158,15 @@ def test_remote_helper_dispatches_planner_mac_sessions(tmp_path, monkeypatch):
     assert not remote.check(task, "$1.00")[0]
     remote.pm_cleanup()
     assert not remote.pm_manifest_path().exists() and not (tmp_path / pm.ROOT).exists()
+
+
+def test_families_register_as_mac_finder_families_outside_every_held_out_benchmark():
+    from tools.task_families import build_families, load_specs
+
+    specs, sources = load_specs()
+    assert "demo/macapps/planner_mac.json" in sources
+    fams = [f for f in build_families(specs) if any(m.task_id.startswith("pm-") for m in f.members)]
+    assert sorted(f.family_id for f in fams) == sorted(f"mac:finder:{fam}" for fam in pm.FAMILIES)
+    assert all(not f.held_out and all(m.task_id.startswith("pm-") for m in f.members) for f in fams)
+    split = json.loads((Path(__file__).resolve().parent.parent / "configs/planner-splits.json").read_text())
+    assert all(f.family_id in split["families"] for f in fams)

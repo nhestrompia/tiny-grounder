@@ -6696,6 +6696,60 @@
     "65a21f982c934334",
     "9f27ce94c57f366d"
    ]
+  },
+  "mac:finder:pm-contract-missing": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "59d59d7b257427b3",
+    "cbc64cbbaa05e495",
+    "dc52578fff04909e"
+   ]
+  },
+  "mac:finder:pm-notes-stop": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "35081666004f6a13",
+    "7eaa4edbcd5889be",
+    "85da34b52ff54f99"
+   ]
+  },
+  "mac:finder:pm-quote-correction": {
+   "platform": "mac",
+   "split": "validation",
+   "task_hashes": [
+    "5160596de5a3db37",
+    "97aa053cb5738071",
+    "e6cd4201161f5297"
+   ]
+  },
+  "mac:finder:pm-receipt-ask": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "682a45c01a50db4f",
+    "69946cecdb597d36",
+    "f2e78127867a65de"
+   ]
+  },
+  "mac:finder:pm-receipt-total": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "0f8139a6cf4abfef",
+    "39135ae8ab247ab9",
+    "4de5779558f5f6e7"
+   ]
+  },
+  "mac:finder:pm-total-to-note": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "5d83f518998991dd",
+    "6c0ebe52d6306817",
+    "ee0c8f3d538f3b8b"
+   ]
   }
  },
  "appended": [
@@ -6726,6 +6780,19 @@
     "web:numpy.org:live-numpy-default",
     "web:pandas.pydata.org:live-pandas-default",
     "web:pkg.go.dev:live-go-signature"
+   ]
+  },
+  {
+   "date": "2026-12-26",
+   "rule": "sha256(salt:family_id)[:13] as a fraction of 16**13: < 0.20 confirmation, < 0.35 validation, else dev; held_out if any task is from a held-out benchmark",
+   "source": "demo/macapps/planner_mac.json",
+   "families": [
+    "mac:finder:pm-contract-missing",
+    "mac:finder:pm-notes-stop",
+    "mac:finder:pm-quote-correction",
+    "mac:finder:pm-receipt-ask",
+    "mac:finder:pm-receipt-total",
+    "mac:finder:pm-total-to-note"
    ]
   }
  ]

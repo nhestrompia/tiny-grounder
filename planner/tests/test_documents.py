@@ -403,3 +403,13 @@ def test_a_folder_in_icon_view_is_switched_to_list_view_before_reading():
     assert not fake.icons
     assert any(c[0] == "act" and "CMD+2" in json.dumps(c[1]) for c in fake.calls)
     assert not memory.failed() and not memory.unread()
+
+
+def test_a_named_vendor_may_match_the_title_but_a_category_word_may_not():
+    from grounder_planner.documents import fits
+    coffee = parse_document("receipt-1430.pdf", ["Copperleaf Coffee", "Receipt number: RCP-1", "Date: 4 March 2026",
+                                                  "RECEIPT", "Table bouquet $47.08"])
+    assert fits(coffee, Selection(("copperleaf", "coffee", "receipt")))
+    domain = parse_document("x.pdf", ["Larchpoint Hosting", "Invoice number: 1", "Invoice date: 2 November 2026",
+                                      "INVOICE", "Domain renewal $12.00"])
+    assert not fits(domain, Selection(("hosting", "invoice")))

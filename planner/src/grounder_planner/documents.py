@@ -231,12 +231,21 @@ class DocumentMemory:
         return [r for r in self.records.values() if r.status == "read"]
 
 
+# Words that say what a document is about. In a title they are only part of a vendor's name ("Larchpoint Hosting"
+# also sends domain renewals), so they must appear in the content; any other word (a named vendor) may be the title.
+CATEGORY_WORDS = frozenset({
+    "hosting", "domain", "domains", "cloud", "server", "power", "water", "energy", "electric", "electricity", "gas",
+    "internet", "broadband", "phone", "mobile", "insurance", "rent", "utility", "utilities", "software",
+    "subscription", "storage", "registry", "catering", "printing", "travel", "taxi", "rail",
+})
+
+
 def fits(rec: DocRecord, sel: Selection) -> bool:
-    """Every selection term appears in the document's content below its title (a vendor named "X Hosting" does not
-    make a domain-renewal invoice a hosting invoice), and the document date falls in the selected month."""
+    """Every selection term appears in the document's content below its title, or for a named vendor (not a
+    category word, see CATEGORY_WORDS) in its title; and the document date falls in the selected month."""
     if rec.status != "read":
         return False
-    if any(not term_in(t, rec.body) for t in sel.terms):
+    if any(not (term_in(t, rec.body) or (t not in CATEGORY_WORDS and term_in(t, rec.title))) for t in sel.terms):
         return False
     if sel.month and (rec.date is None or rec.date.month != sel.month):
         return False
