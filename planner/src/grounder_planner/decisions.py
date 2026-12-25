@@ -304,6 +304,11 @@ def translate(decision: Decision, state: CompactState) -> Call:
                 text = f"{text}.{old.group(1)}"
             return Call("act", {"action": {"op": "type", "ref": "", "text": text, "replace": True, "submit": True}},
                         target=el, macro="reveal", message=name)
+        if decision.action == "append" and el is not None and el.ref and state.platform == "desktop":
+            # a desktop type without replace inserts at the caret, which sits at the start of a just-opened document
+            # (the VM trace: the total landed above the note's first line): put the caret at the end first
+            return Call("act", {"actions": [{"op": "click", "ref": el.ref}, {"op": "key", "chord": "CMD+DOWN"},
+                                            {"op": "type", "text": decision.text or "", "replace": False}]}, target=el)
         return Call("act", {"action": _act_payload(decision, el)}, target=el)
     if decision.op == "query":
         q = dict(decision.query or {})

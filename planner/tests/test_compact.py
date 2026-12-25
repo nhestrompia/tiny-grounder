@@ -282,3 +282,15 @@ async def test_cancel_aborts_the_compact_generation(fake_server_cmd, tmp_path):
         result = await session.run()
     assert result.outcome == "stopped" and _time.perf_counter() - started < 2
     assert client.dispatched == [("snapshot", {})]
+
+
+def test_a_desktop_append_puts_the_caret_at_the_end_first():
+    from grounder_planner.decisions import Decision, translate
+    from grounder_planner.state import CompactState, Element
+    state = CompactState("Add the total to summary.txt", "desktop")
+    el = Element("e1", ("ctl", "ax-textedit", "ax0"), surface="ax-textedit", role="textbox", name="", ref="ax-textedit:r1:ax0")
+    state.elements[el.key] = el
+    state.by_eid["e1"] = el
+    call = translate(Decision("act", "e1", "append", "Total: $5.00"), state)
+    assert call.arguments["actions"] == [{"op": "click", "ref": "ax-textedit:r1:ax0"}, {"op": "key", "chord": "CMD+DOWN"},
+                                         {"op": "type", "text": "Total: $5.00", "replace": False}]
