@@ -173,13 +173,35 @@ def preview_title(text: str) -> str:
     return str(data.get("title") or "")
 
 
+def window_title(text: str) -> str:
+    data = receipt_json(text).get("data") or {}
+    surface = data.get("surface") if isinstance(data.get("surface"), dict) else {}
+    return str(surface.get("title") or data.get("title") or "")
+
+
+def back_to_folder(mem: Memory, folder: str = "Downloads") -> Generator[Call, str, str]:
+    """A full listing of the Downloads window: closes a Quick Look panel left in front (its close button; Escape
+    does not close a panel that lost key focus) and returns to Downloads if the window navigated elsewhere."""
+    text = ""
+    for _ in range(4):
+        text = yield mem.listing()
+        if quick_look_open(text):
+            close = next((n["ref"] for n in walk(receipt_json(text)) if isinstance(n.get("ref"), str)
+                          and n.get("label") == "close window" and str(n.get("parent", "")).startswith("Quick Look")), "")
+            yield "act", {"actions": [{"op": "click", "ref": close}] if close else [{"op": "key", "chord": "ESCAPE"}]}
+            yield "open", {"destination": {"app": "Finder"}}
+            continue
+        title = window_title(text)
+        if title and title != folder and receipt_json(text).get("surface") == "ax-finder":
+            yield "act", {"actions": [{"op": "key", "chord": "CMD+OPTION+L"}]}  # Go > Downloads
+            continue
+        return text
+    return text
+
+
 def survey(mem: Memory, read_contents: bool) -> Generator[Call, str, None]:
     """List the folder; with ``read_contents``, open each PDF in Preview (Quick Look → Open with Preview) and OCR it."""
-    text = yield mem.listing()  # the default budget lists only part of the folder
-    if quick_look_open(text):  # an earlier read left Quick Look in front
-        yield "act", {"actions": [{"op": "key", "chord": "ESCAPE"}]}
-        text = yield "open", {"destination": {"app": "Finder"}}
-        text = yield mem.listing()
+    text = yield from back_to_folder(mem)  # the full budget: the default lists only part of the folder
     lists = re.findall(r'"ref":"([^"]+)","role":"[^"]*","label":"list view"', text)
     if lists:  # an earlier session can leave the list scrolled down; start from the top
         yield "act", {"actions": [{"op": "scroll", "direction": "up", "pages": 5, "ref": lists[0]}]}
@@ -204,8 +226,7 @@ def read_pdfs(mem: Memory, names: list[str]) -> Generator[Call, str, None]:
     for name in names:
         if name not in mem.rows:
             continue
-        # select (not click): AX selection works on rows outside the visible part of the list too
-        step = [{"op": "select", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]
+        step = [{"op": "click", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]
         sent = yield "act", {"actions": step}
         if sent.startswith("Not sent") or "stale_ref" in sent:  # refresh the refs and try once more
             mem.rows = file_rows(sent) if sent.startswith("Not sent") else {}
@@ -214,16 +235,9 @@ def read_pdfs(mem: Memory, names: list[str]) -> Generator[Call, str, None]:
             if name not in mem.rows:
                 mem.unreadable.add(name)
                 continue
-            sent = yield "act", {"actions": [{"op": "select", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]}
-        for direction in ("down", "up"):  # a row outside the visible part of the list: scroll it into view
-            if "outside the interaction surface" not in sent:
-                break
-            lists = re.findall(r'"ref":"([^"]+)","role":"[^"]*","label":"list view"', sent)
-            scroll: dict[str, Any] = {"op": "scroll", "direction": direction, "pages": 1}
-            if lists:
-                scroll["ref"] = lists[0]
-            yield "act", {"actions": [scroll]}
-            mem.rows.update(file_rows((yield mem.listing())))
+            sent = yield "act", {"actions": [{"op": "click", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]}
+        if "outside the interaction surface" in sent:
+            # a row outside the visible part of the list: AX selection reaches it without a pointer click
             sent = yield "act", {"actions": [{"op": "select", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]}
         if '"status":"stopped"' in sent:
             mem.unreadable.add(name)
@@ -243,13 +257,8 @@ def read_pdfs(mem: Memory, names: list[str]) -> Generator[Call, str, None]:
                     break
             if str(receipt_json(front).get("surface", "")).startswith("ax-preview"):
                 yield "act", {"actions": [{"op": "key", "chord": "CMD+W"}]}
-        elif receipt_json(look).get("surface") == "ax-finder" and "Quick Look" in look:
-            yield "act", {"actions": [{"op": "key", "chord": "ESCAPE"}]}
         yield "open", {"destination": {"app": "Finder"}}
-        back = yield mem.listing()  # the open receipt lists no rows; never keep refs from an older revision
-        if quick_look_open(back):
-            yield "act", {"actions": [{"op": "key", "chord": "ESCAPE"}]}
-            back = yield mem.listing()
+        back = yield from back_to_folder(mem)  # the open receipt lists no rows; never keep refs from an older revision
         mem.rows = file_rows(back) or mem.rows
         if invoice is None:
             mem.unreadable.add(name)
