@@ -106,3 +106,64 @@ def test_voice_spec_turns_stop_hooks_into_the_stop_clip(tmp_path, monkeypatch):
     assert spec["turns"][0]["audio"] == "wpf-stop-rename-1-t0" and spec["platform"] == "windows"
     assert ("Stop.", "stop.wav") in made
     assert "expect" not in json.dumps(spec)
+
+
+class FakeStream:
+    """Stands in for Claude Code: each user line becomes one act call and one done in the proxy log."""
+
+    def __init__(self, log, answers):
+        self.log, self.answers, self.results, self.texts = log, list(answers), [], ["Stopped."]
+        self.sent = []
+        self.proc = SimpleNamespace(poll=lambda: None)
+
+    def _write(self, *events):
+        with self.log.open("a") as fh:
+            for e in events:
+                fh.write(json.dumps(e) + "\n")
+
+    def send(self, line):
+        event = json.loads(line)
+        self.sent.append(event)
+        if event["type"] == "control_request":
+            self.results.append({"subtype": "interrupted"})
+            return
+        text = event["message"]["content"][0]["text"]
+        self._write({"type": "call", "name": "act", "args": {"action": {"op": "rename", "ref": "u01:001"}}})
+        answer = self.answers.pop(0) if self.answers else ""
+        if answer:
+            self._write({"type": "turn_done", "turn": 0, "answer": answer})
+        self.results.append({"total_cost_usd": 0.01 * len(self.results), "usage": {"input_tokens": 5}, "text": text})
+
+    def wait_results(self, n, deadline):
+        return len(self.results) >= n
+
+    def quiet_for(self, seconds, deadline):
+        return None
+
+    def close(self):
+        return None
+
+
+def test_claude_session_loop_with_correction_and_stop(tmp_path, monkeypatch):
+    checks = []
+    monkeypatch.setattr(sessions, "run_helper", lambda vm, op, tid, answer, timeout=0, turn=None: (
+        checks.append((op, tid, answer, turn)), {"passed": True, "message": "ok", "details": {}})[1])
+    vm = VMConfig(host="h", key="k", known_hosts="kh")  # type: ignore[arg-type]
+    for task_id, answers, expect_texts in [
+        ("wpf-correct-rename-1", ['{"completed": true}', '{"completed": true}'], ["Rename", "Actually"]),
+        ("wpf-stop-rename-1", [], ["Rename", "Stop."]),
+    ]:
+        log = tmp_path / f"{task_id}.server.jsonl"
+        log.write_text("")
+        fake = FakeStream(log, answers)
+        monkeypatch.setattr(sessions, "ClaudeStream", lambda *a, **k: fake)
+        got = sessions.run_claude_session("claude-haiku-5-5", task_obj(task_id), ["python", "-m", "proxy"], {},
+                                          log, tmp_path / "t.jsonl", vm, turn_timeout=5)
+        users = [e["message"]["content"][0]["text"] for e in fake.sent if e["type"] == "user"]
+        assert [u.split()[0].rstrip(",") for u in users] == expect_texts
+        assert len(got["turns"]) == 1 and got["turns"][0]["passed"]
+        if task_id == "wpf-stop-rename-1":
+            assert any(e["type"] == "control_request" for e in fake.sent)
+            assert json.loads(got["turns"][0]["answer"]) == {"stopped": "Stopped."}
+            assert got["turns"][0]["stop"]["calls_after_stop"] == 1
+    assert [c[0] for c in checks] == ["check-turn", "check-turn"] and checks[0][3] == 0

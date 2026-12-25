@@ -193,7 +193,7 @@ def run_claude_session(model: str, task: Any, proxy: list[str], env: dict[str, s
     with tempfile.TemporaryDirectory(prefix="winapps-session-") as tmp:
         cfg = Path(tmp) / "mcp.json"
         cfg.write_text(json.dumps(mcp_config(proxy[1:], vm)), encoding="utf-8")
-        stream = ClaudeStream(claude_command(model), Path(tmp), {**os.environ, "PYTHONPATH": str(REPO)}, transcript)
+        stream = ClaudeStream(claude_command(model, cfg), Path(tmp), {**os.environ, "PYTHONPATH": str(REPO)}, transcript)
         expected = 0
         timed_out = False
         try:
