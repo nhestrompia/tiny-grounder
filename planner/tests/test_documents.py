@@ -338,7 +338,7 @@ def test_type_submit_on_a_document_id_renames_its_row_keeping_the_extension():
     state.observe(fake.finder(), "snapshot")
     state.render()
     doc = next(el for el in state.visible if el.role == "document" and el.key[1] == "invoice_CRH-266950.pdf")
-    assert doc.legal_actions("desktop", ("type", "click")) == ["type_submit"]
+    assert doc.legal_actions("desktop", ("type", "click")) == ["type_submit", "open"]
     call = translate(Decision("act", doc.eid, "type_submit", "November hosting expenses"), state)
     assert call.macro == "reveal" and call.message == "invoice_CRH-266950.pdf"
     assert call.arguments["action"]["text"] == "November hosting expenses.pdf"
@@ -427,3 +427,26 @@ def test_a_rename_is_confirmed_from_the_listing_and_moves_the_memory():
     assert memory.get("November hosting expenses.pdf") is not None and memory.get("invoice_CRH-266950.pdf") is None
     assert "invoice_CRH-266950.pdf" not in memory.listed and not memory.unread()
     assert any("renamed invoice_CRH-266950.pdf to November hosting expenses.pdf" in e.detail for e in sess.cstate.effects)
+
+
+def test_act_open_on_a_document_leaves_its_window_in_front_for_editing():
+    fake = FakeDocs(view=2)
+    fake.files["summary.txt"] = "Project summary"
+    memory = DocumentMemory()
+    run(reader_for(fake, memory).read())
+    state = CompactState("Add the total to summary.txt and save it.", "desktop", documents=memory)
+    state.observe(fake.finder(), "snapshot")
+    state.render()
+    doc = next(el for el in state.visible if el.role == "document" and el.key[1] == "summary.txt")
+    call = translate(Decision("act", doc.eid, "open"), state)
+    assert call.macro == "open_doc" and call.message == "summary.txt"
+    sess = session(fake, EvidenceProvider("correct"), "x", memory)
+    sess.cstate = state
+    run(sess._open_document(call, sess_result(), 0.0))
+    assert fake.front() == ("TextEdit", "summary.txt")
+    assert state.surface == "ax-textedit" and any("summary.txt is open in front" in e.detail for e in state.effects)
+
+
+def sess_result():
+    from grounder_planner.session import SessionResult
+    return SessionResult("running")

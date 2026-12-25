@@ -165,6 +165,12 @@ class CompactSession(PlannerSession):
                 self.trace.write("decision", turn=result.turns, decision={k: v for k, v in asdict(decision).items() if k != "raw"},
                                  tool=call.tool, arguments=call.arguments, terminal=call.terminal,
                                  visible=state.visible_ids(), target_ref=call.target.ref if call.target else None)
+                if call.macro == "open_doc":
+                    await self._open_document(call, result, started)
+                    if self.halted:
+                        result.outcome = "stopped"
+                        break
+                    continue
                 if call.macro == "read":
                     await self._read_documents(result, started)
                     if self.halted:
@@ -277,6 +283,28 @@ class CompactSession(PlannerSession):
         state.add_effect(Effect(state.step, "read", "observed" if report.read else "failed", report.detail()))
         if not self.halted and "snapshot" in self.client.tools:
             await self._auto_call("snapshot", {}, result, started, reason="re-observe the folder after reading")
+
+    async def _open_document(self, call: Call, result: SessionResult, started: float) -> None:
+        """Act open on a document: select its Finder row, CMD+O, and bring its window to the front by title."""
+        state = self.cstate
+
+        async def send(tool: str, args: dict[str, Any], why: str) -> Receipt | None:
+            result.auto_calls += 1
+            return await self._send(tool, args, result, started, auto=why, observe=False)
+
+        name = call.message
+        front = await DocumentReader(send, self.documents).open_document(name)
+        target_key = call.target.key if call.target else None
+        if front is None:
+            state.add_effect(Effect(state.step, f"act {call.target.eid if call.target else ''} open", "failed",
+                                    f"{name} did not open", state.surface, state.revision, target_key, "open", "row_missing"))
+            return
+        state.step_marker()
+        state.observe(front, "open")
+        state.add_effect(Effect(state.step, f"act {call.target.eid if call.target else ''} open", "changed",
+                                f"{name} is open in front: {front.surface}", front.surface, front.revision, target_key, "open"))
+        if "snapshot" in self.client.tools:
+            await self._auto_call("snapshot", {}, result, started, reason=f"observe {name}")
 
     async def _send(self, tool: str, args: dict[str, Any], result: SessionResult, started: float, auto: str = "",
                     observe: bool = True) -> Receipt | None:

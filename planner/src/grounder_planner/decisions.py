@@ -58,7 +58,8 @@ class Call:
     message: str = ""
     target: Element | None = None
     macro: str = ""  # "read": the planner's multi-document reader runs instead of one MCP call; "reveal": the Finder
-    # row named by ``message`` is scrolled into view and its ref filled in before the call goes out
+    # row named by ``message`` is scrolled into view and its ref filled in before the call goes out; "open_doc": the
+    # document named by ``message`` is opened in its app and its window brought to the front
 
 
 class DecisionError(ValueError):
@@ -293,6 +294,8 @@ def translate(decision: Decision, state: CompactState) -> Call:
     """A validated decision as exactly one MCP call (or a terminal ask/stop)."""
     if decision.op == "act":
         el = state.element_for(decision.target) if decision.target else None
+        if el is not None and el.role == "document" and decision.action == "open":
+            return Call(target=el, macro="open_doc", message=el.key[1])
         if el is not None and el.role == "document":  # rename the document's Finder row, found by file name
             name = el.key[1]
             text = (decision.text or "").strip()

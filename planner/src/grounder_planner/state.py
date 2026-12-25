@@ -119,7 +119,9 @@ class Element:
 
     def legal_actions(self, platform: str, server_ops: Iterable[str] = ()) -> list[str]:
         if self.role == "document" and platform == "desktop" and (not server_ops or "type" in server_ops):
-            return ["type_submit"]  # renames the document's Finder row (the planner brings the row into view)
+            # type_submit renames the document's Finder row (the planner brings the row into view); open opens the
+            # document in its app and leaves its window in front, for editing
+            return ["type_submit", "open"]
         return legal_actions(self.role, self.operations, platform, server_ops, fact=self.is_fact)
 
     def text(self) -> str:
@@ -678,7 +680,8 @@ class CompactState:
             else:
                 lines.append(f"{el.eid} {el.name}")
         lines += ["Evidence: " + line for line in fit_report(self.documents, self.selection, ids)]
-        lines.append("To rename a document, act on its id here with type_submit and the new name.")
+        lines.append("To rename a document, act on its id here with type_submit and the new name; to edit one, act on "
+                     "its id with open (its window comes to the front).")
         return lines
 
     def render(self) -> str:

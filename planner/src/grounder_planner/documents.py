@@ -565,6 +565,23 @@ class DocumentReader:
             await self._call("act", {"actions": [dict(self.close_step)]}, f"read: close {name}")
         return rec
 
+    async def open_document(self, name: str) -> Receipt | None:
+        """Open one listed document in its app and leave its window in front (the receipt of that window), for
+        editing; None when its row could not be selected or its window did not come up."""
+        ext = DOC_EXT.search(name)
+        if not ext or ext.group(1).casefold() not in READERS:
+            return None
+        app = READERS[ext.group(1).casefold()]
+        await self.collect_rows()
+        ref = await self.reveal(name)
+        if not ref or not await self._select(name, ref):
+            return None
+        sent = await self._call("act", {"actions": [{"op": "key", "chord": "CMD+O"}]}, f"open {name}")
+        if sent is None or not sent.ok:
+            return None
+        front = await self._raise(app, name)
+        return front if front is not None and shows_document(front, name) else None
+
     async def _raise(self, app: str, name: str) -> Receipt | None:
         """Bring the window CMD+O just opened to the front and return its receipt.
 
