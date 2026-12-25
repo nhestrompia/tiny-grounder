@@ -142,6 +142,9 @@ def parse_planner(result_json: Path, trace: Path) -> dict[str, Any]:
     events = planner_agent.read_trace(trace)
     out: dict[str, Any] = {"agent_tools": [], "planner_tools_called": planner_agent.trace_tools_called(events),
                            "cost_usd": 0.0, **planner_agent.planner_fields(record)}
+    audit = planner_agent.audit_compact_trace(events)
+    if audit:
+        out["planner_audit"] = audit
     if not record:
         out["agent_error"] = "planner produced no result"
         return out

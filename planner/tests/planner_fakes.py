@@ -22,14 +22,25 @@ class FakeProvider:
     def __init__(self, turns: list[Any]) -> None:
         self.turns = list(turns)
         self.prompts: list[list[dict[str, Any]]] = []
+        self.formats: list[Any] = []
 
-    def chat(self, messages, tools, *, thinking=False):
+    def chat(self, messages, tools, *, thinking=False, response_format=None):
         self.prompts.append([dict(m) for m in messages])
+        self.formats.append(response_format)
+        if self.turns and callable(self.turns[0]):  # a policy: messages -> decision dict or text
+            item = self.turns[0](messages)
+            if item is None:
+                self.turns.pop(0)
+                return self.chat(messages, tools, thinking=thinking, response_format=response_format)
+            text = item if isinstance(item, str) else json.dumps(item)
+            return ProviderTurn(text, usage=StepUsage(prompt_tokens=100, cached_tokens=80, prefill_tokens=20))
         if not self.turns:
             return ProviderTurn("I am finished.")
         item = self.turns.pop(0)
         if isinstance(item, ProviderTurn):
             return item
+        if isinstance(item, dict):
+            return ProviderTurn(json.dumps(item), usage=StepUsage(prompt_tokens=100, cached_tokens=80, prefill_tokens=20))
         if isinstance(item, str):
             return ProviderTurn(item, usage=StepUsage(prompt_tokens=100, cached_tokens=80, prefill_tokens=20))
         name, args = item
