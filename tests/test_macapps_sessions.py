@@ -52,8 +52,8 @@ def test_converse_command_scripted_and_rejects_cli_agents(tmp_path):
 
 
 def test_foreign_bench_processes(monkeypatch):
-    listing = ("  11 /x/python -m demo.macapps.bench --agent claude:h --out runs/x\n"
-               "  12 bash /tmp/gate_mac.sh 2\n  13 grep demo.macapps.bench\n  14 /usr/bin/vim notes\n")
+    listing = ("  11 1 /x/python -m demo.macapps.bench --agent claude:h --out runs/x\n"
+               "  12 1 bash /tmp/gate_mac.sh 2\n  13 1 grep demo.macapps.bench\n  14 1 /usr/bin/vim notes\n")
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=listing))
     found = bench.foreign_bench_processes(own={1})
     assert len(found) == 2 and found[0].startswith("11") and "gate_mac" in found[1]

@@ -335,11 +335,23 @@ def load_sessions(task_file: Path) -> list[dict[str, Any]]:
 
 def foreign_bench_processes(own: set[int] | None = None) -> list[str]:
     """Other benchmark processes on this host that may drive the shared VM (``demo.macapps.bench``, replays)."""
-    own = own or {os.getpid(), os.getppid()}
     try:
-        listing = subprocess.run(["ps", "-ax", "-o", "pid=,command="], capture_output=True, text=True, timeout=10).stdout
+        listing = subprocess.run(["ps", "-ax", "-o", "pid=,ppid=,command="], capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
         return []
+    parents: dict[int, int] = {}
+    rows = []
+    for line in listing.splitlines():
+        head = line.strip().split(None, 2)
+        if len(head) == 3 and head[0].isdigit() and head[1].isdigit():
+            parents[int(head[0])] = int(head[1])
+            rows.append(f"{head[0]} {head[2]}")
+    if own is None:  # this process and its ancestors (the uv/shell wrappers that launched it)
+        own, pid = set(), os.getpid()
+        while pid > 1 and pid not in own:
+            own.add(pid)
+            pid = parents.get(pid, 1)
+    listing = "\n".join(rows)
     found = []
     for line in listing.splitlines():
         head = line.strip().split(None, 1)
