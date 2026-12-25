@@ -298,8 +298,15 @@ class CompactSession(PlannerSession):
             actionable = [el for el in state.ranked() if not el.is_fact and el.seen_step == state.step]
             data = receipt.data if isinstance(receipt.data, dict) else {}
             navigated = any("url changed" in str(c) for c in data.get("changed") or []) if isinstance(data.get("changed"), list) else False
-            # Act receipts list only what changed; after a navigation, or when few controls remain, observe the view.
-            if changed and (navigated or len(actionable) < 3) and "snapshot" in self.client.tools:
+            # Act receipts list only what changed. Web: after a navigation, or when few controls remain, observe the
+            # view. Desktop refs from older revisions stay valid (the server re-resolves them), so only a new
+            # surface or a retitled window needs a fresh observation.
+            if self.platform == "desktop":
+                retitled = any("title changed" in str(c) for c in data.get("changed") or []) if isinstance(data.get("changed"), list) else False
+                refresh = receipt.surface != before_surface or retitled or len(actionable) == 0
+            else:
+                refresh = navigated or len(actionable) < 3
+            if changed and refresh and "snapshot" in self.client.tools:
                 await self._auto_call("snapshot", {}, result, started, reason="refresh after the page changed")
             if changed:
                 await self._answer_probe(result, started)
@@ -320,6 +327,7 @@ class CompactSession(PlannerSession):
                 state.step_marker()
                 state.drop_surface_controls(receipt.surface)
                 await self._auto_call("snapshot", {}, result, started, reason="refresh after the read moved the page")
+                await self._answer_probe(result, started)
         else:
             state.add_effect(Effect(state.step, summary, "observed", f"{receipt.surface} r{receipt.revision}",
                                     receipt.surface, receipt.revision))

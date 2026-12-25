@@ -161,6 +161,8 @@ def products_policy(wrong: bool) -> Policy:
 
 def finder_rename_policy(wrong: bool) -> Policy:
     item = yield Locate("comet-draft.txt")
+    yield Act(item, "select")
+    item = yield Locate("comet-draft.txt")
     yield Act(item, "type_submit", "comet-wrong.txt" if wrong else "comet-final.txt")
     done = yield Locate("comet-wrong.txt" if wrong else "comet-final.txt")
     yield Finish(None, [done.handle])
@@ -194,7 +196,7 @@ def stickies_policy(wrong: bool) -> Policy:
 def settings_version_policy(wrong: bool) -> Policy:
     about = yield Locate("About", "button", exact=True)
     yield Act(about, "click")
-    view = yield Find("macOS")
+    view = yield Find("Version")
     version = None
     for _, text in view.facts + [(i.handle, f"{i.name} {i.value}") for i in view.items]:
         m = re.search(r"\b(\d{2}\.\d+(?:\.\d+)?)\b", text)
@@ -208,8 +210,8 @@ def settings_version_policy(wrong: bool) -> Policy:
 
 def libreoffice_policy(wrong: bool) -> Policy:
     text = "The tide ledger begins with seven brass bells." if wrong else "The tide ledger begins with seven copper bells."
-    yield Global("key", "CMD+A")
-    yield Global("type", text)
+    doc = yield Locate("", "textbox")
+    yield Act(doc, "type", text)
     yield Global("key", "CMD+S")
     view = yield Find("Keep")
     keep = view.find("Use Word") or view.find("Keep Current Format") or view.find("Keep")
@@ -289,6 +291,8 @@ class ScriptedProvider:
                 self.gen = fn(self.wrong)
                 self.state = CompactState(goal, "desktop" if "macOS" in messages[0]["content"] else "web")
                 self.pending = next(self.gen)
+            if not compact and not self.state.surface and not any(m["role"] == "tool" for m in messages):
+                return self._call("snapshot", {})  # the plain arm has no automatic first observation
             view = self._view(messages, compact)
             while True:
                 out, self.pending = self._advance(self.pending, view, compact)

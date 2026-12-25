@@ -129,31 +129,32 @@ def legal_actions(role: str, operations: Iterable[str], platform: str, server_op
     if fact:
         return []
     r = norm(role)
-    ops = [o for o in operations or ()]
     out: list[str] = []
-    if ops:
-        for op in ops:
-            if op == "type":
-                out += list(TYPE_ACTIONS)
-            elif op in TARGET_ACTIONS:
-                out.append(op)
-    else:
-        if r in TEXT_ROLES:
-            out += [*TYPE_ACTIONS, "click"]
-        if r in CHECK_ROLES:
-            out += ["set_checked", "click"]
-        if r in CHOICE_ROLES:
-            out += ["select_option", "click"]
-        if r in ADJUST_ROLES:
-            out += ["adjust"]
-        if r in EXPAND_ROLES:
-            out += ["expand", "click", "select"]
-        if not out and r not in READ_ONLY_ROLES:
-            out.append("click")  # buttons, links, tabs, menu items, cells and unlabelled items
-        if not out and r in {"row", "cell", "image"}:
-            out.append("click")
-        if platform == "desktop" and out and "context_menu" not in out and r not in TEXT_ROLES:
-            out.append("context_menu")
+    # Role-derived actions first; the server's operations list adds to them. It is not exhaustive: receipts say
+    # "operations omit default actions", and a Finder item listed with only "select" still renames by typing.
+    if r in TEXT_ROLES:
+        out += [*TYPE_ACTIONS, "click"]
+    if r in CHECK_ROLES:
+        out += ["set_checked", "click"]
+    if r in CHOICE_ROLES:
+        out += ["select_option", "click"]
+    if r in ADJUST_ROLES:
+        out += ["adjust"]
+    if r in EXPAND_ROLES:
+        out += ["expand", "click", "select"]
+    for op in operations or ():
+        if op == "type":
+            out += list(TYPE_ACTIONS)
+        elif op in TARGET_ACTIONS:
+            out.append(op)
+    if not out and r not in READ_ONLY_ROLES:
+        out.append("click")  # buttons, links, tabs, menu items, cells and unlabelled items
+    if operations and "click" not in out and r not in TEXT_ROLES:
+        out.append("click")  # the default action a listed operations set leaves out
+    if platform == "desktop" and "select" in (operations or ()) and r not in TEXT_ROLES:
+        out += ["type_submit", "type"]  # list and tree items rename inline by typing on the item ref
+    if platform == "desktop" and out and "context_menu" not in out and r not in TEXT_ROLES:
+        out.append("context_menu")
     if platform == "web" and "hover" in out:
         out.remove("hover")
     allowed = set(server_ops)
@@ -328,7 +329,9 @@ class CompactState:
                         other.flags["checked"] = False
         ops = d.get("operations")
         if isinstance(ops, list) and ops:
-            el.operations = tuple(str(o) for o in ops)
+            # A node can appear in several sections with different operation lists (navigation: select; row
+            # actions: type, click, context_menu). Each list is valid for the node, so keep their union.
+            el.operations = tuple(dict.fromkeys((*el.operations, *(str(o) for o in ops))))
         if d.get("parent") and not el.parent:
             el.parent = short(d["parent"], 50)
         el.seen_step = self.step
