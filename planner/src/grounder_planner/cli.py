@@ -22,14 +22,28 @@ from typing import Any
 from .client import GrounderClient
 from .config import RunConfig, load_config, server_command
 from .providers.llamacpp import LlamaCppProvider, llama_server_argv, llama_server_version, wait_healthy
+from .compact import CompactSession
 from .session import Limits, PlannerSession, RssSampler, Trace
 
 
-def build_provider(cfg: RunConfig, base_url: str = "") -> LlamaCppProvider:
+def build_provider(cfg: RunConfig, base_url: str = "") -> Any:
+    if cfg.runtime.provider.startswith("scripted"):
+        from .providers.scripted import ScriptedProvider
+
+        return ScriptedProvider(cfg.runtime.provider.partition(":")[2] or "correct")
     if cfg.runtime.provider != "llamacpp":
         raise ValueError(f"unsupported provider {cfg.runtime.provider!r}")
     s = cfg.sampling
     return LlamaCppProvider(base_url or cfg.runtime.base_url, s.temperature, s.top_p, s.top_k, s.seed, s.max_tokens)
+
+
+def parse_corrections(items: list[str] | None) -> list[tuple[int, str]]:
+    """``--correction N:text`` applies a user correction once N tool calls have been made (compact arm)."""
+    out = []
+    for item in items or []:
+        n, _, text = item.partition(":")
+        out.append((int(n), text))
+    return out
 
 
 def web_server_args(start_url: str, allow_actions: bool) -> list[str]:
@@ -64,10 +78,24 @@ async def run_session(args: argparse.Namespace, cfg: RunConfig) -> dict[str, Any
             trace.write("mcp_ready", ms=ready_ms, server_info=client.server_info,
                         tools={name: {"description": t.description, "schema": t.schema} for name, t in client.tools.items()},
                         instructions_chars=len(client.instructions))
-            session = PlannerSession(client, provider, args.goal, args.platform, limits, trace,
-                                     include_instructions=cfg.planner.include_server_instructions)
+            arm = args.arm or cfg.planner.arm
+            if arm == "compact":
+                session = CompactSession(client, provider, args.goal, args.platform, limits, trace,
+                                         include_instructions=cfg.planner.include_server_instructions,
+                                         max_elements=cfg.planner.max_elements, corrections=parse_corrections(args.correction))
+            elif arm == "plain" and args.correction:
+                from .corrections import PlainCorrectedSession
+
+                session = PlainCorrectedSession(client, provider, args.goal, args.platform, limits, trace,
+                                                include_instructions=cfg.planner.include_server_instructions,
+                                                corrections=parse_corrections(args.correction))
+            elif arm == "plain":
+                session = PlannerSession(client, provider, args.goal, args.platform, limits, trace,
+                                         include_instructions=cfg.planner.include_server_instructions)
+            else:
+                raise ValueError(f"unknown planner arm {arm!r}")
             result = await session.run()
-    record = {"config_name": cfg.name, "mcp_ready_ms": ready_ms, **result.record(), **rss.record()}
+    record = {"config_name": cfg.name, "arm": args.arm or cfg.planner.arm, "mcp_ready_ms": ready_ms, **result.record(), **rss.record()}
     trace.write("result", **{k: v for k, v in record.items() if k != "steps"})
     return record
 
@@ -178,6 +206,8 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--max-wall-seconds", type=float, default=0.0)
     run.add_argument("--call-timeout", type=float, default=120.0)
     run.add_argument("--thinking", action="store_true", help="enable model thinking (off by default)")
+    run.add_argument("--arm", choices=("plain", "compact"), default="", help="override planner.arm")
+    run.add_argument("--correction", action="append", help="N:text, a user correction after N calls (compact arm)")
     run.set_defaults(func=cmd_run)
     serve = sub.add_parser("serve", help="start the pinned llama-server and record its peak memory")
     serve.add_argument("--config", required=True)
