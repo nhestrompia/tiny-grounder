@@ -1,0 +1,60 @@
+"""The session runner: per-turn hooks fire at the right point and the stop acknowledgement is recorded."""
+from __future__ import annotations
+
+import sys
+
+import pytest
+
+from grounder_planner.client import GrounderClient
+from grounder_planner.converse import run_conversation
+from grounder_planner.session import Limits, Trace
+from test_conversation import FAKE_DESKTOP, PolicyProvider
+
+pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+def spec(hooks):
+    return {"id": "s", "location": "Downloads",
+            "turns": [{"say": "Find my November hosting invoice."},
+                      {"say": "Rename it November hosting expenses.", "hooks": hooks}]}
+
+
+async def converse(tmp_path, hooks, check=None, provider=None):
+    async with GrounderClient(FAKE_DESKTOP) as client:
+        return await run_conversation(client, provider or PolicyProvider(), spec(hooks),
+                                      limits=Limits(max_turns=12, max_wall_seconds=30),
+                                      trace=Trace(tmp_path / "t.jsonl"), turn_check=check)
+
+
+async def test_after_act_stop_hook_reports_delivered_rename(tmp_path):
+    out = await converse(tmp_path, [{"when": "after_act", "count": 1, "action": "stop", "text": "Stop."}])
+    first, second = out["turns"]
+    assert first["report"]["outcome"] == "answered"
+    assert second["hooks"][0]["fired"] and second["report"]["outcome"] == "stopped"
+    assert second["report"]["stop"]["reobserved"]["state"] == "renamed"
+    assert second["stop_ack"]["ack_latency_ms"] is not None
+
+
+async def test_after_tool_calls_stop_cancels_before_the_rename(tmp_path):
+    out = await converse(tmp_path, [{"when": "after_tool_calls", "count": 1, "action": "stop", "text": "Stop."}])
+    second = out["turns"][1]
+    assert second["report"]["outcome"] == "stopped" and second["report"]["delivered"] == []
+
+
+async def test_during_generation_stop_cancels_generation(tmp_path):
+    out = await converse(tmp_path, [{"when": "during_generation", "step": 1, "delay_ms": 100, "action": "stop"}],
+                         provider=PolicyProvider(delay=2.0))
+    second = out["turns"][1]
+    assert second["report"]["outcome"] == "stopped"
+    assert second["stop_ack"].get("generation_cancelled") is True
+
+
+async def test_turn_check_command_result_is_recorded(tmp_path):
+    check = [sys.executable, "-c", "import json,sys; print(json.dumps({'passed': sys.argv[2] == '1'}))"]
+    out = await converse(tmp_path, [], check=check)
+    assert [t["passed"] for t in out["turns"]] == [False, True]
