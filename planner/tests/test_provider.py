@@ -44,6 +44,9 @@ def test_pinned_configs_load(tmp_path):
 
     for path in sorted((Path(__file__).parent.parent / "configs").glob("*.toml")):
         cfg = load_config(path)
+        if cfg.runtime.provider.startswith("scripted"):  # scripted traces load no model
+            assert cfg.planner.arm in ("plain", "compact")
+            continue
         assert cfg.model.repo and len(cfg.model.revision) == 40 and cfg.model.file.endswith(".gguf")
         assert cfg.runtime.llama_cpp_build and cfg.planner.thinking is False and cfg.tool_commit
         assert cfg.record()["model"]["resolved_path"].endswith(cfg.model.file)
@@ -52,3 +55,15 @@ def test_pinned_configs_load(tmp_path):
 def test_time_l_parse():
     text = "  1.0 real\n  2841481184  maximum resident set size\n  3000000000  peak memory footprint\n"
     assert parse_time_l(text) == {"max_rss_bytes": 2841481184, "peak_footprint_bytes": 3000000000}
+
+
+def test_compact_configs_differ_from_stock_only_in_the_arm():
+    from pathlib import Path
+
+    root = Path(__file__).parent.parent / "configs"
+    for stock, compact in (("stock-e2b", "compact-e2b"), ("stock-e4b", "compact-e4b"), ("qwen3-8b", "compact-qwen3-8b")):
+        a, b = load_config(root / f"{stock}.toml").record(), load_config(root / f"{compact}.toml").record()
+        assert b["planner"].pop("arm") == "compact" and a["planner"].pop("arm") == "plain"
+        for rec in (a, b):
+            rec.pop("name"), rec.pop("source")
+        assert a == b
