@@ -421,7 +421,8 @@ def converse_command(agent: Agent, spec_path: Path, server_argv: list[str], trac
         cmd[cmd.index("--max-turns") + 1] = "160"
         return cmd + ["--agent", f"scripted:{agent.model}"]
     if agent.kind == "planner":
-        return cmd + ["--config", str(planner_agent.config_path(PREFIX_PLANNER + agent.model))]
+        extra = ["--base-url", os.environ["PLANNER_BASE_URL"]] if os.environ.get("PLANNER_BASE_URL") else []
+        return cmd + ["--config", str(planner_agent.config_path(PREFIX_PLANNER + agent.model)), *extra]
     raise ValueError("sessions need a planner:<config> or scripted:<policy> agent")
 
 

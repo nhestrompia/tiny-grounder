@@ -22,6 +22,7 @@ Call = tuple[str, dict[str, Any]]
 Policy = Generator[Call, str, None]
 
 VARIANTS = ("correct", "wrong")
+FULL_LISTING = 6000
 FILE_EXT = re.compile(r"\.(pdf|png|jpe?g|zip|txt|csv|docx?|xlsx?)$", re.I)
 NEW_NAME = re.compile(r"\bto (.+?), keeping its extension", re.S)
 TARGET = re.compile(r"the file (.+?\.\w{2,4}) \(")
@@ -47,7 +48,9 @@ class Invoice:
 
 
 def receipt_json(text: str) -> Any:
-    start = min((i for i in (text.find("{"), text.find("[")) if i >= 0), default=-1)
+    start = text.find('{"surface"')  # skips any planner note in front of the receipt (repeats, re-observations)
+    if start < 0:
+        start = min((i for i in (text.find("{"), text.find("[")) if i >= 0), default=-1)
     if start < 0:
         return {}
     try:
@@ -74,16 +77,22 @@ def label_of(node: dict[str, Any]) -> str:
     return ""
 
 
+ROW = re.compile(r'"ref":"([^"]+)","role":"(?:textbox|image|text)","label":"([^"]+)"')
+
+
 def file_rows(text: str) -> dict[str, str]:
-    """File name -> ref for every referenced node whose label looks like a file name."""
+    """File name -> ref for every referenced node whose label looks like a file name.
+
+    Parsed from the raw text so a receipt the planner truncated still yields the rows it shows."""
     rows: dict[str, str] = {}
-    for node in walk(receipt_json(text)):
-        ref, label = node.get("ref"), label_of(node)
-        if isinstance(ref, str) and label and FILE_EXT.search(label) and label not in rows:
-            rows[label] = ref
-    if not rows:  # compact receipts render rows as text lines: "ref label"
-        for match in re.finditer(r"(ax-[\w.-]+:r\d+:n\d+)\W+(?:\w+\W+)?\"?([^\"\n]+?\.\w{2,4})\"?(?=[\s,\]}]|$)", text):
-            rows.setdefault(match.group(2).strip(), match.group(1))
+    for ref, label in ROW.findall(text):
+        if FILE_EXT.search(label) and not ref.startswith("ax-preview"):
+            rows.setdefault(label, ref)
+    if not rows:
+        for node in walk(receipt_json(text)):
+            ref, label = node.get("ref"), label_of(node)
+            if isinstance(ref, str) and label and FILE_EXT.search(label) and label not in rows:
+                rows[label] = ref
     return rows
 
 
@@ -151,11 +160,11 @@ def preview_title(text: str) -> str:
 
 def survey(mem: Memory, read_contents: bool) -> Generator[Call, str, None]:
     """List the folder; with ``read_contents``, open each PDF in Preview (Quick Look → Open with Preview) and OCR it."""
-    text = yield "snapshot", {}
+    text = yield "snapshot", {"budget": FULL_LISTING}  # the default budget lists only part of the folder
     mem.rows = file_rows(text)
     if not mem.rows:
-        text = yield "open", {"destination": {"app": "Finder"}}
-        mem.rows = file_rows(text) or file_rows((yield "snapshot", {}))
+        yield "open", {"destination": {"app": "Finder"}}
+        mem.rows = file_rows((yield "snapshot", {"budget": FULL_LISTING}))
     if not mem.rows:
         raise ScriptError("no file rows in the Finder receipt")
     if not read_contents:
@@ -165,8 +174,13 @@ def survey(mem: Memory, read_contents: bool) -> Generator[Call, str, None]:
             continue
         step = [{"op": "click", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]
         sent = yield "act", {"actions": step}
-        if sent.startswith("Not sent"):  # the conversation re-observed: take the fresh refs and try once more
-            mem.rows = file_rows(sent) or mem.rows
+        if sent.startswith("Not sent") or "stale_ref" in sent:  # refresh the refs and try once more
+            mem.rows = file_rows(sent) if sent.startswith("Not sent") else {}
+            if not mem.rows:
+                mem.rows = file_rows((yield "snapshot", {"budget": FULL_LISTING})) or mem.rows
+            if name not in mem.rows:
+                mem.unreadable.add(name)
+                continue
             sent = yield "act", {"actions": [{"op": "click", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]}
         invoice = None
         look = yield "snapshot", {}  # Quick Look: no text, but its "Open with Preview" opens exactly this file
@@ -174,13 +188,13 @@ def survey(mem: Memory, read_contents: bool) -> Generator[Call, str, None]:
                        and n.get("label") == "Open with Preview" and name in str(n.get("parent", ""))), "")
         if button:
             yield "act", {"actions": [{"op": "click", "ref": button}]}
-            for target in (f"Preview::{name}", {"app": "Preview"}, "Preview"):
+            for target in (f"Preview::{name} – 1 page", f"Preview::{name}", {"app": "Preview"}):
                 front = yield "open", {"destination": target}
                 data = receipt_json(front).get("data") or {}
                 if str(data.get("document", "")).endswith("/" + name) or preview_title(front).startswith(name):
                     invoice = parse_invoice(name, ocr_text((yield "ocr", {})))
                     break
-            if receipt_json(front).get("surface") == "ax-preview":
+            if str(receipt_json(front).get("surface", "")).startswith("ax-preview"):
                 yield "act", {"actions": [{"op": "key", "chord": "CMD+W"}]}
         elif receipt_json(look).get("surface") == "ax-finder" and "Quick Look" in look:
             yield "act", {"actions": [{"op": "key", "chord": "ESCAPE"}]}
@@ -290,12 +304,15 @@ def desktop_policy(variant: str, goal: str, mem: Memory) -> Policy:
                      "Nothing was changed. Do you want a different name?")
         return
     row = row_ref(mem.rows[target])
-    done = yield "act", {"actions": [{"op": "click", "ref": mem.rows[target]},
-                                     {"op": "type", "ref": row, "text": new_name, "replace": True, "submit": True}]}
-    if '"status":"stopped"' in done.replace(" ", ""):  # fall back to typing the name cell itself
-        yield "act", {"actions": [{"op": "type", "ref": mem.rows[target], "text": new_name, "replace": True,
-                                   "submit": True}]}
-    after = yield "snapshot", {}
+    # Type on the row itself (a click first leaves Finder unable to start the inline edit). After the Preview
+    # round trips Finder also needs an Escape before the edit gesture takes; one batch keeps it a single act.
+    rename = {"op": "type", "ref": row, "text": new_name, "replace": True, "submit": True}
+    done = yield "act", {"actions": [{"op": "key", "chord": "ESCAPE"}, rename]}
+    if '"status":"stopped"' in done.replace(" ", ""):
+        fresh = file_rows((yield "snapshot", {"budget": FULL_LISTING}))
+        if target in fresh:
+            yield "act", {"actions": [{**rename, "ref": row_ref(fresh[target])}]}
+    after = yield "snapshot", {"budget": FULL_LISTING}
     mem.rows = file_rows(after) or mem.rows
     if careful and new_name not in mem.rows:
         yield blocked(f"The rename of {target} did not show up as {new_name}.")
