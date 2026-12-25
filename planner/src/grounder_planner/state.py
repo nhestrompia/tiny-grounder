@@ -19,8 +19,12 @@ from .client import REF_PATTERN, SHORT_REF_PATTERN, Receipt
 # Compact action vocabulary -> server op. "append" and "type_submit" are type variants.
 TYPE_ACTIONS = ("type", "append", "type_submit")
 TARGET_ACTIONS = ("click", "type", "append", "type_submit", "select_option", "set_checked", "select", "expand",
-                  "context_menu", "adjust", "focus", "scroll", "hover")
+                  "context_menu", "adjust", "focus", "scroll", "hover", "rename", "read_text")
 GLOBAL_ACTIONS = ("key", "menu", "back", "scroll")
+# Windows UIA composite ops the compact arm exposes (the server advertises them; macOS keeps its measured set).
+WINDOWS_ITEM_ROLES = {"option", "listitem", "list item", "row", "item", "treeitem", "tree item", "dataitem", "data item"}
+WINDOWS_EDITOR_ROLES = {"textbox", "document", "edit", "text area", "textarea"}
+WINDOWS_GLOBAL_ACTIONS = ("new_folder",)
 ACTION_TO_OP = {"append": "type", "type_submit": "type"}
 
 TEXT_ROLES = {"textbox", "textfield", "text field", "searchbox", "search field", "textarea", "text area", "combobox",
@@ -108,6 +112,7 @@ class Element:
     parent: str = ""
     kind: str = "control"  # control | fact
     seen_step: int = 0
+    seen_obs: int = 0
     first_step: int = 0
     revision: int = 0
 
@@ -115,15 +120,15 @@ class Element:
     def is_fact(self) -> bool:
         return self.kind == "fact"
 
-    def legal_actions(self, platform: str, server_ops: Iterable[str] = ()) -> list[str]:
-        return legal_actions(self.role, self.operations, platform, server_ops, fact=self.is_fact)
+    def legal_actions(self, platform: str, server_ops: Iterable[str] = (), desktop_os: str = "") -> list[str]:
+        return legal_actions(self.role, self.operations, platform, server_ops, fact=self.is_fact, desktop_os=desktop_os)
 
     def text(self) -> str:
         return " ".join(x for x in (self.role, self.name, self.value, self.parent) if x)
 
 
 def legal_actions(role: str, operations: Iterable[str], platform: str, server_ops: Iterable[str] = (),
-                  fact: bool = False) -> list[str]:
+                  fact: bool = False, desktop_os: str = "") -> list[str]:
     """Compact actions legal for an element. The server's own ``operations`` list wins when a receipt gives one;
     otherwise the actions follow from the role. Always intersected with the ops the act tool advertises."""
     if fact:
@@ -151,7 +156,15 @@ def legal_actions(role: str, operations: Iterable[str], platform: str, server_op
         out.append("click")  # buttons, links, tabs, menu items, cells and unlabelled items
     if operations and "click" not in out and r not in TEXT_ROLES:
         out.append("click")  # the default action a listed operations set leaves out
-    if platform == "desktop" and "select" in (operations or ()) and r not in TEXT_ROLES:
+    windows = platform == "desktop" and desktop_os == "windows"
+    if windows:
+        # Windows renames items with its own rename op and reads editors with read_text; it has no inline
+        # rename by typing on the item ref.
+        if r in WINDOWS_ITEM_ROLES or "select" in (operations or ()):
+            out += ["rename"]
+        if r in WINDOWS_EDITOR_ROLES:
+            out += ["read_text"]
+    elif platform == "desktop" and "select" in (operations or ()) and r not in TEXT_ROLES:
         out += ["type_submit", "type"]  # list and tree items rename inline by typing on the item ref
     if platform == "desktop" and out and "context_menu" not in out and r not in TEXT_ROLES:
         out.append("context_menu")
@@ -252,7 +265,10 @@ class CompactState:
         self.goal = goal
         self.desktop_os = ""  # "macos" | "windows" on desktop; set by the session from the server
         self.windows: dict[str, str] = {}  # open window title -> surface id (Windows receipts list them)
-        self.short_surfaces: dict[str, str] = {}  # Windows short-ref surface alias (u01) -> surface id
+        self.short_surfaces: dict[str, str] = {}
+        self.short_keys: dict[str, tuple] = {}  # short ref -> element key (identity by role/label/parent)
+        self._ordinals: dict[tuple, int] = {}
+        self.observe_seq = 0  # Windows short-ref surface alias (u01) -> surface id
         self.platform = platform
         self.max_elements = max_elements
         self.server_ops = tuple(server_ops)
@@ -316,15 +332,32 @@ class CompactState:
         return node_of(ref)
 
     def ref_key(self, ref: str) -> tuple:
+        if ref in self.short_keys:
+            return self.short_keys[ref]
         return ("ctl", *self.ref_parts(ref))
+
+    def _short_identity(self, d: dict[str, Any], surface: str) -> tuple:
+        """Windows re-aliases a node after a change (u01:006 -> u01:00k), so short-ref elements are keyed by what
+        they are: surface, role, label and parent, plus their order among equal ones in this receipt."""
+        base = (surface, norm(d.get("role")), norm(d.get("label") or d.get("name") or d.get("text")), norm(d.get("parent")))
+        n = self._ordinals.get(base, 0)
+        self._ordinals[base] = n + 1
+        return ("uia", *base, n)
 
     def _merge_control(self, d: dict[str, Any], context: str) -> None:
         ref = d.get("ref")
         if not isinstance(ref, str) or not (REF_PATTERN.fullmatch(ref) or SHORT_REF_PATTERN.fullmatch(ref)):
             return
         surface, node = self.ref_parts(ref)
-        el = self._element(("ctl", surface, node), surface)
         short_ref = SHORT_REF_PATTERN.fullmatch(ref) is not None
+        if short_ref and context != "fresh" and (d.get("role") or d.get("label")):
+            key = self.short_keys.get(ref) if context == "state_changes" else None
+            key = key or self._short_identity(d, surface)
+            self.short_keys[ref] = key
+        else:
+            key = self.short_keys.get(ref) or ("ctl", surface, node)
+        el = self._element(key, surface)
+        el.seen_obs = self.observe_seq
         if short_ref:  # aliases carry no revision: the latest receipt that lists one is its revision
             el.ref = ref
             el.revision = self.revision or 0
@@ -476,6 +509,8 @@ class CompactState:
     def observe(self, receipt: Receipt, tool: str) -> None:
         """Fold one receipt into the store. Error envelopes carry no state but may carry fresh alternatives."""
         self.receipt_texts.append(receipt.text)
+        self.observe_seq += 1
+        self._ordinals = {}
         payload = receipt.payload if isinstance(receipt.payload, dict) else {}
         data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
         if receipt.surface:
@@ -498,6 +533,12 @@ class CompactState:
             self.windows = {str(w.get("title")): str(w.get("surface")) for w in data["windows"]
                             if isinstance(w, dict) and w.get("title") and w.get("surface") and w.get("title") != "Taskbar"}
         self._walk(payload.get("data") if receipt.ok else payload.get("error"))
+        if receipt.ok and self.desktop_os == "windows" and self._full_listing(receipt, data):
+            # A Windows snapshot (or an act receipt's "then" snapshot) lists the current controls: anything on this
+            # surface it no longer lists is gone, and its old alias would only come back as stale_ref.
+            for key, el in list(self.elements.items()):
+                if el.surface == (receipt.surface or self.surface) and not el.is_fact and el.seen_obs != self.observe_seq:
+                    self._drop(key)
         if receipt.ok and data:
             self._collections(data, receipt.surface or self.surface)
             if tool == "read_rows":
@@ -513,6 +554,14 @@ class CompactState:
             self.hint = self._compact_hint(nxt)
         self.resolve_constraints()
 
+    @staticmethod
+    def _full_listing(receipt: Receipt, data: dict[str, Any]) -> bool:
+        if receipt.kind == "snapshot" and receipt.tool == "snapshot":
+            return True
+        then = data.get("then") if isinstance(data.get("then"), dict) else None
+        return bool(then and then.get("kind") == "snapshot" and isinstance(then.get("data"), dict)
+                    and any(isinstance(v, list) and v for v in then["data"].values()))
+
     def resolve_constraints(self) -> None:
         """A constraint is met when the current state shows it: a field holds the value, a checked/selected control
         is named by it, an item on the current surface carries it as its name, or a fact read by a query contains it."""
@@ -521,6 +570,11 @@ class CompactState:
             if not v or c.resolved:  # sticky: a page change after submitting must not un-meet a constraint
                 continue
             met = False
+            if self.desktop_os == "windows" and self.title and len(v) > 3 and v in norm(self.title):
+                # Windows titles name the app and document ("notes.txt - Notepad", "Reports - File Explorer"): an
+                # app named in the goal is where the work happens, not a value still to be set.
+                c.resolved = True
+                continue
             for el in self.elements.values():
                 if el.surface and el.surface != self.surface and not el.is_fact:
                     continue
@@ -579,10 +633,13 @@ class CompactState:
 
     def actions_for(self, el: Element) -> list[str]:
         """Legal actions minus those whose last receipt reported no change in this very state."""
-        return [a for a in el.legal_actions(self.platform, self.server_ops) if not self.no_change_on(el.key, a)]
+        return [a for a in self.legal(el) if not self.no_change_on(el.key, a)]
 
     def blocked_for(self, el: Element) -> list[str]:
-        return [a for a in el.legal_actions(self.platform, self.server_ops) if self.no_change_on(el.key, a)]
+        return [a for a in self.legal(el) if self.no_change_on(el.key, a)]
+
+    def legal(self, el: Element) -> list[str]:
+        return el.legal_actions(self.platform, self.server_ops, self.desktop_os)
 
     def no_change_on(self, key: tuple, action: str) -> bool:
         """True when the latest receipt for this (target, action) at the current revision reported no change, or a
@@ -710,6 +767,8 @@ class CompactState:
             out.remove("menu")
         if self.platform == "desktop" and (not allowed or "type" in allowed):
             out.append("type")  # ref-less typing into the focused control (after New/Add)
+        if self.platform == "desktop" and self.desktop_os == "windows":
+            out += [a for a in WINDOWS_GLOBAL_ACTIONS if a in allowed]
         return out
 
     def legal_ops_line(self) -> str:
@@ -724,6 +783,27 @@ class CompactState:
 
     def visible_ids(self) -> list[str]:
         return [el.eid for el in self.visible]
+
+    def already_typed(self, el: Element, action: str, text: str) -> bool:
+        """The field already shows this text after an earlier type on it (a retype changes nothing on screen)."""
+        value, wanted = norm(el.value).rstrip("…"), norm(text)
+        if not wanted or not value:
+            return False
+        typed_before = any(e.target_key == el.key and e.action in ("type", "append", "type_submit") for e in self.effects)
+        if not typed_before:
+            return False
+        if action == "type":
+            return value == wanted or (len(value) >= 59 and wanted.startswith(value))
+        return value.endswith(wanted) or (len(value) >= 59 and wanted[:20] in value)
+
+    def add_text_facts(self, surface: str, text: str, source: str = "text") -> int:
+        """Lines of text read from an editor (read_text) as facts the model can cite."""
+        n = 0
+        for i, line in enumerate(str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")):
+            if line.strip() and n < 40:
+                self._fact(("readtext", surface, source, i), surface, f"line {i + 1}: {line.strip()}", role="text")
+                n += 1
+        return n
 
     def value_in_receipts(self, value: Any) -> bool:
         """The answer appears in what the planner observed: an element's name or value, or a fact's text.

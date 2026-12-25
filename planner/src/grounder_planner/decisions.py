@@ -178,7 +178,7 @@ def validate(decision: Decision, state: CompactState, last_dispatched: tuple | N
             if action not in glob:
                 raise DecisionError("no_target", f"act needs a target id from the list; without a target only "
                                                  f"{', '.join(glob) or 'no actions'} are legal. Try: {_alternatives(state)}")
-            if action in ("key", "menu", "type") and not decision.text:
+            if action in ("key", "menu", "type", "new_folder") and not decision.text:
                 raise DecisionError("missing_text", f"action {action} needs text (a chord like CMD+S, or a menu path like File > Save).")
             return
         el = visible.get(decision.target)
@@ -186,13 +186,20 @@ def validate(decision: Decision, state: CompactState, last_dispatched: tuple | N
             known = state.element_for(decision.target)
             why = "is not in the current list" if known is None else "is no longer shown (stale or off-screen)"
             raise DecisionError("unknown_target", f"target {decision.target} {why}. Legal targets: {_alternatives(state)}")
-        legal = el.legal_actions(state.platform, state.server_ops)
+        legal = state.legal(el)
         if not legal:
             raise DecisionError("read_only", f"{el.eid} is read-only evidence; cite it in finish.evidence. Actable: {_alternatives(state)}")
         if action not in legal:
             raise DecisionError("illegal_action", f"{action or 'null'} is not legal for {el.eid} ({el.role}); legal: {', '.join(legal)}.")
-        if action in ("type", "append", "type_submit", "select_option") and decision.text is None:
+        if action in ("type", "append", "type_submit", "select_option", "rename") and decision.text is None:
             raise DecisionError("missing_text", f"action {action} on {el.eid} needs text.")
+        if action == "rename" and decision.text and norm(el.name) == norm(decision.text):
+            raise DecisionError("already_named", f"{el.eid} is already named {decision.text!r}: the rename is done. "
+                                                 "Verify it and finish, citing it as evidence.")
+        if action in ("type", "append") and decision.text and el.value and state.already_typed(el, action, decision.text):
+            raise DecisionError("already_typed",
+                                f"{el.eid} already holds that text; do not type it again. Commit it (type_submit, or "
+                                f"act key ENTER), save, or finish. Try: {_alternatives(state)}")
         if state.no_change_on(el.key, action):
             others = [a for a in legal if a != action]
             raise DecisionError("repeat_no_change",
@@ -259,6 +266,10 @@ def _act_payload(decision: Decision, el: Element | None) -> dict[str, Any]:
         out["amount"] = amount or 1
     elif action == "key":
         out["chord"] = (text or "").strip()
+    elif action == "rename":
+        out["name"] = (text or "").strip()
+    elif action == "new_folder":
+        out["name"] = (text or "").strip()
     elif action == "menu":
         out["path"] = [p.strip() for p in re.split(r"\s*(?:>|→|/)\s*", text or "") if p.strip()]
     elif action == "scroll":

@@ -167,3 +167,93 @@ def test_other_windows_are_listed_and_inspect_switches_by_surface():
     assert '"form.txt - Notepad++"' in text and "Taskbar" not in text
     call = translate(Decision(op="inspect", text="form.txt - Notepad++"), st)
     assert call.tool == "open" and call.arguments == {"destination": "uia-222"}
+
+
+def _win_state(goal: str) -> CompactState:
+    st = CompactState(goal, "desktop", server_ops=["click", "type", "select", "rename", "read_text", "new_folder", "key",
+                                                   "menu", "context_menu", "expand", "scroll"])
+    st.desktop_os = "windows"
+    st.step = 1
+    return st
+
+
+REALIASED = SNAPSHOT.replace('"revision":1', '"revision":2').replace("u01:006", "u01:00k").replace(
+    'u01:01w option "comet-draft.txt"\n', "")
+
+
+def test_realiased_nodes_keep_their_element_id_and_vanished_ones_drop():
+    st = _win_state("Task: In Notepad, type hello.")
+    st.observe(parse_receipt("snapshot", SNAPSHOT), "snapshot")
+    editor = next(e for e in st.elements.values() if e.name == "Text editor")
+    eid = editor.eid
+    st.step = 2
+    st.observe(parse_receipt("snapshot", REALIASED), "snapshot")
+    again = next(e for e in st.elements.values() if e.name == "Text editor")
+    assert again.eid == eid and again.ref == "u01:00k"
+    assert not any(e.name == "comet-draft.txt" for e in st.elements.values())  # no longer listed: dropped
+
+
+def test_windows_items_rename_and_editors_read_text():
+    st = _win_state("Task: Rename comet-draft.txt to comet-final.txt.")
+    st.observe(parse_receipt("snapshot", SNAPSHOT), "snapshot")
+    st.render()
+    item = next(e for e in st.elements.values() if e.name == "comet-draft.txt")
+    assert "rename" in st.legal(item) and "type" not in st.legal(item)
+    call = translate(Decision(op="act", target=item.eid, action="rename", text="comet-final.txt"), st)
+    assert call.arguments["action"] == {"op": "rename", "ref": "u01:01w", "name": "comet-final.txt"}
+    editor = next(e for e in st.elements.values() if e.name == "Text editor")
+    assert "read_text" in st.legal(editor)
+    assert "new_folder" in st.global_actions()
+    folder = translate(Decision(op="act", action="new_folder", text="Archive"), st)
+    assert folder.arguments["action"] == {"op": "new_folder", "name": "Archive"}
+    mac = CompactState("Task: Rename it.", "desktop", server_ops=["click", "type", "select", "rename", "new_folder"])
+    mac.step = 1
+    mac.observe(parse_receipt("snapshot", SNAPSHOT), "snapshot")
+    mac_item = next(e for e in mac.elements.values() if e.name == "comet-draft.txt")
+    assert "rename" not in mac.legal(mac_item) and "new_folder" not in mac.global_actions()  # macOS unchanged
+
+
+def test_retyping_text_a_field_already_holds_is_rejected():
+    import pytest
+    from grounder_planner.decisions import DecisionError
+    from grounder_planner.state import Effect
+
+    st = _win_state("Task: type hello.")
+    st.observe(parse_receipt("snapshot", SNAPSHOT), "snapshot")
+    st.render()
+    editor = next(e for e in st.elements.values() if e.name == "Text editor")
+    editor.value = "hello"
+    st.add_effect(Effect(1, "act type", "changed", "", st.surface, 1, editor.key, "type"))
+    with pytest.raises(DecisionError) as exc:
+        validate(Decision(op="act", target=editor.eid, action="type", text="hello"), st)
+    assert exc.value.code == "already_typed"
+    validate(Decision(op="act", target=editor.eid, action="type", text="hello world"), st)
+
+
+def test_read_text_lines_become_citable_facts():
+    st = _win_state("Task: report the total.")
+    n = st.add_text_facts("uia-1", "Paper 12.50\r\nInk 3.25\n\nTape 1.00")
+    assert n == 3
+    facts = sorted(e.name for e in st.elements.values() if e.is_fact)
+    assert facts == ["line 1: Paper 12.50", "line 2: Ink 3.25", "line 4: Tape 1.00"]
+    assert st.value_in_receipts("Ink 3.25")
+
+
+def test_windows_prompt_describes_its_composite_ops_only_on_windows():
+    assert "action rename" in compact_system_prompt("desktop", "", "windows")
+    assert "action rename" not in compact_system_prompt("desktop", "")
+
+
+def test_rename_to_the_current_name_is_rejected_and_app_names_in_titles_resolve():
+    import pytest
+    from grounder_planner.decisions import DecisionError
+
+    st = _win_state("Task: In File Explorer, rename comet-draft.txt to comet-final.txt.")
+    st.observe(parse_receipt("snapshot", SNAPSHOT.replace("comet-draft.txt", "comet-final.txt")
+                             .replace("orbit-note.txt - Notepad", "explorer-rename - File Explorer")), "snapshot")
+    st.render()
+    assert [c.value for c in st.unresolved()] == []  # "File Explorer" is the window; the new name is shown
+    item = next(e for e in st.elements.values() if e.name == "comet-final.txt")
+    with pytest.raises(DecisionError) as exc:
+        validate(Decision(op="act", target=item.eid, action="rename", text="comet-final.txt"), st)
+    assert exc.value.code == "already_named"

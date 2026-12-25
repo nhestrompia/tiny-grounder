@@ -33,6 +33,9 @@ Ops:
 
 Rules: use only ids and actions shown in the latest state. Get every fact from the state, never from memory. "Recent effects" shows what your last actions did; never repeat an action that produced no change. When the state says "goal condition may be met", check it and finish. Do not finish before the goal is met.{instructions}"""
 SURFACES = {"web": "web browser", "desktop": "macOS desktop"}
+WINDOWS_OPS = ("- Windows: rename a file or list item with action rename (text = the complete new name); read_text on an editor "
+               "puts its full text into the facts; act(target=null, action=new_folder, text=name) creates a folder in File "
+               "Explorer. Save with key CTRL+S. To work in another open window, inspect its title.")
 MAX_CONSECUTIVE_REJECTS = 4
 
 
@@ -40,7 +43,10 @@ def compact_system_prompt(platform: str, instructions: str = "", desktop_os: str
     extra = f"\n\nTool notes from the server (the planner turns your decisions into these tools):\n{instructions.strip()}" \
         if instructions.strip() else ""
     surface = surface_label(platform, desktop_os) if platform in ("web", "desktop") else SURFACES.get(platform, platform)
-    return localize_chords(COMPACT_PROMPT.format(surface=surface, instructions=extra), desktop_os)
+    text = COMPACT_PROMPT.format(surface=surface, instructions=extra)
+    if platform == "desktop" and desktop_os == "windows":
+        text = text.replace("\n\nRules:", "\n" + WINDOWS_OPS + "\n\nRules:", 1)
+    return localize_chords(text, desktop_os)
 
 
 def act_changed(receipt: Receipt, before_revision: int | None) -> tuple[bool, str]:
@@ -338,6 +344,11 @@ class CompactSession(PlannerSession):
             changed, detail = act_changed(receipt, before_revision if receipt.surface == before_surface else None)
             if call.target is not None and call.target.key in state.elements:
                 state.apply_readback(state.elements[call.target.key], receipt)
+            if decision.action == "read_text":
+                text_read = data.get("text") if isinstance(data.get("text"), str) else \
+                    next((rb.get("value") for rb in receipt.readback if isinstance(rb.get("value"), str)), "")
+                n = state.add_text_facts(receipt.surface or state.surface, text_read or "")
+                changed, detail = True, f"{n} lines read into the facts"
             state.add_effect(Effect(state.step, summary, "changed" if changed else "no change", detail, receipt.surface,
                                     receipt.revision, target_key, decision.action or ""))
             # This act's effect met the last explicit goal condition: say so, so the model verifies and finishes.
@@ -349,7 +360,14 @@ class CompactSession(PlannerSession):
             # Act receipts list only what changed. Web: after a navigation, or when few controls remain, observe the
             # view. Desktop refs from older revisions stay valid (the server re-resolves them), so only a new
             # surface or a retitled window needs a fresh observation.
-            if self.platform == "desktop":
+            if self.platform == "desktop" and state.desktop_os == "windows":
+                # Windows act receipts carry the resulting controls (a "then" snapshot) or say they are unchanged;
+                # an extra snapshot would only spend the call budget.
+                has_then = isinstance(data.get("then"), dict) and bool(data["then"].get("data"))
+                post = data.get("post_state") if isinstance(data.get("post_state"), dict) else {}
+                unchanged = post.get("controls") == "unchanged"
+                refresh = not has_then and (receipt.surface != before_surface or (not unchanged and len(actionable) == 0))
+            elif self.platform == "desktop":
                 retitled = any("title changed" in str(c) for c in data.get("changed") or []) if isinstance(data.get("changed"), list) else False
                 refresh = receipt.surface != before_surface or retitled or len(actionable) == 0
             else:
