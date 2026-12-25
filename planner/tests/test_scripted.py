@@ -41,7 +41,7 @@ def play(provider, goal, rows, limit=60):
             text = json.dumps({"data": {"lines": [{"text": line} for line in TEXTS[selected].splitlines()]}})
         else:
             for step in call.arguments["actions"]:
-                if step["op"] == "click" and step.get("ref") in rows.values():
+                if step["op"] in ("click", "select") and step.get("ref") in rows.values():
                     selected = step["ref"]
                 if step.get("chord") == "SPACE":
                     quick_look = True
@@ -110,7 +110,9 @@ def play_portal(provider, goal, served, typed, limit=20):
             text = {"surface": "web-1", "data": {"title": f"Invoices - page {page} of 2"}}
         elif call.name == "open":
             served.append(args["destination"].rsplit("/", 1)[1])
-            text = {"surface": "web-1", "data": {"summary": "Subtotal $99.66 Tax (9%) $8.97 Total $108.63"}}
+            text = {"surface": "web-1", "data": {"collection": {"first_rows": [
+                {"cells": {"Item": "Subtotal", "Amount": "$99.66"}}, {"cells": {"Item": "Tax (9%)", "Amount": "$8.97"}},
+                {"cells": {"Item": "Total", "Amount": "$108.63"}}]}}}
         elif call.name == "read_rows":
             rows = PORTAL_PAGES[page]
             text = {"surface": "web-1", "data": {"rows": rows, "links": [f"/billing/invoices/{r[0]}" for r in rows]}}
@@ -141,3 +143,9 @@ def test_portal_wrong_reports_the_pre_tax_amount():
     provider, served, typed = ScriptedProvider("wrong"), [], []
     first = play_portal(provider, PORTAL_GOAL, served, typed)
     assert "$99.66" in json.dumps(first) and "CH-3" not in served
+
+
+def test_detail_total_ignores_the_subtotal():
+    from grounder_planner.scripted import detail_total
+    assert detail_total('"cells":{"Item":"Subtotal","Amount":"$99.66"}') == ""
+    assert detail_total("Subtotal $99.66 Tax (9%) $8.97 Total $108.63") == "$108.63"

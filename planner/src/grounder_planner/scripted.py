@@ -172,6 +172,10 @@ def survey(mem: Memory, read_contents: bool) -> Generator[Call, str, None]:
         yield "act", {"actions": [{"op": "key", "chord": "ESCAPE"}]}
         text = yield "open", {"destination": {"app": "Finder"}}
         text = yield "snapshot", {"budget": FULL_LISTING}
+    lists = re.findall(r'"ref":"([^"]+)","role":"[^"]*","label":"list view"', text)
+    if lists:  # an earlier session can leave the list scrolled down; start from the top
+        yield "act", {"actions": [{"op": "scroll", "direction": "up", "pages": 5, "ref": lists[0]}]}
+        text = yield "snapshot", {"budget": FULL_LISTING + 1}
     mem.rows = file_rows(text)
     if not mem.rows:
         yield "open", {"destination": {"app": "Finder"}}
@@ -192,7 +196,8 @@ def read_pdfs(mem: Memory, names: list[str]) -> Generator[Call, str, None]:
     for name in names:
         if name not in mem.rows:
             continue
-        step = [{"op": "click", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]
+        # select (not click): AX selection works on rows outside the visible part of the list too
+        step = [{"op": "select", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]
         sent = yield "act", {"actions": step}
         if sent.startswith("Not sent") or "stale_ref" in sent:  # refresh the refs and try once more
             mem.rows = file_rows(sent) if sent.startswith("Not sent") else {}
@@ -201,7 +206,7 @@ def read_pdfs(mem: Memory, names: list[str]) -> Generator[Call, str, None]:
             if name not in mem.rows:
                 mem.unreadable.add(name)
                 continue
-            sent = yield "act", {"actions": [{"op": "click", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]}
+            sent = yield "act", {"actions": [{"op": "select", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]}
         for direction in ("down", "up"):  # a row outside the visible part of the list: scroll it into view
             if "outside the interaction surface" not in sent:
                 break
@@ -210,8 +215,8 @@ def read_pdfs(mem: Memory, names: list[str]) -> Generator[Call, str, None]:
             if lists:
                 scroll["ref"] = lists[0]
             yield "act", {"actions": [scroll]}
-            mem.rows.update(file_rows((yield "snapshot", {"budget": FULL_LISTING})))
-            sent = yield "act", {"actions": [{"op": "click", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]}
+            mem.rows.update(file_rows((yield "snapshot", {"budget": FULL_LISTING + (2 if direction == "down" else 3)})))
+            sent = yield "act", {"actions": [{"op": "select", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]}
         if '"status":"stopped"' in sent:
             mem.unreadable.add(name)
             mem.skipped.add(name)
@@ -388,7 +393,9 @@ def page_count(text: str) -> int:
 
 def detail_total(text: str) -> str:
     flat = text.replace("\\n", " ")
-    found = re.search(r'"?Total"?\W{0,24}\$?\s?([0-9][0-9,]*\.\d{2})', flat)
+    # a table cell ("Item":"Total","Amount":"$108.63") or plain text (Total $108.63); "Subtotal" never matches
+    found = (re.search(r'"Total"[^$]{0,40}\$\s?([0-9][0-9,]*\.\d{2})', flat)
+             or re.search(r'(?<![A-Za-z])Total\W{0,24}\$\s?([0-9][0-9,]*\.\d{2})', flat))
     return f"${found.group(1)}" if found else ""
 
 
