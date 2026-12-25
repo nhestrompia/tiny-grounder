@@ -298,6 +298,8 @@ def read_pdfs(mem: Memory, names: list[str]) -> Generator[Call, str, None]:
             data = receipt_json(front).get("data") or {}
             if str(data.get("document", "")).endswith("/" + name) or preview_title(front).startswith(name):
                 invoice = parse_invoice(name, ocr_text((yield "ocr", {})))
+                if invoice is None:
+                    mem.skipped.add(name)  # read, but not an invoice: a second read would only repeat this one
                 break
         if str(receipt_json(front).get("surface", "")).startswith("ax-preview"):
             yield "act", {"actions": [{"op": "key", "chord": "CMD+W"}]}
