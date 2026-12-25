@@ -139,6 +139,11 @@ class SessionResult:
     steps: list[dict[str, Any]] = field(default_factory=list)
     receipts: list[str] = field(default_factory=list)
     error: str = ""
+    arm: str = "plain"
+    rejected_decisions: int = 0  # compact arm: decisions refused before dispatch
+    rejections_by_code: dict[str, int] = field(default_factory=dict)
+    auto_calls: int = 0  # compact arm: planner-initiated observations (initial, refresh, recovery)
+    handback: str = ""  # compact arm: the question (ask) or reason (stop) handed back to the user
 
     @property
     def cache_hit_rate(self) -> float:

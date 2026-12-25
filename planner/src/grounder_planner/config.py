@@ -54,6 +54,8 @@ class PlannerConfig:
     max_wall_seconds: float = 300.0
     result_chars: int = 12000
     include_server_instructions: bool = True
+    arm: str = "plain"  # plain: model picks MCP tool calls; compact: validated JSON decisions over a compact state
+    max_elements: int = 40  # compact arm: salient elements shown per step
 
 
 @dataclass(frozen=True)

@@ -42,7 +42,8 @@ class ProviderTurn:
 
 
 class Provider(Protocol):
-    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], *, thinking: bool = False) -> ProviderTurn:
+    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], *, thinking: bool = False,
+             response_format: dict[str, Any] | None = None) -> ProviderTurn:
         ...
 
     def describe(self) -> dict[str, Any]:

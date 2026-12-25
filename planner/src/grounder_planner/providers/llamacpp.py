@@ -37,7 +37,8 @@ class LlamaCppProvider:
         if self.client is None:
             self.client = httpx.Client(timeout=self.timeout)
 
-    def payload(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], thinking: bool) -> dict[str, Any]:
+    def payload(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], thinking: bool,
+                response_format: dict[str, Any] | None = None) -> dict[str, Any]:
         body: dict[str, Any] = {
             "messages": messages,
             "temperature": self.temperature,
@@ -53,13 +54,18 @@ class LlamaCppProvider:
             body["tools"] = tools
             body["tool_choice"] = "auto"
             body["parallel_tool_calls"] = False
+        if response_format:
+            # llama-server compiles a JSON schema here into a grammar, so every reply parses as one decision.
+            body["response_format"] = response_format
         body.update(self.extra)
         return body
 
-    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], *, thinking: bool = False) -> ProviderTurn:
+    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], *, thinking: bool = False,
+             response_format: dict[str, Any] | None = None) -> ProviderTurn:
         started = time.perf_counter()
         try:
-            response = self.client.post(f"{self.base_url}/v1/chat/completions", json=self.payload(messages, tools, thinking))
+            response = self.client.post(f"{self.base_url}/v1/chat/completions",
+                                        json=self.payload(messages, tools, thinking, response_format))
         except httpx.HTTPError as exc:
             raise ProviderError(f"llama-server request failed: {type(exc).__name__}: {exc}") from exc
         wall_ms = (time.perf_counter() - started) * 1000

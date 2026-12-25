@@ -1,0 +1,679 @@
+"""Compact planner state, rebuilt from the latest receipts on every step.
+
+The full ref map lives here, outside the prompt. The prompt sees at most K salient elements under short,
+session-stable ids (e1, e2, ...), each with its role, name, value/state and the compact actions that are legal
+for it, plus the last three effects, the unresolved goal constraints, queryable collections and the legal ops.
+
+Everything is derived from the documented receipt envelope (``surface``, ``revision``, ``kind``, ``data``, or
+``error``); nothing here imports or assumes tiny-grounder internals beyond the field names receipts carry.
+"""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Any, Iterable
+
+from .client import REF_PATTERN, Receipt
+
+# Compact action vocabulary -> server op. "append" and "type_submit" are type variants.
+TYPE_ACTIONS = ("type", "append", "type_submit")
+TARGET_ACTIONS = ("click", "type", "append", "type_submit", "select_option", "set_checked", "select", "expand",
+                  "context_menu", "adjust", "focus", "scroll", "hover")
+GLOBAL_ACTIONS = ("key", "menu", "back", "scroll")
+ACTION_TO_OP = {"append": "type", "type_submit": "type"}
+
+TEXT_ROLES = {"textbox", "textfield", "text field", "searchbox", "search field", "textarea", "text area", "combobox",
+              "combo box", "spinbutton", "editable"}
+CHECK_ROLES = {"checkbox", "radio", "radio button", "radiobutton", "switch", "toggle", "toggle button", "menuitemcheckbox",
+               "menuitemradio"}
+CHOICE_ROLES = {"popup", "popupbutton", "pop up button", "popup button", "listbox", "select", "menu button", "menubutton",
+                "combobox", "combo box"}
+ADJUST_ROLES = {"slider", "stepper", "incrementor", "spinbutton", "value indicator"}
+EXPAND_ROLES = {"disclosure", "disclosure triangle", "treeitem", "outline row", "tree"}
+READ_ONLY_ROLES = {"text", "statictext", "static text", "heading", "image", "row", "fact", "cell", "label", "group"}
+
+# Receipt subtrees that hold suggested calls, not observed elements.
+SUGGESTION_KEYS = {"call", "next_call", "corrected_call", "example", "act_call", "link_call", "link_hint", "args",
+                   "arguments", "action"}
+NO_CHANGE_PHRASES = ("same revision content", "no visible change", "no record changes")
+STOPWORDS = {
+    "the", "a", "an", "and", "or", "of", "to", "in", "on", "for", "with", "by", "at", "from", "into", "is", "it", "its",
+    "that", "this", "then", "as", "be", "use", "using", "only", "your", "you", "will", "when", "after", "before", "all",
+    "any", "make", "no", "not", "do", "does", "goal", "task", "answer", "exact", "window", "open", "graphical", "interface",
+    "result", "done", "leave", "which", "what", "there", "shown", "report", "page", "app",
+}
+
+
+def tokens(text: Any) -> set[str]:
+    return {t for t in re.findall(r"[a-z0-9@.%$-]+", str(text or "").casefold()) if len(t) > 1 and t not in STOPWORDS}
+
+
+def norm(text: Any) -> str:
+    return re.sub(r"\s+", " ", str(text or "")).strip().casefold()
+
+
+def node_of(ref: str) -> tuple[str, str]:
+    """(surface, node) for a ref like ``ax-finder:r3:ax38`` or ``web-1:r2:n5``; the revision is dropped."""
+    parts = ref.split(":")
+    if len(parts) >= 3 and re.fullmatch(r"r\d+", parts[-2]):
+        return ":".join(parts[:-2]), parts[-1]
+    return ref, ""
+
+
+def ref_revision(ref: str) -> int:
+    m = re.search(r":r(\d+):", ref)
+    return int(m.group(1)) if m else 0
+
+
+def short(text: Any, cap: int) -> str:
+    s = re.sub(r"\s+", " ", str(text if text is not None else "")).strip()
+    return s if len(s) <= cap else s[: cap - 1] + "…"
+
+
+def plain(value: Any) -> Any:
+    if isinstance(value, dict):
+        if "percent" in value and not isinstance(value["percent"], (dict, list)):
+            return f"{value['percent']}%"
+        if value.get("currency_symbol") and isinstance(value.get("value"), (int, float)):
+            return f"{value['currency_symbol']}{value['value']:.2f}"
+        for key in ("text", "value", "exact", "label"):
+            if key in value and not isinstance(value[key], (dict, list)):
+                return value[key]
+        if "percent" in value:
+            return f"{value['percent']}%"
+    return value
+
+
+def fmt_value(value: Any) -> str:
+    value = plain(value)
+    if value is None:
+        return ""
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return str(value)
+
+
+@dataclass
+class Element:
+    eid: str
+    key: tuple
+    ref: str = ""
+    surface: str = ""
+    role: str = ""
+    name: str = ""
+    value: str = ""
+    flags: dict[str, Any] = field(default_factory=dict)
+    operations: tuple[str, ...] = ()
+    parent: str = ""
+    kind: str = "control"  # control | fact
+    seen_step: int = 0
+    first_step: int = 0
+    revision: int = 0
+
+    @property
+    def is_fact(self) -> bool:
+        return self.kind == "fact"
+
+    def legal_actions(self, platform: str, server_ops: Iterable[str] = ()) -> list[str]:
+        return legal_actions(self.role, self.operations, platform, server_ops, fact=self.is_fact)
+
+    def text(self) -> str:
+        return " ".join(x for x in (self.role, self.name, self.value, self.parent) if x)
+
+
+def legal_actions(role: str, operations: Iterable[str], platform: str, server_ops: Iterable[str] = (),
+                  fact: bool = False) -> list[str]:
+    """Compact actions legal for an element. The server's own ``operations`` list wins when a receipt gives one;
+    otherwise the actions follow from the role. Always intersected with the ops the act tool advertises."""
+    if fact:
+        return []
+    r = norm(role)
+    ops = [o for o in operations or ()]
+    out: list[str] = []
+    if ops:
+        for op in ops:
+            if op == "type":
+                out += list(TYPE_ACTIONS)
+            elif op in TARGET_ACTIONS:
+                out.append(op)
+    else:
+        if r in TEXT_ROLES:
+            out += [*TYPE_ACTIONS, "click"]
+        if r in CHECK_ROLES:
+            out += ["set_checked", "click"]
+        if r in CHOICE_ROLES:
+            out += ["select_option", "click"]
+        if r in ADJUST_ROLES:
+            out += ["adjust"]
+        if r in EXPAND_ROLES:
+            out += ["expand", "click", "select"]
+        if not out and r not in READ_ONLY_ROLES:
+            out.append("click")  # buttons, links, tabs, menu items, cells and unlabelled items
+        if not out and r in {"row", "cell", "image"}:
+            out.append("click")
+        if platform == "desktop" and out and "context_menu" not in out and r not in TEXT_ROLES:
+            out.append("context_menu")
+    if platform == "web" and "hover" in out:
+        out.remove("hover")
+    allowed = set(server_ops)
+    if allowed:
+        out = [a for a in out if ACTION_TO_OP.get(a, a) in allowed]
+    return list(dict.fromkeys(out))
+
+
+@dataclass
+class Effect:
+    step: int
+    summary: str
+    status: str  # changed | no change | failed | observed
+    detail: str = ""
+    surface: str = ""
+    revision: int | None = None
+    target_key: tuple | None = None
+    action: str = ""
+
+    def line(self) -> str:
+        tail = f": {self.detail}" if self.detail else ""
+        return f"- {self.summary} -> {self.status}{tail}"
+
+
+@dataclass
+class Constraint:
+    value: str
+    resolved: bool = False
+
+
+def goal_core(goal: str) -> str:
+    """The task-specific part of a bench prompt, without the shared boilerplate paragraph."""
+    text = goal.strip()
+    m = re.search(r"(?:^|\n)\s*(?:Task|Goal):\s*(.+?)(?:\n\s*\n|\n(?=The virtual machine)|$)", text, re.S)
+    if m:
+        return m.group(1).strip()
+    return text.split("\n\n")[0].strip()
+
+
+VALUE_PATTERNS = (
+    r"[\"“'‘]([^\"”'’]{2,80})[\"”'’]",  # quoted
+    r"\b([\w.+-]+@[\w-]+\.[\w.]+)\b",  # email
+    r"\b([\w-]+\.(?:txt|rtf|rtfd|md|pdf|png|jpe?g|odt|docx?|xlsx?|csv|html?|mp4|mov|key|pages|numbers))\b",
+    r"(?<![\w.])(\$?\d[\d,]*(?:\.\d+)?%?)(?![\w])",  # numbers, money, percent
+    r"(?<=[a-z,;:] )((?:[A-Z][\w'&-]*)(?: [A-Z][\w'&-]*)+)",  # capitalised multiword names mid-sentence
+)
+
+
+def goal_constraints(goal: str) -> list[Constraint]:
+    core = goal_core(goal)
+    # Examples of an answer format are not constraints ("for example $123.00").
+    core = re.sub(r"\b(?:for example|e\.g\.|such as)\s+[^.;,]+", " ", core, flags=re.I)
+    seen: dict[str, Constraint] = {}
+    for pattern in VALUE_PATTERNS:
+        for m in re.finditer(pattern, core):
+            value = m.group(1).strip(" .,;:")
+            if len(value) < 2 or value.casefold() in seen:
+                continue
+            if any(value.casefold() in c.casefold() for c in seen):
+                continue
+            seen[value.casefold()] = Constraint(value)
+    # Single capitalised words after a value-ish verb ("Express shipping", "named Comet").
+    for m in re.finditer(r"(?<=[a-z,] )([A-Z][a-z]{2,})(?= [a-z])", core):
+        value = m.group(1)
+        if value.casefold() not in seen and not any(value.casefold() in c for c in seen):
+            seen[value.casefold()] = Constraint(value)
+    return list(seen.values())[:8]
+
+
+def wants_answer(goal: str) -> bool:
+    core = goal_core(goal).casefold()
+    return bool(re.search(r"\b(answer|report|which|what|how many|how much|tell me|read the|find the value)\b", core))
+
+
+class CompactState:
+    """Element store + effects + constraints for one planner session."""
+
+    def __init__(self, goal: str, platform: str = "web", max_elements: int = 40, server_ops: Iterable[str] = ()) -> None:
+        self.goal = goal
+        self.platform = platform
+        self.max_elements = max_elements
+        self.server_ops = tuple(server_ops)
+        self.constraints = goal_constraints(goal)
+        self.answer_expected = wants_answer(goal)
+        self.corrections: list[str] = []
+        self.elements: dict[tuple, Element] = {}
+        self.by_eid: dict[str, Element] = {}
+        self.next_id = 1
+        self.step = 0
+        self.surface = ""
+        self.revision: int | None = None
+        self.title = ""
+        self.url = ""
+        self.collections: dict[str, dict[str, Any]] = {}
+        self.apps: list[str] = []
+        self.effects: list[Effect] = []
+        self.hint = ""
+        self.goal_may_be_met = False
+        self.notes: list[str] = []  # one-step notices (rejections, auto observations)
+        self.receipt_texts: list[str] = []
+        self.visible: list[Element] = []  # the elements shown in the last render: the current map
+        self.traversed: set[str] = set()  # collections already read with scope=traverse
+
+    # ---------- goal ----------
+    def goal_tokens(self) -> set[str]:
+        text = goal_core(self.goal) + " " + " ".join(self.corrections)
+        return tokens(text) | {t for c in self.unresolved() for t in tokens(c.value)}
+
+    def unresolved(self) -> list[Constraint]:
+        return [c for c in self.constraints if not c.resolved]
+
+    def correct(self, text: str) -> None:
+        """A user correction: new constraints replace conflicting old ones and old no-change memory is dropped."""
+        self.corrections.append(text.strip())
+        new = goal_constraints("Task: " + text)
+        self.constraints = [c for c in self.constraints if not any(norm(c.value) in norm(text) for c in new)] + new
+        self.goal_may_be_met = False
+        for e in self.effects:
+            e.status = "superseded" if e.status == "no change" else e.status
+
+    # ---------- element store ----------
+    def _element(self, key: tuple, surface: str) -> Element:
+        el = self.elements.get(key)
+        if el is None:
+            el = Element(eid=f"e{self.next_id}", key=key, surface=surface, first_step=self.step)
+            self.next_id += 1
+            self.elements[key] = el
+            self.by_eid[el.eid] = el
+        return el
+
+    def _merge_control(self, d: dict[str, Any], context: str) -> None:
+        ref = d.get("ref")
+        if not isinstance(ref, str) or not REF_PATTERN.fullmatch(ref):
+            return
+        surface, node = node_of(ref)
+        el = self._element(("ctl", surface, node), surface)
+        if ref_revision(ref) >= ref_revision(el.ref or ""):
+            el.ref = ref
+            el.revision = ref_revision(ref)
+        role = d.get("role") or ("tree" if d.get("kind") == "tree" else "")
+        if role:
+            el.role = str(role)
+        elif not el.role:
+            el.role = "item" if context in ("cells", "rows", "matches") else "control"
+        name = d.get("label") or d.get("name") or d.get("text")
+        if name and not isinstance(name, (dict, list)):
+            el.name = short(name, 80)
+        if "value" in d and not isinstance(d["value"], (dict, list)):
+            el.value = short(d["value"], 60)
+        for flag in ("checked", "selected", "expanded", "enabled", "focused", "disabled"):
+            if flag in d and isinstance(d[flag], bool):
+                el.flags[flag] = d[flag]
+        if isinstance(d.get("active"), bool):  # view_state entries mark the chosen radio/filter as active
+            flag = "checked" if norm(el.role) in CHECK_ROLES else "selected"
+            el.flags[flag] = d["active"]
+            if d["active"] and flag == "checked" and norm(el.role) in {"radio", "radio button", "radiobutton"}:
+                for other in self.elements.values():
+                    if other is not el and other.surface == el.surface and norm(other.role) == norm(el.role):
+                        other.flags["checked"] = False
+        ops = d.get("operations")
+        if isinstance(ops, list) and ops:
+            el.operations = tuple(str(o) for o in ops)
+        if d.get("parent") and not el.parent:
+            el.parent = short(d["parent"], 50)
+        el.seen_step = self.step
+        el.kind = "control"
+
+    def _fact(self, key: tuple, surface: str, text: str, role: str = "fact") -> None:
+        el = self._element(key, surface)
+        el.kind = "fact"
+        el.role = role
+        el.name = short(text, 140)
+        el.seen_step = self.step
+
+    def _walk(self, node: Any, context: str = "") -> None:
+        if isinstance(node, dict):
+            if "ref" in node:
+                self._merge_control(node, context)
+            for key, value in node.items():
+                if key in SUGGESTION_KEYS:
+                    continue
+                if key == "state_changes" and isinstance(value, list):
+                    self._state_changes(value)
+                    continue
+                self._walk(value, key if isinstance(value, (list, dict)) else context)
+        elif isinstance(node, list):
+            for item in node:
+                self._walk(item, context)
+
+    def _state_changes(self, changes: list[Any]) -> None:
+        for ch in changes:
+            if not isinstance(ch, dict):
+                continue
+            if ch.get("type") == "element_removed" and not ch.get("ref"):
+                label, role = norm(ch.get("label")), norm(ch.get("role"))
+                for key, el in list(self.elements.items()):
+                    if el.surface == self.surface and not el.is_fact and norm(el.name) == label and norm(el.role) == role \
+                            and el.seen_step < self.step:
+                        self._drop(key)
+            elif ch.get("ref"):
+                self._merge_control(ch, "state_changes")
+                changes_ = ch.get("changes")
+                if isinstance(changes_, dict):
+                    el = self.elements.get(("ctl", *node_of(ch["ref"])))
+                    for flag, delta in changes_.items():
+                        if el is not None and isinstance(delta, dict) and isinstance(delta.get("after"), (bool, str, int)):
+                            if isinstance(delta["after"], bool):
+                                el.flags[flag] = delta["after"]
+                            else:
+                                el.value = short(delta["after"], 60)
+
+    def _drop(self, key: tuple) -> None:
+        el = self.elements.pop(key, None)
+        if el is not None:
+            self.by_eid.pop(el.eid, None)
+
+    def drop_surface_controls(self, surface: str) -> None:
+        for key, el in list(self.elements.items()):
+            if el.surface == surface and el.seen_step < self.step:
+                self._drop(key)
+
+    def drop_ref(self, ref: str) -> None:
+        self._drop(("ctl", *node_of(ref)))
+
+    def _collections(self, data: Any, surface: str) -> None:
+        def visit(node: Any) -> None:
+            if isinstance(node, dict):
+                handle = node.get("handle")
+                if isinstance(handle, str) and re.fullmatch(r"C\d+", handle) and (node.get("name") or node.get("kind")):
+                    cov = node.get("coverage") if isinstance(node.get("coverage"), dict) else node
+                    self.collections[handle] = {
+                        "name": str(node.get("name") or ""), "kind": str(node.get("kind") or ""),
+                        "seen": cov.get("seen", cov.get("visible")), "total": cov.get("total"),
+                        "complete": cov.get("complete"), "fields": node.get("fields") or [], "surface": surface,
+                    }
+                    for row in node.get("first_rows") or ([node["sample_row"]] if isinstance(node.get("sample_row"), dict) else []):
+                        if isinstance(row, dict):
+                            self._row_fact(handle, row, surface)
+                for key, value in node.items():
+                    if key not in SUGGESTION_KEYS:
+                        visit(value)
+            elif isinstance(node, list):
+                for item in node:
+                    visit(item)
+
+        visit(data)
+
+    def _row_fact(self, handle: str, row: dict[str, Any], surface: str) -> None:
+        cells = row.get("cells") if isinstance(row.get("cells"), dict) else {}
+        values = [fmt_value(v) for v in cells.values() if fmt_value(v)]
+        if not values:
+            return
+        key = ("row", surface, handle, str(row.get("key") or values[0]))
+        self._fact(key, surface, " | ".join(values), role="row")
+
+    def _rows(self, data: dict[str, Any], surface: str, collection: str) -> None:
+        headers = [str(h) for h in data.get("headers") or []]
+        rows = data.get("rows") or []
+        for i, row in enumerate(rows[:30]):
+            if isinstance(row, list):
+                cells = [f"{h}={fmt_value(v)}" if h else fmt_value(v) for h, v in zip(headers or [""] * len(row), row)]
+            elif isinstance(row, dict):
+                src = row.get("cells", row)
+                cells = [f"{k}={fmt_value(v)}" for k, v in src.items()] if isinstance(src, dict) else [fmt_value(src)]
+            else:
+                cells = [fmt_value(row)]
+            text = ", ".join(c for c in cells if c)
+            self._fact(("readrow", surface, norm(text)), surface, text, role="row")
+        for key in ("value", "answer", "aggregate", "measures", "result"):
+            if key in data and data[key] not in (None, "", [], {}):
+                self._fact(("readval", surface, collection, self.step, key), surface, f"{key}: {fmt_value(data[key])}")
+
+    def _find_matches(self, data: dict[str, Any], surface: str) -> None:
+        for m in data.get("matches") or []:
+            if isinstance(m, dict) and not m.get("ref") and m.get("text"):
+                self._fact(("text", surface, norm(m["text"])[:120]), surface, str(m["text"]), role="text")
+
+    # ---------- receipts ----------
+    def observe(self, receipt: Receipt, tool: str) -> None:
+        """Fold one receipt into the store. Error envelopes carry no state but may carry fresh alternatives."""
+        self.receipt_texts.append(receipt.text)
+        payload = receipt.payload if isinstance(receipt.payload, dict) else {}
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+        if receipt.surface:
+            new_surface = receipt.surface != self.surface
+            navigated = any("url changed" in str(c) or "title changed" in str(c) for c in data.get("changed") or []) \
+                if isinstance(data.get("changed"), list) else False
+            self.surface = receipt.surface
+            self.revision = receipt.revision
+            if navigated or (tool in ("open",) and not new_surface and data.get("url") != self.url):
+                self.step_marker()
+                self.drop_surface_controls(receipt.surface)
+                self.collections = {h: c for h, c in self.collections.items() if c.get("surface") != receipt.surface}
+            surf = data.get("surface") if isinstance(data.get("surface"), dict) else {}
+            self.title = str(data.get("title") or surf.get("title") or self.title or "")
+            self.url = str(data.get("url") or surf.get("url") or self.url or "")
+        if isinstance(data.get("apps"), list):
+            self.apps = [str(a.get("target") or a.get("app")) for a in data["apps"] if isinstance(a, dict)]
+        self._walk(payload.get("data") if receipt.ok else payload.get("error"))
+        if receipt.ok and data:
+            self._collections(data, receipt.surface or self.surface)
+            if tool == "read_rows":
+                self._rows(data, receipt.surface or self.surface, str(data.get("collection") or ""))
+            if tool == "find":
+                self._find_matches(data, receipt.surface or self.surface)
+            fresh = data.get("target_fresh_ref")
+            if isinstance(fresh, str) and REF_PATTERN.fullmatch(fresh):
+                self._merge_control({"ref": fresh}, "fresh")
+        self.hint = ""
+        nxt = data.get("next_call") if isinstance(data, dict) else None
+        if isinstance(nxt, dict):
+            self.hint = self._compact_hint(nxt)
+        self.resolve_constraints()
+
+    def resolve_constraints(self) -> None:
+        """A constraint is met when the current state shows it: a field holds the value, a checked/selected control
+        is named by it, an item on the current surface carries it as its name, or a fact read by a query contains it."""
+        for c in self.constraints:
+            v = norm(c.value)
+            if not v or c.resolved:  # sticky: a page change after submitting must not un-meet a constraint
+                continue
+            met = False
+            for el in self.elements.values():
+                if el.surface and el.surface != self.surface and not el.is_fact:
+                    continue
+                name, value = norm(el.name), norm(el.value)
+                if el.is_fact:
+                    met = el.first_step > 0 and v in name
+                elif el.role and norm(el.role) in CHECK_ROLES:
+                    met = v in name and (el.flags.get("checked") is True or el.flags.get("selected") is True)
+                elif el.role and norm(el.role) in TEXT_ROLES | CHOICE_ROLES:
+                    met = bool(value) and v in value
+                else:
+                    met = bool(name) and (v == name or (v in name and len(v) > 3) or v in value)
+                if met:
+                    break
+            c.resolved = met
+
+    def apply_readback(self, el: Element, receipt: Receipt) -> None:
+        """An act's readback is authoritative for its target: fold it into the element's state."""
+        for rb in receipt.readback[:1]:
+            for flag in ("checked", "selected", "expanded", "enabled"):
+                if isinstance(rb.get(flag), bool):
+                    el.flags[flag] = rb[flag]
+            if "value" in rb and not isinstance(rb["value"], (dict, list)) and norm(el.role) not in CHECK_ROLES:
+                el.value = short(rb["value"], 60)
+        self.resolve_constraints()
+
+    def step_marker(self) -> None:
+        """Elements seen before this point count as older than the current receipt."""
+        for el in self.elements.values():
+            if el.seen_step >= self.step:
+                el.seen_step = self.step - 1
+
+    def _compact_hint(self, call: dict[str, Any]) -> str:
+        tool = call.get("tool")
+        args = call.get("arguments") or call.get("args") or {}
+        action = args.get("action") if isinstance(args, dict) else None
+        if tool == "act" and isinstance(action, dict) and isinstance(action.get("ref"), str):
+            el = self.elements.get(("ctl", *node_of(action["ref"])))
+            if el is not None:
+                op = action.get("op")
+                return f"act target={el.eid} action={op}"
+        if tool == "read_rows" and isinstance(args, dict):
+            return f"query collection={args.get('collection')!r}" + (f" scope={args['scope']!r}" if args.get("scope") else "")
+        return ""
+
+    def element_for(self, eid: str) -> Element | None:
+        return self.by_eid.get(eid)
+
+    def key_for_ref(self, ref: str) -> tuple:
+        return ("ctl", *node_of(ref))
+
+    # ---------- effects ----------
+    def add_effect(self, effect: Effect) -> None:
+        self.effects.append(effect)
+        self.effects = self.effects[-3:]
+
+    def actions_for(self, el: Element) -> list[str]:
+        """Legal actions minus those whose last receipt reported no change in this very state."""
+        return [a for a in el.legal_actions(self.platform, self.server_ops) if not self.no_change_on(el.key, a)]
+
+    def blocked_for(self, el: Element) -> list[str]:
+        return [a for a in el.legal_actions(self.platform, self.server_ops) if self.no_change_on(el.key, a)]
+
+    def no_change_on(self, key: tuple, action: str) -> bool:
+        """True when the latest receipt for this (target, action) reported no change at the current revision."""
+        for e in reversed(self.effects):
+            if e.target_key == key and e.action == action:
+                return e.status == "no change" and e.surface == self.surface and e.revision == self.revision
+        return False
+
+    # ---------- ranking and rendering ----------
+    def score(self, el: Element, goal_toks: set[str]) -> float:
+        toks = tokens(el.text())
+        overlap = len(toks & goal_toks)
+        s = 3.0 * overlap
+        name = norm(el.name)
+        for c in self.unresolved():
+            v = norm(c.value)
+            if v and (v in name or (name and name in v and len(name) > 2)):
+                s += 4
+        if el.seen_step == self.step:
+            s += 1.5
+        elif el.seen_step >= self.step - 2:
+            s += 0.5
+        if el.flags.get("focused") or el.flags.get("selected"):
+            s += 1
+        if not el.name:
+            s -= 2
+        if el.surface and el.surface != self.surface:
+            s -= 6
+        if norm(el.name) in {"close window", "minimize window", "zoom window", "this button also has an action to zoom the window"}:
+            s -= 3
+        if el.is_fact:
+            s += 0.5 if overlap else -0.5
+        return s
+
+    def ranked(self) -> list[Element]:
+        goal_toks = self.goal_tokens()
+        pool = [el for el in self.elements.values() if not el.surface or el.surface == self.surface or el.is_fact]
+        pool.sort(key=lambda el: (-self.score(el, goal_toks), int(el.eid[1:])))
+        return pool[: self.max_elements]
+
+    def render(self) -> str:
+        self.visible = self.ranked()
+        lines = []
+        head = f"Now: surface {self.surface or '(none)'}"
+        if self.revision is not None:
+            head += f" r{self.revision}"
+        if self.title:
+            head += f', title "{short(self.title, 60)}"'
+        if self.url and self.platform == "web":
+            head += f", url {short(self.url, 90)}"
+        lines.append(head)
+        if self.corrections:
+            lines.append("User corrections (override the goal): " + " | ".join(self.corrections))
+        unresolved = self.unresolved()
+        if unresolved:
+            lines.append("Unresolved constraints: " + ", ".join(f'"{c.value}"' for c in unresolved))
+            lines.append(f'Current subgoal: satisfy "{unresolved[0].value}"')
+        if self.effects:
+            lines.append("Recent effects (oldest first):")
+            lines += [e.line() for e in self.effects]
+        if self.goal_may_be_met:
+            lines.append("goal condition may be met: verify and finish")
+        controls = [e for e in self.visible if not e.is_fact]
+        facts = [e for e in self.visible if e.is_fact]
+        if controls:
+            lines.append("Elements (id role \"name\" state [legal actions]):")
+            for el in controls:
+                lines.append(self.element_line(el))
+        if facts:
+            lines.append("Facts (cite ids as evidence):")
+            for el in facts:
+                lines.append(f"{el.eid} {el.role}: {el.name}")
+        if self.collections:
+            cols = []
+            for handle, c in list(self.collections.items())[:6]:
+                cov = f" {c['seen']}/{c['total']}" if c.get("total") is not None else ""
+                done_ = " complete" if c.get("complete") else (" partial" if c.get("complete") is False else "")
+                fields = f" fields={','.join(map(str, c['fields'][:6]))}" if c.get("fields") else ""
+                cols.append(f'{handle} "{short(c["name"], 40)}" {c["kind"]}{cov}{done_}{fields}')
+            lines.append("Collections (query collection=<handle>): " + "; ".join(cols))
+            partial = [h for h, c in self.collections.items() if c.get("complete") is False
+                       and h not in self.traversed and c.get("name") not in self.traversed]
+            if partial:
+                lines.append(f'{partial[0]} shows only some rows; query {{"collection": "{partial[0]}", "scope": "traverse"}} reads them all.')
+        if self.apps and self.platform == "desktop":
+            lines.append("Apps (inspect text=<app> opens it): " + ", ".join(self.apps[:12]))
+        if self.hint:
+            lines.append(f"Server suggests: {self.hint}")
+        if not controls and not facts and not self.collections:
+            lines.append("This view lists no controls or rows; read its text with query {\"find\": \"<words from the goal>\"}.")
+        for note in self.notes:
+            lines.append(note)
+        lines.append("Legal ops: " + self.legal_ops_line())
+        return "\n".join(lines)
+
+    def element_line(self, el: Element) -> str:
+        bits = [el.eid, el.role or "item", f'"{el.name}"' if el.name else '""']
+        if el.value and norm(el.value) != norm(el.name):
+            bits.append(f'value="{el.value}"')
+        for flag in ("checked", "selected", "expanded", "focused"):
+            if flag in el.flags:
+                bits.append(f"{flag}={str(el.flags[flag]).lower()}")
+        if el.flags.get("enabled") is False or el.flags.get("disabled") is True:
+            bits.append("disabled")
+        acts = self.actions_for(el)
+        blocked = self.blocked_for(el)
+        if acts:
+            bits.append(f"[{','.join(acts)}]")
+        elif not blocked:
+            bits.append("[read-only]")
+        if blocked:
+            bits.append(f"(no change from {','.join(blocked)}: do not repeat)")
+        return " ".join(bits)
+
+    def global_actions(self) -> list[str]:
+        allowed = set(self.server_ops)
+        out = [a for a in GLOBAL_ACTIONS if not allowed or a in allowed]
+        if self.platform == "web" and "menu" in out:
+            out.remove("menu")
+        return out
+
+    def legal_ops_line(self) -> str:
+        glob = self.global_actions()
+        parts = ["act(target=<id>, action=<one of its legal actions>, text=<value if needed>)"]
+        if glob:
+            parts.append(f"act(target=null, action={'|'.join(glob)}, text=<chord, menu path or direction>)")
+        parts += ["query(query={find:<text>} or {collection:<handle>, where?, sort?, limit?, scope?})",
+                  "inspect(text=<app name> to open an app, or null to re-observe)", "ask(text=<question for the user>)",
+                  "finish(answer=<value or null>, evidence=[<ids>])", "stop(reason)"]
+        return " | ".join(parts)
+
+    def visible_ids(self) -> list[str]:
+        return [el.eid for el in self.visible]
+
+    def value_in_receipts(self, value: Any) -> bool:
+        wanted = norm(fmt_value(value)).strip(" .")
+        if not wanted:
+            return False
+        return any(wanted in norm(t) for t in self.receipt_texts)

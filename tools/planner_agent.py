@@ -94,6 +94,7 @@ SUMMARY_KEYS = (
     "first_dispatch_ms", "first_step_ms", "mcp_ready_ms", "prompt_tokens", "cached_tokens", "prefill_tokens",
     "generated_tokens", "prefill_ms", "decode_ms", "cache_hit_rate", "mean_prefill_tokens_per_step",
     "mean_prompt_tokens_per_step", "peak_rss_mb", "peak_planner_rss_mb", "peak_children_rss_mb", "error",
+    "arm", "rejected_decisions", "rejections_by_code", "auto_calls", "handback",
 )
 
 
