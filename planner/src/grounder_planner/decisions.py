@@ -286,6 +286,11 @@ def translate(decision: Decision, state: CompactState) -> Call:
     if decision.op == "inspect":
         text = (decision.text or "").strip()
         if text:
+            windows = getattr(state, "windows", {}) or {}
+            title = next((t for t in windows if norm(t) == norm(text)), None) \
+                or next((t for t in windows if norm(text) in norm(t)), None)
+            if title is not None and not any(norm(a) == norm(text) for a in state.apps):
+                return Call("open", {"destination": windows[title]})
             match = next((a for a in state.apps if norm(a) == norm(text)), None)
             if match is None and state.platform == "desktop":
                 match = next((a for a in state.apps if norm(text) in norm(a)), None) or text

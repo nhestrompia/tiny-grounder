@@ -19,7 +19,9 @@ from typing import Any
 from demo.cli_bench import Agent, FOREIGN_NOTE, claude_command, foreign, new_launch_id, parse_agent, parse_claude, read_server_log, run_agent, server_ready_at, slug
 from demo.winapps.model import interleave, load_tasks, selectable_tasks
 from demo.winapps.tools import DEFAULT_ARMS, install_table, tool_spec
-from demo.winapps.vm import VMConfig, deploy, run_helper, start_mcp_server, stop_interactive, tcp_tunnel
+from demo.winapps.vm import VMConfig, deploy, remote_ps, run_helper, start_mcp_server, stop_interactive, tcp_tunnel
+from tools import planner_agent
+import threading
 
 REPO = Path(__file__).resolve().parents[2]
 LOGS_DIR = "logs"
@@ -63,6 +65,80 @@ def proxy_command(arm: str, task: Any, server_log: Path, local_port: int) -> lis
     for tool_name, keys in spec.argument_denies:
         argv += ["--deny-args", tool_name + ":" + ",".join(keys)]
     return argv + ["--", *child]
+
+
+def resolve_agent(spec: str) -> Agent:
+    """claude:<model> or planner:<config> (planner/configs/<config>.toml)."""
+    if planner_agent.is_planner(spec):
+        if not planner_agent.config_path(spec).exists():
+            raise ValueError(f"planner config not found: {planner_agent.config_path(spec)}")
+        return Agent("planner", spec[len(planner_agent.PREFIX):])
+    return parse_agent(spec)
+
+
+def parse_planner(result_json: Path, trace: Path) -> dict[str, Any]:
+    """Bench fields from the planner's result line and trace (the Windows counterpart of parse_claude)."""
+    record = planner_agent.read_result(result_json)
+    events = planner_agent.read_trace(trace)
+    out: dict[str, Any] = {"agent_tools": [], "planner_tools_called": planner_agent.trace_tools_called(events),
+                           "cost_usd": 0.0, **planner_agent.planner_fields(record)}
+    audit = planner_agent.audit_compact_trace(events)
+    if audit:
+        out["planner_audit"] = audit
+    if not record:
+        out["agent_error"] = "planner produced no result"
+        return out
+    out.update(input_tokens=int(record.get("prompt_tokens") or 0), output_tokens=int(record.get("generated_tokens") or 0),
+               cache_read_tokens=int(record.get("cached_tokens") or 0), uncached_input_tokens=int(record.get("prefill_tokens") or 0),
+               turns=record.get("turns"), agent_error=str(record.get("error") or "") if record.get("outcome") == "model_error" else "")
+    return out
+
+
+WIN_RSS_SCRIPT = (
+    "$t = 0; Get-CimInstance Win32_Process -Filter \"Name LIKE 'python%'\" -ErrorAction SilentlyContinue | "
+    "Where-Object { $_.CommandLine -match 'grounder_tool' } | ForEach-Object { $t += [int64]$_.WorkingSetSize }; $t"
+)
+
+
+class WinVmRssSampler:
+    """Peak working set of the tiny-grounder server processes inside the Windows VM, sampled over SSH (measured,
+    not estimated). Several python processes can carry the server (the bridge child and its workers); they add up."""
+
+    def __init__(self, vm: VMConfig, interval: float = 3.0) -> None:
+        self.vm = vm
+        self.interval = interval
+        self.peak_bytes = 0
+        self.samples = 0
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def sample(self) -> None:
+        try:
+            proc = remote_ps(self.vm, WIN_RSS_SCRIPT, timeout=10)
+        except Exception:
+            return
+        text = proc.stdout.decode(errors="replace").strip().splitlines()
+        try:
+            total = int(text[-1]) if text else 0
+        except ValueError:
+            return
+        if total:
+            self.samples += 1
+            self.peak_bytes = max(self.peak_bytes, total)
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval):
+            self.sample()
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=15)
+
+    def record(self) -> dict[str, Any]:
+        return {"vm_tiny_grounder_peak_rss_mb": round(self.peak_bytes / 1048576, 1), "vm_rss_samples": self.samples}
 
 
 def run_record_path(out: Path, rid: str) -> Path:
@@ -118,7 +194,8 @@ def invalid_record(agent: Agent, arm: str, task: Any, repeat: int, reason: str, 
     return record
 
 
-def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMConfig, timeout: int) -> dict[str, Any]:
+def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMConfig, timeout: int,
+            sample_vm_rss: bool = False) -> dict[str, Any]:
     rid = f"{slug(agent.name)}__{slug(arm)}__{task.id}__{repeat}"
     logs = out / LOGS_DIR
     logs.mkdir(parents=True, exist_ok=True)
@@ -141,6 +218,7 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
     prompt = build_prompt(task.goal)
     env = {**os.environ, "PYTHONPATH": str(REPO)}
     started = time.perf_counter()
+    sampler = WinVmRssSampler(vm) if sample_vm_rss else None
     stdout = stderr = ""
     code = None
     timed_out = False
@@ -152,15 +230,32 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
                 workdir = Path(tmp)
                 cfg = workdir.parent / f"{workdir.name}.mcp.json"
                 cfg.write_text(json.dumps(mcp_config(argv, vm)), encoding="utf-8")
-                if agent.kind != "claude":
-                    raise ValueError("the Windows app benchmark currently supports only claude:<model>")
-                cmd = claude_command(agent, prompt, cfg)
-                stdout, stderr, code, timed_out = run_agent(cmd, workdir, timeout, env, server_log)
-                parsed = parse_claude(stdout)
+                if sampler:
+                    sampler.start()
+                if agent.kind == "planner":
+                    # Same proxy command, prompt, call budget and timeout as the claude agent; the planner and
+                    # llama-server run on the host, tiny-grounder runs in the VM behind the proxy.
+                    trace = (logs / f"{launch_id}.planner.jsonl").resolve()
+                    result_json = (logs / f"{launch_id}.planner-result.jsonl").resolve()
+                    server_env = mcp_config(argv, vm)["mcpServers"]["ui"]["env"]
+                    cmd = planner_agent.planner_command(agent.name, prompt, "windows", [sys.executable, *argv], trace,
+                                                        result_json, task.max_calls, max(30, timeout - 15))
+                    stdout, stderr, code, timed_out = run_agent(cmd, workdir, timeout, {**env, **server_env}, server_log)
+                    parsed = parse_planner(result_json, trace)
+                elif agent.kind == "claude":
+                    cmd = claude_command(agent, prompt, cfg)
+                    stdout, stderr, code, timed_out = run_agent(cmd, workdir, timeout, env, server_log)
+                    parsed = parse_claude(stdout)
+                else:
+                    raise ValueError("the Windows app benchmark supports claude:<model> and planner:<config>")
                 cfg.unlink(missing_ok=True)
     except Exception as exc:
         stderr = (stderr + "\n" if stderr else "") + f"harness exception: {type(exc).__name__}: {exc}"
         parsed["agent_error"] = parsed.get("agent_error") or stderr.strip()[-500:]
+    finally:
+        if sampler:
+            sampler.stop()
+            parsed.update(sampler.record())
     wall = time.perf_counter() - started
 
     (logs / f"{launch_id}.agent.jsonl").write_text(stdout, encoding="utf-8")
@@ -248,6 +343,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--vm-known-hosts", default="")
     parser.add_argument("--vm-user", default="")
     parser.add_argument("--print-install-plan", action="store_true")
+    parser.add_argument("--sample-vm-rss", action="store_true", help="sample the VM-side tiny-grounder working set")
     args = parser.parse_args(argv)
     if args.print_install_plan:
         print(install_table())
@@ -263,7 +359,7 @@ def main(argv: list[str] | None = None) -> int:
     tasks = select_tasks(all_tasks, requested, args.include_unavailable)
     if not tasks:
         raise ValueError("no tasks selected")
-    agent = parse_agent(args.agent)
+    agent = resolve_agent(args.agent)
     vm = VMConfig.from_env_or_args(args.vm_host, args.vm_key, args.vm_known_hosts, args.vm_user)
     out = Path(args.out)
     (out / LOGS_DIR).mkdir(parents=True, exist_ok=True)
@@ -277,7 +373,7 @@ def main(argv: list[str] | None = None) -> int:
     for index, (task_id, arm, repeat) in enumerate(schedule, 1):
         task = by_id[task_id]
         timeout = args.timeout or task.timeout_seconds
-        record = execute(agent, arm, task, repeat, out, vm, timeout)
+        record = execute(agent, arm, task, repeat, out, vm, timeout, sample_vm_rss=args.sample_vm_rss)
         state = "PASS" if record.get("success") else ("INVALID" if not record.get("valid", True) else "FAIL")
         failures += state != "PASS"
         print(f"[{index}/{len(schedule)}] {state} {arm}/{task_id}#{repeat} "

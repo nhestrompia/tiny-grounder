@@ -36,6 +36,7 @@ from typing import Any, Callable
 from .client import Receipt, parse_receipt
 from .providers.base import Provider, ProviderError, ToolCall
 from .session import Limits, PlannerSession, SessionResult, Trace
+from .platforms import split_platform
 from .utterance import CONSEQUENTIAL, Constraints, Parsed, goal_text, merge, parse, references_in
 
 READ_ONLY_TOOLS = frozenset({"snapshot", "find", "read_rows", "context", "ocr", "screenshot", "surfaces", "done", "wait_for"})
@@ -456,7 +457,7 @@ class Conversation:
         self.max_elements = max_elements
         self.raw_client = client
         self.provider = provider
-        self.platform = platform
+        self.platform, self.desktop_os = split_platform(platform)
         self.limits = limits or Limits()
         self.trace = trace or Trace(None)
         self.goal_writer = goal_writer or GoalWriter(None)
@@ -571,10 +572,10 @@ class Conversation:
             # the compact arm makes its own first observation, so a correction's re-observation needs no preamble
             return CompactSession(self.client, self.provider, goal, self.platform, limits, self.trace,
                                   include_instructions=self.include_instructions, max_elements=self.max_elements,
-                                  gate=self.gate, cancel=self.cancel)
+                                  gate=self.gate, cancel=self.cancel, desktop_os=self.desktop_os)
         return ReobservedSession(self.client, self.provider, goal, self.platform, limits, self.trace,
                                  include_instructions=self.include_instructions, gate=self.gate,
-                                 cancel=self.cancel, preamble=preamble)
+                                 cancel=self.cancel, preamble=preamble, desktop_os=self.desktop_os)
 
     def _context_lines(self, c: Constraints, parsed: Parsed) -> list[str]:
         lines = []

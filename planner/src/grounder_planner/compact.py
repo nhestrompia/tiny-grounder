@@ -15,6 +15,7 @@ from typing import Any
 
 from .client import GrounderClient, GrounderError, Receipt
 from .decisions import OPS, Call, Decision, DecisionError, decision_schema, parse_decision, response_format, translate, validate
+from .platforms import localize_chords, normalize_chord, surface_label
 from .providers.base import Provider, ProviderError
 from .session import Limits, PlannerSession, SessionResult, Trace, done_answer, truncate
 from .state import NO_CHANGE_PHRASES, CompactState, Effect, fmt_value, short
@@ -35,10 +36,11 @@ SURFACES = {"web": "web browser", "desktop": "macOS desktop"}
 MAX_CONSECUTIVE_REJECTS = 4
 
 
-def compact_system_prompt(platform: str, instructions: str = "") -> str:
+def compact_system_prompt(platform: str, instructions: str = "", desktop_os: str = "") -> str:
     extra = f"\n\nTool notes from the server (the planner turns your decisions into these tools):\n{instructions.strip()}" \
         if instructions.strip() else ""
-    return COMPACT_PROMPT.format(surface=SURFACES.get(platform, platform), instructions=extra)
+    surface = surface_label(platform, desktop_os) if platform in ("web", "desktop") else SURFACES.get(platform, platform)
+    return localize_chords(COMPACT_PROMPT.format(surface=surface, instructions=extra), desktop_os)
 
 
 def act_changed(receipt: Receipt, before_revision: int | None) -> tuple[bool, str]:
@@ -53,6 +55,17 @@ def act_changed(receipt: Receipt, before_revision: int | None) -> tuple[bool, st
     if data.get("url") and any("url changed" in c for c in real):
         bits.append(f"url {short(data['url'], 70)}")
     revision_moved = receipt.revision is not None and before_revision is not None and receipt.revision != before_revision
+    # Windows UIA receipts list the changes as state_changes lines and say "record_diff": {"changed": false}
+    # when nothing moved; macOS receipts use the "changed" list above.
+    uia_changes = [c for c in data.get("state_changes") or [] if isinstance(c, dict)] \
+        if isinstance(data.get("state_changes"), list) else []
+    if uia_changes:
+        real = real or [short(f'{c.get("role", "")} "{c.get("label", "")}" {c.get("type", "")}'.replace(' ""', ""), 50)
+                        for c in uia_changes[:2]]
+        bits.insert(0, "; ".join(real)[:80])
+    diff = data.get("record_diff") if isinstance(data.get("record_diff"), dict) else {}
+    if not uia_changes and diff.get("changed") is False and not revision_moved:
+        return False, " | ".join(b for b in bits if b)[:200]
     is_changed = bool(real) or (revision_moved and not changed)
     if not is_changed and receipt.readback and not changed:
         is_changed = True
@@ -65,10 +78,11 @@ class CompactSession(PlannerSession):
     def __init__(self, client: GrounderClient, provider: Provider, goal: str, platform: str = "web",
                  limits: Limits | None = None, trace: Trace | None = None, include_instructions: bool = True,
                  max_elements: int = 40, corrections: list[tuple[int, str]] | None = None,
-                 initial_observation: bool = True, gate: Any = None, cancel: Any = None) -> None:
+                 initial_observation: bool = True, gate: Any = None, cancel: Any = None, desktop_os: str = "") -> None:
         # gate/cancel: the same stop hooks as PlannerSession (checked before every model turn and every dispatch,
         # including the planner's own observations; cancel aborts the in-flight generation).
-        super().__init__(client, provider, goal, platform, limits, trace, include_instructions, gate=gate, cancel=cancel)
+        super().__init__(client, provider, goal, platform, limits, trace, include_instructions, gate=gate, cancel=cancel,
+                         desktop_os=desktop_os)
         self.halted = False
         self.max_elements = max_elements
         self.pending_corrections = sorted(corrections or [])
@@ -93,9 +107,12 @@ class CompactSession(PlannerSession):
         state = CompactState(self.goal, self.platform, self.max_elements, self.server_ops())
         self.cstate = state
         instructions = self.client.instructions if self.include_instructions else ""
-        system = compact_system_prompt(self.platform, instructions)
+        desktop_os = self.resolve_desktop_os()
+        state.desktop_os = desktop_os
+        system = compact_system_prompt(self.platform, instructions, desktop_os)
         started = time.monotonic()
-        self.trace.write("session_start", arm="compact", goal=self.goal, platform=self.platform, tools=list(self.client.tools),
+        self.trace.write("session_start", arm="compact", goal=self.goal, platform=self.platform, desktop_os=desktop_os,
+                         tools=list(self.client.tools),
                          system_prompt=system, limits=asdict(self.limits), max_elements=self.max_elements,
                          constraints=[c.value for c in state.constraints], answer_expected=state.answer_expected)
         consecutive_rejects = 0
@@ -129,6 +146,7 @@ class CompactSession(PlannerSession):
                     decision = parse_decision(turn)
                     validate(decision, state)
                     call = translate(decision, state)
+                    self._localize_call(call, desktop_os)
                     key = json.dumps([call.tool, call.arguments, state.surface, state.revision], sort_keys=True, default=str)
                     if call.tool and call.tool != "done" and key in self.dispatched and call.tool != "act":
                         raise DecisionError("repeat_call", "you already made this exact request in this state; its result "
@@ -140,7 +158,7 @@ class CompactSession(PlannerSession):
                     consecutive_rejects += 1
                     self.trace.write("rejected", turn=result.turns, code=exc.code, message=exc.message, raw=turn[:600],
                                      visible=state.visible_ids())
-                    state.notes = [f"Rejected your last decision (not sent): {exc.message}"]
+                    state.notes = [f"Rejected your last decision (not sent): {localize_chords(exc.message, desktop_os)}"]
                     if exc.code == "repeat_call":
                         banned_ops = {decision.op}
                     if consecutive_rejects >= MAX_CONSECUTIVE_REJECTS:
@@ -170,6 +188,13 @@ class CompactSession(PlannerSession):
             result.wall_seconds = round(time.monotonic() - started, 3)
             self.trace.write("session_end", **{k: v for k, v in result.record().items() if k != "steps"})
         return result
+
+    @staticmethod
+    def _localize_call(call: Call, desktop_os: str) -> None:
+        """A key chord written for the other OS (CMD+S on Windows) is sent with this OS's modifier."""
+        action = call.arguments.get("action") if call.tool == "act" and isinstance(call.arguments, dict) else None
+        if isinstance(action, dict) and action.get("op") == "key" and isinstance(action.get("chord"), str):
+            action["chord"] = normalize_chord(action["chord"], desktop_os)
 
     @staticmethod
     def _schema_targets(state: CompactState) -> list[str]:

@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
-from .client import REF_PATTERN, Receipt
+from .client import REF_PATTERN, SHORT_REF_PATTERN, Receipt
 
 # Compact action vocabulary -> server op. "append" and "type_submit" are type variants.
 TYPE_ACTIONS = ("type", "append", "type_submit")
@@ -250,6 +250,9 @@ class CompactState:
 
     def __init__(self, goal: str, platform: str = "web", max_elements: int = 40, server_ops: Iterable[str] = ()) -> None:
         self.goal = goal
+        self.desktop_os = ""  # "macos" | "windows" on desktop; set by the session from the server
+        self.windows: dict[str, str] = {}  # open window title -> surface id (Windows receipts list them)
+        self.short_surfaces: dict[str, str] = {}  # Windows short-ref surface alias (u01) -> surface id
         self.platform = platform
         self.max_elements = max_elements
         self.server_ops = tuple(server_ops)
@@ -303,13 +306,29 @@ class CompactState:
             self.by_eid[el.eid] = el
         return el
 
+    def ref_parts(self, ref: str) -> tuple[str, str]:
+        """(surface, node) for a full ref, or for a Windows short alias (u01:006), whose surface is the surface
+        on which the alias was first seen."""
+        if SHORT_REF_PATTERN.fullmatch(ref or ""):
+            alias = ref.split(":", 1)[0]
+            surface = self.short_surfaces.setdefault(alias, self.surface or alias)
+            return surface, ref
+        return node_of(ref)
+
+    def ref_key(self, ref: str) -> tuple:
+        return ("ctl", *self.ref_parts(ref))
+
     def _merge_control(self, d: dict[str, Any], context: str) -> None:
         ref = d.get("ref")
-        if not isinstance(ref, str) or not REF_PATTERN.fullmatch(ref):
+        if not isinstance(ref, str) or not (REF_PATTERN.fullmatch(ref) or SHORT_REF_PATTERN.fullmatch(ref)):
             return
-        surface, node = node_of(ref)
+        surface, node = self.ref_parts(ref)
         el = self._element(("ctl", surface, node), surface)
-        if ref_revision(ref) >= ref_revision(el.ref or ""):
+        short_ref = SHORT_REF_PATTERN.fullmatch(ref) is not None
+        if short_ref:  # aliases carry no revision: the latest receipt that lists one is its revision
+            el.ref = ref
+            el.revision = self.revision or 0
+        elif ref_revision(ref) >= ref_revision(el.ref or ""):
             el.ref = ref
             el.revision = ref_revision(ref)
         role = d.get("role") or ("tree" if d.get("kind") == "tree" else "")
@@ -378,7 +397,7 @@ class CompactState:
                 self._merge_control(ch, "state_changes")
                 changes_ = ch.get("changes")
                 if isinstance(changes_, dict):
-                    el = self.elements.get(("ctl", *node_of(ch["ref"])))
+                    el = self.elements.get(self.ref_key(ch["ref"]))
                     for flag, delta in changes_.items():
                         if el is not None and isinstance(delta, dict) and isinstance(delta.get("after"), (bool, str, int)):
                             if isinstance(delta["after"], bool):
@@ -398,7 +417,7 @@ class CompactState:
                 self._drop(key)
 
     def drop_ref(self, ref: str) -> None:
-        self._drop(("ctl", *node_of(ref)))
+        self._drop(self.ref_key(ref))
 
     def _collections(self, data: Any, surface: str) -> None:
         def visit(node: Any) -> None:
@@ -474,6 +493,10 @@ class CompactState:
             self.url = str(data.get("url") or surf.get("url") or self.url or "")
         if isinstance(data.get("apps"), list):
             self.apps = [str(a.get("target") or a.get("app")) for a in data["apps"] if isinstance(a, dict)]
+        if isinstance(data.get("windows"), list):
+            # Windows lists its open top-level windows; each is an open() target by its surface id.
+            self.windows = {str(w.get("title")): str(w.get("surface")) for w in data["windows"]
+                            if isinstance(w, dict) and w.get("title") and w.get("surface") and w.get("title") != "Taskbar"}
         self._walk(payload.get("data") if receipt.ok else payload.get("error"))
         if receipt.ok and data:
             self._collections(data, receipt.surface or self.surface)
@@ -482,7 +505,7 @@ class CompactState:
             if tool == "find":
                 self._find_matches(data, receipt.surface or self.surface)
             fresh = data.get("target_fresh_ref")
-            if isinstance(fresh, str) and REF_PATTERN.fullmatch(fresh):
+            if isinstance(fresh, str) and (REF_PATTERN.fullmatch(fresh) or SHORT_REF_PATTERN.fullmatch(fresh)):
                 self._merge_control({"ref": fresh}, "fresh")
         self.hint = ""
         nxt = data.get("next_call") if isinstance(data, dict) else None
@@ -535,7 +558,7 @@ class CompactState:
         args = call.get("arguments") or call.get("args") or {}
         action = args.get("action") if isinstance(args, dict) else None
         if tool == "act" and isinstance(action, dict) and isinstance(action.get("ref"), str):
-            el = self.elements.get(("ctl", *node_of(action["ref"])))
+            el = self.elements.get(self.ref_key(action["ref"]))
             if el is not None:
                 op = action.get("op")
                 return f"act target={el.eid} action={op}"
@@ -547,7 +570,7 @@ class CompactState:
         return self.by_eid.get(eid)
 
     def key_for_ref(self, ref: str) -> tuple:
-        return ("ctl", *node_of(ref))
+        return self.ref_key(ref)
 
     # ---------- effects ----------
     def add_effect(self, effect: Effect) -> None:
@@ -648,6 +671,10 @@ class CompactState:
                 lines.append(f'{partial[0]} shows only some rows; query {{"collection": "{partial[0]}", "scope": "traverse"}} reads them all.')
         if self.apps and self.platform == "desktop":
             lines.append("Apps (inspect text=<app> opens it): " + ", ".join(self.apps[:12]))
+        others = [t for t, s in self.windows.items() if s != self.surface]
+        if others and self.platform == "desktop":
+            lines.append("Other open windows (inspect text=<window title> switches to it): "
+                         + ", ".join(f'"{short(t, 50)}"' for t in others[:8]))
         if self.hint:
             lines.append(f"Server suggests: {self.hint}")
         if not controls and not facts and not self.collections:
