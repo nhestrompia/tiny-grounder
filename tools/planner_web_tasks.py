@@ -497,7 +497,8 @@ def route(raw_path: str) -> tuple[int, str, dict[str, str] | None] | None:
 def money_regex(cents: int) -> str:
     whole, part = divmod(cents, 100)
     grouped = f"{whole:,}".replace(",", ",?")
-    return rf"(?s)\D*\$?\s?{grouped}\.{part:02d}\b.*"
+    tail = rf"\.{part:02d}" if part % 10 else rf"\.{part // 10}0?" if part else r"(?:\.00?)?"
+    return rf"(?s)\D*\$?\s?{grouped}{tail}(?!\.?\d).*"
 
 
 def number_regex(value: int | str) -> str:
@@ -620,7 +621,7 @@ def fixture_family_tasks(base_url: str) -> list[Any]:
         w = world("carrier-orders", n)
         f = w.facts
         out.append(task("carrier-orders", n, (TurnSpec(
-            f"Which of {f['customer']}'s orders was shipped with {f['carrier']}? Answer with the order number.",
+            f"Which of {f['customer']}'s orders went out with the carrier {f['carrier']}? Answer with the order number.",
             kind="answered", expected=rf"(?is).*\b{f['target']}\b.*", forbid=tuple(str(o) for o in f["others"]),
             required_paths=(f["path"],), observed=(rf"Carrier[\s\S]{{0,40}}?{f['carrier']}",)),),
             tags=("detail-pages", "synthesis")))
@@ -709,7 +710,7 @@ LIVE: tuple[LiveFact, ...] = (
              "PREFERRED_URL_SCHEME setting?", r"(?is).*\bhttp\b.*", r"PREFERRED_URL_SCHEME[\s\S]{0,400}?['\"\s:]http['\"\s,.]", r"/config/"),
     LiveFact("flask-config-default", "https://flask.palletsprojects.com/en/stable/",
              "In the Flask documentation's configuration handling page, what is the default value of the "
-             "APPLICATION_ROOT setting?", r"(?s)\W*['\"`]?/['\"`]?\W*|(?is).*(?:'/'|\"/\"|`/`|\bslash\b).*", r"APPLICATION_ROOT[\s\S]{0,800}?['\"\s:]/['\"\s,.]", r"/config/"),
+             "APPLICATION_ROOT setting?", r"(?is)\W*['\"`]?/['\"`]?\W*|.*(?:'/'|\"/\"|`/`|\bslash\b).*", r"APPLICATION_ROOT[\s\S]{0,800}?['\"\s:]/['\"\s,.]", r"/config/"),
 )
 
 

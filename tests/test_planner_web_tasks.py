@@ -451,3 +451,38 @@ def test_admin_rows_keep_only_dev_retrieve_admin_templates():
     finally:
         ex.task_type = original
     assert [r["task_id"] for r in rows] == [1, 2]
+
+
+def test_page_check_falls_back_to_the_start_page():
+    turn = TurnSpec("q", expected=r"10", receipt_url_regex=r"htmx\.org/reference")
+    found = json.dumps({"data": {"matches": [{"text": "historyCacheSize defaults to 10"}]}})
+    assert bench.evaluate_turn(turn, "answered", "10", [found], [], set(), [], "https://htmx.org/reference/")["outcome"] == "correct"
+    assert bench.evaluate_turn(turn, "answered", "10", [found], [], set(), [])["issues"] == ["page_not_visited"]
+    moved = json.dumps({"data": {"url": "https://htmx.org/attributes/hx-get/"}})
+    assert bench.evaluate_turn(turn, "answered", "10", [moved], [], set(), [], "https://htmx.org/reference/")["issues"] == ["page_not_visited"]
+
+
+def test_every_task_regex_compiles():
+    import re
+    tasks = [*pwt.fixture_family_tasks("http://h"), *pwt.live_tasks(), *pwt.rerecord_tasks()]
+    for task in tasks:
+        patterns = [task.check.expected if task.check.kind == "regex" else "", task.url_regex or ""]
+        for turn in task.turns:
+            patterns += [turn.expected or "", turn.receipt_url_regex or "", *turn.observed]
+        for pattern in patterns:
+            re.compile(pattern)
+    flask_root = next(t for t in pwt.live_tasks() if t.id == "live-flask-config-default-3").turns[0].expected
+    assert re.fullmatch(flask_root, "'/'", re.I | re.S) and re.fullmatch(flask_root, "The default is a slash.", re.I | re.S)
+
+
+def test_money_regex_accepts_dropped_trailing_zero_only():
+    import re
+    want = pwt.money_regex(212670)
+    for ok in ("2126.70", "$2,126.70", "2126.7", "Total: $2,126.7 across 2 pages"):
+        assert re.fullmatch(want, ok), ok
+    for bad in ("2126.71", "2126.07", "2126", "21267.0"):
+        assert not re.fullmatch(want, bad), bad
+    exact = pwt.money_regex(212675)
+    assert re.fullmatch(exact, "$2,126.75") and not re.fullmatch(exact, "2126.7")
+    whole = pwt.money_regex(212600)
+    assert re.fullmatch(whole, "2126") and re.fullmatch(whole, "$2,126.00") and not re.fullmatch(whole, "2126.5")

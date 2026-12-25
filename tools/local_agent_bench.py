@@ -883,8 +883,10 @@ def evaluate_turn(
     turn_calls: list[tuple[str, Any]],
     served: set[str],
     submissions: list[dict[str, str]],
+    start_url: str = "",
 ) -> dict[str, Any]:
-    """Score one turn. ``wrong`` issues (ending, answer, mentions, actions, submissions) make it ``wrong_answer``;
+    """Score one turn. When no receipt reports a page URL the agent never left the start page, so ``start_url``
+    stands in for the visited page. ``wrong`` issues (ending, answer, mentions, actions, submissions) make it ``wrong_answer``;
     otherwise ``evidence`` issues (pages not served, values not in any receipt) make it ``unsupported``."""
     wrong: list[str] = []
     evidence: list[str] = []
@@ -923,7 +925,8 @@ def evaluate_turn(
     for pattern in turn.observed:
         if not any(re.search(pattern, r, re.I) for r in receipts):
             evidence.append(f"evidence_missing:{pattern}")
-    if turn.receipt_url_regex and not any(re.search(turn.receipt_url_regex, u) for r in receipts for u in receipt_urls(r)):
+    visited = [u for r in receipts for u in receipt_urls(r)] or ([start_url] if start_url else [])
+    if turn.receipt_url_regex and not any(re.search(turn.receipt_url_regex, u) for u in visited):
         evidence.append("page_not_visited")
     outcome = "wrong_answer" if wrong else "unsupported" if evidence else "correct"
     return {"outcome": outcome, "kind": kind, "answer": text, "issues": wrong + evidence}
@@ -944,7 +947,7 @@ def legacy_live_outcome(task: BenchTask, answer: str, receipts: list[str], done:
     if not answer_matches(task.check, answer):
         issues.append("wrong_answer")
     if task.url_regex:
-        url = last_page_url(receipts)
+        url = last_page_url(receipts) or task.start_url  # no reported URL: still on the start page
         if not re.search(task.url_regex, url):
             issues.append(f"final_url:{url[:120]}")
     return ("wrong_answer" if issues else "correct"), issues
@@ -1031,7 +1034,7 @@ async def run_turn_agent(
         else:
             capped = capped or ("turn_cap" if turns_here >= turn_cap else "wall_cap")
         served, submissions = fixture_log()
-        row = evaluate_turn(turn, kind, text, receipts, turn_calls, served, submissions)
+        row = evaluate_turn(turn, kind, text, receipts, turn_calls, served, submissions, task.start_url)
         row.update(index=index, calls=len(turn_calls))
         if kind == "none" and capped:
             row["outcome"] = capped
@@ -1256,7 +1259,7 @@ def score_planner_turns(task: BenchTask, events: list[dict[str, Any]], turns_out
         served, submissions = fixture_log(until=until, since=since)
         kind, text = planner_turn_ending(row.get("report") or {})
         result = evaluate_turn(turn, kind, text, receipts, [(e.get("name"), e.get("args")) for e in inside],
-                               served, submissions)
+                               served, submissions, task.start_url)
         result.update(index=index, calls=len(inside))
         results.append(result)
         if result["outcome"] != "correct":
@@ -1471,7 +1474,7 @@ async def run_claude_one(task: BenchTask, ctx: RunContext, options: AgentOptions
                     else:
                         served, submissions = fixture_log()
                         row = evaluate_turn(turn, kind, text, receipts, [(c["name"], c["args"]) for c in calls],
-                                            served, submissions)
+                                            served, submissions, task.start_url)
                     row.update(index=index, calls=len(calls))
                     if reader.results and reader.results[-1].get("subtype") == "error_max_turns":
                         row["outcome"] = "turn_cap" if row["outcome"] != "correct" else row["outcome"]

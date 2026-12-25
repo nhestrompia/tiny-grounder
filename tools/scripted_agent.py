@@ -484,7 +484,7 @@ def fx_team_blocked(variant: str, goal: str) -> Policy:
 
 
 def fx_carrier_orders(variant: str, goal: str) -> Policy:
-    customer, carrier = re.search(r"Which of (.+?)'s orders was shipped with (\w+)\?", goal).groups()
+    customer, carrier = re.search(r"Which of (.+?)'s orders went out with the carrier (\w+)\?", goal).groups()
     snap = yield "snapshot", {}
     rows = rows_of((yield "read_rows", {"collection": first_collection(snap)}))
     numbers = [str(r["order"]) for r in rows if str(r["customer"]) == customer]
