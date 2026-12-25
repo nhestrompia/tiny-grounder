@@ -752,8 +752,13 @@ class Conversation:
                     "ms": round((self.clock() - t0) * 1000, 1), "surface": surface}
         receipt = await self.client.observe(surface, reason="after_stop")
         what = "; ".join(d.describe() for d in sent)
-        reply = (f"Stopped. These steps had already been sent: {what}. I checked the screen afterwards"
-                 + (" and it is shown as it is now." if receipt.ok else ", but could not read it."))
+        if not any(d.effects for d in sent):
+            # only steps that look, select or switch windows went out: none of them renames, deletes, sends or overwrites
+            reply = (f"Stopped. Only steps that change nothing had been sent ({what}), so nothing was changed."
+                     + ("" if receipt.ok else " I could not read the screen afterwards to double-check."))
+        else:
+            reply = (f"Stopped. These steps had already been sent: {what}. I checked the screen afterwards"
+                     + (", so please look at it to see their effect." if receipt.ok else ", but could not read it."))
         return {"state": "observed" if receipt.ok else "unobserved", "reply": reply, "ms": round((self.clock() - t0) * 1000, 1),
                 "surface": surface}
 

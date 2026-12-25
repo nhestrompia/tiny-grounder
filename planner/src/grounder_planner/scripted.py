@@ -153,6 +153,7 @@ class Memory:
         self.portal: dict[str, str] = {}
         self.listings = 0
         self.list_ref = ""
+        self.visible: dict[str, str] = {}
 
     def listing(self) -> Call:
         """A full Finder listing. Each one asks for a slightly different budget, so a listing in an unchanged
@@ -241,8 +242,10 @@ LIST_VIEW = re.compile(r'"ref":"([^"]+)","role":"[^"]*","label":"list view"')
 
 
 def remember_listing(mem: Memory, text: str) -> None:
-    """Merge a listing's rows: Finder exposes only the rows in view, so each listing is a window onto the folder."""
-    mem.rows.update(file_rows(text))
+    """Merge a listing's rows: Finder exposes only the rows in view, so each listing is a window onto the folder.
+    ``mem.visible`` keeps just this listing's rows: only those refs are clicked."""
+    mem.visible = file_rows(text)
+    mem.rows.update(mem.visible)
     lists = LIST_VIEW.findall(text)
     if lists:
         mem.list_ref = lists[0]
@@ -260,14 +263,16 @@ def open_in_quick_look(mem: Memory, name: str) -> Generator[Call, str, str]:
                 step["ref"] = mem.list_ref
             yield "act", {"actions": [step]}
             remember_listing(mem, (yield mem.listing()))
-        if name not in mem.rows:
-            return ""
-        sent = yield "act", {"actions": [{"op": "click", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]}
+        elif name not in mem.visible:
+            remember_listing(mem, (yield mem.listing()))
+        if name not in mem.visible:  # not in view (or renamed away): scroll and look again
+            continue
+        sent = yield "act", {"actions": [{"op": "click", "ref": mem.visible[name]}, {"op": "key", "chord": "SPACE"}]}
         if sent.startswith("Not sent") or "stale_ref" in sent:  # refresh the refs and try once more
             remember_listing(mem, (yield mem.listing()))
-            if name not in mem.rows:
-                return ""
-            sent = yield "act", {"actions": [{"op": "click", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]}
+            if name not in mem.visible:
+                continue
+            sent = yield "act", {"actions": [{"op": "click", "ref": mem.visible[name]}, {"op": "key", "chord": "SPACE"}]}
         if '"status":"stopped"' in sent:
             continue
         mem.listings += 1
@@ -481,7 +486,12 @@ def detail_total(text: str) -> str:
 
 
 def portal_policy(variant: str, goal: str, mem: Memory) -> Policy:
-    if "note" in goal.casefold() and mem.portal and not URL.search(goal):
+    first = goal.strip().splitlines()[0] if goal.strip() else ""
+    if not mem.portal:  # the conversation carries the earlier answer in the goal's context lines
+        earlier = re.search(r"(CH-\d+)\D{0,40}?(\$[0-9][0-9,]*\.\d{2})", goal)
+        if earlier and "note" in first.casefold():
+            mem.portal = {"number": earlier.group(1), "total": earlier.group(2)}
+    if "note" in first.casefold() and mem.portal and not URL.search(first):
         text = f"{mem.portal['number']} {mem.portal['total']}"
         snap = yield "snapshot", {"platform": "desktop"}
         editors = [n["ref"] for n in walk(receipt_json(snap)) if isinstance(n.get("ref"), str)
