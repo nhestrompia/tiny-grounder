@@ -114,6 +114,7 @@ class FakeStream:
     def __init__(self, log, answers):
         self.log, self.answers, self.results, self.texts = log, list(answers), [], ["Stopped."]
         self.sent = []
+        self.pending = False  # a turn is running; its result comes when the stream settles
         self.proc = SimpleNamespace(poll=lambda: None)
 
     def _write(self, *events):
@@ -132,7 +133,13 @@ class FakeStream:
         answer = self.answers.pop(0) if self.answers else ""
         if answer:
             self._write({"type": "turn_done", "turn": 0, "answer": answer})
-        self.results.append({"total_cost_usd": 0.01 * len(self.results), "usage": {"input_tokens": 5}, "text": text})
+        self.pending = True  # a message sent mid-turn folds into the running turn, as Claude Code does
+
+    def settled(self, mark, seconds):
+        if self.pending:
+            self.pending = False
+            self.results.append({"total_cost_usd": 0.01 * (len(self.results) + 1), "usage": {"input_tokens": 5}})
+        return len(self.results) > mark
 
     def wait_results(self, n, deadline):
         return len(self.results) >= n

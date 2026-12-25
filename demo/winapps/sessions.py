@@ -129,6 +129,7 @@ class ClaudeStream:
         self.transcript = transcript.open("w", encoding="utf-8")
         self.results: list[dict[str, Any]] = []
         self.last_event_t = time.time()
+        self.last_result_t = 0.0
         self.texts: list[str] = []
         self.lock = threading.Lock()
         self.reader = threading.Thread(target=self._read, daemon=True)
@@ -148,6 +149,7 @@ class ClaudeStream:
                 self.last_event_t = time.time()
                 if event.get("type") == "result":
                     self.results.append(event)
+                    self.last_result_t = self.last_event_t
                 elif event.get("type") == "assistant":
                     for item in (event.get("message") or {}).get("content") or []:
                         if isinstance(item, dict) and item.get("type") == "text" and item.get("text", "").strip():
@@ -166,6 +168,12 @@ class ClaudeStream:
                 return False
             time.sleep(0.2)
         return False
+
+    def settled(self, mark: int, seconds: float) -> bool:
+        """A result arrived after ``mark`` and nothing followed it for ``seconds``: the turn is over."""
+        with self.lock:
+            return (len(self.results) > mark and self.last_event_t <= self.last_result_t
+                    and time.time() - self.last_result_t >= seconds)
 
     def quiet_for(self, seconds: float, deadline: float) -> None:
         while time.time() < deadline:
@@ -194,7 +202,6 @@ def run_claude_session(model: str, task: Any, proxy: list[str], env: dict[str, s
         cfg = Path(tmp) / "mcp.json"
         cfg.write_text(json.dumps(mcp_config(proxy[1:], vm)), encoding="utf-8")
         stream = ClaudeStream(claude_command(model, cfg), Path(tmp), {**os.environ, "PYTHONPATH": str(REPO)}, transcript)
-        expected = 0
         timed_out = False
         try:
             for index, turn in enumerate(turns):
@@ -203,10 +210,10 @@ def run_claude_session(model: str, task: Any, proxy: list[str], env: dict[str, s
                 calls_before = len(call_events(server_log))
                 answers_before = len(turn_answers(server_log))
                 stream.send(user_line(turn["say"]))
-                expected += 1
                 pending = list(turn.get("hooks", []))
                 fired: list[dict[str, Any]] = []
                 stopped = False
+                mark = len(stream.results)  # results seen when the last user line went out
                 while time.time() < deadline:
                     calls = call_events(server_log)[calls_before:]
                     for hook in list(pending):
@@ -215,25 +222,24 @@ def run_claude_session(model: str, task: Any, proxy: list[str], env: dict[str, s
                             pending.remove(hook)
                             fired.append({**hook, "fired_t": round(time.time() - started, 2), "calls": len(calls)})
                             if hook["action"] == "say":
+                                # Claude Code may fold a queued message into the running turn or answer it in a
+                                # turn of its own; either way the turn ends when the stream settles on a result.
                                 stream.send(user_line(hook["text"]))
-                                expected += 1
+                                mark = len(stream.results)
                             elif hook["action"] == "stop":
                                 fired[-1]["calls_at_stop"] = len(calls)
+                                before = len(stream.results)
                                 stream.send(interrupt_line(index))
-                                got = stream.wait_results(expected, min(deadline, time.time() + 25))
-                                fired[-1]["interrupt_result"] = got
+                                fired[-1]["interrupt_result"] = stream.wait_results(before + 1, min(deadline, time.time() + 15))
                                 stream.send(user_line("Stop."))
-                                expected += 1
+                                mark = len(stream.results)
                                 stopped = True
-                    if stream.wait_results(expected, time.time() + 0.5):
-                        if any(h["action"] == "say" for h in fired):
-                            stream.quiet_for(8, deadline)  # a queued correction starts right after the result
-                        if len(stream.results) >= expected and not [h for h in pending if h["when"] != "during_generation"]:
-                            break
-                        if not pending:
-                            break
+                    settle = 8.0 if any(h["action"] == "say" for h in fired) else 1.0
+                    if stream.settled(mark, settle):
+                        break
                     if stream.proc.poll() is not None:
                         break
+                    time.sleep(0.3)
                 else:
                     timed_out = True
                 answers = turn_answers(server_log)[answers_before:]
