@@ -19,11 +19,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
 import shlex
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 from .client import GrounderClient
 from .conversation import Conversation, GoalWriter
@@ -105,16 +106,27 @@ def resolve_heard(text: str, conv: Any) -> Resolution:
     return resolve_entities(text, known_names(conv), protect_new_names=True)
 
 
-def sentence_case_new_names(text: str) -> str:
+_KEEP_CAPITALIZED = {
+    "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",
+    "december", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "i",
+}
+
+
+def sentence_case_new_names(text: str, known: Iterable[str] = ()) -> str:
     """Speech carries no letter case, but recognizers often title-case a spoken phrase ("Rename it November Hosting
-    Expenses"). A new name whose every word is title-cased is put in sentence case ("November hosting expenses");
-    words in capitals (PDF, Q4) and names typed with other casing are left alone."""
+    Expenses"). A new name whose every word is title-cased is put in sentence case ("November hosting expenses").
+    Words in capitals (PDF, Q4), month and weekday names, and words written capitalized in a ``known`` name (a vendor
+    such as "Larchpoint" in an existing file name) keep their capital; names typed with other casing are left alone."""
+    keep = set(_KEEP_CAPITALIZED)
+    for name in known:
+        keep.update(w.casefold() for w in re.findall(r"[A-Za-z]+", str(name)) if w[:1].isupper())
     out = text
     for start, end in reversed(new_name_spans(text)):
         words = text[start:end].split(" ")
         alpha = [w for w in words if w.isalpha()]
         if len(alpha) >= 2 and all(w[0].isupper() and (len(w) == 1 or w[1:].islower()) for w in alpha):
-            fixed = [words[0]] + [w.lower() if w.isalpha() and w[1:].islower() else w for w in words[1:]]
+            fixed = [words[0]] + [w.lower() if w.isalpha() and w[1:].islower() and w.casefold() not in keep else w
+                                  for w in words[1:]]
             out = out[:start] + " ".join(fixed) + out[end:]
     return out
 
@@ -216,7 +228,7 @@ async def run_voice(client: Any, provider: Any, spec: dict[str, Any], clips: dic
         t_speech_end = t0 + speech_end_s(clip)
         t_final = t0 + utt.final.t if utt.final else clock()
         resolution = resolve_heard(utt.text, conv)
-        said = sentence_case_new_names(resolution.text)
+        said = sentence_case_new_names(resolution.text, known_names(conv))
         try:
             report = await conv.say(said, heard_t=t_speech_end)
         finally:

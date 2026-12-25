@@ -78,3 +78,11 @@ def test_heard_new_names_are_put_in_sentence_case():
     assert sentence_case_new_names("Rename it Q4 PDF Notes.") == "Rename it Q4 PDF Notes."  # capitals kept
     assert sentence_case_new_names("Rename it November hosting expenses.") == "Rename it November hosting expenses."
     assert sentence_case_new_names("Find my November Hosting Invoice.") == "Find my November Hosting Invoice."  # not a new name
+
+
+def test_sentence_case_keeps_months_and_known_proper_nouns():
+    from grounder_planner.voice import sentence_case_new_names
+    assert sentence_case_new_names("Rename it Hosting Costs December.") == "Rename it Hosting costs December."
+    known = ["Larchpoint Invoice Nov 2026.pdf"]
+    assert sentence_case_new_names("Rename it Larchpoint Hosting Expenses.", known) == "Rename it Larchpoint hosting expenses."
+    assert sentence_case_new_names("Rename it Old Larchpoint Bills.", known) == "Rename it Old Larchpoint bills."

@@ -69,6 +69,10 @@ class PolicyProvider:
         rename = re.search(r"to (.+?), keeping its extension", goal)
         if rename and any(r["label"].startswith(rename.group(1)) for r in listed):
             return turn("done", {"result": {"completed": True}})
+        if rename and pick and self.mode == "wrong_target":
+            other = next((r for r in listed if r["label"] != pick["label"] and r["label"].endswith(".pdf")), None)
+            if other:
+                return turn("act", {"actions": [{"op": "rename", "ref": other["ref"], "name": rename.group(1)}]})
         if rename and pick:
             name = rename.group(1) if self.mode != "wrong_name" else "Something else"
             return turn("act", {"actions": [{"op": "rename", "ref": pick["ref"], "name": name}]})
@@ -409,3 +413,13 @@ async def test_stop_before_dispatch_in_the_compact_arm(tmp_path):
         # the compact arm's own first observation went out; its first decided call was held at the gate
         assert report.cancelled["calls"] and report.cancelled["calls"][0]["name"] in ("find", "read_rows")
         assert "Nothing was changed" in report.reply
+
+
+async def test_rename_of_a_different_file_than_the_one_found_is_not_sent(tmp_path):
+    async with GrounderClient(FAKE_DESKTOP) as client:
+        conv = make(client, PolicyProvider(mode="wrong_target"), tmp_path)
+        await conv.say("Find my November hosting invoice.")
+        before = (await folder(client))["files"]
+        r = await conv.say("Rename it November hosting expenses.")
+        assert r.delivered == [] and any(b.get("reason") == "target_mismatch" for b in r.blocked)
+        assert (await folder(client))["files"] == before

@@ -335,6 +335,17 @@ class GatedClient:
                 return synthetic_receipt(name, targeted, "name_mismatch",
                                          f"Not sent: the user asked for the name {turn.constraints.new_name!r} "
                                          f"(plus the original extension), not {wrong[0].value!r}.")
+            referent = conv.refs.get("it") if isinstance(conv.refs.get("it"), str) else ""
+            other = [e for e in effects if e.kind == "rename" and referent and FILE_LABEL.search(e.label or "")
+                     and e.label.strip().casefold() != referent.strip().casefold()]
+            if other:
+                # The user authorized renaming the file the conversation found ("it"), not whichever row the model
+                # picked: a rename of a different, known file is a wrong-target write and is never sent.
+                turn.blocked.append({"tool": name, "args": args, "reason": "target_mismatch", "label": other[0].label})
+                conv.trace.write("blocked_target", name=name, args=args, referent=referent, label=other[0].label)
+                return synthetic_receipt(name, targeted, "target_mismatch",
+                                         f"Not sent: the file to rename is {referent!r}, but this would rename "
+                                         f"{other[0].label!r}. Select {referent!r} first.")
             if targeted and self.focus_lost == targeted:
                 turn.focus_reobserves += 1
                 conv.trace.write("focus_reobserve", name=name, args=args, surface=targeted, front=self.front)
