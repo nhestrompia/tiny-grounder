@@ -17,7 +17,7 @@ from typing import Any
 
 from .state import ACTION_TO_OP, GLOBAL_ACTIONS, TARGET_ACTIONS, CompactState, Element, fmt_value, norm
 
-OPS = ("act", "query", "inspect", "ask", "finish", "stop")
+OPS = ("act", "query", "inspect", "read", "ask", "finish", "stop")
 QUERY_KEYS = ("find", "collection", "where", "sort", "limit", "scope", "columns", "sql")
 FALSE_WORDS = {"false", "off", "no", "0", "uncheck", "unchecked", "unset", "clear"}
 
@@ -57,6 +57,7 @@ class Call:
     terminal: str = ""  # "ask" | "stop" when nothing is dispatched
     message: str = ""
     target: Element | None = None
+    macro: str = ""  # "read": the planner's multi-document reader runs instead of one MCP call
 
 
 class DecisionError(ValueError):
@@ -97,6 +98,7 @@ def decision_schema(ids: list[str], evidence_ids: list[str] | None = None, actio
         "act": {"target": target, "action": {"enum": acts}, "text": text},
         "query": {"query": query},
         "inspect": {"target": target, "text": text},
+        "read": {"text": text},
         "ask": {"text": {"type": "string", "maxLength": 300}},
         "finish": {"answer": answer, "evidence": evidence},
         "stop": {"text": {"type": "string", "maxLength": 300}},
@@ -207,6 +209,11 @@ def validate(decision: Decision, state: CompactState, last_dispatched: tuple | N
         return
     if decision.op == "inspect":
         return
+    if decision.op == "read":
+        why = state.read_unavailable()
+        if why:
+            raise DecisionError("read_unavailable", why)
+        return
     if decision.op == "finish":
         known = {el.eid for el in state.elements.values()}
         cited = [e for e in decision.evidence if e in known]
@@ -230,6 +237,20 @@ def validate(decision: Decision, state: CompactState, last_dispatched: tuple | N
     raise DecisionError("bad_op", f"op must be one of {', '.join(OPS)}.")
 
 
+FILE_EXT = re.compile(r"\.([A-Za-z][A-Za-z0-9]{1,4})$")
+
+
+def keep_extension(text: str, el: Element | None) -> str:
+    """An inline rename of a file row that drops the extension keeps the old one ("Report" -> "Report.pdf"):
+    Finder would otherwise ask whether to remove the extension, and the user rarely means that."""
+    if el is None or not el.surface.startswith("ax-finder"):
+        return text
+    old, new = FILE_EXT.search(el.name or ""), FILE_EXT.search(text.strip())
+    if old and not new and text.strip():
+        return f"{text.strip()}.{old.group(1)}"
+    return text
+
+
 def _act_payload(decision: Decision, el: Element | None) -> dict[str, Any]:
     action = decision.action or "click"
     op = ACTION_TO_OP.get(action, action)
@@ -244,7 +265,7 @@ def _act_payload(decision: Decision, el: Element | None) -> dict[str, Any]:
     elif action == "append":
         out.update(text=text or "", replace=False)
     elif action == "type_submit":
-        out.update(text=text or "", replace=True, submit=True)
+        out.update(text=keep_extension(text or "", el), replace=True, submit=True)
     elif action == "select_option":
         out["values"] = [text or ""]
     elif action == "set_checked":
@@ -295,6 +316,8 @@ def translate(decision: Decision, state: CompactState) -> Call:
         if el is not None and el.ref:
             return Call("snapshot", {"root": el.ref})
         return Call("snapshot", {"surface": state.surface} if state.surface else {})
+    if decision.op == "read":
+        return Call(macro="read", message=(decision.text or "").strip())
     if decision.op == "finish":
         answer = decision.answer
         if answer not in (None, "", []):

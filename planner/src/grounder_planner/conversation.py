@@ -34,6 +34,7 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Callable
 
 from .client import Receipt, parse_receipt
+from .documents import MONTH_INDEX, DocumentMemory, Selection
 from .providers.base import Provider, ProviderError, ToolCall
 from .session import Limits, PlannerSession, SessionResult, Trace
 from .utterance import CONSEQUENTIAL, Constraints, Parsed, goal_text, merge, parse, references_in
@@ -381,6 +382,21 @@ class GatedClient:
         return receipt
 
 
+GENERIC_DOC_TYPES = {"", "file", "files", "document", "documents", "item", "thing"}
+
+
+def selection_for(c: Constraints) -> Selection:
+    """What a find/rename request selects, from the merged constraints (not from the goal's wording)."""
+    terms = [t for t in c.category if t]
+    if c.doc_type.casefold() not in GENERIC_DOC_TYPES:
+        terms.append(c.doc_type)
+    month = MONTH_INDEX.get(c.month.casefold()[:3]) if c.month else None
+    order = {"latest": "latest", "later": "latest", "earliest": "earliest", "earlier": "earliest"}.get(c.order, "")
+    if not terms and not month:
+        return Selection()
+    return Selection(tuple(dict.fromkeys(t.casefold() for t in terms)), month, order)
+
+
 def name_matches(value: str, requested: str, old_label: str = "") -> bool:
     v = value.strip().casefold()
     r = requested.strip().casefold()
@@ -483,6 +499,8 @@ class Conversation:
         # the session runner fires timing hooks here.
         self.before_dispatch: Callable[[], None] | None = None
         self.generation_events: list[dict[str, Any]] = []
+        # What documents said, kept for the whole conversation (the compact arm's read op fills it)
+        self.documents = DocumentMemory()
 
     # -- signals from other threads --------------------------------------------------------------------
 
@@ -569,9 +587,11 @@ class Conversation:
             from .compact import CompactSession
 
             # the compact arm makes its own first observation, so a correction's re-observation needs no preamble
+            c = self.turn.constraints if self.turn is not None else self.constraints
             return CompactSession(self.client, self.provider, goal, self.platform, limits, self.trace,
                                   include_instructions=self.include_instructions, max_elements=self.max_elements,
-                                  gate=self.gate, cancel=self.cancel)
+                                  gate=self.gate, cancel=self.cancel, documents=self.documents,
+                                  selection=selection_for(c))
         return ReobservedSession(self.client, self.provider, goal, self.platform, limits, self.trace,
                                  include_instructions=self.include_instructions, gate=self.gate,
                                  cancel=self.cancel, preamble=preamble)
@@ -693,6 +713,8 @@ class Conversation:
             ext = renamed[-1].label.rsplit(".", 1)[-1] if "." in renamed[-1].label else ""
             value = renamed[-1].value
             self.refs["it"] = value if not ext or value.casefold().endswith("." + ext.casefold()) else f"{value}.{ext}"
+            if renamed[-1].label:
+                self.documents.rename(renamed[-1].label, self.refs["it"])
         elif outcome == "asked":
             self.refs["candidates"] = found["files"]
         elif len(found["files"]) == 1:

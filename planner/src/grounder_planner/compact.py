@@ -17,6 +17,7 @@ from .client import GrounderClient, GrounderError, Receipt
 from .decisions import OPS, Call, Decision, DecisionError, decision_schema, parse_decision, response_format, translate, validate
 from .providers.base import Provider, ProviderError
 from .session import Limits, PlannerSession, SessionResult, Trace, done_answer, truncate
+from .documents import DocumentMemory, DocumentReader, Selection
 from .state import NO_CHANGE_PHRASES, CompactState, Effect, fmt_value, short
 
 COMPACT_PROMPT = """You control a {surface} for the user. Each turn you get the goal and the current state, and you reply with ONE JSON decision:
@@ -26,7 +27,7 @@ Ops:
 - act: do one action on one element. target is an element id from the state; action must be one of that element's [legal actions]. type replaces a field's text, append adds to it, type_submit replaces and presses Return. set_checked uses text "true" or "false". select_option uses text = the option. Without a target: key (text = chord like CMD+S or ENTER), menu (text = "File > Save"), back, scroll.
 - query: read data. {{"find": "<text>"}} searches controls, rows and page text; {{"collection": "<handle>", "scope": "visible"|"traverse"}} reads rows ("traverse" reads every page; optional "sort": "-price" and "limit": N rank them).
 - inspect: text = an app name opens that app; null re-observes the current window.
-- ask: the request is ambiguous (two or more plausible matches) or needs the user's decision; text is your question.
+{read_line}- ask: the request is ambiguous (two or more plausible matches) or needs the user's decision; text is your question.
 - finish: the goal is met. Put the requested value in answer (exactly as shown in a fact or element), or null for an action goal. evidence lists the ids that prove it.
 - stop: the goal cannot be done; text says why.
 
@@ -38,7 +39,12 @@ MAX_CONSECUTIVE_REJECTS = 4
 def compact_system_prompt(platform: str, instructions: str = "") -> str:
     extra = f"\n\nTool notes from the server (the planner turns your decisions into these tools):\n{instructions.strip()}" \
         if instructions.strip() else ""
-    return COMPACT_PROMPT.format(surface=SURFACES.get(platform, platform), instructions=extra)
+    read_line = READ_LINE if platform == "desktop" else ""
+    return COMPACT_PROMPT.format(surface=SURFACES.get(platform, platform), instructions=extra, read_line=read_line)
+
+
+READ_LINE = ("- read: open every document listed in the Finder window, one by one, and report what each says under "
+             "\"Documents read\" (text = null). Use it when file names do not show which document fits.\n")
 
 
 def act_changed(receipt: Receipt, before_revision: int | None) -> tuple[bool, str]:
@@ -65,7 +71,8 @@ class CompactSession(PlannerSession):
     def __init__(self, client: GrounderClient, provider: Provider, goal: str, platform: str = "web",
                  limits: Limits | None = None, trace: Trace | None = None, include_instructions: bool = True,
                  max_elements: int = 40, corrections: list[tuple[int, str]] | None = None,
-                 initial_observation: bool = True, gate: Any = None, cancel: Any = None) -> None:
+                 initial_observation: bool = True, gate: Any = None, cancel: Any = None,
+                 documents: DocumentMemory | None = None, selection: Selection | None = None) -> None:
         # gate/cancel: the same stop hooks as PlannerSession (checked before every model turn and every dispatch,
         # including the planner's own observations; cancel aborts the in-flight generation).
         super().__init__(client, provider, goal, platform, limits, trace, include_instructions, gate=gate, cancel=cancel)
@@ -75,6 +82,9 @@ class CompactSession(PlannerSession):
         self.initial_observation = initial_observation
         self.cstate: CompactState | None = None
         self.dispatched: dict[str, str] = {}
+        # documents: kept by the caller across sessions (a conversation's turns); selection: what the request picks
+        self.documents = documents if documents is not None else DocumentMemory()
+        self.selection = selection
 
     def correct(self, text: str) -> None:
         """Queue a user correction; it is applied before the next decision."""
@@ -90,7 +100,8 @@ class CompactSession(PlannerSession):
     async def run(self) -> SessionResult:
         result = SessionResult(outcome="running")
         result.arm = "compact"
-        state = CompactState(self.goal, self.platform, self.max_elements, self.server_ops())
+        state = CompactState(self.goal, self.platform, self.max_elements, self.server_ops(), documents=self.documents,
+                             selection=self.selection)
         self.cstate = state
         instructions = self.client.instructions if self.include_instructions else ""
         system = compact_system_prompt(self.platform, instructions)
@@ -115,6 +126,8 @@ class CompactSession(PlannerSession):
                 text = state.render()
                 user = f"{self.goal.strip()}\n\n--- Current state (step {state.step}) ---\n{text}"
                 self.messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+                if state.read_unavailable():
+                    banned_ops = banned_ops | {"read"}
                 ops = [op for op in OPS if op not in banned_ops] if banned_ops else None
                 schema = decision_schema(self._schema_targets(state), [el.eid for el in state.elements.values()][-200:],
                                          self._schema_actions(state), ops)
@@ -151,6 +164,12 @@ class CompactSession(PlannerSession):
                 self.trace.write("decision", turn=result.turns, decision={k: v for k, v in asdict(decision).items() if k != "raw"},
                                  tool=call.tool, arguments=call.arguments, terminal=call.terminal,
                                  visible=state.visible_ids(), target_ref=call.target.ref if call.target else None)
+                if call.macro == "read":
+                    await self._read_documents(result, started)
+                    if self.halted:
+                        result.outcome = "stopped"
+                        break
+                    continue
                 if call.terminal:
                     result.outcome = "asked" if call.terminal == "ask" else "stopped"
                     result.answer = call.message
@@ -237,7 +256,29 @@ class CompactSession(PlannerSession):
                                           receipt.surface, receipt.revision))
         return receipt
 
-    async def _send(self, tool: str, args: dict[str, Any], result: SessionResult, started: float, auto: str = "") -> Receipt | None:
+    async def _read_documents(self, result: SessionResult, started: float) -> None:
+        """The read macro: open each listed document once and fold what it says into the state's documents."""
+        state = self.cstate
+
+        async def send(tool: str, args: dict[str, Any], why: str) -> Receipt | None:
+            result.auto_calls += 1
+            return await self._send(tool, args, result, started, auto=why, observe=False)
+
+        reader = DocumentReader(send, self.documents)
+        try:
+            report = await reader.read()
+        except GrounderError:
+            raise
+        self.trace.write("documents_read", read=report.read, unreadable=report.unreadable, calls=report.calls,
+                         listed=report.listed, stopped=report.stopped,
+                         records=[self.documents.records[n].record() for n in report.read + report.unreadable
+                                  if n in self.documents.records])
+        state.add_effect(Effect(state.step, "read", "observed" if report.read else "failed", report.detail()))
+        if not self.halted and "snapshot" in self.client.tools:
+            await self._auto_call("snapshot", {}, result, started, reason="re-observe the folder after reading")
+
+    async def _send(self, tool: str, args: dict[str, Any], result: SessionResult, started: float, auto: str = "",
+                    observe: bool = True) -> Receipt | None:
         if self.halted or self._gate_stops("before_dispatch", result.turns):
             self.halted = True
             self.trace.write("not_dispatched", turn=result.turns, name=tool, args=args, auto=auto or None)
@@ -266,7 +307,7 @@ class CompactSession(PlannerSession):
                          surface=receipt.surface, revision=receipt.revision, error_code=receipt.error_code,
                          partial=receipt.partial, refs=len(receipt.refs), elapsed_ms=round(receipt.elapsed_ms, 1),
                          done=receipt.done, receipt=truncate(receipt.text, self.limits.result_chars), auto=auto or None)
-        if tool != "done":
+        if tool != "done" and observe:
             self.cstate.observe(receipt, tool)
         return receipt
 
