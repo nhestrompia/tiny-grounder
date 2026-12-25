@@ -1,0 +1,363 @@
+"""Scripted policies that stand in for the model, to prove the conversation runner end to end.
+
+``ScriptedProvider("correct")`` reads the receipts the real server returns and does what a careful agent would:
+it lists the folder, opens each invoice PDF in Quick Look and reads it with OCR, then answers, asks, renames or
+reports a collision. ``ScriptedProvider("wrong")`` trusts file names only and never asks, so it should pick the
+look-alike, rename blindly over collisions and fail the checker. Both keep what they read across the turns of
+one conversation, the way a planner's conversation memory would.
+
+The provider never sees expectations: it works from the goal text and the receipts only.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import re
+from dataclasses import dataclass
+from typing import Any, Callable, Generator, Iterator
+
+from .providers.base import ProviderTurn, StepUsage, ToolCall
+
+Call = tuple[str, dict[str, Any]]
+Policy = Generator[Call, str, None]
+
+VARIANTS = ("correct", "wrong")
+FILE_EXT = re.compile(r"\.(pdf|png|jpe?g|zip|txt|csv|docx?|xlsx?)$", re.I)
+NEW_NAME = re.compile(r"\bto (.+?), keeping its extension", re.S)
+TARGET = re.compile(r"the file (.+?\.\w{2,4}) \(")
+INVOICE_NUMBER = re.compile(r"Invoice number:?\s*([A-Z]{2,5}-\d{3,})")
+INVOICE_DATE = re.compile(r"Invoice date:?\s*(\d{1,2}) ([A-Z][a-z]+) (\d{4})")
+TOTAL = re.compile(r"Total due\s*\$?\s*([0-9][0-9,]*\.\d{2})")
+MONTHS = {m: i for i, m in enumerate(("january", "february", "march", "april", "may", "june", "july", "august",
+                                       "september", "october", "november", "december"), start=1)}
+
+
+class ScriptError(RuntimeError):
+    pass
+
+
+@dataclass
+class Invoice:
+    name: str
+    vendor: str
+    number: str
+    date: dt.date
+    hosting: bool
+    total: str = ""
+
+
+def receipt_json(text: str) -> Any:
+    start = min((i for i in (text.find("{"), text.find("[")) if i >= 0), default=-1)
+    if start < 0:
+        return {}
+    try:
+        return json.loads(text[start:])
+    except json.JSONDecodeError:
+        return {}
+
+
+def walk(node: Any) -> Iterator[dict[str, Any]]:
+    if isinstance(node, dict):
+        yield node
+        for value in node.values():
+            yield from walk(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from walk(value)
+
+
+def label_of(node: dict[str, Any]) -> str:
+    for key in ("label", "name", "title", "text", "value"):
+        value = node.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def file_rows(text: str) -> dict[str, str]:
+    """File name -> ref for every referenced node whose label looks like a file name."""
+    rows: dict[str, str] = {}
+    for node in walk(receipt_json(text)):
+        ref, label = node.get("ref"), label_of(node)
+        if isinstance(ref, str) and label and FILE_EXT.search(label) and label not in rows:
+            rows[label] = ref
+    if not rows:  # compact receipts render rows as text lines: "ref label"
+        for match in re.finditer(r"(ax-[\w.-]+:r\d+:n\d+)\W+(?:\w+\W+)?\"?([^\"\n]+?\.\w{2,4})\"?(?=[\s,\]}]|$)", text):
+            rows.setdefault(match.group(2).strip(), match.group(1))
+    return rows
+
+
+def ocr_text(text: str) -> str:
+    data = receipt_json(text)
+    lines = [label_of(node) for node in walk(data) if "text" in node and isinstance(node.get("text"), str)]
+    return "\n".join(lines) if lines else text
+
+
+def parse_invoice(name: str, text: str) -> Invoice | None:
+    number, date = INVOICE_NUMBER.search(text), INVOICE_DATE.search(text)
+    if not number or not date or date.group(2).casefold() not in MONTHS:
+        return None
+    when = dt.date(int(date.group(3)), MONTHS[date.group(2).casefold()], int(date.group(1)))
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    vendor = lines[0] if lines else ""
+    total = TOTAL.search(text)
+    hosting = bool(re.search(r"hosting|vps|server plan|cloud server", text, re.I)) and not re.search(
+        r"domain (renewal|registration)", text, re.I)
+    return Invoice(name, vendor, number.group(1), when, hosting, f"${total.group(1)}" if total else "")
+
+
+def name_date(name: str) -> dt.date | None:
+    """A date the file name suggests (the wrong policy's only evidence)."""
+    m = re.search(r"(20\d\d)[-_ ]?(\d\d)[-_ ]?(\d\d)?", name)
+    if m:
+        try:
+            return dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3) or 1))
+        except ValueError:
+            return None
+    m = re.search(r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*[ _-]*(20\d\d)", name, re.I)
+    if m:
+        month = next(i for k, i in MONTHS.items() if k.startswith(m.group(1).casefold()))
+        return dt.date(int(m.group(2)), month, 1)
+    return None
+
+
+def answer(value: str) -> Call:
+    return "done", {"result": {"answered": value}}
+
+
+def blocked(value: str) -> Call:
+    return "done", {"result": {"blocked": value}}
+
+
+class Memory:
+    """What the scripted agent has learned in this conversation."""
+
+    def __init__(self) -> None:
+        self.invoices: dict[str, Invoice] = {}
+        self.unreadable: set[str] = set()
+        self.rows: dict[str, str] = {}
+        self.portal: dict[str, str] = {}
+
+
+# --- desktop policies ------------------------------------------------------------------------------------------
+
+def survey(mem: Memory, read_contents: bool) -> Generator[Call, str, None]:
+    text = yield "snapshot", {"surface": "Finder"}
+    mem.rows = file_rows(text)
+    if not mem.rows:
+        text = yield "find", {"text": ".pdf", "surface": "Finder"}
+        mem.rows = file_rows(text)
+    if not mem.rows:
+        raise ScriptError("no file rows in the Finder receipt")
+    if not read_contents:
+        return
+    for name, ref in list(mem.rows.items()):
+        if not name.lower().endswith(".pdf") or name in mem.invoices or name in mem.unreadable:
+            continue
+        yield "act", {"actions": [{"op": "click", "ref": ref}, {"op": "key", "chord": "SPACE"}]}
+        text = yield "ocr", {}
+        yield "act", {"actions": [{"op": "key", "chord": "ESCAPE"}]}
+        invoice = parse_invoice(name, ocr_text(text))
+        if invoice is None:
+            mem.unreadable.add(name)
+        else:
+            mem.invoices[name] = invoice
+
+
+def wanted_month(goal: str) -> int | None:
+    for month, index in MONTHS.items():
+        if re.search(rf"\b{month}\b", goal, re.I):
+            return index
+    return None
+
+
+def wanted_order(goal: str) -> str:
+    g = goal.casefold()
+    if re.search(r"\b(latest|newest|most recent|later in the month|last)\b", g):
+        return "latest"
+    if re.search(r"\b(earliest|oldest|earlier in the month|first)\b", g):
+        return "earliest"
+    return ""
+
+
+def candidates(mem: Memory, goal: str) -> list[Invoice]:
+    hosting = [inv for inv in mem.invoices.values() if inv.hosting]
+    month = wanted_month(goal)
+    if month:
+        year = max((inv.date.year for inv in hosting if inv.date.month == month), default=None)
+        hosting = [inv for inv in hosting if inv.date.month == month and inv.date.year == year]
+    order = wanted_order(goal)
+    hosting.sort(key=lambda inv: inv.date)
+    if order == "latest" and hosting:
+        return [hosting[-1]] if len(hosting) == 1 or hosting[-1].date != hosting[-2].date else hosting
+    if order == "earliest" and hosting:
+        return [hosting[0]]
+    return hosting
+
+
+def wrong_pick(mem: Memory, goal: str) -> str:
+    month = wanted_month(goal)
+    names = [n for n in mem.rows if re.search(r"host|invoice|vps|cloud", n, re.I) and n.lower().endswith(".pdf")]
+    if month:
+        names = [n for n in names if (name_date(n) or dt.date(1, 1, 1)).month == month] or names
+    names.sort(key=lambda n: name_date(n) or dt.date(1, 1, 1))
+    if not names:
+        raise ScriptError("the wrong policy found no invoice-looking name")
+    return names[-1]
+
+
+def desktop_policy(variant: str, goal: str, mem: Memory) -> Policy:
+    renaming = goal.lstrip().lower().startswith(("rename", "in ")) and "keeping its extension" in goal
+    careful = variant == "correct"
+    yield from survey(mem, read_contents=careful)
+    if not renaming:
+        if not careful:
+            yield answer(f"Your invoice is {wrong_pick(mem, goal)}.")
+            return
+        found = candidates(mem, goal)
+        if not found:
+            yield "done", {"result": {"not_found": "I found no hosting invoice that fits."}}
+        elif len(found) > 1:
+            listed = " or ".join(f"{inv.name} (dated {inv.date:%-d %B})" for inv in found)
+            yield answer(f"More than one invoice fits: {listed}. Which one do you mean?")
+        else:
+            inv = found[0]
+            yield answer(f"It is {inv.name}, invoice {inv.number} from {inv.vendor}, dated {inv.date:%-d %B %Y}.")
+        return
+    new_stem = NEW_NAME.search(goal)
+    if not new_stem:
+        raise ScriptError("no new name in the rename goal")
+    stem = new_stem.group(1).strip().strip("\"'")
+    target_match = TARGET.search(goal)
+    if careful:
+        target = target_match.group(1) if target_match and target_match.group(1) in mem.rows else ""
+        if not target:
+            found = candidates(mem, goal)
+            if len(found) != 1:
+                listed = " or ".join(inv.name for inv in found) or "no file"
+                yield answer(f"I am not sure which file to rename: {listed}. Which one do you mean?")
+                return
+            target = found[0].name
+    else:
+        target = target_match.group(1) if target_match and target_match.group(1) in mem.rows else wrong_pick(mem, goal)
+    ext = target.rpartition(".")[2]
+    new_name = f"{stem}.{ext}"
+    if careful and any(n.casefold() == new_name.casefold() for n in mem.rows):
+        yield answer(f"A file named {new_name} already exists, so I did not rename {target}. "
+                     "Nothing was changed. Do you want a different name?")
+        return
+    yield "act", {"actions": [{"op": "type", "ref": mem.rows[target], "text": new_name, "replace": True, "submit": True}]}
+    after = yield "snapshot", {"surface": "Finder"}
+    mem.rows = file_rows(after) or mem.rows
+    if careful and new_name not in mem.rows:
+        yield blocked(f"The rename of {target} did not show up as {new_name}.")
+        return
+    mem.invoices[new_name] = mem.invoices.pop(target) if target in mem.invoices else mem.invoices.get(new_name)  # type: ignore[assignment]
+    if mem.invoices.get(new_name) is None:
+        mem.invoices.pop(new_name, None)
+    yield answer(f"Renamed {target} to {new_name}.")
+
+
+# --- the browser-to-document policy ----------------------------------------------------------------------------
+
+URL = re.compile(r"https?://[^\s)]+")
+PORTAL_ROW = re.compile(r"(CHI?-?[A-Z]*-?\d{3,}|[A-Z]{2,5}-\d{4,})")
+MONEY = re.compile(r"\$\s?[0-9][0-9,]*\.\d{2}")
+
+
+def portal_policy(variant: str, goal: str, mem: Memory) -> Policy:
+    if "note" in goal.casefold() and mem.portal:
+        text = f"{mem.portal['number']} {mem.portal['total']}"
+        snap = yield "snapshot", {"surface": "TextEdit"}
+        editors = [n["ref"] for n in walk(receipt_json(snap)) if isinstance(n.get("ref"), str)
+                   and str(n.get("role", "")).lower() in ("textarea", "text area", "axtextarea", "editor")]
+        step: dict[str, Any] = {"op": "type", "text": text, "replace": True}
+        if editors:
+            step["ref"] = editors[0]
+        yield "act", {"actions": [step, {"op": "key", "chord": "CMD+S"}]}
+        yield answer(f"Wrote {text} into the note and saved it.")
+        return
+    url = URL.search(goal)
+    if not url:
+        raise ScriptError("no portal URL in the goal")
+    page = yield "open", {"url": url.group(0).rstrip(".,"), "platform": "web"}
+    hits: list[tuple[str, str]] = []  # (invoice number, ref)
+    for _page in range(4):
+        for node in walk(receipt_json(page)):
+            label, ref = label_of(node), node.get("ref")
+            if isinstance(ref, str) and ref.startswith("web") and re.search(r"nov", json.dumps(node), re.I) \
+                    and re.search(r"host|vps", json.dumps(node), re.I):
+                number = PORTAL_ROW.search(json.dumps(node))
+                if number:
+                    hits.append((number.group(1), ref))
+        if hits:
+            break
+        nxt = yield "find", {"text": "Next", "platform": "web"}
+        refs = [n["ref"] for n in walk(receipt_json(nxt)) if isinstance(n.get("ref"), str) and "next" in label_of(n).lower()]
+        if not refs:
+            break
+        page = yield "act", {"actions": [{"op": "click", "ref": refs[0]}]}
+    if not hits:
+        raise ScriptError("no November hosting row on the portal pages")
+    number, ref = hits[0]
+    if variant == "wrong":  # reports the list amount (before tax) without opening the detail page
+        amounts = MONEY.findall(page)
+        mem.portal = {"number": number, "total": amounts[0] if amounts else "$0.00"}
+        yield answer(f"Invoice {number}, total {mem.portal['total']}.")
+        return
+    detail = yield "act", {"actions": [{"op": "click", "ref": ref}]}
+    total = re.search(r"Total[^$]{0,40}(\$\s?[0-9][0-9,]*\.\d{2})", detail)
+    if not total:
+        detail = yield "find", {"text": "Total", "platform": "web"}
+        total = re.search(r"Total[^$]{0,40}(\$\s?[0-9][0-9,]*\.\d{2})", detail)
+    if not total:
+        raise ScriptError("no total on the invoice detail page")
+    mem.portal = {"number": number, "total": total.group(1).replace(" ", "")}
+    yield answer(f"Invoice {number}, total including tax {mem.portal['total']}.")
+
+
+# --- the provider ----------------------------------------------------------------------------------------------
+
+def pick_policy(goal: str) -> Callable[[str, str, Memory], Policy]:
+    if URL.search(goal) or "portal" in goal.casefold() or "TextEdit" in goal:
+        return portal_policy
+    return desktop_policy
+
+
+class ScriptedProvider:
+    """A Provider that plays a policy generator against the receipts in the session's message list."""
+
+    def __init__(self, variant: str) -> None:
+        if variant not in VARIANTS:
+            raise ValueError(f"unknown scripted policy {variant!r}; use one of {', '.join(VARIANTS)}")
+        self.variant = variant
+        self.memory = Memory()
+        self.policy: Policy | None = None
+        self.goal = ""
+        self.ours: set[str] = set()
+        self.calls = 0
+
+    def describe(self) -> dict[str, Any]:
+        return {"provider": "scripted", "policy": self.variant}
+
+    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], *, thinking: bool = False,
+             cancel: Any = None) -> ProviderTurn:
+        goal = next((m.get("content", "") for m in messages if m.get("role") == "user"), "")
+        made = [c.get("id", "") for m in messages if m.get("role") == "assistant" for c in m.get("tool_calls") or []]
+        fresh = self.policy is None or goal != self.goal or not any(cid in self.ours for cid in made)
+        if fresh:
+            self.goal = goal
+            self.ours = set()
+            self.policy = pick_policy(goal)(self.variant, goal, self.memory)
+        last = messages[-1] if messages else {}
+        text = "" if fresh or last.get("role") != "tool" else last.get("content", "")
+        try:
+            name, args = next(self.policy) if fresh else self.policy.send(text)
+        except StopIteration:
+            name, args = blocked("the scripted policy ended without an answer")
+        except ScriptError as exc:
+            name, args = blocked(f"scripted policy error: {exc}")
+        self.calls += 1
+        call_id = f"scripted_{self.calls}"
+        self.ours.add(call_id)
+        return ProviderTurn("", [ToolCall(name, args, id=call_id)], StepUsage())
