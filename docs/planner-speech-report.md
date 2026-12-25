@@ -13,7 +13,7 @@ Branch `t3/speech-tuning` · Same 150 clips · Apple in the macOS test VM, inter
 | Part | Before | After |
 |---|---|---|
 | 1. Apple critical words, live path | 93.3% (no context) | **95.0%** with contextual strings |
-| 2. Critical words after name resolution | Apple 93.3%, Parakeet 97.2% | Apple **95.4%** (with context), Parakeet **98.2%**; 0 wrong resolutions |
+| 2. Critical words after name resolution | Apple 93.3%, Parakeet 97.2% | Apple **95.4%** (with context), Parakeet **98.2%**; 0 wrong resolutions, 0 on 381 planted near-miss decoys per run; p95 ≤ 20 ms warm for 500 candidates |
 | 3. Apple live path: final latency p50 / helper peak memory | 0.14 s / 88 MiB | **0.04–0.06 s**, same as batch (the old gap did not reproduce, even with the old binary) / **20 MiB** (a per-utterance leak, fixed) |
 | 4. False stops (Apple / Parakeet) | 3 / 2 | 3 / **0** with the default (immediate) stop; 0 / 0 with an opt-in 300 ms hold that breaks the 100 ms target |
 
@@ -44,28 +44,61 @@ Branch `t3/speech-tuning` · Same 150 clips · Apple in the macOS test VM, inter
 
 ### 2. Post-recognition resolution
 
-`grounder_planner.speech.resolve.resolve_entities(transcript, candidates)` finds spans that are close to a candidate name and returns a `Resolution` with `text` (resolved spans replaced by the real name) and a `matches` list. Each match is `exact`, `resolved` or `ambiguous`. When two candidates are within the margin of each other on the same words, it returns `ambiguous` with both alternatives and changes nothing. `Resolution.needs_question` tells the planner to ask.
+*Revised after review of PR #36: every word must now line up, new names are never resolved, and the resolver is about 100× faster. The tables below are the revised resolver's.*
 
-- **Similarity:** 0.7 × spelling similarity (edit distance over the normalised name, so "dot docs" compares with ".docx") plus 0.3 × sound similarity (a small phonetic key under which "price"/"prize" and "docs"/"docx" collide). It slides spans of the candidate's word count −1 to +3 across the transcript, and also tries each file name without its extension.
+`grounder_planner.speech.resolve.resolve_entities(transcript, candidates, *, exclude_spans=None, protect_new_names=True)` finds spans that are close to a candidate name and returns a `Resolution` with `text` (resolved spans replaced by the real name), a `matches` list and the `excluded` spans. Each match is `exact`, `resolved` or `ambiguous`. When two candidates are within the margin of each other on the same words, it returns `ambiguous` with both alternatives and changes nothing. `Resolution.needs_question` tells the planner to ask.
+
+- **Every word must line up.** A span is scored only when each word of the candidate pairs, in order, with a word of the span, and no span word is left over. A pair is the same word, the same phonetic key, or a per-word spelling similarity of at least 0.6. A name's "dot" may go unspoken, spelled letters ("P D F") may collapse first, and one word may stand for two ("keynote" / "key note") when the joined spelling is at least 0.8 similar. **Why:** the first version scored whole spans, so one wrong word in a long name still cleared the threshold. The reviewer's repro, "rename the november hosting invoice dot pdf to november hosting expenses and open it in text edit", rewrote the new name "november hosting expenses" to the existing "november meeting expenses.docx". "hosting" and "meeting" are separate words that do not pair, so this can no longer happen even without the next rule.
+- **New names are never resolved.** The text after "rename … to", "rename it", "save (it) as", "call it" and "name it", up to "and", "then", "but" or a clause break, names something that does not exist yet. It is left as spoken and reported in `Resolution.excluded`. `new_name_spans(text)` returns those spans, and callers can add their own with `exclude_spans=[(start, end), ...]`. `protect_new_names=False` turns the rule off (used below to test alignment alone).
+- **Similarity, once aligned:** 0.7 × spelling similarity (edit distance over the normalised name, so "dot docs" compares with ".docx") plus 0.3 × sound similarity (a small phonetic key under which "price"/"prize" and "docs"/"docx" collide). It tries spans of the candidate's word count −1 to +3, and also each file name without its extension.
 - **Thresholds, fixed before scoring:** 0.85 for names of 10+ characters, 0.92 for shorter ones, so "page" is not Pages and "note" is not Notes. The margin over any rival is 0.05.
-- **Numbers, months and weekdays never fuzz.** A span and a candidate must contain the same ones. So "budget 2027 draft" never becomes the existing "budget 2026 draft.xlsx", and "invoice 4470" is left alone. **The month and weekday rule was added after the first pass**: that pass turned the new name "meeting notes December.txt" into the existing "meeting notes November.txt" (2 wrong resolutions for Apple and Parakeet, 3 for Whisper). Nothing else was changed after seeing the data.
+- **Numbers, months and weekdays never fuzz.** A span and a candidate must contain the same ones. So "budget 2027 draft" never becomes the existing "budget 2026 draft.xlsx", and "invoice 4470" is left alone. **The month and weekday rule was added after the first pass**: that pass turned the new name "meeting notes December.txt" into the existing "meeting notes November.txt". Nothing else in the first version was changed after seeing the data. The review fixes came from the reviewer's repro and the word-swap rule, not from the scores.
 - **Exact matches are not rewritten** when only the case differs ("notes" stays "notes", not the Notes app), or when they match a file name without its extension ("hosting invoice copy" stays as said).
 - **`repair_extensions(text)`** joins a split extension into a known one ("draft.XLS X" → "draft.xlsx", "dot P D F" → ".pdf"). It never changes letters, so "docs" stays "docs" unless a real file name resolves it.
 
-**Critical words before and after, with candidates = the clip's context set:**
+**Critical words before and after, with candidates = the clip's context set plus planted decoys:**
 
-| Run | Before | + extensions | + names | Words fixed | Resolutions | Wrong | Ambiguous |
-|---|---|---|---|---|---|---|---|
-| Apple live, no context | 263/282 (93.3%) | 264 | 267 (94.7%) | 4 | 3 | **0** | 0 |
-| Apple live, with context | 268/282 (95.0%) | 269 | 269 (95.4%) | 1 | 0 | **0** | 0 |
-| Apple batch, with context | 268/282 (95.0%) | 269 | 269 (95.4%) | 1 | 0 | **0** | 0 |
-| Parakeet int8 (PR #33 run) | 274/282 (97.2%) | 274 | 277 (98.2%) | 3 | 3 | **0** | 0 |
-| Whisper turbo (PR #33 run) | 276/282 (97.9%) | 276 | 279 (98.9%) | 3 | 3 | **0** | 0 |
+| Run | Before | + extensions | + names | Words fixed | Resolutions | Wrong | Ambiguous | Resolved to a decoy (of 381) |
+|---|---|---|---|---|---|---|---|---|
+| Apple live, no context | 263/282 (93.3%) | 264 | 266 (94.3%) | 3 | 2 | **0** | 0 | **0** |
+| Apple live, with context | 268/282 (95.0%) | 269 | 269 (95.4%) | 1 | 0 | **0** | 0 | **0** |
+| Apple batch, with context | 268/282 (95.0%) | 269 | 269 (95.4%) | 1 | 0 | **0** | 0 | **0** |
+| Parakeet int8 (PR #33 run) | 274/282 (97.2%) | 274 | 277 (98.2%) | 3 | 3 | **0** | 0 | **0** |
+| Whisper turbo (PR #33 run) | 276/282 (97.9%) | 276 | 279 (98.9%) | 3 | 3 | **0** | 0 | **0** |
 
-- **Share of the remaining error fixed:** without context, resolution fixes 4 of Apple's 19 missed critical words (21%) and 3 of Parakeet's 8 (38%). With context it fixes 1 of Apple's 14 (7%), because context already fixed the same names.
+- **One fix given up on purpose:** without context, Apple's "quarterly report final dodo" is no longer resolved (94.7% → 94.3%). "dodo" does not pair with "docx", and a rule loose enough to allow it would also pair whole different words.
+- **Planted decoys (`bench.py resolve --decoys`).** Each clip's candidates gain near misses of its relevant names that differ in exactly one whole word, picked as the most similar word from a fixed pool that is still not a close pair ("hosting" → "meeting", "report" → "receipt", "final" → "terminal", "notes" → "minutes"), one decoy per word of each name. That is 381 decoys over 150 clips, and every resolution to one is wrong. The first version (3a998e5) resolved to a decoy 5, 5, 2 and 6 times (Apple without context, Apple with context, Parakeet, Whisper), for example "Rename it November hosting expenses.PDF" → "november meeting expenses.pdf" and "Save it as meeting notes December.txt" → "meeting minutes december". The revised resolver resolves to none, and still none with `--no-protect-new-names`, so alignment alone holds.
+- **Share of the remaining error fixed:** without context, resolution fixes 3 of Apple's 19 missed critical words (16%) and 3 of Parakeet's 8 (38%). With context it fixes 1 of Apple's 14 (7%), because context already fixed the same names.
 - **What is left is mostly not names:** "posting invoice", "Set the size", "Attached", "Has that into numbers", "display" for "Displays", "Call BV order number". No candidate list can repair those.
-- **Unit tests** (`tests/speech/test_resolve.py`) cover the near misses from this set and the cases that must not resolve: new names with different numbers or months, "page" vs Pages, "note" vs Notes. They also cover an ambiguous pair ("meeting nodes" vs "notes"/"modes") that must ask, and a clear winner over a sibling ("finale" → "final", not "draft").
-- **The ambiguous path was never triggered on the benchmark.** The distractors' near misses all differ in a number or month, which are protected. Its behaviour is covered only by the unit tests.
+- **Unit tests** (`tests/speech/test_resolve.py`):
+  - The near misses from this set.
+  - Cases that must not resolve: new names with different numbers or months, "page" vs Pages, "note" vs Notes.
+  - The reviewer's repro.
+  - Whole-word swaps, with and without new-name protection: "budget review" vs "budget report", "team photo" vs "team notes", Pages vs Notes, and "hosting" vs "meeting expenses".
+  - New-name spans: they are left untouched, and explicit `exclude_spans` are honoured.
+  - The alignment rules.
+  - An ambiguous pair ("meeting nodes" vs "notes"/"modes") that must ask, and a clear winner over a sibling ("finale" → "final", not "draft").
+- **The ambiguous path was never triggered on the benchmark.** The distractors' near misses all differ in a number or month, and the decoys in a whole word, so none come within the margin. Its behaviour is covered only by the unit tests.
+
+**Speed.** The first version took 156 ms at 50 candidates, 566 ms at 200 and 1351 ms at 504 (reviewer's numbers). The revised one:
+- normalises each span once per call;
+- skips a candidate unless its distinctive words were heard, as is or by sound key;
+- tries a span only where its first word can pair with the name's first word, and only within a length window;
+- gives up on an edit distance once it exceeds the allowance;
+- caches per-word results across calls.
+
+Timings use a 20-word transcript ("rename the november hosting invoice dot pdf to hosting expenses then open quarterly report finale dot docs in text edit"), 60 calls per cell, with the host's load average at 13–15. *Cold* clears every cache before each call. *Warm* reuses the per-word caches, as the planner does when it resolves against the same folder listing again.
+
+| Candidates | Folder | Cold p50 / p95 | Warm p50 / p95 |
+|---|---|---|---|
+| 50 | names sharing words (`report final`, `budget draft` …) | 3.0 / 4.3 ms | 0.8 / 1.3 ms |
+| 200 | names sharing words | 7.5 / 16.2 ms | 1.6 / 2.4 ms |
+| 500 | names sharing words | 9.6–14.0 / 17.5–31.8 ms | 3.5–6.5 / 4.9–11.6 ms |
+| 50 | 1248 distinct made-up words | 1.3 / 2.9 ms | 0.2 / 0.8 ms |
+| 200 | 1248 distinct made-up words | 2.7 / 6.8 ms | 0.4 / 0.6 ms |
+| 500 | 1248 distinct made-up words | 9.4–11.7 / 16.8–19.9 ms | 1.1–1.6 / 1.7–4.1 ms |
+
+Ranges are three runs. **The 20 ms p95 target for 500 candidates is met warm in every run, and cold for distinct names. Cold with 500 names that all share words is 18–32 ms p95**: the p50 stays at 10–14 ms, and the tail moves with host load. `test_resolve_is_fast_with_500_candidates` guards against regressions in CI, with a bound of 100 ms on the median.
 
 ### 3. Apple live-path latency and memory
 
@@ -300,6 +333,8 @@ uv run python speech/bench.py stop-ack --busy-threads 3                # stop ac
 uv run python speech/bench.py run --backend apple --apple-vm --manifest ... --context-set speech/context.json   # contextual strings
 uv run python speech/bench.py run --backend apple --apple-vm --manifest ... --apple-prepare at-begin --apple-retention processLifetime --limit 50
 uv run python speech/bench.py resolve ../runs/speech/results/*.jsonl     # extension + name repair, wrong resolutions
+uv run python speech/bench.py resolve --decoys ../runs/speech/results/*.jsonl   # + planted one-word-off decoys
+uv run python speech/bench.py resolve --decoys --no-protect-new-names ...    # alignment alone, new names not excluded
 uv run python speech/bench.py stops ../runs/speech/results/*.jsonl --hold-ms 0,150,300,150b,300b   # replay the stop hold
 uv run pytest tests/speech                                             # unit + integration (skips absent backends)
 ```
