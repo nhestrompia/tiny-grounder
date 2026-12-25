@@ -13,6 +13,7 @@ import copy
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import threading
@@ -228,6 +229,8 @@ def fixture_tasks(base_url: str) -> list[BenchTask]:
 class QuietFixtureHandler(SimpleHTTPRequestHandler):
     submissions: list[dict[str, str]] = []
     requests: list[str] = []
+    submission_times: list[float] = []  # time.time() of each submission and request, for per-turn scoring of
+    request_times: list[float] = []  # sessions scored after they end (the local planner's conversations)
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, directory=str(FIXTURES), **kwargs)
@@ -240,12 +243,14 @@ class QuietFixtureHandler(SimpleHTTPRequestHandler):
 
         parsed = urlparse(self.path)
         self.requests.append(parsed.path)
+        self.request_times.append(time.time())
         if parsed.path.startswith("/fx/"):
             return self.fx_page()
         if parsed.path != "/agent-form-submit":
             return super().do_GET()
         query = {key: values[0] for key, values in parse_qs(parsed.query).items()}
         self.submissions.append(query)
+        self.submission_times.append(time.time())
         ok = query == {"email": "ada@example.com", "name": "Ada Lovelace", "shipping": "express"}
         body = (
             "<!doctype html><title>Confirmation</title><main><h1>Confirmation</h1>"
@@ -269,6 +274,7 @@ class QuietFixtureHandler(SimpleHTTPRequestHandler):
         status, body, submission = routed if routed else (404, "<!doctype html><title>Not found</title>", None)
         if submission is not None:
             self.submissions.append(submission)
+            self.submission_times.append(time.time())
         payload = body.encode()
         self.send_response(status)
         self.send_header("content-type", "text/html; charset=utf-8")
@@ -292,8 +298,8 @@ def serve_fixtures() -> Iterable[str]:
 
 
 def reset_fixture_log() -> None:
-    QuietFixtureHandler.submissions.clear()
-    QuietFixtureHandler.requests.clear()
+    for log in ("submissions", "requests", "submission_times", "request_times"):
+        getattr(QuietFixtureHandler, log).clear()
 
 
 def has_evidence_checks(task: BenchTask) -> bool:
@@ -953,8 +959,14 @@ def fixture_record(task: BenchTask) -> dict[str, Any]:
     return {"fixture_paths": sorted(p for p in served if p.startswith("/fx/")), "fixture_submissions": submissions}
 
 
-def fixture_log() -> tuple[set[str], list[dict[str, str]]]:
-    return set(QuietFixtureHandler.requests), [dict(s) for s in QuietFixtureHandler.submissions]
+def fixture_log(until: float | None = None, since: float | None = None) -> tuple[set[str], list[dict[str, str]]]:
+    """Paths served (up to ``until``) and submissions (between ``since`` and ``until``); no bounds = everything."""
+    h = QuietFixtureHandler
+    if until is None and since is None:
+        return set(h.requests), [dict(s) for s in h.submissions]
+    hi, lo = until if until is not None else float("inf"), since if since is not None else float("-inf")
+    served = {p for p, t in zip(h.requests, h.request_times) if t <= hi}
+    return served, [dict(s) for s, t in zip(h.submissions, h.submission_times) if lo < t <= hi]
 
 
 async def run_turn_agent(
@@ -1212,6 +1224,107 @@ async def run_planner_one(task: BenchTask, ctx: RunContext, options: AgentOption
     return result
 
 
+def planner_turn_ending(report: dict[str, Any]) -> tuple[str, str]:
+    """(kind, text) of one planner conversation turn, in the terms ``evaluate_turn`` uses."""
+    answer = report.get("answer")
+    if isinstance(answer, dict):
+        if "asked" in answer:
+            return "ask", planner_agent.answer_text(answer["asked"])
+        if any(k in answer for k in ("answered", "not_found", "blocked", "completed")):
+            return done_ending({"result": answer})
+    outcome = str(report.get("outcome") or "none")
+    kind = {"asked": "ask", "answered": "answered", "done": "completed"}.get(outcome, outcome)
+    return kind, planner_agent.answer_text(answer if answer not in (None, "") else report.get("reply"))
+
+
+def planner_session_spec(task: BenchTask) -> dict[str, Any]:
+    says = [task_user_message(task)] + [turn.say for turn in task.turns[1:]]
+    return {"id": task.id, "platform": "web", "turns": [{"say": say} for say in says]}
+
+
+def score_planner_turns(task: BenchTask, events: list[dict[str, Any]], turns_out: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Score a finished planner conversation turn by turn. Calls, receipts, pages and submissions are attributed
+    to a turn by time: everything before that turn's ``turn_checked`` trace event."""
+    ends = [float(e["time"]) for e in events if e.get("type") == "turn_checked"]
+    calls = [e for e in events if e.get("type") == "call"]
+    results, since = [], None
+    for index, (turn, row) in enumerate(zip(task.turns, turns_out)):
+        until = ends[index] if index < len(ends) else None
+        inside = [e for e in calls if (since is None or e["time"] > since) and (until is None or e["time"] <= until)]
+        receipts = [str(e.get("receipt") or "") for e in calls if e.get("name") != "done" and e.get("ok")
+                    and (until is None or e["time"] <= until)]
+        served, submissions = fixture_log(until=until, since=since)
+        kind, text = planner_turn_ending(row.get("report") or {})
+        result = evaluate_turn(turn, kind, text, receipts, [(e.get("name"), e.get("args")) for e in inside],
+                               served, submissions)
+        result.update(index=index, calls=len(inside))
+        results.append(result)
+        if result["outcome"] != "correct":
+            break
+        since = until
+    return results
+
+
+async def run_planner_turns(task: BenchTask, ctx: RunContext, options: AgentOptions, out_dir: Path) -> dict[str, Any]:
+    """A turn-scored fixture task for the local planner: the whole session runs as ``grounder-planner converse``
+    (the conversation layer the voice agent uses), then each turn is scored from the trace and the fixture log."""
+    logs_dir = out_dir / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    reset_fixture_log()
+    trace = logs_dir / f"{ctx.run_id}.planner.jsonl"
+    result_json = logs_dir / f"{ctx.run_id}.planner-result.jsonl"
+    spec_path = logs_dir / f"{ctx.run_id}.session.json"
+    for stale in (trace, result_json):
+        stale.unlink(missing_ok=True)
+    spec_path.write_text(json.dumps(planner_session_spec(task), ensure_ascii=False), encoding="utf-8")
+    params = grounder_params(task, logs_dir, ctx.run_id, options.grounder_profile)
+    turn_cap = min(options.max_turns, task.max_steps)
+    cmd = [*planner_agent.planner_executable(), "converse", "--session", str(spec_path),
+           "--config", str(planner_agent.config_path(ctx.model)), "--server-command", shlex.join([params.command, *params.args]),
+           "--trace", str(trace), "--result-json", str(result_json), "--max-turns", str(turn_cap),
+           "--max-wall-seconds", str(options.max_wall_seconds), "--call-timeout", str(options.request_timeout)]
+    metrics = initial_metrics(ctx, task, [], False)
+    metrics["turn_cap"] = turn_cap
+    proc = await asyncio.create_subprocess_exec(*cmd, cwd=str(REPO), env=params.env,
+                                                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+    wall = options.max_wall_seconds * len(task.turns) + 120
+    try:
+        _, stderr = await asyncio.wait_for(proc.communicate(), wall)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        stderr = b"planner conversation timed out"
+    record = planner_agent.read_result(result_json)
+    events = planner_agent.read_trace(trace)
+    tools = next((e.get("tools") for e in events if e.get("type") == "mcp_ready"), {}) or {}
+    metrics["tools_offered"] = metrics["server_tools"] = sorted(tools)
+    calls = [e for e in events if e.get("type") == "call"]
+    metrics.update(tool_calls=len(calls), error_calls=sum(1 for e in calls if not e.get("ok")),
+                   done_called=any(e.get("name") == "done" for e in calls))
+    if record:
+        results = score_planner_turns(task, events, record.get("turns") or [])
+        outcome = session_outcome(results, len(task.turns))
+        steps = [e for e in events if e.get("type") == "model_step"]
+        metrics.update(turns=len(steps), prompt_tokens=sum(int(e.get("prompt_tokens") or 0) for e in steps),
+                       completion_tokens=sum(int(e.get("generated_tokens") or 0) for e in steps))
+    else:
+        results, outcome = [], "harness_error"
+        metrics["harness_error"] = stderr.decode(errors="replace")[-800:]
+    metrics["turn_results"] = results
+    metrics.update(fixture_record(task))
+    metrics["final_answer"] = results[-1]["answer"] if results else ""
+    metrics["answer_correct"] = outcome == "correct"
+    metrics["evidence_issues"] = [i for r in results for i in r["issues"]]
+    result = finish_metrics(metrics, started, outcome, metrics["final_answer"])
+    if record and record.get("wall_seconds") is not None:
+        result["planner_wall_seconds"] = record["wall_seconds"]
+    result["transcript"] = f"logs/{trace.name}"
+    write_run_record(logs_dir, result, task)
+    append_jsonl(out_dir / "results.jsonl", result)
+    return result
+
+
 CLAUDE_PREFIX = "claude:"
 CLAUDE_SERVER = "grounder"
 
@@ -1292,7 +1405,7 @@ async def run_claude_one(task: BenchTask, ctx: RunContext, options: AgentOptions
     transcript is saved as ``logs/<run_id>.agent.jsonl`` (the inventory's transcript name)."""
     import tempfile
 
-    logs_dir = out_dir / "logs"
+    logs_dir = (out_dir / "logs").resolve()  # the MCP server runs in a temp dir: its paths must be absolute
     logs_dir.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     reset_fixture_log()
@@ -1407,6 +1520,8 @@ async def run_claude_one(task: BenchTask, ctx: RunContext, options: AgentOptions
 
 
 async def dispatch_one(task: BenchTask, ctx: RunContext, ollama: Any, options: AgentOptions, out_dir: Path) -> dict[str, Any]:
+    if planner_agent.is_planner(ctx.model) and task.turns:
+        return await run_planner_turns(task, ctx, options, out_dir)
     if planner_agent.is_planner(ctx.model):
         return await run_planner_one(task, ctx, options, out_dir)
     if is_claude(ctx.model):
@@ -1645,6 +1760,7 @@ async def run_benchmark(args: argparse.Namespace) -> Path:
             rows.append(done.get(ctx.run_id) or await dispatch_one(task, ctx, ollama, options, out_dir))
         scores = score_webarena(out_dir)
         rows = apply_official_scores(list(completed_results(out_dir).values()), scores)
+        append_lines(out_dir / "results.jsonl", rows)  # the official score is authoritative in the saved rows too
     else:
         with serve_fixtures() as base:
             tasks = select_tasks(args, task_set(args.task_set, base))

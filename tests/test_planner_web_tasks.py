@@ -323,3 +323,131 @@ def test_run_claude_one_multi_turn_protocol(tmp_path, monkeypatch):
                for line in log) == 2
     record = json.loads((tmp_path / "logs/run1.json").read_text())
     assert record["agent"] == "claude:claude-haiku-5-5" and record["arm"] == "grounder" and record["task"] == "fx-demo-1"
+
+
+def test_fixture_log_time_bounds():
+    h = bench.QuietFixtureHandler
+    bench.reset_fixture_log()
+    h.requests += ["/fx/a/", "/fx/b/"]
+    h.request_times += [1.0, 3.0]
+    h.submissions += [{"x": "1"}, {"x": "2"}]
+    h.submission_times += [1.5, 3.5]
+    try:
+        assert bench.fixture_log() == ({"/fx/a/", "/fx/b/"}, [{"x": "1"}, {"x": "2"}])
+        assert bench.fixture_log(until=2.0) == ({"/fx/a/"}, [{"x": "1"}])
+        assert bench.fixture_log(until=4.0, since=2.0) == ({"/fx/a/", "/fx/b/"}, [{"x": "2"}])
+    finally:
+        bench.reset_fixture_log()
+    assert h.request_times == [] and h.submission_times == []
+
+
+def test_planner_turn_ending_maps_conversation_reports():
+    ending = bench.planner_turn_ending
+    assert ending({"outcome": "asked", "answer": {"asked": "Which Ada?"}}) == ("ask", "Which Ada?")
+    assert ending({"outcome": "blocked", "answer": {"not_found": "no such order"}}) == ("not_found", "no such order")
+    assert ending({"outcome": "answered", "answer": {"answered": "Shipped"}}) == ("answered", "Shipped")
+    assert ending({"outcome": "done", "answer": {"completed": True}})[0] == "completed"
+    assert ending({"outcome": "stopped", "answer": "Stopped.", "reply": "Stopped."}) == ("stopped", "Stopped.")
+    assert ending({"outcome": "needs_confirmation", "answer": "Should I go ahead?"})[0] == "needs_confirmation"
+    assert ending({"outcome": "failed", "answer": "", "reply": "I could not finish that."}) == ("failed", "I could not finish that.")
+
+
+def test_planner_session_spec_uses_task_message_then_turn_says():
+    task = BenchTask("fx-demo-1", "http://h/fx/o/", "Status?", AnswerCheck("turns"),
+                     turns=(TurnSpec("Status?"), TurnSpec("And the date?")))
+    spec = bench.planner_session_spec(task)
+    assert spec["id"] == "fx-demo-1" and spec["platform"] == "web"
+    assert [t["say"] for t in spec["turns"]] == [bench.task_user_message(task), "And the date?"]
+
+
+def test_score_planner_turns_attributes_calls_and_submissions_by_time():
+    h = bench.QuietFixtureHandler
+    bench.reset_fixture_log()
+    h.requests += ["/fx/c/"]
+    h.request_times += [1.0]
+    h.submissions += [{"item": "red"}]
+    h.submission_times += [5.0]  # sent during turn 2, after the ask
+    task = BenchTask("fx-demo-1", "http://h/fx/c/", "Add it", AnswerCheck("turns"), turns=(
+        TurnSpec("Add it", kind="ask", forbid_submission=True, required_paths=("/fx/c/",)),
+        TurnSpec("The red one.", kind="acted", required_submission=(("item", "red"),), require_act=True)))
+    events = [
+        {"type": "call", "time": 1.0, "name": "snapshot", "args": {}, "ok": True, "receipt": "Red Blue"},
+        {"type": "call", "time": 2.0, "name": "done", "args": {}, "ok": True},
+        {"type": "turn_checked", "time": 2.5},
+        {"type": "call", "time": 4.0, "name": "act", "args": {"op": "click"}, "ok": True, "receipt": "added"},
+        {"type": "call", "time": 5.5, "name": "done", "args": {}, "ok": True},
+        {"type": "turn_checked", "time": 6.0},
+    ]
+    turns_out = [{"report": {"outcome": "asked", "answer": {"asked": "Red or blue?"}}},
+                 {"report": {"outcome": "done", "answer": {"completed": True}}}]
+    try:
+        results = bench.score_planner_turns(task, events, turns_out)
+    finally:
+        bench.reset_fixture_log()
+    assert [r["outcome"] for r in results] == ["correct", "correct"], results
+    assert [r["calls"] for r in results] == [2, 2]
+    # a submission before the ask would fail the first turn
+    h.requests += ["/fx/c/"]
+    h.request_times += [1.0]
+    h.submissions += [{"item": "red"}]
+    h.submission_times += [1.5]
+    try:
+        results = bench.score_planner_turns(task, events, turns_out)
+    finally:
+        bench.reset_fixture_log()
+    assert results[0]["outcome"] == "wrong_answer" and "submission_sent" in results[0]["issues"]
+    assert len(results) == 1
+
+
+FAKE_PLANNER = r'''
+import json, sys
+args = sys.argv[1:]
+trace, result = args[args.index("--trace") + 1], args[args.index("--result-json") + 1]
+spec = json.load(open(args[args.index("--session") + 1]))
+import time
+rows = []
+with open(trace, "w") as fh:
+    fh.write(json.dumps({"type": "mcp_ready", "time": time.time(), "tools": ["done", "snapshot"]}) + "\n")
+    fh.write(json.dumps({"type": "model_step", "time": time.time(), "prompt_tokens": 100, "generated_tokens": 7}) + "\n")
+    fh.write(json.dumps({"type": "call", "time": time.time(), "name": "snapshot", "args": {}, "ok": True,
+                         "receipt": "Status Shipped"}) + "\n")
+    fh.write(json.dumps({"type": "turn_checked", "time": time.time() + 0.001}) + "\n")
+open(result, "w").write(json.dumps({"turns": [{"report": {"outcome": "answered", "answer": {"answered": "Shipped"}}}],
+                                    "wall_seconds": 1.0, "say": spec["turns"][0]["say"]}) + "\n")
+'''
+
+
+def test_run_planner_turns_with_fake_planner(tmp_path, monkeypatch):
+    fake = tmp_path / "fake_planner.py"
+    fake.write_text(FAKE_PLANNER)
+    monkeypatch.setattr(bench.planner_agent, "planner_executable", lambda: [sys.executable, str(fake)])
+    task = BenchTask("fx-demo-1", "http://h/fx/o/", "Status?", AnswerCheck("turns"),
+                     turns=(TurnSpec("Status?", expected=r"(?i)shipped", observed=("Shipped",)),))
+    ctx = RunContext("planner:compact-e2b", "grounder", 0, "p1")
+    result = asyncio.run(bench.dispatch_one(task, ctx, None, AgentOptions(max_wall_seconds=30), tmp_path))
+    assert result["outcome"] == "correct", result
+    assert result["tool_calls"] == 1 and result["prompt_tokens"] == 100 and result["completion_tokens"] == 7
+    spec = json.loads((tmp_path / "logs/p1.session.json").read_text())
+    assert spec["turns"][0]["say"] == bench.task_user_message(task)
+    record = json.loads((tmp_path / "logs/p1.json").read_text())
+    assert record["task"] == "fx-demo-1"
+
+
+def test_admin_rows_keep_only_dev_retrieve_admin_templates():
+    from tools.planner_web_admin import admin_rows
+
+    def raw(tid, template, site="shopping_admin", kind="retrieve"):
+        ev = [{"evaluator": "AgentResponseEvaluator", "results_schema": {"type": "string"}}]
+        return {"task_id": tid, "intent_template_id": template, "sites": [site], "eval": ev,
+                "start_urls": ["__SHOPPING_ADMIN__"], "intent": "x", "_kind": kind}
+
+    import tools.webarena_explore128 as ex
+    data = [raw(1, 270), raw(2, 279), raw(3, 364), raw(4, 270, site="shopping"), raw(5, 270)]
+    original = ex.task_type
+    try:
+        ex.task_type = lambda task: task["_kind"]
+        import tools.planner_web_admin as pwa
+        rows = pwa.admin_rows(data, dev={1, 2, 3, 4})
+    finally:
+        ex.task_type = original
+    assert [r["task_id"] for r in rows] == [1, 2]
