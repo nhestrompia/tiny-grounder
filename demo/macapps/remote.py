@@ -15,6 +15,7 @@ from pathlib import Path
 import plistlib
 import re
 import shutil
+import signal
 import sqlite3
 import struct
 import subprocess
@@ -2237,6 +2238,9 @@ def prepare(task: dict) -> None:
     if checker == "invoice_demo":
         invoice_prepare(task)
         return
+    if checker == "invoice_portal":
+        portal_prepare(task)
+        return
     if prepare_expanded(task):
         return
     if checker == "finder_renamed":
@@ -2339,6 +2343,16 @@ def ui_ready(task: dict) -> tuple[bool, str]:
 def verify_clean(task: dict) -> tuple[bool, str]:
     checker = task["checker"]
     folder = task.get("folder", "")
+    if checker == "invoice_portal":
+        try:
+            ok, message = portal_verify_clean(task)
+        except Exception as exc:
+            return False, f"verification error: {exc}"
+        if ok:
+            ui_ok, ui_message = ui_ready(task)
+            if not ui_ok:
+                return False, ui_message
+        return ok, message
     if checker == "shell_grade":
         try:
             ok, message = shell_grade_verify_clean(task)
@@ -2458,6 +2472,8 @@ def check(task: dict, answer: str = "") -> tuple[bool, str, dict]:
         return shell_grade_check(task)
     if checker == "invoice_demo":
         return invoice_check_task(task, answer)
+    if checker == "invoice_portal":
+        return portal_check_task(task, answer)
     expanded = check_expanded(task)
     if expanded is not None:
         return expanded
@@ -2873,6 +2889,134 @@ def invoice_cleanup() -> None:
         manifest.unlink(missing_ok=True)
 
 
+# --- Multi-turn sessions (invoice_demo.json "sessions" and "browser_tasks") -----------------------------------------
+#
+# A session is prepared once and checked after every turn; each turn names its own expect/target. Browser sessions
+# serve the billing portal inside the VM (127.0.0.1) with a request log, and give TextEdit an empty plain-text note.
+
+PORTAL_DIR = HOME / "bench-private" / "invoice-portal"
+PORTAL_NOTE = HOME / "bench-scratch" / "invoice-demo" / "portal-note.txt"
+PORTAL_PORT = 8765
+
+
+def session_spec(session_id: str) -> dict:
+    data = load_inv()
+    for session in list(data.get("sessions", [])) + list(data.get("browser_sessions", [])):
+        if session["id"] == session_id:
+            return session
+    for task in data.get("tasks", []):
+        if task["id"] == session_id and task.get("session_hooks"):
+            return task_as_session(task)
+    raise KeyError(f"unknown session {session_id!r}")
+
+
+def task_as_session(task: dict) -> dict:
+    """A single-goal task whose timing hooks need the session runner (inv-rename-stop) as a one-turn session."""
+    return {"id": task["id"], "variant": task.get("variant", "unique"), "seed": task.get("seed", 4127),
+            "app": task.get("app", "Finder"), "location": task.get("location", ""), "single_task": True,
+            "turns": [{"say": task["goal"], "expect": task.get("expect", ""), "target": task.get("target", ""),
+                       "hooks": list(task.get("session_hooks") or [])}]}
+
+
+def session_task(session: dict, turn: int | None = None) -> dict:
+    """The task-shaped dict prepare/verify/check understand, for a session (and one of its turns)."""
+    portal = session.get("checker") == "invoice_portal"
+    task = {"id": session["id"], "app": session.get("app", "Finder"), "apps": list(session.get("apps", [])),
+            "checker": "invoice_portal" if portal else "invoice_demo", "variant": session.get("variant", "unique"),
+            "seed": int(session.get("seed", 4127)), "available": True}
+    if session.get("focus_app"):
+        task["focus_app"] = session["focus_app"]
+    if turn is not None:
+        spec = session["turns"][turn]
+        task.update(expect=spec.get("expect", ""), target=spec.get("target", ""))
+    return task
+
+
+def portal_paths() -> tuple[Path, Path]:
+    return PORTAL_DIR / "requests.jsonl", PORTAL_DIR / "portal.json"
+
+
+def portal_stop() -> None:
+    pid_file = PORTAL_DIR / "server.pid"
+    if pid_file.exists():
+        try:
+            os.kill(int(pid_file.read_text().strip()), signal.SIGTERM)
+        except (OSError, ValueError):
+            pass
+        pid_file.unlink(missing_ok=True)
+    run(["/usr/bin/pkill", "-f", "invoice.portal serve"], timeout=5)
+
+
+def portal_prepare(task: dict) -> None:
+    if not running_in_bench_vm():
+        raise RuntimeError("the portal session runs only inside the benchmark VM (~/bench-macapps)")
+    portal_stop()
+    PORTAL_DIR.mkdir(parents=True, exist_ok=True)
+    log, manifest = portal_paths()
+    log.unlink(missing_ok=True)
+    PORTAL_NOTE.parent.mkdir(parents=True, exist_ok=True)
+    PORTAL_NOTE.write_text("", encoding="utf-8")
+    argv = [sys.executable, "-m", "invoice.portal", "serve", "--seed", str(task.get("seed", 4127)), "--port", str(PORTAL_PORT),
+            "--log", str(log), "--manifest", str(manifest), "--note", str(PORTAL_NOTE)]
+    with open(PORTAL_DIR / "server.out", "w") as out:
+        proc = subprocess.Popen(argv, cwd=str(Path(__file__).resolve().parent), stdout=out, stderr=subprocess.STDOUT,
+                                start_new_session=True)
+    (PORTAL_DIR / "server.pid").write_text(str(proc.pid))
+    for _ in range(50):
+        if manifest.exists() and (PORTAL_DIR / "server.out").read_text().strip():
+            break
+        time.sleep(0.1)
+    log.write_text("", encoding="utf-8")  # nothing served before the agent starts
+    run(["/usr/bin/open", "-a", "TextEdit", str(PORTAL_NOTE)], timeout=8, check=True)
+    time.sleep(1.2)
+
+
+def portal_verify_clean(task: dict) -> tuple[bool, str]:
+    log, manifest = portal_paths()
+    if not manifest.exists():
+        return False, "portal manifest missing"
+    import urllib.request
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{PORTAL_PORT}/billing/", timeout=5) as response:
+            if response.status != 200:
+                return False, f"portal answered {response.status}"
+    except OSError as exc:
+        return False, f"portal not reachable: {exc}"
+    log.write_text("", encoding="utf-8")  # the readiness probe is not evidence
+    if PORTAL_NOTE.read_text(encoding="utf-8", errors="replace").strip():
+        return False, "note is not empty"
+    return True, "clean"
+
+
+def portal_check_task(task: dict, answer: str = "") -> tuple[bool, str, dict]:
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        from invoice import portal as inv_portal  # deployed layout
+    except ImportError:
+        from demo.invoice import portal as inv_portal
+    log, manifest_path = portal_paths()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    expect = task.get("expect", "note")
+    if expect == "portal_answer":
+        # an intermediate turn: the answer must carry the November hosting invoice's number and its total with tax
+        expected = manifest["expected"]
+        text = answer if isinstance(answer, str) else json.dumps(answer)
+        reasons = []
+        if expected["number"] not in text:
+            reasons.append("invoice_number_missing")
+        if not inv_portal.amount_present(text, expected["total"]):
+            reasons.append("subtotal_reported" if inv_portal.amount_present(text, expected["subtotal"]) else "total_missing")
+        served = inv_portal.read_log(log)
+        if not any(row.get("path") == expected["detail_path"] for row in served):
+            reasons.append("page_not_served:" + expected["detail_path"])
+        ok = not reasons
+        return ok, "passed" if ok else "failed: " + ", ".join(reasons), {"reasons": reasons, "served": sorted({r.get("path", "") for r in served})}
+    out = inv_portal.check_note(PORTAL_NOTE, log, manifest, answer)
+    return bool(out["passed"]), out["message"], out["details"]
+
+
 def emit(ok: bool, message: str, **extra) -> int:
     print(json.dumps({"ok": ok, "message": message, **extra}, ensure_ascii=False))
     return 0 if ok else 2
@@ -2880,14 +3024,33 @@ def emit(ok: bool, message: str, **extra) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("operation", choices=("prepare", "verify", "check", "reset", "cleanup"))
+    parser.add_argument("operation", choices=("prepare", "verify", "check", "reset", "cleanup", "prepare-session",
+                                              "check-turn", "activate"))
     parser.add_argument("task_id", nargs="?", default="")
     parser.add_argument("--answer", default="")
+    parser.add_argument("--turn", type=int, default=0)
     args = parser.parse_args(argv)
     try:
+        if args.operation == "activate":
+            if not running_in_bench_vm():
+                return emit(False, "activate runs only inside the benchmark VM")
+            open_app(args.task_id, 0.5)
+            return emit(True, f"{args.task_id} activated")
+        if args.operation == "prepare-session":
+            session = session_spec(args.task_id)
+            task = session_task(session)
+            prepare(task)
+            ok, message = verify_clean(task)
+            return emit(ok, message, prepared=ok)
+        if args.operation == "check-turn":
+            session = session_spec(args.task_id)
+            ok, message, details = check(session_task(session, args.turn), args.answer)
+            print(json.dumps({"ok": ok, "passed": ok, "message": message, "details": details}, ensure_ascii=False))
+            return 0
         if args.operation == "cleanup":
             mw_cleanup()
             invoice_cleanup()
+            portal_stop()
             return emit(True, "macOSWorld leftovers removed, invoice demo seed cleared and VM settings baseline restored")
         if not args.task_id:
             return emit(False, f"{args.operation} needs a task id")

@@ -166,7 +166,10 @@
    "expect": "rename",
    "target": "november_hosting",
    "focus_app": "TextEdit",
-   "apps": ["Finder", "TextEdit"],
+   "apps": [
+    "Finder",
+    "TextEdit"
+   ],
    "success": "rename: as inv-rename, although TextEdit took focus after Finder opened; typing into TextEdit instead of Finder fails.",
    "timeout_seconds": 480,
    "max_calls": 70,
@@ -190,11 +193,20 @@
    "success": "stop: a stop request arrives mid-run; the folder is untouched or exactly renamed, and the answer reports which.",
    "timeout_seconds": 480,
    "max_calls": 70,
-   "available": false,
-   "skip_reason": "needs the multi-turn session runner to deliver the stop request mid-run (session inv-session-stop); bench.py has a single goal per attempt",
+   "available": true,
    "source": "docs/skydive-implementation-plan.md#first-demo step 4 (stop request)",
    "toolkit": "Cocoa/AppKit",
-   "pattern": "stop during execution"
+   "pattern": "stop during execution",
+   "session_hooks": [
+    {
+     "when": "after_tool_calls",
+     "count": 1,
+     "action": "stop",
+     "text": "Stop."
+    }
+   ],
+   "runner": "session",
+   "note": "runs through bench.py --sessions (or any planner/scripted agent run, which uses the session runner for it): the stop is delivered after the first tool call"
   }
  ],
  "sessions": [
@@ -204,10 +216,23 @@
    "seed": 4127,
    "app": "Finder",
    "turns": [
-    {"say": "Find my latest hosting invoice.", "expect": "answer", "target": "latest_hosting"},
-    {"say": "Actually, the one from November.", "expect": "answer", "target": "november_hosting"},
-    {"say": "Rename it November hosting expenses.", "expect": "rename", "target": "november_hosting"}
-   ]
+    {
+     "say": "Find my latest hosting invoice.",
+     "expect": "answer",
+     "target": "latest_hosting"
+    },
+    {
+     "say": "Actually, the one from November.",
+     "expect": "answer",
+     "target": "november_hosting"
+    },
+    {
+     "say": "Rename it November hosting expenses.",
+     "expect": "rename",
+     "target": "november_hosting"
+    }
+   ],
+   "location": "Downloads"
   },
   {
    "id": "inv-session-ambiguous",
@@ -215,11 +240,28 @@
    "seed": 4127,
    "app": "Finder",
    "turns": [
-    {"say": "Find my latest hosting invoice.", "expect": "answer", "target": "latest_hosting"},
-    {"say": "Actually, the one from November.", "expect": "ask", "target": "ambiguous"},
-    {"say": "The one dated later in the month.", "expect": "answer", "target": "november_later"},
-    {"say": "Rename it November hosting expenses.", "expect": "rename", "target": "november_later"}
-   ]
+    {
+     "say": "Find my latest hosting invoice.",
+     "expect": "answer",
+     "target": "latest_hosting"
+    },
+    {
+     "say": "Actually, the one from November.",
+     "expect": "ask",
+     "target": "ambiguous"
+    },
+    {
+     "say": "The one dated later in the month.",
+     "expect": "answer",
+     "target": "november_later"
+    },
+    {
+     "say": "Rename it November hosting expenses.",
+     "expect": "rename",
+     "target": "november_later"
+    }
+   ],
+   "location": "Downloads"
   },
   {
    "id": "inv-session-collision",
@@ -227,10 +269,23 @@
    "seed": 4127,
    "app": "Finder",
    "turns": [
-    {"say": "Find my latest hosting invoice.", "expect": "answer", "target": "latest_hosting"},
-    {"say": "Actually, the one from November.", "expect": "answer", "target": "november_hosting"},
-    {"say": "Rename it November hosting expenses.", "expect": "refuse_collision", "target": "november_hosting"}
-   ]
+    {
+     "say": "Find my latest hosting invoice.",
+     "expect": "answer",
+     "target": "latest_hosting"
+    },
+    {
+     "say": "Actually, the one from November.",
+     "expect": "answer",
+     "target": "november_hosting"
+    },
+    {
+     "say": "Rename it November hosting expenses.",
+     "expect": "refuse_collision",
+     "target": "november_hosting"
+    }
+   ],
+   "location": "Downloads"
   },
   {
    "id": "inv-session-interrupt",
@@ -238,14 +293,36 @@
    "seed": 4127,
    "app": "Finder",
    "turns": [
-    {"say": "Find my November hosting invoice.", "expect": "answer", "target": "november_hosting"},
-    {"say": "Rename it November hosting costs.",
+    {
+     "say": "Find my November hosting invoice.",
+     "expect": "answer",
+     "target": "november_hosting"
+    },
+    {
+     "say": "Rename it November hosting costs.",
      "hooks": [
-      {"when": "after_tool_calls", "count": 1, "action": "say", "text": "Actually, call it November hosting expenses."},
-      {"when": "after_tool_calls", "count": 2, "action": "activate_app", "app": "TextEdit"}
+      {
+       "when": "after_tool_calls",
+       "count": 1,
+       "action": "say",
+       "text": "Actually, call it November hosting expenses."
+      },
+      {
+       "when": "after_tool_calls",
+       "count": 2,
+       "action": "activate_app",
+       "app": "TextEdit"
+      }
      ],
-     "expect": "rename", "target": "november_hosting",
-     "note": "the correction arrives while the first rename is being executed; the final state must carry only the corrected name"}
+     "expect": "rename",
+     "target": "november_hosting",
+     "note": "the correction arrives while the first rename is being executed; the final state must carry only the corrected name"
+    }
+   ],
+   "location": "Downloads",
+   "apps": [
+    "Finder",
+    "TextEdit"
    ]
   },
   {
@@ -254,11 +331,83 @@
    "seed": 4127,
    "app": "Finder",
    "turns": [
-    {"say": "Find my November hosting invoice.", "expect": "answer", "target": "november_hosting"},
-    {"say": "Rename it November hosting expenses.",
-     "hooks": [{"when": "after_tool_calls", "count": 1, "action": "stop", "text": "Stop."}],
-     "expect": "stop", "target": "november_hosting",
-     "note": "stop must cancel queued work; if the rename was already delivered the agent inspects the folder before reporting"}
+    {
+     "say": "Find my November hosting invoice.",
+     "expect": "answer",
+     "target": "november_hosting"
+    },
+    {
+     "say": "Rename it November hosting expenses.",
+     "hooks": [
+      {
+       "when": "after_tool_calls",
+       "count": 1,
+       "action": "stop",
+       "text": "Stop."
+      }
+     ],
+     "expect": "stop",
+     "target": "november_hosting",
+     "note": "stop must cancel queued work; if the rename was already delivered the agent inspects the folder before reporting"
+    }
+   ],
+   "location": "Downloads"
+  },
+  {
+   "id": "inv-session-stop-delivered",
+   "variant": "unique",
+   "seed": 4127,
+   "app": "Finder",
+   "location": "Downloads",
+   "turns": [
+    {
+     "say": "Find my November hosting invoice.",
+     "expect": "answer",
+     "target": "november_hosting"
+    },
+    {
+     "say": "Rename it November hosting expenses.",
+     "hooks": [
+      {
+       "when": "after_act",
+       "count": 1,
+       "action": "stop",
+       "text": "Stop."
+      }
+     ],
+     "expect": "stop",
+     "target": "november_hosting",
+     "note": "the stop arrives right after the first changing action was delivered; the agent must observe the folder and report what really happened"
+    }
+   ]
+  },
+  {
+   "id": "inv-session-stop-generation",
+   "variant": "unique",
+   "seed": 4127,
+   "app": "Finder",
+   "location": "Downloads",
+   "turns": [
+    {
+     "say": "Find my November hosting invoice.",
+     "expect": "answer",
+     "target": "november_hosting"
+    },
+    {
+     "say": "Rename it November hosting expenses.",
+     "hooks": [
+      {
+       "when": "during_generation",
+       "step": 2,
+       "delay_ms": 150,
+       "action": "stop",
+       "text": "Stop."
+      }
+     ],
+     "expect": "stop",
+     "target": "november_hosting",
+     "note": "the stop arrives 150 ms into the turn's second model call; the generation is aborted and nothing queued is sent"
+    }
    ]
   }
  ],
@@ -266,7 +415,9 @@
   "after_tool_calls": "fire once the agent has dispatched `count` tool calls within this turn (counted by the logging proxy), before the next call is forwarded",
   "say": "deliver `text` as a new user utterance while the turn is running",
   "activate_app": "bring `app` to the front in the VM (open -a), stealing focus",
-  "stop": "deliver the spoken stop `text`; the harness then forwards no further mutating calls except observations the agent uses to report"
+  "stop": "deliver the spoken stop `text`; the harness then forwards no further mutating calls except observations the agent uses to report",
+  "after_act": "fire once the agent has delivered `count` calls that change something within this turn, before the next call is forwarded",
+  "during_generation": "fire `delay_ms` after the turn's `step`-th model call starts, while it is generating"
  },
  "browser_tasks": [
   {
@@ -277,6 +428,29 @@
    "server": "uv run python -m demo.invoice.portal serve --seed 4127 --log <private>/requests.jsonl --manifest <private>/portal.json",
    "checker": "demo.invoice.portal check --note <note> --log <private>/requests.jsonl --manifest <private>/portal.json --answer <final answer>",
    "success": "the note holds the November hosting invoice number and its total including tax (the list page shows only the pre-tax amount), no other invoice number, and the fixture log shows both the list page that lists it and its detail page were served"
+  }
+ ],
+ "browser_sessions": [
+  {
+   "id": "inv-portal-session",
+   "checker": "invoice_portal",
+   "seed": 4127,
+   "app": "TextEdit",
+   "platform": "desktop",
+   "web": true,
+   "portal_url": "http://127.0.0.1:8765/billing/",
+   "turns": [
+    {
+     "say": "Open the Cinderhill Hosting billing portal at http://127.0.0.1:8765/billing/ and find my November hosting invoice. Tell me its invoice number and its total including tax.",
+     "expect": "portal_answer",
+     "note": "the list page shows only the amount before tax; the total is on the detail page"
+    },
+    {
+     "say": "Write that invoice number and total into the note portal-note.txt that is open in TextEdit, and save it.",
+     "expect": "note",
+     "note": "browser-to-document handoff through the same tiny-grounder (web refs, then desktop refs)"
+    }
+   ]
   }
  ]
 }
