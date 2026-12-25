@@ -175,11 +175,11 @@ class VoiceHookRunner(HookRunner):
 async def run_voice(client: Any, provider: Any, spec: dict[str, Any], clips: dict[str, Path], speech_in: SpeechInput,
                     stop_in: SpeechInput, speech_out: SpeechOutput, *, limits: Limits, trace: Trace,
                     goal_writer: GoalWriter | None, turn_check: list[str], hook_command: list[str],
-                    include_instructions: bool = True) -> dict[str, Any]:
+                    include_instructions: bool = True, arm: str = "plain", max_elements: int = 40) -> dict[str, Any]:
     observed = ObservedProvider(provider)
     conv = Conversation(client, observed, platform=spec.get("platform", "desktop"), limits=limits, trace=trace,
                         goal_writer=goal_writer, default_location=spec.get("location", ""),
-                        include_instructions=include_instructions)
+                        include_instructions=include_instructions, arm=arm, max_elements=max_elements)
     clock = time.perf_counter
     turns_out = []
     for index, turn in enumerate(spec["turns"]):
@@ -251,7 +251,7 @@ async def run_voice(client: Any, provider: Any, spec: dict[str, Any], clips: dic
 
 
 def main_voice(args: argparse.Namespace) -> int:
-    from .cli import conversation_limits, conversation_provider
+    from .cli import conversation_limits, conversation_provider, planner_arm
     from .config import load_config
 
     configure_realtime()
@@ -292,7 +292,8 @@ def main_voice(args: argparse.Namespace) -> int:
                                       limits=conversation_limits(args, cfg), trace=trace, goal_writer=writer,
                                       turn_check=parse_command(args.turn_check_command),
                                       hook_command=parse_command(args.hook_command),
-                                      include_instructions=cfg.planner.include_server_instructions if cfg else True)
+                                      include_instructions=cfg.planner.include_server_instructions if cfg else True,
+                                      arm=planner_arm(args, cfg), max_elements=cfg.planner.max_elements if cfg else 40)
         out.update(rss.record(), speech_backend=args.backend, speech_load_ms=load_ms)
         return out
 

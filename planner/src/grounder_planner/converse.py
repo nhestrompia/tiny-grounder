@@ -200,12 +200,12 @@ def run_check(command: list[str], session_id: str, index: int, answer: Any) -> d
 
 async def run_conversation(client: Any, provider: Provider, spec: dict[str, Any], *, limits: Limits, trace: Trace,
                            goal_writer: GoalWriter | None = None, turn_check: list[str] | None = None,
-                           hook_command: list[str] | None = None, include_instructions: bool = True,
+                           hook_command: list[str] | None = None, include_instructions: bool = True, arm: str = "plain", max_elements: int = 40,
                            on_turn: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
     observed = ObservedProvider(provider)
     conv = Conversation(client, observed, platform=spec.get("platform", "desktop"), limits=limits, trace=trace,
                         goal_writer=goal_writer, default_location=spec.get("location", ""),
-                        include_instructions=include_instructions)
+                        include_instructions=include_instructions, arm=arm, max_elements=max_elements)
     turns_out = []
     for index, turn in enumerate(spec["turns"]):
         controller = StopController()

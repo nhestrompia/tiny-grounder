@@ -135,6 +135,13 @@ def conversation_limits(args: argparse.Namespace, cfg: RunConfig | None) -> Limi
     )
 
 
+def planner_arm(args: argparse.Namespace, cfg: RunConfig | None) -> str:
+    """--arm overrides the config's planner.arm; scripted agents and config-less runs use the plain arm."""
+    if getattr(args, "agent", ""):
+        return "plain"  # the scripted conversation policies emit MCP tool calls
+    return getattr(args, "arm", "") or (cfg.planner.arm if cfg else "plain")
+
+
 async def converse_session(args: argparse.Namespace) -> dict[str, Any]:
     from .conversation import GoalWriter
     from .converse import load_spec, parse_command, run_conversation
@@ -154,7 +161,8 @@ async def converse_session(args: argparse.Namespace) -> dict[str, Any]:
             out = await run_conversation(client, provider, spec, limits=conversation_limits(args, cfg), trace=trace,
                                          goal_writer=writer, turn_check=parse_command(args.turn_check_command),
                                          hook_command=parse_command(args.hook_command),
-                                         include_instructions=cfg.planner.include_server_instructions if cfg else True)
+                                         include_instructions=cfg.planner.include_server_instructions if cfg else True,
+                                         arm=planner_arm(args, cfg), max_elements=cfg.planner.max_elements if cfg else 40)
     out.update(mcp_ready_ms=ready_ms, wall_seconds=round(time.monotonic() - started, 2), **rss.record(),
                agent=args.agent or f"planner:{cfg.name if cfg else ''}")
     trace.write("result", **{k: v for k, v in out.items() if k != "turns"})
@@ -281,6 +289,7 @@ def main(argv: list[str] | None = None) -> int:
     conv.add_argument("--session", required=True, help="session spec JSON")
     conv.add_argument("--config", default="", help="planner config TOML (model runs)")
     conv.add_argument("--agent", default="", help="scripted:<policy> instead of a model")
+    conv.add_argument("--arm", choices=("plain", "compact"), default="", help="override planner.arm")
     conv.add_argument("--server-command", required=True, help="the MCP server command (shell-quoted)")
     conv.add_argument("--turn-check-command", default="", help="harness checker run after each turn (shell-quoted)")
     conv.add_argument("--hook-command", default="", help="harness command for activate_app hooks (shell-quoted)")
@@ -299,6 +308,7 @@ def main(argv: list[str] | None = None) -> int:
     voice.add_argument("--session", default="", help="optional session spec: turn checks and hooks by index")
     voice.add_argument("--config", default="")
     voice.add_argument("--agent", default="")
+    voice.add_argument("--arm", choices=("plain", "compact"), default="", help="override planner.arm")
     voice.add_argument("--server-command", required=True)
     voice.add_argument("--turn-check-command", default="")
     voice.add_argument("--hook-command", default="")

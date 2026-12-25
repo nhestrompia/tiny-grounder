@@ -438,7 +438,11 @@ class Conversation:
     def __init__(self, client: Any, provider: Provider, *, platform: str = "desktop", limits: Limits | None = None,
                  trace: Trace | None = None, goal_writer: GoalWriter | None = None, default_location: str = "",
                  include_instructions: bool = True, turn_wall_seconds: float | None = None,
-                 clock: Callable[[], float] = time.perf_counter) -> None:
+                 clock: Callable[[], float] = time.perf_counter, arm: str = "plain", max_elements: int = 40) -> None:
+        if arm not in ("plain", "compact"):
+            raise ValueError(f"unknown planner arm {arm!r}")
+        self.arm = arm
+        self.max_elements = max_elements
         self.raw_client = client
         self.provider = provider
         self.platform = platform
@@ -548,6 +552,19 @@ class Conversation:
             self.turn = None
         return self._finish(report)
 
+    def _session(self, goal: str, limits: Limits, preamble: Receipt | None) -> PlannerSession:
+        """One attempt's session in the configured arm; both observe the conversation's gate and cancel event."""
+        if self.arm == "compact":
+            from .compact import CompactSession
+
+            # the compact arm makes its own first observation, so a correction's re-observation needs no preamble
+            return CompactSession(self.client, self.provider, goal, self.platform, limits, self.trace,
+                                  include_instructions=self.include_instructions, max_elements=self.max_elements,
+                                  gate=self.gate, cancel=self.cancel)
+        return ReobservedSession(self.client, self.provider, goal, self.platform, limits, self.trace,
+                                 include_instructions=self.include_instructions, gate=self.gate,
+                                 cancel=self.cancel, preamble=preamble)
+
     def _context_lines(self, c: Constraints, parsed: Parsed) -> list[str]:
         lines = []
         mine = [d for d in self.delivered if d.ok and d.effects]
@@ -579,9 +596,7 @@ class Conversation:
             limits = replace(self.limits, max_wall_seconds=min(self.limits.max_wall_seconds, remaining))
             if not self.stopped.is_set():
                 self.cancel.clear()
-            session = ReobservedSession(self.client, self.provider, goal, self.platform, limits, self.trace,
-                                        include_instructions=self.include_instructions, gate=self.gate,
-                                        cancel=self.cancel, preamble=preamble)
+            session = self._session(goal, limits, preamble)
             result = await session.run()
             attempts.append({"attempt": turn.attempt, "outcome": result.outcome, "calls": result.calls,
                              "turns": result.turns, "first_dispatch_ms": result.first_dispatch_ms,
@@ -631,6 +646,14 @@ class Conversation:
             report.confirmation = confirm
             return report
         answer = result.done_args.get("result") if isinstance(result.done_args.get("result"), dict) else result.answer
+        if result.outcome in ("asked", "stopped") and result.handback:
+            # compact arm: an ask decision hands the question back (the clarifying turn); a stop decision is a refusal
+            outcome = "asked" if result.outcome == "asked" else "blocked"
+            reply = result.handback
+            answer = {"asked": result.handback} if outcome == "asked" else {"blocked": result.handback}
+            self._remember(constraints, answer, outcome)
+            return self._report(parsed, constraints, goals, outcome, answer, reply, started, attempts=attempts,
+                                corrections=corrections)
         if result.outcome == "done":
             reply = spoken_reply(result.answer, answer)
             if is_question(result.answer, answer):

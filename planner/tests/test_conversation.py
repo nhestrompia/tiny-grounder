@@ -359,3 +359,53 @@ def test_index_labels_ignores_action_examples():
     labels = {}
     index_labels(parse_receipt("snapshot", text), labels)
     assert labels == {"ax-finder:r1:ax73": "invoice.pdf"}
+
+
+# --- the compact arm through the conversation ---------------------------------------------------------------------
+
+class CompactAskPolicy:
+    """Compact decisions: asks which November invoice on the first turn, then answers with the one the user chose."""
+
+    def __init__(self):
+        self.users: list[str] = []
+
+    def chat(self, messages, tools, *, thinking=False, response_format=None, cancel=None):
+        user = messages[1]["content"]
+        self.users.append(user)
+        ids = dict((name, eid) for eid, name in re.findall(r'(e\d+) \w+ "([^"]+)"', user))
+        if "later" in user.lower() and "invoice_CRH-266950.pdf" in ids:
+            eid = ids["invoice_CRH-266950.pdf"]
+            text = {"op": "finish", "answer": "invoice_CRH-266950.pdf", "evidence": [eid], "reason": "the later one"}
+        else:
+            text = {"op": "ask", "text": "Which one: invoice_CRH-266886.pdf or invoice_CRH-266950.pdf?", "reason": "two match"}
+        return ProviderTurn(json.dumps(text), usage=StepUsage(prompt_tokens=50))
+
+    def describe(self):
+        return {"provider": "compact-policy"}
+
+
+async def test_compact_ask_is_the_clarifying_turn_and_the_answer_resolves_it(tmp_path):
+    async with GrounderClient(FAKE_DESKTOP) as client:
+        provider = CompactAskPolicy()
+        conv = make(client, provider, tmp_path, arm="compact")
+        first = await conv.say("Find my November hosting invoice.")
+        assert first.outcome == "asked" and first.reply.startswith("Which one")
+        assert conv.last_was_question and set(conv.refs["candidates"]) == {"invoice_CRH-266886.pdf", "invoice_CRH-266950.pdf"}
+        second = await conv.say("The one dated later in the month.")
+        assert second.outcome == "answered" and "invoice_CRH-266950.pdf" in second.reply
+        assert conv.refs["it"] == "invoice_CRH-266950.pdf"
+
+
+async def test_stop_before_dispatch_in_the_compact_arm(tmp_path):
+    class ClickFirst(CompactAskPolicy):
+        def chat(self, messages, tools, *, thinking=False, response_format=None, cancel=None):
+            return ProviderTurn(json.dumps({"op": "query", "query": {"find": "November"}, "reason": "look it up"}))
+
+    async with GrounderClient(FAKE_DESKTOP) as client:
+        conv = make(client, ClickFirst(), tmp_path, arm="compact")
+        conv.before_dispatch = lambda: conv.turn and conv.turn.dispatched >= 1 and conv.stop("speech", "Stop.")
+        report = await conv.say("Find my November hosting invoice.")
+        assert report.outcome == "stopped" and report.delivered == []
+        # the compact arm's own first observation went out; its first decided call was held at the gate
+        assert report.cancelled["calls"] and report.cancelled["calls"][0]["name"] in ("find", "read_rows")
+        assert "Nothing was changed" in report.reply
