@@ -392,6 +392,7 @@ def test_the_evidence_policy_returns_to_finder_when_another_app_is_in_front():
     fake.files["scratch.txt"] = "Untitled"
     fake.windows.append(("TextEdit", "scratch.txt"))
     fake.finder_front = False
+    fake.open_lists_rows = False
     result = run(session(fake, EvidenceProvider("correct"), LATEST).run())
     assert result.done_args == {"result": {"answered": "invoice_CRH-261159.pdf"}}
 

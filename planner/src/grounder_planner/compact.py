@@ -475,6 +475,11 @@ class CompactSession(PlannerSession):
         else:
             state.add_effect(Effect(state.step, summary, "observed", f"{receipt.surface} r{receipt.revision}",
                                     receipt.surface, receipt.revision))
+            if (call.tool == "open" and self.platform == "desktop" and (receipt.surface or "").startswith("ax-finder")
+                    and not state.listing_names and "snapshot" in self.client.tools):
+                # an open receipt does not list the folder's rows: observe them, so the documents count and op read
+                # become available (a session that starts in another app reaches Finder this way)
+                await self._auto_call("snapshot", {}, result, started, reason="list the folder after opening Finder")
             await self._answer_probe(result, started)
         return "ok"
 

@@ -51,6 +51,7 @@ class FakeDocs:
     lazy: int | None = None  # when set, the snapshot lists only rows within this many rows of the view
     pages: dict[str, int] = field(default_factory=dict)  # page counts other than 1
     listed_cap: int = 99  # receipts list at most this many of an app's windows (the VM's list was a stale cache)
+    open_lists_rows: bool = True  # the VM's open {"app": "Finder"} receipt lists no rows
     icons: bool = False  # the folder window is in icon view (CMD+2 switches it to list view)
     stale_after: int = 0  # when >0, row refs older than this many revisions are stale
     instructions: str = "Fake desktop."
@@ -127,6 +128,8 @@ class FakeDocs:
         want = None if isinstance(dest, dict) else str(dest).split("::", 1)[1] if "::" in str(dest) else None
         if app == "Finder":
             self.finder_front = True
+            if not self.open_lists_rows:
+                return self.env("ax-finder", "open", {"status": "arrived", "title": "Downloads"})
             return self.finder("open")
         mine = [w for w in self.windows if w[0] == app and (want is None or self.title(*w) == want)]  # exact titles only
         if not mine and want is not None:
