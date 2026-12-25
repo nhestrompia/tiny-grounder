@@ -20,7 +20,8 @@ from demo.winapps.vm import VMConfig, start_mcp_server, stop_interactive, tcp_tu
 
 
 @contextmanager
-def tiny_server(vm: VMConfig, job: str, task: Any, server_log: Path) -> Iterator[tuple[list[str], dict[str, str]]]:
+def tiny_server(vm: VMConfig, job: str, task: Any, server_log: Path, multi_turn: bool = False,
+                max_calls: int | None = None) -> Iterator[tuple[list[str], dict[str, str]]]:
     """(proxy argv, env) for one tiny-grounder server in the VM; stopped on exit."""
     spec = tool_spec("tiny-grounder")
     bridge = start_mcp_server(vm, job, spec.launch, env=spec.env, timeout=35)
@@ -28,7 +29,7 @@ def tiny_server(vm: VMConfig, job: str, task: Any, server_log: Path) -> Iterator
         raise RuntimeError("MCP server did not start: " + str(bridge.get("error") or bridge.get("stderr") or bridge))
     try:
         with tcp_tunnel(vm, int(bridge["port"])) as port:
-            argv = [sys.executable, *proxy_command("tiny-grounder", task, server_log, port)]
+            argv = [sys.executable, *proxy_command("tiny-grounder", task, server_log, port, multi_turn, max_calls)]
             env = mcp_config(argv[1:], vm)["mcpServers"]["ui"]["env"]
             yield argv, env
     finally:

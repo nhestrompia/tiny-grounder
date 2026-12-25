@@ -346,10 +346,12 @@ def tcp_tunnel(vm: VMConfig, remote_port: int) -> Iterator[int]:
             proc.kill()
 
 
-def helper_spec(operation: str, task_id: str, answer: str = "") -> dict[str, Any]:
+def helper_spec(operation: str, task_id: str, answer: str = "", turn: int | None = None) -> dict[str, Any]:
     args = [operation, task_id]
     if answer:
         args += ["--answer", answer]
+    if turn is not None:
+        args += ["--turn", str(turn)]
     return {
         "command": [PYTHON_CANDIDATES[0], rf"{REMOTE_BENCH}\remote.py", *args],
         "cwd": REMOTE_BENCH,
@@ -357,8 +359,9 @@ def helper_spec(operation: str, task_id: str, answer: str = "") -> dict[str, Any
     }
 
 
-def run_helper(vm: VMConfig, operation: str, task_id: str, answer: str = "", timeout: float = 90.0) -> dict[str, Any]:
-    result = run_interactive(vm, f"{operation}-{task_id}", helper_spec(operation, task_id, answer), timeout=timeout)
+def run_helper(vm: VMConfig, operation: str, task_id: str, answer: str = "", timeout: float = 90.0,
+               turn: int | None = None) -> dict[str, Any]:
+    result = run_interactive(vm, f"{operation}-{task_id}", helper_spec(operation, task_id, answer, turn), timeout=timeout)
     # Windows batch redirection occasionally becomes visible through OpenSSH a fraction of a second after
     # the done marker. Re-read the completed job output briefly before declaring the helper result invalid.
     for attempt in range(8):

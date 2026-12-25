@@ -52,14 +52,17 @@ def mcp_config(proxy_argv: list[str], vm: VMConfig) -> dict[str, Any]:
     return {"mcpServers": {"ui": {"command": sys.executable, "args": proxy_argv, "env": env}}}
 
 
-def proxy_command(arm: str, task: Any, server_log: Path, local_port: int) -> list[str]:
+def proxy_command(arm: str, task: Any, server_log: Path, local_port: int, multi_turn: bool = False,
+                  max_calls: int | None = None) -> list[str]:
     spec = tool_spec(arm)
     tcp_bridge = REPO / "demo" / "winapps" / "tcp_stdio.py"
     child = [sys.executable, str(tcp_bridge), "--port", str(local_port)]
     argv = [
         "-m", "demo.winapps.proxy", "--log", str(server_log), "--task-id", task.id, "--goal", task.goal,
-        "--arm", arm, "--max-calls", str(task.max_calls),
+        "--arm", arm, "--max-calls", str(max_calls or task.max_calls),
     ]
+    if multi_turn:  # a conversation: done ends a turn, not the session
+        argv.append("--multi-turn")
     for pattern in spec.forbidden_patterns:
         argv += ["--forbid", pattern]
     for tool_name, keys in spec.argument_denies:
