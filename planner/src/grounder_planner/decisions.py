@@ -173,7 +173,7 @@ def validate(decision: Decision, state: CompactState, last_dispatched: tuple | N
             if action not in glob:
                 raise DecisionError("no_target", f"act needs a target id from the list; without a target only "
                                                  f"{', '.join(glob) or 'no actions'} are legal. Try: {_alternatives(state)}")
-            if action in ("key", "menu") and not decision.text:
+            if action in ("key", "menu", "type") and not decision.text:
                 raise DecisionError("missing_text", f"action {action} needs text (a chord like CMD+S, or a menu path like File > Save).")
             return
         el = visible.get(decision.target)
@@ -231,7 +231,9 @@ def _act_payload(decision: Decision, el: Element | None) -> dict[str, Any]:
     if el is not None:
         out["ref"] = el.ref
     text = decision.text
-    if action == "type":
+    if action == "type" and el is None:
+        out["text"] = text or ""  # ref-less: types into the focused control
+    elif action == "type":
         out.update(text=text or "", replace=True)
     elif action == "append":
         out.update(text=text or "", replace=False)

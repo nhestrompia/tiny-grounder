@@ -26,7 +26,11 @@ from .compact import CompactSession
 from .session import Limits, PlannerSession, RssSampler, Trace
 
 
-def build_provider(cfg: RunConfig, base_url: str = "") -> LlamaCppProvider:
+def build_provider(cfg: RunConfig, base_url: str = "") -> Any:
+    if cfg.runtime.provider.startswith("scripted"):
+        from .providers.scripted import ScriptedProvider
+
+        return ScriptedProvider(cfg.runtime.provider.partition(":")[2] or "correct")
     if cfg.runtime.provider != "llamacpp":
         raise ValueError(f"unsupported provider {cfg.runtime.provider!r}")
     s = cfg.sampling

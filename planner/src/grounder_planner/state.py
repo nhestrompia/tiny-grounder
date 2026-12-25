@@ -657,13 +657,15 @@ class CompactState:
         out = [a for a in GLOBAL_ACTIONS if not allowed or a in allowed]
         if self.platform == "web" and "menu" in out:
             out.remove("menu")
+        if self.platform == "desktop" and (not allowed or "type" in allowed):
+            out.append("type")  # ref-less typing into the focused control (after New/Add)
         return out
 
     def legal_ops_line(self) -> str:
         glob = self.global_actions()
         parts = ["act(target=<id>, action=<one of its legal actions>, text=<value if needed>)"]
         if glob:
-            parts.append(f"act(target=null, action={'|'.join(glob)}, text=<chord, menu path or direction>)")
+            parts.append(f"act(target=null, action={'|'.join(glob)}, text=<chord, menu path, direction or text to type>)")
         parts += ["query(query={find:<text>} or {collection:<handle>, where?, sort?, limit?, scope?})",
                   "inspect(text=<app name> to open an app, or null to re-observe)", "ask(text=<question for the user>)",
                   "finish(answer=<value or null>, evidence=[<ids>])", "stop(reason)"]
