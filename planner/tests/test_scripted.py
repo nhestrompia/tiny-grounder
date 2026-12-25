@@ -20,13 +20,19 @@ def snapshot(rows):
 def play(provider, goal, rows, limit=60):
     messages = [{"role": "system", "content": "s"}, {"role": "user", "content": goal}]
     selected = None
+    quick_look = False
     for _ in range(limit):
         turn = provider.chat(messages, [])
         call = turn.tool_calls[0]
         messages.append({"role": "assistant", "content": "", "tool_calls": [{"id": call.id, "function": {"name": call.name}}]})
         if call.name == "done":
             return call.arguments, rows
-        if call.name == "snapshot" or (call.name == "open" and str(call.arguments["destination"]).find("Finder") >= 0):
+        if call.name == "snapshot" and quick_look:
+            name = next(n for n, r in rows.items() if r == selected)
+            text = json.dumps({"surface": "ax-finder", "data": {"surface": {"title": "Quick Look"}, "other_controls": [
+                {"ref": "ax-finder:r2:ql", "role": "button", "label": "Open with Preview", "parent": f"Quick Look · {name}"}]}})
+            quick_look = False
+        elif call.name == "snapshot" or (call.name == "open" and str(call.arguments["destination"]).find("Finder") >= 0):
             text = snapshot(rows)
         elif call.name == "open":
             name = next(n for n, r in rows.items() if r == selected)
@@ -35,8 +41,10 @@ def play(provider, goal, rows, limit=60):
             text = json.dumps({"data": {"lines": [{"text": line} for line in TEXTS[selected].splitlines()]}})
         else:
             for step in call.arguments["actions"]:
-                if step["op"] == "click" and step.get("ref"):
+                if step["op"] == "click" and step.get("ref") in rows.values():
                     selected = step["ref"]
+                if step.get("chord") == "SPACE":
+                    quick_look = True
                 if step["op"] == "type":
                     old = next(n for n, r in rows.items() if r == step["ref"])
                     rows = {(step["text"] if n == old else n): r for n, r in rows.items()}

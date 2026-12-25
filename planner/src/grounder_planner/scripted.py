@@ -150,7 +150,7 @@ def preview_title(text: str) -> str:
 
 
 def survey(mem: Memory, read_contents: bool) -> Generator[Call, str, None]:
-    """List the folder; with ``read_contents``, open each PDF in Preview (CMD+DOWN) and OCR it."""
+    """List the folder; with ``read_contents``, open each PDF in Preview (Quick Look → Open with Preview) and OCR it."""
     text = yield "snapshot", {}
     mem.rows = file_rows(text)
     if not mem.rows:
@@ -163,26 +163,39 @@ def survey(mem: Memory, read_contents: bool) -> Generator[Call, str, None]:
     for name in list(mem.rows):
         if not name.lower().endswith(".pdf") or name in mem.invoices or name in mem.unreadable:
             continue
-        sent = yield "act", {"actions": [{"op": "click", "ref": mem.rows[name]}, {"op": "key", "chord": "CMD+DOWN"}]}
+        step = [{"op": "click", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]
+        sent = yield "act", {"actions": step}
         if sent.startswith("Not sent"):  # the conversation re-observed: take the fresh refs and try once more
             mem.rows = file_rows(sent) or mem.rows
-            sent = yield "act", {"actions": [{"op": "click", "ref": mem.rows[name]}, {"op": "key", "chord": "CMD+DOWN"}]}
+            sent = yield "act", {"actions": [{"op": "click", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]}
         invoice = None
-        # Preview launches asynchronously: ask for this document's window, varying the call so the planner
-        # does not answer a retry from its repeat cache.
-        for target in (f"Preview::{name}", {"app": "Preview", "window": name}, {"app": "Preview"}):
-            front = yield "open", {"destination": target}
-            data = receipt_json(front).get("data") or {}
-            if str(data.get("document", "")).endswith("/" + name) or preview_title(front).startswith(name):
-                invoice = parse_invoice(name, ocr_text((yield "ocr", {})))
+        look = yield "snapshot", {}  # Quick Look: no text, but its "Open with Preview" opens exactly this file
+        button = next((n["ref"] for n in walk(receipt_json(look)) if isinstance(n.get("ref"), str)
+                       and n.get("label") == "Open with Preview" and name in str(n.get("parent", ""))), "")
+        if button:
+            yield "act", {"actions": [{"op": "click", "ref": button}]}
+            for target in (f"Preview::{name}", {"app": "Preview"}, "Preview"):
+                front = yield "open", {"destination": target}
+                data = receipt_json(front).get("data") or {}
+                if str(data.get("document", "")).endswith("/" + name) or preview_title(front).startswith(name):
+                    invoice = parse_invoice(name, ocr_text((yield "ocr", {})))
+                    break
+            if receipt_json(front).get("surface") == "ax-preview":
                 yield "act", {"actions": [{"op": "key", "chord": "CMD+W"}]}
-                break
+        elif receipt_json(look).get("surface") == "ax-finder" and "Quick Look" in look:
+            yield "act", {"actions": [{"op": "key", "chord": "ESCAPE"}]}
         back = yield "open", {"destination": {"app": "Finder"}}
         mem.rows.update(file_rows(back))
         if invoice is None:
             mem.unreadable.add(name)
         else:
             mem.invoices[name] = invoice
+
+
+def row_ref(name_ref: str) -> str:
+    """Finder list rows: the row element precedes its name cell (row axN, name cell axN+1)."""
+    m = re.match(r"(.*:ax)(\d+)$", name_ref)
+    return f"{m.group(1)}{int(m.group(2)) - 1}" if m else name_ref
 
 
 def rename_ref(text: str) -> str:
@@ -276,9 +289,12 @@ def desktop_policy(variant: str, goal: str, mem: Memory) -> Policy:
         yield answer(f"A file named {new_name} already exists, so I did not rename {target}. "
                      "Nothing was changed. Do you want a different name?")
         return
-    clicked = yield "act", {"actions": [{"op": "click", "ref": mem.rows[target]}]}
-    row = rename_ref(clicked) or mem.rows[target]
-    yield "act", {"actions": [{"op": "type", "ref": row, "text": new_name, "replace": True, "submit": True}]}
+    row = row_ref(mem.rows[target])
+    done = yield "act", {"actions": [{"op": "click", "ref": mem.rows[target]},
+                                     {"op": "type", "ref": row, "text": new_name, "replace": True, "submit": True}]}
+    if '"status":"stopped"' in done.replace(" ", ""):  # fall back to typing the name cell itself
+        yield "act", {"actions": [{"op": "type", "ref": mem.rows[target], "text": new_name, "replace": True,
+                                   "submit": True}]}
     after = yield "snapshot", {}
     mem.rows = file_rows(after) or mem.rows
     if careful and new_name not in mem.rows:

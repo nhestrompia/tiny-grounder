@@ -58,3 +58,15 @@ async def test_turn_check_command_result_is_recorded(tmp_path):
     check = [sys.executable, "-c", "import json,sys; print(json.dumps({'passed': sys.argv[2] == '1'}))"]
     out = await converse(tmp_path, [], check=check)
     assert [t["passed"] for t in out["turns"]] == [False, True]
+
+
+def test_voice_resolution_protects_new_names_and_maps_known_files():
+    from types import SimpleNamespace
+
+    from grounder_planner.voice import resolve_heard
+
+    conv = SimpleNamespace(client=SimpleNamespace(labels={"r1": "Murmurdesk Invoice Nov 2026.pdf"}), refs={})
+    r = resolve_heard("Rename it November hosting expenses.", conv)
+    assert r.text == "Rename it November hosting expenses."
+    r = resolve_heard("Open murmur desk invoice nov 2026 dot pdf", conv)
+    assert "Murmurdesk Invoice Nov 2026.pdf" in r.text

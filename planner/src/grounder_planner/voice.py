@@ -29,6 +29,7 @@ from .client import GrounderClient
 from .conversation import Conversation, GoalWriter
 from .converse import HookRunner, ObservedProvider, load_spec, parse_command, run_check, stop_ack_record
 from .session import Limits, RssSampler, Trace
+from .speech.resolve import Resolution, resolve_entities
 from .speech import SpeechInput, SpeechOutput, StopController, configure_realtime
 from .speech.audio import read_wav, speech_bounds
 from .speech.base import Utterance
@@ -85,6 +86,23 @@ def make_input(backend: str, apple_vm: bool, repo: Path) -> SpeechInput:
     if not apple_vm:
         raise SystemExit("the Apple recognizer runs only in the macOS test VM here: pass --apple-vm")
     return AppleSpeechInput([str(repo / "demo/macapps/vmssh.sh"), "exec", "speech-bench/apple/.build/release/speechcli"])
+
+
+def known_names(conv: Any) -> list[str]:
+    """File and app names the conversation has seen in receipts, plus its references."""
+    labels = getattr(getattr(conv, "client", None), "labels", {}) or {}
+    names = [label for label in labels.values() if isinstance(label, str) and "." in label]
+    for value in (getattr(conv, "refs", {}) or {}).values():
+        if isinstance(value, str) and "." in value:
+            names.append(value)
+        elif isinstance(value, list):
+            names += [v for v in value if isinstance(v, str) and "." in v]
+    return list(dict.fromkeys(names))
+
+
+def resolve_heard(text: str, conv: Any) -> Resolution:
+    """Map misheard file names onto names the agent has seen; new names ("rename it X") are left alone."""
+    return resolve_entities(text, known_names(conv), protect_new_names=True)
 
 
 def resolve_clips(items: list[str]) -> dict[str, Path]:
@@ -183,8 +201,9 @@ async def run_voice(client: Any, provider: Any, spec: dict[str, Any], clips: dic
         t0 = getattr(speech_in, "_t0", t_ptt)
         t_speech_end = t0 + speech_end_s(clip)
         t_final = t0 + utt.final.t if utt.final else clock()
+        resolution = resolve_heard(utt.text, conv)
         try:
-            report = await conv.say(utt.text, heard_t=t_speech_end)
+            report = await conv.say(resolution.text, heard_t=t_speech_end)
         finally:
             hooks.uninstall()
         for thread in hooks.threads:
@@ -211,7 +230,8 @@ async def run_voice(client: Any, provider: Any, spec: dict[str, Any], clips: dic
         if acks and controller.event is not None:
             stop["trigger_to_ack_ms"] = round((acks[0] - controller.event.trigger_t) * 1000, 2)
         row = {
-            "index": index, "audio": turn["audio"], "heard": utt.text, "expected_text": turn.get("say", ""),
+            "index": index, "audio": turn["audio"], "heard": utt.text, "resolved_text": resolution.text,
+            "entity_matches": [{"status": m.status, "span": m.span, "name": m.candidate} for m in resolution.matches], "expected_text": turn.get("say", ""),
             "transcript_error": utt.error, "report": report.record(), "check": check,
             "passed": bool(check.get("passed")) if check else None, "hooks": hooks.record(t_ptt), "stop": stop,
             "latency": {

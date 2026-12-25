@@ -88,14 +88,19 @@ def consequential_effects(name: str, args: dict[str, Any], labels: dict[str, str
         if name in ("move_files", "delete", "trash", "send"):
             effects.append(Effect("move" if name == "move_files" else ("send" if name == "send" else "delete")))
         return effects
+    last_file = ""  # a row click just before an inline rename names the file being renamed
     for step in act_steps(args):
         op = str(step.get("op") or "")
         ref = str(step.get("ref") or "")
         label = labels.get(ref, "")
+        if FILE_LABEL.search(label):
+            last_file = label
         if op == "rename":
             effects.append(Effect("rename", ref, label, str(step.get("name") or "")))
-        elif op == "type" and step.get("submit") and FILE_LABEL.search(label):
-            effects.append(Effect("rename", ref, label, str(step.get("text") or "")))
+        elif op == "type" and step.get("submit") and (FILE_LABEL.search(label) or (
+                last_file and FILE_LABEL.search(str(step.get("text") or "")))):
+            effects.append(Effect("rename", ref, label if FILE_LABEL.search(label) else last_file,
+                                  str(step.get("text") or "")))
         elif op == "move_files":
             effects.append(Effect("move", "", ",".join(step.get("names") or []), str(step.get("destination") or "")))
         elif op == "key":
