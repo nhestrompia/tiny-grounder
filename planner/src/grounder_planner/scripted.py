@@ -152,6 +152,7 @@ class Memory:
         self.rows: dict[str, str] = {}
         self.portal: dict[str, str] = {}
         self.listings = 0
+        self.list_ref = ""
 
     def listing(self) -> Call:
         """A full Finder listing. Each one asks for a slightly different budget, so a listing in an unchanged
@@ -206,10 +207,11 @@ def survey(mem: Memory, read_contents: bool) -> Generator[Call, str, None]:
     if lists:  # an earlier session can leave the list scrolled down; start from the top
         yield "act", {"actions": [{"op": "scroll", "direction": "up", "pages": 5, "ref": lists[0]}]}
         text = yield mem.listing()
-    mem.rows = file_rows(text)
+    mem.rows = {}
+    remember_listing(mem, text)
     if not mem.rows:
         yield "open", {"destination": {"app": "Finder"}}
-        mem.rows = file_rows((yield mem.listing()))
+        remember_listing(mem, (yield mem.listing()))
     if not mem.rows:
         raise ScriptError("no file rows in the Finder receipt")
     if not read_contents:
@@ -222,44 +224,71 @@ def survey(mem: Memory, read_contents: bool) -> Generator[Call, str, None]:
         yield from read_pdfs(mem, names)
 
 
+LIST_VIEW = re.compile(r'"ref":"([^"]+)","role":"[^"]*","label":"list view"')
+
+
+def remember_listing(mem: Memory, text: str) -> None:
+    mem.rows = file_rows(text) or mem.rows
+    lists = LIST_VIEW.findall(text)
+    if lists:
+        mem.list_ref = lists[0]
+
+
+def open_in_quick_look(mem: Memory, name: str) -> Generator[Call, str, str]:
+    """Click the file's row and press Space; returns the Quick Look snapshot that shows this file, or "".
+
+    A row below the visible part of the list is refused (outside the interaction surface), and a row half hidden
+    under the path bar sends the click to the path bar: either way scroll the list and try again."""
+    for scroll in (None, "down", "up", "down"):
+        if scroll:
+            step: dict[str, Any] = {"op": "scroll", "direction": scroll, "pages": 1}
+            if mem.list_ref:
+                step["ref"] = mem.list_ref
+            yield "act", {"actions": [step]}
+            remember_listing(mem, (yield mem.listing()))
+        if name not in mem.rows:
+            return ""
+        sent = yield "act", {"actions": [{"op": "click", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]}
+        if sent.startswith("Not sent") or "stale_ref" in sent:  # refresh the refs and try once more
+            remember_listing(mem, (yield mem.listing()))
+            if name not in mem.rows:
+                return ""
+            sent = yield "act", {"actions": [{"op": "click", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]}
+        if '"status":"stopped"' in sent:
+            continue
+        mem.listings += 1
+        look = yield "snapshot", {"budget": 1200 + mem.listings}
+        if any(n.get("label") == "Open with Preview" and name in str(n.get("parent", ""))
+               for n in walk(receipt_json(look)) if isinstance(n, dict)):
+            return look
+        remember_listing(mem, (yield from back_to_folder(mem)))  # Quick Look shows something else: close it
+    return ""
+
+
 def read_pdfs(mem: Memory, names: list[str]) -> Generator[Call, str, None]:
     for name in names:
         if name not in mem.rows:
             continue
-        step = [{"op": "click", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]
-        sent = yield "act", {"actions": step}
-        if sent.startswith("Not sent") or "stale_ref" in sent:  # refresh the refs and try once more
-            mem.rows = file_rows(sent) if sent.startswith("Not sent") else {}
-            if not mem.rows:
-                mem.rows = file_rows((yield mem.listing())) or mem.rows
-            if name not in mem.rows:
-                mem.unreadable.add(name)
-                continue
-            sent = yield "act", {"actions": [{"op": "click", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]}
-        if "outside the interaction surface" in sent:
-            # a row outside the visible part of the list: AX selection reaches it without a pointer click
-            sent = yield "act", {"actions": [{"op": "select", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]}
-        if '"status":"stopped"' in sent:
-            mem.unreadable.add(name)
-            mem.skipped.add(name)
+        look = yield from open_in_quick_look(mem, name)
+        if not look:
+            mem.unreadable.add(name)  # the second pass tries it once more
             continue
         invoice = None
-        look = yield "snapshot", {}  # Quick Look: no text, but its "Open with Preview" opens exactly this file
+        # Quick Look has no text, but its "Open with Preview" opens exactly this file
         button = next((n["ref"] for n in walk(receipt_json(look)) if isinstance(n.get("ref"), str)
                        and n.get("label") == "Open with Preview" and name in str(n.get("parent", ""))), "")
-        if button:
-            yield "act", {"actions": [{"op": "click", "ref": button}]}
-            for target in (f"Preview::{name} – 1 page", f"Preview::{name}", {"app": "Preview"}):
-                front = yield "open", {"destination": target}
-                data = receipt_json(front).get("data") or {}
-                if str(data.get("document", "")).endswith("/" + name) or preview_title(front).startswith(name):
-                    invoice = parse_invoice(name, ocr_text((yield "ocr", {})))
-                    break
-            if str(receipt_json(front).get("surface", "")).startswith("ax-preview"):
-                yield "act", {"actions": [{"op": "key", "chord": "CMD+W"}]}
+        yield "act", {"actions": [{"op": "click", "ref": button}]}
+        front = ""
+        for target in (f"Preview::{name} – 1 page", f"Preview::{name}", {"app": "Preview"}):
+            front = yield "open", {"destination": target}
+            data = receipt_json(front).get("data") or {}
+            if str(data.get("document", "")).endswith("/" + name) or preview_title(front).startswith(name):
+                invoice = parse_invoice(name, ocr_text((yield "ocr", {})))
+                break
+        if str(receipt_json(front).get("surface", "")).startswith("ax-preview"):
+            yield "act", {"actions": [{"op": "key", "chord": "CMD+W"}]}
         yield "open", {"destination": {"app": "Finder"}}
-        back = yield from back_to_folder(mem)  # the open receipt lists no rows; never keep refs from an older revision
-        mem.rows = file_rows(back) or mem.rows
+        remember_listing(mem, (yield from back_to_folder(mem)))  # never keep refs from an older revision
         if invoice is None:
             mem.unreadable.add(name)
         else:
@@ -368,10 +397,18 @@ def desktop_policy(variant: str, goal: str, mem: Memory) -> Policy:
     # round trips Finder also needs an Escape before the edit gesture takes; one batch keeps it a single act.
     rename = {"op": "type", "ref": row, "text": new_name, "replace": True, "submit": True}
     done = yield "act", {"actions": [{"op": "key", "chord": "ESCAPE"}, rename]}
-    if '"status":"stopped"' in done.replace(" ", ""):
+    for scroll in (None, "down", "up"):  # refused: fresh refs, then scroll an offscreen row into view
+        if '"status":"stopped"' not in done.replace(" ", ""):
+            break
+        if scroll:
+            step: dict[str, Any] = {"op": "scroll", "direction": scroll, "pages": 1}
+            if mem.list_ref:
+                step["ref"] = mem.list_ref
+            yield "act", {"actions": [step]}
         fresh = file_rows((yield mem.listing()))
-        if target in fresh:
-            yield "act", {"actions": [{**rename, "ref": row_ref(fresh[target])}]}
+        if target not in fresh:
+            break
+        done = yield "act", {"actions": [{**rename, "ref": row_ref(fresh[target])}]}
     after = yield mem.listing()
     mem.rows = file_rows(after) or mem.rows
     if careful and new_name not in mem.rows:
