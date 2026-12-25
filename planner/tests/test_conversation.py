@@ -347,3 +347,15 @@ def test_finder_row_rename_is_a_rename_effect():
                          "submit": True}]}
     effects = consequential_effects("act", args, labels)
     assert [(e.kind, e.label, e.value) for e in effects] == [("rename", "invoice_CRH-266950.pdf", "November hosting expenses.pdf")]
+
+
+def test_index_labels_ignores_action_examples():
+    from grounder_planner.client import parse_receipt
+    from grounder_planner.conversation import index_labels
+
+    text = json.dumps({"surface": "ax-finder", "revision": 1, "kind": "snapshot", "data": {"other_controls": [
+        {"ref": "ax-finder:r1:ax73", "role": "textbox", "label": "invoice.pdf",
+         "example": {"op": "type", "ref": "ax-finder:r1:ax73", "text": "text", "replace": True}}]}})
+    labels = {}
+    index_labels(parse_receipt("snapshot", text), labels)
+    assert labels == {"ax-finder:r1:ax73": "invoice.pdf"}

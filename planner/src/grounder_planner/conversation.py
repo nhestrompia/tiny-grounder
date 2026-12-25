@@ -127,7 +127,7 @@ def index_labels(receipt: Receipt, into: dict[str, str]) -> None:
     def walk(node: Any) -> None:
         if isinstance(node, dict):
             ref = node.get("ref")
-            if isinstance(ref, str):
+            if isinstance(ref, str) and "op" not in node:  # skip action examples ({"op":"type","ref":..,"text":"text"})
                 for key in ("label", "name", "title", "text", "value"):
                     value = node.get(key)
                     if isinstance(value, str) and value.strip():
