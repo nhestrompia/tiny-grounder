@@ -57,6 +57,10 @@ class LlamaCppProvider:
         if response_format:
             # llama-server compiles a JSON schema here into a grammar, so every reply parses as one decision.
             body["response_format"] = response_format
+            if not thinking:
+                # With a grammar, Gemma 4 E4B still opens a thought channel (~170 hidden tokens per decision) despite
+                # enable_thinking=false. A zero thinking budget closes it; requests without a grammar are unchanged.
+                body["thinking_budget_tokens"] = 0
         body.update(self.extra)
         return body
 

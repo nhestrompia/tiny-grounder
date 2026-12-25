@@ -91,7 +91,7 @@ def web_success(row: dict[str, Any]) -> bool:
 
 def load_arm(root: Path, config: str, surface: str) -> tuple[list[dict[str, Any]], Path]:
     d = root / "ab" / config / surface
-    rows = load_jsonl(d / "results.jsonl")
+    rows = [r for r in load_jsonl(d / "results.jsonl") if r.get("valid", True)]
     if surface == "web":
         rows = [{**r, "success": web_success(r)} for r in rows]
     return rows, d / "logs"
@@ -127,11 +127,11 @@ def headline(root: Path, configs: list[str]) -> list[str]:
              "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
     for cfg in configs:
         mem = {}
-        mp = root / "ab" / cfg / "llama-memory.json"
-        if not mp.exists():
-            mp = root / "ab" / cfg.replace("compact-", "stock-") / "llama-memory.json"
-        if mp.exists():
-            mem = json.loads(mp.read_text())
+        # One llama-server process serves both arms of a model; its memory file sits in runs/planner-step2/stock-<model>.
+        for mp in (root / cfg / "llama-memory.json", root / cfg.replace("compact-", "stock-") / "llama-memory.json"):
+            if mp.exists():
+                mem = json.loads(mp.read_text())
+                break
         for surface in ("web", "mac"):
             rows, logs = load_arm(root, cfg, surface)
             if not rows:
@@ -182,7 +182,7 @@ def targeted_table(root: Path, directory: str = "targeted") -> list[str]:
 def audit_table(root: Path) -> list[str]:
     lines = ["| Run set | Compact traces | Decisions | Rejected | Dispatched acts | Violations |", "|---|---:|---:|---:|---:|---:|"]
     for logs in sorted(root.glob("**/logs")):
-        if logs.parts[len(root.parts)] not in ("ab", "scripted", "targeted"):
+        if not logs.parts[len(root.parts)].startswith(("ab", "scripted", "targeted")):
             continue  # development runs predate the audited trace fields
         a = audits(logs)
         if a["traces"]:
@@ -198,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
              for c in configs if c.startswith("compact-")]
     out = ["## Headline", *headline(root, configs), "", "## Per family", *family_table(root, pairs, "web"),
            *family_table(root, pairs, "mac"), "", "## Scripted traces", *scripted_table(root), "",
-           "## Targeted states", *targeted_table(root), "", "## Compact trace audit", *audit_table(root)]
+           "## Targeted states", *targeted_table(root), "", "## Targeted states, E4B", *targeted_table(root, "targeted-e4b"), "", "## Compact trace audit", *audit_table(root)]
     print("\n".join(out))
     return 0
 

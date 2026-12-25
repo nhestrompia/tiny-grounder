@@ -37,6 +37,23 @@ def test_payload_caches_prompt_and_thinking_flag():
     assert seen["temperature"] == 0.0 and seen["tools"][0]["function"]["name"] == "snapshot"
     provider.chat([{"role": "user", "content": "hi"}], [], thinking=True)
     assert seen["chat_template_kwargs"] == {"enable_thinking": True} and "tools" not in seen
+    assert "thinking_budget_tokens" not in seen
+
+
+def test_grammar_requests_close_the_thought_channel_unless_thinking():
+    seen = {}
+
+    def handler(request):
+        seen.clear()
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, json=RESPONSE)
+
+    provider = LlamaCppProvider("http://x", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    fmt = {"type": "json_schema", "json_schema": {"name": "decision", "schema": {"type": "object"}}}
+    provider.chat([{"role": "user", "content": "hi"}], [], response_format=fmt)
+    assert seen["response_format"] == fmt and seen["thinking_budget_tokens"] == 0
+    provider.chat([{"role": "user", "content": "hi"}], [], thinking=True, response_format=fmt)
+    assert "thinking_budget_tokens" not in seen
 
 
 def test_pinned_configs_load(tmp_path):
