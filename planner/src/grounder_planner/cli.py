@@ -130,7 +130,7 @@ def conversation_limits(args: argparse.Namespace, cfg: RunConfig | None) -> Limi
     return Limits(
         max_turns=args.max_turns or (planner.max_turns if planner else 25),
         max_wall_seconds=args.max_wall_seconds or (planner.max_wall_seconds if planner else 300.0),
-        result_chars=planner.result_chars if planner else 12000,
+        result_chars=getattr(args, "result_chars", 0) or (planner.result_chars if planner else 12000),
         thinking=bool(planner.thinking) if planner else False,
     )
 
@@ -298,6 +298,7 @@ def main(argv: list[str] | None = None) -> int:
     conv.add_argument("--result-json", default="")
     conv.add_argument("--base-url", default="")
     conv.add_argument("--max-turns", type=int, default=0)
+    conv.add_argument("--result-chars", type=int, default=0, help="receipt characters shown per call (default: config)")
     conv.add_argument("--max-wall-seconds", type=float, default=0.0)
     conv.add_argument("--call-timeout", type=float, default=120.0)
     conv.set_defaults(func=cmd_converse)
@@ -319,6 +320,7 @@ def main(argv: list[str] | None = None) -> int:
     voice.add_argument("--out", default="", help="folder for the result, trace and reply audio")
     voice.add_argument("--base-url", default="")
     voice.add_argument("--max-turns", type=int, default=0)
+    voice.add_argument("--result-chars", type=int, default=0, help="receipt characters shown per call (default: config)")
     voice.add_argument("--max-wall-seconds", type=float, default=0.0)
     voice.add_argument("--call-timeout", type=float, default=120.0)
     voice.set_defaults(func=cmd_voice)

@@ -184,13 +184,17 @@ def back_to_folder(mem: Memory, folder: str = "Downloads") -> Generator[Call, st
     """A full listing of the Downloads window: closes a Quick Look panel left in front (its close button; Escape
     does not close a panel that lost key focus) and returns to Downloads if the window navigated elsewhere."""
     text = ""
-    for _ in range(4):
+    for attempt in range(5):
         text = yield mem.listing()
         if quick_look_open(text):
+            # Escape while the panel is key; then its close button; then Space, which toggles Quick Look off
             close = next((n["ref"] for n in walk(receipt_json(text)) if isinstance(n.get("ref"), str)
                           and n.get("label") == "close window" and str(n.get("parent", "")).startswith("Quick Look")), "")
-            yield "act", {"actions": [{"op": "click", "ref": close}] if close else [{"op": "key", "chord": "ESCAPE"}]}
-            yield "open", {"destination": {"app": "Finder"}}
+            steps = [[{"op": "key", "chord": "ESCAPE"}], [{"op": "click", "ref": close}] if close else [],
+                     [{"op": "key", "chord": "SPACE"}]][attempt % 3] or [{"op": "key", "chord": "SPACE"}]
+            yield "act", {"actions": steps}
+            if attempt % 3 == 1:
+                yield "open", {"destination": {"app": "Finder"}}
             continue
         title = window_title(text)
         if title and title != folder and receipt_json(text).get("surface") == "ax-finder":

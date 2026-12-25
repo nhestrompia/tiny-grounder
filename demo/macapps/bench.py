@@ -422,7 +422,8 @@ def converse_command(agent: Agent, spec_path: Path, server_argv: list[str], trac
            "--max-turns", "40", "--max-wall-seconds", str(max(30, turn_timeout - 15))]
     if agent.kind == "scripted":  # the scripted reader opens every PDF (about five calls each)
         cmd[cmd.index("--max-turns") + 1] = "160"
-        return cmd + ["--agent", f"scripted:{agent.model}"]
+        # a full Finder listing is about 13k characters; the policy needs every row of it
+        return cmd + ["--agent", f"scripted:{agent.model}", "--result-chars", "40000"]
     if agent.kind == "planner":
         extra = ["--base-url", os.environ["PLANNER_BASE_URL"]] if os.environ.get("PLANNER_BASE_URL") else []
         return cmd + ["--config", str(planner_agent.config_path(PREFIX_PLANNER + agent.model)), *extra]
