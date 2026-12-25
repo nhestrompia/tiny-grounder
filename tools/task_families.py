@@ -314,10 +314,7 @@ def fixture_specs() -> Iterator[TaskSpec]:
 def planner_web_specs() -> Iterator[TaskSpec]:
     """The planner web families (tools/planner_web_tasks.py): fixture families are scoped ``fixture`` like the
     Step 0 fixtures; live docs families by their start URL's host."""
-    try:
-        from tools.planner_web_tasks import task_specs
-    except Exception:  # pragma: no cover - optional heavy imports
-        return
+    from tools.planner_web_tasks import task_specs  # an import error must fail the freeze, not drop families
     for task_id, goal, start_url in task_specs():
         scope = "fixture" if task_id.startswith("fx-") else scope_of_url(start_url)
         yield TaskSpec("web", task_id, goal, scope, "tools/planner_web_tasks.py")

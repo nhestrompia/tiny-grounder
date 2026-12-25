@@ -135,7 +135,7 @@ There was one run per task. Turn tasks went through `grounder-planner converse`,
 
 * **WebArena admin mutating templates.** Every dev `shopping_admin` template not already in the pool is a mutation: 237, 240–243, 247, 251, 252, 256, 258, 275, 284, 287 and 742. The local container has no per-run reset, so recording them would leave state behind for later runs and for the other agents. I recorded the read-only templates 270 and 279 instead. That cut the share of the largest family from 0.444 to 0.307, but 364 and 366 still dominate.
 * **No not_found family in dev.** Both not_found families (order-not-found, product-not-found) hashed to confirmation. Dev abstain examples are blocked (invoice-blocked), plus the existing 1. I did not keep adding families to chase the hash.
-* **Rights note.** htmx.org and weather.gov count as train_ok under the freeze's `TRAIN_OK_HOSTS`. However, docs/data-licenses.md lists htmx, NWS and Astro as "Validation" sources in the relevance experiment. The integrator should confirm this before training on the htmx and weather.gov runs: htmx-boost-vague 2, htmx-essay-hda 2, weather-gov-alerts 2. The htmx-config-default family is in validation anyway.
+* **Rights note (resolved).** htmx.org (BSD-2-Clause) and weather.gov (US government work) count as train_ok. The "Validation" label in docs/data-licenses.md is the split that the relevance experiment assigned to them, not a licence limit, so the planner data may train on them. Six pool runs are affected: htmx-boost-vague 2, htmx-essay-hda 2 and weather-gov-alerts 2.
 
 ## Server observations (not fixed; server code untouched)
 
