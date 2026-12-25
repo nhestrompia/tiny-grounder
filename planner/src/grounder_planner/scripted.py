@@ -218,6 +218,15 @@ def survey(mem: Memory, read_contents: bool) -> Generator[Call, str, None]:
         remember_listing(mem, (yield mem.listing()))
     if not mem.rows:
         raise ScriptError("no file rows in the Finder receipt")
+    if mem.list_ref:  # rows below the view are not in the accessibility tree: page down until nothing new appears
+        for _ in range(6):
+            before = len(mem.rows)
+            yield "act", {"actions": [{"op": "scroll", "direction": "down", "pages": 1, "ref": mem.list_ref}]}
+            remember_listing(mem, (yield mem.listing()))
+            if len(mem.rows) == before:
+                break
+        yield "act", {"actions": [{"op": "scroll", "direction": "up", "pages": 10, "ref": mem.list_ref}]}
+        remember_listing(mem, (yield mem.listing()))
     if not read_contents:
         return
     for attempt in range(2):  # a second pass retries the files a first read missed
@@ -232,7 +241,8 @@ LIST_VIEW = re.compile(r'"ref":"([^"]+)","role":"[^"]*","label":"list view"')
 
 
 def remember_listing(mem: Memory, text: str) -> None:
-    mem.rows = file_rows(text) or mem.rows
+    """Merge a listing's rows: Finder exposes only the rows in view, so each listing is a window onto the folder."""
+    mem.rows.update(file_rows(text))
     lists = LIST_VIEW.findall(text)
     if lists:
         mem.list_ref = lists[0]
@@ -414,7 +424,17 @@ def desktop_policy(variant: str, goal: str, mem: Memory) -> Policy:
             break
         done = yield "act", {"actions": [{**rename, "ref": row_ref(fresh[target])}]}
     after = yield mem.listing()
-    mem.rows = file_rows(after) or mem.rows
+    visible = file_rows(after)
+    if new_name not in visible and target not in visible and mem.list_ref:  # sorted out of view: page through
+        for scroll in ("up", "down", "down", "down"):
+            yield "act", {"actions": [{"op": "scroll", "direction": scroll, "pages": 10 if scroll == "up" else 1,
+                                       "ref": mem.list_ref}]}
+            visible.update(file_rows((yield mem.listing())))
+            if new_name in visible or target in visible:
+                break
+    if new_name in visible or target in visible:
+        mem.rows.pop(target, None)
+    mem.rows.update(visible)
     if careful and new_name not in mem.rows:
         yield blocked(f"The rename of {target} did not show up as {new_name}.")
         return
