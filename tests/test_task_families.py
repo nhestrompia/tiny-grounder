@@ -156,7 +156,13 @@ def test_assign_splits_is_deterministic_stratified_and_meets_confirmation_floor(
 def test_rights_classes_follow_data_licenses():
     assert rights_of("mac", "Finder") == "ours"
     assert rights_of("web", "fixture") == "ours"
-    assert rights_of("web", "webarena:shopping") == "unclear"
+    assert rights_of("web", "webarena:shopping") == "eval_only"
+    assert rights_of("web", "webarena:shopping_admin") == "train_ok"
+    for site in ("reddit", "gitlab", "map", "wikipedia"):
+        assert rights_of("web", f"webarena:{site}") == "eval_only"
+    assert rights_of("web", "webarena:shopping_admin+reddit") == "eval_only"
+    assert rights_of("web", "webarena:shopping_admin+unknown_site") == "unclear"
+    assert rights_of("web", "webarena:") == "unclear"
     assert rights_of("web", "kubernetes.io") == "train_ok"
     assert rights_of("web", "doc.rust-lang.org") == "train_ok"
     assert rights_of("web", "en.wikipedia.org") == "eval_only"

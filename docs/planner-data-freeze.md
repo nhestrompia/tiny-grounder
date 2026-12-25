@@ -285,7 +285,7 @@ New synthetic tasks on a WebArena site will therefore sometimes be rejected, whi
 | duplicate transcript | 10,992 | 120 | 4,140 | 6,732 | 10,992 |
 | no transcript | 10,123 | 849 | 46 | 9,228 | 10,123 |
 | held out (benchmark family) | 1,955 | 369 | 761 | 825 | 4,435 |
-| data rights unclear | 1,337 | 1,337 | 0 | 0 | 11,144 |
+| data rights: evaluation only | 1,078 | 1,078 | 0 | 0 | 3,567 |
 | split: confirmation | 1,211 | 590 | 331 | 290 | 7,003 |
 | split: validation | 1,195 | 533 | 266 | 396 | 6,709 |
 | outdated tool surface (click/type/go_back tools) | 807 | 807 | 0 | 0 | 1,128 |
@@ -294,7 +294,7 @@ New synthetic tasks on a WebArena site will therefore sometimes be rejected, whi
 | unknown tool version (no tool list in the transcript) | 7 | 1 | 6 | 0 | 14 |
 | invalid | 1 | 0 | 1 | 0 | 1 |
 | leakage guard | 0 | 0 | 0 | 0 | 0 |
-| **usable dev** | **2,219** | **0** | **936** | **1,283** | |
+| **usable dev** | **2,478** | **259** | **936** | **1,283** | |
 
 **Tool version.** Only 2,027 usable runs carry a commit stamp, either in the record or as a sha in the suite path. Rather than drop the rest, the freeze reads the tool list from each transcript. It comes from the `init` line for Claude and from the tools called for Codex. Each run's surface is then classed as one of three:
 
@@ -309,38 +309,38 @@ Within the current surface the receipt format still varies by commit, so compact
 | Class | Records | Sources |
 |---|---:|---|
 | ours | 31,130 | Mac and Windows VM tasks on seeded scratch state; repo fixtures. App labels stay their owners'. |
-| train_ok | 612 | htmx, Kubernetes, NumPy, weather.gov, Rust, NASA, pandas, Go, Flask docs. Every record is a competitor run (452), on the outdated surface (151) or failed (9), so none reach the pool. |
-| eval_only | 914 | Wikipedia, GitHub, MDN, OpenStreetMap |
-| **unclear** | **11,031** | **WebArena (4,234 records, shopping and shopping_admin)**, plus every other third-party site: FastAPI, scikit-learn, Python docs, OCaml, astral, pnpm, fastify, mit.edu, esbuild, ruby-lang, saucedemo, demoblaze and others. |
+| train_ok | 2,193 | WebArena admin site (1,581), and htmx, Kubernetes, NumPy, weather.gov, Rust, NASA, pandas, Go, Flask docs (612). Every docs-site record is a competitor run, on the outdated surface or failed, so only admin-site runs reach the pool. |
+| eval_only | 3,567 | WebArena shopping (2,653), Wikipedia, GitHub, MDN, OpenStreetMap |
+| unclear | 6,797 | Every other third-party site: FastAPI, scikit-learn, Python docs, OCaml, astral, pnpm, fastify, mit.edu, esbuild, ruby-lang, saucedemo, demoblaze and others. |
 
-WebArena-derived content is not covered by data-licenses.md. Its environments carry scraped product and review data with mixed rights. The doc also lists no other bench site as cleared for training. All 1,337 web trajectories that are otherwise usable are therefore held in a separate pending-rights pool. Clearing WebArena is the one decision that would unlock web training data from existing runs.
+WebArena is cleared per site (Dec 25 decision, recorded in data-licenses.md). The admin site serves Magento's own sample catalogue, so it may be trained on; shopping, forum, GitLab, map and Wikipedia stay evaluation only. A multi-site task takes the most restrictive of its sites. The 1,078 otherwise-usable shopping trajectories are kept in a separate evaluation-only pool and never reach training.
 
 ## 5. Training pool
 
 The pool is the set of dev trajectories that pass every check. It is in `runs/planner-data/freeze/pool.jsonl`.
 
-| | Mac | Windows | Web (pending rights) |
-|---|---:|---:|---:|
-| Usable dev trajectories | **936** | **1,283** | 1,337 |
-| Families / tasks | 18 / 18 | 21 / 24 | 15 / 50 (all WebArena) |
-| Largest family share | 7.5% | 17.9% | 19.1% |
-| With a tool error | 353 | 632 | 468 |
-| …recovered (a call after the last error) | 353 | 631 | 429 |
-| Ask (a blocked done that asks a question) | 0 | 0 | 0 |
-| Abstain (blocked or not-found done) | 1 | 3 | 19 |
-| Changed goal (a user turn after the first) | 0 | 0 | 0 |
-| Uses `find` | 267 | 721 | 931 |
-| Uses `read_rows` | 15 | 340 | 1,232 |
-| Visits 3+ distinct URLs (multi-page) | n/a | n/a | 832 |
-| Agent | Haiku 5.5 only | Haiku 5.5 only | Haiku 5.5 987, GPT-5.6 Luna 350 |
+| | Mac | Windows | Web, admin site | Web, evaluation only |
+|---|---:|---:|---:|---:|
+| Usable dev trajectories | **936** | **1,283** | **259** | 1,078 |
+| Families / tasks | 18 / 18 | 21 / 24 | 4 / 12 | 11 / 38 (shopping) |
+| Largest family share | 7.5% | 17.9% | 44.4% | 23.7% |
+| With a tool error | 353 | 632 | 39 | 429 |
+| …recovered (a call after the last error) | 353 | 631 | 36 | 393 |
+| Ask (a blocked done that asks a question) | 0 | 0 | 0 | 0 |
+| Abstain (blocked or not-found done) | 1 | 3 | 1 | 18 |
+| Changed goal (a user turn after the first) | 0 | 0 | 0 | 0 |
+| Uses `find` | 267 | 721 | 103 | 828 |
+| Uses `read_rows` | 15 | 340 | 259 | 973 |
+| Visits 3+ distinct URLs (multi-page) | n/a | n/a | 42 | 790 |
+| Agent | Haiku 5.5 only | Haiku 5.5 only | Haiku 5.5 254, GPT-5.6 Luna 5 | Haiku 5.5 733, GPT-5.6 Luna 345 |
 
-The rights-clear pool is **2,219 trajectories, all desktop, over 42 tasks.** Repeats dominate: about 50 runs per task.
+The rights-clear pool is **2,478 trajectories over 54 tasks**: 2,219 desktop and 259 web (admin site). Repeats dominate: about 50 runs per task.
 
 ### Gaps a fine-tune needs new data for
 
 1. **Asking and changed goals: zero examples on every platform.** The only tasks that exercise clarification, correction and stop are the invoice-demo variants (`inv-*-ambiguous`, `inv-rename-correction`, `inv-rename-stop`), and they are held out. We need new dev families with ambiguous references, mid-task corrections and cancellations on all three platforms.
 2. **Abstention: 23 examples in total.** We need tasks whose correct ending is `not_found` or `blocked`: missing files, absent rows, impossible settings.
-3. **Web with clear rights: zero trajectories.** Web runs on cleared sites (htmx, Kubernetes, Rust, NumPy, weather.gov, NASA, pandas, Go, Flask) exist only on the outdated surface. We need to re-record them on the current tool, or add new web families on cleared sites and our own fixtures. The alternative is a rights decision on WebArena.
+3. **Web with clear rights: 259 trajectories, 4 families, all on the WebArena admin site.** One family holds 44% of them. Runs on cleared docs sites (htmx, Kubernetes, Rust, NumPy, weather.gov, NASA, pandas, Go, Flask) exist only on the outdated surface. We need to re-record them on the current tool, or add new web families on cleared sites and our own fixtures.
 4. **Multi-page synthesis and row reading on desktop.** `read_rows` appears in 15 of 936 Mac runs. On Mac and Windows the large-list families (`explorer-count-large`, `count-write-note`) are the only multi-item synthesis tasks. We need families that aggregate across virtualized lists, several windows or several documents.
 5. **Cross-app work on Mac: zero dev families with pool runs.** The Notes, Stickies and TextEdit copy tasks all fell into validation or confirmation. Windows has 4 cross-app dev families.
 6. **Breadth.** There are 18 Mac and 24 Windows tasks in dev. We need more families with randomized parameters per family, so that repeats stop dominating, and dev coverage of System Settings panes, Calendar edits and the Finder file operations that the held-out families took.

@@ -48,7 +48,8 @@ FRACTIONS = {"confirmation": 0.20, "validation": 0.15}
 MIN_CONFIRMATION = 0.15  # of all families on a platform, held-out families included
 
 # docs/data-licenses.md: sources cleared for training (train or validation rows with permissive terms) and
-# sources it marks evaluation only. Anything else on the open web, and WebArena (not listed), is unclear.
+# sources it marks evaluation only. Anything else on the open web is unclear. WebArena is cleared per site
+# (data-licenses.md, "WebArena"): only the admin site (Magento's own sample catalogue) may reach training.
 TRAIN_OK_HOSTS = (
     "rust-lang.org", "go.dev", "golang.org", "postgresql.org", "kubernetes.io", "djangoproject.com",
     "sphinx-doc.org", "pandas.pydata.org", "palletsprojects.com", "numpy.org", "scipy.org", "matplotlib.org",
@@ -56,6 +57,8 @@ TRAIN_OK_HOSTS = (
     "codemirror.net", "mermaid.live", "htmx.org", "weather.gov", "docs.astro.build",
 )
 EVAL_ONLY_HOSTS = ("wikipedia.org", "developer.mozilla.org", "github.com", "data.gov", "openstreetmap.org")
+WEBARENA_TRAIN_OK_SITES = frozenset({"shopping_admin"})
+WEBARENA_EVAL_ONLY_SITES = frozenset({"shopping", "reddit", "gitlab", "map", "wikipedia"})
 OLD_SURFACE_TOOLS = {"click", "type", "go_back", "observe", "query", "surfaces", "wait_for"}
 CURRENT_TOOLS = {"act", "context", "done", "find", "ocr", "open", "read_rows", "run", "screenshot", "snapshot"}
 
@@ -68,11 +71,23 @@ def rights_of(platform: str, scope: str) -> str:
     if host in {"fixture", ""} or host.startswith("localhost"):
         return "ours" if host else "unclear"
     if host.startswith("webarena:"):
-        return "unclear"
+        return webarena_rights(host.removeprefix("webarena:"))
     if any(host == h or host.endswith("." + h) for h in TRAIN_OK_HOSTS):
         return "train_ok"
     if any(host == h or host.endswith("." + h) for h in EVAL_ONLY_HOSTS):
         return "eval_only"
+    return "unclear"
+
+
+def webarena_rights(sites: str) -> str:
+    """A multi-site task (``shopping+reddit``) is only as clear as its least-cleared site."""
+    names = {s for s in sites.split("+") if s}
+    if not names:
+        return "unclear"
+    if names & WEBARENA_EVAL_ONLY_SITES:
+        return "eval_only"
+    if names <= WEBARENA_TRAIN_OK_SITES:
+        return "train_ok"
     return "unclear"
 
 
