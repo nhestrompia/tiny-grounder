@@ -563,6 +563,43 @@ def _contains_seq(hay: list[str], needle: list[str]) -> bool:
     return any(hay[i:i + len(needle)] == needle for i in range(len(hay) - len(needle) + 1))
 
 
+_DECOY_POOL = (
+    "invoice report review budget draft final notes meeting photo team summary plan project hosting posting domain "
+    "receipt contract lease tax travel itinerary screenshot scan backup archive export data sheet slides deck agenda "
+    "minutes expenses estimate letter memo proposal schedule roster ledger statement order quote ticket timer "
+    "settings displays reminders preview finder safari numbers pages keynote notes mail music photos maps calendar "
+    "messages contacts terminal editor viewer player"
+).split()
+
+
+def decoys_for(names: list[str], phrases: list[str]) -> list[str]:
+    """Near-miss decoys: each name or phrase with one whole word swapped for the most similar pool
+    word that is still a different word (not ``_close``). A correct resolver never picks one."""
+    import re as _re
+
+    from grounder_planner.speech.resolve import _close, _sim
+
+    out = []
+    for name in names + phrases:
+        words = _re.findall(r"[A-Za-z]+|\d+|[^A-Za-z\d]+", name)
+        for k, w in enumerate(words):
+            lw = w.lower()
+            if not w.isalpha() or len(w) < 3 or lw in ("the", "and", "dot", "pdf", "docx", "xlsx", "txt", "jpg"):
+                continue
+            pool = [x for x in _DECOY_POOL if x != lw and not _close(lw, x)]
+            if not pool:
+                continue
+            best = max(pool, key=lambda x: (_sim(lw, x), x))
+            rep = best.capitalize() if w[:1].isupper() else best
+            out.append("".join(words[:k] + [rep] + words[k + 1:]))
+    seen, uniq = set(), []
+    for d in out:
+        if d.lower() not in seen and d.lower() not in {n.lower() for n in names}:
+            seen.add(d.lower())
+            uniq.append(d)
+    return uniq
+
+
 def cmd_resolve(args) -> int:
     """Post-recognition name repair on stored transcripts: critical words before/after, wrong resolutions.
 
@@ -581,13 +618,21 @@ def cmd_resolve(args) -> int:
         tot = before = after = 0
         resolved = ambiguous = wrong = fixed_words = broken_words = insertions = 0
         after_ext = ext_fixed = ext_broken = 0
+        n_decoys = decoy_wrong = 0
         details = []
         for r in rows:
             cmd = commands[r["id"]]
             crit = list(cmd.critical)
-            cands = r.get("context") or context_for(ctx_set, r["id"])
+            cands = list(r.get("context") or context_for(ctx_set, r["id"]))
+            decoys: set[str] = set()
+            if args.decoys:
+                rel = ctx_set.get("relevant", {}).get(r["id"], [])
+                ds = decoys_for(rel, [c for c in crit if " " in c or len(c) > 3])
+                decoys = {d.lower() for d in ds}
+                n_decoys += len(ds)
+                cands += ds
             ext = repair_extensions(r["hyp"])
-            res = resolve_entities(ext, cands)
+            res = resolve_entities(ext, cands, protect_new_names=not args.no_protect_new_names)
             h0, hx, h1 = critical_hits(crit, r["hyp"]), critical_hits(crit, ext), critical_hits(crit, res.text)
             tot += len(crit); before += sum(h0); after += sum(h1); after_ext += sum(hx)
             ext_fixed += sum(1 for a, b in zip(h0, hx) if not a and b)
@@ -613,6 +658,7 @@ def cmd_resolve(args) -> int:
                     ok = any(ref[i:i + len(form)] == form for i in range(len(ref) - len(form) + 1))
                     bad = not ok or any(a and not b for a, b in zip(h0, h1))
                     wrong += int(bad)
+                    decoy_wrong += int(m.candidate.lower() in decoys)
                     details.append({"clip": r["clip"], "status": "wrong" if bad else "resolved", "hyp": r["hyp"], "text": res.text,
                                     "candidate": m.candidate, "score": m.score})
         res_row = {"file": Path(p).name, "backend": head.get("backend"), "context_set": head.get("context_set"),
@@ -620,13 +666,13 @@ def cmd_resolve(args) -> int:
                    "critical_after": after, "extension_fixed": ext_fixed, "extension_broken": ext_broken,
                    "misses_before": tot - before, "misses_after": tot - after, "fixed_words": fixed_words,
                    "broken_words": broken_words, "resolutions": resolved, "wrong_resolutions": wrong, "ambiguous": ambiguous,
-                   "context_insertions": insertions,
+                   "context_insertions": insertions, "decoys": n_decoys, "decoy_resolutions": decoy_wrong,
                    "details": details}
         out.append(res_row)
         print(f"{Path(p).name}: critical {before}/{tot} -> extensions {after_ext} -> names {after}/{tot} "
               f"({100 * before / tot:.1f}% -> {100 * after / tot:.1f}%), extension fixed {ext_fixed} broken {ext_broken}, "
               f"fixed {fixed_words}, broken {broken_words}, resolutions {resolved} (wrong {wrong}), ambiguous {ambiguous}, "
-              f"context insertions {insertions}")
+              f"context insertions {insertions}" + (f", decoys {n_decoys} (resolved to a decoy: {decoy_wrong})" if args.decoys else ""))
         for d in details:
             print("   ", json.dumps(d))
     if args.out:
@@ -754,6 +800,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("results", nargs="+")
     p.add_argument("--context-set", type=Path, default=HERE / "context.json")
     p.add_argument("--commands", type=Path, default=HERE / "commands.jsonl")
+    p.add_argument("--no-protect-new-names", action="store_true", help="also resolve inside 'rename ... to X' (to test alignment alone)")
+    p.add_argument("--decoys", action="store_true", help="add near-miss decoys (one whole word swapped) to each clip's candidates")
     p.add_argument("--out", type=Path)
     p = sub.add_parser("stops")
     p.add_argument("results", nargs="+")
