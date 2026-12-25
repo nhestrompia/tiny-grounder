@@ -912,6 +912,9 @@ async def run_planner_one(task: BenchTask, ctx: RunContext, options: AgentOption
     else:
         metrics["harness_error"] = stderr.decode(errors="replace")[-800:]
     metrics.update(planner_agent.planner_fields(record))
+    audit = planner_agent.audit_compact_trace(events)
+    if audit:
+        metrics["planner_audit"] = audit
     result = finish_metrics(metrics, started, outcome, metrics["final_answer"])
     if record and record.get("wall_seconds") is not None:
         result["planner_wall_seconds"] = record["wall_seconds"]

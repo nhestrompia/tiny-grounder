@@ -34,3 +34,22 @@ def test_parse_planner_fields(tmp_path):
     missing = parse_planner(tmp_path / "none.json", tmp_path / "none.jsonl")
     assert missing["agent_error"] == "planner produced no result"
     assert planner_agent.trace_receipts(planner_agent.read_trace(tmp_path / "t.jsonl")) == ["{}"]
+
+
+def test_compact_trace_audit_flags_undecided_and_off_map_dispatches():
+    start = {"type": "session_start", "arm": "compact"}
+    snap = {"type": "call", "name": "snapshot", "args": {}, "auto": "initial observation"}
+    act = {"action": {"op": "click", "ref": "web-1:r1:n1"}}
+    good = [start, snap, {"type": "model_step"}, {"type": "rejected", "code": "unknown_target"}, {"type": "model_step"},
+            {"type": "decision", "turn": 2, "decision": {"target": "e1"}, "tool": "act", "arguments": act,
+             "visible": ["e1"], "target_ref": "web-1:r1:n1"},
+            {"type": "call", "name": "act", "args": act}]
+    audit = planner_agent.audit_compact_trace(good)
+    assert audit == {"decisions": 1, "rejected": 1, "dispatched_acts": 1, "violations": []}
+    # A call after a rejection, with no accepted decision, is a violation; so is a target outside the map.
+    bad = [start, {"type": "model_step"}, {"type": "rejected"}, {"type": "call", "name": "act", "args": act},
+           {"type": "model_step"},
+           {"type": "decision", "turn": 3, "decision": {"target": "e9"}, "tool": "act", "arguments": act,
+            "visible": ["e1"], "target_ref": "web-1:r1:n1"}, {"type": "call", "name": "act", "args": act}]
+    assert len(planner_agent.audit_compact_trace(bad)["violations"]) == 2
+    assert planner_agent.audit_compact_trace([{"type": "session_start"}]) == {}

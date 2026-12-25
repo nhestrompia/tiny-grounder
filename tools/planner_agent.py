@@ -98,6 +98,40 @@ SUMMARY_KEYS = (
 )
 
 
+def audit_compact_trace(events: list[dict[str, Any]]) -> dict[str, Any]:
+    """Trace audit for the compact arm: every model-initiated MCP call must come from an accepted decision of the
+    same step, and every dispatched act must target a ref that was in that step's visible map. Rejected decisions
+    must reach no dispatch. Returns counts and the violations found (an empty list is the expected result)."""
+    if not any(e.get("type") == "session_start" and e.get("arm") == "compact" for e in events):
+        return {}
+    violations: list[str] = []
+    pending: dict[str, Any] | None = None  # the accepted decision of the current step, until its call is seen
+    decisions = acts = rejected = 0
+    for e in events:
+        kind = e.get("type")
+        if kind == "model_step":
+            pending = None
+        elif kind == "rejected":
+            rejected += 1
+            pending = None
+        elif kind == "decision":
+            decisions += 1
+            pending = e if e.get("tool") else None
+            if e.get("tool") == "act" and e.get("decision", {}).get("target") is not None:
+                if e["decision"]["target"] not in (e.get("visible") or []):
+                    violations.append(f"turn {e.get('turn')}: act target {e['decision']['target']} not in the visible map")
+                action = (e.get("arguments") or {}).get("action") or {}
+                if action.get("ref") != e.get("target_ref"):
+                    violations.append(f"turn {e.get('turn')}: dispatched ref differs from the decided target")
+        elif kind == "call" and not e.get("auto"):
+            if pending is None or pending.get("tool") != e.get("name") or pending.get("arguments") != e.get("args"):
+                violations.append(f"turn {e.get('turn')}: {e.get('name')} dispatched without an accepted decision")
+            else:
+                acts += e.get("name") == "act"
+            pending = None
+    return {"decisions": decisions, "rejected": rejected, "dispatched_acts": acts, "violations": violations}
+
+
 def planner_fields(record: dict[str, Any] | None) -> dict[str, Any]:
     """Planner measurements under a planner_ prefix so they never collide with bench fields."""
     if not record:
