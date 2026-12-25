@@ -345,7 +345,7 @@ def foreign_bench_processes(own: set[int] | None = None) -> list[str]:
         head = line.strip().split(None, 1)
         if len(head) != 2 or not head[0].isdigit() or int(head[0]) in own:
             continue
-        if re.search(r"-m demo\.macapps\.bench\b|demo\.invoice\.replay --vm|speech/bench\.py run --backend apple", head[1]) \
+        if re.search(r"-m demo\.macapps\.bench\b|demo\.invoice\.replay --vm|speech/bench\.py\b.*apple|gate_mac\.sh", head[1]) \
                 and "grep" not in head[1]:
             found.append(line.strip()[:160])
     return found
