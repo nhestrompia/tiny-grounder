@@ -77,7 +77,7 @@ def label_of(node: dict[str, Any]) -> str:
     return ""
 
 
-ROW = re.compile(r'"ref":"([^"]+)","role":"(?:textbox|image|text)","label":"([^"]+)"')
+ROW = re.compile(r'"ref":"([^"]+)","role":"(?:textbox|image)","label":"([^"]+)"')
 
 
 def file_rows(text: str) -> dict[str, str]:
@@ -153,6 +153,12 @@ class Memory:
 
 # --- desktop policies ------------------------------------------------------------------------------------------
 
+def quick_look_open(text: str) -> bool:
+    data = receipt_json(text).get("data") or {}
+    title = data.get("title") or (data.get("surface") or {}).get("title") if isinstance(data, dict) else ""
+    return title == "Quick Look" or '"title":"Quick Look"' in text[:600]
+
+
 def preview_title(text: str) -> str:
     data = receipt_json(text).get("data") or {}
     return str(data.get("title") or "")
@@ -161,6 +167,10 @@ def preview_title(text: str) -> str:
 def survey(mem: Memory, read_contents: bool) -> Generator[Call, str, None]:
     """List the folder; with ``read_contents``, open each PDF in Preview (Quick Look → Open with Preview) and OCR it."""
     text = yield "snapshot", {"budget": FULL_LISTING}  # the default budget lists only part of the folder
+    if quick_look_open(text):  # an earlier read left Quick Look in front
+        yield "act", {"actions": [{"op": "key", "chord": "ESCAPE"}]}
+        text = yield "open", {"destination": {"app": "Finder"}}
+        text = yield "snapshot", {"budget": FULL_LISTING}
     mem.rows = file_rows(text)
     if not mem.rows:
         yield "open", {"destination": {"app": "Finder"}}
@@ -169,8 +179,17 @@ def survey(mem: Memory, read_contents: bool) -> Generator[Call, str, None]:
         raise ScriptError("no file rows in the Finder receipt")
     if not read_contents:
         return
-    for name in list(mem.rows):
-        if not name.lower().endswith(".pdf") or name in mem.invoices or name in mem.unreadable:
+    for attempt in range(2):  # a second pass retries the files a first read missed
+        names = [n for n in mem.rows if n.lower().endswith(".pdf") and n not in mem.invoices
+                 and (attempt == 1) == (n in mem.unreadable)]
+        if attempt == 1:
+            mem.unreadable.difference_update(names)
+        yield from read_pdfs(mem, names)
+
+
+def read_pdfs(mem: Memory, names: list[str]) -> Generator[Call, str, None]:
+    for name in names:
+        if name not in mem.rows:
             continue
         step = [{"op": "click", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]
         sent = yield "act", {"actions": step}
@@ -199,6 +218,9 @@ def survey(mem: Memory, read_contents: bool) -> Generator[Call, str, None]:
         elif receipt_json(look).get("surface") == "ax-finder" and "Quick Look" in look:
             yield "act", {"actions": [{"op": "key", "chord": "ESCAPE"}]}
         back = yield "open", {"destination": {"app": "Finder"}}
+        if quick_look_open(back):
+            yield "act", {"actions": [{"op": "key", "chord": "ESCAPE"}]}
+            back = yield "snapshot", {"budget": FULL_LISTING}
         mem.rows.update(file_rows(back))
         if invoice is None:
             mem.unreadable.add(name)

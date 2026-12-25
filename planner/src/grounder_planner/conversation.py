@@ -46,6 +46,7 @@ DESTRUCTIVE_LABEL = (
     (re.compile(r"^\s*(replace|overwrite)\b", re.I), "overwrite"),
 )
 FILE_LABEL = re.compile(r"\.\w{1,5}$")
+TYPED_FILE_NAME = re.compile(r"^[^\n$]{1,200}\.[A-Za-z][A-Za-z0-9]{1,4}$")  # "report.pdf", not "$84.30"
 
 
 def act_steps(args: dict[str, Any]) -> list[dict[str, Any]]:
@@ -93,12 +94,18 @@ def consequential_effects(name: str, args: dict[str, Any], labels: dict[str, str
         op = str(step.get("op") or "")
         ref = str(step.get("ref") or "")
         label = labels.get(ref, "")
+        if not FILE_LABEL.search(label):
+            # Finder list rows are labelled by their size; the file name is the row's next node (axN -> axN+1)
+            m = re.match(r"(.*:ax)(\d+)$", ref)
+            neighbour = labels.get(f"{m.group(1)}{int(m.group(2)) + 1}", "") if m else ""
+            label = neighbour if FILE_LABEL.search(neighbour) else label
         if FILE_LABEL.search(label):
             last_file = label
         if op == "rename":
             effects.append(Effect("rename", ref, label, str(step.get("name") or "")))
-        elif op == "type" and step.get("submit") and (FILE_LABEL.search(label) or (
-                last_file and FILE_LABEL.search(str(step.get("text") or "")))):
+        elif op == "type" and step.get("submit") and ref and (FILE_LABEL.search(label) or last_file
+                                                               or TYPED_FILE_NAME.search(str(step.get("text") or ""))):
+            # an inline rename: the old name is the row's file name when known, else unknown ("")
             effects.append(Effect("rename", ref, label if FILE_LABEL.search(label) else last_file,
                                   str(step.get("text") or "")))
         elif op == "move_files":

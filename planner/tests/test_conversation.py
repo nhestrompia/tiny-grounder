@@ -338,3 +338,12 @@ async def test_goal_writer_rejects_a_rewrite_that_restores_a_dropped_order():
     c = merge(merge(Constraints(), parse("Find my latest hosting invoice.")), parse("Actually, the one from November."))
     goal, source, _ = await GoalWriter(Writer()).write(c, parse("Actually, the one from November."), "x", "TEMPLATE")
     assert goal == "TEMPLATE" and "-latest" in source
+
+
+def test_finder_row_rename_is_a_rename_effect():
+    labels = {"ax-finder:r2:ax72": "1 KB", "ax-finder:r2:ax73": "invoice_CRH-266950.pdf"}
+    args = {"actions": [{"op": "key", "chord": "ESCAPE"},
+                        {"op": "type", "ref": "ax-finder:r2:ax72", "text": "November hosting expenses.pdf", "replace": True,
+                         "submit": True}]}
+    effects = consequential_effects("act", args, labels)
+    assert [(e.kind, e.label, e.value) for e in effects] == [("rename", "invoice_CRH-266950.pdf", "November hosting expenses.pdf")]
