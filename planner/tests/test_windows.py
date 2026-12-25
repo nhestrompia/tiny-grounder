@@ -258,3 +258,39 @@ def test_rename_to_the_current_name_is_rejected_and_app_names_in_titles_resolve(
     with pytest.raises(DecisionError) as exc:
         validate(Decision(op="act", target=item.eid, action="rename", text="comet-final.txt"), st)
     assert exc.value.code == "already_named"
+
+
+def test_handback_done_ends_a_single_run_ask_or_stop():
+    import asyncio
+    from types import SimpleNamespace
+
+    from grounder_planner.cli import handback_result, report_handback
+
+    assert handback_result("asked", "Which budget file, north or south") == {"blocked": "Which budget file, north or south?"}
+    assert handback_result("stopped", "plan.txt is not in the folder") == {"blocked": "plan.txt is not in the folder"}
+    assert handback_result("done", "x") is None
+
+    calls = []
+
+    class Client:
+        tools = {"done": object()}
+
+        async def call(self, name, args):
+            calls.append((name, args))
+            return SimpleNamespace(error=None)
+
+    class T:
+        def __init__(self):
+            self.rows = []
+
+        def write(self, kind, **kw):
+            self.rows.append(kind)
+
+    result = SimpleNamespace(outcome="asked", handback="Which one?", done_args={})
+    assert asyncio.run(report_handback(Client(), result, T()))
+    assert calls == [("done", {"result": {"blocked": "Which one?"}})]
+    result = SimpleNamespace(outcome="done", handback="", done_args={})
+    assert not asyncio.run(report_handback(Client(), result, T()))
+    no_done = Client()
+    no_done.tools = {}
+    assert not asyncio.run(report_handback(no_done, SimpleNamespace(outcome="stopped", handback="x", done_args={}), T()))

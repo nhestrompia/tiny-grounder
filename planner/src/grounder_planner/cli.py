@@ -101,9 +101,36 @@ async def run_session(args: argparse.Namespace, cfg: RunConfig) -> dict[str, Any
             else:
                 raise ValueError(f"unknown planner arm {arm!r}")
             result = await session.run()
-    record = {"config_name": cfg.name, "arm": args.arm or cfg.planner.arm, "mcp_ready_ms": ready_ms, **result.record(), **rss.record()}
+            handback = await report_handback(client, result, trace)
+    record = {"config_name": cfg.name, "arm": args.arm or cfg.planner.arm, "mcp_ready_ms": ready_ms, **result.record(), **rss.record(),
+              "handback_done": handback}
     trace.write("result", **{k: v for k, v in record.items() if k != "steps"})
     return record
+
+
+def handback_result(outcome: str, message: str) -> dict[str, Any] | None:
+    """The ``done`` result for a compact run that ended by asking or stopping: blocked, with the question or reason.
+    An ask always reads as a question, so a benchmark can tell a clarifying question from a refusal."""
+    text = " ".join((message or "").split())
+    if outcome == "asked":
+        return {"blocked": text if text.endswith("?") else (text.rstrip(".") + "?" if text else "Which one do you mean?")}
+    if outcome == "stopped" and text:
+        return {"blocked": text}
+    return None
+
+
+async def report_handback(client: Any, result: Any, trace: Trace) -> bool:
+    """A single run (``run``) has no next turn to hand an ask or stop to; when the server offers ``done`` (a
+    benchmark proxy does), end the task there so the ending is recorded. Multi-turn sessions never come here."""
+    if result.outcome not in ("asked", "stopped") or not result.handback or "done" not in client.tools:
+        return False
+    payload = handback_result(result.outcome, result.handback)
+    if payload is None:
+        return False
+    receipt = await client.call("done", {"result": payload})
+    result.done_args = {"result": payload}
+    trace.write("handback_done", outcome=result.outcome, result=payload, error=getattr(receipt, "error", None))
+    return True
 
 
 def cmd_run(args: argparse.Namespace) -> int:
