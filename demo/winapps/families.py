@@ -323,12 +323,27 @@ PILOT = ["wpf-count-csv", "wpf-copy-into", "wpf-crew-roster", "wpf-ledger-total"
 SESSIONS = ["wpf-ask-pick-rename", "wpf-correct-rename", "wpf-stop-rename"]
 
 
+SPLITS = Path(__file__).resolve().parents[2] / "configs" / "planner-splits.json"
+
+
+def split_of(family: str) -> str:
+    """The frozen split registered for a family; dev when the registry is absent (VM-side copies)."""
+    try:
+        registry = json.loads(SPLITS.read_text(encoding="utf-8"))["families"]
+    except (OSError, KeyError, json.JSONDecodeError):
+        return "dev"
+    for family_id, entry in registry.items():
+        if entry.get("platform") == "windows" and family_id.rsplit(":", 1)[-1] == family:
+            return entry["split"]
+    return "dev"
+
+
 def generate(family: str, k: int) -> Spec:
     rng = random.Random(f"{family}:{k}")
     spec = GENERATORS[family](rng)
     task_id = f"{family}-{k}"
     task = {"id": task_id, "family": family, "param": k, "app": spec.pop("app"), "toolkit": "Win32/XAML",
-            "patterns": spec.pop("patterns"), "goal": spec.pop("goal"), "split": "dev", "held_out": False,
+            "patterns": spec.pop("patterns"), "goal": spec.pop("goal"), "split": "dev", "planner_split": split_of(family), "held_out": False,
             "checker": "family", "timeout_seconds": 300, "max_calls": 50, "available": True,
             "folder": f"wpf/{task_id}", **spec}
     return task

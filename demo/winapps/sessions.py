@@ -521,7 +521,8 @@ def execute_session(agent_spec: str, task: Any, repeat: int, out: Path, vm: VMCo
                 got = run_planner_session(name, task, proxy, env, logs, launch_id, turn_timeout)
             elif kind == "scripted":
                 got = asyncio.run(run_scripted_async(name, task, proxy, env, vm))
-                (logs / f"{launch_id}.scripted.json").write_text(json.dumps(got.pop("calls_log"), indent=1), encoding="utf-8")
+                (logs / f"{launch_id}.scripted.jsonl").write_text(
+                    "".join(json.dumps(call) + "\n" for call in got.pop("calls_log")), encoding="utf-8")
             else:
                 raise ValueError("sessions take claude:<model>, planner:<config> or scripted:correct|wrong")
     finally:

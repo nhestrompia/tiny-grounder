@@ -158,3 +158,12 @@ def test_register_is_append_only():
 def test_new_split_rule_thresholds():
     assert split_register.new_family_split("windows:notepad:wpf-sum-notes") == "validation"
     assert 0 <= split_register.hash_fraction("x") < 1
+
+
+def test_task_split_matches_registry():
+    doc = json.loads(split_register.SPLIT_PATH.read_text(encoding="utf-8"))
+    by_hash = {h: e["split"] for e in doc["families"].values() for h in e["task_hashes"]}
+    for task in F.all_tasks():
+        assert task["split"] == "dev"  # bench split; no WAA material here
+        assert task["planner_split"] == by_hash[task_hash("windows", task["id"])], task["id"]
+    assert F.split_of("wpf-sum-notes") == "validation"
