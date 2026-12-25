@@ -80,9 +80,22 @@ def test_repeat_of_no_change_is_rejected_and_removed_from_legal_actions():
     with pytest.raises(DecisionError) as err:
         validate(Decision("act", button.eid, "click"), state)
     assert err.value.code == "repeat_no_change"
-    assert state.actions_for(button) == [] and "no change from click" in state.render()
+    assert state.actions_for(button) == [] and "no effect from click" in state.render()
     state.revision = 2  # a new revision is a new state: the same action is legal again
     validate(Decision("act", button.eid, "click"), state)
+
+
+@pytest.mark.parametrize("code,blocked", [("disabled", True), ("unsupported", True), ("stale_revision", False)])
+def test_repeat_of_a_deterministic_failure_is_rejected(code, blocked):
+    state = form_state()
+    button = state.element_for(ids(state)["Create account"])
+    state.add_effect(Effect(1, "act click", "failed", code, "web-1", 1, button.key, "click", code))
+    if blocked:
+        with pytest.raises(DecisionError) as err:
+            validate(Decision("act", button.eid, "click"), state)
+        assert err.value.code == "repeat_no_change" and "no effect from click" in state.render()
+    else:  # a stale ref is recovered by a re-snapshot, so the same action stays legal
+        validate(Decision("act", button.eid, "click"), state)
 
 
 def test_translate_one_mcp_call_per_op():

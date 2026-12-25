@@ -163,6 +163,10 @@ def legal_actions(role: str, operations: Iterable[str], platform: str, server_op
     return list(dict.fromkeys(out))
 
 
+# Act failures that recur when the same (target, action) is resent in the same state.
+DETERMINISTIC_FAILURES = frozenset({"disabled", "unsupported", "not_actionable", "wrong_role"})
+
+
 @dataclass
 class Effect:
     step: int
@@ -173,6 +177,7 @@ class Effect:
     revision: int | None = None
     target_key: tuple | None = None
     action: str = ""
+    code: str = ""  # server error code of a failed act
 
     def line(self) -> str:
         tail = f": {self.detail}" if self.detail else ""
@@ -557,10 +562,12 @@ class CompactState:
         return [a for a in el.legal_actions(self.platform, self.server_ops) if self.no_change_on(el.key, a)]
 
     def no_change_on(self, key: tuple, action: str) -> bool:
-        """True when the latest receipt for this (target, action) reported no change at the current revision."""
+        """True when the latest receipt for this (target, action) at the current revision reported no change, or a
+        failure that repeating cannot fix (a disabled control, an operation the element does not support)."""
         for e in reversed(self.effects):
             if e.target_key == key and e.action == action:
-                return e.status == "no change" and e.surface == self.surface and e.revision == self.revision
+                same_state = e.surface == self.surface and e.revision == self.revision
+                return same_state and (e.status == "no change" or (e.status == "failed" and e.code in DETERMINISTIC_FAILURES))
         return False
 
     # ---------- ranking and rendering ----------
@@ -666,7 +673,7 @@ class CompactState:
         elif not blocked:
             bits.append("[read-only]")
         if blocked:
-            bits.append(f"(no change from {','.join(blocked)}: do not repeat)")
+            bits.append(f"(no effect from {','.join(blocked)}: do not repeat)")
         return " ".join(bits)
 
     def global_actions(self) -> list[str]:

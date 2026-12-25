@@ -280,7 +280,9 @@ class CompactSession(PlannerSession):
                 hint = str(recovery.get("action") or "")
             detail = f"{receipt.error_code}: {short(receipt.error_detail, 120)}" + (f"; {short(hint, 100)}" if hint else "")
             state.add_effect(Effect(state.step, summary, "failed", detail, state.surface, state.revision, target_key,
-                                    decision.action or ""))
+                                    decision.action or "", receipt.error_code or ""))
+            if receipt.error_code == "disabled" and call.target is not None and call.target.key in state.elements:
+                state.elements[call.target.key].flags["disabled"] = True
             if receipt.error_code in ("stale_ref", "stale_revision", "unavailable", "surface_closed") and call.target is not None:
                 state.drop_ref(call.target.ref)
                 if "snapshot" in self.client.tools:

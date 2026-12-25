@@ -196,7 +196,7 @@ def validate(decision: Decision, state: CompactState, last_dispatched: tuple | N
         if state.no_change_on(el.key, action):
             others = [a for a in legal if a != action]
             raise DecisionError("repeat_no_change",
-                                f"{action} on {el.eid} already produced no change in this state; do something else"
+                                f"{action} on {el.eid} already had no effect in this state; do something else"
                                 f" (other actions: {', '.join(others) or 'none'}; or inspect, query, finish). Try: {_alternatives(state)}")
         return
     if decision.op == "query":
