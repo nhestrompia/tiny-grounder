@@ -62,6 +62,12 @@ class EvidenceProvider:
             new_name = new_name.group(1) if new_name else None
             target = rows.get(new_name or "") or next((eid for name, eid in rows.items() if name.split(".")[0] in renamed.group(0)), None)
             return decision("finish", answer=new_name, evidence=[target or next(iter(rows.values()))])
+        if not rows and "Documents read" not in state and not re.search(r"^Now: surface ax-finder", state, re.M):
+            return decision("inspect", text="Finder")  # another app is in front: go back to the folder window
+        taken = re.search(r"failed: name_taken: a file named (.+?) already exists", state)
+        if taken:
+            return decision("stop", text=f"A file named {taken.group(1)} already exists, so I did not rename it. "
+                                         "How should I proceed?")
         if UNREAD.search(state) and "read(text=null)" in state:
             return decision("read", text=None)
         pick = ONE.search(state) or ORDERED.search(state)
@@ -71,7 +77,8 @@ class EvidenceProvider:
             if re.search(r"\brename\b", goal, re.I) and new:
                 stem = new.group(1).strip()
                 ext = name.rsplit(".", 1)[-1]
-                if f"{stem}.{ext}" in rows or stem in rows:
+                known = set(rows) | {n.strip() for _, n, _ in DOC.findall(state)}
+                if f"{stem}.{ext}" in known or stem in known:
                     return decision("stop", text=f"A file named {stem}.{ext} already exists, so I did not rename "
                                                  f"{name}. How should I proceed?")
                 # the document's own id renames its row (the planner scrolls the row into view)

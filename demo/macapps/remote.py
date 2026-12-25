@@ -32,6 +32,8 @@ TASKS_PATH = Path(__file__).with_name("tasks.json")
 MW_TASKS_PATH = Path(__file__).with_name("macosworld.json")
 # Optional third task file: the first-demo invoice scenario (seeded ~/Downloads, checker in ./invoice).
 INV_TASKS_PATH = Path(__file__).with_name("invoice_demo.json")
+# Optional fourth file: planner Mac dev sessions (demo/planmac, checker "planner_mac", seeded ~/bench-scratch/planner-mac).
+PM_TASKS_PATH = Path(__file__).with_name("planner_mac.json")
 AXDUMP = HOME / "tg/grounder/extract/macos/.build/release/axdump"
 
 
@@ -49,6 +51,12 @@ def load_inv() -> dict:
     if not INV_TASKS_PATH.exists():
         return {"tasks": []}
     return json.loads(INV_TASKS_PATH.read_text(encoding="utf-8"))
+
+
+def load_pm() -> dict:
+    if not PM_TASKS_PATH.exists():
+        return {"tasks": [], "sessions": []}
+    return json.loads(PM_TASKS_PATH.read_text(encoding="utf-8"))
 
 
 def all_task_specs() -> list[dict]:
@@ -2238,6 +2246,9 @@ def prepare(task: dict) -> None:
     if checker == "invoice_demo":
         invoice_prepare(task)
         return
+    if checker == "planner_mac":
+        pm_prepare(task)
+        return
     if checker == "invoice_portal":
         portal_prepare(task)
         return
@@ -2363,6 +2374,16 @@ def verify_clean(task: dict) -> tuple[bool, str]:
             if not ui_ok:
                 return False, ui_message
         return ok, message
+    if checker == "planner_mac":
+        try:
+            ok, message = pm_verify_clean(task)
+        except Exception as exc:
+            return False, f"verification error: {exc}"
+        if ok:
+            ui_ok, ui_message = ui_ready(task)
+            if not ui_ok:
+                return False, ui_message
+        return ok, message
     if checker == "invoice_demo":
         try:
             ok, message = invoice_verify_clean(task)
@@ -2472,6 +2493,8 @@ def check(task: dict, answer: str = "") -> tuple[bool, str, dict]:
         return shell_grade_check(task)
     if checker == "invoice_demo":
         return invoice_check_task(task, answer)
+    if checker == "planner_mac":
+        return pm_check_task(task, answer)
     if checker == "invoice_portal":
         return portal_check_task(task, answer)
     expanded = check_expanded(task)
@@ -2889,6 +2912,59 @@ def invoice_cleanup() -> None:
         manifest.unlink(missing_ok=True)
 
 
+# --- Planner Mac dev sessions (demo/macapps/planner_mac.json, seeder/checker in demo/planmac) ----------------------
+#
+# Each session seeds its own folder under ~/bench-scratch/planner-mac; the manifest with the expected answers lives
+# under ~/bench-private, outside anything the agent is pointed at.
+
+def pm_module():
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        from planmac import scenarios  # deployed layout (bench-macapps/planmac)
+    except ImportError:
+        from demo.planmac import scenarios  # repository layout
+    return scenarios
+
+
+def pm_manifest_path() -> Path:
+    return HOME / load_pm().get("manifest", "bench-private/planner-mac/manifest.json")
+
+
+def pm_prepare(task: dict) -> None:
+    if not running_in_bench_vm():
+        raise RuntimeError("the planner Mac sessions seed ~/bench-scratch and run only inside the benchmark VM")
+    sc = pm_module()
+    manifest = sc.seed(HOME, task["id"], pm_manifest_path())
+    open_path(Path(manifest["folder"]), 1.2)
+    open_app("Finder", 0.5)
+
+
+def pm_verify_clean(task: dict) -> tuple[bool, str]:
+    sc = pm_module()
+    manifest = sc.load_manifest(pm_manifest_path())
+    if manifest.get("session") != task["id"]:
+        return False, "manifest does not match this session"
+    reasons = sc.verify_clean(manifest)
+    return (not reasons), ("clean" if not reasons else "seed state differs: " + ", ".join(reasons))
+
+
+def pm_check_task(task: dict, answer: str = "") -> tuple[bool, str, dict]:
+    sc = pm_module()
+    manifest = sc.load_manifest(pm_manifest_path())
+    if manifest.get("session") != task["id"]:
+        return False, "manifest does not match this session", {}
+    out = sc.check(manifest, task["expect"], task.get("target", ""), answer)
+    return bool(out["passed"]), out["message"], out["details"]
+
+
+def pm_cleanup() -> None:
+    sc = pm_module()
+    sc.clear(HOME)
+    pm_manifest_path().unlink(missing_ok=True)
+
+
 # --- Multi-turn sessions (invoice_demo.json "sessions" and "browser_tasks") -----------------------------------------
 #
 # A session is prepared once and checked after every turn; each turn names its own expect/target. Browser sessions
@@ -2900,6 +2976,9 @@ PORTAL_PORT = 8765
 
 
 def session_spec(session_id: str) -> dict:
+    for session in load_pm().get("sessions", []):
+        if session["id"] == session_id:
+            return session
     data = load_inv()
     for session in list(data.get("sessions", [])) + list(data.get("browser_sessions", [])):
         if session["id"] == session_id:
@@ -2921,8 +3000,9 @@ def task_as_session(task: dict) -> dict:
 def session_task(session: dict, turn: int | None = None) -> dict:
     """The task-shaped dict prepare/verify/check understand, for a session (and one of its turns)."""
     portal = session.get("checker") == "invoice_portal"
+    checker = session.get("checker") if session.get("checker") in ("invoice_portal", "planner_mac") else "invoice_demo"
     task = {"id": session["id"], "app": session.get("app", "Finder"), "apps": list(session.get("apps", [])),
-            "checker": "invoice_portal" if portal else "invoice_demo", "variant": session.get("variant", "unique"),
+            "checker": checker, "variant": session.get("variant", "unique"),
             "seed": int(session.get("seed", 4127)), "available": True}
     if session.get("focus_app"):
         task["focus_app"] = session["focus_app"]
@@ -3050,6 +3130,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.operation == "cleanup":
             mw_cleanup()
             invoice_cleanup()
+            pm_cleanup()
             portal_stop()
             return emit(True, "macOSWorld leftovers removed, invoice demo seed cleared and VM settings baseline restored")
         if not args.task_id:

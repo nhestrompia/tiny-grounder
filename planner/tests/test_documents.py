@@ -343,3 +343,54 @@ def test_type_submit_on_a_document_id_renames_its_row_keeping_the_extension():
     assert call.macro == "reveal" and call.message == "invoice_CRH-266950.pdf"
     assert call.arguments["action"]["text"] == "November hosting expenses.pdf"
     assert "act on its id here with type_submit" in state.render()
+
+
+class RenameOntoExisting:
+    """Reads, then renames the November invoice onto a name another file already has, and repeats if allowed."""
+
+    def __init__(self) -> None:
+        self.inner = EvidenceProvider("correct")
+        self.states: list[str] = []
+
+    def describe(self):
+        return {"provider": "test"}
+
+    def chat(self, messages, tools, **_):
+        from grounder_planner.providers.evidence import decision
+        state = next(m["content"] for m in messages if m["role"] == "user")
+        self.states.append(state)
+        if "not read yet" in state:
+            return decision("read", text=None)
+        eid = next(line.split()[0] for line in state.splitlines() if " invoice_CRH-266950.pdf: " in line)
+        return decision("act", target=eid, action="type_submit", text="November hosting expenses")
+
+
+def test_the_planner_never_sends_a_rename_onto_an_existing_name():
+    fake = FakeDocs(view=2)
+    fake.files["November hosting expenses.pdf"] = invoice("Expense summary", "EXP-1", "30 November 2025", "Summary", "$1.00")
+    provider = RenameOntoExisting()
+    goal = "In Downloads, rename my hosting invoice from November to November hosting expenses, keeping its extension."
+    result = run(session(fake, provider, goal).run())
+    assert "invoice_CRH-266950.pdf" in fake.files  # nothing renamed, no Finder alert
+    assert not any(c[0] == "act" and "November hosting expenses" in json.dumps(c[1]) for c in fake.calls)
+    assert "name_taken: a file named November hosting expenses.pdf already exists" in provider.states[-1]
+    assert result.rejected_decisions >= 1  # each repeat after a name_taken failure is refused, not sent
+    assert sum(c[0] == "act" and "type" in json.dumps(c[1]) and "replace" in json.dumps(c[1]) for c in fake.calls) == 0
+
+
+def test_the_evidence_policy_reports_a_collision_with_a_file_out_of_view():
+    fake = FakeDocs(view=2)
+    fake.files["November hosting expenses.pdf"] = invoice("Expense summary", "EXP-1", "30 November 2025", "Summary", "$1.00")
+    goal = "In Downloads, rename my hosting invoice from November to November hosting expenses, keeping its extension."
+    result = run(session(fake, EvidenceProvider("correct"), goal).run())
+    assert result.outcome == "stopped" and "already exists" in result.handback
+    assert "invoice_CRH-266950.pdf" in fake.files
+
+
+def test_the_evidence_policy_returns_to_finder_when_another_app_is_in_front():
+    fake = FakeDocs()
+    fake.files["scratch.txt"] = "Untitled"
+    fake.windows.append(("TextEdit", "scratch.txt"))
+    fake.finder_front = False
+    result = run(session(fake, EvidenceProvider("correct"), LATEST).run())
+    assert result.done_args == {"result": {"answered": "invoice_CRH-261159.pdf"}}

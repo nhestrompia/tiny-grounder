@@ -168,7 +168,7 @@ def legal_actions(role: str, operations: Iterable[str], platform: str, server_op
 
 
 # Act failures that recur when the same (target, action) is resent in the same state.
-DETERMINISTIC_FAILURES = frozenset({"disabled", "unsupported", "not_actionable", "wrong_role"})
+DETERMINISTIC_FAILURES = frozenset({"disabled", "unsupported", "not_actionable", "wrong_role", "name_taken", "row_missing"})
 
 
 @dataclass

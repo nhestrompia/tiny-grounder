@@ -331,12 +331,35 @@ class CompactSession(PlannerSession):
             action["ref"] = ref
         return bool(action.get("ref"))
 
+    def _name_taken(self, call: Call) -> str:
+        """The new name of a Finder file rename when another file in the folder already has it (else "")."""
+        action = call.arguments.get("action") if call.tool == "act" else None
+        if not (isinstance(action, dict) and action.get("op") == "type" and action.get("submit") and call.target is not None):
+            return ""
+        old = call.message if call.macro == "reveal" else call.target.name
+        new = str(action.get("text") or "").strip()
+        if not (old and new and FILE_EXT.search(old)) or new.casefold() == old.casefold():
+            return ""
+        if call.macro != "reveal" and not str(action.get("ref", "")).startswith("ax-finder"):
+            return ""
+        names = set(self.documents.listed) | set(self.documents.records)
+        names |= {el.name for el in self.cstate.elements.values() if el.name and FILE_EXT.search(el.name)}
+        return next((n for n in names if n.casefold() == new.casefold() and n.casefold() != old.casefold()), "")
+
     async def _dispatch_compact(self, decision: Decision, call: Call, result: SessionResult, started: float, key: str) -> str:
         state = self.cstate
+        target_key = call.target.key if call.target else None
+        taken = self._name_taken(call)
+        if taken:
+            # Finder would answer with a "name is already taken" alert; never overwrite, and say so in the state
+            state.add_effect(Effect(state.step, decision.summary(), "failed",
+                                    f"name_taken: a file named {taken} already exists in this folder, so the rename was not sent; "
+                                    "do not overwrite it or pick another name: tell the user about the collision",
+                                    state.surface, state.revision, target_key, decision.action or "", "name_taken"))
+            return "error"
         if not await self._reveal_row(call, result, started):
             state.add_effect(Effect(state.step, decision.summary(), "failed", f"the row of {call.message} is not in the folder",
-                                    state.surface, state.revision, call.target.key if call.target else None,
-                                    decision.action or "", "not_found"))
+                                    state.surface, state.revision, target_key, decision.action or "", "row_missing"))
             return "error"
         before_surface, before_revision = state.surface, state.revision
         unresolved_before = len(state.unresolved())
