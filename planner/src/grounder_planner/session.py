@@ -170,8 +170,16 @@ def truncate(text: str, cap: int) -> str:
 
 
 class PlannerSession:
+    """``gate`` (optional): an object whose ``should_stop()`` is checked immediately before every dispatch (and
+    before every model turn); True ends the run with outcome ``stopped`` and nothing further is sent.
+    ``cancel`` (optional): a ``threading.Event`` handed to providers that accept it, so a stop aborts the
+    in-flight generation; a cancelled generation also ends the run as ``stopped``."""
+
     def __init__(self, client: GrounderClient, provider: Provider, goal: str, platform: str = "web",
-                 limits: Limits | None = None, trace: Trace | None = None, include_instructions: bool = True) -> None:
+                 limits: Limits | None = None, trace: Trace | None = None, include_instructions: bool = True,
+                 gate: Any = None, cancel: threading.Event | None = None) -> None:
+        self.gate = gate
+        self.cancel = cancel
         self.client = client
         self.provider = provider
         self.goal = goal
@@ -182,6 +190,12 @@ class PlannerSession:
         self.messages: list[dict[str, Any]] = []
         self.seen: dict[str, str] = {}
         self.state: tuple[str, Any] = ("", None)
+
+    def _gate_stops(self, where: str, turn: int) -> bool:
+        if self.gate is None or not self.gate.should_stop():
+            return False
+        self.trace.write("gate_stop", where=where, turn=turn)
+        return True
 
     def initial_messages(self) -> list[dict[str, Any]]:
         instructions = self.client.instructions if self.include_instructions else ""
@@ -205,6 +219,9 @@ class PlannerSession:
                     break
                 if elapsed >= self.limits.max_wall_seconds:
                     result.outcome = "wall_cap"
+                    break
+                if self._gate_stops("before_model", result.turns):
+                    result.outcome = "stopped"
                     break
                 turn = await self._model_turn(tools, result)
                 if turn is None:
@@ -241,6 +258,10 @@ class PlannerSession:
                         result.outcome = "server_error"
                         stop = True
                         break
+                    if status == "stopped":
+                        result.outcome = "stopped"
+                        stop = True
+                        break
                 if stop:
                     break
         finally:
@@ -249,9 +270,16 @@ class PlannerSession:
         return result
 
     async def _model_turn(self, tools: list[dict[str, Any]], result: SessionResult) -> ProviderTurn | None:
+        kwargs: dict[str, Any] = {"thinking": self.limits.thinking}
+        if self.cancel is not None:
+            kwargs["cancel"] = self.cancel
         try:
-            turn = await asyncio.to_thread(self.provider.chat, self.messages, tools, thinking=self.limits.thinking)
+            turn = await asyncio.to_thread(self.provider.chat, self.messages, tools, **kwargs)
         except ProviderError as exc:
+            if self.cancel is not None and self.cancel.is_set():
+                result.outcome = "stopped"
+                self.trace.write("generation_cancelled", turn=result.turns, error=str(exc))
+                return None
             result.outcome = "model_error"
             result.error = str(exc)
             self.trace.write("model_error", error=str(exc))
@@ -296,6 +324,9 @@ class PlannerSession:
             self.trace.write("repeat", turn=result.turns, name=call.name, args=call.arguments, state=list(self.state))
             self._reply(call, call_id, REPEAT_NOTE + self.seen[key])
             return "repeat"
+        if self._gate_stops("before_dispatch", result.turns):
+            self.trace.write("not_dispatched", turn=result.turns, name=call.name, args=call.arguments)
+            return "stopped"
         if result.first_dispatch_ms is None:
             result.first_dispatch_ms = round((time.monotonic() - started) * 1000, 1)
         try:

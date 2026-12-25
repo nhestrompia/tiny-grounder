@@ -65,8 +65,11 @@ class CompactSession(PlannerSession):
     def __init__(self, client: GrounderClient, provider: Provider, goal: str, platform: str = "web",
                  limits: Limits | None = None, trace: Trace | None = None, include_instructions: bool = True,
                  max_elements: int = 40, corrections: list[tuple[int, str]] | None = None,
-                 initial_observation: bool = True) -> None:
-        super().__init__(client, provider, goal, platform, limits, trace, include_instructions)
+                 initial_observation: bool = True, gate: Any = None, cancel: Any = None) -> None:
+        # gate/cancel: the same stop hooks as PlannerSession (checked before every model turn and every dispatch,
+        # including the planner's own observations; cancel aborts the in-flight generation).
+        super().__init__(client, provider, goal, platform, limits, trace, include_instructions, gate=gate, cancel=cancel)
+        self.halted = False
         self.max_elements = max_elements
         self.pending_corrections = sorted(corrections or [])
         self.initial_observation = initial_observation
@@ -154,6 +157,9 @@ class CompactSession(PlannerSession):
                     result.handback = call.message
                     break
                 status = await self._dispatch_compact(decision, call, result, started, key)
+                if self.halted:
+                    result.outcome = "stopped"
+                    break
                 if status == "done":
                     result.outcome = "done"
                     break
@@ -190,10 +196,21 @@ class CompactSession(PlannerSession):
             await self._auto_call("snapshot", {}, result, started, reason="re-observe after correction")
 
     async def _decide(self, schema: dict[str, Any], result: SessionResult, state_text: str) -> str | None:
+        if self.halted or self._gate_stops("before_model", result.turns):
+            self.halted = True
+            result.outcome = "stopped"
+            return None
+        kwargs: dict[str, Any] = {"thinking": self.limits.thinking, "response_format": response_format(schema)}
+        if self.cancel is not None:
+            kwargs["cancel"] = self.cancel
         try:
-            turn = await asyncio.to_thread(self.provider.chat, self.messages, [], thinking=self.limits.thinking,
-                                           response_format=response_format(schema))
+            turn = await asyncio.to_thread(self.provider.chat, self.messages, [], **kwargs)
         except ProviderError as exc:
+            if self.cancel is not None and self.cancel.is_set():
+                self.halted = True
+                result.outcome = "stopped"
+                self.trace.write("generation_cancelled", turn=result.turns, error=str(exc))
+                return None
             result.outcome = "model_error"
             result.error = str(exc)
             self.trace.write("model_error", error=str(exc))
@@ -221,6 +238,10 @@ class CompactSession(PlannerSession):
         return receipt
 
     async def _send(self, tool: str, args: dict[str, Any], result: SessionResult, started: float, auto: str = "") -> Receipt | None:
+        if self.halted or self._gate_stops("before_dispatch", result.turns):
+            self.halted = True
+            self.trace.write("not_dispatched", turn=result.turns, name=tool, args=args, auto=auto or None)
+            return None
         if result.first_dispatch_ms is None and not auto:
             result.first_dispatch_ms = round((time.monotonic() - started) * 1000, 1)
         try:

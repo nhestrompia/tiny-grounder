@@ -20,12 +20,14 @@ import tempfile
 import threading
 import time
 import shlex
+import subprocess
 from typing import Any
 
 from demo.cli_bench import Agent, FOREIGN_NOTE, claude_command, foreign, new_launch_id, parse_agent, parse_claude, read_server_log, run_agent, server_ready_at, slug
 from demo.macapps.model import TASKS_FILE, interleave, load_tasks, selectable_tasks
 from demo.macapps.tools import DEFAULT_ARMS, install_table, tool_spec
 from demo.macapps.vm import VMConfig, deploy, gui_session_ready, keep_awake, remote_helper_command, remote_json, run_vm, VMSSH
+from demo.macapps.model import INVOICE_FILE
 from tools import planner_agent
 
 REPO = Path(__file__).resolve().parents[2]
@@ -123,6 +125,10 @@ def invalid_record(agent: Agent, arm: str, task: Any, repeat: int, reason: str, 
 
 
 def resolve_agent(spec: str) -> Agent:
+    if spec.startswith("scripted:"):
+        if not spec.split(":", 1)[1]:
+            raise ValueError("scripted agents look like scripted:<policy>")
+        return Agent("scripted", spec.split(":", 1)[1])
     if planner_agent.is_planner(spec):
         if not planner_agent.config_path(spec).exists():
             raise ValueError(f"planner config not found: {planner_agent.config_path(spec)}")
@@ -299,6 +305,250 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
     return record
 
 
+# --- multi-turn sessions -------------------------------------------------------------------------------------
+
+SESSION_TURN_CALLS = 70
+# The scripted reader opens every PDF of a 20-25 file folder and pages through the list: far more calls than a model.
+SCRIPTED_TURN_CALLS = 400
+PORTAL_URL_PREFIX = "http://127.0.0.1:8765/"
+
+
+def load_sessions(task_file: Path) -> list[dict[str, Any]]:
+    """Sessions in a task file: ``sessions``, ``browser_sessions`` and single tasks that carry ``session_hooks``."""
+    data = json.loads(task_file.read_text(encoding="utf-8"))
+    out = [dict(s) for s in data.get("sessions", [])] + [dict(s) for s in data.get("browser_sessions", [])]
+    for task in data.get("tasks", []):
+        if task.get("session_hooks"):
+            out.append({"id": task["id"], "variant": task.get("variant", "unique"), "seed": task.get("seed", 4127),
+                        "app": task.get("app", "Finder"), "location": task.get("location", ""), "single_task": True,
+                        "turns": [{"say": task["goal"], "expect": task.get("expect", ""), "target": task.get("target", ""),
+                                   "hooks": list(task["session_hooks"])}]})
+    ids = [s["id"] for s in out]
+    if len(ids) != len(set(ids)):
+        raise ValueError("duplicate session ids")
+    for session in out:
+        if not session.get("turns"):
+            raise ValueError(f"{session['id']}: a session needs turns")
+        for turn in session["turns"]:
+            for hook in turn.get("hooks", []):
+                if hook.get("when") not in ("after_tool_calls", "after_act", "during_generation"):
+                    raise ValueError(f"{session['id']}: unknown hook time {hook.get('when')!r}")
+                if hook.get("action") not in ("say", "stop", "activate_app"):
+                    raise ValueError(f"{session['id']}: unknown hook action {hook.get('action')!r}")
+    return out
+
+
+def foreign_bench_processes(own: set[int] | None = None) -> list[str]:
+    """Other benchmark processes on this host that may drive the shared VM (``demo.macapps.bench``, replays)."""
+    try:
+        listing = subprocess.run(["ps", "-ax", "-o", "pid=,ppid=,command="], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    parents: dict[int, int] = {}
+    rows = []
+    for line in listing.splitlines():
+        head = line.strip().split(None, 2)
+        if len(head) == 3 and head[0].isdigit() and head[1].isdigit():
+            parents[int(head[0])] = int(head[1])
+            rows.append(f"{head[0]} {head[2]}")
+    if own is None:  # this process and its ancestors (the uv/shell wrappers that launched it)
+        own, pid = set(), os.getpid()
+        while pid > 1 and pid not in own:
+            own.add(pid)
+            pid = parents.get(pid, 1)
+    listing = "\n".join(rows)
+    found = []
+    for line in listing.splitlines():
+        head = line.strip().split(None, 1)
+        if len(head) != 2 or not head[0].isdigit() or int(head[0]) in own:
+            continue
+        if re.search(r"-m demo\.macapps\.bench\b|demo\.invoice\.replay --vm|speech/bench\.py\b.*apple|gate_mac\.sh", head[1]) \
+                and "grep" not in head[1]:
+            found.append(line.strip()[:160])
+    return found
+
+
+class OverlapWatch:
+    """Samples for other bench processes during a run; a run that overlapped one is discarded."""
+
+    def __init__(self, interval: float = 5.0) -> None:
+        self.seen: list[str] = []
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self.interval = interval
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval):
+            for line in foreign_bench_processes():
+                if line not in self.seen:
+                    self.seen.append(line)
+
+    def __enter__(self) -> "OverlapWatch":
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self._stop.set()
+        self._thread.join(timeout=10)
+
+
+def session_proxy_command(session: dict[str, Any], server_log: Path, vm: VMConfig,
+                          turn_calls: int = SESSION_TURN_CALLS) -> list[str]:
+    web = bool(session.get("web"))
+    launch = list(tool_spec("tiny-grounder").launch)
+    if web:
+        launch[2] = launch[2].replace(" --desktop-only", "")
+    max_calls = turn_calls * len(session["turns"])
+    argv = ["-m", "demo.macapps.proxy", "--log", str(server_log), "--task-id", session["id"],
+            "--goal", " / ".join(t["say"] for t in session["turns"]), "--arm", "tiny-grounder",
+            "--max-calls", str(max_calls), "--multi-turn"]
+    if web:
+        argv += ["--allow-url", PORTAL_URL_PREFIX]
+    spec = tool_spec("tiny-grounder")
+    for pattern in spec.forbidden_patterns:
+        argv += ["--forbid", pattern]
+    return argv + ["--", str(VMSSH), "exec", *launch]
+
+
+def session_spec_for_runner(session: dict[str, Any]) -> dict[str, Any]:
+    """What the planner may see: utterances and hooks, never expectations or targets."""
+    return {"id": session["id"], "location": session.get("location", ""), "platform": session.get("platform", "desktop"),
+            "turns": [{"say": t["say"], "hooks": t.get("hooks", [])} for t in session["turns"]]}
+
+
+def converse_command(agent: Agent, spec_path: Path, server_argv: list[str], trace: Path, result_json: Path,
+                     turn_timeout: int) -> list[str]:
+    hooks = [sys.executable, "-m", "demo.macapps.session_hooks"]
+    cmd = [*planner_agent.planner_executable(), "converse", "--session", str(spec_path),
+           "--server-command", shlex.join(server_argv), "--turn-check-command", shlex.join([*hooks, "check"]),
+           "--hook-command", shlex.join(hooks), "--trace", str(trace), "--result-json", str(result_json),
+           "--max-turns", "40", "--max-wall-seconds", str(max(30, turn_timeout - 15))]
+    if agent.kind == "scripted":  # the scripted reader opens every PDF (about five calls each)
+        cmd[cmd.index("--max-turns") + 1] = str(SCRIPTED_TURN_CALLS)
+        # a full Finder listing is about 13k characters; the policy needs every row of it
+        return cmd + ["--agent", f"scripted:{agent.model}", "--result-chars", "40000"]
+    if agent.kind == "planner":
+        extra = ["--base-url", os.environ["PLANNER_BASE_URL"]] if os.environ.get("PLANNER_BASE_URL") else []
+        return cmd + ["--config", str(planner_agent.config_path(PREFIX_PLANNER + agent.model)), *extra]
+    raise ValueError("sessions need a planner:<config> or scripted:<policy> agent")
+
+
+PREFIX_PLANNER = "planner:"
+
+
+def execute_session(agent: Agent, session: dict[str, Any], repeat: int, out: Path, vm: VMConfig,
+                    turn_timeout: int = 300) -> dict[str, Any]:
+    rid = f"{slug(agent.name)}__session__{session['id']}__{repeat}"
+    logs = out / LOGS_DIR
+    logs.mkdir(parents=True, exist_ok=True)
+    if run_record_path(out, rid).exists():
+        existing = json.loads(run_record_path(out, rid).read_text(encoding="utf-8"))
+        if existing.get("valid", True):
+            return existing
+        run_record_path(out, rid).unlink()
+    base = {"run_id": rid, "agent": agent.name, "agent_kind": agent.kind, "model": agent.model, "arm": "tiny-grounder",
+            "task_id": session["id"], "session": True, "repeat": repeat, "split": "demo", "held_out": False}
+    busy = foreign_bench_processes()
+    if busy:
+        record = {**base, "valid": False, "success": False, "invalid_reason": "another bench is using the VM: " + busy[0]}
+        run_record_path(out, rid).write_text(json.dumps(record, indent=1), encoding="utf-8")
+        return record
+    if not gui_session_ready(vm):
+        raise RuntimeError("the benchmark VM user has no active GUI session")
+    total_timeout = turn_timeout * len(session["turns"]) + 60
+    keep_awake(vm, total_timeout + 90)
+    prepared = remote_json(vm, ["sh", "-c", 'cd "$HOME/bench-macapps" && "$HOME/tg/.venv/bin/python" remote.py '
+                                f"prepare-session {shlex.quote(session['id'])}"], timeout=120)
+    if not prepared.get("ok"):
+        record = {**base, "valid": False, "success": False, "invalid_reason": "reset/setup failed: " + str(prepared.get("message"))}
+        run_record_path(out, rid).write_text(json.dumps(record, indent=1), encoding="utf-8")
+        return record
+    launch_id = new_launch_id(rid)
+    server_log = (logs / f"{launch_id}.server.jsonl").resolve()
+    spec_path = (logs / f"{launch_id}.session.json").resolve()
+    spec_path.write_text(json.dumps(session_spec_for_runner(session), indent=1), encoding="utf-8")
+    trace = (logs / f"{launch_id}.planner.jsonl").resolve()
+    result_json = (logs / f"{launch_id}.planner-result.jsonl").resolve()
+    argv = session_proxy_command(session, server_log, vm,
+                                 SCRIPTED_TURN_CALLS if agent.kind == "scripted" else SESSION_TURN_CALLS)
+    server_env = mcp_config(argv, vm)["mcpServers"]["ui"]["env"]
+    cmd = converse_command(agent, spec_path, [sys.executable, *argv], trace, result_json, turn_timeout)
+    env = {**os.environ, "PYTHONPATH": str(REPO), **server_env}
+    started = time.perf_counter()
+    with tempfile.TemporaryDirectory(prefix="macapps-session-") as tmp, OverlapWatch() as watch:
+        stdout, stderr, code, timed_out = run_agent(cmd, Path(tmp), total_timeout, env, server_log)
+    wall = round(time.perf_counter() - started, 1)
+    (logs / f"{launch_id}.agent.stderr").write_text(stderr, encoding="utf-8")
+    result = planner_agent.read_result(result_json) or {}
+    summary, calls = read_server_log(server_log)
+    turns = []
+    for index, spec_turn in enumerate(session["turns"]):
+        got = (result.get("turns") or [])[index] if index < len(result.get("turns") or []) else None
+        report = (got or {}).get("report") or {}
+        check = (got or {}).get("check") or {}
+        turns.append({"index": index, "say": spec_turn["say"], "expect": spec_turn.get("expect"),
+                      "target": spec_turn.get("target"), "ran": got is not None, "passed": bool(check.get("passed")),
+                      "checker_message": check.get("message", "not run"), "reasons": (check.get("details") or {}).get("reasons", []),
+                      "outcome": report.get("outcome"), "reply": report.get("reply"), "answer": report.get("answer"),
+                      "calls": sum(a.get("calls", 0) for a in report.get("attempts", [])),
+                      "attempts": len(report.get("attempts", [])), "corrections": report.get("corrections", []),
+                      "delivered": len(report.get("delivered", [])), "cancelled": report.get("cancelled", {}),
+                      "stop": report.get("stop", {}), "stop_ack": (got or {}).get("stop_ack", {}),
+                      "focus_reobserves": report.get("focus_reobserves", 0), "blocked": len(report.get("blocked", [])),
+                      "hooks": (got or {}).get("hooks", []), "timing": report.get("timing", {})})
+    success = bool(turns) and all(t["passed"] for t in turns) and not timed_out
+    record = {**base, "launch_id": launch_id, "valid": not watch.seen, "success": success and not watch.seen,
+              "turns": turns, "turns_passed": sum(t["passed"] for t in turns), "turn_count": len(turns),
+              "wall_seconds": wall, "timed_out": timed_out, "returncode": code,
+              "tool_calls": (summary or {}).get("calls", len(calls)), "tool_errors": (summary or {}).get("errors", 0),
+              "policy_violations": list((summary or {}).get("policy_violations") or []),
+              "server_log": server_log.name, "trace": trace.name,
+              "planner_peak_rss_mb": result.get("peak_rss_mb"), "mcp_ready_ms": result.get("mcp_ready_ms"),
+              "agent_error": "" if result else f"no result; stderr: {stderr.strip()[-300:]}"}
+    if watch.seen:
+        record["invalid_reason"] = "overlapped another bench run: " + watch.seen[0]
+    run_record_path(out, rid).write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
+    write_results_jsonl(out)
+    return record
+
+
+def run_sessions(args: argparse.Namespace, task_file: Path) -> int:
+    agent = resolve_agent(args.agent)
+    if agent.kind not in ("planner", "scripted"):
+        raise ValueError("--sessions runs the planner's session runner: use --agent planner:<config> or scripted:<policy>")
+    sessions = load_sessions(task_file)
+    if args.sessions:
+        by_id = {s["id"]: s for s in sessions}
+        missing = [sid for sid in args.sessions if sid not in by_id]
+        if missing:
+            raise ValueError(f"unknown session(s): {', '.join(missing)}")
+        sessions = [by_id[sid] for sid in args.sessions]
+    vm = VMConfig.from_env_or_args(args.vm_host, args.vm_key, args.vm_known_hosts, args.vm_user)
+    out = Path(args.out)
+    (out / LOGS_DIR).mkdir(parents=True, exist_ok=True)
+    busy = foreign_bench_processes()
+    if busy:
+        print("another bench is using the VM; not starting:\n  " + "\n  ".join(busy))
+        return 3
+    if not args.no_deploy:
+        deploy(vm, sync_tiny_source=True)
+    failures = 0
+    for repeat in range(args.repeats):
+        for index, session in enumerate(sessions, 1):
+            record = execute_session(agent, session, repeat, out, vm, args.timeout or 300)
+            state = "PASS" if record.get("success") else ("INVALID" if not record.get("valid", True) else "FAIL")
+            failures += state != "PASS"
+            print(f"[{index}/{len(sessions)}] {state} session/{session['id']}#{repeat} "
+                  f"turns={record.get('turns_passed', 0)}/{record.get('turn_count', len(session['turns']))} "
+                  f"wall={record.get('wall_seconds', 0)}s calls={record.get('tool_calls', 0)} "
+                  + " | ".join(f"t{t['index']}:{'ok' if t['passed'] else t['checker_message']}" for t in record.get("turns", []))
+                  + (f" {record.get('invalid_reason')}" if record.get("invalid_reason") else ""))
+    write_results_jsonl(out)
+    cleaned = remote_json(vm, remote_helper_command("cleanup"), timeout=120)
+    print(f"VM cleanup: {cleaned.get('message', 'no response')}")
+    return 1 if failures else 0
+
+
 def select_tasks(all_tasks: list[Any], requested: list[str] | None, include_unavailable: bool) -> list[Any]:
     tasks = selectable_tasks(all_tasks, include_unavailable)
     if not requested:
@@ -319,7 +569,8 @@ def select_tasks(all_tasks: list[Any], requested: list[str] | None, include_unav
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", required=True)
-    parser.add_argument("--agent", default="claude:claude-haiku-5-5", help="claude:<model> or planner:<config> (planner/configs/<config>.toml)")
+    parser.add_argument("--agent", default="claude:claude-haiku-5-5",
+                        help="claude:<model>, planner:<config> (planner/configs/<config>.toml), or scripted:<policy> (sessions only)")
     parser.add_argument("--sample-vm-rss", action="store_true", help="sample the VM-side tiny-grounder RSS over SSH during each attempt")
     parser.add_argument("--tools", nargs="+", choices=DEFAULT_ARMS, default=["tiny-grounder"])
     parser.add_argument("--tasks", nargs="+")
@@ -336,10 +587,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--vm-known-hosts", default="")
     parser.add_argument("--vm-user", default="")
     parser.add_argument("--print-install-plan", action="store_true")
+    parser.add_argument("--sessions", nargs="*", default=None,
+                        help="run multi-turn sessions (all, or these ids) from the task file (default invoice_demo.json) "
+                             "through the planner's session runner; needs --agent planner:<config> or scripted:<policy>")
     args = parser.parse_args(argv)
     if args.print_install_plan:
         print(install_table())
         return 0
+    if args.sessions is not None:
+        return run_sessions(args, Path(args.task_file).resolve() if args.task_file else INVOICE_FILE)
 
     task_file = Path(args.task_file).resolve() if args.task_file else TASKS_FILE
     all_tasks = load_tasks(task_file)

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,6 +19,15 @@ from typing import Any
 import httpx
 
 from .base import ProviderError, ProviderTurn, StepUsage, ToolCall
+
+
+class GenerationCancelled(ProviderError):
+    """The caller's cancel event fired while the request was in flight; the connection was closed."""
+
+    def __init__(self, waited_ms: float, abort_ms: float) -> None:
+        super().__init__(f"generation cancelled after {waited_ms:.0f} ms (connection closed in {abort_ms:.1f} ms)")
+        self.waited_ms = waited_ms
+        self.abort_ms = abort_ms
 
 
 @dataclass
@@ -65,13 +75,16 @@ class LlamaCppProvider:
         return body
 
     def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], *, thinking: bool = False,
-             response_format: dict[str, Any] | None = None) -> ProviderTurn:
+             cancel: threading.Event | None = None, response_format: dict[str, Any] | None = None) -> ProviderTurn:
         started = time.perf_counter()
-        try:
-            response = self.client.post(f"{self.base_url}/v1/chat/completions",
-                                        json=self.payload(messages, tools, thinking, response_format))
-        except httpx.HTTPError as exc:
-            raise ProviderError(f"llama-server request failed: {type(exc).__name__}: {exc}") from exc
+        body = self.payload(messages, tools, thinking, response_format)
+        if cancel is None:
+            try:
+                response = self.client.post(f"{self.base_url}/v1/chat/completions", json=body)
+            except httpx.HTTPError as exc:
+                raise ProviderError(f"llama-server request failed: {type(exc).__name__}: {exc}") from exc
+        else:
+            response = self._cancellable_post(body, cancel, started)
         wall_ms = (time.perf_counter() - started) * 1000
         if response.status_code != 200:
             raise ProviderError(f"llama-server HTTP {response.status_code}: {response.text[:600]}")
@@ -80,6 +93,43 @@ class LlamaCppProvider:
         except json.JSONDecodeError as exc:
             raise ProviderError("llama-server returned non-JSON") from exc
         return parse_response(data, wall_ms)
+
+    def _cancellable_post(self, body: dict[str, Any], cancel: threading.Event, started: float) -> httpx.Response:
+        """POST on a private connection that is closed the moment ``cancel`` fires.
+
+        llama-server stops a task whose client has disconnected, so closing the socket is the cancel; the caller
+        gets ``GenerationCancelled`` immediately instead of waiting for the generation to finish.
+        """
+        if cancel.is_set():
+            raise GenerationCancelled(0.0, 0.0)
+        client = httpx.Client(timeout=self.timeout)
+        box: dict[str, Any] = {}
+        finished = threading.Event()
+
+        def run() -> None:
+            try:
+                box["response"] = client.post(f"{self.base_url}/v1/chat/completions", json=body)
+            except BaseException as exc:  # reported to the caller below (or dropped after a cancel)
+                box["error"] = exc
+            finally:
+                finished.set()
+
+        worker = threading.Thread(target=run, name="llama-request", daemon=True)
+        worker.start()
+        while not finished.wait(0.005):
+            if cancel.is_set():
+                waited = (time.perf_counter() - started) * 1000
+                t0 = time.perf_counter()
+                client.close()  # closes the in-flight socket; llama-server then drops the task
+                self.last_cancel = {"waited_ms": round(waited, 1), "abort_ms": round((time.perf_counter() - t0) * 1000, 2)}
+                raise GenerationCancelled(waited, (time.perf_counter() - t0) * 1000)
+        client.close()
+        if "error" in box:
+            exc = box["error"]
+            if cancel.is_set():
+                raise GenerationCancelled((time.perf_counter() - started) * 1000, 0.0) from exc
+            raise ProviderError(f"llama-server request failed: {type(exc).__name__}: {exc}") from exc
+        return box["response"]
 
     def describe(self) -> dict[str, Any]:
         info: dict[str, Any] = {"provider": "llamacpp", "base_url": self.base_url}

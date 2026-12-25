@@ -231,3 +231,54 @@ def test_compact_prompt_mentions_every_op():
     for op in ("act", "query", "inspect", "ask", "finish", "stop"):
         assert f"- {op}:" in text
     assert "Finish with done." in text
+
+
+class StopGate:
+    """A conversation's gate: should_stop() turns true after ``after`` checks."""
+
+    def __init__(self, after):
+        self.after, self.checks = after, 0
+
+    def should_stop(self):
+        self.checks += 1
+        return self.checks > self.after
+
+
+async def test_gate_stops_the_compact_arm_before_dispatch(fake_server_cmd, tmp_path):
+    # checks: initial snapshot dispatch (1), first model turn (2), then the act's dispatch (3) is refused
+    turns = [decision("act", "e1", "click"), decision("finish", answer=None, evidence=["e1"])]
+    result, provider, dispatched, events = await run_compact(fake_server_cmd, turns, tmp_path, gate=StopGate(2))
+    assert result.outcome == "stopped" and not result.done_called
+    assert dispatched == [("snapshot", {})]  # the act was never sent
+    assert [e for e in events if e["type"] == "not_dispatched"][0]["name"] == "act"
+    assert len(provider.prompts) == 1  # and no further model turn
+
+
+async def test_gate_stops_the_compact_arm_before_the_next_model_turn(fake_server_cmd, tmp_path):
+    result, provider, dispatched, _ = await run_compact(fake_server_cmd, [decision("act", "e1", "click")], tmp_path,
+                                                         gate=StopGate(1))
+    assert result.outcome == "stopped" and provider.prompts == [] and dispatched == [("snapshot", {})]
+
+
+async def test_cancel_aborts_the_compact_generation(fake_server_cmd, tmp_path):
+    import threading
+    import time as _time
+
+    from grounder_planner.providers.base import ProviderError
+
+    class Slow(FakeProvider):
+        def chat(self, messages, tools, *, thinking=False, response_format=None, cancel=None):
+            while not cancel.is_set():
+                _time.sleep(0.005)
+            raise ProviderError("cancelled")
+
+    cancel = threading.Event()
+    async with RecordingClient(fake_server_cmd) as client:
+        client.dispatched = []
+        session = CompactSession(client, Slow([]), "Task: press Next.", "web", Limits(max_turns=5),
+                                 Trace(tmp_path / "t.jsonl"), cancel=cancel)
+        threading.Timer(0.1, cancel.set).start()
+        started = _time.perf_counter()
+        result = await session.run()
+    assert result.outcome == "stopped" and _time.perf_counter() - started < 2
+    assert client.dispatched == [("snapshot", {})]
