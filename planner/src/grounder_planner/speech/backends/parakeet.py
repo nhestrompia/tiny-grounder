@@ -9,6 +9,12 @@ Runtime choice, measured on the M5 host (see docs/planner-speech-report.md):
   beside the session. Rejected for the 4 GB budget.
 * parakeet-mlx: Mac only and bf16 weights (about 1.2 GB); not 8-bit and not portable to Windows.
 
+Contextual biasing: not supported. onnx-asr 0.13 decodes TDT greedily (argmax per frame) and has no
+hotword, boosting or beam-search option, so ``context`` is ignored here. Two ways to add it later:
+sherpa-onnx's modified beam search with a hotwords file (rejected above for memory), or a token-trie
+boost inside the greedy loop. Until then, file and app names are repaired after recognition by
+``resolve.resolve_entities``.
+
 CPU-only keeps the GPU free for the llama.cpp planner, and the same artifact runs on Windows.
 Weights: Hugging Face ``istupakov/parakeet-tdt-0.6b-v2-onnx`` (``encoder-model.int8.onnx``,
 ``decoder_joint-model.int8.onnx``, about 0.66 GB). ``PARAKEET_MODEL_DIR`` points at a local copy instead.

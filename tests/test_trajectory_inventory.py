@@ -39,3 +39,23 @@ def test_inventory_dedupes_and_excludes_held_out(tmp_path):
     assert by_id["waa-notepad"]["platform"] == "windows" and by_id["mac-2"]["platform"] == "mac"
     assert manifest["usable"]["runs"] == 1
     assert manifest["usable"]["distinct_tasks_by_platform"] == {"web": 1}
+
+
+def test_inventory_records_dropped_rows_answers_and_commit_stamps(tmp_path):
+    root = tmp_path / "wt"
+    suite = root / "runs/macab-0f91155"
+    write_run(suite, "a", '{"type":"system"}\n', task_id="mac-1", arm="tiny-grounder", success=True,
+              answer={"answered": "B. Kim"}, split="dev")
+    write_run(suite, "b", '{"type":"system"}\n', task_id="mac-1", arm="tiny-grounder", success=True)  # duplicate
+    with (suite / "results.jsonl").open("a") as fh:  # a record whose transcript is missing
+        fh.write(json.dumps({"run_id": "c", "task_id": "mac-2", "arm": "tiny-grounder", "success": True}) + "\n")
+
+    dropped: list = []
+    rows, manifest = inventory([root], dropped)
+
+    assert manifest["inventory_version"] == 2
+    assert len(rows) == 1 and rows[0]["answer"] == '{"answered": "B. Kim"}'
+    assert rows[0]["tool_commit"] == "0f91155" and rows[0]["record_split"] == "dev"
+    reasons = sorted((d["task_id"], d["reason"]) for d in dropped)
+    assert reasons == [("mac-1", "duplicate_transcript"), ("mac-2", "no_transcript")]
+    assert next(d for d in dropped if d["reason"] == "duplicate_transcript")["duplicate_of"] == rows[0]["sha256"]

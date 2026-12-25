@@ -1,8 +1,15 @@
 // speechcli: on-device Apple speech recognition from audio files, streamed as JSON lines.
 //
 //   speechcli status [--locale en-US]
-//   speechcli transcribe [--module auto|speech|dictation|sf] [--realtime] [--chunk-ms 100] [--locale en-US] FILE...
-//   speechcli stream [--module auto|speech|dictation] [--locale en-US] [--raw [--id NAME]]
+//   speechcli transcribe [--module auto|speech|dictation|sf] [--realtime] [--chunk-ms 100] [--locale en-US]
+//                        [--context STRING]... [--context-map FILE.json] [--retention MODE] FILE...
+//   speechcli stream [--module auto|speech|dictation] [--locale en-US] [--raw [--id NAME]] [--context STRING]...
+//                    [--prepare after-final|at-begin] [--retention MODE]
+//
+// Contextual strings (file names, app names) bias recognition toward those words. `--context` applies
+// to every file; `--context-map` is a JSON object {"FILE": ["string", ...]} for per-file strings. In
+// `stream`, a "C" frame sets the strings for the next utterance (see Stream.swift). MODE is
+// default|whileInUse|lingering|processLifetime (SpeechAnalyzer.Options.modelRetention).
 //
 // `stream` reads live audio from stdin (see Stream.swift for the framing) and emits the same events
 // as they happen, so a caller sees partials while the user is still speaking.
@@ -52,6 +59,10 @@ struct Options {
     var files: [String] = []
     var raw = false
     var id = "utt"
+    var context: [String] = []
+    var contextMap: [String: [String]] = [:]
+    var prepare = "after-final"
+    var retention = "default"
 }
 
 func parseArgs() -> Options {
@@ -71,6 +82,14 @@ func parseArgs() -> Options {
         case "--locale": i += 1; opts.locale = args[i]
         case "--raw": opts.raw = true
         case "--id": i += 1; opts.id = args[i]
+        case "--context": i += 1; opts.context.append(args[i])
+        case "--context-map":
+            i += 1
+            if let d = FileManager.default.contents(atPath: args[i]),
+               let m = try? JSONSerialization.jsonObject(with: d) as? [String: [String]] { opts.contextMap = m }
+            else { FileHandle.standardError.write("cannot read --context-map \(args[i])\n".data(using: .utf8)!); exit(2) }
+        case "--prepare": i += 1; opts.prepare = args[i]
+        case "--retention": i += 1; opts.retention = args[i]
         default: opts.files.append(a)
         }
         i += 1
@@ -142,6 +161,34 @@ func feed(_ buf: AVAudioPCMBuffer, chunkMs: Int, realtime: Bool, start: Double,
 
 func plain(_ s: AttributedString) -> String { String(s.characters) }
 
+/// Current resident memory of this process (not the peak).
+func currentRSS() -> Int {
+    var info = mach_task_basic_info()
+    var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<natural_t>.size)
+    let kr = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count) }
+    }
+    return kr == KERN_SUCCESS ? Int(info.resident_size) : -1
+}
+
+func analyzerOptions(_ retention: String) -> SpeechAnalyzer.Options? {
+    switch retention {
+    case "whileInUse": return SpeechAnalyzer.Options(priority: .userInitiated, modelRetention: .whileInUse)
+    case "lingering": return SpeechAnalyzer.Options(priority: .userInitiated, modelRetention: .lingering)
+    case "processLifetime": return SpeechAnalyzer.Options(priority: .userInitiated, modelRetention: .processLifetime)
+    default: return nil
+    }
+}
+
+/// Contextual strings for one utterance: names the user is likely to say (files in view, running apps).
+func applyContext(_ strings: [String], to analyzer: SpeechAnalyzer) async throws {
+    let clean = strings.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+    if clean.isEmpty { return }
+    let ctx = AnalysisContext()
+    ctx.contextualStrings[.general] = clean
+    try await analyzer.setContext(ctx)
+}
+
 func runAnalyzer(file: String, module: String, opts: Options) async throws {
     let requested = Locale(identifier: opts.locale)
     let transcriberModule: any SpeechModule
@@ -186,11 +233,13 @@ func runAnalyzer(file: String, module: String, opts: Options) async throws {
     }
     let audio = try loadAudio(file, to: format)
     let audioS = Double(audio.frameLength) / format.sampleRate
-    let analyzer = SpeechAnalyzer(modules: [transcriberModule])
+    let analyzer = SpeechAnalyzer(modules: [transcriberModule], options: analyzerOptions(opts.retention))
+    let context = opts.context + (opts.contextMap[file] ?? [])
+    try await applyContext(context, to: analyzer)
     try await analyzer.prepareToAnalyze(in: format)
     let (stream, cont) = AsyncStream<AnalyzerInput>.makeStream()
     try await analyzer.start(inputSequence: stream)
-    emit(["event": "start", "file": file, "module": module, "audio_s": audioS])
+    emit(["event": "start", "file": file, "module": module, "audio_s": audioS, "context_n": context.count])
     t0 = now()
     let endAudio = await feed(audio, chunkMs: opts.chunkMs, realtime: opts.realtime, start: t0) { cont.yield(AnalyzerInput(buffer: $0)) }
     emit(["event": "end_audio", "file": file, "t": endAudio - t0])
@@ -212,6 +261,7 @@ func runSF(file: String, opts: Options) async throws {
     let request = SFSpeechAudioBufferRecognitionRequest()
     request.requiresOnDeviceRecognition = true
     request.shouldReportPartialResults = true
+    request.contextualStrings = opts.context + (opts.contextMap[file] ?? [])
     let file0 = try AVAudioFile(forReading: URL(fileURLWithPath: file))
     let audio = try loadAudio(file, to: file0.processingFormat)
     let audioS = Double(audio.frameLength) / audio.format.sampleRate

@@ -80,10 +80,17 @@ class SpeechInput(ABC):
     Live use: ``ptt_start()``, ``push_audio()`` repeatedly, ``ptt_end()``; events go to ``on_event``.
     Tests and benchmarks: ``transcribe_file()`` feeds a WAV file, optionally at real-time speed, so
     latencies match what a speaker would see.
+
+    ``context`` is an optional list of names the user is likely to say in this utterance (visible file
+    names, running app names; see ``context.ContextProvider``). Backends that can bias recognition use
+    it (``supports_context``); the others ignore it.
     """
 
     name: str = "speech"
     sample_rate: int = 16000
+    # Whether the recognizer itself is biased by ``context``. When False the strings are accepted and
+    # ignored; post-recognition matching (``resolve.resolve_entities``) still applies.
+    supports_context: bool = False
 
     def load(self) -> None:
         """Load models or start helpers. Idempotent; the first call is the cold start."""
@@ -91,7 +98,7 @@ class SpeechInput(ABC):
     def close(self) -> None:
         """Release models and helper processes."""
 
-    def ptt_start(self, on_event: EventCallback | None = None) -> None:
+    def ptt_start(self, on_event: EventCallback | None = None, *, context: list[str] | None = None) -> None:
         raise NotImplementedError(f"{self.name} does not support live push-to-talk")
 
     def push_audio(self, samples: Iterable[float]) -> None:
@@ -101,7 +108,8 @@ class SpeechInput(ABC):
         raise NotImplementedError(f"{self.name} does not support live push-to-talk")
 
     @abstractmethod
-    def transcribe_file(self, path: Path, *, realtime: bool = True, on_event: EventCallback | None = None) -> Utterance:
+    def transcribe_file(self, path: Path, *, realtime: bool = True, on_event: EventCallback | None = None,
+                        context: list[str] | None = None) -> Utterance:
         ...
 
     def transcribe_files(self, paths: list[Path], *, realtime: bool = True) -> list[Utterance]:
@@ -140,6 +148,8 @@ _STOP_FILLER = {
     "um", "everything", "right", "all", "the", "this", "actually", "sorry", "go", "dont", "don't",
 }
 _STOP_HEADS = {"stop", "cancel", "halt", "abort"}
+# Words that cannot end a stop request: a partial ending in one is still growing into something else.
+_DANGLING = {"the"}
 # Short phrases that mean stop even inside a longer partial ("open mail, no wait, stop").
 _STOP_PHRASES = [
     ("wait", "stop"), ("stop", "stop"), ("stop", "that"), ("stop", "it"), ("stop", "now"),
@@ -157,10 +167,13 @@ def is_stop_intent(text: str) -> bool:
 
     Conservative on purpose: "find the cancelled invoice" or "the bus stop photo" are not stops.
     A stop is either an utterance made only of stop words and filler, or one of a few stop phrases.
+    A partial that ends in "the" is unfinished ("Stop the" -> "Stop the timer") and is not a stop.
     """
     toks = _tokens(text)
     if not toks:
         return False
+    if toks[-1] in _DANGLING:
+        return False  # "Stop the" is the start of "Stop the timer at 10 minutes", not a stop
     if any(t in _STOP_HEADS for t in toks) and all(t in _STOP_HEADS or t in _STOP_FILLER for t in toks):
         return True
     for phrase in _STOP_PHRASES:
@@ -185,6 +198,8 @@ class StopEvent:
     cancel_done_t: float | None = None  # when every cancel listener had returned
     ack_t: float | None = None  # when the acknowledgement callback started
     ack_done_t: float | None = None  # when it returned
+    held_s: float = 0.0  # how long a spoken stop was held back waiting for the next partial (0 = immediate)
+    fired_by: str = ""  # speech stops: "partial", "repeat", "final", "release" or "timeout"
 
     @property
     def ack_latency_s(self) -> float | None:
@@ -203,6 +218,87 @@ class StopEvent:
 class ListenerError:
     callback: str
     error: BaseException
+
+
+class StopHold:
+    """Decides when a spoken stop fires, given the hold time. Pure logic, no threads or clocks.
+
+    With ``hold_s == 0`` a stop fires on the first partial that reads as a stop (the default).
+    With ``hold_s > 0`` the first stop partial is held for up to ``hold_s``. It then fires:
+
+    * at once if the next partial still reads as a stop ("Stop." -> "Stop, stop"), or on a final;
+    * at once when push-to-talk is released (or speech ends) while it is held;
+    * when the hold runs out with no new partial.
+
+    A next partial that no longer reads as a stop ("Stop." -> "Stop the timer") drops it. This is what
+    catches "Stop the timer at 10 minutes", whose first partial is just "Stop.".
+    Times are the caller's; ``first_t`` is when the stop intent was first recognised.
+    """
+
+    def __init__(self, hold_s: float = 0.0, *, bare_only: bool = False) -> None:
+        self.hold_s = hold_s
+        self.bare_only = bare_only  # hold only a lone "Stop."/"Cancel"; "wait, stop" fires at once
+        self.first_t: float | None = None
+        self.text = ""
+
+    @property
+    def pending(self) -> bool:
+        return self.first_t is not None
+
+    @property
+    def deadline(self) -> float | None:
+        return None if self.first_t is None else self.first_t + self.hold_s
+
+    def reset(self) -> None:
+        self.first_t, self.text = None, ""
+
+    def on_text(self, text: str, t: float, *, final: bool = False) -> str:
+        """Returns "" (nothing to do), "fire" or "hold". "fire" leaves ``first_t`` set for the event."""
+        stop = is_stop_intent(text)
+        if not stop:
+            self.reset()  # it grew into a command
+            return ""
+        if self.first_t is None:
+            self.first_t, self.text = t, text
+            if self.hold_s <= 0 or final or (self.bare_only and len(_tokens(text)) > 1):
+                return "fire"
+            return "hold"
+        self.text = text
+        return "fire"  # a second stop partial, or a final that still says stop
+
+    def on_release(self) -> str:
+        return "fire" if self.first_t is not None else ""
+
+
+def simulate_spoken_stop(events: Iterable[TranscriptEvent], release_t: float | None, hold_s: float, *,
+                         bare_only: bool = False) -> tuple[float, float, str] | None:
+    """Replay recorded events through ``StopHold``. Returns (fire time, first stop-intent time, reason) or None.
+
+    ``release_t`` is the push-to-talk release on the same clock as the events (None: never released).
+    """
+    hold = StopHold(hold_s, bare_only=bare_only)
+    timeline = sorted(events, key=lambda e: e.t)
+    released = False
+    for ev in timeline:
+        if hold.pending and hold.deadline is not None and hold.deadline <= ev.t and (release_t is None or hold.deadline <= release_t):
+            return hold.deadline, hold.first_t, "timeout"
+        if not released and release_t is not None and release_t <= ev.t:
+            released = True
+            if hold.on_release() == "fire":
+                return release_t, hold.first_t, "release"
+        prev = hold.first_t
+        act = hold.on_text(ev.text, ev.t, final=ev.kind == "final")
+        if act == "fire":
+            reason = "partial" if hold_s <= 0 or prev is None else "repeat"
+            if hold_s > 0 and prev is None and ev.kind == "final":
+                reason = "final"
+            return ev.t, hold.first_t, reason
+    if hold.pending:
+        dl = hold.deadline
+        if release_t is not None and not released and release_t < dl:
+            return release_t, hold.first_t, "release"
+        return dl, hold.first_t, "timeout"
+    return None
 
 
 class StopController:
@@ -227,8 +323,12 @@ class StopController:
     should call.
     """
 
-    def __init__(self, on_ack: Callable[[str], None] | None = None, *, clock: Clock = time.perf_counter):
+    def __init__(self, on_ack: Callable[[str], None] | None = None, *, clock: Clock = time.perf_counter,
+                 speech_hold_s: float = 0.0, hold_bare_only: bool = False):
         self._clock = clock
+        self.speech_hold_s = speech_hold_s
+        self._hold = StopHold(speech_hold_s, bare_only=hold_bare_only)
+        self._timer: threading.Timer | None = None
         self._on_ack = on_ack
         self._listeners: list[Callable[[StopEvent], None]] = []
         self._lock = threading.Lock()
@@ -242,17 +342,65 @@ class StopController:
     def key_event(self, t: float | None = None) -> bool:
         return self._fire("key", self._clock() if t is None else t)
 
-    def observe_partial(self, text: str, *, t: float | None = None, spoken_t: float | None = None) -> bool:
-        if self.stopped.is_set() or not is_stop_intent(text):
-            return False
-        return self._fire("speech", self._clock() if t is None else t, text=text, spoken_t=spoken_t)
+    def observe_partial(self, text: str, *, t: float | None = None, spoken_t: float | None = None,
+                        final: bool = False) -> bool:
+        """Feed a partial (or, with ``final=True``, the final) transcript. Returns True if it fired the stop.
 
-    def _fire(self, source: Literal["key", "speech"], trigger_t: float, *, text: str = "", spoken_t: float | None = None) -> bool:
+        With ``speech_hold_s > 0`` a first stop partial is held (see ``StopHold``); the stop then fires
+        from a later partial, from ``ptt_released()`` or from a timer thread when the hold runs out.
+        ``trigger_t`` is always the time the stop intent was first recognised, so ``ack_latency_s``
+        includes the hold.
+        """
+        if self.stopped.is_set():
+            return False
+        now = self._clock() if t is None else t
+        with self._lock:
+            act = self._hold.on_text(text, now, final=final)
+            if act != "hold":
+                self._cancel_timer()
+            if act == "hold":
+                self._timer = threading.Timer(self.speech_hold_s, self._hold_expired)
+                self._timer.daemon = True
+                self._timer.start()
+                return False
+            if act != "fire":
+                return False
+            first = self._hold.first_t
+            reason = "partial" if self.speech_hold_s <= 0 or first == now else "repeat"
+            if self.speech_hold_s > 0 and final and first == now:
+                reason = "final"
+        return self._fire("speech", first, text=text, spoken_t=spoken_t, held_s=now - first, fired_by=reason)
+
+    def ptt_released(self, t: float | None = None) -> bool:
+        """Push-to-talk released (or end of speech): a held spoken stop fires now."""
+        with self._lock:
+            if self.stopped.is_set() or self._hold.on_release() != "fire":
+                return False
+            self._cancel_timer()
+            first, text = self._hold.first_t, self._hold.text
+        now = self._clock() if t is None else t
+        return self._fire("speech", first, text=text, held_s=max(0.0, now - first), fired_by="release")
+
+    def _hold_expired(self) -> None:
+        with self._lock:
+            if self.stopped.is_set() or not self._hold.pending:
+                return
+            first, text = self._hold.first_t, self._hold.text
+        self._fire("speech", first, text=text, held_s=self._clock() - first, fired_by="timeout")
+
+    def _cancel_timer(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+
+    def _fire(self, source: Literal["key", "speech"], trigger_t: float, *, text: str = "", spoken_t: float | None = None,
+              held_s: float = 0.0, fired_by: str = "") -> bool:
         with self._lock:
             if self.stopped.is_set():
                 return False
             self.stopped.set()  # first: no further dispatch, whatever the planner is doing
-            ev = StopEvent(source, trigger_t, text=text, spoken_t=spoken_t)
+            self._cancel_timer()
+            ev = StopEvent(source, trigger_t, text=text, spoken_t=spoken_t, held_s=held_s, fired_by=fired_by)
             self.event = ev
         for fn in list(self._listeners):
             try:
@@ -271,6 +419,8 @@ class StopController:
 
     def reset(self) -> None:
         with self._lock:
+            self._cancel_timer()
+            self._hold.reset()
             self.stopped.clear()
             self.event = None
             self.listener_errors = []

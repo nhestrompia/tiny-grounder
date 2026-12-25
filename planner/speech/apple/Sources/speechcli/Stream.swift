@@ -8,6 +8,8 @@
 //   "B" begin an utterance (payload: UTF-8 utterance id)
 //   "A" audio (payload: int16 PCM samples)
 //   "E" end of the utterance (push-to-talk release; empty payload)
+//   "C" contextual strings for the next utterance (UTF-8, one string per line; empty clears them).
+//       Send it before "B". The strings apply to that utterance only.
 // EOF on stdin ends the current utterance, if any, then exits after a "summary" line.
 //
 // Raw mode (`--raw [--id NAME]`): stdin is bare int16 PCM for one utterance, and EOF is
@@ -18,7 +20,7 @@
 //   {"event":"start","file":ID,"module":...}
 //   {"event":"partial","file":ID,"t":...,"text":...,"stable":...}
 //   {"event":"end_audio","file":ID,"t":...}
-//   {"event":"final","file":ID,"t":...,"text":...}
+//   {"event":"final","file":ID,"t":...,"text":...,"finalize_s":...,"rss_bytes":...}
 //   {"event":"error","file":ID,"message":...}
 //   {"event":"summary","module":...,"peak_rss_bytes":...,"utterances":...}
 // "t" is seconds since the utterance's "B" message, on this process's clock.
@@ -29,6 +31,7 @@ import Speech
 enum StreamMsg {
     case begin(String)
     case audio(Data)
+    case context([String])
     case end
     case eof
 }
@@ -50,7 +53,8 @@ func startStdinReader(raw: Bool, id: String) -> AsyncStream<StreamMsg> {
         if raw {
             cont.yield(.begin(id))
             while true {
-                let d = h.availableData
+                // This thread has no run loop pool: drain Foundation's autoreleased buffers per read.
+                let d: Data = autoreleasepool { h.availableData }
                 if d.isEmpty { break }
                 cont.yield(.audio(d))
             }
@@ -60,17 +64,24 @@ func startStdinReader(raw: Bool, id: String) -> AsyncStream<StreamMsg> {
             return
         }
         while true {
-            guard let hdr = readExactly(h, 5) else { break }
-            let type = hdr[hdr.startIndex]
-            let len = hdr.subdata(in: (hdr.startIndex + 1)..<(hdr.startIndex + 5)).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
-            let n = Int(UInt32(littleEndian: len))
-            guard let payload = n > 0 ? readExactly(h, n) : Data() else { break }
-            switch type {
-            case UInt8(ascii: "B"): cont.yield(.begin(String(decoding: payload, as: UTF8.self)))
-            case UInt8(ascii: "A"): cont.yield(.audio(payload))
-            case UInt8(ascii: "E"): cont.yield(.end)
-            default: break
+            let msg: StreamMsg?? = autoreleasepool {
+                guard let hdr = readExactly(h, 5) else { return nil }
+                let type = hdr[hdr.startIndex]
+                let len = hdr.subdata(in: (hdr.startIndex + 1)..<(hdr.startIndex + 5)).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
+                let n = Int(UInt32(littleEndian: len))
+                guard let payload = n > 0 ? readExactly(h, n) : Data() else { return nil }
+                switch type {
+                case UInt8(ascii: "B"): return .some(.begin(String(decoding: payload, as: UTF8.self)))
+                case UInt8(ascii: "A"): return .some(.audio(payload))
+                case UInt8(ascii: "E"): return .some(.end)
+                case UInt8(ascii: "C"):
+                    let lines = String(decoding: payload, as: UTF8.self).split(separator: "\n").map(String.init)
+                    return .some(.context(lines))
+                default: return .some(nil)
+                }
             }
+            guard let m = msg else { break }
+            if let m { cont.yield(m) }
         }
         cont.yield(.eof)
         cont.finish()
@@ -104,7 +115,8 @@ final class LiveSession {
         emit(["event": "partial", "file": fid, "t": now() - start, "text": combined, "stable": isFinal])
     }
 
-    static func prepare(module: String, locale: String) async throws -> LiveSession {
+    static func prepare(module: String, locale: String, retention: String = "default",
+                        context: [String] = []) async throws -> LiveSession {
         let s = LiveSession()
         let requested = Locale(identifier: locale)
         let mod: any SpeechModule
@@ -114,7 +126,7 @@ final class LiveSession {
             }
             let t = SpeechTranscriber(locale: loc, transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: [])
             mod = t
-            s.results = Task { for try await r in t.results { s.onResult(plain(r.text), isFinal: r.isFinal) } }
+            s.results = Task { [weak s] in for try await r in t.results { s?.onResult(plain(r.text), isFinal: r.isFinal) } }
         } else {
             guard let loc = await DictationTranscriber.supportedLocale(equivalentTo: requested) else {
                 throw NSError(domain: "speechcli", code: 11, userInfo: [NSLocalizedDescriptionKey: "locale unsupported by DictationTranscriber"])
@@ -122,7 +134,7 @@ final class LiveSession {
             let t = DictationTranscriber(locale: loc, contentHints: [.shortForm], transcriptionOptions: [.punctuation],
                                          reportingOptions: [.volatileResults], attributeOptions: [])
             mod = t
-            s.results = Task { for try await r in t.results { s.onResult(plain(r.text), isFinal: r.isFinal) } }
+            s.results = Task { [weak s] in for try await r in t.results { s?.onResult(plain(r.text), isFinal: r.isFinal) } }
         }
         if let req = try await AssetInventory.assetInstallationRequest(supporting: [mod]) {
             try await req.downloadAndInstall()
@@ -132,7 +144,8 @@ final class LiveSession {
         }
         s.format = format
         if format != s.source { s.converter = AVAudioConverter(from: s.source, to: format) }
-        s.analyzer = SpeechAnalyzer(modules: [mod])
+        s.analyzer = SpeechAnalyzer(modules: [mod], options: analyzerOptions(retention))
+        try await applyContext(context, to: s.analyzer)
         try await s.analyzer.prepareToAnalyze(in: format)
         let (stream, cont) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .unbounded)
         s.input = cont
@@ -171,29 +184,46 @@ final class LiveSession {
         try await results.value
         return text()
     }
+
+    /// Drop the analyzer, its input stream and the results task so nothing outlives the utterance.
+    func release() {
+        input = nil
+        results = nil
+        analyzer = nil
+        converter = nil
+    }
 }
 
 func runStream(module: String, opts: Options) async {
     let messages = startStdinReader(raw: opts.raw, id: opts.id)
+    let atBegin = opts.prepare == "at-begin"
     var utterances = 0
     var next: LiveSession? = nil
     var nextError: String? = nil
+    var pendingContext: [String] = opts.context
 
-    func prewarm() async {
+    func prepare(context: [String]) async -> LiveSession? {
         let ts = now()
         do {
-            next = try await LiveSession.prepare(module: module, locale: opts.locale)
+            let s = try await LiveSession.prepare(module: module, locale: opts.locale, retention: opts.retention, context: context)
             nextError = nil
-            emit(["event": "ready", "prepare_s": now() - ts, "module": module,
-                  "format": next.map { "\($0.format.commonFormat.rawValue) \($0.format.sampleRate) Hz x\($0.format.channelCount) converter=\($0.converter != nil)" } ?? ""])
+            emit(["event": "ready", "prepare_s": now() - ts, "module": module, "prepare": opts.prepare,
+                  "retention": opts.retention, "context_n": context.count,
+                  "format": "\(s.format.commonFormat.rawValue) \(s.format.sampleRate) Hz x\(s.format.channelCount) converter=\(s.converter != nil)"])
+            return s
         } catch {
-            next = nil
             nextError = "\(error)"
             emit(["event": "error", "file": "", "message": "prepare failed: \(error)"])
+            return nil
         }
     }
 
-    await prewarm()
+    if atBegin {
+        // Nothing is prepared ahead; still report readiness so callers can start.
+        emit(["event": "ready", "prepare_s": 0.0, "module": module, "prepare": opts.prepare, "retention": opts.retention])
+    } else {
+        next = await prepare(context: [])
+    }
     var cur: LiveSession? = nil
     var curId = ""
     var curT0 = 0.0
@@ -204,30 +234,55 @@ func runStream(module: String, opts: Options) async {
         emit(["event": "end_audio", "file": curId, "t": tEnd])
         do {
             let text = try await s.finish()
-            emit(["event": "final", "file": curId, "t": now() - curT0, "text": text])
+            emit(["event": "final", "file": curId, "t": now() - curT0, "text": text, "finalize_s": now() - curT0 - tEnd,
+                  "rss_bytes": currentRSS()])
         } catch {
             emit(["event": "error", "file": curId, "message": "\(error)"])
         }
+        s.release()
         cur = nil
         utterances += 1
-        await prewarm()  // the next utterance starts on an already prepared recognizer
+        if atBegin {
+            emit(["event": "ready", "prepare_s": 0.0, "module": module, "prepare": opts.prepare])
+        } else {
+            next = await prepare(context: [])  // the next utterance starts on an already prepared recognizer
+        }
     }
 
     for await msg in messages {
         switch msg {
+        case .context(let strings):
+            pendingContext = strings
         case .begin(let id):
             if cur != nil { await end() }
-            if next == nil { await prewarm() }
-            guard let s = next else {
+            let context = pendingContext
+            pendingContext = opts.context
+            curT0 = now()  // "t" counts from B, so preparation at B shows up in every latency
+            var s: LiveSession?
+            if atBegin {
+                s = await prepare(context: context)
+            } else {
+                if next == nil { next = await prepare(context: []) }
+                s = next
+                next = nil
+                if let s, !context.isEmpty {
+                    let tc = now()
+                    do {
+                        try await applyContext(context, to: s.analyzer)
+                        emit(["event": "context", "file": id, "n": context.count, "seconds": now() - tc])
+                    } catch {
+                        emit(["event": "error", "file": "", "message": "setContext failed: \(error)"])
+                    }
+                }
+            }
+            guard let s else {
                 emit(["event": "error", "file": id, "message": nextError ?? "no recognizer"])
                 continue
             }
-            next = nil
             curId = id
-            curT0 = now()
             s.lock.withLock { s.id = id; s.t0 = curT0 }
             cur = s
-            emit(["event": "start", "file": id, "module": module])
+            emit(["event": "start", "file": id, "module": module, "context_n": context.count])
         case .audio(let d):
             cur?.push(d)
         case .end:
@@ -236,5 +291,5 @@ func runStream(module: String, opts: Options) async {
             await end()
         }
     }
-    emit(["event": "summary", "module": module, "peak_rss_bytes": peakRSS(), "utterances": utterances])
+    emit(["event": "summary", "module": module, "peak_rss_bytes": peakRSS(), "rss_bytes": currentRSS(), "utterances": utterances])
 }

@@ -1,0 +1,6503 @@
+{
+ "schema": 1,
+ "frozen": "2026-12-25",
+ "salt": "tiny-grounder-planner-split-2026-12-25",
+ "rule": "held_out if any task is from a held-out benchmark; else rank by sha256(salt:family_id) within platform x has-usable-run strata: first ceil(20%) confirmation, next ceil(15%) validation, rest dev; then lowest-ranked dev families move to confirmation until it holds >= 15% of all families per platform",
+ "fractions": {
+  "confirmation": 0.2,
+  "validation": 0.15
+ },
+ "held_out_benchmarks": [
+  "webarena-test",
+  "waa",
+  "macosworld",
+  "invoice-demo"
+ ],
+ "inventory_version": 2,
+ "inventory_runs_sha256": "82e0608045dca966e2dd9ae81bdf5d2b1a606725478ad6d3fcc636fc196cc870",
+ "tool_commit": "d948618f17a46552ddb115b0ba279e91969bb4d4",
+ "task_hash": "sha256('<platform>:<task_id>')[:16]",
+ "counts": {
+  "mac": {
+   "confirmation": 21,
+   "dev": 64,
+   "held_out": 25,
+   "validation": 16
+  },
+  "web": {
+   "confirmation": 113,
+   "dev": 362,
+   "held_out": 30,
+   "validation": 86
+  },
+  "windows": {
+   "confirmation": 13,
+   "dev": 37,
+   "held_out": 24,
+   "validation": 10
+  }
+ },
+ "families": {
+  "mac:automator:automator-application-text": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "dbfdc3d050298cca"
+   ]
+  },
+  "mac:automator:automator-ask-text-workflow": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "de9424a5ed42da03"
+   ]
+  },
+  "mac:automator:automator-new-folder-workflow": {
+   "platform": "mac",
+   "split": "validation",
+   "task_hashes": [
+    "1c3d99ba00c8e4a7"
+   ]
+  },
+  "mac:automator:automator-quick-action-speech": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "105e9884585f6385"
+   ]
+  },
+  "mac:automator:automator-rename-workflow": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "09f51055033fb9a5"
+   ]
+  },
+  "mac:calculator:calculator-add": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "52f22834b0624dda",
+    "b664bb0a26f9234d",
+    "f87126b972722187"
+   ]
+  },
+  "mac:calculator:mw-calc-160x9": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "macosworld",
+   "task_hashes": [
+    "0000b022de05473b",
+    "f392bb7a1af7eb3d",
+    "f61e41bc4a272365"
+   ]
+  },
+  "mac:calendar:calendar-create-event": {
+   "platform": "mac",
+   "split": "confirmation",
+   "task_hashes": [
+    "43bb5f903c4eac9f"
+   ]
+  },
+  "mac:calendar:calendar-create-muster": {
+   "platform": "mac",
+   "split": "confirmation",
+   "task_hashes": [
+    "5a5e872bb30b97b7"
+   ]
+  },
+  "mac:calendar:calendar-create-timed-event": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "00b91f9e295cebe3"
+   ]
+  },
+  "mac:calendar:calendar-delete-event": {
+   "platform": "mac",
+   "split": "validation",
+   "task_hashes": [
+    "a036c46879435db7"
+   ]
+  },
+  "mac:calendar:calendar-event-location": {
+   "platform": "mac",
+   "split": "validation",
+   "task_hashes": [
+    "8fd9d98d1d624f72"
+   ]
+  },
+  "mac:chess:mw-chess-board-metal": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "macosworld",
+   "task_hashes": [
+    "fcb157a568520500"
+   ]
+  },
+  "mac:clock:clock-create-alarm": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "5d3e7b5b8c7aebf0",
+    "680212a8b5f7bb98",
+    "713c0112b7a4b78c"
+   ]
+  },
+  "mac:clock:clock-stopwatch-lap": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "9b1546388178de7a"
+   ]
+  },
+  "mac:clock:clock-stopwatch-reset-immediately": {
+   "platform": "mac",
+   "split": "validation",
+   "task_hashes": [
+    "3bea9369173a2f6d"
+   ]
+  },
+  "mac:clock:clock-stopwatch-two-laps": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "fc576e32ab718429"
+   ]
+  },
+  "mac:clock:clock-timer-five-minute-pause": {
+   "platform": "mac",
+   "split": "confirmation",
+   "task_hashes": [
+    "348b2f56f1c72314"
+   ]
+  },
+  "mac:clock:clock-timer-one-minute": {
+   "platform": "mac",
+   "split": "confirmation",
+   "task_hashes": [
+    "b81f79c0edbb526e"
+   ]
+  },
+  "mac:dictionary:dictionary-back-forward": {
+   "platform": "mac",
+   "split": "confirmation",
+   "task_hashes": [
+    "2d7b5e242752fd84"
+   ]
+  },
+  "mac:dictionary:dictionary-define-ephemeral": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "efc5aed209285a46"
+   ]
+  },
+  "mac:dictionary:dictionary-serendipity-entry": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "ce5aa22db6312d15"
+   ]
+  },
+  "mac:dictionary:dictionary-thesaurus-stream": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "eb81625b77a1671b"
+   ]
+  },
+  "mac:dictionary:dictionary-wikipedia-hopper": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "c5633771a280e342"
+   ]
+  },
+  "mac:disk-utility:diskutil-inspect-volume-info": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "b1f7ea2adfc2666e"
+   ]
+  },
+  "mac:disk-utility:mw-diskutility-empty-image": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "macosworld",
+   "task_hashes": [
+    "2e8631198e4148a8"
+   ]
+  },
+  "mac:electron:electron-command-palette": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "bd64ed76a5bc80a0"
+   ]
+  },
+  "mac:finder:finder-context-duplicate": {
+   "platform": "mac",
+   "split": "confirmation",
+   "task_hashes": [
+    "7cac9b1f70e2c3b2",
+    "b3634c73caef1ad8"
+   ]
+  },
+  "mac:finder:finder-copy-across-windows": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "0609536e2f85c251",
+    "c42775e15409873d"
+   ]
+  },
+  "mac:finder:finder-copy-three-windows": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "8c83466518fdbfcd"
+   ]
+  },
+  "mac:finder:finder-drag-move": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "31e8e181567dc13f"
+   ]
+  },
+  "mac:finder:finder-duplicate-harbor": {
+   "platform": "mac",
+   "split": "confirmation",
+   "task_hashes": [
+    "a34d7eff7c301e83"
+   ]
+  },
+  "mac:finder:finder-icon-view": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "macosworld",
+   "task_hashes": [
+    "6e83a9e7fe53f935",
+    "b2234175f64137ea"
+   ]
+  },
+  "mac:finder:finder-move-to-trash": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "82d78216db41040f"
+   ]
+  },
+  "mac:finder:finder-move-two-files": {
+   "platform": "mac",
+   "split": "validation",
+   "task_hashes": [
+    "9500c21111422519"
+   ]
+  },
+  "mac:finder:finder-multiwindow-move": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "0fca1db62a5e90d7"
+   ]
+  },
+  "mac:finder:finder-new-tab": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "7f8541e56dc8e21f"
+   ]
+  },
+  "mac:finder:finder-rename-file": {
+   "platform": "mac",
+   "split": "validation",
+   "task_hashes": [
+    "3d08445e98029549"
+   ]
+  },
+  "mac:finder:finder-rename-special": {
+   "platform": "mac",
+   "split": "validation",
+   "task_hashes": [
+    "c7f5e3ceebb56dc4"
+   ]
+  },
+  "mac:finder:finder-search-select": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "9372147b54689589"
+   ]
+  },
+  "mac:finder:finder-tag-file": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "8f3bc3df7d2bfddc"
+   ]
+  },
+  "mac:finder:inv-find-latest": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "invoice-demo",
+   "task_hashes": [
+    "1317b30ddea22c00",
+    "1fea699056ca5246",
+    "3ff351590170a262",
+    "6161edcf850dd377",
+    "6908ba99e5945b42",
+    "baa45f54ea168603",
+    "bf6a9a5b867c2cdf",
+    "c21fd5bf8a86a455",
+    "d3d799cf2cd5f889"
+   ]
+  },
+  "mac:finder:mw-finder-delete-french": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "macosworld",
+   "task_hashes": [
+    "3ddbfed877902196",
+    "5596ff29f0327ae6",
+    "bfde83348b800c0b"
+   ]
+  },
+  "mac:finder:mw-finder-flatten-subfolders": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "macosworld",
+   "task_hashes": [
+    "30083029a7bd4fbc"
+   ]
+  },
+  "mac:finder:mw-finder-move-zip-desktop": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "macosworld",
+   "task_hashes": [
+    "144fd4e17d145f54"
+   ]
+  },
+  "mac:finder:mw-finder-sort-documents-images": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "macosworld",
+   "task_hashes": [
+    "6bcedbb754ab06d0"
+   ]
+  },
+  "mac:finder:mw-finder-tag-blue-red": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "macosworld",
+   "task_hashes": [
+    "0e32926d835a9fb1"
+   ]
+  },
+  "mac:finder:mw-finder-unzip": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "macosworld",
+   "task_hashes": [
+    "8b212fb203f78d53"
+   ]
+  },
+  "mac:font-book:fontbook-code-preview": {
+   "platform": "mac",
+   "split": "validation",
+   "task_hashes": [
+    "df9ecfe591916311"
+   ]
+  },
+  "mac:font-book:fontbook-collection-harbor": {
+   "platform": "mac",
+   "split": "confirmation",
+   "task_hashes": [
+    "1f7b5a43cd841a0e",
+    "8ed95f835c17d4e3",
+    "a923d0d0ec894e7a"
+   ]
+  },
+  "mac:font-book:fontbook-custom-preview": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "47b965e03d74abeb"
+   ]
+  },
+  "mac:font-book:fontbook-font-info": {
+   "platform": "mac",
+   "split": "validation",
+   "task_hashes": [
+    "99dcd57e750a4297"
+   ]
+  },
+  "mac:font-book:fontbook-grid-view-icon": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "6eb7b522cd9fe8e3"
+   ]
+  },
+  "mac:font-book:fontbook-times-repertoire": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "d92048addbc88d7d"
+   ]
+  },
+  "mac:freeform:freeform-export-png": {
+   "platform": "mac",
+   "split": "confirmation",
+   "task_hashes": [
+    "42839864b39188d2"
+   ]
+  },
+  "mac:grapher:grapher-circle": {
+   "platform": "mac",
+   "split": "confirmation",
+   "task_hashes": [
+    "1dd9b466d2a8f3c8"
+   ]
+  },
+  "mac:grapher:grapher-inverse-curve": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "39b8434107fe708b"
+   ]
+  },
+  "mac:grapher:grapher-parabola": {
+   "platform": "mac",
+   "split": "confirmation",
+   "task_hashes": [
+    "f09c791d70836549"
+   ]
+  },
+  "mac:grapher:grapher-sine-wave": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "89320ea87926a363"
+   ]
+  },
+  "mac:grapher:grapher-zoom-out-icon": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "8ef23416b36c09ea"
+   ]
+  },
+  "mac:libreoffice:libreoffice-calc-csv": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "e5cea861450c6f86"
+   ]
+  },
+  "mac:libreoffice:libreoffice-open-replace": {
+   "platform": "mac",
+   "split": "confirmation",
+   "task_hashes": [
+    "32a8aa069955f428"
+   ]
+  },
+  "mac:libreoffice:libreoffice-writer-save-odt": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "3b83ce69b89b7a3b"
+   ]
+  },
+  "mac:music:music-create-playlist": {
+   "platform": "mac",
+   "split": "validation",
+   "task_hashes": [
+    "60308a26a838f8b5"
+   ]
+  },
+  "mac:notes:mw-notes-grocery-list": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "macosworld",
+   "task_hashes": [
+    "dc364f760f129938"
+   ]
+  },
+  "mac:notes:mw-notes-my-journey": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "macosworld",
+   "task_hashes": [
+    "d648ae6d51683f78"
+   ]
+  },
+  "mac:notes:notes-append-line": {
+   "platform": "mac",
+   "split": "confirmation",
+   "task_hashes": [
+    "529812e3a45347ac"
+   ]
+  },
+  "mac:notes:notes-copy-stickies-cobalt": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "660f69da091460fe"
+   ]
+  },
+  "mac:notes:notes-copy-stickies-dup": {
+   "platform": "mac",
+   "split": "confirmation",
+   "task_hashes": [
+    "e4f71e910f01d2b7"
+   ]
+  },
+  "mac:notes:notes-copy-stickies-exact": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "0844b82f92205b6f"
+   ]
+  },
+  "mac:notes:notes-copy-to-stickies": {
+   "platform": "mac",
+   "split": "validation",
+   "task_hashes": [
+    "1912457651fa2808"
+   ]
+  },
+  "mac:notes:notes-exact-two-lines": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "07189226ba674c17",
+    "4ca16a0a09ba39a6"
+   ]
+  },
+  "mac:notes:notes-folder-and-note": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "92148a9fffbfed3c"
+   ]
+  },
+  "mac:notes:notes-replace-two-lines": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "0c46ebb20e2764b3"
+   ]
+  },
+  "mac:notes:textedit-line-to-note": {
+   "platform": "mac",
+   "split": "validation",
+   "task_hashes": [
+    "1538b9d874942f4f"
+   ]
+  },
+  "mac:numbers:numbers-table-csv": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "550a4d18668897fb"
+   ]
+  },
+  "mac:preview:preview-arrow-markup": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "41e99cfaeabde264"
+   ]
+  },
+  "mac:preview:preview-export-copper": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "10bce37b4d396d52",
+    "a9812348a5bce07d",
+    "cd70c0196abb12e6",
+    "ce64fba9cb0f3d56"
+   ]
+  },
+  "mac:preview:preview-flip-horizontal": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "b53d9c6cd03d3006",
+    "e69a81db6f2723a3"
+   ]
+  },
+  "mac:preview:preview-markup-text": {
+   "platform": "mac",
+   "split": "validation",
+   "task_hashes": [
+    "776ea2efa0719545"
+   ]
+  },
+  "mac:preview:preview-rotate-image": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "29e3f929736c7bd2"
+   ]
+  },
+  "mac:reminders:mw-reminder-complete-call-him": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "macosworld",
+   "task_hashes": [
+    "a040844e8768e9de",
+    "aa147912f6ec2345",
+    "be867a920f911482",
+    "e2373bd9fc5e730e"
+   ]
+  },
+  "mac:reminders:mw-todo-file-to-reminders": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "macosworld",
+   "task_hashes": [
+    "3d9a9bfc3b49a888"
+   ]
+  },
+  "mac:reminders:reminder-priority-note": {
+   "platform": "mac",
+   "split": "confirmation",
+   "task_hashes": [
+    "9d589298c1db94af"
+   ]
+  },
+  "mac:reminders:reminders-add-dated": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "b1338b1d8fd1ee0e"
+   ]
+  },
+  "mac:reminders:reminders-dated-errand": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "8df8caf76f361b2f"
+   ]
+  },
+  "mac:reminders:reminders-dated-parcel": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "a0dee81994f7aab9"
+   ]
+  },
+  "mac:script-editor:scripteditor-comment-syntax": {
+   "platform": "mac",
+   "split": "confirmation",
+   "task_hashes": [
+    "0646285f13acb187"
+   ]
+  },
+  "mac:script-editor:scripteditor-compile-assignment": {
+   "platform": "mac",
+   "split": "validation",
+   "task_hashes": [
+    "5d21f2266d2cd008"
+   ]
+  },
+  "mac:script-editor:scripteditor-compile-handler": {
+   "platform": "mac",
+   "split": "validation",
+   "task_hashes": [
+    "aa87eadc48798beb"
+   ]
+  },
+  "mac:script-editor:scripteditor-compile-loop": {
+   "platform": "mac",
+   "split": "confirmation",
+   "task_hashes": [
+    "8457b3ee9f7220a8"
+   ]
+  },
+  "mac:script-editor:scripteditor-revise-greeting": {
+   "platform": "mac",
+   "split": "confirmation",
+   "task_hashes": [
+    "0d29df6db50bb62c"
+   ]
+  },
+  "mac:shortcuts:shortcuts-create-empty": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "a5a699582b021392"
+   ]
+  },
+  "mac:shortcuts:shortcuts-empty-rook": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "d3e75ecf7d131168"
+   ]
+  },
+  "mac:shortcuts:shortcuts-new-empty": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "a9d591784c5bb04e"
+   ]
+  },
+  "mac:stickies:stickies-copy-notes-copper": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "2b30ce4c951f3ea3"
+   ]
+  },
+  "mac:stickies:stickies-copy-notes-exact": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "21c62612c79ff7be"
+   ]
+  },
+  "mac:stickies:stickies-copy-to-notes": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "486ae7d645d5818c"
+   ]
+  },
+  "mac:stickies:stickies-create-note": {
+   "platform": "mac",
+   "split": "confirmation",
+   "task_hashes": [
+    "03f425896064b277"
+   ]
+  },
+  "mac:stickies:stickies-multiline-exact": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "820521432bb9d5d5"
+   ]
+  },
+  "mac:stickies:stickies-replace-exact": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "8507dbc9f70aa45b"
+   ]
+  },
+  "mac:stickies:stickies-replace-lantern": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "44d990e073960a6d"
+   ]
+  },
+  "mac:stickies:stickies-replace-note": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "fb98c308afafb3dd"
+   ]
+  },
+  "mac:system-settings:mw-accent-red": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "macosworld",
+   "task_hashes": [
+    "1cb54823a6c710c2",
+    "da0fa5abd526a5f6"
+   ]
+  },
+  "mac:system-settings:mw-dark-theme": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "macosworld",
+   "task_hashes": [
+    "429f2d13c8a3e370",
+    "a10c7ccb3674aed7"
+   ]
+  },
+  "mac:system-settings:mw-dock-autohide": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "macosworld",
+   "task_hashes": [
+    "c0f3eaf0a24a48f9"
+   ]
+  },
+  "mac:system-settings:mw-hover-text": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "macosworld",
+   "task_hashes": [
+    "304ce808a4229584"
+   ]
+  },
+  "mac:system-settings:mw-key-repeat-delay-longest": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "macosworld",
+   "task_hashes": [
+    "272d4aadd50ba7e8"
+   ]
+  },
+  "mac:system-settings:mw-minimize-scale": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "macosworld",
+   "task_hashes": [
+    "5796bd4b9c760535"
+   ]
+  },
+  "mac:system-settings:mw-mute": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "macosworld",
+   "task_hashes": [
+    "5d184d2e9d90a9b2"
+   ]
+  },
+  "mac:system-settings:mw-system-report": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "macosworld",
+   "task_hashes": [
+    "47c1ec97df0d7de6"
+   ]
+  },
+  "mac:system-settings:mw-volume-half": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "macosworld",
+   "task_hashes": [
+    "06d2ae15318a3c85"
+   ]
+  },
+  "mac:system-settings:mw-zoom-shortcuts": {
+   "platform": "mac",
+   "split": "held_out",
+   "benchmark": "macosworld",
+   "task_hashes": [
+    "583de6a116c84332"
+   ]
+  },
+  "mac:system-settings:settings-read-version": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "f94963751f631b0c"
+   ]
+  },
+  "mac:system-settings:systemsettings-key-repeat": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "7a6a86fb4d8fa32c",
+    "d519e7f2239c5a22",
+    "d9bcf7100f0131ca"
+   ]
+  },
+  "mac:textedit:textedit-convert-preserve": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "6532cdca4f98aa61",
+    "8c382d42ff288876",
+    "b06520f067c7a6dc",
+    "bde3a7637bb4a99f"
+   ]
+  },
+  "mac:textedit:textedit-font-panel-change": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "4309b84ae1a59f87",
+    "7b6dd224865ac528",
+    "a4dbbde7b60fd872"
+   ]
+  },
+  "mac:textedit:textedit-format-font-menu": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "03ca1a2f3b1ea58d"
+   ]
+  },
+  "mac:textedit:textedit-open-panel": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "785149454b4a582c"
+   ]
+  },
+  "mac:textedit:textedit-open-read": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "f3adb1c93f57fe35"
+   ]
+  },
+  "mac:textedit:textedit-preferences-plain": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "1a9c9192a924bb38"
+   ]
+  },
+  "mac:textedit:textedit-save-rtf": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "91fce70eabc4cba6"
+   ]
+  },
+  "mac:visual-studio-code:vscode-color-theme": {
+   "platform": "mac",
+   "split": "confirmation",
+   "task_hashes": [
+    "d06401e8750d3861"
+   ]
+  },
+  "mac:visual-studio-code:vscode-settings-ui": {
+   "platform": "mac",
+   "split": "dev",
+   "task_hashes": [
+    "066b58f629c56425"
+   ]
+  },
+  "mac:vlc:vlc-open-audio": {
+   "platform": "mac",
+   "split": "confirmation",
+   "task_hashes": [
+    "aed3dacb623b9a35"
+   ]
+  },
+  "mac:vlc:vlc-open-nested-pause": {
+   "platform": "mac",
+   "split": "validation",
+   "task_hashes": [
+    "5723684da2c06805",
+    "9ea22b88cfd33cee",
+    "ec121f4c3ac67f83",
+    "f28c56cc4c5a5bff"
+   ]
+  },
+  "wa:gitlab+reddit:84": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "086b08819eebdb95",
+    "09ff9888d1256e7c",
+    "41b1f91f811726be",
+    "7cc9dc563e8bb62e",
+    "cc817f6474a8e1b8"
+   ]
+  },
+  "wa:gitlab+reddit:88": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "1b77092d4d7191ce",
+    "64624e6c3e731b46",
+    "84e64ac766992f2b",
+    "9b11f94c8a322f02",
+    "9c8bf5df4fadb7f2"
+   ]
+  },
+  "wa:gitlab+wikipedia:87": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "3983a33212257a10",
+    "723b27def5900897",
+    "ab9dd305d8d44af0",
+    "e474045f8033173b",
+    "e67ce355ee04b973",
+    "fb040bbda5462d23"
+   ]
+  },
+  "wa:gitlab:2100": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "6228dc4262fc9f8d",
+    "a7e397ed59ec47cb",
+    "b73b45b5fcd8575c",
+    "ba644d0538effb53",
+    "bad2e252d4a869a8"
+   ]
+  },
+  "wa:gitlab:289": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "0fad305f715c43ef",
+    "15c6b850983cf8fa",
+    "1945920ae8785bd8",
+    "480cbe192733acc6",
+    "fb6e8403f88977cf"
+   ]
+  },
+  "wa:gitlab:290": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "b1a8acf74386370d"
+   ]
+  },
+  "wa:gitlab:291": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "3bda185313c508bd"
+   ]
+  },
+  "wa:gitlab:292": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "39d24dbc10dca46a",
+    "5ef116954cd86fc8",
+    "9ab515c191e02ece",
+    "cc55fa4a9f4f307f",
+    "d97f60d4d0801701"
+   ]
+  },
+  "wa:gitlab:293": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "015c386e736cb3e3",
+    "187f9ddb1d9759a6",
+    "995b8ad1da15378d",
+    "9c03477cdb56489c",
+    "a11cd05e7ac580f8"
+   ]
+  },
+  "wa:gitlab:294": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "171d0fcc4fda7053",
+    "2155ec8f362ee9ed",
+    "6b89b3db57aef468",
+    "cad7d4d7c35add9d",
+    "ed3e84dbbd5cc9a0"
+   ]
+  },
+  "wa:gitlab:298": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "4b5ebe3caf78e5dc",
+    "d667dca7ede06c39"
+   ]
+  },
+  "wa:gitlab:299": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "a02cd72f9a86f0a8",
+    "acb31e196d12801d",
+    "b1c15745220640a7",
+    "f0273f876b8b3c22",
+    "f04cb2dbbcb780a8"
+   ]
+  },
+  "wa:gitlab:300": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "1de85df12c90a2ca",
+    "33b4692fcc070c2c"
+   ]
+  },
+  "wa:gitlab:303": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "7a1d1e89f74084f4"
+   ]
+  },
+  "wa:gitlab:308": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "25b56ca697cf57f4",
+    "9611ed4233f1b18d",
+    "9a1c699ddf850ccb",
+    "9b47c0ff1c7f2b50",
+    "daca9261f48e046d"
+   ]
+  },
+  "wa:gitlab:310": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "62036bcdef9512e2",
+    "e27ff26813e1a824",
+    "f0864e704a3f421f",
+    "f281d728127332c2",
+    "f6e24137ad52a6f8"
+   ]
+  },
+  "wa:gitlab:312": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "a2fdb713f55b2631"
+   ]
+  },
+  "wa:gitlab:316": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "26b73d1f5cd5f0c1",
+    "7a0a0c0c1fb2980c",
+    "914bf6b6a70f11ae",
+    "c5f8f276fd2826fb",
+    "d065000a93ad8e79"
+   ]
+  },
+  "wa:gitlab:320": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "0c69cb7f25e54504",
+    "0d308d22a79dd517",
+    "c0d6acbcf03d66bf"
+   ]
+  },
+  "wa:gitlab:321": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "22863626ec5f7854",
+    "40d1e5a2ec1956cd",
+    "6a4a7c042da86292",
+    "83ce9a28e82ec3ca",
+    "b85f9c7db40b6d0a"
+   ]
+  },
+  "wa:gitlab:322": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "2be314e49b5748e0",
+    "64e393e84c108fdd",
+    "9bb6cec721c31432",
+    "bb943966e5a39d9d",
+    "d763d791388b3ee1"
+   ]
+  },
+  "wa:gitlab:323": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "7dd1ab398e09c1e4",
+    "a1360f00bead9b58",
+    "a561e006e627d768",
+    "cdb2af5b1664a124",
+    "f80a641edfe1125c"
+   ]
+  },
+  "wa:gitlab:324": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "11eeead8c5ebaf7a",
+    "2bd26e1489071eae",
+    "9871135c2e93db48",
+    "eb672d41a2cea1e9",
+    "f7eb9c3f08e3665e"
+   ]
+  },
+  "wa:gitlab:325": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "83507fd0faf0510e"
+   ]
+  },
+  "wa:gitlab:327": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "2220f4ac12e3afb6",
+    "470495bfa747961c",
+    "8177926b41ec6a5f",
+    "bdbbb4a8fcc18857",
+    "d26b3b2b7785e11d"
+   ]
+  },
+  "wa:gitlab:328": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "31ad8cc267e9d9ef",
+    "5359d37022f04bec",
+    "7a10b1342468909c",
+    "7a86be2e7054703e",
+    "8130acdb9d6e5b49",
+    "b8c35d3a149781a3"
+   ]
+  },
+  "wa:gitlab:329": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "260e2b2cd15d3b1e",
+    "6b86ed60e23c7271",
+    "994339ded4e6c775",
+    "d382c9783761ebf4",
+    "d62f2111f12987b9"
+   ]
+  },
+  "wa:gitlab:330": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "0f920c38c5662ca9",
+    "40fddc31097487bf",
+    "5cf7af7f17869e1a",
+    "82b5dbeedd04da88",
+    "e4d53abe3bcdd042"
+   ]
+  },
+  "wa:gitlab:331": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "52686765dd447842",
+    "7a6b818749249beb",
+    "a1aeecf2b0e09877",
+    "d21fcc2180bacaf2",
+    "e4e0faead1e837b1"
+   ]
+  },
+  "wa:gitlab:332": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "00dd2b1b74b0070b",
+    "1617fbee45995220",
+    "2c26a030978aefe5",
+    "32b03d087e2ef7ae",
+    "495951af1eb508fc",
+    "7c141f61a966f574",
+    "956264aaa47f00e2",
+    "9dcdc752d7d9b0c9",
+    "f35c8de81d11b5a4",
+    "f81d29998b1fa5fc"
+   ]
+  },
+  "wa:gitlab:335": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "3a2096f6ac3b06af",
+    "47d2202d5b71ddb3",
+    "501013dc969c9df5",
+    "7bb63b6314d20b1d",
+    "d5d1de15b5958ce4",
+    "d8d5104bc3bb4cc4"
+   ]
+  },
+  "wa:gitlab:337": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "530373605c1324e2",
+    "e8e02b1b7655b515"
+   ]
+  },
+  "wa:gitlab:339": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "0e73a2da26433d4f",
+    "10ca13cdb1566dcf",
+    "6582fcb9234c96d3",
+    "b9d85c46117b56bc",
+    "e1abb15a5193ea96"
+   ]
+  },
+  "wa:gitlab:348": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "2c47db2f7799c90b",
+    "75669ab89cc12fe5",
+    "83df70db3d4cac5d",
+    "b639349632320d86",
+    "d02890a7e4a79653"
+   ]
+  },
+  "wa:gitlab:349": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "06fea07effed94a7",
+    "3c5535638ef8ff65",
+    "753ce3456f590d08",
+    "a8aad1f63c3af7cc",
+    "bf11aefd0257fbd6"
+   ]
+  },
+  "wa:gitlab:351": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "3aecbaa58a2a5217",
+    "463083a4fe469efd",
+    "746dc35d6d2282db",
+    "947e0e1bddf671bd",
+    "f9d1cc6b9c49907b"
+   ]
+  },
+  "wa:gitlab:352": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "0eac021ac00ba9fb",
+    "2301303ddd1f7aac",
+    "6825b90916efe7a6",
+    "7c69546ba63536c1",
+    "833de9114707f636",
+    "dc794bab2de8f346"
+   ]
+  },
+  "wa:gitlab:354": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "3816f07cf4e1132a",
+    "5fd1ac94a75922a6",
+    "9d4a3cd49952770c",
+    "c5761683c41f1214",
+    "ee850badb284a650"
+   ]
+  },
+  "wa:gitlab:355": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "23f0c3761d326761",
+    "62bcad6d03e67f49",
+    "6df81442c32f651d",
+    "9fc61c4536475e39",
+    "bf365e3ecbc4f42e"
+   ]
+  },
+  "wa:gitlab:360": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "8dc3e55b0438c559",
+    "9aeb65381d5aed7a",
+    "b6aea1fb86c322b7"
+   ]
+  },
+  "wa:gitlab:361": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "5a464725c7944d4e",
+    "62c68a1d875207e6",
+    "67415907bc2d814b",
+    "f0e4c284a8f3ab55",
+    "f74f17d00d523ed8"
+   ]
+  },
+  "wa:gitlab:500": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "33405437a97158db",
+    "502d738564c14b2c",
+    "608a2a91dfc790df",
+    "90483fb15f1aa58c",
+    "a2e4b31c865a6cb7"
+   ]
+  },
+  "wa:gitlab:600": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "2f611088ebcf15fb",
+    "80dadf732e393578",
+    "9b163cf07be3ca0a",
+    "ac28919ee49c0599",
+    "b4f79301a8d98a54"
+   ]
+  },
+  "wa:gitlab:999": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "42632e72aab26781",
+    "643cdccdae0802fd",
+    "a8068a778cdcf02b",
+    "c0787fad0f106080",
+    "ce2d95ae0ac865e6"
+   ]
+  },
+  "wa:map+shopping_admin:42": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "9a56e7a7361e4d69",
+    "f87507f0002cebae"
+   ]
+  },
+  "wa:map+wikipedia:120": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "07b5eafcfde8d029"
+   ]
+  },
+  "wa:map:35": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "21b1f34f2dfb7606",
+    "27228416f46a39df",
+    "dfda205007848316",
+    "f716b5ec3263efab"
+   ]
+  },
+  "wa:map:36": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "0a71b6d698b81418",
+    "70f21b43f322acf5",
+    "7a01a4d9d56781f6",
+    "d1c868d704495128",
+    "ef26b50ba8d04f0b"
+   ]
+  },
+  "wa:map:39": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "a5dd4e1eddcfbdac",
+    "a5fac11ce31db857"
+   ]
+  },
+  "wa:map:41": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "8529a6e83aad077f",
+    "a604e8fd5c1bfd6c",
+    "e796d7e60b3a77a5"
+   ]
+  },
+  "wa:map:42": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "5dab0801516937fd",
+    "b4d4615afdad388f"
+   ]
+  },
+  "wa:map:46": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "06475e917a992bae",
+    "30b800d2b8fd2101",
+    "48663751ea4643c8",
+    "e9b4aacb7602ba8f",
+    "f0965922a5c12bab"
+   ]
+  },
+  "wa:map:47": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "2ac451e1665a9840"
+   ]
+  },
+  "wa:map:49": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "5e94fbee646e34ec"
+   ]
+  },
+  "wa:map:501": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "08caf444662c5c6b",
+    "0bdfb6060e2be8d2",
+    "1dfe5959c92e4ada",
+    "80497d17be34d3e0",
+    "e2d944aa15791b41"
+   ]
+  },
+  "wa:map:51": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "b55c53a98dfb4977",
+    "bb45ec156851cf25",
+    "d07ab33aa5b692ec",
+    "ee95b8855fd22a4b"
+   ]
+  },
+  "wa:map:52": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "77c25d88fe8e79f9",
+    "a581f81ec7884359",
+    "d23ee327ecdd55ce",
+    "d6671155e3b0737f",
+    "fb71d35db7f4eac9"
+   ]
+  },
+  "wa:map:54": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "6a03367c40ba1d67",
+    "fddf6be610131218"
+   ]
+  },
+  "wa:map:58": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "394aaafda9e9313d",
+    "628ec7fc366d14c2",
+    "6fcb92f01d5ab8bd",
+    "732f957259aefee4",
+    "c998bb8a879b2fe0"
+   ]
+  },
+  "wa:map:59": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "0f49da9aad3a9a3a",
+    "42febb317fd931a3",
+    "8348cb4c24fede43",
+    "b4014a3da8ea3eeb",
+    "e4125c6e13e7c218"
+   ]
+  },
+  "wa:map:64": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "4091eb939dd008e5",
+    "45fb52c6834321a5",
+    "adfd55e74515ff05",
+    "c5b642e756a5c191",
+    "ec3f0355ea3800c7"
+   ]
+  },
+  "wa:map:65": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "1a59addffc732b3a",
+    "7ef53825d763a9e3",
+    "91b6e8fc2933e83c"
+   ]
+  },
+  "wa:map:66": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "60fb9497a4466b05",
+    "8543a43b7be9c3b0",
+    "8d4d6114a58e90b3",
+    "941b6acc7d51fc62"
+   ]
+  },
+  "wa:map:67": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "82d09b2bf9e1fc0c",
+    "bb289d6689f361c9",
+    "c2f195f7030e1483",
+    "dc254a8adb5edb48",
+    "ea987aa83ba26078"
+   ]
+  },
+  "wa:map:68": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "11e7a8d3d349c3bb",
+    "374bcf0fcb96156a",
+    "6590a31e31b6b138",
+    "8a1620caa8c405fb",
+    "902830b31fc30f1d"
+   ]
+  },
+  "wa:map:69": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "1bc8e3bb4e43bd8f",
+    "1e32db49cc050a91",
+    "33fd9e0dad078469",
+    "c5257ed9af6c1c02",
+    "eb935f13d3e78eab"
+   ]
+  },
+  "wa:map:70": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "a3c6a7cb86ec9f63",
+    "b0eb6c7a5337395a",
+    "b71ef80065843192",
+    "e7c68cc9a5f17dbc"
+   ]
+  },
+  "wa:map:72": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "1c5d654d933ebb4b",
+    "8cd3f962335cdcaa",
+    "9c1c1e6a1758f244",
+    "bd801091acb46c7e"
+   ]
+  },
+  "wa:map:73": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "0843fa6188992703",
+    "100b60c735f2b9d6",
+    "4f57c3859481ea58",
+    "7a36d712b0ba375c",
+    "cf0c5cf556290041"
+   ]
+  },
+  "wa:map:75": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "47a50fe268d5e718",
+    "55c418db51fe7c63",
+    "639d4b5de0430fa2",
+    "7a2b6a3be347166b",
+    "c9eb6bd6e5be1ab6"
+   ]
+  },
+  "wa:map:77": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "2ba1a58a1d26582d",
+    "4fcdb79f3c7ce6f4",
+    "a5eab92dd79649cc",
+    "c0a0cc1ae0d21a6f",
+    "ec11ed28e99193d8"
+   ]
+  },
+  "wa:map:78": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "3b3c32319236518e",
+    "4ce7eff1064eb6d2",
+    "54fb21fefc87cb5e",
+    "b856b395434c2c30"
+   ]
+  },
+  "wa:map:781": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "3ff7107e460541f3"
+   ]
+  },
+  "wa:map:782": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "71aa6da99df6676e"
+   ]
+  },
+  "wa:map:79": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "030510f97af142de",
+    "704afe56c5d9514f",
+    "cedfcb53982377ff",
+    "f5f29a36811513f8"
+   ]
+  },
+  "wa:reddit+gitlab:116": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "04bb2d6a3457eb23",
+    "2fb30c0d3a620773",
+    "b541a6060397eaf4"
+   ]
+  },
+  "wa:reddit+gitlab:117": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "4f4a624d8dc8eed0",
+    "530f7a6c91655b29",
+    "7ce3db2acd2862e8",
+    "bc37eef00678686c",
+    "d5c516008827d4e0"
+   ]
+  },
+  "wa:reddit:11": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "17ba24ea8599395d",
+    "4448a25e2950c0f7",
+    "48e44f8816b5edc8",
+    "7c2c1b6b3d103ae1",
+    "975eb0efb7df010c"
+   ]
+  },
+  "wa:reddit:12": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "040ec0d5727c2b3d",
+    "09f719bcdb7b653b",
+    "7802bf95dd62a27e",
+    "8374d694aa10513c",
+    "b12c119f21e2cc16"
+   ]
+  },
+  "wa:reddit:13": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "5443d153ffea882c",
+    "b1b57834e8745eb0",
+    "b1b767578cb6fe2a",
+    "d7b5e04b50675272",
+    "fec225cbe078c1bd"
+   ]
+  },
+  "wa:reddit:15": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "02b57d8c72930cee",
+    "0888533a479c1286",
+    "4cfff3e1cbc655eb",
+    "a3afbc7e5a282928",
+    "bf3f990693d4f57b"
+   ]
+  },
+  "wa:reddit:1510": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "007c1ebc6b2c0836",
+    "550fbfafafa7c44a",
+    "83b930b9b33e8f29",
+    "889525668687fd43",
+    "abef20bddcc95c14",
+    "eac9e5915b935f77"
+   ]
+  },
+  "wa:reddit:16": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "06ac02bc141cf9c8",
+    "3f22ce59e88136f4",
+    "4d3c20b1cde6bd81",
+    "6794dd368335fdb4",
+    "6c3ec0986cfed34a"
+   ]
+  },
+  "wa:reddit:17": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "858ba4019c7d0a04",
+    "97a4e02bd6b787a8",
+    "de3da71d060a1b6e",
+    "f4cd1ce4a88b36ed"
+   ]
+  },
+  "wa:reddit:19": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "a827bc3d888adb2e",
+    "c9b11a335bc7e362",
+    "dc83c8025457e153",
+    "eb94f66b8923ec0a",
+    "f031ba8375179386"
+   ]
+  },
+  "wa:reddit:22": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "3104c3c7c0328baa",
+    "61a676128ff7c591",
+    "a1d32c971e29cbcc",
+    "ca14215531591b57",
+    "d9bb96c5faf6bf7a"
+   ]
+  },
+  "wa:reddit:23": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "1371904e79bf02a0",
+    "17ea7d17d4f6cb37",
+    "1ab1f3cee840ab4a",
+    "7342872834e024ab",
+    "c35213c5a9496218"
+   ]
+  },
+  "wa:reddit:24": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "6975a7b4ec5f500e",
+    "866c394718eab920",
+    "bb595adefafaf791",
+    "d8700b00c5e3dabd",
+    "d942a406eeef640b"
+   ]
+  },
+  "wa:reddit:25": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "09623fbca881fda1",
+    "555bf97e39f6d8c0",
+    "5e7f5287b3e59886",
+    "9075e1c36835903e",
+    "c832700e4974a93a",
+    "cb2e719c89b9c93e"
+   ]
+  },
+  "wa:reddit:27": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "0224263f226024c9",
+    "135df82fb9f14081",
+    "25242552a221c90b",
+    "4e1a68f06aaf7dc2",
+    "822c517058ff42c0"
+   ]
+  },
+  "wa:reddit:33": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "553e4686752547d0",
+    "5852a755a3a43806",
+    "af38734cd28c28f2",
+    "ce4669571cc908b3",
+    "ea4db6206c733856"
+   ]
+  },
+  "wa:reddit:3765": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "1a09b8908d8a0205",
+    "4264bd92c44681c4",
+    "4bc8cb2aff7fdc7d",
+    "ec82d232c538f26d",
+    "eee754833d396000"
+   ]
+  },
+  "wa:reddit:4": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "1ea05ecee8fe8496",
+    "378e8d000081393c",
+    "6a2d445e0a8dcf71",
+    "81cbc99da30e0ec4",
+    "dbb79794ee72f999"
+   ]
+  },
+  "wa:reddit:5": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "3a2935d8ce447485",
+    "4af376a5507ae477",
+    "bec49bb5c3e16802",
+    "cb29d778f6fa88e5",
+    "feb34be5b2a0b438"
+   ]
+  },
+  "wa:reddit:6": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "03c07b2bbd5f682c",
+    "1adff6c8589b9679",
+    "50e55f64f082f5b5",
+    "c7b7f3f79a5876cc",
+    "d062f46091a09f6e"
+   ]
+  },
+  "wa:reddit:6100": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "5ec9d945e21ddfdc",
+    "624379ecba8f2a22",
+    "9c8745156d841bbb",
+    "b48322333736ec38",
+    "be833e23cfe92a05"
+   ]
+  },
+  "wa:reddit:7": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "9f9e99a140f564e2",
+    "a65f3a324be72e5c",
+    "cc60805150841f19",
+    "dc8fed6103ec2683",
+    "e8db4dcaa47d7cf4"
+   ]
+  },
+  "wa:reddit:9": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "31fb3e6fe09938c2",
+    "6bf7cbdeaa7e3816",
+    "ab645f7f7f4f7b07",
+    "c15c19204457ce32",
+    "c9b986e4fc433ff9"
+   ]
+  },
+  "wa:shopping+reddit:101": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "176ac400b3461da1",
+    "47ad1774025b6cce",
+    "829981b46349d506",
+    "97ed59eaffc8c391",
+    "a75d87f62df63667"
+   ]
+  },
+  "wa:shopping:134": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "2d8a94b3d1a8621c"
+   ]
+  },
+  "wa:shopping:135": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "0a18c00d20c582eb"
+   ]
+  },
+  "wa:shopping:1355": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "1b170be711d4bbfd"
+   ]
+  },
+  "wa:shopping:1356": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "14a06f74a2f08ddc",
+    "6465dd37376374ee"
+   ]
+  },
+  "wa:shopping:136": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "21bb6bc34379ef44",
+    "2acfd8a71fde6a14",
+    "448796892d5ce0cc",
+    "b28c514dde026f5e",
+    "f9e79a344c9f4838"
+   ]
+  },
+  "wa:shopping:137": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "0230ddc7926e03a2",
+    "3d2c20f9f0ac0041",
+    "9aa36ee246453364",
+    "c894a0cf8cad167d",
+    "fdb48535d997e770"
+   ]
+  },
+  "wa:shopping:138": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "7ff4ba23b156e907",
+    "a75ea692a6155e07",
+    "aa0860ca3d41444c",
+    "c604441080268f92",
+    "eb25f97206598b27"
+   ]
+  },
+  "wa:shopping:139": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "6bb9855e80b8b2e0",
+    "7370db72d24d5574",
+    "d4455921ebbf5709",
+    "ecf3d4749f4f23bc",
+    "f9e975eaa16bceb2"
+   ]
+  },
+  "wa:shopping:145": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "0b6e30d7c043251e",
+    "4102f8bea2ab37f5",
+    "61b438f601cfc564",
+    "886993a3c3d9b63c",
+    "fa584dd0eaf92282"
+   ]
+  },
+  "wa:shopping:147": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "024564cacb9d6d05",
+    "09b8a89473371318",
+    "aaa07da79e439408",
+    "af8767b7fef3d574",
+    "fa58210cfec0cea8"
+   ]
+  },
+  "wa:shopping:151": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "73c5726b9b8b34f5"
+   ]
+  },
+  "wa:shopping:153": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "1475f7c84635e672",
+    "213d5ebfaf02ea0e",
+    "2ce63bacaa31d900",
+    "e8faccdda512b071",
+    "eccc94fbbe64e975"
+   ]
+  },
+  "wa:shopping:154": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "3c1d196b77d71777",
+    "5ea60a17aa1a10a3",
+    "8508f2d513778bd7",
+    "e135b991f0941dd9",
+    "e4651b804897883e"
+   ]
+  },
+  "wa:shopping:155": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "0dc7b2af9e042001",
+    "2625b27814129555",
+    "3414b120fdaeb874",
+    "b72443358975501d",
+    "e882383fba71edec"
+   ]
+  },
+  "wa:shopping:156": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "3de38241ea1d8d08",
+    "6834d229a5a35888",
+    "a0a80fcd6b014fa5",
+    "cda1bea4a64b91b2",
+    "e3b46a9e269a221a"
+   ]
+  },
+  "wa:shopping:159": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "024bd8a4e265b482",
+    "06efa4e421f67dc2",
+    "e026f80c33604ae3"
+   ]
+  },
+  "wa:shopping:160": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "0a9e7f55b9317c0b",
+    "42f90610402afbf5",
+    "ce136a4e347b0ed6",
+    "e3da358f32a8c009",
+    "e94815f57e2c3cfe"
+   ]
+  },
+  "wa:shopping:161": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "ecc981da773e1f12"
+   ]
+  },
+  "wa:shopping:162": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "12d6674b5b04e076",
+    "1e513fb85009c1b8",
+    "4407b48ddca7c393",
+    "b06dd6bb696ca2ef",
+    "c314e954533609d6"
+   ]
+  },
+  "wa:shopping:163": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "1cce0eda29884122",
+    "8126e6f545448ad1",
+    "99f16b0483bafc3c",
+    "9d353aaf875932a9",
+    "cda65ac65bbb6d5f"
+   ]
+  },
+  "wa:shopping:165": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "476dd4a6cf9bb8aa",
+    "502ad7d5a010be24",
+    "59c64323cda10e31",
+    "e8c5009add9254b8",
+    "fb1bf892ec2c8007"
+   ]
+  },
+  "wa:shopping:169": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "39cf97c909c92a6c",
+    "5998c19de252b514",
+    "6c2268136971d2c4",
+    "6d517466ec4fa2b7",
+    "ee9146bef2df13e6"
+   ]
+  },
+  "wa:shopping:171": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "0c22f07bf87d2569",
+    "68b0e6f811ff11ff",
+    "90c37232b0b1afe4",
+    "91d6493796ebf3b1",
+    "eb22aee44685980d"
+   ]
+  },
+  "wa:shopping:172": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "4fc52b245127ea9e",
+    "9ceb9d6222386103",
+    "9fd243bf14078a14",
+    "c547c21f0b3a85d0",
+    "f12652d3627a798e"
+   ]
+  },
+  "wa:shopping:180": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "704a2508731d3ba6",
+    "7a64fed8aeb500ea",
+    "8bc2dd7d583bf77f",
+    "9a39a2b78fa7a2ec",
+    "df1896dbdd4a88ed"
+   ]
+  },
+  "wa:shopping:182": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "d4f793a44c0a91f2"
+   ]
+  },
+  "wa:shopping:186": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "064db3db4b0a7002",
+    "25e535434ed4b630",
+    "4514a9a520c8b818",
+    "77991e723ece4639",
+    "c07f011d5e867105"
+   ]
+  },
+  "wa:shopping:188": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "0df97b01d9884c34"
+   ]
+  },
+  "wa:shopping:189": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "00b68d7de0cba309",
+    "497e7afd7da0157b",
+    "707b4b66816002b4",
+    "bde34cf211d60b90",
+    "d1469dbf2d322661"
+   ]
+  },
+  "wa:shopping:191": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "358783e24a0fab1b",
+    "41934f40c2d5caa8",
+    "4e54a77e36cc2665",
+    "60c10cac6028aefa",
+    "f5774db3895d7da1"
+   ]
+  },
+  "wa:shopping:193": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "eae62c42c3471606"
+   ]
+  },
+  "wa:shopping:194": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "03314b4a04b93982",
+    "64616cb9893fbfc7",
+    "d0ed1ea29b922d90",
+    "eb712984bba9acc9",
+    "efecbb74f0123d51"
+   ]
+  },
+  "wa:shopping:196": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "06fd34ea8a35cf39",
+    "0b4787900acbb61c",
+    "21f4792e2d8fcfa7",
+    "57b79395cb33e0f9",
+    "93a3c1fe34d42e50"
+   ]
+  },
+  "wa:shopping:197": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "161af1e54d690958",
+    "33c30bbc0748c1d9",
+    "464414d207e571f6",
+    "88ec535c4605c216",
+    "d4867dd899890b3e"
+   ]
+  },
+  "wa:shopping:199": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "996406b45ea8ea41"
+   ]
+  },
+  "wa:shopping:204": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "13fe83a75440138d",
+    "4fed45fd29bc9b59",
+    "50f5b3cae4c2d6a3",
+    "98dfcd0734725ec8"
+   ]
+  },
+  "wa:shopping:206": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "14ce3125f7c1bb39",
+    "15fa115d1bab573c",
+    "184383fe27346435",
+    "21f6676470c64cae",
+    "b0fab93d3ceeadde"
+   ]
+  },
+  "wa:shopping:207": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "8965365a9529fea9",
+    "dc6dcab03684c1fd",
+    "dfff389499dffec1"
+   ]
+  },
+  "wa:shopping:208": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "18c15cf614bddf48",
+    "283b756d26d3cc74",
+    "3ac6ecefc858ae1b",
+    "4c4a06583d48194d",
+    "897901c437a5460d"
+   ]
+  },
+  "wa:shopping:210": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "45f14e3ccc2382aa"
+   ]
+  },
+  "wa:shopping:211": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "1e3f1f999e888f23",
+    "4bbe738fbb6f01a5",
+    "833cb7d642dd6173",
+    "aa9b7c8e4368b211",
+    "e9a027bf9fa707c0"
+   ]
+  },
+  "wa:shopping:212": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "097fb2b33e9de34c",
+    "8efec845602e5362",
+    "b5682ffd3a892cc3",
+    "c7fc53fad5d4d155",
+    "efbff808657be0c2"
+   ]
+  },
+  "wa:shopping:213": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "5941cf4227cecee5",
+    "86a75afacc52fe48",
+    "9686580c047c2f11",
+    "d6f42597b1fae83c",
+    "db8ee552ed898246"
+   ]
+  },
+  "wa:shopping:214": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "17d0837cf5db8aaf",
+    "81ff2c887e2af2e9",
+    "ceb076dd4ed08ab3",
+    "d84640759f56eb76",
+    "ed0e5feef1d84ab9"
+   ]
+  },
+  "wa:shopping:216": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "0ec31a42e6fbe956",
+    "55f0a9facc223fa9"
+   ]
+  },
+  "wa:shopping:222": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "67b23bc24b7f149a",
+    "6996ad209a7101d3",
+    "70b9b09dcd4bf6ce",
+    "a3d8aef97bce8f8e",
+    "b5b4d42d7124ccbb",
+    "e449959fd84f37d3"
+   ]
+  },
+  "wa:shopping:370": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "0a4f7ca8c05416d6",
+    "1f4df0ba42ca8256",
+    "5112ff4ddae76f8e",
+    "5abdaa643336ed33",
+    "d8a49baaf2b83b72"
+   ]
+  },
+  "wa:shopping:666": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "25a73f9770954392",
+    "c175766f61832c29"
+   ]
+  },
+  "wa:shopping_admin:1001": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "1162be357940dfea"
+   ]
+  },
+  "wa:shopping_admin:1002": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "22ccfdc11fbafffc",
+    "28dafb3f3af004b3",
+    "82594b89d7fcb0cd",
+    "bc75ae314f3ac17c"
+   ]
+  },
+  "wa:shopping_admin:234": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "158198b0a1b1988e",
+    "1e2ae0e196082252",
+    "3f449ed0ca1bccaf",
+    "5e1731958e280ded",
+    "a3d1152be32ffdff"
+   ]
+  },
+  "wa:shopping_admin:237": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "a128a2618db31e55"
+   ]
+  },
+  "wa:shopping_admin:240": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "804e5823ff67d61f",
+    "87cd0bb31bcf362e",
+    "8eb493e29eb19be1",
+    "bdcb7d11b95c4940",
+    "e5eb8380416c164d"
+   ]
+  },
+  "wa:shopping_admin:241": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "4b0c0dac1fc7d932",
+    "4c921f0eb14f470d",
+    "f3b1e0a91f2a5630"
+   ]
+  },
+  "wa:shopping_admin:242": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "145d7c4adc8d1412",
+    "608b2c1d04e997cd",
+    "64b5b1015daa04d4",
+    "6915a94b715922dc",
+    "df71c67c8db636c8"
+   ]
+  },
+  "wa:shopping_admin:243": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "d3eefd534f721c86"
+   ]
+  },
+  "wa:shopping_admin:244": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "19b4655a47421c34",
+    "3ea5daf1246a150f",
+    "8170efc9e2b65b41",
+    "86812dfcceffb4ac",
+    "a8c691467e5f3bae"
+   ]
+  },
+  "wa:shopping_admin:245": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "15d9c1eb5538467c",
+    "54981d9d1670ee72",
+    "620995138e907431",
+    "92daf03e029f6c23",
+    "a85f34feb1d62044"
+   ]
+  },
+  "wa:shopping_admin:246": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "6af9c665805dce13",
+    "913a6b68e7cb90cb",
+    "a39b6baaa05be822",
+    "c88c60d695059e39",
+    "d27542ae8fea0031",
+    "f03c88c6ba109263"
+   ]
+  },
+  "wa:shopping_admin:247": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "1987b10f8a2b45c8",
+    "74aa71fbe31ceec0",
+    "9bb4e54108ade711",
+    "b9e291fd63407722",
+    "d178599c6252d148",
+    "e3bdcad1c612af38"
+   ]
+  },
+  "wa:shopping_admin:248": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "1488e6db88fd441a",
+    "222e643743376ca2",
+    "7b12f3eac3e884e8",
+    "999dd47520dcf3d3",
+    "c877315c4adbdcf2"
+   ]
+  },
+  "wa:shopping_admin:249": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "1cb9440dc3ee01fa",
+    "20d30df13527f3d4",
+    "5190001725f73bf5",
+    "6ce24e770b84e372",
+    "a74bb8f25b228939"
+   ]
+  },
+  "wa:shopping_admin:250": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "380fd53707400c63",
+    "41da1885ab786547",
+    "b8309eee09000c87",
+    "c7c374b4e1ab282b",
+    "cfc3d2688038f6c1"
+   ]
+  },
+  "wa:shopping_admin:251": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "0568cfbc2494414e",
+    "48ea4a2e280edc7d",
+    "67e7e5c64f2141ed",
+    "7b27d25e558aaa5c",
+    "cc937ef278d1fefc"
+   ]
+  },
+  "wa:shopping_admin:252": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "1794bbbd06550009",
+    "acd3679e6b8ccb13",
+    "b312c636f4f5f7f4",
+    "ccae02e5ec7616d9",
+    "df14322ff5bfcea7"
+   ]
+  },
+  "wa:shopping_admin:253": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "0cd422cdfaf2c5af",
+    "2ecbdca0b8aa3c5f",
+    "9b71214e6df42de6",
+    "c80d5aa7ca99f4ed",
+    "c8d748c247f5e4fd"
+   ]
+  },
+  "wa:shopping_admin:255": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "b5dd560ae0e63929"
+   ]
+  },
+  "wa:shopping_admin:256": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "011948ab624b866a",
+    "3fc08f43ebdc759b",
+    "746ed02d8e3234ed",
+    "a40ce8f7a3947e79",
+    "ea3513ebab9d706f"
+   ]
+  },
+  "wa:shopping_admin:257": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "4a621cb9a0882988",
+    "53c88176d294feec",
+    "8e9881bf87ca70bf",
+    "a98cafd32fffcd4d",
+    "bb1e9a48a3143422"
+   ]
+  },
+  "wa:shopping_admin:258": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "01ef49813c6ef1d6",
+    "1fc12ccde3f3e57a",
+    "5883d594b639d52d",
+    "806145bc87713ff7",
+    "e9dfc43d2d47321f"
+   ]
+  },
+  "wa:shopping_admin:266": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "684da3943bdb4bee",
+    "f5fbdc33134fd5fe"
+   ]
+  },
+  "wa:shopping_admin:268": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "5f0ecf48e890944d",
+    "6c2d9c447478aa6c",
+    "88a04ecbbb6b2da3",
+    "a331fcb854f3ef7f",
+    "f4c8ea45e5b8dc67"
+   ]
+  },
+  "wa:shopping_admin:270": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "3291b5362fa11655",
+    "49522bf4542909c3",
+    "9f42b407ef8c0518",
+    "a5e98c4024dd319a",
+    "b591f1ebce70d478"
+   ]
+  },
+  "wa:shopping_admin:271": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "2fcc00b7f7f5bddd",
+    "85925ebec3957d8d",
+    "aa8e105d6cd88f42",
+    "b81d0cb22293206d",
+    "beea3d40b82358d3"
+   ]
+  },
+  "wa:shopping_admin:274": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "b9771c3b907b96a4",
+    "bf5b68e3939bae8d"
+   ]
+  },
+  "wa:shopping_admin:275": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "00b897217e6d1f97",
+    "2392a534b44389bc",
+    "98a9cae7f67fd6eb",
+    "9c57555cae2912fb",
+    "a60987d723a009ac"
+   ]
+  },
+  "wa:shopping_admin:276": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "4e2bb82ef7de3fcb",
+    "a6b415a31e51948a",
+    "b3e3ce27398b9aeb",
+    "f1ec4af900eebcac"
+   ]
+  },
+  "wa:shopping_admin:277": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "639241b71d83b092",
+    "8aecf98dd58b67e8",
+    "a46580ffff74d2a1"
+   ]
+  },
+  "wa:shopping_admin:279": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "207f1a97247c05d9",
+    "4d29193dfe50d732",
+    "54c56cfa22ae3f4a",
+    "6f09158abd4396dc",
+    "a7f16751473676ec",
+    "beaf03d1bcdeebcc",
+    "d2f30c5e8f2c5b95"
+   ]
+  },
+  "wa:shopping_admin:280": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "09e4311801bf85fe",
+    "6d0ecf7358a62dd0",
+    "ca265abf558a6c3f",
+    "e17020286b20ec6d",
+    "ea79926fd68e0e24"
+   ]
+  },
+  "wa:shopping_admin:284": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "b31c81cc52972b5f",
+    "bbae18e1db6fba75",
+    "bbbcc28ed985896b",
+    "eb6de6c140256a8f",
+    "f62afaa8bfce7347"
+   ]
+  },
+  "wa:shopping_admin:285": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "42c639de6ba65e00",
+    "52be04f9b08e48fb",
+    "72d9db1ea8185e56"
+   ]
+  },
+  "wa:shopping_admin:287": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "539ed381c9adc7d0",
+    "7190fba8fce5f1db",
+    "81c3b34a8be2eb28",
+    "9a2a93642ea2e634",
+    "e6337bf559d82dda"
+   ]
+  },
+  "wa:shopping_admin:288": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "2237025c48ed03aa",
+    "7de8712a9376fa2b",
+    "7e54f9cd25452dc4",
+    "aa306e093ad777fc",
+    "fc76cac2b71ee532"
+   ]
+  },
+  "wa:shopping_admin:364": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "05335b066a9d6afc",
+    "549ba1514a8e8bcb",
+    "67df4a65d277b218",
+    "9d81de9d86754eb5",
+    "da3370b7d5b1396d"
+   ]
+  },
+  "wa:shopping_admin:366": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "53cf9bb62e2d8be1",
+    "66bf7202182d23b8",
+    "70d68fd1e67d03b4",
+    "75dabf15e3b70b08",
+    "91b44868871ce82a",
+    "9d0f14a233c22dcd",
+    "ff14ac7c3c9b9f05"
+   ]
+  },
+  "wa:shopping_admin:367": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "1cf1daaab0b8b748",
+    "5748d617034bbd95",
+    "66061c394d3c6945",
+    "67136300dfe4792b",
+    "c5073df188347a8c"
+   ]
+  },
+  "wa:shopping_admin:368": {
+   "platform": "web",
+   "split": "held_out",
+   "benchmark": "webarena-test",
+   "task_hashes": [
+    "105ba011a9307b42",
+    "38a20e476824c0da",
+    "5848997d15be54f4",
+    "aa95c1725dcbe78e",
+    "b053dd00a86bff27"
+   ]
+  },
+  "wa:shopping_admin:742": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "147896796b19cf97",
+    "3cdc1a6cf056f17b",
+    "5e1635c2e50fec7e",
+    "6bd733989adc299e",
+    "8cbc387d4bcd67c9",
+    "d09d8289095b16a1"
+   ]
+  },
+  "wa:wikipedia+map:371": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "2d17b01c6d27bd06",
+    "3c4c553f51aa6116",
+    "58ada2627164b841",
+    "9a18c93ae4a432db",
+    "a2598c6ba64911ab",
+    "a9732a47604e352c",
+    "d3d49c3f4b8b6474"
+   ]
+  },
+  "wa:wikipedia+map:85": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "07e57901126a9933",
+    "26610df729bf9bc4",
+    "aa2157b6563b1568",
+    "bca6cf5991db8f5b"
+   ]
+  },
+  "wa:wikipedia+map:94": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "05c7fdf5ac9e2f4e",
+    "09b4e7f786c482c6",
+    "2103871cae9ad792",
+    "33ae7dff39737c55",
+    "8a3d5d0aaad9f3cb"
+   ]
+  },
+  "web:archive.org:archive-wayback": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "46959d83a14b10f1"
+   ]
+  },
+  "web:arxiv.org:arxiv-about": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "671e82281f13f60f"
+   ]
+  },
+  "web:arxiv.org:arxiv-attention": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "c798b4d1b8f7f3c1"
+   ]
+  },
+  "web:arxiv.org:arxiv-cs-list": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "678a193b99fd2679"
+   ]
+  },
+  "web:asciidoctor.org:asciidoctor-docinfo": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "1e6ca258b1bd6531"
+   ]
+  },
+  "web:asciidoctor.org:asciidoctor-document-attributes-ref": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "8aa50c6cb69f022b"
+   ]
+  },
+  "web:asciidoctor.org:asciidoctor-install": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "11b4ed0587cbf6b9",
+    "f1bdee27b20f7dfc"
+   ]
+  },
+  "web:automationexercise.com:ae-polo-details": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "a34e2ea7537dd12a"
+   ]
+  },
+  "web:automationexercise.com:ae-priciest-saree": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "d8f707a56c7b7a98"
+   ]
+  },
+  "web:automationexercise.com:ae-two-jeans-cart": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "1cdf953e0d6a47b9"
+   ]
+  },
+  "web:automationexercise.com:ae-winter-top-cart": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "78bb105ccc8276d5"
+   ]
+  },
+  "web:automationteststore.com:at-books": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "068aa3a251ffae03"
+   ]
+  },
+  "web:automationteststore.com:at-cheaper-benefit": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "78081b40996668e8"
+   ]
+  },
+  "web:automationteststore.com:at-conditioner": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "020e0fb12e4efbfe"
+   ]
+  },
+  "web:automationteststore.com:at-eye-cream": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "5c1e2dbd675f4932"
+   ]
+  },
+  "web:automationteststore.com:at-mens-fragrance": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "d00d9da0f7e63ae3"
+   ]
+  },
+  "web:automationteststore.com:at-skincare": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "ccc8175b3b0de2dd"
+   ]
+  },
+  "web:babeltrace.org:babeltrace-babeltrace2-sink": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "d79eea901c591cb9"
+   ]
+  },
+  "web:babeltrace.org:babeltrace-babeltrace2-source": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "dfa4af75946884cb"
+   ]
+  },
+  "web:babeltrace.org:babeltrace-lttng-live": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "0e75f29d4039e35a"
+   ]
+  },
+  "web:bazel.build:bazel-compile-source": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "be89bca967a4d683"
+   ]
+  },
+  "web:bazel.build:bazel-mise": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "56485771d621a2c0"
+   ]
+  },
+  "web:bearssl.org:bearssl-structbr-hash-class": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "24e6a40a4df1bfb5"
+   ]
+  },
+  "web:bearssl.org:bearssl-structbr-hkdf-context": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "1e07f5c9302a0313"
+   ]
+  },
+  "web:bearssl.org:bearssl-structbr-hmac-key-context": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "ee8e28e0f16f8075"
+   ]
+  },
+  "web:bearssl.org:bearssl-structbr-rsa-public-key": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "9778c092723272b5"
+   ]
+  },
+  "web:blazedemo.com:blazedemo-book-cheapest": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "fe629640cecc7ce9"
+   ]
+  },
+  "web:blazedemo.com:blazedemo-book-flight": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "b1b6cb84a9378599"
+   ]
+  },
+  "web:blazedemo.com:blazedemo-book-last-flight": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "6b66f32c6d166a66"
+   ]
+  },
+  "web:blazedemo.com:blazedemo-book-priciest": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "8135b3398ed82b08"
+   ]
+  },
+  "web:blazedemo.com:blazedemo-cheapest-flight": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "681cd0d34ac2b8c2"
+   ]
+  },
+  "web:blazedemo.com:blazedemo-vacation-then-book": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "7cdb80d35a407b1a"
+   ]
+  },
+  "web:books.toscrape.com:bk-14th-century": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "c4dabbb9b9f39074"
+   ]
+  },
+  "web:books.toscrape.com:bk-baudelaire": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "1553aa31edd97675"
+   ]
+  },
+  "web:books.toscrape.com:bk-bryson-britain": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "9acb7e0a9f983261"
+   ]
+  },
+  "web:books.toscrape.com:bk-cheapest-poetry": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "e74b9d5871277919"
+   ]
+  },
+  "web:books.toscrape.com:bk-first-holmes": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "7c336c0d49bfe2e7"
+   ]
+  },
+  "web:botan.randombit.net:botan-cipher-modes": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "c5a226ee11103f49"
+   ]
+  },
+  "web:botan.randombit.net:botan-ec-group": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "b9cfd6c95de5a5af"
+   ]
+  },
+  "web:botan.randombit.net:botan-pbkdf": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "7714cd826c751e59"
+   ]
+  },
+  "web:botan.randombit.net:botan-python": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "39c2925cd68bc844"
+   ]
+  },
+  "web:boxofficemojo.com:bo-666-theaters": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "b18a44b8c2e1d69e"
+   ]
+  },
+  "web:boxofficemojo.com:bo-godzilla": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "a250d359d9bfc297"
+   ]
+  },
+  "web:boxofficemojo.com:bo-neon-may17": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "c383a8ab4cb9fdb6"
+   ]
+  },
+  "web:boxofficemojo.com:bo-rank": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "024cce091a694b07"
+   ]
+  },
+  "web:boxofficemojo.com:bo-sort-theaters": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "fa44151ef8d24287"
+   ]
+  },
+  "web:boxofficemojo.com:bo-twisters": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "8a1ac4d039db5f13"
+   ]
+  },
+  "web:boxofficemojo.com:bo-two-towers": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "b6e8de7b3a095ea7"
+   ]
+  },
+  "web:breezy-vcs.org:breezy-vcs-centralized-workflow": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "bc8f3401d5ab932e"
+   ]
+  },
+  "web:breezy-vcs.org:breezy-vcs-code-style": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "6f7b1830fbf57640"
+   ]
+  },
+  "web:breezy-vcs.org:breezy-vcs-upgrade-guide": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "77a2f1cebc4ac730"
+   ]
+  },
+  "web:breezy-vcs.org:breezy-vcs-whats-new-in": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "a9b0a404a444da64"
+   ]
+  },
+  "web:buck2.build:buck2-tutorial-adding-dependencies": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "2f216ea2a876326e"
+   ]
+  },
+  "web:buck2.build:buck2-tutorial-adding-tests": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "23563b1eb6e0a548"
+   ]
+  },
+  "web:buck2.build:buck2-tutorial-first-build": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "8f71700251f81f34"
+   ]
+  },
+  "web:buck2.build:buck2-tutorial-to-concepts": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "043a641c6c421f3c"
+   ]
+  },
+  "web:caltech.edu:caltech-icon-facebook": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "726edb01400a1598"
+   ]
+  },
+  "web:caltech.edu:caltech-icon-twitter": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "b626b5a78963e512"
+   ]
+  },
+  "web:caltech.edu:caltech-visit": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "ce67b8681ab8557f"
+   ]
+  },
+  "web:charitywater.org:charity-phone": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "e0e8d42e4570172d"
+   ]
+  },
+  "web:chubbiesshorts.com:ch-cinnamon": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "b7a5b099ca9a6579"
+   ]
+  },
+  "web:chubbiesshorts.com:ch-perf-pant": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "595a8ea1f4371739"
+   ]
+  },
+  "web:clojuredocs.org:cj-datafy": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "9611ca8e6f0ee287"
+   ]
+  },
+  "web:clojuredocs.org:cj-quickref": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "1ab2316296a4b0cd"
+   ]
+  },
+  "web:clojuredocs.org:cj-shell": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "81bd3acd22f54662"
+   ]
+  },
+  "web:clojuredocs.org:cj-string": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "67f1b195034ded97"
+   ]
+  },
+  "web:clojuredocs.org:cj-zippers": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "b530b5f247a2ffea"
+   ]
+  },
+  "web:demoblaze.com:demoblaze-asus-monitor-price": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "b3a18967f53534eb"
+   ]
+  },
+  "web:demoblaze.com:demoblaze-cheapest-monitor": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "576a357d03c10f3d"
+   ]
+  },
+  "web:demoblaze.com:demoblaze-flagship-priciest": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "b94702191f2fd4af"
+   ]
+  },
+  "web:demoblaze.com:demoblaze-laptop-price": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "cffae76b2f9c2618"
+   ]
+  },
+  "web:demoblaze.com:demoblaze-monitor-under": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "265aa97d35b6f93d"
+   ]
+  },
+  "web:demoblaze.com:demoblaze-next-page-dell": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "048bbbeceac9bd15"
+   ]
+  },
+  "web:demoblaze.com:demoblaze-nexus-screen": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "8f142cd1df545294"
+   ]
+  },
+  "web:demoblaze.com:demoblaze-priciest-laptop": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "0c4cdf113eebc8f2"
+   ]
+  },
+  "web:demoblaze.com:demoblaze-priciest-phone": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "990d08d698adfb20"
+   ]
+  },
+  "web:developer.mozilla.org:mdn-array-map": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "7f8b7932d0479ab1"
+   ]
+  },
+  "web:developer.mozilla.org:mdn-fetch-api": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "828e096bfc9e822e"
+   ]
+  },
+  "web:developer.mozilla.org:mdn-flexbox": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "76cafd9de57aeebe"
+   ]
+  },
+  "web:developer.mozilla.org:mdn-http-status": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "ca094cd1ee118e83"
+   ]
+  },
+  "web:docs.astral.sh:astral-icon-twitter": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "66d8423ac465668d"
+   ]
+  },
+  "web:docs.astral.sh:uv-cli-python-pin": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "f2ad1f8469afce44"
+   ]
+  },
+  "web:docs.astral.sh:uv-install-python": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "fae08aa8c1f10a8a"
+   ]
+  },
+  "web:docs.astral.sh:uv-intro-multistep": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "fe55728ebfb9ca8e"
+   ]
+  },
+  "web:docs.astral.sh:uv-settings-index": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "0ae264a67f0d0227"
+   ]
+  },
+  "web:docs.julialang.org:jl-annotated": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "0ce1d3cda40dfd09"
+   ]
+  },
+  "web:docs.julialang.org:jl-isdigit": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "5009b4e53c777a53"
+   ]
+  },
+  "web:docs.julialang.org:jl-repeat": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "b1332e09354a5eee"
+   ]
+  },
+  "web:docs.julialang.org:jl-s-str": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "4766514e61a482e0"
+   ]
+  },
+  "web:docs.julialang.org:jl-split": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "576b9e0a20554504"
+   ]
+  },
+  "web:docs.julialang.org:jl-thisind": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "cade4d8b9d030be6"
+   ]
+  },
+  "web:docs.python.org:pydocs-glossary": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "822eb9dc82b1331f"
+   ]
+  },
+  "web:docs.python.org:pydocs-search-pathlib": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "c0413826fb848d2e"
+   ]
+  },
+  "web:docs.python.org:pydocs-sorting-howto": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "1c62ca1cbfa0e472"
+   ]
+  },
+  "web:docs.python.org:pydocs-tutorial-datastructures": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "6047ad37cff42e04"
+   ]
+  },
+  "web:docs.python.org:pydocs-venv": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "e5e7fcbbb7c58eb1"
+   ]
+  },
+  "web:docs.python.org:pydocs-whatsnew": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "7693b688e536dd23"
+   ]
+  },
+  "web:docs.sqlalchemy.org:sa-bundle": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "c4fa89f2a3bbaef6"
+   ]
+  },
+  "web:docs.sqlalchemy.org:sa-loader-criteria": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "a231c3b5a8f94850"
+   ]
+  },
+  "web:docs.sqlalchemy.org:sa-row": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "60fe94fc4587d9e9"
+   ]
+  },
+  "web:docs.sqlalchemy.org:sa-select-join": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "62bc8a8dc2314ae6"
+   ]
+  },
+  "web:docs.sqlalchemy.org:sa-subqueries": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "5c4eb49bd1f52b98"
+   ]
+  },
+  "web:ecommerce-playground.lambdatest.io:lt-brands": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "20d5251807d429ae"
+   ]
+  },
+  "web:ecommerce-playground.lambdatest.io:lt-canon": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "beb95ccccfd8a657"
+   ]
+  },
+  "web:ecommerce-playground.lambdatest.io:lt-monitor": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "16898689d4c90992"
+   ]
+  },
+  "web:ecommerce-playground.lambdatest.io:lt-nikon": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "67b57e0d8a0e0a5f"
+   ]
+  },
+  "web:ecommerce-playground.lambdatest.io:lt-screenless-ipod": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "c8355a4dd1b9f3a2"
+   ]
+  },
+  "web:ecommerce-playground.lambdatest.io:lt-tablets": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "58137376d560dcf9"
+   ]
+  },
+  "web:elv.sh:elv-arguments-and-outputs": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "8eb287a7549f1cc2"
+   ]
+  },
+  "web:elv.sh:elv-doc": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "091fd65da89aaaa6"
+   ]
+  },
+  "web:elv.sh:elv-language": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "a8662611ecaea002"
+   ]
+  },
+  "web:elv.sh:elv-str": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "bdeba55dbcd98237"
+   ]
+  },
+  "web:en.wikipedia.org:wiki-current-events": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "83ea75dfa2e3ee1c"
+   ]
+  },
+  "web:en.wikipedia.org:wiki-moon-history": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "e056537589b2a1d0"
+   ]
+  },
+  "web:en.wikipedia.org:wiki-moon-talk": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "3c8101cc65fff3ea"
+   ]
+  },
+  "web:en.wikipedia.org:wiki-python-creator": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "6084d548ec41fe15"
+   ]
+  },
+  "web:en.wikipedia.org:wiki-search-turing": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "f85cb98ab31d9cf9"
+   ]
+  },
+  "web:en.wikipedia.org:wiki-turing-machine": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "90403fef7e7d4d66"
+   ]
+  },
+  "web:endoflife.date:eol-api": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "09aaf145a0f45d01"
+   ]
+  },
+  "web:endoflife.date:eol-frameworks": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "00f691a9d563093e"
+   ]
+  },
+  "web:endoflife.date:eol-git": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "08d6ee718521c782"
+   ]
+  },
+  "web:endoflife.date:eol-gke": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "2a8af846c1645f0e"
+   ]
+  },
+  "web:endoflife.date:eol-tomcat": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "a512cdbdb8e1de9c"
+   ]
+  },
+  "web:erlang.org:er-enumerate-start": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "f492515a16355e2d"
+   ]
+  },
+  "web:erlang.org:er-flatten-tail": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "5ead8b3c2a66fb09"
+   ]
+  },
+  "web:erlang.org:er-maps": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "3e49c90f41408dcb"
+   ]
+  },
+  "web:erlang.org:er-min": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "5aacfac6b7c18835"
+   ]
+  },
+  "web:erlang.org:er-uniq-fun": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "dae0ca2d33a20024"
+   ]
+  },
+  "web:erlang.org:er-zip3": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "642631084538180b"
+   ]
+  },
+  "web:esbuild.github.io:esbuild-footer-option": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "fe6ab5cd53da72a4"
+   ]
+  },
+  "web:esbuild.github.io:esbuild-icon-github": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "1604d94309db124c"
+   ]
+  },
+  "web:esbuild.github.io:esbuild-splitting-multistep": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "d56e8d6e537b0ace"
+   ]
+  },
+  "web:esbuild.github.io:esbuild-treeshake": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "47ad3303aac858ab"
+   ]
+  },
+  "web:fastapi.tiangolo.com:fastapi-async-explainer": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "6464e65f73985abb"
+   ]
+  },
+  "web:fastapi.tiangolo.com:fastapi-deploy-vague": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "40e15a2172ad3b60"
+   ]
+  },
+  "web:fastapi.tiangolo.com:fastapi-release": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "a49a1d981cccd6cc"
+   ]
+  },
+  "web:fastapi.tiangolo.com:fastapi-release-by-date": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "d238cf75318768ae"
+   ]
+  },
+  "web:fastapi.tiangolo.com:fastapi-tutorial-devserver": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "ec3514b2c0e49a4a"
+   ]
+  },
+  "web:fastify.dev:fastify-beginner": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "8b1f9882e9dc80ae"
+   ]
+  },
+  "web:fastify.dev:fastify-bodylimit": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "804ab816fa3bd5aa"
+   ]
+  },
+  "web:fastify.dev:fastify-icon-search": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "4e7bb104b3b99103"
+   ]
+  },
+  "web:fastify.dev:fastify-trailing-slash": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "989d1b63407190a1"
+   ]
+  },
+  "web:fennel-lang.org:fennel-lang-values": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "aacf2d7615de9fc6"
+   ]
+  },
+  "web:fishshell.com:fishshell-commands": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "e6be5c4d38fe5b0a"
+   ]
+  },
+  "web:fishshell.com:fishshell-fish-update-completions": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "6853b8c7d8899c43"
+   ]
+  },
+  "web:fishshell.com:fishshell-interactive": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "9be82b405fcaf170"
+   ]
+  },
+  "web:fishshell.com:fishshell-language": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "4e280f5bcbc8806c"
+   ]
+  },
+  "web:fixture:fixture-form-confirmation": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "d234ea6cbaf39830"
+   ]
+  },
+  "web:fixture:fixture-products-final": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "118abe44efc5ca8f"
+   ]
+  },
+  "web:fixture:fixture-reviews-lowest-author": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "04c268afe9fe16b9"
+   ]
+  },
+  "web:fixture:fixture-table-grand-total": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "91f1091235a7b1ea"
+   ]
+  },
+  "web:flask.palletsprojects.com:fl-cli-load-app": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "8086c3ee912c2246"
+   ]
+  },
+  "web:flask.palletsprojects.com:fl-flashing": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "e18dd24a45432029"
+   ]
+  },
+  "web:flask.palletsprojects.com:fl-jinja-options": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "74b33a4fef0399ad"
+   ]
+  },
+  "web:flask.palletsprojects.com:fl-log-exception": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "c456908739aad8a4"
+   ]
+  },
+  "web:flask.palletsprojects.com:fl-request-headers": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "1be370d3fe487539"
+   ]
+  },
+  "web:fossil-scm.org:fossil-scm-checkin-names": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "da33feb0ba579786"
+   ]
+  },
+  "web:fossil-scm.org:fossil-scm-style": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "f92b6a7a09b4cc88"
+   ]
+  },
+  "web:github.com:github-cpython-issues": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "85871419dc8ba5cd"
+   ]
+  },
+  "web:github.com:github-django-tags": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "f14d1bd5b790264c"
+   ]
+  },
+  "web:github.com:github-flask-license": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "88bd38c42528e986"
+   ]
+  },
+  "web:github.com:github-numpy-pulls": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "ccc44f3e48bee5ef"
+   ]
+  },
+  "web:github.com:github-requests-releases": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "4158880e3efe429f"
+   ]
+  },
+  "web:github.com:github-ripgrep-actions": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "7dfa46f1e1a29818"
+   ]
+  },
+  "web:gnutls.org:gnutls-faq": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "4a85966e427ac472"
+   ]
+  },
+  "web:gymshark.com:gs-arrival-7in": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "8c8abe25397237ac"
+   ]
+  },
+  "web:gymshark.com:gs-blue-hoodie": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "1a36ceb3c4ce312d"
+   ]
+  },
+  "web:gymshark.com:gs-boxy": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "96e0c7b5d8c2751f"
+   ]
+  },
+  "web:gymshark.com:gs-whitney": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "321d971225ae1e54"
+   ]
+  },
+  "web:hackage.haskell.org:hk-aes-maintainer": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "40ffb3dbad87a607"
+   ]
+  },
+  "web:hackage.haskell.org:hk-alut": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "24ca3611ef09191f"
+   ]
+  },
+  "web:hackage.haskell.org:hk-bioinformatics-tag": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "2c87c77171a6ec5a"
+   ]
+  },
+  "web:haskell.org:haskell-downloads": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "b87875111e24b488"
+   ]
+  },
+  "web:haskell.org:haskell-playground": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "44a6223b2865ea09"
+   ]
+  },
+  "web:hexdocs.pm:hx-map-reduce": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "ad3e6ab782268b0b"
+   ]
+  },
+  "web:hexdocs.pm:hx-max-by": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "4d7366795b00646c"
+   ]
+  },
+  "web:hexdocs.pm:hx-shuffle": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "092c73f06085b4db"
+   ]
+  },
+  "web:hexdocs.pm:hx-supervisor": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "b35bb66b59dd5540"
+   ]
+  },
+  "web:hexdocs.pm:hx-take-while": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "d6b97de8eff2ddeb"
+   ]
+  },
+  "web:hexdocs.pm:hx-zip-list": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "ed600450c15a43cf"
+   ]
+  },
+  "web:hostelworld.com:hw-nye-london": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "0634987e66cef742"
+   ]
+  },
+  "web:htmlreference.io:hr-dfn": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "59cba403ad286559"
+   ]
+  },
+  "web:htmlreference.io:hr-forms": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "5ea0ca1b585d9b3b"
+   ]
+  },
+  "web:htmlreference.io:hr-mark": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "ff3d50143bb4269e"
+   ]
+  },
+  "web:htmlreference.io:hr-progress": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "57e87c683e7c061f"
+   ]
+  },
+  "web:htmlreference.io:hr-tfoot": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "c85d774d144e2af0"
+   ]
+  },
+  "web:htmx.org:htmx-boost-vague": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "e9397ccf714628e8"
+   ]
+  },
+  "web:htmx.org:htmx-click-to-edit": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "e915ac94d638a534"
+   ]
+  },
+  "web:htmx.org:htmx-debounce": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "89db266eb572312b"
+   ]
+  },
+  "web:htmx.org:htmx-essay-hda": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "ad50bd8188dbbdb2"
+   ]
+  },
+  "web:htslib.org:htslib-annot-tsv": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "8f910d1b6bbe0dde"
+   ]
+  },
+  "web:htslib.org:htslib-bcftools": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "dfd77fcba8b66fa3"
+   ]
+  },
+  "web:htslib.org:htslib-htsfile": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "9e12f25108cd9501"
+   ]
+  },
+  "web:just.systems:just-modules": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "323ab20dd4a7d0e0"
+   ]
+  },
+  "web:keras.io:keras-api-layers": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "b5e5946fd0eac388"
+   ]
+  },
+  "web:keras.io:keras-intro-engineers": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "9f4fe4b95ea042df"
+   ]
+  },
+  "web:kubernetes.io:k8s-pods": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "96459dd60140d2d0"
+   ]
+  },
+  "web:ledger-cli.org:ledger-cli-cpp-api": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "83c9ee2f4d280705"
+   ]
+  },
+  "web:ledger-cli.org:ledger-cli-ledger": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "f0b332718b4b7fd3"
+   ]
+  },
+  "web:ledger-cli.org:ledger-cli-ledger-mode": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "71860c8d7af501d6"
+   ]
+  },
+  "web:libevent.org:libevent-ref7-evbuffer": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "f5b35222280c5e7b"
+   ]
+  },
+  "web:libevent.org:libevent-ref9-dns": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "3b111acdbc171a4a"
+   ]
+  },
+  "web:libevent.org:libevent-structevent": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "9160bb2569da67ad"
+   ]
+  },
+  "web:libevent.org:libevent-structevthread-condition-callbacks": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "bdcc94326a9e1c51"
+   ]
+  },
+  "web:libssh2.org:libssh2-direct-tcpip": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "6dc12f2209adf5d1"
+   ]
+  },
+  "web:libssh2.org:libssh2-libssh2-agent-free": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "73f95ea30cdeae71"
+   ]
+  },
+  "web:libssh2.org:libssh2-libssh2-agent-init": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "31760b068a30fd7e"
+   ]
+  },
+  "web:libssh2.org:libssh2-libssh2-agent-userauth": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "508339f18e7ec897"
+   ]
+  },
+  "web:libuv.org:libuv-errors": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "b837caa9e1415313"
+   ]
+  },
+  "web:libuv.org:libuv-introduction": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "0b9f8c35a6e02957"
+   ]
+  },
+  "web:libuv.org:libuv-loop": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "024eb1785891e4ce"
+   ]
+  },
+  "web:libuv.org:libuv-stream": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "bd36fb9cefc56027"
+   ]
+  },
+  "web:libzip.org:libzip-coding": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "9cc70283eb6c8f73"
+   ]
+  },
+  "web:libzip.org:libzip-zip-file-add": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "d09fbeb6dcf7de0e"
+   ]
+  },
+  "web:libzip.org:libzip-zipcmp": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "dc87ba1f7b5fcd90"
+   ]
+  },
+  "web:libzip.org:libzip-zipmerge": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "d657c92321f178f2"
+   ]
+  },
+  "web:lobste.rs:lo-aoc-comments": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "c2991fa8c36e524d"
+   ]
+  },
+  "web:lobste.rs:lo-email-submitter": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "ed0f668b60b2d625"
+   ]
+  },
+  "web:lobste.rs:lo-formal-verif": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "62b35b6afe3c3de7"
+   ]
+  },
+  "web:lobste.rs:lo-healeycodes-domain": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "03b3b7e409249c1b"
+   ]
+  },
+  "web:lobste.rs:lo-math-tag": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "9b703aca27e15c32"
+   ]
+  },
+  "web:lobste.rs:lo-probprog": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "2ef285e5c01ce609"
+   ]
+  },
+  "web:lttng.org:lttng": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "b786d905d74ed201"
+   ]
+  },
+  "web:lttng.org:lttng-v2": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "1f36af0bca4df261"
+   ]
+  },
+  "web:mesonbuild.com:mesonbuild-builtin-options": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "f10a178726f1e883"
+   ]
+  },
+  "web:mesonbuild.com:mesonbuild-reference-manual-elementary-dict": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "e29df0e0d93a71f3"
+   ]
+  },
+  "web:mesonbuild.com:mesonbuild-reference-manual-elementary-str": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "53fccb0addd9866d"
+   ]
+  },
+  "web:mesonbuild.com:mesonbuild-reference-manual-returned-env": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "a298de5486febbe8"
+   ]
+  },
+  "web:met.ie:met-contact": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "278be8e461e5afdf"
+   ]
+  },
+  "web:mit.edu:mit-admissions": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "f9082c10725afbbf"
+   ]
+  },
+  "web:mit.edu:mit-icon-instagram": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "784f6a94eaab5c0d",
+    "a2f73d22c552900c"
+   ]
+  },
+  "web:mit.edu:mit-icon-youtube": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "35fcc920267a9b11"
+   ]
+  },
+  "web:mit.edu:mit-phone": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "696c8ccba7f76631"
+   ]
+  },
+  "web:mit.edu:mit-visit-vague": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "5c4f7f2d649c8c50"
+   ]
+  },
+  "web:mos.org:mos-icon-search": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "74801b3946e170d8"
+   ]
+  },
+  "web:mos.org:mos-schedule": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "3b9d364bba75c078"
+   ]
+  },
+  "web:mruby.org:mruby-executing-ruby-code-with-mruby": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "7a4f8363c6c983da"
+   ]
+  },
+  "web:nasa.gov:nasa-missions": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "69fda93bbefb5b73"
+   ]
+  },
+  "web:nickel-lang.org:nickel-lang-correctness": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "60a2a5565a41b927"
+   ]
+  },
+  "web:nickel-lang.org:nickel-lang-syntax": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "3b2825393f168d13"
+   ]
+  },
+  "web:nickel-lang.org:nickel-lang-tutorial": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "84aaa99ebdabca5e"
+   ]
+  },
+  "web:nickel-lang.org:nickel-lang-types-vs-contracts": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "7b06d6013fdec304"
+   ]
+  },
+  "web:nodejs.org:nodejs-fs-api": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "ece46599c88199c5"
+   ]
+  },
+  "web:numpy.org:numpy-broadcasting": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "bb8a38adc5b2c601"
+   ]
+  },
+  "web:nushell.sh:nushell-configuration": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "e61b265db0c9bcaf"
+   ]
+  },
+  "web:nushell.sh:nushell-custom-commands": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "4c21ac980e1aaa90"
+   ]
+  },
+  "web:nushell.sh:nushell-default-shell": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "e723ab9f124b5286"
+   ]
+  },
+  "web:ocaml.org:ocaml-icon-search": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "a8a8925fa71163fc"
+   ]
+  },
+  "web:ocaml.org:ocaml-install-vague": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "b1bf5ca3998e8a8a"
+   ]
+  },
+  "web:ocaml.org:ocaml-latest-release": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "ffcaf41c78c1d5df"
+   ]
+  },
+  "web:ocaml.org:ocaml-lists-tutorial": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "2407e5b84d24efb4"
+   ]
+  },
+  "web:ocaml.org:ocaml-play": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "bd5637038d9d7a7b"
+   ]
+  },
+  "web:open-mpi.org:open-mpi-index": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "3000d12f95ff26a8",
+    "f0f13fc30d8f5af7"
+   ]
+  },
+  "web:openexr.com:openexr-readingandwritingimagefiles": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "d4843a4b6853d751"
+   ]
+  },
+  "web:openexr.com:openexr-standardattributes": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "b2b4159fb3614ed0"
+   ]
+  },
+  "web:openexr.com:openexr-symbolvisibility": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "50473bef3d3eac9d"
+   ]
+  },
+  "web:openexr.com:openexr-technicalintroduction": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "25177d214fb322ad"
+   ]
+  },
+  "web:opus-codec.org:opus-codec-group-opus-encoder": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "27ff49263f824856"
+   ]
+  },
+  "web:opus-codec.org:opus-codec-opus-api": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "f60ea8aa29095c48"
+   ]
+  },
+  "web:package.elm-lang.org:el-aws-core": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "9e6c9a060dc8c312"
+   ]
+  },
+  "web:package.elm-lang.org:el-edit-distance": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "e40729c579e56f57"
+   ]
+  },
+  "web:package.elm-lang.org:el-identicon": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "3f9038a4051fad2b"
+   ]
+  },
+  "web:package.elm-lang.org:el-json-patch": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "0abb1fa74b31a442"
+   ]
+  },
+  "web:package.elm-lang.org:el-lucide": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "fe4f2c0c7f3804a0"
+   ]
+  },
+  "web:pandas.pydata.org:pd-drop-dup": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "0a9d225ceb35ee49"
+   ]
+  },
+  "web:pandas.pydata.org:pd-ffill": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "9e489507048f4b0c"
+   ]
+  },
+  "web:pandas.pydata.org:pd-groupby": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "2d873df959780e08"
+   ]
+  },
+  "web:pandas.pydata.org:pd-idxmin": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "ec02c28dc8b21383"
+   ]
+  },
+  "web:pandas.pydata.org:pd-select-dtypes": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "b27cfae5c19d2ebb"
+   ]
+  },
+  "web:pandas.pydata.org:pd-to-csv": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "842ba15d6b0c3795"
+   ]
+  },
+  "web:pbs.org:pbs-icon-search": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "f29b10ec4900bf1c"
+   ]
+  },
+  "web:pbs.org:pbs-newshour": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "f967846aa9321362"
+   ]
+  },
+  "web:peps.python.org:pep-zen": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "3421e994797cb2d1"
+   ]
+  },
+  "web:pkg.go.dev:go-http-client-do": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "8f934e7c4c2f14ec"
+   ]
+  },
+  "web:pkg.go.dev:go-marshalindent": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "ef60b44f1319c3ed"
+   ]
+  },
+  "web:pkg.go.dev:go-parseduration": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "7b92afbc9b2ca78a"
+   ]
+  },
+  "web:pkg.go.dev:go-trimspace": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "aebd50f60ac1da34"
+   ]
+  },
+  "web:pnpm.io:pnpm-disk-vague": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "09ebec595a76d028"
+   ]
+  },
+  "web:pnpm.io:pnpm-icon-overflow": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "8f0a8897dfad93d3"
+   ]
+  },
+  "web:pnpm.io:pnpm-icon-search": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "abb42b74c6a5259c"
+   ]
+  },
+  "web:pnpm.io:pnpm-update-flag": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "c7e12c7c03170201"
+   ]
+  },
+  "web:python.org:pyorg-devguide": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "6911d8e18da9fb64"
+   ]
+  },
+  "web:python.org:pyorg-windows": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "b8862cb27eed527f"
+   ]
+  },
+  "web:quarto.org:quarto-docusaurus": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "2760bd9011f710d9"
+   ]
+  },
+  "web:repology.org:rp": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "4a0910e53bd40992",
+    "b3c17693acf03b05"
+   ]
+  },
+  "web:repology.org:rp-1password-related": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "81dd87be5077b57f"
+   ]
+  },
+  "web:repology.org:rp-2048-cli": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "1402235ae4ba2944"
+   ]
+  },
+  "web:repology.org:rp-4d-tetris": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "4f90361e051a948d"
+   ]
+  },
+  "web:repology.org:rp-letter-k": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "4882d3e30613c913"
+   ]
+  },
+  "web:rfc-editor.org:rfc": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "a3be5e6932a1f279"
+   ]
+  },
+  "web:ruby-doc.org:rb-case-mapping": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "7bd5e5e893b04c98"
+   ]
+  },
+  "web:ruby-doc.org:rb-chars": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "0dc196ef747e6887"
+   ]
+  },
+  "web:ruby-doc.org:rb-squeeze-bang": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "6140fad5f1056ea0"
+   ]
+  },
+  "web:ruby-doc.org:rb-strip-leading": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "6cbc7400bb201a5a"
+   ]
+  },
+  "web:ruby-doc.org:rb-successor": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "083753e1f4ffe86b"
+   ]
+  },
+  "web:ruby-lang.org:ruby-from-python": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "60fe0518e9d65c9c"
+   ]
+  },
+  "web:ruby-lang.org:ruby-icon-search": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "785dcb12f3c27666"
+   ]
+  },
+  "web:ruby-lang.org:ruby-newest-4": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "baaf7c0eab0d247b"
+   ]
+  },
+  "web:ruby-lang.org:ruby-news": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "ae23d587475b2759"
+   ]
+  },
+  "web:ruby-lang.org:ruby-quickstart": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "ddae53345f5c492d"
+   ]
+  },
+  "web:rust-lang.org:rust-book": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "a6e42ca7ac364217"
+   ]
+  },
+  "web:saucedemo.com:saucedemo-bolt-tshirt-price": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "ba9425171c4d0729"
+   ]
+  },
+  "web:saucedemo.com:saucedemo-cart-remove-keep-two": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "b5ec8bbc4f8b5114"
+   ]
+  },
+  "web:saucedemo.com:saucedemo-cheapest-and-priciest": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "ee63a326644762ce"
+   ]
+  },
+  "web:saucedemo.com:saucedemo-checkout-backpack": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "b2a5b68dcefe63d3"
+   ]
+  },
+  "web:saucedemo.com:saucedemo-checkout-cancel-redo": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "510c28702a05ad5f"
+   ]
+  },
+  "web:saucedemo.com:saucedemo-checkout-cheapest": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "eb23b624baec26c2"
+   ]
+  },
+  "web:saucedemo.com:saucedemo-checkout-jacket-detail": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "ace2e45fe7ad3d78"
+   ]
+  },
+  "web:saucedemo.com:saucedemo-checkout-missing-name": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "973eed1d2f6b26bb"
+   ]
+  },
+  "web:saucedemo.com:saucedemo-checkout-missing-postal": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "1471344abf634f92"
+   ]
+  },
+  "web:saucedemo.com:saucedemo-checkout-priciest": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "def1cabe3e883a7f"
+   ]
+  },
+  "web:saucedemo.com:saucedemo-checkout-remove-item": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "7f1b4de50c143057"
+   ]
+  },
+  "web:saucedemo.com:saucedemo-checkout-swap-items": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "4f5ce986a74df16d"
+   ]
+  },
+  "web:saucedemo.com:saucedemo-checkout-two-items": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "f76898cd63484cd9"
+   ]
+  },
+  "web:saucedemo.com:saucedemo-locked-out-user": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "d7317a7a2c10ed98"
+   ]
+  },
+  "web:saucedemo.com:saucedemo-menu-links": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "52a19553cdba401f"
+   ]
+  },
+  "web:saucedemo.com:saucedemo-most-expensive": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "b4fb46407cb5016d"
+   ]
+  },
+  "web:scikit-learn.org:sklearn-dbscan": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "17e90176240e85e1"
+   ]
+  },
+  "web:scikit-learn.org:sklearn-install": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "ca7ed910ee01a63a"
+   ]
+  },
+  "web:scikit-learn.org:sklearn-make-pipeline": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "c3c301309e97d6ad"
+   ]
+  },
+  "web:scikit-learn.org:sklearn-silhouette": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "3d0cf42dc425c747"
+   ]
+  },
+  "web:scikit-learn.org:sklearn-standardscaler": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "f35fbfe7c11f39d3"
+   ]
+  },
+  "web:seat61.com:s61-minsk": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "527e8797631fd66a"
+   ]
+  },
+  "web:seat61.com:s61-north-korea": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "69e13ee3a4d62dfc"
+   ]
+  },
+  "web:seat61.com:s61-orient-express": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "1e7c14d60bcfc62b"
+   ]
+  },
+  "web:seat61.com:s61-railpass": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "03375cc828c39a3a"
+   ]
+  },
+  "web:seat61.com:s61-rockies": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "d2438fbc34919976"
+   ]
+  },
+  "web:taskfile.dev:taskfile-defining-tasks": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "bdbba57665eb64dd"
+   ]
+  },
+  "web:taskfile.dev:taskfile-integrations": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "5041ed0ce64cc494"
+   ]
+  },
+  "web:tate.org.uk:tate-collection": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "4743ea7764df6954"
+   ]
+  },
+  "web:tate.org.uk:tate-icon-search": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "297cabc60b37bb61"
+   ]
+  },
+  "web:tate.org.uk:tate-power-station": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "48490fcdddca6215"
+   ]
+  },
+  "web:tcl-lang.org:tcl-lang-tcl0": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "afe5403c0650447d"
+   ]
+  },
+  "web:tecovas.com:tc-bison-wallet": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "3da02c02c0e1d5ac"
+   ]
+  },
+  "web:tecovas.com:tc-caiman-zip": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "7933804774c4b959"
+   ]
+  },
+  "web:tecovas.com:tc-cheapest": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "eb4a9dcc2cb7158e"
+   ]
+  },
+  "web:tecovas.com:tc-priciest": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "a28e90f5e0cf4d05"
+   ]
+  },
+  "web:tecovas.com:tc-temp-control": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "677a0aeb2ff8260c"
+   ]
+  },
+  "web:tecovas.com:tc-weekender": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "2349e1f60c6b39df"
+   ]
+  },
+  "web:the-internet.herokuapp.com:internet-add-remove": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "6261beb53d4b6368"
+   ]
+  },
+  "web:the-internet.herokuapp.com:internet-controls-tour": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "a37c8c1b0ce64332"
+   ]
+  },
+  "web:the-internet.herokuapp.com:internet-dynamic-loading": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "1a9a6b7bbdc2597c"
+   ]
+  },
+  "web:the-internet.herokuapp.com:internet-dynamic-loading-both": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "88bae7876c1febe2"
+   ]
+  },
+  "web:the-internet.herokuapp.com:internet-js-alerts-all": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "6ca75038833e2c31"
+   ]
+  },
+  "web:the-internet.herokuapp.com:internet-key-press": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "19872f10aa9782ab"
+   ]
+  },
+  "web:the-internet.herokuapp.com:internet-login": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "872175d2871bee8b"
+   ]
+  },
+  "web:the-internet.herokuapp.com:internet-login-fail-then-pass": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "bdaf48fa89648f36"
+   ]
+  },
+  "web:the-internet.herokuapp.com:internet-status-codes-tour": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "e72068704fdc29de"
+   ]
+  },
+  "web:tildes.net:td-age-intelligence": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "388efa0c316d9681"
+   ]
+  },
+  "web:tildes.net:td-comedy-tag": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "b62a7a3a6ed37a94"
+   ]
+  },
+  "web:tildes.net:td-finance-group": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "9730fc5968051f58"
+   ]
+  },
+  "web:tildes.net:td-game-tracking": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "fc5315066b3f6133"
+   ]
+  },
+  "web:tildes.net:td-noscript": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "26e2b9a3cf909b39"
+   ]
+  },
+  "web:tildes.net:td-paper-airplanes": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "68323a4d2e9c34c1"
+   ]
+  },
+  "web:timeanddate.com:tz-brazil-largest": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "05bdf7a8ee789d4f"
+   ]
+  },
+  "web:timeanddate.com:tz-city-search": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "ea9e0fd91c15076f"
+   ]
+  },
+  "web:timeanddate.com:tz-hagia-sophia": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "c303055b36ae18af"
+   ]
+  },
+  "web:timeanddate.com:tz-kyiv": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "ab8b304935afe2b4"
+   ]
+  },
+  "web:trainline.com:tl-bath": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "06793a993cb07215"
+   ]
+  },
+  "web:trainline.com:tl-bcn-mad": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "bbaaa5e4927f4e6a"
+   ]
+  },
+  "web:trainline.com:tl-cheapest-route": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "ad8458f279d3f216"
+   ]
+  },
+  "web:trainline.com:tl-scotland": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "17fc79cc72906643"
+   ]
+  },
+  "web:tutorialsninja.com:tn-add-macbook-cart": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "fd18d350ce9623d7"
+   ]
+  },
+  "web:tutorialsninja.com:tn-cart-three-products": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "d4ccb1d6688be40d"
+   ]
+  },
+  "web:tutorialsninja.com:tn-cart-update-quantity": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "a2431c9a603dc32b"
+   ]
+  },
+  "web:tutorialsninja.com:tn-checkout-guest": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "15b1ae3f1e73a7f7"
+   ]
+  },
+  "web:tutorialsninja.com:tn-compare-three-products": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "cb9bb4a3e56a3052"
+   ]
+  },
+  "web:tutorialsninja.com:tn-contact-enquiry": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "04875c8ac1dc93d0"
+   ]
+  },
+  "web:tutorialsninja.com:tn-currency-euro-lp3065": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "b882c753725a3a4c"
+   ]
+  },
+  "web:tutorialsninja.com:tn-long-checkout-macbook-pro": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "92fb4c5897dff1c8"
+   ]
+  },
+  "web:tutorialsninja.com:tn-macbook-air-wishlist": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "e0e55c1fc2c7e1b2"
+   ]
+  },
+  "web:tutorialsninja.com:tn-navigate-tablet": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "403d0fa89a41f74f"
+   ]
+  },
+  "web:tutorialsninja.com:tn-register-fill-form": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "ef2e33f4fae57681"
+   ]
+  },
+  "web:tutorialsninja.com:tn-search-imac": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "b770f8ee6f890d58"
+   ]
+  },
+  "web:typst.app:typst-accessibility": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "295b445db0aa62b3"
+   ]
+  },
+  "web:typst.app:typst-document": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "80b85f65e24e5c24"
+   ]
+  },
+  "web:typst.app:typst-for-latex-users": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "75a6c7ecef67d4d0"
+   ]
+  },
+  "web:typst.app:typst-page-setup": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "2500177781f047a3"
+   ]
+  },
+  "web:ubuntu.com:ubuntu-desktop-download": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "f344ee5b6b139f19"
+   ]
+  },
+  "web:ubuntu.com:ubuntu-icon-mastodon": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "d6ccdfe6dacef362"
+   ]
+  },
+  "web:ubuntu.com:ubuntu-server-download": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "b56219a71f6ac99d"
+   ]
+  },
+  "web:unknown:bbc-news-technology": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "b3a24aef3563388c"
+   ]
+  },
+  "web:weather.gov:weather-gov-alerts": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "28bbe0e0f05e907f"
+   ]
+  },
+  "web:webscraper.io:ws-black-iphone": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "41927bba32ef891b"
+   ]
+  },
+  "web:webscraper.io:ws-cheapest-yoga": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "f79b8a3807ad5e3f"
+   ]
+  },
+  "web:webscraper.io:ws-galaxy-note-red": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "e12f4f93dfd36f14"
+   ]
+  },
+  "web:webscraper.io:ws-ipad-air": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "eacddcc0f2610655"
+   ]
+  },
+  "web:webscraper.io:ws-latitude-16gb-linux": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "471185ca1e61d52b"
+   ]
+  },
+  "web:webscraper.io:ws-macbook-pro": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "f02152a04f0c3a4b"
+   ]
+  },
+  "web:webscraper.io:ws-rog-ryzen-ips": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "c8dbe1e647b1dc96"
+   ]
+  },
+  "web:webscraper.io:ws-thinkpad-x240": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "4ba24beae3d24d80"
+   ]
+  },
+  "web:wiki.openstreetmap.org:osm-map-features": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "8b6940702fb83466"
+   ]
+  },
+  "web:wiki.openstreetmap.org:osm-wiki-key-amenity": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "c81ba01c93b6711e"
+   ]
+  },
+  "web:x-rates.com:xr-dollar-in-rupees": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "ea268a4f77722d6c"
+   ]
+  },
+  "web:x-rates.com:xr-euro-info": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "94903d299b90aba5"
+   ]
+  },
+  "web:x-rates.com:xr-gbp-table": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "fd084b6a5199434f"
+   ]
+  },
+  "web:x-rates.com:xr-yen-in-dollars": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "b30d58ef168f4295"
+   ]
+  },
+  "web:zeromq.org:zeromq-c": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "fc7b6af252ad2412"
+   ]
+  },
+  "web:zeromq.org:zeromq-csharp": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "095cedb65af22d7b"
+   ]
+  },
+  "web:zeromq.org:zeromq-messages": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "4420b35206257812"
+   ]
+  },
+  "windows:7-zip:7zip-create-archive": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "1ec75cd3d118f0f0",
+    "c1cfeb206cf9ed54"
+   ]
+  },
+  "windows:7-zip:7zip-extract-archive": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "fc69f35a0a822087"
+   ]
+  },
+  "windows:7-zip:7zip-extract-nested": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "278d68775581bda0",
+    "5c77853d1e86933e",
+    "686c83ded933d637",
+    "8c76db19af06e86d",
+    "cbf09924e1708e48"
+   ]
+  },
+  "windows:calculator:calc-scientific-note": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "afafd6be3968cde3"
+   ]
+  },
+  "windows:calculator:calc-to-notepad": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "3340efe1a1180538",
+    "38249c7ee94defb9",
+    "48437d12da4d55ac",
+    "c632f33659350c64",
+    "c76e5fa84ec131d4"
+   ]
+  },
+  "windows:calculator:calculator-add": {
+   "platform": "windows",
+   "split": "confirmation",
+   "task_hashes": [
+    "39f0d26fef320fcd",
+    "e821573415e45596"
+   ]
+  },
+  "windows:calculator:waa-calc-date-difference": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "waa",
+   "task_hashes": [
+    "4b8c93d03b03e1d9",
+    "cb6d973fa4092bed"
+   ]
+  },
+  "windows:clock:clock-add-alarm": {
+   "platform": "windows",
+   "split": "confirmation",
+   "task_hashes": [
+    "01894e10b823f207",
+    "f1dbbfb6807e1d6c"
+   ]
+  },
+  "windows:control-panel:control-panel-programs": {
+   "platform": "windows",
+   "split": "validation",
+   "task_hashes": [
+    "6ad47314c59cf431",
+    "7c4278966b5b00a3"
+   ]
+  },
+  "windows:edge:edge-add-favorite": {
+   "platform": "windows",
+   "split": "confirmation",
+   "task_hashes": [
+    "08b327bdd91ec42a",
+    "967f1c565ffec4bb"
+   ]
+  },
+  "windows:edge:edge-heading-folder": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "1505dbd30e7c2fd4",
+    "a0eef3562767c95d",
+    "d341a9d747efb5c3",
+    "eb80d76e2a56db0c",
+    "fc35017df812f25d"
+   ]
+  },
+  "windows:event-viewer:eventviewer-event-id": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "19c12da5eedf0a6e",
+    "2ba25d6d2465adca",
+    "555722bd104abbbe",
+    "587e25d522e5d3e9",
+    "bc4a3b4ec839d202"
+   ]
+  },
+  "windows:event-viewer:eventviewer-event-source": {
+   "platform": "windows",
+   "split": "validation",
+   "task_hashes": [
+    "1b682b6cf8ff0d4b"
+   ]
+  },
+  "windows:explorer:count-write-note": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "107b9655e553786f",
+    "34f88861c387d73b",
+    "52ae1040d3856e37",
+    "cc317f3c3e806847",
+    "f1a3fff9315e9f61"
+   ]
+  },
+  "windows:explorer:explorer-context-rename": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "ac7769a105f919d0"
+   ]
+  },
+  "windows:explorer:explorer-copy-create-two": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "17bfc53b1c5ad1ca",
+    "4968a3387a57aece",
+    "6ccaef0afccf37ac",
+    "8382bef7a4dcc3d8",
+    "929f2f6ffeb88086",
+    "dc06c3a22afffa1e"
+   ]
+  },
+  "windows:explorer:explorer-count-large": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "04d5612415cf2ad4",
+    "3846270c35d3250c",
+    "7825ac3ceb16346d",
+    "bf897e2d16ba0c88",
+    "c4201eb5332e4afc",
+    "ce84b2b1b7326d11",
+    "f60a49cd9074fdd1"
+   ]
+  },
+  "windows:explorer:explorer-create-folder": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "82c6bbdb6088dd10"
+   ]
+  },
+  "windows:explorer:explorer-large-rename": {
+   "platform": "windows",
+   "split": "confirmation",
+   "task_hashes": [
+    "4e30ae5704e0ef6e",
+    "6bfa10d183fec26d",
+    "7dcfa0a896b5c243",
+    "b9d937c83fb3b3f8",
+    "bfa582dd3157667c",
+    "e2e7cd3164d2da6a"
+   ]
+  },
+  "windows:explorer:explorer-largest-file": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "04136927521862eb",
+    "0a3555a073f4098a",
+    "2cb63ef2e7cde863",
+    "544fc3c437c237fe",
+    "567141eeffed69a8",
+    "635625b4e4732546",
+    "7c46e549116b6779",
+    "88f175525668997f",
+    "a917f657ca516a0f",
+    "c02ea59bc7bbecb1",
+    "ccf51bde3ab2f052",
+    "ce270942d8de6b31",
+    "d5d1f412b4b15412"
+   ]
+  },
+  "windows:explorer:explorer-largest-large": {
+   "platform": "windows",
+   "split": "validation",
+   "task_hashes": [
+    "75ed01a8a99cf2d1"
+   ]
+  },
+  "windows:explorer:explorer-move-out-nested": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "ac6760bdd6455b16"
+   ]
+  },
+  "windows:explorer:explorer-rename-file": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "waa",
+   "task_hashes": [
+    "3b7fdb62bcce003f",
+    "85959e116324c6b6",
+    "88fc75d902e13eea",
+    "893b738929d21120",
+    "8c5df74b34610cf5",
+    "b3779a43d86e1d12",
+    "b8b62c880083c818",
+    "be7ab14c633fb95d",
+    "c8dcbb35011de473",
+    "cf9bbe8f5762080c",
+    "d109758d39c9ceb3",
+    "d6bc6c1cc1b45a97"
+   ]
+  },
+  "windows:explorer:waa-fe-hide-file": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "waa",
+   "task_hashes": [
+    "22e12f4217189cd0",
+    "b148e301f5ad1476"
+   ]
+  },
+  "windows:explorer:waa-fe-move-downloads": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "waa",
+   "task_hashes": [
+    "5ff488918585246e"
+   ]
+  },
+  "windows:explorer:waa-fe-png-list": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "waa",
+   "task_hashes": [
+    "333084f95aee9380"
+   ]
+  },
+  "windows:explorer:waa-fe-remove-empty-folders": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "waa",
+   "task_hashes": [
+    "06a2020f0306aac6"
+   ]
+  },
+  "windows:explorer:waa-fe-restore-recycled": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "waa",
+   "task_hashes": [
+    "e80ee82858001b9c"
+   ]
+  },
+  "windows:grounderfixture:fixture-biglist-count": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "9a963f3545909424"
+   ]
+  },
+  "windows:grounderfixture:fixture-biglist-largest": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "46e47af5d0f5258c",
+    "944764bfd9e35b59"
+   ]
+  },
+  "windows:grounderfixture:fixture-combo-radio": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "1f2bafd30b0d9063"
+   ]
+  },
+  "windows:grounderfixture:fixture-context-mark": {
+   "platform": "windows",
+   "split": "confirmation",
+   "task_hashes": [
+    "71b8e5c327e4f5c2"
+   ]
+  },
+  "windows:grounderfixture:fixture-date-set": {
+   "platform": "windows",
+   "split": "confirmation",
+   "task_hashes": [
+    "468fa376594a868a",
+    "83bb1af7749ad77a"
+   ]
+  },
+  "windows:grounderfixture:fixture-drag-token": {
+   "platform": "windows",
+   "split": "validation",
+   "task_hashes": [
+    "0e373749979a2f08"
+   ]
+  },
+  "windows:grounderfixture:fixture-modal-close": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "4a78c6d0f4cee8b6"
+   ]
+  },
+  "windows:grounderfixture:fixture-row-select": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "540d1103a350dfc7"
+   ]
+  },
+  "windows:grounderfixture:fixture-text-checkbox": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "657309f63bb89c4d"
+   ]
+  },
+  "windows:grounderfixture:fixture-tree-select": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "05867430e0943306"
+   ]
+  },
+  "windows:libreoffice-calc:libreoffice-calc-sum": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "27be17f41fef61b3",
+    "73bf1dbd9556c273"
+   ]
+  },
+  "windows:libreoffice-calc:waa-calc-rename-sheet": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "waa",
+   "task_hashes": [
+    "4f8be5e443ef7814"
+   ]
+  },
+  "windows:libreoffice-writer:libreoffice-save-odt": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "645fae820db3169b"
+   ]
+  },
+  "windows:libreoffice-writer:libreoffice-writer-note": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "3385ce681be14dda",
+    "7228ab86612bcd95",
+    "8d98fa94419d309c"
+   ]
+  },
+  "windows:libreoffice-writer:libreoffice-writer-saveas": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "36ad54d825d0463e"
+   ]
+  },
+  "windows:libreoffice-writer:waa-writer-center-heading": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "waa",
+   "task_hashes": [
+    "686b7b96c9757d0d"
+   ]
+  },
+  "windows:libreoffice-writer:waa-writer-times-new-roman": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "waa",
+   "task_hashes": [
+    "88c28c524bef9350"
+   ]
+  },
+  "windows:notepad:notepad-code-rename": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "b456a4a698896a1a",
+    "b6b5de91e442caea"
+   ]
+  },
+  "windows:notepad:notepad-delete-expired": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "c0cc8bccefe8bbfd"
+   ]
+  },
+  "windows:notepad:notepad-edit-save": {
+   "platform": "windows",
+   "split": "confirmation",
+   "task_hashes": [
+    "33239cea32d60f10"
+   ]
+  },
+  "windows:notepad:notepad-find-replace": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "ae870a943b21830f",
+    "d6856a6de602f7c2",
+    "dcdc0bac23e48a06",
+    "f4ba72549bfd7942",
+    "f8c6dcde469298ce"
+   ]
+  },
+  "windows:notepad:notepad-merge-lines": {
+   "platform": "windows",
+   "split": "validation",
+   "task_hashes": [
+    "2d8b6666f46905c3",
+    "49759a4c1cc95260",
+    "55aef7b370cf59f0",
+    "55f95c6af45d4ae5",
+    "5610c54f76d013a6",
+    "60164bfe5c5bdfa4",
+    "aa74e0cd3f933bf1",
+    "e789b1d364104f31",
+    "f3c680bb2dc5394f"
+   ]
+  },
+  "windows:notepad:notepad-prepend-line": {
+   "platform": "windows",
+   "split": "validation",
+   "task_hashes": [
+    "d93213edb3973302"
+   ]
+  },
+  "windows:notepad:notepad-saveas-nested": {
+   "platform": "windows",
+   "split": "validation",
+   "task_hashes": [
+    "7f298114e670d247",
+    "a143bc7b2520e8e4",
+    "aa65894b4394ca9c",
+    "ab877cd454ad61c4",
+    "c5f4674441c05287"
+   ]
+  },
+  "windows:notepad:notepadpp-append-save": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "8dd5124a77dc8b3a"
+   ]
+  },
+  "windows:notepad:notepadpp-discard-unsaved": {
+   "platform": "windows",
+   "split": "confirmation",
+   "task_hashes": [
+    "ebb1febdfc158798"
+   ]
+  },
+  "windows:notepad:notepadpp-edit-save": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "0267b67472101e7c"
+   ]
+  },
+  "windows:notepad:waa-notepad-count-example": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "waa",
+   "task_hashes": [
+    "686ae34e56da1d99",
+    "e61eba71ae057a81"
+   ]
+  },
+  "windows:paint:paint-resize-canvas": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "waa",
+   "task_hashes": [
+    "a5a8ad73ebd585c3",
+    "b5a0c43f576da688"
+   ]
+  },
+  "windows:paint:paint-save-canvas": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "88902e03c910790c",
+    "aa6661c9ba0b64d5"
+   ]
+  },
+  "windows:registry-editor:dev-regedit-create-dword": {
+   "platform": "windows",
+   "split": "confirmation",
+   "task_hashes": [
+    "3c4ea0b728e5280a"
+   ]
+  },
+  "windows:registry-editor:regedit-create-value": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "1f5464fda3eb2e63",
+    "240b541690b094a3",
+    "4c6cb6678c0a34fa",
+    "697974193a484446",
+    "f92ebef05a8b4986"
+   ]
+  },
+  "windows:registry-editor:regedit-delete-value": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "1af16312a45dab57"
+   ]
+  },
+  "windows:registry-editor:regedit-productname": {
+   "platform": "windows",
+   "split": "confirmation",
+   "task_hashes": [
+    "5e710d3701df0a63"
+   ]
+  },
+  "windows:services:dev-services-startup-type": {
+   "platform": "windows",
+   "split": "validation",
+   "task_hashes": [
+    "6906dbb369a017bc"
+   ]
+  },
+  "windows:services:dev-services-status-report": {
+   "platform": "windows",
+   "split": "validation",
+   "task_hashes": [
+    "06a7482fc8fe0782"
+   ]
+  },
+  "windows:services:services-start-w32time": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "51c3b6ed299fd356"
+   ]
+  },
+  "windows:settings:settings-bluetooth-page": {
+   "platform": "windows",
+   "split": "confirmation",
+   "task_hashes": [
+    "886850af00ff7cc8"
+   ]
+  },
+  "windows:settings:waa-settings-notifications-off": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "waa",
+   "task_hashes": [
+    "91eeb79f08801663"
+   ]
+  },
+  "windows:settings:waa-settings-solid-background": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "waa",
+   "task_hashes": [
+    "f41691ddaeb60442"
+   ]
+  },
+  "windows:settings:waa-settings-storage-sense": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "waa",
+   "task_hashes": [
+    "29cc1a31a4a4d21f"
+   ]
+  },
+  "windows:settings:waa-settings-timezone": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "waa",
+   "task_hashes": [
+    "2a509f4fa0c4de2e"
+   ]
+  },
+  "windows:task:taskmgr-end-devworker": {
+   "platform": "windows",
+   "split": "confirmation",
+   "task_hashes": [
+    "17cf85341d07ce09",
+    "203431b52ac27da9",
+    "5e207a6f77201816",
+    "687405fc0a88e3bf",
+    "7f39eabf9c96bffa",
+    "f256582130a6349f"
+   ]
+  },
+  "windows:task:taskmgr-memory-page": {
+   "platform": "windows",
+   "split": "validation",
+   "task_hashes": [
+    "222c84e19b461ce2",
+    "34222d3597f81ea4"
+   ]
+  },
+  "windows:vlc:dev-vlc-playlist-tree": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "39ebef7328792575",
+    "865ae4ca44a20179",
+    "a1550b119c934594",
+    "d767db705c0f8109",
+    "dd9b78d61501d9b0",
+    "e02c1152fd060585",
+    "e43d9e5a2f13e261"
+   ]
+  },
+  "windows:vlc:vlc-video-title-pref": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "1325aa0adcd9bc01"
+   ]
+  },
+  "windows:vlc:waa-vlc-disable-cone": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "waa",
+   "task_hashes": [
+    "5915faa323484189"
+   ]
+  },
+  "windows:vlc:waa-vlc-max-volume": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "waa",
+   "task_hashes": [
+    "83e135866c50654b"
+   ]
+  },
+  "windows:vlc:waa-vlc-recordings-downloads": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "waa",
+   "task_hashes": [
+    "d4a8a267f956f7bf"
+   ]
+  },
+  "windows:vs-code:vscode-font-size": {
+   "platform": "windows",
+   "split": "confirmation",
+   "task_hashes": [
+    "52c184a829557266",
+    "59ddadb5b3a856fb"
+   ]
+  },
+  "windows:vs-code:waa-vscode-autosave": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "waa",
+   "task_hashes": [
+    "2bc5dbec5dc265f5"
+   ]
+  },
+  "windows:vs-code:waa-vscode-keybinding-ctrl-j": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "waa",
+   "task_hashes": [
+    "419b679d637e6cbc"
+   ]
+  },
+  "windows:vs-code:waa-vscode-line-length": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "waa",
+   "task_hashes": [
+    "032c79d45d169fab"
+   ]
+  },
+  "windows:vs-code:waa-vscode-replace-text": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "waa",
+   "task_hashes": [
+    "244e636a57c0161c"
+   ]
+  },
+  "windows:vs-code:waa-vscode-solarized-dark": {
+   "platform": "windows",
+   "split": "held_out",
+   "benchmark": "waa",
+   "task_hashes": [
+    "4af503b45e46dc53"
+   ]
+  },
+  "windows:windows-terminal:terminal-settings-theme": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "59ea9a0edacb7243",
+    "b14e8b2ebfe3708a"
+   ]
+  }
+ }
+}
