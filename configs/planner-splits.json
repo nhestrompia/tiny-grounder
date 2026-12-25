@@ -32,9 +32,9 @@
   },
   "windows": {
    "confirmation": 13,
-   "dev": 37,
+   "dev": 51,
    "held_out": 24,
-   "validation": 10
+   "validation": 11
   }
  },
  "families": {
@@ -5804,6 +5804,15 @@
     "cbf09924e1708e48"
    ]
   },
+  "windows:7-zip:wpf-extract-replace": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "23ee5bb98b2ba70a",
+    "2d15deb3608f3508",
+    "928c08e5bf178c70"
+   ]
+  },
   "windows:calculator:calc-scientific-note": {
    "platform": "windows",
    "split": "dev",
@@ -6047,6 +6056,78 @@
     "e80ee82858001b9c"
    ]
   },
+  "windows:explorer:wpf-abstain-missing": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "09e4711568cb7907",
+    "630ebbae57d9b721",
+    "9fc9ac7cfb324e1a"
+   ]
+  },
+  "windows:explorer:wpf-ambiguous-budget": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "53a5ab7f4e294c63",
+    "876dd356322d83f3",
+    "f9bcb7415c06e5f5"
+   ]
+  },
+  "windows:explorer:wpf-ask-pick-rename": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "c7194ade20ea6909",
+    "cca11a21bdf4c5e9",
+    "e2607403f4211e18"
+   ]
+  },
+  "windows:explorer:wpf-copy-into": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "4c908017b13ad11b",
+    "5b9652736ce30b13",
+    "a16a91f647b310a4"
+   ]
+  },
+  "windows:explorer:wpf-correct-rename": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "4dfa108585ed8c8f",
+    "50b2af99b4b7a9de",
+    "e663c2b232d52005"
+   ]
+  },
+  "windows:explorer:wpf-count-csv": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "0f2e46dc496e36fd",
+    "13b3d1bc5b6bb563",
+    "25eb1e626e599503"
+   ]
+  },
+  "windows:explorer:wpf-crew-roster": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "065c769e7a095807",
+    "f299ed8401a9c13d",
+    "fb725ef858a97c0a"
+   ]
+  },
+  "windows:explorer:wpf-stop-rename": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "69f5ed7cbaca61ab",
+    "7a1208d23c77492a",
+    "cf78143a7dec0015"
+   ]
+  },
   "windows:grounderfixture:fixture-biglist-count": {
    "platform": "windows",
    "split": "dev",
@@ -6268,6 +6349,60 @@
    "task_hashes": [
     "686ae34e56da1d99",
     "e61eba71ae057a81"
+   ]
+  },
+  "windows:notepad:wpf-abstain-key": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "6339640470cbd353",
+    "91035c71501d1afe",
+    "a58cf32187739f0d"
+   ]
+  },
+  "windows:notepad:wpf-code-transfer": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "2abf9620fa39c9e4",
+    "2d3a4ebe91d1d84b",
+    "5ea251220ecbd5db"
+   ]
+  },
+  "windows:notepad:wpf-config-port": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "0fffbabf98fc0a29",
+    "d0a63ddae0ee5f0a",
+    "ed72e07fe10ee1c7"
+   ]
+  },
+  "windows:notepad:wpf-ledger-total": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "01e7baa011c6fd7c",
+    "3f4ac89eff9a3826",
+    "e04a1cb0e96af5bf"
+   ]
+  },
+  "windows:notepad:wpf-npp-replace": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "09684203b94fea60",
+    "44253b942f7a8945",
+    "6b9fd0252089d762"
+   ]
+  },
+  "windows:notepad:wpf-sum-notes": {
+   "platform": "windows",
+   "split": "validation",
+   "task_hashes": [
+    "0e42d59af32bffe1",
+    "55d12754d013a8a5",
+    "d1d248a68814edec"
    ]
   },
   "windows:paint:paint-resize-canvas": {
@@ -6499,5 +6634,6 @@
     "b14e8b2ebfe3708a"
    ]
   }
- }
+ },
+ "append_rule": "append only: a family already in the split keeps its split; a new family is held_out if from a held-out benchmark, else u = int(sha256(salt:family_id)[:8], 16) / 2**32 places it: u < 0.20 confirmation, u < 0.35 validation, else dev"
 }
