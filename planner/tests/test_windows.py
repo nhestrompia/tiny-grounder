@@ -395,3 +395,15 @@ def test_the_open_editor_is_read_once_before_the_first_decision():
     asyncio.run(session.run())
     reads = [c for c in calls if c[0] == "act"]
     assert reads == [("act", {"action": {"op": "read_text", "ref": "u01:006"}})]
+
+
+def test_only_document_editors_are_read_automatically():
+    from types import SimpleNamespace
+
+    from grounder_planner.compact import is_document_editor
+
+    assert is_document_editor(SimpleNamespace(name="Text editor", role="textbox"), "notes.txt - Notepad")
+    assert is_document_editor(SimpleNamespace(name="", role="document"), "gate.txt - Notepad++")
+    assert not is_document_editor(SimpleNamespace(name="Search Box", role="textbox"), "crew - File Explorer")
+    assert not is_document_editor(SimpleNamespace(name="Address band", role="textbox"), "crew - File Explorer")
+    assert not is_document_editor(SimpleNamespace(name="", role="textbox"), "crew - File Explorer")

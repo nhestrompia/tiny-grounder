@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from dataclasses import asdict
 from typing import Any
@@ -38,6 +39,15 @@ WINDOWS_OPS = ("- Windows: rename a file or list item with action rename (text =
                "puts its full text into the facts (an open editor's text is read for you once); act(target=null, "
                "action=new_folder, text=name) creates a folder in File Explorer. Save with key CTRL+S. To work in another "
                "open window, inspect its title.")
+
+
+def is_document_editor(el: Any, title: str) -> bool:
+    """A document's text area (Notepad's "Text editor", a Scintilla or rich-edit document), not a search box or an
+    address bar in File Explorer."""
+    name, role = norm(el.name), norm(el.role)
+    if any(word in name for word in ("search", "address", "file name", "filter")):
+        return False
+    return role == "document" or "editor" in name or bool(re.search(r"notepad|wordpad|\.(txt|ini|md|log|csv)\b", norm(title)))
 
 
 def read_text_of(receipt: Any) -> str:
@@ -289,7 +299,7 @@ class CompactSession(PlannerSession):
         if seen in self._editors_read or (state.server_ops and "read_text" not in state.server_ops):
             return
         editor = next((el for el in state.ranked() if el.surface == state.surface and not el.is_fact
-                       and norm(el.role) in WINDOWS_EDITOR_ROLES), None)
+                       and norm(el.role) in WINDOWS_EDITOR_ROLES and is_document_editor(el, state.title)), None)
         if editor is None:
             return
         self._editors_read.add(seen)
