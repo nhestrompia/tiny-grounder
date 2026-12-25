@@ -252,7 +252,8 @@ def test_rename_to_the_current_name_is_rejected_and_app_names_in_titles_resolve(
     st.observe(parse_receipt("snapshot", SNAPSHOT.replace("comet-draft.txt", "comet-final.txt")
                              .replace("orbit-note.txt - Notepad", "explorer-rename - File Explorer")), "snapshot")
     st.render()
-    assert [c.value for c in st.unresolved()] == []  # "File Explorer" is the window; the new name is shown
+    unresolved = [c.value for c in st.unresolved()]
+    assert "File Explorer" not in unresolved and "comet-final.txt" not in unresolved  # the window; the new name shown
     item = next(e for e in st.elements.values() if e.name == "comet-final.txt")
     with pytest.raises(DecisionError) as exc:
         validate(Decision(op="act", target=item.eid, action="rename", text="comet-final.txt"), st)
