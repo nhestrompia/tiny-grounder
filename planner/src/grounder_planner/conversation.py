@@ -521,7 +521,8 @@ class Conversation:
             constraints = merge(self.constraints, parsed, self.refs)
         previous_goal = self.goal_history[-1]["goal"] if self.goal_history else ""
         context = self._context_lines(constraints, parsed)
-        template = goal_text(constraints, raw=text, context=context)
+        raw = text if parsed.kind == "command" or not previous_goal else f"{previous_goal}\nThe user then said: {text}"
+        template = goal_text(constraints, raw=raw, context=context)
         goal, source, write_ms = await self.goal_writer.write(constraints, parsed, previous_goal, template, self.cancel)
         self.turn = TurnState(len(self.reports), text, parsed, constraints, authorized, started)
         goals = [{"goal": goal, "source": source, "write_ms": round(write_ms, 1), "constraints": constraints.record()}]
@@ -589,7 +590,7 @@ class Conversation:
                 lines = self._context_lines(constraints, parsed)
                 lines.append("The user corrected the request while you were working: earlier decisions are void and "
                              "the state may have changed. Work from the observation below.")
-                template = goal_text(constraints, raw=goal, context=lines)
+                template = goal_text(constraints, raw=goal + "\nThe user then said: " + " ".join(pending), context=lines)
                 goal, source, write_ms = await self.goal_writer.write(constraints, corr, goal, template, None)
                 goals.append({"goal": goal, "source": source, "write_ms": round(write_ms, 1), "constraints": constraints.record(),
                               "after_correction": pending})

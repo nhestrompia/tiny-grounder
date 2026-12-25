@@ -1,0 +1,4 @@
+{"id": "d1", "text": "Find my latest hosting invoice.", "critical": ["latest", "hosting invoice"], "category": "file"}
+{"id": "d2", "text": "Actually, the one from November.", "critical": ["actually", "November"], "category": "correction"}
+{"id": "d3", "text": "Rename it November hosting expenses.", "critical": ["rename", "November hosting expenses"], "category": "file"}
+{"id": "d4", "text": "Stop.", "critical": ["stop"], "category": "stop", "stop": true}

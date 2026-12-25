@@ -70,6 +70,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lead-s", type=float, default=0.25)
     ap.add_argument("--tail-s", type=float, default=0.35)
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--clean", action="store_true", help="no noisy clips (the voice demo lines)")
     args = ap.parse_args(argv)
 
     sys.path.insert(0, str(HERE.parent / "src"))
@@ -85,7 +86,7 @@ def main(argv: list[str] | None = None) -> int:
                 k = ci * args.variants + v
                 voice = VOICES[k % len(VOICES)]
                 rate = RATES[(ci + v) % len(RATES)]
-                noisy = k % 3 == 2
+                noisy = k % 3 == 2 and not args.clean
                 raw = Path(tmp) / "raw.wav"
                 say_to_wav(cmd.spoken, voice, rate, raw)
                 pcm = read_pcm(raw)

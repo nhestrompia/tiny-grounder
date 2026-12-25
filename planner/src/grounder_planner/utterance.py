@@ -268,7 +268,9 @@ def goal_text(c: Constraints, *, raw: str = "", context: list[str] | None = None
     own words, followed by what the conversation knows (resolved references, earlier results)."""
     where = f" in {c.location}" if c.location else ""
     lines: list[str] = []
-    if c.action == "find" and (c.category or c.doc_type or c.month):
+    if c.url:
+        lines.append(raw.strip() or "Continue.")  # a web task keeps the user's own words (and its URL)
+    elif c.action == "find" and (c.category or c.doc_type or c.month):
         lines.append(f"Find {selection_phrase(c)}{where} and tell me which file it is. Read the file contents if the "
                      "names and dates do not settle it. If more than one file fits, do not pick one: ask me which one "
                      "and name the candidates.")
@@ -280,6 +282,8 @@ def goal_text(c: Constraints, *, raw: str = "", context: list[str] | None = None
                      "file fits, ask me which one.")
     else:
         lines.append(raw.strip() or "Continue.")
+        if c.location and c.location.casefold() not in raw.casefold():
+            lines.append(f"The files are in {c.location}.")
     lines += [line for line in (context or []) if line]
     return "\n".join(lines)
 
