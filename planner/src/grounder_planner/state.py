@@ -19,13 +19,13 @@ from .client import REF_PATTERN, SHORT_REF_PATTERN, Receipt
 # Compact action vocabulary -> server op. "append" and "type_submit" are type variants.
 TYPE_ACTIONS = ("type", "append", "type_submit")
 TARGET_ACTIONS = ("click", "type", "append", "type_submit", "select_option", "set_checked", "select", "expand",
-                  "context_menu", "adjust", "focus", "scroll", "hover", "rename", "read_text")
+                  "context_menu", "adjust", "focus", "scroll", "hover", "rename", "read_text", "copy_to", "move_to")
 GLOBAL_ACTIONS = ("key", "menu", "back", "scroll")
 # Windows UIA composite ops the compact arm exposes (the server advertises them; macOS keeps its measured set).
 WINDOWS_ITEM_ROLES = {"option", "listitem", "list item", "row", "item", "treeitem", "tree item", "dataitem", "data item"}
 WINDOWS_EDITOR_ROLES = {"textbox", "document", "edit", "text area", "textarea"}
 WINDOWS_GLOBAL_ACTIONS = ("new_folder",)
-ACTION_TO_OP = {"append": "type", "type_submit": "type"}
+ACTION_TO_OP = {"append": "type", "type_submit": "type", "copy_to": "copy_files", "move_to": "move_files"}
 
 TEXT_ROLES = {"textbox", "textfield", "text field", "searchbox", "search field", "textarea", "text area", "combobox",
               "combo box", "spinbutton", "editable"}
@@ -161,7 +161,7 @@ def legal_actions(role: str, operations: Iterable[str], platform: str, server_op
         # Windows renames items with its own rename op and reads editors with read_text; it has no inline
         # rename by typing on the item ref.
         if r in WINDOWS_ITEM_ROLES or "select" in (operations or ()):
-            out += ["rename"]
+            out += ["rename", "copy_to", "move_to"]
         if r in WINDOWS_EDITOR_ROLES:
             out += ["read_text"]
     elif platform == "desktop" and "select" in (operations or ()) and r not in TEXT_ROLES:
@@ -795,6 +795,10 @@ class CompactState:
         if action == "type":
             return value == wanted or (len(value) >= 59 and wanted.startswith(value))
         return value.endswith(wanted) or (len(value) >= 59 and wanted[:20] in value)
+
+    def failed_times(self, summary: str) -> int:
+        """How often this exact action (by its summary) already failed."""
+        return sum(1 for e in self.effects if e.status == "failed" and e.summary == summary)
 
     def add_text_facts(self, surface: str, text: str, source: str = "text") -> int:
         """Lines of text read from an editor (read_text) as facts the model can cite."""

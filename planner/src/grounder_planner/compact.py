@@ -18,7 +18,7 @@ from .decisions import OPS, Call, Decision, DecisionError, decision_schema, pars
 from .platforms import localize_chords, normalize_chord, surface_label
 from .providers.base import Provider, ProviderError
 from .session import Limits, PlannerSession, SessionResult, Trace, done_answer, truncate
-from .state import NO_CHANGE_PHRASES, CompactState, Effect, fmt_value, short
+from .state import NO_CHANGE_PHRASES, WINDOWS_EDITOR_ROLES, CompactState, Effect, fmt_value, norm, short
 
 COMPACT_PROMPT = """You control a {surface} for the user. Each turn you get the goal and the current state, and you reply with ONE JSON decision:
 {{"op": "act"|"query"|"inspect"|"ask"|"finish"|"stop", "target": "e<N>"|null, "action": <legal action>|null, "text": str|null, "query": {{...}}|null, "answer": value|null, "evidence": ["e<N>"]|null, "reason": "<at most 20 words>"}}
@@ -33,9 +33,22 @@ Ops:
 
 Rules: use only ids and actions shown in the latest state. Get every fact from the state, never from memory. "Recent effects" shows what your last actions did; never repeat an action that produced no change. When the state says "goal condition may be met", check it and finish. Do not finish before the goal is met.{instructions}"""
 SURFACES = {"web": "web browser", "desktop": "macOS desktop"}
-WINDOWS_OPS = ("- Windows: rename a file or list item with action rename (text = the complete new name); read_text on an editor "
-               "puts its full text into the facts; act(target=null, action=new_folder, text=name) creates a folder in File "
-               "Explorer. Save with key CTRL+S. To work in another open window, inspect its title.")
+WINDOWS_OPS = ("- Windows: rename a file or list item with action rename (text = the complete new name); copy_to or move_to "
+               "on a file (text = a subfolder shown in the current folder) copies or moves it there; read_text on an editor "
+               "puts its full text into the facts (an open editor's text is read for you once); act(target=null, "
+               "action=new_folder, text=name) creates a folder in File Explorer. Save with key CTRL+S. To work in another "
+               "open window, inspect its title.")
+
+
+def read_text_of(receipt: Any) -> str:
+    """The text a read_text act returned: in the act's step, at the top of its data, or in the readback."""
+    data = receipt.data if isinstance(receipt.data, dict) else {}
+    for step in data.get("steps") or []:
+        if isinstance(step, dict) and isinstance(step.get("text"), str):
+            return step["text"]
+    if isinstance(data.get("text"), str):
+        return data["text"]
+    return next((rb.get("value") for rb in receipt.readback if isinstance(rb, dict) and isinstance(rb.get("value"), str)), "")
 MAX_CONSECUTIVE_REJECTS = 4
 
 
@@ -95,6 +108,7 @@ class CompactSession(PlannerSession):
         self.initial_observation = initial_observation
         self.cstate: CompactState | None = None
         self.dispatched: dict[str, str] = {}
+        self._editors_read: set[str] = set()
 
     def correct(self, text: str) -> None:
         """Queue a user correction; it is applied before the next decision."""
@@ -134,6 +148,7 @@ class CompactSession(PlannerSession):
                     result.outcome = "wall_cap"
                     break
                 await self._apply_corrections(result, started)
+                await self._read_editor(result, started)
                 state.step += 1
                 text = state.render()
                 user = f"{self.goal.strip()}\n\n--- Current state (step {state.step}) ---\n{text}"
@@ -158,6 +173,9 @@ class CompactSession(PlannerSession):
                         raise DecisionError("repeat_call", "you already made this exact request in this state; its result "
                                                            "is in the state. If the facts answer the goal, finish with the "
                                                            "answer and cite their ids; otherwise choose a different decision.")
+                    if call.tool == "act" and state.desktop_os == "windows" and state.failed_times(decision.summary()) >= 2:
+                        raise DecisionError("repeat_failed", "this exact action already failed twice (see Recent effects); "
+                                                             "choose a different action or target.")
                 except DecisionError as exc:
                     result.rejected_decisions += 1
                     result.rejections_by_code[exc.code] = result.rejections_by_code.get(exc.code, 0) + 1
@@ -260,6 +278,24 @@ class CompactSession(PlannerSession):
         self.trace.write("model_step", **step, content=turn.content, reasoning_chars=len(turn.reasoning), state=state_text)
         return turn.content
 
+    async def _read_editor(self, result: SessionResult, started: float) -> None:
+        """Windows: the first time a surface with a document editor is current, read its text into the facts, so a
+        note's content is in the state without a decision spent on read_text (Notepad's text is not in snapshots)."""
+        state = self.cstate
+        if state.desktop_os != "windows" or "act" not in self.client.tools or not state.surface:
+            return
+        if state.surface in self._editors_read or (state.server_ops and "read_text" not in state.server_ops):
+            return
+        editor = next((el for el in state.ranked() if el.surface == state.surface and not el.is_fact
+                       and norm(el.role) in WINDOWS_EDITOR_ROLES), None)
+        if editor is None:
+            return
+        self._editors_read.add(state.surface)
+        receipt = await self._auto_call("act", {"action": {"op": "read_text", "ref": editor.ref}}, result, started,
+                                        reason="read the open editor's text")
+        if receipt is not None and receipt.ok:
+            state.add_text_facts(receipt.surface or state.surface, read_text_of(receipt))
+
     async def _auto_call(self, tool: str, args: dict[str, Any], result: SessionResult, started: float, reason: str) -> Receipt | None:
         result.auto_calls += 1
         receipt = await self._send(tool, args, result, started, auto=reason)
@@ -345,9 +381,7 @@ class CompactSession(PlannerSession):
             if call.target is not None and call.target.key in state.elements:
                 state.apply_readback(state.elements[call.target.key], receipt)
             if decision.action == "read_text":
-                text_read = data.get("text") if isinstance(data.get("text"), str) else \
-                    next((rb.get("value") for rb in receipt.readback if isinstance(rb.get("value"), str)), "")
-                n = state.add_text_facts(receipt.surface or state.surface, text_read or "")
+                n = state.add_text_facts(receipt.surface or state.surface, read_text_of(receipt))
                 changed, detail = True, f"{n} lines read into the facts"
             state.add_effect(Effect(state.step, summary, "changed" if changed else "no change", detail, receipt.surface,
                                     receipt.revision, target_key, decision.action or ""))

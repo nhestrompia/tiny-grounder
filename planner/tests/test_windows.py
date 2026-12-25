@@ -294,3 +294,104 @@ def test_handback_done_ends_a_single_run_ask_or_stop():
     no_done = Client()
     no_done.tools = {}
     assert not asyncio.run(report_handback(no_done, SimpleNamespace(outcome="stopped", handback="x", done_args={}), T()))
+
+
+def _copy_state():
+    st = CompactState("Task: copy comet-draft.txt into reports.", "desktop",
+                      server_ops=["click", "type", "select", "rename", "read_text", "copy_files", "move_files", "key"])
+    st.desktop_os = "windows"
+    st.step = 1
+    st.observe(parse_receipt("snapshot", SNAPSHOT), "snapshot")
+    st.render()
+    return st
+
+
+def test_copy_and_move_go_through_the_composite_transfer_ops():
+    st = _copy_state()
+    item = next(e for e in st.elements.values() if e.name == "comet-draft.txt")
+    assert {"copy_to", "move_to"} <= set(st.legal(item))
+    call = translate(Decision(op="act", target=item.eid, action="copy_to", text="reports\\"), st)
+    assert call.arguments["action"] == {"op": "copy_files", "names": ["comet-draft.txt"], "destination": "reports"}
+    move = translate(Decision(op="act", target=item.eid, action="move_to", text="archive"), st)
+    assert move.arguments["action"]["op"] == "move_files"
+
+
+def test_spilled_json_is_cut_from_find_text():
+    from grounder_planner.decisions import clean_query
+
+    assert clean_query("onyx-summary.txt}}```json {") == "onyx-summary.txt"
+    assert clean_query("[metrics] port number}}") == "[metrics] port number"
+    assert clean_query("plain words") == "plain words"
+    st = _copy_state()
+    call = translate(Decision(op="query", query={"find": "comet}}```json {"}), st)
+    assert call.arguments == {"text": "comet"}
+
+
+def test_a_count_over_cited_items_is_a_supported_answer():
+    import pytest
+    from grounder_planner.decisions import DecisionError
+
+    st = _copy_state()
+    st.answer_expected = True
+    ids = [e.eid for e in st.elements.values()][:3]
+    validate(Decision(op="finish", answer="3", evidence=ids), st)  # counted over three cited items
+    with pytest.raises(DecisionError) as exc:
+        validate(Decision(op="finish", answer="blue", evidence=ids), st)
+    assert exc.value.code == "unsupported_answer"
+
+
+def test_an_action_that_failed_twice_is_counted():
+    from grounder_planner.state import Effect
+
+    st = _copy_state()
+    st.add_effect(Effect(1, "act e3 rename 'x'", "failed", "action_failed"))
+    st.add_effect(Effect(2, "act e3 rename 'x'", "failed", "action_failed"))
+    st.add_effect(Effect(3, "act e3 rename 'y'", "changed", ""))
+    assert st.failed_times("act e3 rename 'x'") == 2 and st.failed_times("act e3 rename 'y'") == 0
+
+
+def test_read_text_of_reads_the_step_text():
+    from grounder_planner.compact import read_text_of
+
+    receipt = parse_receipt("act", '{"surface":"uia-1","revision":4,"kind":"act","data":{"steps":[{"op":"read_text",'
+                                   '"text":"Station: Harbor\\rOwner: Finley\\r"}],"record_diff":{"changed":false}}}\n')
+    assert read_text_of(receipt) == "Station: Harbor\rOwner: Finley\r"
+
+
+def test_the_open_editor_is_read_once_before_the_first_decision():
+    import asyncio
+
+    from grounder_planner.compact import CompactSession
+    from grounder_planner.session import Limits, Trace
+
+    READ = ('{"surface":"uia-7995998","revision":1,"kind":"act","data":{"steps":[{"op":"read_text",'
+            '"text":"[server]\\nport = 4821\\n"}],"record_diff":{"changed":false}}}\n')
+    calls = []
+
+    class Tool:
+        description, schema = "", {}
+
+    class Client:
+        tools = {name: Tool() for name in ("snapshot", "act", "find", "done")}
+        instructions = ""
+        server_info = {}
+
+        async def call(self, name, args=None):
+            calls.append((name, args))
+            return parse_receipt(name, SNAPSHOT if name == "snapshot" else READ if name == "act" else
+                                 '{"done":true}')
+
+    class Provider:
+        def chat(self, messages, tools, **kw):
+            from grounder_planner.providers.base import ProviderTurn
+            assert "line 2: port = 4821" in messages[-1]["content"]
+            return ProviderTurn(content='{"op": "finish", "answer": "4821", "evidence": [], "reason": "read"}')
+
+        def describe(self):
+            return {}
+
+    session = CompactSession(Client(), Provider(), "Task: report the port in [server].", "desktop",
+                             Limits(max_turns=3, max_wall_seconds=30), Trace(None), desktop_os="windows")
+    asyncio.run(session.run())
+    reads = [c for c in calls if c[0] == "act"]
+    assert reads == [("act", {"action": {"op": "read_text", "ref": "u01:006"}})]

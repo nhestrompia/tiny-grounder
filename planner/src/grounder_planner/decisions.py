@@ -191,7 +191,7 @@ def validate(decision: Decision, state: CompactState, last_dispatched: tuple | N
             raise DecisionError("read_only", f"{el.eid} is read-only evidence; cite it in finish.evidence. Actable: {_alternatives(state)}")
         if action not in legal:
             raise DecisionError("illegal_action", f"{action or 'null'} is not legal for {el.eid} ({el.role}); legal: {', '.join(legal)}.")
-        if action in ("type", "append", "type_submit", "select_option", "rename") and decision.text is None:
+        if action in ("type", "append", "type_submit", "select_option", "rename", "copy_to", "move_to") and not decision.text:
             raise DecisionError("missing_text", f"action {action} on {el.eid} needs text.")
         if action == "rename" and decision.text and norm(el.name) == norm(decision.text):
             raise DecisionError("already_named", f"{el.eid} is already named {decision.text!r}: the rename is done. "
@@ -225,7 +225,9 @@ def validate(decision: Decision, state: CompactState, last_dispatched: tuple | N
         if state.answer_expected and not has_answer:
             raise DecisionError("missing_answer", "the goal asks for a value: finish with answer=<exact value> taken from a fact.")
         # A value must appear in an observed element or fact; a computed value (a sum, a count) must cite 2+ facts.
-        if has_answer and not state.value_in_receipts(answer) and state.facts_cited(cited) < 2:
+        # Windows: a count or a sum over two or more cited items (macOS and web keep the measured rule).
+        counted = state.desktop_os == "windows" and is_number(answer) and sum(1 for i in cited if i in state.by_eid) >= 2
+        if has_answer and not state.value_in_receipts(answer) and state.facts_cited(cited) < 2 and not counted:
             raise DecisionError("unsupported_answer", f"answer {fmt_value(answer)[:40]!r} does not appear in what was "
                                                       "observed; query for it, then answer exactly as shown and cite the fact id.")
         if not has_answer and not cited:
@@ -270,12 +272,25 @@ def _act_payload(decision: Decision, el: Element | None) -> dict[str, Any]:
         out["name"] = (text or "").strip()
     elif action == "new_folder":
         out["name"] = (text or "").strip()
+    elif action in ("copy_to", "move_to") and el is not None:
+        # Windows composite transfer: select the item, copy or cut, enter the named subfolder, paste.
+        return {"op": "copy_files" if action == "copy_to" else "move_files", "names": [el.name],
+                "destination": (text or "").strip().strip("\\/")}
     elif action == "menu":
         out["path"] = [p.strip() for p in re.split(r"\s*(?:>|→|/)\s*", text or "") if p.strip()]
     elif action == "scroll":
         direction = norm(text) if norm(text) in ("up", "down", "left", "right") else "down"
         out["direction"] = direction
     return out
+
+
+def is_number(value: Any) -> bool:
+    return bool(re.fullmatch(r"-?\d+(?:\.\d+)?", fmt_value(value).strip()))
+
+
+def clean_query(text: str) -> str:
+    """Small models sometimes spill JSON or a code fence into a string ("notes.txt}}```json {"): keep the text."""
+    return re.split(r"\}\}|```|\\n\{", text, maxsplit=1)[0].strip().strip('"').strip()
 
 
 def translate(decision: Decision, state: CompactState) -> Call:
@@ -293,7 +308,7 @@ def translate(decision: Decision, state: CompactState) -> Call:
             if q.get("scope") == "traverse":  # "visible" is the server default: leave it out
                 args["scope"] = "traverse"
             return Call("read_rows", args)
-        return Call("find", {"text": str(q.get("find") or decision.text or "")})
+        return Call("find", {"text": clean_query(str(q.get("find") or decision.text or ""))})
     if decision.op == "inspect":
         text = (decision.text or "").strip()
         if text:
