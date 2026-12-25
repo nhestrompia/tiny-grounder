@@ -212,9 +212,10 @@ def validate(decision: Decision, state: CompactState, last_dispatched: tuple | N
         has_answer = answer not in (None, "", [])
         if state.answer_expected and not has_answer:
             raise DecisionError("missing_answer", "the goal asks for a value: finish with answer=<exact value> taken from a fact.")
-        if has_answer and not state.value_in_receipts(answer) and not cited:
-            raise DecisionError("unsupported_answer", f"answer {fmt_value(answer)[:40]!r} does not appear in any receipt; "
-                                                      "query or inspect for it, then cite the fact id.")
+        # A value must appear in an observed element or fact; a computed value (a sum, a count) must cite 2+ facts.
+        if has_answer and not state.value_in_receipts(answer) and state.facts_cited(cited) < 2:
+            raise DecisionError("unsupported_answer", f"answer {fmt_value(answer)[:40]!r} does not appear in what was "
+                                                      "observed; query for it, then answer exactly as shown and cite the fact id.")
         if not has_answer and not cited:
             raise DecisionError("no_evidence", "finish must cite evidence ids that show the goal is met (an element or "
                                                "fact whose state changed).")

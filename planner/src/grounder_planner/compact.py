@@ -301,6 +301,8 @@ class CompactSession(PlannerSession):
             # Act receipts list only what changed; after a navigation, or when few controls remain, observe the view.
             if changed and (navigated or len(actionable) < 3) and "snapshot" in self.client.tools:
                 await self._auto_call("snapshot", {}, result, started, reason="refresh after the page changed")
+            if changed:
+                await self._answer_probe(result, started)
         elif call.tool in ("read_rows", "find"):
             data = receipt.data if isinstance(receipt.data, dict) else {}
             if call.tool == "read_rows":
@@ -316,4 +318,21 @@ class CompactSession(PlannerSession):
         else:
             state.add_effect(Effect(state.step, summary, "observed", f"{receipt.surface} r{receipt.revision}",
                                     receipt.surface, receipt.revision))
+            await self._answer_probe(result, started)
         return "ok"
+
+    async def _answer_probe(self, result: SessionResult, started: float) -> None:
+        """Snapshots omit static page text. When the goal asks for a value and the view changed, look for the
+        phrase the goal names ("confirmation code") once per state, so a shown result reaches the facts."""
+        state = self.cstate
+        key = (state.surface, state.revision)
+        if not state.answer_phrase or key in state.probed or "find" not in self.client.tools:
+            return
+        state.probed.add(key)
+        receipt = await self._send("find", {"text": state.answer_phrase}, result, started, auto="answer probe")
+        result.auto_calls += 1
+        if receipt is not None and receipt.ok:
+            data = receipt.data if isinstance(receipt.data, dict) else {}
+            n = len(data.get("matches") or [])
+            if n:
+                state.add_effect(Effect(state.step, f'(planner) find "{state.answer_phrase}"', "observed", f"{n} matches"))

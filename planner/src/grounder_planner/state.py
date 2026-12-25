@@ -223,6 +223,17 @@ def goal_constraints(goal: str) -> list[Constraint]:
     return list(seen.values())[:8]
 
 
+def answer_phrase(goal: str) -> str:
+    """What the goal asks to report ("answer with only its confirmation code" -> "confirmation code")."""
+    core = goal_core(goal)
+    m = re.search(r"\b(?:answer|report|reply|respond)\b(?: with)?(?: only)?(?: the| its| their| exact)*\s+([\w\s-]{3,40}?)"
+                  r"(?=\s*(?:[.,;(]|$|\bin\b|\bfrom\b|\bshown\b|\bthat\b|\bof\b))", core, re.I)
+    if not m:
+        return ""
+    phrase = re.sub(r"\b(?:only|exact|value|name)\b", " ", m.group(1), flags=re.I)
+    return re.sub(r"\s+", " ", phrase).strip()
+
+
 def wants_answer(goal: str) -> bool:
     core = goal_core(goal).casefold()
     return bool(re.search(r"\b(answer|report|which|what|how many|how much|tell me|read the|find the value)\b", core))
@@ -238,6 +249,8 @@ class CompactState:
         self.server_ops = tuple(server_ops)
         self.constraints = goal_constraints(goal)
         self.answer_expected = wants_answer(goal)
+        self.answer_phrase = answer_phrase(goal) if self.answer_expected else ""
+        self.probed: set[tuple[str, Any]] = set()
         self.corrections: list[str] = []
         self.elements: dict[tuple, Element] = {}
         self.by_eid: dict[str, Element] = {}
@@ -675,7 +688,13 @@ class CompactState:
         return [el.eid for el in self.visible]
 
     def value_in_receipts(self, value: Any) -> bool:
+        """The answer appears in what the planner observed: an element's name or value, or a fact's text.
+        Raw receipt JSON is not enough ("0" matches every revision number)."""
         wanted = norm(fmt_value(value)).strip(" .")
         if not wanted:
             return False
-        return any(wanted in norm(t) for t in self.receipt_texts)
+        pattern = re.compile(r"(?<![\w])" + re.escape(wanted) + r"(?![\w])")
+        return any(pattern.search(norm(el.name)) or pattern.search(norm(el.value)) for el in self.elements.values())
+
+    def facts_cited(self, ids: Iterable[str]) -> int:
+        return sum(1 for i in ids if (el := self.by_eid.get(i)) is not None and el.is_fact)

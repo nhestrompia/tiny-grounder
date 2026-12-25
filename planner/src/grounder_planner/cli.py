@@ -83,6 +83,12 @@ async def run_session(args: argparse.Namespace, cfg: RunConfig) -> dict[str, Any
                 session = CompactSession(client, provider, args.goal, args.platform, limits, trace,
                                          include_instructions=cfg.planner.include_server_instructions,
                                          max_elements=cfg.planner.max_elements, corrections=parse_corrections(args.correction))
+            elif arm == "plain" and args.correction:
+                from .corrections import PlainCorrectedSession
+
+                session = PlainCorrectedSession(client, provider, args.goal, args.platform, limits, trace,
+                                                include_instructions=cfg.planner.include_server_instructions,
+                                                corrections=parse_corrections(args.correction))
             elif arm == "plain":
                 session = PlannerSession(client, provider, args.goal, args.platform, limits, trace,
                                          include_instructions=cfg.planner.include_server_instructions)
