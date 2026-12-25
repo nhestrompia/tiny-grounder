@@ -505,6 +505,9 @@ def families_module():
 def prepare_family_task(task: dict[str, Any]) -> dict[str, Any]:
     """Seed a planner family task (demo/winapps/families.py) and open its windows in order; the last one is front."""
     families = families_module()
+    # Notepad restores its last session's tabs whenever it starts, also when the agent opens a file from
+    # Explorer: clear it for every family task, not only for those that launch Notepad themselves.
+    reset_notepad_session()
     folder = reset_folder(task)
     families.seed(task, folder)
     launched = []
@@ -515,8 +518,6 @@ def prepare_family_task(task: dict[str, Any]) -> dict[str, Any]:
             subprocess.Popen(["explorer.exe", str(target)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             window = wait_window(re.escape(folder.name), 10)
         elif app == "notepad":
-            if not launched or all(prev != "notepad" for prev in launched):
-                reset_notepad_session()
             launch_executable(NOTEPAD_EXE, [str(target)])
             window = wait_window(re.escape(target.name), 12)
         elif app == "notepadpp":
