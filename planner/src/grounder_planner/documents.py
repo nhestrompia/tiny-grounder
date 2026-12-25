@@ -19,6 +19,8 @@ the user must choose. The model still makes the decision (finish, ask or read mo
 from __future__ import annotations
 
 import asyncio
+import difflib
+import json
 import datetime as dt
 import re
 from dataclasses import dataclass, field
@@ -55,6 +57,7 @@ DATE_PATTERNS = (
 )
 MONEY = re.compile(r"(?<![\w.])[$€£]\s?\d[\d,]*(?:\.\d{2})?(?![\d])")
 FIELD = re.compile(r"^([A-Z][A-Za-z ./&()-]{1,32}?):\s*(.+)$")
+ROW_CLEARANCE = 18.0  # a list row whose OCR centre is closer than this below the column header is partly covered
 CHROME_Y = 52.0  # OCR lines whose centre is above this (window points) belong to the title bar and toolbar
 
 
@@ -93,6 +96,7 @@ class DocRecord:
     date: dt.date | None = None
     total: str = ""
     why: str = ""  # for unreadable/skipped
+    tries: int = 1
 
     @property
     def body(self) -> str:
@@ -178,6 +182,9 @@ def term_in(term: str, text: str) -> bool:
     return re.search(rf"\b{re.escape(term)}", text, re.I) is not None
 
 
+MAX_TRIES = 2
+
+
 class DocumentMemory:
     """What documents said, kept for the whole conversation; keyed by file name (renames move the key)."""
 
@@ -189,6 +196,9 @@ class DocumentMemory:
         return self.records.get(name)
 
     def put(self, rec: DocRecord) -> None:
+        old = self.records.get(rec.name)
+        if old is not None and old.status != "read" and rec.status != "read":
+            rec.tries = old.tries + 1
         self.records[rec.name] = rec
 
     def rename(self, old: str, new: str) -> None:
@@ -208,7 +218,14 @@ class DocumentMemory:
         return [n for n in pool if (m := DOC_EXT.search(n)) and m.group(1).casefold() in READERS]
 
     def unread(self, names: Iterable[str] | None = None) -> list[str]:
-        return [n for n in self.readable(names) if n not in self.records]
+        """Not read yet, or not readable on fewer than ``MAX_TRIES`` attempts (the next read retries those)."""
+        return [n for n in self.readable(names) if (r := self.records.get(n)) is None
+                or (r.status != "read" and r.tries < MAX_TRIES)]
+
+    def failed(self) -> list[str]:
+        """Listed documents given up on: every attempt to read them failed."""
+        return [n for n in self.readable() if (r := self.records.get(n)) is not None and r.status != "read"
+                and r.tries >= MAX_TRIES]
 
     def read(self) -> list[DocRecord]:
         return [r for r in self.records.values() if r.status == "read"]
@@ -249,6 +266,10 @@ def fit_report(memory: DocumentMemory, sel: Selection, ids: dict[str, str] | Non
     else:
         lines.append(f"{len(good)} documents fit {what}: " + ", ".join(tag(r) for r in good)[:300]
                      + ". The request does not say which one: ask the user, naming them.")
+    failed = memory.failed()
+    if failed:
+        lines.append(f"{len(failed)} listed documents could not be read, so this evidence is incomplete: "
+                     + ", ".join(failed[:6]) + (" …" if len(failed) > 6 else "") + ".")
     if unread:
         lines.append(f"{len(unread)} listed documents are not read yet: " + ", ".join(unread[:6])
                      + (" …" if len(unread) > 6 else "") + ". Use op read to read them.")
@@ -302,6 +323,22 @@ def ocr_lines(receipt: Receipt) -> list[str]:
     return out
 
 
+def ocr_match(text: str, names: list[str], floor: float = 0.82) -> str | None:
+    """The listed name an OCR line shows: OCR misreads a few glyphs ("paf" for "pdf") and may prefix the icon."""
+    text = re.sub(r"^\W{1,2}\s", "", text.strip()).casefold()
+    if not text:
+        return None
+    best, score = None, floor
+    for name in names:
+        low = name.casefold()
+        if low == text:
+            return name
+        r = difflib.SequenceMatcher(None, low, text).ratio()
+        if r > score:
+            best, score = name, r
+    return best
+
+
 def text_area_value(receipt: Receipt) -> str:
     data = receipt.data if isinstance(receipt.data, dict) else {}
     best = ""
@@ -324,9 +361,47 @@ def shows_document(receipt: Receipt | None, name: str) -> bool:
     return title == name or title.startswith(name + " ")
 
 
+def error_text(receipt: Receipt) -> str:
+    """The full error detail (the receipt text is JSON with escapes; ``error_detail`` may be cut short)."""
+    try:
+        body = json.loads(receipt.text)
+    except ValueError:
+        return receipt.text
+    err = body.get("error") if isinstance(body, dict) else None
+    return str(err.get("detail") or "") if isinstance(err, dict) else receipt.text
+
+
+LISTED_WINDOWS = re.compile(r"'([^']+)'")  # the titles quoted in an open_failed detail
+
+
+def window_target(receipt: Receipt | None, name: str) -> str:
+    """The exact open target of the document's window from a receipt's window list ("" if none is listed).
+
+    Preview titles its windows "<file> – 1 page", and a ``Preview::<file>`` target does not resolve to that title,
+    so the listed target is used as given."""
+    if receipt is None or not receipt.ok or not isinstance(receipt.data, dict):
+        return ""
+    for win in receipt.data.get("windows") or []:
+        if isinstance(win, dict):
+            title, target = str(win.get("title") or ""), str(win.get("target") or "")
+            if target and (title == name or title.startswith(name + " ")):
+                return target
+    return ""
+
+
+def close_ref(receipt: Receipt | None) -> str:
+    """The front window's close button ("" if the receipt does not show one)."""
+    if receipt is None or not receipt.ok:
+        return ""
+    for node in walk(receipt.data):
+        if node.get("label") == "close window" and isinstance(node.get("ref"), str) and "op" not in node:
+            return node["ref"]
+    return ""
+
+
 def selected(receipt: Receipt) -> bool:
     """False only when the act's readback says the clicked row did not end up selected."""
-    for rb in receipt.readback[:1]:
+    for rb in receipt.readback[-1:]:
         if rb.get("selected") is False:
             return False
     return True
@@ -361,6 +436,8 @@ class DocumentReader:
         self.surface = "ax-finder"
         self.budget = 6000
         self.report = ReadReport()
+        self.close_step: dict[str, Any] = {"op": "key", "chord": "CMD+W"}
+        self._total: int | None = None
 
     async def _call(self, tool: str, args: dict[str, Any], why: str) -> Receipt | None:
         self.report.calls += 1
@@ -391,69 +468,74 @@ class DocumentReader:
             receipt = await self.listing()
         return receipt
 
+    async def visible_rows(self) -> list[str]:
+        """File names fully inside the list, top to bottom, from OCR of the Finder window.
+
+        The snapshot also lists rows scrolled out of view, and a click on one of those lands wherever its old
+        position is: on the column header it re-sorts the folder. So only rows the window shows are clicked."""
+        ocr = await self._call("ocr", {"surface": self.surface}, "read: which rows are in view")
+        if ocr is None or not ocr.ok:
+            return []
+        data = ocr.data if isinstance(ocr.data, dict) else {}
+        lines = [ln for ln in data.get("lines") or [] if isinstance(ln, dict) and isinstance(ln.get("text"), str)
+                 and isinstance(ln.get("center"), list) and len(ln["center"]) == 2]
+        header = next((ln["center"][1] for ln in lines if ln["text"].strip() == "Name"), None)
+        frame = data.get("coordinate_frame") if isinstance(data.get("coordinate_frame"), dict) else {}
+        viewport = frame.get("viewport") if isinstance(frame.get("viewport"), list) else None
+        bottom = float(viewport[1]) - 8 if viewport and len(viewport) == 2 else float("inf")
+        top = (header + ROW_CLEARANCE) if header is not None else 0.0
+        names = list(self.rows)
+        out = []
+        for ln in sorted(lines, key=lambda ln: ln["center"][1]):
+            y = ln["center"][1]
+            if not top < y < bottom:
+                continue
+            hit = ocr_match(ln["text"], [n for n in names if n not in out])
+            if hit:
+                out.append(hit)
+        return out
+
     async def collect_rows(self) -> None:
-        """Finder exposes only the rows in view: page down until no new names appear, then back to the top."""
-        # Finder in front first: a click on a window behind another only activates it and selects nothing
+        """Finder in front, a listing for the row refs, and the list scrolled to its top."""
+        # a click on a window behind another only activates it and selects nothing
         await self._call("open", {"destination": {"app": "Finder"}}, "read: bring the folder to the front")
         first = await self.listing()
         first = await self._close_quick_look(first)
-        if first is None or not first.ok:
+        if first is None or not first.ok or not self.list_ref:
             return
-        total = getattr(self, "_total", None)
-        if not self.list_ref or total is None or len(self.memory.listed) >= max(0, total - 1):
-            return
-        for _ in range(4):
-            before = len(self.memory.listed)
-            await self._call("act", {"actions": [{"op": "scroll", "direction": "down", "pages": 1, "ref": self.list_ref}]},
-                             "read: scroll the list")
-            await self.listing()
-            if len(self.memory.listed) == before or len(self.memory.listed) >= total - 1:
-                break
         await self._call("act", {"actions": [{"op": "scroll", "direction": "up", "pages": 10, "ref": self.list_ref}]},
-                         "read: scroll back up")
-        await self.listing()
+                         "read: scroll the list to the top")
 
-    async def _reach(self, name: str) -> str:
-        """A current ref for the row, scrolling the list to bring it into view if needed."""
-        if name in self.rows:
-            return self.rows[name]
-        for direction in ("down", "down", "up", "up"):
-            if self.list_ref:
-                await self._call("act", {"actions": [{"op": "scroll", "direction": direction, "pages": 1, "ref": self.list_ref}]},
-                                 "read: scroll to the file")
-            await self.listing()
-            if name in self.rows or self.report.stopped:
-                break
-        return self.rows.get(name, "")
+    async def _select(self, name: str, ref: str) -> bool:
+        """Click the row until its readback says selected (a first click on an inactive window only activates it).
+        CMD+O goes out only after that, so it never opens the previous selection."""
+        for _ in range(3):
+            # a click adds the row to Finder's selection, so CMD+O would reopen every row clicked before it:
+            # deselect all first (CMD+OPTION+A), in the same batch
+            sent = await self._call("act", {"actions": [{"op": "key", "chord": "CMD+OPTION+A"}, {"op": "click", "ref": ref}]},
+                                    f"read: select {name}")
+            if sent is not None and sent.stale_ref:  # the listing moved on: list again for a current ref
+                await self.listing()
+                ref = self.rows.get(name, "")
+                if not ref:
+                    return False
+                continue
+            if sent is None or not sent.ok or sent.text.startswith("Not sent"):
+                return False
+            if selected(sent):
+                return True
+        return False
 
     async def read_one(self, name: str) -> DocRecord:
         ext = DOC_EXT.search(name).group(1).casefold()  # type: ignore[union-attr]
         app = READERS[ext]
-        ref = await self._reach(name)
-        if not ref:
-            return DocRecord(name, "unreadable", app, why="row not reachable")
-        sent = await self._call("act", {"actions": [{"op": "click", "ref": ref}, {"op": "key", "chord": "CMD+O"}]},
-                                f"read: open {name}")
-        if sent is not None and sent.ok and not selected(sent):
-            # the click only brought Finder forward: select again before opening
-            sent = await self._call("act", {"actions": [{"op": "click", "ref": ref}, {"op": "key", "chord": "CMD+O"}]},
-                                    f"read: open {name}")
-        if sent is None or not sent.ok or sent.text.startswith("Not sent"):
-            if sent is not None and not sent.ok and self.list_ref and not self.report.stopped:
-                # a row half under the path bar or below the view: scroll once and try again
-                self.rows.pop(name, None)
-                ref = await self._reach(name)
-                sent = await self._call("act", {"actions": [{"op": "click", "ref": ref}, {"op": "key", "chord": "CMD+O"}]},
-                                        f"read: open {name}") if ref else None
-            if sent is None or not sent.ok or sent.text.startswith("Not sent"):
-                return DocRecord(name, "unreadable", app, why="could not open")
-        front = None
-        for attempt, dest in enumerate(({"app": app}, f"{app}::{name}", {"app": app})):
-            if attempt == 2:
-                await self.sleep(1.0)  # the window may not exist yet
-            front = await self._call("open", {"destination": dest}, f"read: bring {name} to the front")
-            if front is None or shows_document(front, name):
-                break
+        ref = self.rows.get(name, "")
+        if not ref or not await self._select(name, ref):
+            return DocRecord(name, "unreadable", app, why="could not select its row")
+        sent = await self._call("act", {"actions": [{"op": "key", "chord": "CMD+O"}]}, f"read: open {name}")
+        if sent is None or not sent.ok:
+            return DocRecord(name, "unreadable", app, why="could not open")
+        front = await self._raise(app, name)
         if front is None:
             return DocRecord(name, "unreadable", app, why="stopped")
         if not shows_document(front, name):
@@ -465,24 +547,111 @@ class DocumentReader:
             lines = text_area_value(front).splitlines()
         rec = parse_document(name, lines, app)
         if front.surface and front.surface != self.surface:
-            await self._call("act", {"actions": [{"op": "key", "chord": "CMD+W"}]}, f"read: close {name}")
+            # CMD+W on the surface just raised by its exact title closes that window (a click on the close button
+            # reported surface_closed but left the window open in the VM)
+            await self._call("act", {"actions": [dict(self.close_step)]}, f"read: close {name}")
         return rec
 
+    async def _raise(self, app: str, name: str) -> Receipt | None:
+        """Bring the window CMD+O just opened to the front and return its receipt.
+
+        Restored or earlier windows of the app may be in front, and receipts list an app's windows from a stale
+        cache, so the window is raised by its exact title: Preview's is "<file> – 1 page" (``Preview::<file>`` does
+        not resolve), and when the page count differs the open_failed detail lists the real titles."""
+        if app == "Preview":
+            guess = f"{app}::{name} – 1 page"
+        else:
+            front = await self._call("open", {"destination": {"app": app}}, f"read: bring {name} to the front")
+            if front is None or shows_document(front, name):
+                return front
+            guess = window_target(front, name) or f"{app}::{name}"
+        front = None
+        for attempt in range(2):
+            front = await self._call("open", {"destination": guess}, f"read: bring {name} to the front")
+            if front is None or shows_document(front, name):
+                return front
+            titled = [t for t in LISTED_WINDOWS.findall(error_text(front))
+                      if (t == name or t.startswith(name + " ")) and f"{app}::{t}" != guess]
+            if titled:
+                guess = f"{app}::{titled[0]}"
+            elif attempt == 0:
+                await self.sleep(1.0)  # still opening
+        return front
+
+    async def reveal(self, name: str) -> str:
+        """Scroll the Finder list until OCR shows the row ``name`` whole, and return its current ref ("" if it never
+        came into view). An inline rename on a row scrolled out of view fails ("no clickable frame")."""
+        await self.listing()
+        if not self.list_ref:
+            return ""
+        # nothing selected: Finder's inline rename gesture failed while another row stayed selected
+        await self._call("act", {"actions": [{"op": "key", "chord": "CMD+OPTION+A"}]}, f"reveal {name}: deselect all")
+        if name in await self.visible_rows():
+            return self.rows.get(name, "")
+        await self._call("act", {"actions": [{"op": "scroll", "direction": "up", "pages": 10, "ref": self.list_ref}]},
+                         f"reveal {name}: scroll the list to the top")
+        for _ in range(8):
+            await self.listing()
+            view = await self.visible_rows()
+            if name in view:
+                return self.rows.get(name, "")
+            if self.report.stopped or not view:
+                return ""
+            await self._call("act", {"actions": [{"op": "scroll", "direction": "down", "pages": 1, "ref": self.list_ref}]},
+                             f"reveal {name}: scroll the list down a page")
+        return ""
+
     async def read(self, only: Iterable[str] | None = None) -> ReadReport:
-        """Read every listed, readable, not yet read document (or those named in ``only``), at most ``max_docs``."""
+        """Read every listed, readable, not yet read document (or those named in ``only``), at most ``max_docs``,
+        page by page: the rows the window shows, then one page down, until no new rows come into view."""
         await self.collect_rows()
         self.report.listed = len(self.memory.listed)
         self.memory.forget_missing(self.memory.listed)
-        wanted = self.memory.unread(only if only else None)[: self.max_docs]
-        for name in wanted:
-            if self.report.stopped:
+        names = list(only) if only else None
+        wanted = self.memory.unread(names)[: self.max_docs]
+        tried: set[str] = set()
+        seen: set[str] = set()
+        scrolled = False
+        for _page in range(10):
+            if self.report.stopped or not wanted:
                 break
-            rec = await self.read_one(name)
-            self.memory.put(rec)
-            (self.report.read if rec.status == "read" else self.report.unreadable).append(name)
-            if self.report.stopped:
+            view = await self.visible_rows()
+            fresh = [n for n in view if n not in seen]
+            seen.update(view)
+            for name in [n for n in view if n in wanted]:
+                if self.report.stopped:
+                    break
+                rec = await self.read_one(name)
+                self.memory.put(rec)
+                wanted.remove(name)
+                tried.add(name)
+                (self.report.read if rec.status == "read" else self.report.unreadable).append(name)
+                if self.report.stopped:
+                    break
+                # back to the folder; its row refs stay valid (the server re-resolves them)
+                await self._call("open", {"destination": {"app": "Finder"}}, "read: back to the folder")
+            if self.report.stopped or (not fresh and _page > 0) or not self.list_ref:
                 break
-            # Back to the folder. Its row refs stay valid (the server re-resolves them); a click on a window that is
-            # not in front only activates it, so the next CMD+O would open the previous selection.
-            await self._call("open", {"destination": {"app": "Finder"}}, "read: back to the folder")
+            if not wanted and len(self.memory.listed) >= (self._total or 0) - 1:  # the total counts the header row
+                break
+            await self.listing()  # refs from the first listing go stale as the folder's revision moves
+            await self._call("act", {"actions": [{"op": "scroll", "direction": "down", "pages": 1, "ref": self.list_ref}]},
+                             "read: scroll the list down a page")
+            scrolled = True
+            await self.listing()  # Finder lists rows near the view only: rows scrolled in are listed now
+            self.report.listed = len(self.memory.listed)
+            budget = self.max_docs - len(tried) - len(wanted)
+            wanted += [n for n in self.memory.unread(names) if n not in wanted and n not in tried][: max(0, budget)]
+        if tried and not self.report.stopped and self.list_ref:
+            # leave the folder as it was found: nothing selected (with the last read row still selected, Finder's
+            # inline rename gesture failed in the VM) and scrolled to the top
+            await self.listing()
+            steps: list[dict[str, Any]] = [{"op": "key", "chord": "CMD+OPTION+A"}]
+            if scrolled:
+                steps.append({"op": "scroll", "direction": "up", "pages": 10, "ref": self.list_ref})
+            await self._call("act", {"actions": steps}, "read: leave the folder as it was found")
+        for name in wanted:  # listed but never in view
+            self.memory.put(DocRecord(name, "unreadable", READERS.get(DOC_EXT.search(name).group(1).casefold(), ""),
+                                      why="never came into view"))
+            self.report.unreadable.append(name)
         return self.report

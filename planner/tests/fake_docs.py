@@ -1,7 +1,9 @@
 """An in-process fake macOS desktop for the multi-document reader: a Finder folder, Preview and TextEdit.
 
 Receipts use tiny-grounder's envelope and the shapes seen in the VM: Finder rows are ``textbox`` nodes labelled with
-the file name, only ``view`` rows are exposed at a time (scroll pages them), a click selects, CMD+O opens the
+the file name; the snapshot lists every row, but only ``view`` rows are in the window (scroll pages them), OCR of
+``ax-finder`` shows the header and the rows in view (a partly covered row just under the header, and a misread
+extension), a click on a row out of view misfires (counted in ``misfires``, nothing selected), a click selects, CMD+O opens the
 selection in its app as a new front window, ``open {"app": X}`` raises X's front window (``X::<name>`` a named one),
 ``ocr`` returns the front Preview window's text lines (title bar lines first), CMD+W closes the front window, and an
 inline rename is ``type`` with ``submit`` on a row ref.
@@ -41,8 +43,15 @@ class FakeDocs:
     revision: int = 1
     top: int = 0
     selected: str = ""
+    selection: list[str] = field(default_factory=list)  # a click adds to Finder's selection, as in the VM
+    opened: list[list[str]] = field(default_factory=list)  # files each CMD+O opened
     finder_front: bool = True
     calls: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    misfires: int = 0
+    lazy: int | None = None  # when set, the snapshot lists only rows within this many rows of the view
+    pages: dict[str, int] = field(default_factory=dict)  # page counts other than 1
+    listed_cap: int = 99  # receipts list at most this many of an app's windows (the VM's list was a stale cache)
+    stale_after: int = 0  # when >0, row refs older than this many revisions are stale
     instructions: str = "Fake desktop."
 
     def __post_init__(self) -> None:
@@ -67,7 +76,9 @@ class FakeDocs:
 
     def finder(self, kind: str = "snapshot") -> Any:
         names = self.names()
-        shown = names[self.top:self.top + self.view]
+        shown = names  # AX lists rows scrolled out of view too...
+        if self.lazy is not None:  # ...but only those near the view
+            shown = names[max(0, self.top - self.lazy): self.top + self.view + self.lazy]
         controls = [{"ref": "ax-finder:r%d:ax38" % self.revision, "role": "other", "label": "list view"}]
         for name in shown:
             i = names.index(name)
@@ -81,13 +92,20 @@ class FakeDocs:
     def front(self) -> tuple[str, str] | None:
         return None if self.finder_front or not self.windows else self.windows[-1]
 
+    def title(self, app: str, name: str) -> str:
+        n = self.pages.get(name, 1)
+        return f"{name} – {n} page{'s' if n > 1 else ''}" if app == "Preview" else name
+
     def window_receipt(self, app: str, name: str, kind: str = "open") -> Any:
         surface = "ax-" + app.casefold()
-        data: dict[str, Any] = {"status": "arrived", "title": f"{name} – 1 page" if app == "Preview" else name,
-                                "document": "file:///Users/test/Downloads/" + name.replace(" ", "%20")}
+        data: dict[str, Any] = {"status": "arrived", "title": self.title(app, name),
+                                "document": "file:///Users/test/Downloads/" + name.replace(" ", "%20"),
+                                "windows": [{"title": self.title(a, n), "target": f"{a}::{self.title(a, n)}"}
+                                            for a, n in reversed(self.windows) if a == app][: self.listed_cap]}
+        data["handles"] = {"controls": [{"ref": f"{surface}:r{self.revision}:ax1", "role": "button", "label": "close window"}]}
         if app == "TextEdit":
-            data["handles"] = {"controls": [{"ref": f"{surface}:r{self.revision}:ax0", "role": "textbox",
-                                             "label": self.files[name][:60], "value": self.files[name]}]}
+            data["handles"]["controls"].append({"ref": f"{surface}:r{self.revision}:ax0", "role": "textbox",
+                                                "label": self.files[name][:60], "value": self.files[name]})
         return self.env(surface, kind, data)
 
     # ---- the MCP surface ----
@@ -109,7 +127,11 @@ class FakeDocs:
         if app == "Finder":
             self.finder_front = True
             return self.finder("open")
-        mine = [w for w in self.windows if w[0] == app and (want is None or w[1] == want or want.startswith(w[1]))]
+        mine = [w for w in self.windows if w[0] == app and (want is None or self.title(*w) == want)]  # exact titles only
+        if not mine and want is not None:
+            titles = [self.title(a, n) for a, n in self.windows if a == app]
+            return self.error("", "open_failed", f"'{app}' window '{want}' did not become observable: unavailable: "
+                              f"pid 1 has no accessible window titled '{want}'; its open windows are {titles}")
         if not mine:
             return self.error("", "unknown_target", f"no window {dest}")
         win = mine[-1]
@@ -118,10 +140,20 @@ class FakeDocs:
         self.finder_front = False
         return self.window_receipt(*win)
 
+    def finder_ocr(self) -> Any:
+        names = self.names()
+        lines = [{"text": "Downloads", "center": [550, 26.8]}, {"text": "Name", "center": [483, 64.9]}]
+        if self.top > 0:  # the row above the view peeks out under the header
+            lines.append({"text": names[self.top - 1], "center": [543, 70.0]})
+        for k, name in enumerate(names[self.top:self.top + self.view]):
+            lines.append({"text": name.replace(".pdf", ".paf") if k == 1 else name, "center": [543, 86.9 + 20 * k]})
+        frame = {"scope": "window", "viewport": [920.0, 100.0 + 20 * self.view]}
+        return self.env("ax-finder", "ocr", {"coordinate_frame": frame, "lines": lines})
+
     def t_ocr(self, args: dict[str, Any]) -> Any:
         front = self.front()
-        if front is None or front[0] != "Preview":
-            return self.env("ax-finder", "ocr", {"lines": [{"text": "Downloads", "center": [100, 20]}]})
+        if args.get("surface") == "ax-finder" or front is None or front[0] != "Preview":
+            return self.finder_ocr()
         lines = [{"text": front[1][:16] + "...", "center": [230, 22]}, {"text": "1 page", "center": [190, 35]}]
         lines += [{"text": ln, "center": [150, 70 + 15 * i]} for i, ln in enumerate(self.files[front[1]].splitlines())]
         return self.env("ax-preview", "ocr", {"lines": lines})
@@ -132,26 +164,40 @@ class FakeDocs:
         surface = "ax-finder" if self.front() is None else "ax-" + self.front()[0].casefold()  # type: ignore[index]
         for step in args.get("actions") or [args.get("action")]:
             op, ref = step.get("op"), str(step.get("ref") or "")
+            if self.stale_after and ref.startswith("ax-finder") and self.revision - int(ref.split(":")[1][1:]) > self.stale_after:
+                return self.error("ax-finder", "stale_ref", "the ref is from an old revision")
             if ref.startswith("ax-finder"):
                 i = (int(ref.rsplit("ax", 1)[1]) - 100) // 4 if not ref.endswith("ax38") else -1
                 if i >= 0 and not (self.top <= i < self.top + self.view):
-                    return self.error("ax-finder", "invalid_bounds", "the row is outside the visible list")
+                    self.misfires += 1  # the click lands on whatever is at the row's old position
+                    self.finder_front = True
+                    surface = "ax-finder"
+                    readback = {"selected": False, "value": names[i]}
+                    continue
                 surface = "ax-finder"
                 was_front = self.finder_front
                 self.finder_front = True
                 if op == "click" and i >= 0:
                     if was_front:
                         self.selected = names[i]
+                        if names[i] not in self.selection:
+                            self.selection.append(names[i])
                     readback = {"selected": self.selected == names[i], "value": names[i]}
                 elif op == "scroll":
-                    self.top = max(0, min(len(names) - self.view, self.top + (self.view if step.get("direction") == "down" else -self.view * int(step.get("pages") or 1))))
+                    self.top = max(0, min(len(names) - self.view, self.top + self.view * int(step.get("pages") or 1) * (1 if step.get("direction") == "down" else -1)))
                 elif op == "type" and step.get("submit"):
                     old = names[i]
                     self.files[str(step["text"])] = self.files.pop(old)
                     readback = {"value": step["text"]}
-            elif op == "key" and step.get("chord") == "CMD+O" and self.finder_front and self.selected:
-                app = {"pdf": "Preview", "txt": "TextEdit", "rtf": "TextEdit"}[self.selected.rsplit(".", 1)[1]]
-                self.windows.append((app, self.selected))
+            elif op == "key" and step.get("chord") == "CMD+OPTION+A" and self.finder_front:
+                self.selection = []
+            elif op == "key" and step.get("chord") == "CMD+O" and self.finder_front and self.selection:
+                self.opened.append(list(self.selection))
+                for item in self.selection:
+                    app = {"pdf": "Preview", "txt": "TextEdit", "rtf": "TextEdit"}[item.rsplit(".", 1)[1]]
+                    if (app, item) in self.windows:  # an open document's window is raised, not opened twice
+                        self.windows.remove((app, item))
+                    self.windows.append((app, item))
                 self.finder_front = True  # the new window appears a moment later; open brings it forward
             elif op == "key" and step.get("chord") == "CMD+W" and self.front() is not None:
                 self.windows.pop()

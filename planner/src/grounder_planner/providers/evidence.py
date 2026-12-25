@@ -34,6 +34,7 @@ class EvidenceProvider:
         if variant not in ("correct", "wrong"):
             raise ValueError(f"unknown evidence variant {variant!r}")
         self.wrong = variant == "wrong"
+        self.queried: set[str] = set()
 
     def describe(self) -> dict[str, Any]:
         return {"provider": "scripted-evidence", "variant": "wrong" if self.wrong else "correct"}
@@ -45,17 +46,22 @@ class EvidenceProvider:
         return self.decide(goal, state)
 
     def decide(self, goal: str, state: str) -> ProviderTurn:
-        rows = {name: eid for eid, name, _ in ROW.findall(state)}
+        rows: dict[str, str] = {}
+        for eid, name, rest in ROW.findall(state):  # a row's textbox (renamable) wins over its list item
+            if name not in rows or "type_submit" in rest:
+                rows[name] = eid
         if self.wrong:
             # trust file names: the name sharing the most words with the goal (ties: the last listed)
             goal_words = set(re.findall(r"[a-z]{4,}", goal.split("\n")[0].casefold()))
             best = max(rows, key=lambda n: (len(goal_words & set(re.findall(r"[a-z]{4,}", n.casefold()))), list(rows).index(n)),
                        default=None)
             return decision("finish", answer=best, evidence=[rows[best]]) if best else decision("stop", text="no files")
-        renamed = re.search(r"^- act e\d+ type_submit .* -> changed", state, re.M)
+        renamed = re.search(r"^- act e\d+ type_submit .* -> (?:changed|observed)", state, re.M)
         if renamed:
-            target = next((eid for name, eid in rows.items() if name.split(".")[0] in renamed.group(0)), None)
-            return decision("finish", answer=None, evidence=[target or next(iter(rows.values()))])
+            new_name = re.search(r'type_submit "([^"]+)"', renamed.group(0))
+            new_name = new_name.group(1) if new_name else None
+            target = rows.get(new_name or "") or next((eid for name, eid in rows.items() if name.split(".")[0] in renamed.group(0)), None)
+            return decision("finish", answer=new_name, evidence=[target or next(iter(rows.values()))])
         if UNREAD.search(state) and "read(text=null)" in state:
             return decision("read", text=None)
         pick = ONE.search(state) or ORDERED.search(state)
@@ -68,14 +74,16 @@ class EvidenceProvider:
                 if f"{stem}.{ext}" in rows or stem in rows:
                     return decision("stop", text=f"A file named {stem}.{ext} already exists, so I did not rename "
                                                  f"{name}. How should I proceed?")
-                if name not in rows:
-                    return decision("stop", text=f"{name} is not shown in the folder listing.")
-                return decision("act", target=rows[name], action="type_submit", text=f"{stem}.{ext}")
+                # the document's own id renames its row (the planner scrolls the row into view)
+                return decision("act", target=eid, action="type_submit", text=f"{stem}.{ext}")
             return decision("finish", answer=name, evidence=[eid])
         several = SEVERAL.search(state)
         if several:
             names = [n.split(" (")[0].strip() for n in several.group(1).split("), ")]
             return decision("ask", text="Which one do you mean: " + " or ".join(names) + "?")
         if NONE.search(state):
+            if "evidence is incomplete" in state:
+                return decision("stop", text="Blocked: some documents in the folder could not be opened, so I cannot "
+                                             "say whether one fits the request.")
             return decision("stop", text="Not found: no document in the folder fits the request.")
         return decision("stop", text="the evidence does not settle the request")

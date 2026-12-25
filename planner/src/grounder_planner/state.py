@@ -118,6 +118,8 @@ class Element:
         return self.kind == "fact"
 
     def legal_actions(self, platform: str, server_ops: Iterable[str] = ()) -> list[str]:
+        if self.role == "document" and platform == "desktop" and (not server_ops or "type" in server_ops):
+            return ["type_submit"]  # renames the document's Finder row (the planner brings the row into view)
         return legal_actions(self.role, self.operations, platform, server_ops, fact=self.is_fact)
 
     def text(self) -> str:
@@ -578,9 +580,20 @@ class CompactState:
     def no_change_on(self, key: tuple, action: str) -> bool:
         """True when the latest receipt for this (target, action) at the current revision reported no change, or a
         failure that repeating cannot fix (a disabled control, an operation the element does not support)."""
+        tries = 0
         for e in reversed(self.effects):
             if e.target_key == key and e.action == action:
                 same_state = e.surface == self.surface and e.revision == self.revision
+                if (same_state and action == "type_submit" and e.status == "failed" and e.code == "not_actionable"
+                        and self.platform == "desktop"):
+                    # Finder's inline rename sometimes does not open its edit field on the first gesture (the VM
+                    # trace: "the row edit gesture did not create an editable text session"); a second try works
+                    tries += 1
+                    if tries < 2:
+                        continue
+                    return True
+                if tries:
+                    return False
                 return same_state and (e.status == "no change" or (e.status == "failed" and e.code in DETERMINISTIC_FAILURES))
         return False
 
@@ -665,6 +678,7 @@ class CompactState:
             else:
                 lines.append(f"{el.eid} {el.name}")
         lines += ["Evidence: " + line for line in fit_report(self.documents, self.selection, ids)]
+        lines.append("To rename a document, act on its id here with type_submit and the new name.")
         return lines
 
     def render(self) -> str:

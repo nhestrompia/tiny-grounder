@@ -87,7 +87,7 @@ def test_reader_reads_each_document_once_and_verifies_the_window():
     assert rec is not None and "Domain renewal" in " ".join(rec.lines)  # the right window was read, not the stale one
     txt = memory.get("hosting-migration-notes.txt")
     assert txt is not None and txt.app == "TextEdit" and "No invoice here." in txt.lines
-    assert fake.windows == [("Preview", "invoice_CRH-261159.pdf")]  # every window it opened was closed again
+    assert fake.windows == []  # every window it raised was closed again (the left-over one was read and closed)
     # quick look is never used
     assert not any(c[0] == "act" and any(s.get("chord") == "SPACE" for s in c[1].get("actions", [])) for c in fake.calls)
     # a second read of the same folder opens nothing
@@ -102,6 +102,70 @@ def test_reader_scrolls_to_rows_below_the_view():
     report = run(reader_for(fake, memory).read())
     assert len(memory.listed) == len(fake.files)
     assert len(report.read) == 5 and not report.unreadable
+    assert fake.top == 0  # the list is left scrolled to the top
+    assert fake.misfires == 0  # never clicked a row the window did not show
+    assert all(len(batch) == 1 for batch in fake.opened)  # each CMD+O opened only the row just selected
+    assert fake.windows == []  # and every window it opened was closed again
+
+
+def test_reader_pages_through_a_folder_that_lists_rows_near_the_view_only():
+    fake = FakeDocs(view=2, lazy=1)
+    memory = DocumentMemory()
+    report = run(reader_for(fake, memory).read())
+    assert len(memory.listed) == len(fake.files)
+    assert sorted(report.read) == sorted(n for n in fake.files if not n.endswith(".zip")) and not report.unreadable
+    assert fake.misfires == 0
+
+
+def test_visible_rows_skip_the_row_under_the_header_and_match_misread_names():
+    fake = FakeDocs(view=3)
+    fake.top = 1
+    reader = reader_for(fake)
+    run(reader.listing())
+    names = fake.names()
+    assert run(reader.visible_rows()) == names[1:4]  # names[0] peeks out under the header; names[2] reads ".paf"
+
+
+def test_reader_raises_its_own_window_past_restored_ones_and_survives_stale_refs():
+    fake = FakeDocs(view=3, listed_cap=1, stale_after=4)
+    fake.windows = [("Preview", "Tallyloom Invoice Nov 2026.pdf")]  # restored from an earlier session, in front
+    fake.finder_front = True
+    memory = DocumentMemory()
+    report = run(reader_for(fake, memory).read())
+    assert sorted(report.read) == sorted(n for n in fake.files if not n.endswith(".zip")) and not report.unreadable
+    assert fake.misfires == 0
+    assert fake.windows == []
+    assert memory.get("invoice_CRH-261159.pdf").date == dt.date(2026, 12, 14)
+
+
+def test_reader_finds_a_window_whose_title_has_another_page_count():
+    fake = FakeDocs(pages={"invoice_CRH-266950.pdf": 2})
+    memory = DocumentMemory()
+    report = run(reader_for(fake, memory).read())
+    assert "invoice_CRH-266950.pdf" in report.read and not report.unreadable
+    assert ("open", {"destination": "Preview::invoice_CRH-266950.pdf – 2 pages"}) in fake.calls
+
+
+def test_unreadable_documents_are_retried_once_then_reported_as_missing_evidence():
+    fake = FakeDocs()
+    memory = DocumentMemory()
+    real = fake.t_open
+
+    def flaky(args):  # Preview never shows Tallyloom's window
+        dest = args.get("destination")
+        if fake.selected.startswith("Tallyloom") and (dest == {"app": "Preview"} or "::" in str(dest)):
+            return fake.error("", "open_failed", "no window")
+        return real(args)
+
+    fake.t_open = flaky
+    first = run(reader_for(fake, memory).read())
+    assert first.unreadable == ["Tallyloom Invoice Nov 2026.pdf"]
+    assert memory.unread() == ["Tallyloom Invoice Nov 2026.pdf"]  # a second read retries it
+    second = run(reader_for(fake, memory).read())
+    assert second.read == [] and second.unreadable == ["Tallyloom Invoice Nov 2026.pdf"]
+    assert memory.unread() == [] and memory.failed() == ["Tallyloom Invoice Nov 2026.pdf"]
+    lines = fit_report(memory, Selection(["hosting", "invoice"], None, "latest"))
+    assert any("could not be read, so this evidence is incomplete: Tallyloom" in ln for ln in lines)
 
 
 def test_reader_stops_when_send_is_refused():
@@ -205,6 +269,15 @@ def test_rename_after_reading_keeps_the_extension():
     assert "November hosting expenses.pdf" in fake.files and "invoice_CRH-266950.pdf" not in fake.files
 
 
+def test_rename_scrolls_its_row_into_view_first():
+    fake = FakeDocs(view=2)
+    goal = ("In Downloads, rename my hosting invoice from November to November hosting expenses, keeping its extension. "
+            "If a file with that name already exists, do not overwrite it.")
+    result = run(session(fake, EvidenceProvider("correct"), goal).run())
+    assert result.outcome == "done" and fake.misfires == 0
+    assert "November hosting expenses.pdf" in fake.files and "invoice_CRH-266950.pdf" not in fake.files
+
+
 def test_wrong_policy_finishes_without_reading():
     fake = FakeDocs()
     result = run(session(fake, EvidenceProvider("wrong"), LATEST).run())
@@ -238,3 +311,35 @@ def test_claude_cli_schema_is_flattened_and_command_has_no_tools():
     cmd = ClaudeCliProvider("claude-haiku-5-5", executable="claude").command("sys", "prompt", flat)
     assert cmd[cmd.index("--tools") + 1] == "" and "--json-schema" in cmd and "--no-session-persistence" in cmd
     json.loads(cmd[cmd.index("--json-schema") + 1])
+
+
+def test_a_failed_finder_rename_may_be_tried_once_more():
+    from grounder_planner.state import Effect
+    fake = FakeDocs()
+    state = CompactState("Rename invoice_CRH-266950.pdf to x", "desktop")
+    state.observe(fake.finder(), "snapshot")
+    state.render()
+    row = next(el for el in state.ranked() if el.name == "invoice_CRH-266950.pdf")
+    fail = lambda: Effect(1, "act type_submit", "failed", "not_actionable", "ax-finder", state.revision, row.key,
+                          "type_submit", "not_actionable")
+    state.add_effect(fail())
+    validate(Decision("act", row.eid, "type_submit", "x.pdf"), state)  # the gesture is flaky: one more try
+    state.add_effect(fail())
+    with pytest.raises(DecisionError) as err:
+        validate(Decision("act", row.eid, "type_submit", "x.pdf"), state)
+    assert err.value.code == "repeat_no_change"
+
+
+def test_type_submit_on_a_document_id_renames_its_row_keeping_the_extension():
+    fake = FakeDocs()
+    memory = DocumentMemory()
+    run(reader_for(fake, memory).read())
+    state = CompactState(LATEST, "desktop", documents=memory)
+    state.observe(fake.finder(), "snapshot")
+    state.render()
+    doc = next(el for el in state.visible if el.role == "document" and el.key[1] == "invoice_CRH-266950.pdf")
+    assert doc.legal_actions("desktop", ("type", "click")) == ["type_submit"]
+    call = translate(Decision("act", doc.eid, "type_submit", "November hosting expenses"), state)
+    assert call.macro == "reveal" and call.message == "invoice_CRH-266950.pdf"
+    assert call.arguments["action"]["text"] == "November hosting expenses.pdf"
+    assert "act on its id here with type_submit" in state.render()

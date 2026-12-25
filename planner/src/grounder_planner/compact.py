@@ -17,6 +17,7 @@ from .client import GrounderClient, GrounderError, Receipt
 from .decisions import OPS, Call, Decision, DecisionError, decision_schema, parse_decision, response_format, translate, validate
 from .providers.base import Provider, ProviderError
 from .session import Limits, PlannerSession, SessionResult, Trace, done_answer, truncate
+from .decisions import FILE_EXT
 from .documents import DocumentMemory, DocumentReader, Selection
 from .state import NO_CHANGE_PHRASES, CompactState, Effect, fmt_value, short
 
@@ -193,7 +194,7 @@ class CompactSession(PlannerSession):
     @staticmethod
     def _schema_targets(state: CompactState) -> list[str]:
         """Targets the grammar allows: shown controls that still have an action left in this state."""
-        return [el.eid for el in state.visible if not el.is_fact and state.actions_for(el)]
+        return [el.eid for el in state.visible if (not el.is_fact or el.role == "document") and state.actions_for(el)]
 
     def _schema_actions(self, state: CompactState) -> list[str]:
         acts: list[str] = []
@@ -311,8 +312,32 @@ class CompactSession(PlannerSession):
             self.cstate.observe(receipt, tool)
         return receipt
 
+    async def _reveal_row(self, call: Call, result: SessionResult, started: float) -> bool:
+        """Before an inline rename of a Finder file row, scroll the row into view and use its fresh ref."""
+        action = call.arguments.get("action") if call.tool == "act" else None
+        target = call.target
+        if not (isinstance(action, dict) and action.get("op") == "type" and action.get("submit") and target is not None):
+            return True
+        name = call.message if call.macro == "reveal" else target.name
+        if call.macro != "reveal" and not (str(action.get("ref", "")).startswith("ax-finder") and FILE_EXT.search(name or "")):
+            return True
+
+        async def send(tool: str, args: dict[str, Any], why: str) -> Receipt | None:
+            result.auto_calls += 1
+            return await self._send(tool, args, result, started, auto=why, observe=False)
+
+        ref = await DocumentReader(send, self.documents).reveal(name)
+        if ref:
+            action["ref"] = ref
+        return bool(action.get("ref"))
+
     async def _dispatch_compact(self, decision: Decision, call: Call, result: SessionResult, started: float, key: str) -> str:
         state = self.cstate
+        if not await self._reveal_row(call, result, started):
+            state.add_effect(Effect(state.step, decision.summary(), "failed", f"the row of {call.message} is not in the folder",
+                                    state.surface, state.revision, call.target.key if call.target else None,
+                                    decision.action or "", "not_found"))
+            return "error"
         before_surface, before_revision = state.surface, state.revision
         unresolved_before = len(state.unresolved())
         try:
