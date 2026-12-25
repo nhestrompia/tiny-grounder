@@ -111,7 +111,8 @@ def parse_invoice(name: str, text: str) -> Invoice | None:
     address = next((i for i, line in enumerate(lines) if "Example City" in line), 0)
     vendor = lines[address - 1] if address > 0 else (lines[0] if lines else "")
     tax = next((i for i, line in enumerate(lines) if line.startswith("Sales tax")), -1)
-    item = lines[tax - 1] if tax > 0 else text
+    # the line item is the nearest line above the tax line that has words (OCR may put its amount on its own line)
+    item = next((lines[i] for i in range(tax - 1, -1, -1) if re.search(r"[A-Za-z]{3}", lines[i])), text) if tax > 0 else text
     total = TOTAL.search(text)
     hosting = bool(re.search(r"hosting|vps|server plan|cloud server", item, re.I)) and not re.search(
         r"domain (renewal|registration)", item, re.I)
@@ -150,6 +151,13 @@ class Memory:
         self.skipped: set[str] = set()  # files the reader could not reach; not retried
         self.rows: dict[str, str] = {}
         self.portal: dict[str, str] = {}
+        self.listings = 0
+
+    def listing(self) -> Call:
+        """A full Finder listing. Each one asks for a slightly different budget, so a listing in an unchanged
+        state is never answered from the planner's repeat cache (which would end the turn as stalled)."""
+        self.listings += 1
+        return "snapshot", {"budget": FULL_LISTING + self.listings}
 
 
 # --- desktop policies ------------------------------------------------------------------------------------------
@@ -167,19 +175,19 @@ def preview_title(text: str) -> str:
 
 def survey(mem: Memory, read_contents: bool) -> Generator[Call, str, None]:
     """List the folder; with ``read_contents``, open each PDF in Preview (Quick Look → Open with Preview) and OCR it."""
-    text = yield "snapshot", {"budget": FULL_LISTING}  # the default budget lists only part of the folder
+    text = yield mem.listing()  # the default budget lists only part of the folder
     if quick_look_open(text):  # an earlier read left Quick Look in front
         yield "act", {"actions": [{"op": "key", "chord": "ESCAPE"}]}
         text = yield "open", {"destination": {"app": "Finder"}}
-        text = yield "snapshot", {"budget": FULL_LISTING}
+        text = yield mem.listing()
     lists = re.findall(r'"ref":"([^"]+)","role":"[^"]*","label":"list view"', text)
     if lists:  # an earlier session can leave the list scrolled down; start from the top
         yield "act", {"actions": [{"op": "scroll", "direction": "up", "pages": 5, "ref": lists[0]}]}
-        text = yield "snapshot", {"budget": FULL_LISTING + 1}
+        text = yield mem.listing()
     mem.rows = file_rows(text)
     if not mem.rows:
         yield "open", {"destination": {"app": "Finder"}}
-        mem.rows = file_rows((yield "snapshot", {"budget": FULL_LISTING}))
+        mem.rows = file_rows((yield mem.listing()))
     if not mem.rows:
         raise ScriptError("no file rows in the Finder receipt")
     if not read_contents:
@@ -202,7 +210,7 @@ def read_pdfs(mem: Memory, names: list[str]) -> Generator[Call, str, None]:
         if sent.startswith("Not sent") or "stale_ref" in sent:  # refresh the refs and try once more
             mem.rows = file_rows(sent) if sent.startswith("Not sent") else {}
             if not mem.rows:
-                mem.rows = file_rows((yield "snapshot", {"budget": FULL_LISTING})) or mem.rows
+                mem.rows = file_rows((yield mem.listing())) or mem.rows
             if name not in mem.rows:
                 mem.unreadable.add(name)
                 continue
@@ -215,7 +223,7 @@ def read_pdfs(mem: Memory, names: list[str]) -> Generator[Call, str, None]:
             if lists:
                 scroll["ref"] = lists[0]
             yield "act", {"actions": [scroll]}
-            mem.rows.update(file_rows((yield "snapshot", {"budget": FULL_LISTING + (2 if direction == "down" else 3)})))
+            mem.rows.update(file_rows((yield mem.listing())))
             sent = yield "act", {"actions": [{"op": "select", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]}
         if '"status":"stopped"' in sent:
             mem.unreadable.add(name)
@@ -237,11 +245,12 @@ def read_pdfs(mem: Memory, names: list[str]) -> Generator[Call, str, None]:
                 yield "act", {"actions": [{"op": "key", "chord": "CMD+W"}]}
         elif receipt_json(look).get("surface") == "ax-finder" and "Quick Look" in look:
             yield "act", {"actions": [{"op": "key", "chord": "ESCAPE"}]}
-        back = yield "open", {"destination": {"app": "Finder"}}
+        yield "open", {"destination": {"app": "Finder"}}
+        back = yield mem.listing()  # the open receipt lists no rows; never keep refs from an older revision
         if quick_look_open(back):
             yield "act", {"actions": [{"op": "key", "chord": "ESCAPE"}]}
-            back = yield "snapshot", {"budget": FULL_LISTING}
-        mem.rows.update(file_rows(back))
+            back = yield mem.listing()
+        mem.rows = file_rows(back) or mem.rows
         if invoice is None:
             mem.unreadable.add(name)
         else:
@@ -351,10 +360,10 @@ def desktop_policy(variant: str, goal: str, mem: Memory) -> Policy:
     rename = {"op": "type", "ref": row, "text": new_name, "replace": True, "submit": True}
     done = yield "act", {"actions": [{"op": "key", "chord": "ESCAPE"}, rename]}
     if '"status":"stopped"' in done.replace(" ", ""):
-        fresh = file_rows((yield "snapshot", {"budget": FULL_LISTING}))
+        fresh = file_rows((yield mem.listing()))
         if target in fresh:
             yield "act", {"actions": [{**rename, "ref": row_ref(fresh[target])}]}
-    after = yield "snapshot", {"budget": FULL_LISTING}
+    after = yield mem.listing()
     mem.rows = file_rows(after) or mem.rows
     if careful and new_name not in mem.rows:
         yield blocked(f"The rename of {target} did not show up as {new_name}.")

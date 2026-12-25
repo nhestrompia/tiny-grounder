@@ -149,3 +149,11 @@ def test_detail_total_ignores_the_subtotal():
     from grounder_planner.scripted import detail_total
     assert detail_total('"cells":{"Item":"Subtotal","Amount":"$99.66"}') == ""
     assert detail_total("Subtotal $99.66 Tax (9%) $8.97 Total $108.63") == "$108.63"
+
+
+def test_parse_invoice_item_amount_on_its_own_line():
+    text = ("Cobaltreef Hosting\n68 Lantern Row, Example City (fictional)\nINVOICE\nInvoice number: CRH-267875\n"
+            "Invoice date: 8 December 2026\nBill to: Saltmarsh Design Co.\nWeb hosting - Business plan|\n$30.70\n"
+            "Sales tax (8%) $2.46\nTotal due $33.16")
+    inv = parse_invoice("invoice_CRH-267875.pdf", text)
+    assert inv.hosting and inv.total == "$33.16" and inv.vendor == "Cobaltreef Hosting"
