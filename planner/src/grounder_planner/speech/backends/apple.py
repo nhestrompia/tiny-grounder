@@ -15,6 +15,13 @@ reader thread parses each JSON line as it arrives and calls ``on_event`` immedia
 on this process's clock, measured from ``ptt_start``, so they include the pipe (and, for the VM,
 the ssh) transport. ``transcribe_file(realtime=True)`` uses this path; ``realtime=False`` uses the
 batch ``transcribe`` command.
+
+``context`` (file and app names) goes to SpeechAnalyzer as contextual strings: a ``C`` frame before
+``B`` in the live path, ``--context`` arguments in the batch path.
+
+``prepare`` and ``retention`` select how the helper prepares recognizers (see Stream.swift):
+``after-final`` (default) prepares the next one right after each final; ``at-begin`` prepares it when
+push-to-talk starts. ``retention`` maps to ``SpeechAnalyzer.Options.modelRetention``.
 """
 from __future__ import annotations
 
@@ -93,13 +100,24 @@ class HelperError(RuntimeError):
     pass
 
 
+def context_payload(context: list[str] | None) -> bytes:
+    """``C`` frame payload: one string per line (newlines inside a name become spaces)."""
+    return "\n".join(" ".join(c.split()) for c in (context or []) if c.strip()).encode()
+
+
 class AppleSpeechInput(SpeechInput):
     name = "apple-on-device"
+    supports_context = True
 
     def __init__(self, command: list[str], *, module: str = "auto", path_map: Callable[[Path], str] = str,
-                 timeout: float = 1800.0, ready_timeout: float = 60.0, final_timeout: float = 30.0) -> None:
+                 timeout: float = 1800.0, ready_timeout: float = 60.0, final_timeout: float = 30.0,
+                 prepare: str = "after-final", retention: str = "default") -> None:
+        if prepare not in ("after-final", "at-begin"):
+            raise ValueError(f"prepare must be after-final or at-begin, not {prepare!r}")
         self.command = command
         self.module = module
+        self.prepare = prepare
+        self.retention = retention
         self.path_map = path_map
         self.timeout = timeout
         self.ready_timeout = ready_timeout
@@ -118,6 +136,7 @@ class AppleSpeechInput(SpeechInput):
         self._clock = time.perf_counter
         self.helper_start_s: float | None = None  # spawn -> first "ready" (includes ssh for the VM)
         self.prepare_s: list[float] = []  # helper-side recognizer preparation per "ready"
+        self.helper_events: list[dict] = []  # raw "final"/"context"/"ready" lines, for timing analysis
         self.stderr_tail = ""
         self._samples = 0
         self._open = False
@@ -128,7 +147,12 @@ class AppleSpeechInput(SpeechInput):
             return
         t = self._clock()
         self._ready.clear()
-        self._proc = subprocess.Popen([*self.command, "stream", "--module", self.module], stdin=subprocess.PIPE,
+        argv = [*self.command, "stream", "--module", self.module]
+        if self.prepare != "after-final":
+            argv += ["--prepare", self.prepare]
+        if self.retention != "default":
+            argv += ["--retention", self.retention]
+        self._proc = subprocess.Popen(argv, stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
         self._reader = threading.Thread(target=self._read_loop, name="speechcli-reader", daemon=True)
         self._reader.start()
@@ -155,9 +179,13 @@ class AppleSpeechInput(SpeechInput):
                 continue
             kind = ev.get("event")
             if kind == "ready":
-                self.prepare_s.append(float(ev.get("prepare_s", 0.0)))
+                if ev.get("prepare_s"):
+                    self.prepare_s.append(float(ev.get("prepare_s", 0.0)))
+                self.helper_events.append(ev)
                 self._ready.set()
                 continue
+            if kind in ("final", "context"):
+                self.helper_events.append(ev)
             if kind == "summary":
                 self.last_summary = ev
                 continue
@@ -189,7 +217,7 @@ class AppleSpeechInput(SpeechInput):
         proc.stdin.write(data)
         proc.stdin.flush()
 
-    def ptt_start(self, on_event: EventCallback | None = None) -> None:
+    def ptt_start(self, on_event: EventCallback | None = None, *, context: list[str] | None = None) -> None:
         if self._open:
             raise RuntimeError("ptt_start called while the previous utterance is still open; call ptt_end first")
         self.load()
@@ -205,6 +233,8 @@ class AppleSpeechInput(SpeechInput):
             self._t0 = self._clock()
             self._samples = 0
             self._open = True
+        if context:
+            self._send(frame(b"C", context_payload(context)))
         self._send(frame(b"B", uid.encode()))
 
     def push_audio(self, samples) -> None:
@@ -243,8 +273,10 @@ class AppleSpeechInput(SpeechInput):
 
     # -- batch helper --------------------------------------------------------------------------
 
-    def _run(self, paths: list[Path], realtime: bool) -> list[Utterance]:
+    def _run(self, paths: list[Path], realtime: bool, context: list[str] | None = None) -> list[Utterance]:
         argv = [*self.command, "transcribe", "--module", self.module, *(["--realtime"] if realtime else [])]
+        for c in context or []:
+            argv += ["--context", " ".join(c.split())]
         argv += [self.path_map(p) for p in paths]
         proc = subprocess.run(argv, capture_output=True, text=True, timeout=self.timeout, check=False)
         utts, summary = parse_events(proc.stdout.splitlines())
@@ -260,9 +292,10 @@ class AppleSpeechInput(SpeechInput):
             out.append(u)
         return out
 
-    def transcribe_file(self, path: Path, *, realtime: bool = True, on_event: EventCallback | None = None) -> Utterance:
+    def transcribe_file(self, path: Path, *, realtime: bool = True, on_event: EventCallback | None = None,
+                        context: list[str] | None = None) -> Utterance:
         if not realtime:  # batch: the helper reads the file itself; events are replayed afterwards
-            u = self._run([Path(path)], False)[0]
+            u = self._run([Path(path)], False, context)[0]
             if on_event:
                 for ev in u.events:
                     on_event(ev)
@@ -270,7 +303,7 @@ class AppleSpeechInput(SpeechInput):
         samples, rate = read_wav(Path(path))
         if rate != self.sample_rate:
             raise ValueError(f"{path}: expected {self.sample_rate} Hz audio, got {rate}")
-        self.ptt_start(on_event)
+        self.ptt_start(on_event, context=context)
         feed_realtime(samples, rate, self.push_audio, realtime=True, start=self._t0)
         return self.ptt_end()
 

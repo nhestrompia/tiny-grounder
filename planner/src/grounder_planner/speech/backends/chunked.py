@@ -47,7 +47,9 @@ class ChunkedSpeechInput(SpeechInput):
             self._loaded = True
 
     # -- live push-to-talk -------------------------------------------------------------------
-    def ptt_start(self, on_event: EventCallback | None = None) -> None:
+    def ptt_start(self, on_event: EventCallback | None = None, *, context: list[str] | None = None) -> None:
+        # ``context`` is accepted for interface parity and ignored: these offline models have no
+        # biasing hook in the runtime used here (see the Parakeet module docstring).
         if self._thread is not None and self._thread.is_alive():
             raise RuntimeError(f"{self.name}: ptt_start called while the previous utterance is still decoding; "
                                "call ptt_end first")
@@ -120,13 +122,14 @@ class ChunkedSpeechInput(SpeechInput):
             self._emit("final", last)
 
     # -- files ---------------------------------------------------------------------------------
-    def transcribe_file(self, path: Path, *, realtime: bool = True, on_event: EventCallback | None = None) -> Utterance:
+    def transcribe_file(self, path: Path, *, realtime: bool = True, on_event: EventCallback | None = None,
+                        context: list[str] | None = None) -> Utterance:
         import numpy as np
 
         samples, rate = read_wav(Path(path))
         if rate != self.sample_rate:
             raise ValueError(f"{path}: expected {self.sample_rate} Hz audio, got {rate}")
         audio = np.asarray(samples, dtype=np.float32)
-        self.ptt_start(on_event)
+        self.ptt_start(on_event, context=context)
         feed_realtime(audio, rate, self.push_audio, realtime=realtime, start=self._t0)
         return self.ptt_end()
