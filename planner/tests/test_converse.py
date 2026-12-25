@@ -70,3 +70,11 @@ def test_voice_resolution_protects_new_names_and_maps_known_files():
     assert r.text == "Rename it November hosting expenses."
     r = resolve_heard("Open murmur desk invoice nov 2026 dot pdf", conv)
     assert "Murmurdesk Invoice Nov 2026.pdf" in r.text
+
+
+def test_heard_new_names_are_put_in_sentence_case():
+    from grounder_planner.voice import sentence_case_new_names
+    assert sentence_case_new_names("Rename it November Hosting Expenses.") == "Rename it November hosting expenses."
+    assert sentence_case_new_names("Rename it Q4 PDF Notes.") == "Rename it Q4 PDF Notes."  # capitals kept
+    assert sentence_case_new_names("Rename it November hosting expenses.") == "Rename it November hosting expenses."
+    assert sentence_case_new_names("Find my November Hosting Invoice.") == "Find my November Hosting Invoice."  # not a new name

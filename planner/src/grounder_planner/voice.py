@@ -29,7 +29,7 @@ from .client import GrounderClient
 from .conversation import Conversation, GoalWriter
 from .converse import HookRunner, ObservedProvider, load_spec, parse_command, run_check, stop_ack_record
 from .session import Limits, RssSampler, Trace
-from .speech.resolve import Resolution, resolve_entities
+from .speech.resolve import Resolution, new_name_spans, resolve_entities
 from .speech import SpeechInput, SpeechOutput, StopController, configure_realtime
 from .speech.audio import read_wav, speech_bounds
 from .speech.base import Utterance
@@ -103,6 +103,20 @@ def known_names(conv: Any) -> list[str]:
 def resolve_heard(text: str, conv: Any) -> Resolution:
     """Map misheard file names onto names the agent has seen; new names ("rename it X") are left alone."""
     return resolve_entities(text, known_names(conv), protect_new_names=True)
+
+
+def sentence_case_new_names(text: str) -> str:
+    """Speech carries no letter case, but recognizers often title-case a spoken phrase ("Rename it November Hosting
+    Expenses"). A new name whose every word is title-cased is put in sentence case ("November hosting expenses");
+    words in capitals (PDF, Q4) and names typed with other casing are left alone."""
+    out = text
+    for start, end in reversed(new_name_spans(text)):
+        words = text[start:end].split(" ")
+        alpha = [w for w in words if w.isalpha()]
+        if len(alpha) >= 2 and all(w[0].isupper() and (len(w) == 1 or w[1:].islower()) for w in alpha):
+            fixed = [words[0]] + [w.lower() if w.isalpha() and w[1:].islower() else w for w in words[1:]]
+            out = out[:start] + " ".join(fixed) + out[end:]
+    return out
 
 
 def resolve_clips(items: list[str]) -> dict[str, Path]:
@@ -202,8 +216,9 @@ async def run_voice(client: Any, provider: Any, spec: dict[str, Any], clips: dic
         t_speech_end = t0 + speech_end_s(clip)
         t_final = t0 + utt.final.t if utt.final else clock()
         resolution = resolve_heard(utt.text, conv)
+        said = sentence_case_new_names(resolution.text)
         try:
-            report = await conv.say(resolution.text, heard_t=t_speech_end)
+            report = await conv.say(said, heard_t=t_speech_end)
         finally:
             hooks.uninstall()
         for thread in hooks.threads:
@@ -230,7 +245,7 @@ async def run_voice(client: Any, provider: Any, spec: dict[str, Any], clips: dic
         if acks and controller.event is not None:
             stop["trigger_to_ack_ms"] = round((acks[0] - controller.event.trigger_t) * 1000, 2)
         row = {
-            "index": index, "audio": turn["audio"], "heard": utt.text, "resolved_text": resolution.text,
+            "index": index, "audio": turn["audio"], "heard": utt.text, "resolved_text": resolution.text, "said": said,
             "entity_matches": [{"status": m.status, "span": m.span, "name": m.candidate} for m in resolution.matches], "expected_text": turn.get("say", ""),
             "transcript_error": utt.error, "report": report.record(), "check": check,
             "passed": bool(check.get("passed")) if check else None, "hooks": hooks.record(t_ptt), "stop": stop,
