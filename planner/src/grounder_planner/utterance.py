@@ -89,6 +89,17 @@ class Constraints:
             terms.append({"latest": "latest", "earliest": "earliest", "later": "later", "earlier": "earlier"}[self.order])
         return terms
 
+    def dropped_terms(self, text: str) -> list[str]:
+        """Selection words a rewrite must not bring back: an order or month the merge dropped."""
+        folded = text.casefold()
+        orders = {"latest": r"\b(latest|newest|most recent)\b", "earliest": r"\b(earliest|oldest)\b",
+                  "later": r"\blater\b", "earlier": r"\bearlier\b"}
+        found = [word for word, pattern in orders.items() if word != self.order and re.search(pattern, folded)]
+        months = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+                  "november", "december")
+        found += [m for m in months if m != (self.month or "").casefold() and re.search(rf"\b{m}\b", folded)]
+        return found
+
 
 @dataclass(frozen=True)
 class Parsed:

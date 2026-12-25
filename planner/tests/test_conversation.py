@@ -328,3 +328,13 @@ async def test_goal_writer_rejects_a_rewrite_that_drops_a_constraint():
     assert goal == "TEMPLATE" and source.startswith("template_rejected_rewrite:hosting")
     goal, source, _ = await GoalWriter(Writer("Find my November hosting invoice.")).write(c, p, "Find my latest hosting invoice.", "T. tail")
     assert source == "model" and goal.startswith("Find my November hosting invoice.") and goal.endswith("tail")
+
+
+async def test_goal_writer_rejects_a_rewrite_that_restores_a_dropped_order():
+    class Writer:
+        def chat(self, messages, tools, **kw):
+            return ProviderTurn("Find the latest hosting invoice from November.")
+
+    c = merge(merge(Constraints(), parse("Find my latest hosting invoice.")), parse("Actually, the one from November."))
+    goal, source, _ = await GoalWriter(Writer()).write(c, parse("Actually, the one from November."), "x", "TEMPLATE")
+    assert goal == "TEMPLATE" and "-latest" in source

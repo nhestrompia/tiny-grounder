@@ -411,6 +411,7 @@ class GoalWriter:
             return template, "template_after_error", (time.perf_counter() - started) * 1000
         text = turn.content.strip().strip('"')
         missing = [t for t in constraints.required_terms() if t.casefold() not in text.casefold()]
+        missing += ["-" + t for t in constraints.dropped_terms(text)]
         ms = (time.perf_counter() - started) * 1000
         if not text or missing:
             return template, "template_rejected_rewrite:" + ",".join(missing), ms
