@@ -117,7 +117,7 @@ def test_translate_one_mcp_call_per_op():
 def test_inspect_with_app_name_opens_it_on_desktop():
     state = CompactState("Goal: open Notes", "desktop")
     state.apps = ["Finder", "Notes"]
-    assert translate(Decision("inspect", text="notes"), state).arguments == {"destination": "Notes"}
+    assert translate(Decision("inspect", text="notes"), state).arguments == {"destination": {"app": "Notes"}}
 
 
 def test_parse_decision_and_schema():

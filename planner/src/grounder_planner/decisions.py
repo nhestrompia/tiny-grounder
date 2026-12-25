@@ -320,6 +320,10 @@ def translate(decision: Decision, state: CompactState) -> Call:
             if match is None and state.platform == "desktop":
                 match = next((a for a in state.apps if norm(text) in norm(a)), None) or text
             if match:
+                if state.platform == "desktop" and "::" not in match and not re.match(r"(?i)https?://", match):
+                    # an app by name: a server that also serves web pages reads a bare string as a surface or URL
+                    # (the VM trace: open "Safari" -> unknown_surface "no surfaces are open; call open first")
+                    return Call("open", {"destination": {"app": match}})
                 return Call("open", {"destination": match})
         el = state.element_for(decision.target) if decision.target else None
         if el is not None and el.ref:
