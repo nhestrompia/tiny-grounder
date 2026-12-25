@@ -79,3 +79,65 @@ def test_correct_refuses_collision_and_wrong_does_not():
     assert after == rows and "already exists" in res["result"]["answered"]
     _, after = play(ScriptedProvider("wrong"), goal, rows)
     assert after != rows
+
+
+PORTAL_GOAL = ("Open the Cinderhill Hosting billing portal at http://127.0.0.1:8765/billing/ and find my November hosting "
+               "invoice. Tell me its invoice number and its total including tax.")
+NOTE_GOAL = "Write that invoice number and total into the note portal-note.txt that is open in TextEdit, and save it."
+PORTAL_PAGES = {
+    1: [["CH-1", "2026-12-04", "SSL certificate renewal", {"value": 11.14}, "Due", "View"],
+        ["CH-2", "2026-12-02", "Web hosting - Agency plan", {"value": 77.61}, "Due", "View"]],
+    2: [["CH-4", "2026-11-02", "Domain add-on - studio.example", {"value": 19.17}, "Paid", "View"],
+        ["CH-3", "2026-11-05", "Web hosting - Agency plan", {"value": 99.66}, "Paid", "View"]],
+}
+
+
+def play_portal(provider, goal, served, typed, limit=20):
+    messages = [{"role": "system", "content": "s"}, {"role": "user", "content": goal}]
+    page = 1
+    for _ in range(limit):
+        call = provider.chat(messages, []).tool_calls[0]
+        messages.append({"role": "assistant", "content": "", "tool_calls": [{"id": call.id, "function": {"name": call.name}}]})
+        args = call.arguments
+        if call.name == "done":
+            return args
+        if call.name == "open" and args["destination"].endswith("/billing/"):
+            text = {"surface": "web-1", "data": {"handles": {"navigation": [
+                {"label": "Account", "ref": "web-1:r1:n1"}, {"label": "Invoices", "ref": "web-1:r1:n2"}]}}}
+        elif call.name == "open" and "?page=" in args["destination"]:
+            page = int(args["destination"].rsplit("=", 1)[1])
+            served.append(f"list{page}")
+            text = {"surface": "web-1", "data": {"title": f"Invoices - page {page} of 2"}}
+        elif call.name == "open":
+            served.append(args["destination"].rsplit("/", 1)[1])
+            text = {"surface": "web-1", "data": {"summary": "Subtotal $99.66 Tax (9%) $8.97 Total $108.63"}}
+        elif call.name == "read_rows":
+            rows = PORTAL_PAGES[page]
+            text = {"surface": "web-1", "data": {"rows": rows, "links": [f"/billing/invoices/{r[0]}" for r in rows]}}
+        elif call.name == "snapshot":
+            text = {"surface": "ax-textedit", "data": {"other_controls": [{"ref": "ax-textedit:r1:ax0", "role": "textbox", "label": ""}]}}
+        else:
+            for step in args["actions"]:
+                if step["op"] == "click":
+                    served.append("list1")
+                    text = {"surface": "web-1", "data": {"title": "Invoices - page 1 of 2 - Cinderhill Hosting"}}
+                if step["op"] == "type":
+                    typed.append(step["text"])
+                    text = {"surface": "ax-textedit", "data": {"status": "completed"}}
+        messages.append({"role": "tool", "content": json.dumps(text)})
+    raise AssertionError("portal policy did not finish")
+
+
+def test_portal_correct_reads_the_detail_page_and_writes_the_note():
+    provider, served, typed = ScriptedProvider("correct"), [], []
+    first = play_portal(provider, PORTAL_GOAL, served, typed)
+    assert "CH-3" in json.dumps(first) and "$108.63" in json.dumps(first)
+    assert served == ["list1", "list2", "CH-3"]
+    play_portal(provider, NOTE_GOAL, served, typed)
+    assert typed == ["CH-3 $108.63"]
+
+
+def test_portal_wrong_reports_the_pre_tax_amount():
+    provider, served, typed = ScriptedProvider("wrong"), [], []
+    first = play_portal(provider, PORTAL_GOAL, served, typed)
+    assert "$99.66" in json.dumps(first) and "CH-3" not in served

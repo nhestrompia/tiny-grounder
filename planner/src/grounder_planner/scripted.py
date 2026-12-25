@@ -147,6 +147,7 @@ class Memory:
     def __init__(self) -> None:
         self.invoices: dict[str, Invoice] = {}
         self.unreadable: set[str] = set()
+        self.skipped: set[str] = set()  # files the reader could not reach; not retried
         self.rows: dict[str, str] = {}
         self.portal: dict[str, str] = {}
 
@@ -181,7 +182,7 @@ def survey(mem: Memory, read_contents: bool) -> Generator[Call, str, None]:
         return
     for attempt in range(2):  # a second pass retries the files a first read missed
         names = [n for n in mem.rows if n.lower().endswith(".pdf") and n not in mem.invoices
-                 and (attempt == 1) == (n in mem.unreadable)]
+                 and n not in mem.skipped and (attempt == 1) == (n in mem.unreadable)]
         if attempt == 1:
             mem.unreadable.difference_update(names)
         yield from read_pdfs(mem, names)
@@ -201,6 +202,20 @@ def read_pdfs(mem: Memory, names: list[str]) -> Generator[Call, str, None]:
                 mem.unreadable.add(name)
                 continue
             sent = yield "act", {"actions": [{"op": "click", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]}
+        for direction in ("down", "up"):  # a row outside the visible part of the list: scroll it into view
+            if "outside the interaction surface" not in sent:
+                break
+            lists = re.findall(r'"ref":"([^"]+)","role":"[^"]*","label":"list view"', sent)
+            scroll: dict[str, Any] = {"op": "scroll", "direction": direction, "pages": 1}
+            if lists:
+                scroll["ref"] = lists[0]
+            yield "act", {"actions": [scroll]}
+            mem.rows.update(file_rows((yield "snapshot", {"budget": FULL_LISTING})))
+            sent = yield "act", {"actions": [{"op": "click", "ref": mem.rows[name]}, {"op": "key", "chord": "SPACE"}]}
+        if '"status":"stopped"' in sent:
+            mem.unreadable.add(name)
+            mem.skipped.add(name)
+            continue
         invoice = None
         look = yield "snapshot", {}  # Quick Look: no text, but its "Open with Preview" opens exactly this file
         button = next((n["ref"] for n in walk(receipt_json(look)) if isinstance(n.get("ref"), str)
@@ -352,55 +367,84 @@ PORTAL_ROW = re.compile(r"(CHI?-?[A-Z]*-?\d{3,}|[A-Z]{2,5}-\d{4,})")
 MONEY = re.compile(r"\$\s?[0-9][0-9,]*\.\d{2}")
 
 
+def portal_rows(text: str) -> list[tuple[str, str, str, str, str]]:
+    """(number, issued, description, amount, link) for each invoice row a read_rows receipt lists."""
+    data = receipt_json(text).get("data", {})
+    rows, links = data.get("rows") or [], data.get("links") or []
+    out = []
+    for index, row in enumerate(rows):
+        if not isinstance(row, list) or len(row) < 4:
+            continue
+        amount = row[3].get("value") if isinstance(row[3], dict) else row[3]
+        link = links[index] if index < len(links) else f"/billing/invoices/{row[0]}"
+        out.append((str(row[0]), str(row[1]), str(row[2]), str(amount), str(link)))
+    return out
+
+
+def page_count(text: str) -> int:
+    pages = re.search(r"page \d+ of (\d+)", text)
+    return int(pages.group(1)) if pages else 1
+
+
+def detail_total(text: str) -> str:
+    flat = text.replace("\\n", " ")
+    found = re.search(r'"?Total"?\W{0,24}\$?\s?([0-9][0-9,]*\.\d{2})', flat)
+    return f"${found.group(1)}" if found else ""
+
+
 def portal_policy(variant: str, goal: str, mem: Memory) -> Policy:
-    if "note" in goal.casefold() and mem.portal:
+    if "note" in goal.casefold() and mem.portal and not URL.search(goal):
         text = f"{mem.portal['number']} {mem.portal['total']}"
-        snap = yield "snapshot", {"surface": "TextEdit"}
+        snap = yield "snapshot", {"platform": "desktop"}
         editors = [n["ref"] for n in walk(receipt_json(snap)) if isinstance(n.get("ref"), str)
-                   and str(n.get("role", "")).lower() in ("textarea", "text area", "axtextarea", "editor")]
-        step: dict[str, Any] = {"op": "type", "text": text, "replace": True}
-        if editors:
-            step["ref"] = editors[0]
-        yield "act", {"actions": [step, {"op": "key", "chord": "CMD+S"}]}
-        yield answer(f"Wrote {text} into the note and saved it.")
+                   and str(n.get("role", "")).lower() in ("textbox", "textarea", "text area")]
+        if not editors:
+            raise ScriptError("no text area in the note window")
+        done = yield "act", {"actions": [{"op": "type", "ref": editors[0], "text": text, "replace": True},
+                                         {"op": "key", "chord": "CMD+S"}]}
+        if '"stopped"' in done:
+            raise ScriptError("writing the note stopped")
+        yield answer(f"Wrote {text} into portal-note.txt and saved it.")
         return
     url = URL.search(goal)
     if not url:
         raise ScriptError("no portal URL in the goal")
-    page = yield "open", {"url": url.group(0).rstrip(".,"), "platform": "web"}
-    hits: list[tuple[str, str]] = []  # (invoice number, ref)
-    for _page in range(4):
-        for node in walk(receipt_json(page)):
-            label, ref = label_of(node), node.get("ref")
-            if isinstance(ref, str) and ref.startswith("web") and re.search(r"nov", json.dumps(node), re.I) \
-                    and re.search(r"host|vps", json.dumps(node), re.I):
-                number = PORTAL_ROW.search(json.dumps(node))
-                if number:
-                    hits.append((number.group(1), ref))
-        if hits:
+    base = url.group(0).rstrip(".,")
+    origin = re.match(r"https?://[^/]+", base).group(0)
+    home = yield "open", {"destination": base, "platform": "web"}
+    invoices = [n["ref"] for n in walk(receipt_json(home)) if isinstance(n.get("ref"), str) and label_of(n) == "Invoices"]
+    if not invoices:
+        raise ScriptError("no Invoices link on the portal home page")
+    listing = yield "act", {"actions": [{"op": "click", "ref": invoices[-1]}]}
+    pages = page_count(listing)
+    hit: tuple[str, str, str, str, str] | None = None
+    for number in range(1, pages + 1):
+        if number > 1:
+            yield "open", {"destination": f"{origin}/billing/invoices?page={number}", "platform": "web"}
+        rows = portal_rows((yield "read_rows", {"collection": "C1", "platform": "web"}))
+        matches = [r for r in rows if "-11-" in r[1] and re.search(r"host|vps|server", r[2], re.I)]
+        if variant == "wrong":
+            matches = matches or [r for r in rows if "-11-" in r[1]]
+        if matches:
+            hit = matches[0]
             break
-        nxt = yield "find", {"text": "Next", "platform": "web"}
-        refs = [n["ref"] for n in walk(receipt_json(nxt)) if isinstance(n.get("ref"), str) and "next" in label_of(n).lower()]
-        if not refs:
-            break
-        page = yield "act", {"actions": [{"op": "click", "ref": refs[0]}]}
-    if not hits:
+    if hit is None:
         raise ScriptError("no November hosting row on the portal pages")
-    number, ref = hits[0]
+    number, _issued, _desc, amount, link = hit
     if variant == "wrong":  # reports the list amount (before tax) without opening the detail page
-        amounts = MONEY.findall(page)
-        mem.portal = {"number": number, "total": amounts[0] if amounts else "$0.00"}
+        mem.portal = {"number": number, "total": f"${float(amount):.2f}"}
         yield answer(f"Invoice {number}, total {mem.portal['total']}.")
         return
-    detail = yield "act", {"actions": [{"op": "click", "ref": ref}]}
-    total = re.search(r"Total[^$]{0,40}(\$\s?[0-9][0-9,]*\.\d{2})", detail)
+    detail = yield "open", {"destination": origin + link if link.startswith("/") else link, "platform": "web"}
+    total = detail_total(detail)
     if not total:
-        detail = yield "find", {"text": "Total", "platform": "web"}
-        total = re.search(r"Total[^$]{0,40}(\$\s?[0-9][0-9,]*\.\d{2})", detail)
+        total = detail_total((yield "snapshot", {"platform": "web", "budget": 3000}))
+    if not total:
+        total = detail_total((yield "find", {"text": "Total", "platform": "web"}))
     if not total:
         raise ScriptError("no total on the invoice detail page")
-    mem.portal = {"number": number, "total": total.group(1).replace(" ", "")}
-    yield answer(f"Invoice {number}, total including tax {mem.portal['total']}.")
+    mem.portal = {"number": number, "total": total}
+    yield answer(f"Invoice {number}, total including tax {total}.")
 
 
 # --- the provider ----------------------------------------------------------------------------------------------
