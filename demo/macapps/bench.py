@@ -308,6 +308,8 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
 # --- multi-turn sessions -------------------------------------------------------------------------------------
 
 SESSION_TURN_CALLS = 70
+# The scripted reader opens every PDF of a 20-25 file folder and pages through the list: far more calls than a model.
+SCRIPTED_TURN_CALLS = 400
 PORTAL_URL_PREFIX = "http://127.0.0.1:8765/"
 
 
@@ -390,12 +392,13 @@ class OverlapWatch:
         self._thread.join(timeout=10)
 
 
-def session_proxy_command(session: dict[str, Any], server_log: Path, vm: VMConfig) -> list[str]:
+def session_proxy_command(session: dict[str, Any], server_log: Path, vm: VMConfig,
+                          turn_calls: int = SESSION_TURN_CALLS) -> list[str]:
     web = bool(session.get("web"))
     launch = list(tool_spec("tiny-grounder").launch)
     if web:
         launch[2] = launch[2].replace(" --desktop-only", "")
-    max_calls = SESSION_TURN_CALLS * len(session["turns"])
+    max_calls = turn_calls * len(session["turns"])
     argv = ["-m", "demo.macapps.proxy", "--log", str(server_log), "--task-id", session["id"],
             "--goal", " / ".join(t["say"] for t in session["turns"]), "--arm", "tiny-grounder",
             "--max-calls", str(max_calls), "--multi-turn"]
@@ -421,7 +424,7 @@ def converse_command(agent: Agent, spec_path: Path, server_argv: list[str], trac
            "--hook-command", shlex.join(hooks), "--trace", str(trace), "--result-json", str(result_json),
            "--max-turns", "40", "--max-wall-seconds", str(max(30, turn_timeout - 15))]
     if agent.kind == "scripted":  # the scripted reader opens every PDF (about five calls each)
-        cmd[cmd.index("--max-turns") + 1] = "160"
+        cmd[cmd.index("--max-turns") + 1] = str(SCRIPTED_TURN_CALLS)
         # a full Finder listing is about 13k characters; the policy needs every row of it
         return cmd + ["--agent", f"scripted:{agent.model}", "--result-chars", "40000"]
     if agent.kind == "planner":
@@ -466,7 +469,8 @@ def execute_session(agent: Agent, session: dict[str, Any], repeat: int, out: Pat
     spec_path.write_text(json.dumps(session_spec_for_runner(session), indent=1), encoding="utf-8")
     trace = (logs / f"{launch_id}.planner.jsonl").resolve()
     result_json = (logs / f"{launch_id}.planner-result.jsonl").resolve()
-    argv = session_proxy_command(session, server_log, vm)
+    argv = session_proxy_command(session, server_log, vm,
+                                 SCRIPTED_TURN_CALLS if agent.kind == "scripted" else SESSION_TURN_CALLS)
     server_env = mcp_config(argv, vm)["mcpServers"]["ui"]["env"]
     cmd = converse_command(agent, spec_path, [sys.executable, *argv], trace, result_json, turn_timeout)
     env = {**os.environ, "PYTHONPATH": str(REPO), **server_env}
