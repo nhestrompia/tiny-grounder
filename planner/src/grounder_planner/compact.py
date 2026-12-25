@@ -346,6 +346,35 @@ class CompactSession(PlannerSession):
         names |= {el.name for el in self.cstate.elements.values() if el.name and FILE_EXT.search(el.name)}
         return next((n for n in names if n.casefold() == new.casefold() and n.casefold() != old.casefold()), "")
 
+    async def _confirm_rename(self, call: Call, result: SessionResult, started: float) -> tuple[bool, str] | None:
+        """After an inline rename of a Finder file row, list the folder: the act's readback can name whatever row
+        took the ref after Finder re-sorted (the VM trace: value=<another file>), and the new name in the list must
+        not look like a second file with that name. Moves the document memory to the new name when confirmed."""
+        action = call.arguments.get("action") if call.tool == "act" else None
+        if not (isinstance(action, dict) and action.get("op") == "type" and action.get("submit") and call.target is not None
+                and str(action.get("ref", "")).startswith("ax-finder")):
+            return None
+        old = call.message if call.macro == "reveal" else call.target.name
+        new = str(action.get("text") or "").strip()
+        if not (old and new and FILE_EXT.search(old)) or new == old:
+            return None
+
+        async def send(tool: str, args: dict[str, Any], why: str) -> Receipt | None:
+            result.auto_calls += 1
+            return await self._send(tool, args, result, started, auto=why, observe=False)
+
+        reader = DocumentReader(send, self.documents)
+        listing = await reader.listing()
+        if listing is None or not listing.ok:
+            return None
+        if new in reader.rows and old not in reader.rows:
+            self.documents.rename(old, new)
+            self.documents.listed = [n for n in self.documents.listed if n != old]
+            return True, f"renamed {old} to {new}: the folder lists {new} (this document) and no longer lists {old}"
+        if old in reader.rows and new not in reader.rows:
+            return False, f"the folder still lists {old} and no {new}: the rename did not take"
+        return None
+
     async def _dispatch_compact(self, decision: Decision, call: Call, result: SessionResult, started: float, key: str) -> str:
         state = self.cstate
         target_key = call.target.key if call.target else None
@@ -402,6 +431,9 @@ class CompactSession(PlannerSession):
             changed, detail = act_changed(receipt, before_revision if receipt.surface == before_surface else None)
             if call.target is not None and call.target.key in state.elements:
                 state.apply_readback(state.elements[call.target.key], receipt)
+            renamed = await self._confirm_rename(call, result, started) if changed else None
+            if renamed is not None:
+                changed, detail = renamed
             state.add_effect(Effect(state.step, summary, "changed" if changed else "no change", detail, receipt.surface,
                                     receipt.revision, target_key, decision.action or ""))
             # This act's effect met the last explicit goal condition: say so, so the model verifies and finishes.

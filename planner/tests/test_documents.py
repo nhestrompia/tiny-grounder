@@ -413,3 +413,16 @@ def test_a_named_vendor_may_match_the_title_but_a_category_word_may_not():
     domain = parse_document("x.pdf", ["Larchpoint Hosting", "Invoice number: 1", "Invoice date: 2 November 2026",
                                       "INVOICE", "Domain renewal $12.00"])
     assert not fits(domain, Selection(("hosting", "invoice")))
+
+
+def test_a_rename_is_confirmed_from_the_listing_and_moves_the_memory():
+    fake = FakeDocs()
+    memory = DocumentMemory()
+    goal = ("In Downloads, rename my hosting invoice from November to November hosting expenses, keeping its extension. "
+            "If a file with that name already exists, do not overwrite it.")
+    sess = session(fake, EvidenceProvider("correct"), goal, memory)
+    result = run(sess.run())
+    assert result.outcome == "done"
+    assert memory.get("November hosting expenses.pdf") is not None and memory.get("invoice_CRH-266950.pdf") is None
+    assert "invoice_CRH-266950.pdf" not in memory.listed and not memory.unread()
+    assert any("renamed invoice_CRH-266950.pdf to November hosting expenses.pdf" in e.detail for e in sess.cstate.effects)
