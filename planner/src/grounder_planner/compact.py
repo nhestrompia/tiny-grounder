@@ -108,7 +108,7 @@ class CompactSession(PlannerSession):
         self.initial_observation = initial_observation
         self.cstate: CompactState | None = None
         self.dispatched: dict[str, str] = {}
-        self._editors_read: set[str] = set()
+        self._editors_read: set[tuple[str, str]] = set()
 
     def correct(self, text: str) -> None:
         """Queue a user correction; it is applied before the next decision."""
@@ -279,18 +279,20 @@ class CompactSession(PlannerSession):
         return turn.content
 
     async def _read_editor(self, result: SessionResult, started: float) -> None:
-        """Windows: the first time a surface with a document editor is current, read its text into the facts, so a
-        note's content is in the state without a decision spent on read_text (Notepad's text is not in snapshots)."""
+        """Windows: the first time a window (or one of its tabs, by title) with a document editor is current, read its
+        text into the facts, so a note's content is in the state without a decision spent on read_text (Notepad's
+        text is not in snapshots)."""
         state = self.cstate
         if state.desktop_os != "windows" or "act" not in self.client.tools or not state.surface:
             return
-        if state.surface in self._editors_read or (state.server_ops and "read_text" not in state.server_ops):
+        seen = (state.surface, state.title)  # a tab switch keeps the window and changes its title
+        if seen in self._editors_read or (state.server_ops and "read_text" not in state.server_ops):
             return
         editor = next((el for el in state.ranked() if el.surface == state.surface and not el.is_fact
                        and norm(el.role) in WINDOWS_EDITOR_ROLES), None)
         if editor is None:
             return
-        self._editors_read.add(state.surface)
+        self._editors_read.add(seen)
         receipt = await self._auto_call("act", {"action": {"op": "read_text", "ref": editor.ref}}, result, started,
                                         reason="read the open editor's text")
         if receipt is not None and receipt.ok:

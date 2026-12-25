@@ -516,7 +516,7 @@ def prepare_family_task(task: dict[str, Any]) -> dict[str, Any]:
         target = folder / str(item.get("path", "")) if item.get("path") else folder
         if app == "explorer":
             subprocess.Popen(["explorer.exe", str(target)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            window = wait_window(re.escape(folder.name), 10)
+            window = wait_window(re.escape(target.name), 10)
         elif app == "notepad":
             launch_executable(NOTEPAD_EXE, [str(target)])
             window = wait_window(re.escape(target.name), 12)

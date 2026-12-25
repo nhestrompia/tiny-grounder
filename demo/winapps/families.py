@@ -133,11 +133,15 @@ def gen_crew_roster(rng: random.Random) -> Spec:
     files["crew/readme.md"] = "Owner: Nobody\nThis is not a station note.\n"
     files["roster.txt"] = ""
     final = "\n".join(sorted(owners)) + "\n"
-    return {"app": "File Explorer + Notepad", "patterns": ["multi-document aggregation", "cross-app", "navigation"],
-            "goal": "File Explorer shows a folder with a crew subfolder and roster.txt. Open each .txt station note in the crew "
-                    "folder, collect the Owner names, and write them into roster.txt one per line in alphabetical order "
-                    "(nothing else in the file). Save roster.txt.",
-            "files": files, "launch": [{"app": "explorer", "path": ""}],
+    # v2: opening a .txt from File Explorer launches nothing in the bench VM (see docs/planner-windows-report.md),
+    # so the notes start open in Notepad tabs; Explorer shows the crew folder with its distractor.
+    notes = sorted(rel for rel in files if rel.startswith("crew/") and rel.endswith(".txt"))
+    return {"app": "File Explorer + Notepad", "patterns": ["multi-document aggregation", "cross-app", "tab switching"],
+            "goal": "File Explorer shows the crew folder, and Notepad has each .txt station note from it open in a tab, "
+                    "with roster.txt. Collect the Owner names from the station notes and write them into roster.txt one "
+                    "per line in alphabetical order (nothing else in the file). Save roster.txt.",
+            "files": files, "launch": [{"app": "explorer", "path": "crew"}, *({"app": "notepad", "path": rel} for rel in notes),
+                                       {"app": "notepad", "path": "roster.txt"}],
             "expect": {"files": {"roster.txt": final}}}
 
 
