@@ -76,6 +76,10 @@ from grounder_tool.server.waitops import normalise_predicate, wait_match
 from grounder_tool.server.waits import wait_until
 
 
+# Ref-less File Explorer composites and the window classes that decide where they land.
+EXPLORER_FILE_OPS = frozenset({"new_folder", "select_files", "copy_files", "move_files"})
+EXPLORER_WINDOW_CLASSES = frozenset({"CabinetWClass", "ExploreWClass"})
+DESKTOP_SHELL_CLASSES = frozenset({"Progman", "WorkerW"})
 # axdump error codes thrown before the action is performed; they can never mean "outcome unknown".
 PRE_DISPATCH_FAILURE_CODES = {"stale_ref", "invalid_bounds", "disabled", "invalid_argument", "action_failed"}
 # Operations whose effect is a structural tree change; batch deferral is disabled for them.
@@ -3022,6 +3026,38 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
             arguments={"action": action},
         )
 
+    def _refless_file_op_surface(self) -> str | None:
+        """The File Explorer window a ref-less file op means when foreground sits on the desktop shell.
+
+        Closing an Explorer flyout or pressing Escape often hands foreground to the desktop (Progman /
+        WorkerW), so a ref-less new_folder or copy_files would land on the Desktop. When foreground is
+        not an Explorer window, route to the Explorer window the agent last used, or the only one open.
+        """
+        try:
+            infos = [item for item in self._sync_surfaces() if str(item.get("adapter") or "") == "uia"]
+        except Exception:
+            return None
+        if not infos:
+            return None
+
+        def is_explorer(item: dict[str, Any]) -> bool:
+            return str(item.get("class_name") or "") in EXPLORER_WINDOW_CLASSES
+
+        active = [item for item in infos if item.get("active")]
+        if any(is_explorer(item) for item in active):
+            return None
+        if active and not all(str(item.get("class_name") or "") in DESKTOP_SHELL_CLASSES for item in active):
+            # Foreground is a real non-Explorer app window (a file dialog host, an editor): leave it.
+            return None
+        explorers = [item for item in infos if is_explorer(item)]
+        pinned = str(getattr(self, "_last_resolved_surface_id", "") or "")
+        pinned_item = next((item for item in explorers if str(item.get("id")) == pinned), None)
+        if pinned_item is not None:
+            return pinned
+        if len(explorers) == 1:
+            return str(explorers[0]["id"])
+        return None
+
     def _retry_row_resolution_offscreen(self, row_state: SurfaceState, resolution_error: ServerError) -> bool:
         """One-shot virtualization retry: when row resolution fails for want of a backing control on a
         direct-read row, scroll that row into view through the owning listview and refresh the page."""
@@ -3202,6 +3238,10 @@ class GrounderCore(SnapshotOperationsMixin, QueryOperationsMixin):
                 routed["surface"] = explicit_ref_surface
             elif pinned_surface is not None:
                 routed["surface"] = pinned_surface
+        if routed.get("surface") is None and not clean.get("ref") and clean.get("op") in EXPLORER_FILE_OPS:
+            explorer_surface = self._refless_file_op_surface()
+            if explorer_surface is not None:
+                routed["surface"] = explorer_surface
         if surface_id is None or revision is None:
             _payload, surface_id, revision = self._action_target(routed, platform=platform)
         cross_surface_desktop = (
