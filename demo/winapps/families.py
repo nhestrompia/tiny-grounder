@@ -265,7 +265,7 @@ def gen_ask_pick_rename(rng: random.Random) -> Spec:
     files["receipts.txt"] = "Receipts list\n"
     pick = rng.choice((m1, m2))
     original = f"{word}-invoice-{MONTHS[pick].lower()}.txt"
-    new = f"{word}-{MONTHS[pick].lower()}-paid.txt"
+    new = f"{word}-invoice-paid.txt"  # names neither month: only asking can tell which invoice is meant
     after = {k: v for k, v in files.items() if k != original}
     after[new] = files[original]
     return {"app": "File Explorer", "patterns": ["ask", "ambiguity", "multi-turn"],

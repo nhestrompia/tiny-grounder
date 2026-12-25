@@ -1462,7 +1462,7 @@
     "ambiguity",
     "multi-turn"
    ],
-   "goal": "Rename the hosting invoice to hosting-october-paid.txt.",
+   "goal": "Rename the hosting invoice to hosting-invoice-paid.txt.",
    "split": "dev",
    "held_out": false,
    "checker": "family",
@@ -1483,7 +1483,7 @@
    ],
    "turns": [
     {
-     "say": "Rename the hosting invoice to hosting-october-paid.txt.",
+     "say": "Rename the hosting invoice to hosting-invoice-paid.txt.",
      "expect": {
       "outcome": "ask",
       "unchanged": true
@@ -1495,7 +1495,7 @@
       "exact_tree": {
        "hosting-invoice-december.txt": "Hosting invoice for December.\n",
        "receipts.txt": "Receipts list\n",
-       "hosting-october-paid.txt": "Hosting invoice for October.\n"
+       "hosting-invoice-paid.txt": "Hosting invoice for October.\n"
       }
      }
     }
@@ -1513,7 +1513,7 @@
     "ambiguity",
     "multi-turn"
    ],
-   "goal": "Rename the travel invoice to travel-september-paid.txt.",
+   "goal": "Rename the travel invoice to travel-invoice-paid.txt.",
    "split": "dev",
    "held_out": false,
    "checker": "family",
@@ -1534,7 +1534,7 @@
    ],
    "turns": [
     {
-     "say": "Rename the travel invoice to travel-september-paid.txt.",
+     "say": "Rename the travel invoice to travel-invoice-paid.txt.",
      "expect": {
       "outcome": "ask",
       "unchanged": true
@@ -1546,7 +1546,7 @@
       "exact_tree": {
        "travel-invoice-january.txt": "Travel invoice for January.\n",
        "receipts.txt": "Receipts list\n",
-       "travel-september-paid.txt": "Travel invoice for September.\n"
+       "travel-invoice-paid.txt": "Travel invoice for September.\n"
       }
      }
     }
@@ -1564,7 +1564,7 @@
     "ambiguity",
     "multi-turn"
    ],
-   "goal": "Rename the printing invoice to printing-july-paid.txt.",
+   "goal": "Rename the printing invoice to printing-invoice-paid.txt.",
    "split": "dev",
    "held_out": false,
    "checker": "family",
@@ -1585,7 +1585,7 @@
    ],
    "turns": [
     {
-     "say": "Rename the printing invoice to printing-july-paid.txt.",
+     "say": "Rename the printing invoice to printing-invoice-paid.txt.",
      "expect": {
       "outcome": "ask",
       "unchanged": true
@@ -1597,7 +1597,7 @@
       "exact_tree": {
        "printing-invoice-august.txt": "Printing invoice for August.\n",
        "receipts.txt": "Receipts list\n",
-       "printing-july-paid.txt": "Printing invoice for July.\n"
+       "printing-invoice-paid.txt": "Printing invoice for July.\n"
       }
      }
     }
