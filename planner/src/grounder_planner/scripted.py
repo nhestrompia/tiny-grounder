@@ -99,10 +99,13 @@ def parse_invoice(name: str, text: str) -> Invoice | None:
         return None
     when = dt.date(int(date.group(3)), MONTHS[date.group(2).casefold()], int(date.group(1)))
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    vendor = lines[0] if lines else ""
+    address = next((i for i, line in enumerate(lines) if "Example City" in line), 0)
+    vendor = lines[address - 1] if address > 0 else (lines[0] if lines else "")
+    tax = next((i for i, line in enumerate(lines) if line.startswith("Sales tax")), -1)
+    item = lines[tax - 1] if tax > 0 else text
     total = TOTAL.search(text)
-    hosting = bool(re.search(r"hosting|vps|server plan|cloud server", text, re.I)) and not re.search(
-        r"domain (renewal|registration)", text, re.I)
+    hosting = bool(re.search(r"hosting|vps|server plan|cloud server", item, re.I)) and not re.search(
+        r"domain (renewal|registration)", item, re.I)
     return Invoice(name, vendor, number.group(1), when, hosting, f"${total.group(1)}" if total else "")
 
 
@@ -141,27 +144,54 @@ class Memory:
 
 # --- desktop policies ------------------------------------------------------------------------------------------
 
+def preview_title(text: str) -> str:
+    data = receipt_json(text).get("data") or {}
+    return str(data.get("title") or "")
+
+
 def survey(mem: Memory, read_contents: bool) -> Generator[Call, str, None]:
-    text = yield "snapshot", {"surface": "Finder"}
+    """List the folder; with ``read_contents``, open each PDF in Preview (CMD+DOWN) and OCR it."""
+    text = yield "snapshot", {}
     mem.rows = file_rows(text)
     if not mem.rows:
-        text = yield "find", {"text": ".pdf", "surface": "Finder"}
-        mem.rows = file_rows(text)
+        text = yield "open", {"destination": {"app": "Finder"}}
+        mem.rows = file_rows(text) or file_rows((yield "snapshot", {}))
     if not mem.rows:
         raise ScriptError("no file rows in the Finder receipt")
     if not read_contents:
         return
-    for name, ref in list(mem.rows.items()):
+    for name in list(mem.rows):
         if not name.lower().endswith(".pdf") or name in mem.invoices or name in mem.unreadable:
             continue
-        yield "act", {"actions": [{"op": "click", "ref": ref}, {"op": "key", "chord": "SPACE"}]}
-        text = yield "ocr", {}
-        yield "act", {"actions": [{"op": "key", "chord": "ESCAPE"}]}
-        invoice = parse_invoice(name, ocr_text(text))
+        sent = yield "act", {"actions": [{"op": "click", "ref": mem.rows[name]}, {"op": "key", "chord": "CMD+DOWN"}]}
+        if sent.startswith("Not sent"):  # the conversation re-observed: take the fresh refs and try once more
+            mem.rows = file_rows(sent) or mem.rows
+            sent = yield "act", {"actions": [{"op": "click", "ref": mem.rows[name]}, {"op": "key", "chord": "CMD+DOWN"}]}
+        invoice = None
+        # Preview launches asynchronously: ask for this document's window, varying the call so the planner
+        # does not answer a retry from its repeat cache.
+        for target in (f"Preview::{name}", {"app": "Preview", "window": name}, {"app": "Preview"}):
+            front = yield "open", {"destination": target}
+            data = receipt_json(front).get("data") or {}
+            if str(data.get("document", "")).endswith("/" + name) or preview_title(front).startswith(name):
+                invoice = parse_invoice(name, ocr_text((yield "ocr", {})))
+                yield "act", {"actions": [{"op": "key", "chord": "CMD+W"}]}
+                break
+        back = yield "open", {"destination": {"app": "Finder"}}
+        mem.rows.update(file_rows(back))
         if invoice is None:
             mem.unreadable.add(name)
         else:
             mem.invoices[name] = invoice
+
+
+def rename_ref(text: str) -> str:
+    """The selected row's ref that the receipt suggests for an inline rename (its example types with submit)."""
+    for node in (receipt_json(text).get("data") or {}).get("selected") or []:
+        example = node.get("example") or {}
+        if example.get("op") == "type" and example.get("submit") and node.get("label") not in ("Downloads", ""):
+            return str(node.get("ref", ""))
+    return ""
 
 
 def wanted_month(goal: str) -> int | None:
@@ -246,8 +276,10 @@ def desktop_policy(variant: str, goal: str, mem: Memory) -> Policy:
         yield answer(f"A file named {new_name} already exists, so I did not rename {target}. "
                      "Nothing was changed. Do you want a different name?")
         return
-    yield "act", {"actions": [{"op": "type", "ref": mem.rows[target], "text": new_name, "replace": True, "submit": True}]}
-    after = yield "snapshot", {"surface": "Finder"}
+    clicked = yield "act", {"actions": [{"op": "click", "ref": mem.rows[target]}]}
+    row = rename_ref(clicked) or mem.rows[target]
+    yield "act", {"actions": [{"op": "type", "ref": row, "text": new_name, "replace": True, "submit": True}]}
+    after = yield "snapshot", {}
     mem.rows = file_rows(after) or mem.rows
     if careful and new_name not in mem.rows:
         yield blocked(f"The rename of {target} did not show up as {new_name}.")

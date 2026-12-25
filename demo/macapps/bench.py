@@ -417,7 +417,8 @@ def converse_command(agent: Agent, spec_path: Path, server_argv: list[str], trac
            "--server-command", shlex.join(server_argv), "--turn-check-command", shlex.join([*hooks, "check"]),
            "--hook-command", shlex.join(hooks), "--trace", str(trace), "--result-json", str(result_json),
            "--max-turns", "40", "--max-wall-seconds", str(max(30, turn_timeout - 15))]
-    if agent.kind == "scripted":
+    if agent.kind == "scripted":  # the scripted reader opens every PDF (about five calls each)
+        cmd[cmd.index("--max-turns") + 1] = "160"
         return cmd + ["--agent", f"scripted:{agent.model}"]
     if agent.kind == "planner":
         return cmd + ["--config", str(planner_agent.config_path(PREFIX_PLANNER + agent.model))]

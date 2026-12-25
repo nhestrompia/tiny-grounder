@@ -6,9 +6,9 @@ from grounder_planner.scripted import ScriptedProvider, file_rows, parse_invoice
 ROWS = {"Cinderhill invoice 2026-11.pdf": "ax-finder:r1:n1", "Cinderhill invoice 2026-11 (1).pdf": "ax-finder:r1:n2",
         "Cinderhill invoice 2026-12.pdf": "ax-finder:r1:n3"}
 TEXTS = {
-    "ax-finder:r1:n1": "Cinderhill Hosting\nINVOICE\nInvoice number: CRH-266950\nInvoice date: 12 November 2026\nVPS hosting plan    $10.00\nTotal due    $10.80",
-    "ax-finder:r1:n2": "Cinderhill Hosting\nINVOICE\nInvoice number: CRH-266886\nInvoice date: 20 November 2026\nDomain renewal    $15.00\nTotal due    $16.20",
-    "ax-finder:r1:n3": "Cinderhill Hosting\nINVOICE\nInvoice number: CRH-261159\nInvoice date: 3 December 2026\nVPS hosting plan    $10.00\nTotal due    $10.80",
+    "ax-finder:r1:n1": "Cinderhill Hosting\n1 Quay, Example City (fictional)\nINVOICE\nInvoice number: CRH-266950\nInvoice date: 12 November 2026\nVPS hosting plan    $10.00\nSales tax (8%)    $0.80\nTotal due    $10.80",
+    "ax-finder:r1:n2": "Cinderhill Hosting\n1 Quay, Example City (fictional)\nINVOICE\nInvoice number: CRH-266886\nInvoice date: 20 November 2026\nDomain renewal    $15.00\nSales tax (8%)    $1.20\nTotal due    $16.20",
+    "ax-finder:r1:n3": "Cinderhill Hosting\n1 Quay, Example City (fictional)\nINVOICE\nInvoice number: CRH-261159\nInvoice date: 3 December 2026\nVPS hosting plan    $10.00\nSales tax (8%)    $0.80\nTotal due    $10.80",
 }
 
 
@@ -26,13 +26,16 @@ def play(provider, goal, rows, limit=60):
         messages.append({"role": "assistant", "content": "", "tool_calls": [{"id": call.id, "function": {"name": call.name}}]})
         if call.name == "done":
             return call.arguments, rows
-        if call.name == "snapshot":
+        if call.name == "snapshot" or (call.name == "open" and str(call.arguments["destination"]).find("Finder") >= 0):
             text = snapshot(rows)
+        elif call.name == "open":
+            name = next(n for n, r in rows.items() if r == selected)
+            text = json.dumps({"surface": "ax-preview", "data": {"title": f"{name} – 1 page"}})
         elif call.name == "ocr":
             text = json.dumps({"data": {"lines": [{"text": line} for line in TEXTS[selected].splitlines()]}})
         else:
             for step in call.arguments["actions"]:
-                if step["op"] == "click":
+                if step["op"] == "click" and step.get("ref"):
                     selected = step["ref"]
                 if step["op"] == "type":
                     old = next(n for n, r in rows.items() if r == step["ref"])

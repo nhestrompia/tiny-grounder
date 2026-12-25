@@ -277,6 +277,8 @@ class GatedClient:
                 self.focus_lost = targeted
             else:
                 self.focus_lost = ""
+        elif self.focus_lost and receipt.surface == self.focus_lost:
+            self.focus_lost = ""  # an observation brought the lost surface back to the front with fresh refs
         elif self.front and receipt.surface != self.front and not self.focus_lost:
             # an observation of "whatever is in front" came back from another surface: focus moved
             self.focus_lost = self.front
