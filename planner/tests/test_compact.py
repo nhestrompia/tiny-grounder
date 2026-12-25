@@ -114,10 +114,12 @@ def test_parse_decision_and_schema():
     with pytest.raises(DecisionError):
         parse_decision("click the button")
     schema = decision_schema(["e1", "e2"], ["e1", "e2", "e3"], ["click"], ["act", "finish"])
-    assert schema["properties"]["target"]["anyOf"][0] == {"enum": ["e1", "e2"]}
-    assert schema["properties"]["op"]["enum"] == ["act", "finish"]
-    assert set(schema["required"]) == set(schema["properties"])
-    assert decision_schema([])["properties"]["target"] == {"type": "null"}
+    act, finish = schema["anyOf"]
+    assert act["properties"]["op"] == {"const": "act"} and finish["properties"]["op"] == {"const": "finish"}
+    assert act["properties"]["target"]["anyOf"][0] == {"enum": ["e1", "e2"]}
+    assert set(act["required"]) == set(act["properties"]) == {"op", "target", "action", "text", "reason"}
+    assert finish["properties"]["evidence"]["items"] == {"enum": ["e1", "e2", "e3"]}
+    assert decision_schema([])["anyOf"][0]["properties"]["target"] == {"type": "null"}
 
 
 class RecordingClient(GrounderClient):
@@ -177,7 +179,7 @@ async def test_initial_observation_prefix_and_schema(fake_server_cmd, tmp_path):
     for prompt in provider.prompts[1:]:
         assert prompt[0] == sys0 and prompt[1]["content"].startswith("Task: which row is second? Answer with it.")
     fmt = provider.formats[0]["json_schema"]["schema"]
-    assert fmt["properties"]["target"]["anyOf"][0]["enum"] == ["e1"]
+    assert fmt["anyOf"][0]["properties"]["target"]["anyOf"][0]["enum"] == ["e1"]
     assert all(s["state_chars"] > 0 for s in result.steps)
 
 
@@ -193,7 +195,7 @@ async def test_repeated_request_is_rejected_then_op_is_banned(fake_server_cmd, t
     turns = [q, q, decision("finish", answer="b")]
     result, provider, dispatched, _ = await run_compact(fake_server_cmd, turns, tmp_path, goal="Task: answer with the second row.")
     assert [n for n, _ in dispatched].count("read_rows") == 1 and result.rejections_by_code == {"repeat_call": 1}
-    assert "query" not in provider.formats[2]["json_schema"]["schema"]["properties"]["op"]["enum"]
+    assert "query" not in [b["properties"]["op"]["const"] for b in provider.formats[2]["json_schema"]["schema"]["anyOf"]]
     assert result.outcome == "done"
 
 

@@ -384,8 +384,9 @@ class CompactState:
             self.by_eid.pop(el.eid, None)
 
     def drop_surface_controls(self, surface: str) -> None:
+        """Forget controls not re-reported since the view changed. Facts read earlier stay: they are evidence."""
         for key, el in list(self.elements.items()):
-            if el.surface == surface and el.seen_step < self.step:
+            if el.surface == surface and el.seen_step < self.step and not el.is_fact:
                 self._drop(key)
 
     def drop_ref(self, ref: str) -> None:
@@ -679,7 +680,7 @@ class CompactState:
         parts = ["act(target=<id>, action=<one of its legal actions>, text=<value if needed>)"]
         if glob:
             parts.append(f"act(target=null, action={'|'.join(glob)}, text=<chord, menu path, direction or text to type>)")
-        parts += ["query(query={find:<text>} or {collection:<handle>, where?, sort?, limit?, scope?})",
+        parts += ["query(query={find:<text>} or {collection:<handle>, scope:visible|traverse, sort?, limit?})",
                   "inspect(text=<app name> to open an app, or null to re-observe)", "ask(text=<question for the user>)",
                   "finish(answer=<value or null>, evidence=[<ids>])", "stop(reason)"]
         return " | ".join(parts)

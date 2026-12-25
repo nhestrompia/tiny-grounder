@@ -24,7 +24,7 @@ COMPACT_PROMPT = """You control a {surface} for the user. Each turn you get the 
 
 Ops:
 - act: do one action on one element. target is an element id from the state; action must be one of that element's [legal actions]. type replaces a field's text, append adds to it, type_submit replaces and presses Return. set_checked uses text "true" or "false". select_option uses text = the option. Without a target: key (text = chord like CMD+S or ENTER), menu (text = "File > Save"), back, scroll.
-- query: read data. {{"find": "<text>"}} searches controls, rows and text; {{"collection": "<handle>"}} reads rows (add "scope": "traverse" to read every page, "sort"/"limit"/"where" to rank or filter).
+- query: read data. {{"find": "<text>"}} searches controls, rows and page text; {{"collection": "<handle>", "scope": "visible"|"traverse"}} reads rows ("traverse" reads every page; optional "sort": "-price" and "limit": N rank them).
 - inspect: text = an app name opens that app; null re-observes the current window.
 - ask: the request is ambiguous (two or more plausible matches) or needs the user's decision; text is your question.
 - finish: the goal is met. Put the requested value in answer (exactly as shown in a fact or element), or null for an action goal. evidence lists the ids that prove it.
@@ -281,7 +281,7 @@ class CompactSession(PlannerSession):
             detail = f"{receipt.error_code}: {short(receipt.error_detail, 120)}" + (f"; {short(hint, 100)}" if hint else "")
             state.add_effect(Effect(state.step, summary, "failed", detail, state.surface, state.revision, target_key,
                                     decision.action or ""))
-            if receipt.error_code in ("stale_ref", "unavailable", "surface_closed") and call.target is not None:
+            if receipt.error_code in ("stale_ref", "stale_revision", "unavailable", "surface_closed") and call.target is not None:
                 state.drop_ref(call.target.ref)
                 if "snapshot" in self.client.tools:
                     await self._auto_call("snapshot", {}, result, started, reason=f"recover from {receipt.error_code}")
@@ -315,6 +315,11 @@ class CompactSession(PlannerSession):
             else:
                 detail = f"{len(data.get('matches') or [])} matches ({data.get('status', '')})"
             state.add_effect(Effect(state.step, summary, "observed", detail, receipt.surface, receipt.revision))
+            if receipt.surface == before_surface and receipt.revision != before_revision and "snapshot" in self.client.tools:
+                # A traversing read moved the page: the controls seen before it are no longer current.
+                state.step_marker()
+                state.drop_surface_controls(receipt.surface)
+                await self._auto_call("snapshot", {}, result, started, reason="refresh after the read moved the page")
         else:
             state.add_effect(Effect(state.step, summary, "observed", f"{receipt.surface} r{receipt.revision}",
                                     receipt.surface, receipt.revision))

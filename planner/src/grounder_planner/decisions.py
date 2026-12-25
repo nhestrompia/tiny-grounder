@@ -70,38 +70,43 @@ class DecisionError(ValueError):
 
 def decision_schema(ids: list[str], evidence_ids: list[str] | None = None, actions: list[str] | None = None,
                     ops: list[str] | None = None) -> dict[str, Any]:
-    acts = list(actions or (*TARGET_ACTIONS, *GLOBAL_ACTIONS))
-    acts = list(dict.fromkeys(acts))
+    """One branch per op, each with only the keys that op uses, so the grammar never makes the model spell out
+    null fields (decode time is most of a step). Keys an op omits parse as null, as in the full format."""
+    acts = list(dict.fromkeys(actions or (*TARGET_ACTIONS, *GLOBAL_ACTIONS)))
     target = {"anyOf": [{"enum": list(ids)}, {"type": "null"}]} if ids else {"type": "null"}
     ev_ids = list(evidence_ids or ids)
     ev_item = {"enum": ev_ids} if ev_ids else {"type": "string", "pattern": "^e[0-9]{1,4}$"}
-    return {
+    text = {"anyOf": [{"type": "string", "maxLength": 400}, {"type": "null"}]}
+    reason = {"type": "string", "maxLength": 120}
+    # No SQL or free-form keys: given those, E2B spent 400 tokens on an invented SQL clause.
+    query = {
         "type": "object",
         "properties": {
-            "op": {"enum": list(ops or OPS)},
-            "target": target,
-            "action": {"anyOf": [{"enum": acts}, {"type": "null"}]},
-            "text": {"anyOf": [{"type": "string", "maxLength": 400}, {"type": "null"}]},
-            "query": {"anyOf": [{
-                "type": "object",
-                "properties": {
-                    "find": {"type": "string", "maxLength": 120},
-                    "collection": {"type": "string", "maxLength": 80},
-                    "where": {}, "sort": {}, "limit": {"type": "integer"},
-                    "scope": {"enum": ["visible", "traverse"]}, "columns": {"type": "array", "items": {"type": "string"}},
-                    "sql": {"type": "string", "maxLength": 400},
-                },
-                "additionalProperties": False,
-            }, {"type": "null"}]},
-            "answer": {"anyOf": [{"type": "string", "maxLength": 300}, {"type": "number"}, {"type": "boolean"}, {"type": "null"},
-                                 {"type": "array", "items": {"type": "string", "maxLength": 120}, "maxItems": 20}]},
-            "evidence": {"anyOf": [{"type": "array", "items": ev_item, "maxItems": 6}, {"type": "null"}]},
-            "reason": {"type": "string", "maxLength": 160},
+            "find": {"type": "string", "maxLength": 80},
+            "collection": {"type": "string", "maxLength": 60},
+            "scope": {"enum": ["visible", "traverse"]},
+            "sort": {"type": "string", "maxLength": 40},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 50},
         },
-        # Every key is required: with optional keys the grammar lets a small model skip "text" and stall.
-        "required": ["op", "target", "action", "text", "query", "answer", "evidence", "reason"],
         "additionalProperties": False,
     }
+    answer = {"anyOf": [{"type": "string", "maxLength": 300}, {"type": "number"}, {"type": "boolean"}, {"type": "null"},
+                        {"type": "array", "items": {"type": "string", "maxLength": 120}, "maxItems": 20}]}
+    evidence = {"type": "array", "items": ev_item, "maxItems": 3}
+    fields = {
+        "act": {"target": target, "action": {"enum": acts}, "text": text},
+        "query": {"query": query},
+        "inspect": {"target": target, "text": text},
+        "ask": {"text": {"type": "string", "maxLength": 300}},
+        "finish": {"answer": answer, "evidence": evidence},
+        "stop": {"text": {"type": "string", "maxLength": 300}},
+    }
+    branches = []
+    for op in ops or OPS:
+        props = {"op": {"const": op}, **fields[op], "reason": reason}
+        # Every key of a branch is required: with optional keys a small model skips "text" and stalls.
+        branches.append({"type": "object", "properties": props, "required": list(props), "additionalProperties": False})
+    return {"anyOf": branches}
 
 
 def response_format(schema: dict[str, Any]) -> dict[str, Any]:
@@ -271,9 +276,11 @@ def translate(decision: Decision, state: CompactState) -> Call:
         q = dict(decision.query or {})
         if q.get("collection"):
             args: dict[str, Any] = {"collection": str(q["collection"])}
-            for key in ("where", "sort", "limit", "scope", "columns", "sql"):
+            for key in ("where", "sort", "limit", "columns", "sql"):
                 if q.get(key) not in (None, "", [], {}):
                     args[key] = q[key]
+            if q.get("scope") == "traverse":  # "visible" is the server default: leave it out
+                args["scope"] = "traverse"
             return Call("read_rows", args)
         return Call("find", {"text": str(q.get("find") or decision.text or "")})
     if decision.op == "inspect":
