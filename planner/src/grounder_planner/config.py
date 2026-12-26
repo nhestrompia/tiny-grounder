@@ -18,12 +18,26 @@ class ModelConfig:
     file: str = ""
     quant: str = ""
     path: str = ""  # explicit GGUF path; else resolved from the Hugging Face cache
+    sha256: str = ""  # expected SHA-256 of the GGUF (the Hub's LFS hash); checked by verify_file
 
     def resolved_path(self) -> Path:
         if self.path:
             return Path(os.path.expanduser(self.path))
         hub = Path(os.environ.get("HF_HUB_CACHE") or Path(os.environ.get("HF_HOME", "~/.cache/huggingface")).expanduser() / "hub")
         return hub.expanduser() / f"models--{self.repo.replace('/', '--')}" / "snapshots" / self.revision / self.file
+
+    def verify_file(self, chunk: int = 1 << 24) -> dict[str, Any]:
+        """Hash the resolved GGUF and compare it with the pinned ``sha256`` (no pin: ``match`` is None)."""
+        import hashlib
+
+        path = self.resolved_path()
+        digest = hashlib.sha256()
+        with path.open("rb") as fh:
+            while block := fh.read(chunk):
+                digest.update(block)
+        actual = digest.hexdigest()
+        return {"path": str(path), "bytes": path.stat().st_size, "sha256": actual,
+                "match": (actual == self.sha256.lower()) if self.sha256 else None}
 
 
 @dataclass(frozen=True)
