@@ -1,7 +1,8 @@
 """Claude through the Claude Code CLI (``claude -p``), as a planner provider for reference and recording runs.
 
-This is a reference arm, not a local model: it lets Haiku drive the *same* compact planner (same state, same
-decision schema, same validation and MCP path) so its trajectories are in the exact format a fine-tune trains on.
+This is a reference arm, not a local model: it lets Haiku drive the *same* planner (compact arm: same state, same
+decision schema; plain arm: the same MCP tools, through :func:`tool_turn`)  so its trajectories are in the exact format a
+fine-tune trains on and its results compare with the local models'.
 Every call is one ``claude -p`` with no tools, no settings and no session persistence; the decision schema goes in
 ``--json-schema`` and the reply comes back as ``structured_output``. Cost is read from the CLI's own report and
 appended to ``PLANNER_COST_LOG`` (JSONL) when that is set.
@@ -16,7 +17,73 @@ import threading
 import time
 from typing import Any
 
-from .base import ProviderError, ProviderTurn, StepUsage
+from .base import ProviderError, ProviderTurn, StepUsage, ToolCall
+
+TOOL_REPLY = ("Reply with exactly one JSON object: {\"tool\": <tool name>, \"arguments_json\": <the call's arguments "
+              "as a JSON object, serialized to a string>}. One tool call per reply; finish with the done tool.")
+
+
+def tool_system(system: str, tools: list[dict[str, Any]]) -> str:
+    """Plain arm: the planner's system prompt plus the MCP tool list (the CLI runs with no tools of its own)."""
+    lines = [system, "", "## Tools"]
+    for t in tools:
+        fn = t.get("function", t)
+        lines.append(f"### {fn['name']}\n{fn.get('description', '').strip()}\nparameters: "
+                     f"{json.dumps(fn.get('parameters') or {}, separators=(',', ':'))}")
+    lines += ["", TOOL_REPLY]
+    return "\n".join(lines)
+
+
+def tool_transcript(messages: list[dict[str, Any]]) -> str:
+    """The plain arm's conversation as text: user turns verbatim, earlier tool calls and their results labelled."""
+    out: list[str] = []
+    for m in messages:
+        role = m.get("role")
+        if role == "system":
+            continue
+        if role == "assistant":
+            if m.get("content"):
+                out.append(f"[assistant] {m['content']}")
+            for c in m.get("tool_calls") or []:
+                fn = c.get("function", {})
+                out.append(f"[tool call {c.get('id', '')}] {fn.get('name')} {fn.get('arguments', '{}')}")
+        elif role == "tool":
+            out.append(f"[tool result {m.get('tool_call_id', '')} {m.get('name', '')}]\n{m.get('content') or ''}")
+        else:
+            out.append(str(m.get("content") or ""))
+    return "\n\n".join(out)
+
+
+def tool_schema(tools: list[dict[str, Any]]) -> dict[str, Any]:
+    names = [t.get("function", t)["name"] for t in tools]
+    return {"type": "object", "properties": {"tool": {"enum": names}, "arguments_json": {"type": "string"}},
+            "required": ["tool", "arguments_json"], "additionalProperties": False}
+
+
+def first_json_object(text: str) -> dict[str, Any] | None:
+    start = text.find("{")
+    while start != -1:
+        try:
+            value, _ = json.JSONDecoder().raw_decode(text[start:])
+            if isinstance(value, dict):
+                return value
+        except json.JSONDecodeError:
+            pass
+        start = text.find("{", start + 1)
+    return None
+
+
+def tool_turn(structured: Any) -> list[ToolCall]:
+    if not isinstance(structured, dict) or not structured.get("tool"):
+        return []
+    raw = structured.get("arguments_json") or "{}"
+    try:
+        args = json.loads(raw) if isinstance(raw, str) else raw
+    except json.JSONDecodeError as exc:
+        return [ToolCall(str(structured["tool"]), {}, invalid=f"arguments_json is not JSON: {exc}")]
+    if not isinstance(args, dict):
+        return [ToolCall(str(structured["tool"]), {}, invalid="arguments_json is not a JSON object")]
+    return [ToolCall(str(structured["tool"]), args)]
 
 
 def flatten(schema: dict[str, Any]) -> dict[str, Any]:
@@ -69,19 +136,30 @@ class ClaudeCliProvider:
         system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
         prompt = "\n\n".join(str(m.get("content") or "") for m in messages if m["role"] != "system")
         schema = None
-        if response_format and isinstance(response_format.get("json_schema"), dict):
+        plain = bool(tools) and response_format is None
+        if plain:
+            system, prompt, schema = tool_system(system, tools), tool_transcript(messages), tool_schema(tools)
+        elif response_format and isinstance(response_format.get("json_schema"), dict):
             schema = response_format["json_schema"].get("schema")
             if isinstance(schema, dict) and "anyOf" in schema:
                 schema = flatten(schema)
         started = time.monotonic()
         out = self._run(self.command(system, prompt, schema), cancel)
         if out.get("is_error") and schema is not None:
-            out = self._run(self.command(system, prompt + "\n\nReply with the JSON decision only.", None), cancel)
+            retry = TOOL_REPLY if plain else "Reply with the JSON decision only."
+            out = self._run(self.command(system, prompt + "\n\n" + retry, None), cancel)
         if out.get("is_error"):
             raise ProviderError(f"claude cli error: {str(out.get('result') or out)[:300]}")
         wall = (time.monotonic() - started) * 1000
         structured = out.get("structured_output")
-        content = json.dumps(structured) if structured is not None else str(out.get("result") or "")
+        calls: list[ToolCall] = []
+        if plain:
+            if structured is None:
+                structured = first_json_object(str(out.get("result") or ""))
+            calls = tool_turn(structured)
+            content = "" if calls else str(out.get("result") or "")
+        else:
+            content = json.dumps(structured) if structured is not None else str(out.get("result") or "")
         usage = out.get("usage") or {}
         cached = int(usage.get("cache_read_input_tokens") or 0)
         fresh = int(usage.get("input_tokens") or 0) + int(usage.get("cache_creation_input_tokens") or 0)
@@ -93,7 +171,7 @@ class ClaudeCliProvider:
             with open(log, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps({"t": time.time(), "model": self.model, "cost_usd": cost, "input": fresh,
                                      "cached": cached, "output": usage.get("output_tokens"), "wall_ms": round(wall)}) + "\n")
-        return ProviderTurn(content, usage=StepUsage(prompt_tokens=fresh + cached, cached_tokens=cached, prefill_tokens=fresh,
+        return ProviderTurn(content, tool_calls=calls, usage=StepUsage(prompt_tokens=fresh + cached, cached_tokens=cached, prefill_tokens=fresh,
                                                      generated_tokens=int(usage.get("output_tokens") or 0),
                                                      wall_ms=wall),
                             raw_message={"cost_usd": cost, "duration_api_ms": out.get("duration_api_ms")})

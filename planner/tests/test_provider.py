@@ -65,7 +65,7 @@ def test_pinned_configs_load(tmp_path):
             assert cfg.planner.arm in ("plain", "compact")
             continue
         if cfg.runtime.provider == "claude-cli":  # a reference arm through the Claude Code CLI: no local weights
-            assert cfg.planner.arm == "compact" and cfg.model.repo.startswith("claude-")
+            assert cfg.planner.arm in ("plain", "compact") and cfg.model.repo.startswith("claude-")
             continue
         assert cfg.model.repo and len(cfg.model.revision) == 40 and cfg.model.file.endswith(".gguf")
         assert cfg.runtime.llama_cpp_build and cfg.planner.thinking is False and cfg.tool_commit
