@@ -405,3 +405,11 @@ def test_the_shown_page_url_is_a_supported_answer():
     st.acted_ok = True
     validate(Decision("finish", tag="answered", answer="https://kubernetes.io/docs/concepts/workloads/pods/",
                       reason="open"), st)
+
+
+def test_a_blocked_finish_about_a_choice_becomes_the_ask_ending():
+    st = mac_state()
+    call = translate(Decision("finish", tag="blocked", answer="Two budget files are visible.", reason="r"), st)
+    assert call.terminal == "ask" and call.message.endswith("Which one do you mean?")
+    sign_in = translate(Decision("finish", tag="blocked", answer="A sign-in is required.", reason="r"), st)
+    assert sign_in.arguments == {"result": {"blocked": "A sign-in is required."}}

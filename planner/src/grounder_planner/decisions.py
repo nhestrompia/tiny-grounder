@@ -26,6 +26,7 @@ OPS = ("act", "query", "inspect", "read", "ask", "finish", "stop")
 TAGS = ("answered", "completed", "not_found", "blocked")
 MAX_STEPS = 16
 WHERE_OP = re.compile(r"(=|<|>|\b(contains|like|in|is|between)\b)", re.I)
+AMBIGUOUS = re.compile(r"\b(two|both|several|multiple|more than one|which one|ambiguous)\b", re.I)
 QUERY_KEYS = ("find", "collection", "where", "sort", "limit", "scope", "columns", "sql", "measure", "linked")
 FALSE_WORDS = {"false", "off", "no", "0", "uncheck", "unchecked", "unset", "clear"}
 EXTRA_GLOBALS = ("type", "type_submit", "new_folder", "wait", "click_at")
@@ -702,6 +703,9 @@ def translate(decision: Decision, state: CompactState) -> Call:
             return Call("done", {"result": {"answered": answer}})
         if tag in ("not_found", "blocked"):
             reason = fmt_value(answer) if answer not in (None, "", []) else decision.reason
+            if tag == "blocked" and reason and "?" not in reason and AMBIGUOUS.search(reason):
+                # "two files match" is a choice for the user: blocked with a question is the ask ending
+                return Call(terminal="ask", message=f"{reason.rstrip('. ')}. Which one do you mean?")
             return Call("done", {"result": {tag: reason or tag.replace("_", " ")}})
         return Call("done", {"result": {"completed": True}})
     if decision.op == "ask":
