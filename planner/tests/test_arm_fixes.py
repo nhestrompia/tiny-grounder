@@ -369,3 +369,19 @@ def test_the_open_document_file_is_named_and_a_false_edited_flag_claims_no_save(
     typed = parse_receipt("act", json.dumps({"surface": "ax-textedit", "revision": 4, "kind": "act", "data": {
         "changed": ["page content changed"], "document_edited": False}}))
     assert "saved" not in act_outcome(typed, 3, ("type",))[1]
+
+
+def test_a_hidden_navigation_match_opens_by_its_path():
+    receipt = parse_receipt("find", json.dumps({"surface": "web-1", "revision": 2, "kind": "find", "data": {
+        "status": "ok", "matches": [{"type": "navigation", "text": "Pods", "parent": "Kubernetes Documentation",
+                                     "hidden": True, "call": {"tool": "open", "arguments": {
+                                         "destination": "Kubernetes Documentation > Concepts > Pods"}}}]}}))
+    st = CompactState("Task: find the page that explains what a Pod is.", "web")
+    st.observe(receipt, "find")
+    out = st.render()
+    pods = next(e for e in st.elements.values() if e.name == "Pods")
+    assert f'{pods.eid} navigation "Pods"' in out and st.legal(pods) == ["open"]
+    d = Decision("act", steps=(Step(target=pods.eid, action="open"),))
+    validate(d, st)
+    call = translate(d, st)
+    assert call.tool == "open" and call.arguments == {"destination": "Kubernetes Documentation > Concepts > Pods"}

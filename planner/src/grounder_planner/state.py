@@ -159,6 +159,8 @@ def legal_actions(role: str, operations: Iterable[str], platform: str, server_op
     if fact:
         return []
     r = norm(role)
+    if r == "navigation" and platform == "web":  # a hidden navigation entry: open() takes its path
+        return ["open"]
     if r == "file":  # a File Explorer row (no ref): the name-based transfers
         return [a for a in ("copy_to", "move_to") if not server_ops or server_op(a, desktop_os) in set(server_ops)]
     out: list[str] = []
@@ -569,6 +571,16 @@ class CompactState:
             # a row match carries its cells (a setting's default, a row's status): keep them, not just the title
             cells = [c for c in m.get("cells") or [] if isinstance(c, dict) and str(c.get("text") or "").strip()]
             values = [str(c["text"]).strip() for c in cells if norm(str(c["text"])) != norm(str(m["text"]))]
+            call = m.get("call") if isinstance(m.get("call"), dict) else {}
+            dest = (call.get("arguments") or {}).get("destination") if call.get("tool") == "open" else None
+            if not m.get("ref") and isinstance(dest, str) and dest and self.platform == "web":
+                # a hidden navigation entry has no ref but opens by its path: offer that, not a dead text fact
+                el = self._element(("nav", surface, dest), surface)
+                el.role, el.name, el.ref = "navigation", str(m["text"]), ""
+                el.value = short(str(m.get("parent") or ""), 60)
+                el.flags["destination"] = dest
+                el.seen_step, el.seen_obs = self.step, self.observe_seq
+                continue
             if values:
                 text = f"{m['text']} | " + " | ".join(values)
                 self._fact(("text", surface, norm(text)[:120]), surface, text, role="row")

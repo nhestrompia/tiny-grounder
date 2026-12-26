@@ -579,6 +579,8 @@ def translate(decision: Decision, state: CompactState) -> Call:
         plan = decision.plan
         els = tuple(state.element_for(s.target) if s.target else None for s in plan)
         el, first = els[0], plan[0]
+        if len(plan) == 1 and el is not None and first.action == "open" and el.flags.get("destination"):
+            return Call("open", {"destination": el.flags["destination"]}, target=el, targets=els)
         if len(plan) == 1 and el is not None and el.role == "document" and first.action == "open":
             return Call(target=el, macro="open_doc", message=el.key[1], targets=els)
         if len(plan) == 1 and el is not None and el.role == "document":  # rename the document's Finder row by name
