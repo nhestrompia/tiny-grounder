@@ -29,13 +29,30 @@ from mlx_lm.tuner.trainer import TrainingArgs, TrainingCallback, evaluate, train
 from mlx_lm.tuner.utils import linear_to_lora_layers
 
 
-def render(tok: Any, messages: list[dict[str, str]]) -> tuple[list[int], int]:
-    """Token ids of the whole turn and the offset where the supervised decision starts."""
-    prompt = tok.apply_chat_template(messages[:2], tokenize=False, add_generation_prompt=True, enable_thinking=False)
-    full = tok.apply_chat_template(messages, tokenize=False, enable_thinking=False)
+def template_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Tool-call arguments as objects (chat templates such as Qwen's iterate them); the files store JSON strings,
+    as the OpenAI wire format and llama-server do."""
+    out = []
+    for m in messages:
+        if m.get("tool_calls"):
+            m = {**m, "tool_calls": [{**c, "function": {**c["function"], "arguments": json.loads(c["function"]["arguments"])
+                                                        if isinstance(c["function"]["arguments"], str) else c["function"]["arguments"]}}
+                                     for c in m["tool_calls"]]}
+        out.append(m)
+    return out
+
+
+def render(tok: Any, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> tuple[list[int], int]:
+    """Token ids of the whole turn and the offset where the supervised part (the last assistant message) starts."""
+    msgs = template_messages(messages)
+    kw: dict[str, Any] = {"tokenize": False, "enable_thinking": False}
+    if tools:
+        kw["tools"] = tools
+    prompt = tok.apply_chat_template(msgs[:-1], add_generation_prompt=True, **kw)
+    full = tok.apply_chat_template(msgs, **kw)
     if not full.startswith(prompt):
         raise ValueError("chat template: the full turn does not extend the generation prompt")
-    target = full[len(prompt):].rstrip("\n")  # decision + end-of-turn marker; the trailing newline is not generated
+    target = full[len(prompt):].rstrip("\n")  # the assistant turn + end-of-turn marker; the trailing newline is not generated
     p_ids = tok.encode(prompt, add_special_tokens=False)
     t_ids = tok.encode(target, add_special_tokens=False)
     return p_ids + t_ids, len(p_ids)
@@ -56,7 +73,7 @@ def load_rows(path: Path, tok: Any, max_seq: int) -> tuple[Tokenized, dict[str, 
     rows, dropped, lengths = [], 0, []
     for line in path.open(encoding="utf-8"):
         ex = json.loads(line)
-        ids, off = render(tok, ex["messages"])
+        ids, off = render(tok, ex["messages"], ex.get("tools"))
         if len(ids) > max_seq:
             dropped += 1
             continue
