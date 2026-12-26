@@ -170,6 +170,9 @@ def legal_actions(role: str, operations: Iterable[str], platform: str, server_op
 
 
 # Act failures that recur when the same (target, action) is resent in the same state.
+# Words that make a request about documents even when the selection is empty ("how much in total on my receipts").
+DOCUMENT_WORDS = re.compile(r"\b(receipts?|invoices?|quotes?|contracts?|statements?|bills?|scans?|meeting notes|notes from)\b",
+                            re.I)
 DETERMINISTIC_FAILURES = frozenset({"disabled", "unsupported", "not_actionable", "wrong_role", "name_taken", "row_missing"})
 
 
@@ -633,10 +636,21 @@ class CompactState:
         return pool[: self.max_elements]
 
     # ---------- documents ----------
+    def reads_documents(self) -> bool:
+        """Whether this request is about documents' contents (a find/rename by what they say, a question about
+        receipts or quotes, or earlier turns read some): only then are op read and its prompt line offered, so
+        other desktop tasks see the same prompt and ops as before the reader existed."""
+        if self.platform != "desktop":
+            return False
+        return bool(self.selection.terms or self.selection.month or self.selection.order or self.documents.records
+                    or DOCUMENT_WORDS.search(self.goal))
+
     def read_unavailable(self) -> str:
         """Why op read cannot run now ("" when it can)."""
         if self.platform != "desktop":
             return "read works on desktop folder listings only."
+        if not self.reads_documents():
+            return "read is for requests about what documents say; this request is not one."
         if not self.documents.readable():
             return "no readable documents (pdf, txt, rtf) are listed here; open the folder in Finder first."
         if not self.documents.unread():

@@ -37,10 +37,10 @@ SURFACES = {"web": "web browser", "desktop": "macOS desktop"}
 MAX_CONSECUTIVE_REJECTS = 4
 
 
-def compact_system_prompt(platform: str, instructions: str = "") -> str:
+def compact_system_prompt(platform: str, instructions: str = "", documents: bool = True) -> str:
     extra = f"\n\nTool notes from the server (the planner turns your decisions into these tools):\n{instructions.strip()}" \
         if instructions.strip() else ""
-    read_line = READ_LINE if platform == "desktop" else ""
+    read_line = READ_LINE if platform == "desktop" and documents else ""
     return COMPACT_PROMPT.format(surface=SURFACES.get(platform, platform), instructions=extra, read_line=read_line)
 
 
@@ -105,7 +105,7 @@ class CompactSession(PlannerSession):
                              selection=self.selection)
         self.cstate = state
         instructions = self.client.instructions if self.include_instructions else ""
-        system = compact_system_prompt(self.platform, instructions)
+        system = compact_system_prompt(self.platform, instructions, documents=state.reads_documents())
         started = time.monotonic()
         self.trace.write("session_start", arm="compact", goal=self.goal, platform=self.platform, tools=list(self.client.tools),
                          system_prompt=system, limits=asdict(self.limits), max_elements=self.max_elements,

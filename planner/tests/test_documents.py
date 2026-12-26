@@ -450,3 +450,11 @@ def test_act_open_on_a_document_leaves_its_window_in_front_for_editing():
 def sess_result():
     from grounder_planner.session import SessionResult
     return SessionResult("running")
+
+
+def test_read_is_offered_only_for_requests_about_documents():
+    assert "- read:" not in compact_system_prompt("desktop", documents=False)
+    other = CompactState("In System Settings, open General > About and report the macOS version.", "desktop")
+    assert not other.reads_documents() and "read" in other.read_unavailable()
+    assert CompactState(LATEST, "desktop").reads_documents()
+    assert CompactState("How much did I spend at Fernhill Stationery? Check every receipt.", "desktop").reads_documents()
