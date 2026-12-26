@@ -137,6 +137,12 @@ def extract_new_name(text: str) -> tuple[str, str]:
     return "", text
 
 
+# A question about amounts across documents ("how much in total", "which has the highest total"): not a find of
+# one document, so it keeps the user's own words and selects documents by type only.
+AGGREGATE = re.compile(r"\b(how (much|many)|in total|totals?\b.*\b(all|every)|sum|add (up|together)|highest|lowest|"
+                       r"largest|smallest|most|least|cheapest|biggest)\b", re.I)
+
+
 def extract_slots(text: str) -> Constraints:
     new_name, rest = extract_new_name(text)
     low = rest.casefold()
@@ -170,6 +176,8 @@ def extract_slots(text: str) -> Constraints:
                 category.insert(0, word)
                 j -= 1
             break
+    if AGGREGATE.search(rest):
+        category = []
     return Constraints(action=action, category=tuple(category), doc_type=doc_type, month=month, order=order,
                        new_name=new_name, location=location, url=url_match.group(0).rstrip(".,") if url_match else "",
                        note=note_match.group(1) if note_match else "")
@@ -281,7 +289,7 @@ def goal_text(c: Constraints, *, raw: str = "", context: list[str] | None = None
     lines: list[str] = []
     if c.url:
         lines.append(raw.strip() or "Continue.")  # a web task keeps the user's own words (and its URL)
-    elif c.action == "find" and (c.category or c.doc_type or c.month):
+    elif c.action == "find" and (c.category or c.doc_type or c.month) and not AGGREGATE.search(raw or ""):
         lines.append(f"Find {selection_phrase(c)}{where} and tell me which file it is. Read the file contents if the "
                      "names and dates do not settle it. If more than one file fits, do not pick one: ask me which one "
                      "and name the candidates.")

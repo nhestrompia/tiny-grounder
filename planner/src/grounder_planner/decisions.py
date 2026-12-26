@@ -17,7 +17,7 @@ from typing import Any
 
 from .state import ACTION_TO_OP, GLOBAL_ACTIONS, TARGET_ACTIONS, CompactState, Element, fmt_value, norm
 
-OPS = ("act", "query", "inspect", "ask", "finish", "stop")
+OPS = ("act", "query", "inspect", "read", "ask", "finish", "stop")
 QUERY_KEYS = ("find", "collection", "where", "sort", "limit", "scope", "columns", "sql")
 FALSE_WORDS = {"false", "off", "no", "0", "uncheck", "unchecked", "unset", "clear"}
 
@@ -57,6 +57,9 @@ class Call:
     terminal: str = ""  # "ask" | "stop" when nothing is dispatched
     message: str = ""
     target: Element | None = None
+    macro: str = ""  # "read": the planner's multi-document reader runs instead of one MCP call; "reveal": the Finder
+    # row named by ``message`` is scrolled into view and its ref filled in before the call goes out; "open_doc": the
+    # document named by ``message`` is opened in its app and its window brought to the front
 
 
 class DecisionError(ValueError):
@@ -97,6 +100,7 @@ def decision_schema(ids: list[str], evidence_ids: list[str] | None = None, actio
         "act": {"target": target, "action": {"enum": acts}, "text": text},
         "query": {"query": query},
         "inspect": {"target": target, "text": text},
+        "read": {"text": text},
         "ask": {"text": {"type": "string", "maxLength": 300}},
         "finish": {"answer": answer, "evidence": evidence},
         "stop": {"text": {"type": "string", "maxLength": 300}},
@@ -216,6 +220,11 @@ def validate(decision: Decision, state: CompactState, last_dispatched: tuple | N
         return
     if decision.op == "inspect":
         return
+    if decision.op == "read":
+        why = state.read_unavailable()
+        if why:
+            raise DecisionError("read_unavailable", why)
+        return
     if decision.op == "finish":
         known = {el.eid for el in state.elements.values()}
         cited = [e for e in decision.evidence if e in known]
@@ -241,6 +250,20 @@ def validate(decision: Decision, state: CompactState, last_dispatched: tuple | N
     raise DecisionError("bad_op", f"op must be one of {', '.join(OPS)}.")
 
 
+FILE_EXT = re.compile(r"\.([A-Za-z][A-Za-z0-9]{1,4})$")
+
+
+def keep_extension(text: str, el: Element | None) -> str:
+    """An inline rename of a file row that drops the extension keeps the old one ("Report" -> "Report.pdf"):
+    Finder would otherwise ask whether to remove the extension, and the user rarely means that."""
+    if el is None or not el.surface.startswith("ax-finder"):
+        return text
+    old, new = FILE_EXT.search(el.name or ""), FILE_EXT.search(text.strip())
+    if old and not new and text.strip():
+        return f"{text.strip()}.{old.group(1)}"
+    return text
+
+
 def _act_payload(decision: Decision, el: Element | None) -> dict[str, Any]:
     action = decision.action or "click"
     op = ACTION_TO_OP.get(action, action)
@@ -255,7 +278,7 @@ def _act_payload(decision: Decision, el: Element | None) -> dict[str, Any]:
     elif action == "append":
         out.update(text=text or "", replace=False)
     elif action == "type_submit":
-        out.update(text=text or "", replace=True, submit=True)
+        out.update(text=keep_extension(text or "", el), replace=True, submit=True)
     elif action == "select_option":
         out["values"] = [text or ""]
     elif action == "set_checked":
@@ -299,6 +322,21 @@ def translate(decision: Decision, state: CompactState) -> Call:
     """A validated decision as exactly one MCP call (or a terminal ask/stop)."""
     if decision.op == "act":
         el = state.element_for(decision.target) if decision.target else None
+        if el is not None and el.role == "document" and decision.action == "open":
+            return Call(target=el, macro="open_doc", message=el.key[1])
+        if el is not None and el.role == "document":  # rename the document's Finder row, found by file name
+            name = el.key[1]
+            text = (decision.text or "").strip()
+            old, new = FILE_EXT.search(name), FILE_EXT.search(text)
+            if old and not new and text:
+                text = f"{text}.{old.group(1)}"
+            return Call("act", {"action": {"op": "type", "ref": "", "text": text, "replace": True, "submit": True}},
+                        target=el, macro="reveal", message=name)
+        if decision.action == "append" and el is not None and el.ref and state.platform == "desktop":
+            # a desktop type without replace inserts at the caret, which sits at the start of a just-opened document
+            # (the VM trace: the total landed above the note's first line): put the caret at the end first
+            return Call("act", {"actions": [{"op": "click", "ref": el.ref}, {"op": "key", "chord": "CMD+DOWN"},
+                                            {"op": "type", "text": decision.text or "", "replace": False}]}, target=el)
         return Call("act", {"action": _act_payload(decision, el)}, target=el)
     if decision.op == "query":
         q = dict(decision.query or {})
@@ -313,6 +351,10 @@ def translate(decision: Decision, state: CompactState) -> Call:
         return Call("find", {"text": clean_query(str(q.get("find") or decision.text or ""))})
     if decision.op == "inspect":
         text = (decision.text or "").strip()
+        if re.match(r"(?i)https?://\S+$", text):
+            # a page by URL: a desktop session's server also serves web pages, but routes a bare string by the
+            # active surface (the VM trace: open "http://127.0.0.1:8765/billing/" -> unknown_surface)
+            return Call("open", {"destination": text, "platform": "web"})
         if text:
             windows = getattr(state, "windows", {}) or {}
             title = next((t for t in windows if norm(t) == norm(text)), None) \
@@ -323,11 +365,17 @@ def translate(decision: Decision, state: CompactState) -> Call:
             if match is None and state.platform == "desktop":
                 match = next((a for a in state.apps if norm(text) in norm(a)), None) or text
             if match:
+                if state.platform == "desktop" and "::" not in match and not re.match(r"(?i)https?://", match):
+                    # an app by name: a server that also serves web pages reads a bare string as a surface or URL
+                    # (the VM trace: open "Safari" -> unknown_surface "no surfaces are open; call open first")
+                    return Call("open", {"destination": {"app": match}})
                 return Call("open", {"destination": match})
         el = state.element_for(decision.target) if decision.target else None
         if el is not None and el.ref:
             return Call("snapshot", {"root": el.ref})
         return Call("snapshot", {"surface": state.surface} if state.surface else {})
+    if decision.op == "read":
+        return Call(macro="read", message=(decision.text or "").strip())
     if decision.op == "finish":
         answer = decision.answer
         if answer not in (None, "", []):

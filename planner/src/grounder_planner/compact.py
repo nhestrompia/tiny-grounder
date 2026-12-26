@@ -19,6 +19,8 @@ from .decisions import OPS, Call, Decision, DecisionError, decision_schema, pars
 from .platforms import localize_chords, normalize_chord, surface_label
 from .providers.base import Provider, ProviderError
 from .session import Limits, PlannerSession, SessionResult, Trace, done_answer, truncate
+from .decisions import FILE_EXT
+from .documents import DocumentMemory, DocumentReader, Selection
 from .state import NO_CHANGE_PHRASES, WINDOWS_EDITOR_ROLES, CompactState, Effect, fmt_value, norm, short
 
 COMPACT_PROMPT = """You control a {surface} for the user. Each turn you get the goal and the current state, and you reply with ONE JSON decision:
@@ -28,7 +30,7 @@ Ops:
 - act: do one action on one element. target is an element id from the state; action must be one of that element's [legal actions]. type replaces a field's text, append adds to it, type_submit replaces and presses Return. set_checked uses text "true" or "false". select_option uses text = the option. Without a target: key (text = chord like CMD+S or ENTER), menu (text = "File > Save"), back, scroll.
 - query: read data. {{"find": "<text>"}} searches controls, rows and page text; {{"collection": "<handle>", "scope": "visible"|"traverse"}} reads rows ("traverse" reads every page; optional "sort": "-price" and "limit": N rank them).
 - inspect: text = an app name opens that app; null re-observes the current window.
-- ask: the request is ambiguous (two or more plausible matches) or needs the user's decision; text is your question.
+{read_line}- ask: the request is ambiguous (two or more plausible matches) or needs the user's decision; text is your question.
 - finish: the goal is met. Put the requested value in answer (exactly as shown in a fact or element), or null for an action goal. evidence lists the ids that prove it.
 - stop: the goal cannot be done; text says why.
 
@@ -62,14 +64,20 @@ def read_text_of(receipt: Any) -> str:
 MAX_CONSECUTIVE_REJECTS = 4
 
 
-def compact_system_prompt(platform: str, instructions: str = "", desktop_os: str = "") -> str:
+def compact_system_prompt(platform: str, instructions: str = "", desktop_os: str = "", documents: bool = True) -> str:
     extra = f"\n\nTool notes from the server (the planner turns your decisions into these tools):\n{instructions.strip()}" \
         if instructions.strip() else ""
     surface = surface_label(platform, desktop_os) if platform in ("web", "desktop") else SURFACES.get(platform, platform)
-    text = COMPACT_PROMPT.format(surface=surface, instructions=extra)
+    # the multi-document reader is macOS-only (Finder, Preview, TextEdit) and only for requests about documents
+    read_line = READ_LINE if platform == "desktop" and desktop_os != "windows" and documents else ""
+    text = COMPACT_PROMPT.format(surface=surface, instructions=extra, read_line=read_line)
     if platform == "desktop" and desktop_os == "windows":
         text = text.replace("\n\nRules:", "\n" + WINDOWS_OPS + "\n\nRules:", 1)
     return localize_chords(text, desktop_os)
+
+
+READ_LINE = ("- read: open every document listed in the Finder window, one by one, and report what each says under "
+             "\"Documents read\" (text = null). Use it when file names do not show which document fits.\n")
 
 
 def act_changed(receipt: Receipt, before_revision: int | None) -> tuple[bool, str]:
@@ -107,7 +115,8 @@ class CompactSession(PlannerSession):
     def __init__(self, client: GrounderClient, provider: Provider, goal: str, platform: str = "web",
                  limits: Limits | None = None, trace: Trace | None = None, include_instructions: bool = True,
                  max_elements: int = 40, corrections: list[tuple[int, str]] | None = None,
-                 initial_observation: bool = True, gate: Any = None, cancel: Any = None, desktop_os: str = "") -> None:
+                 initial_observation: bool = True, gate: Any = None, cancel: Any = None, desktop_os: str = "",
+                 documents: DocumentMemory | None = None, selection: Selection | None = None) -> None:
         # gate/cancel: the same stop hooks as PlannerSession (checked before every model turn and every dispatch,
         # including the planner's own observations; cancel aborts the in-flight generation).
         super().__init__(client, provider, goal, platform, limits, trace, include_instructions, gate=gate, cancel=cancel,
@@ -118,6 +127,9 @@ class CompactSession(PlannerSession):
         self.initial_observation = initial_observation
         self.cstate: CompactState | None = None
         self.dispatched: dict[str, str] = {}
+        # documents: kept by the caller across sessions (a conversation's turns); selection: what the request picks
+        self.documents = documents if documents is not None else DocumentMemory()
+        self.selection = selection
         self._editors_read: set[tuple[str, str]] = set()
 
     def correct(self, text: str) -> None:
@@ -134,12 +146,14 @@ class CompactSession(PlannerSession):
     async def run(self) -> SessionResult:
         result = SessionResult(outcome="running")
         result.arm = "compact"
-        state = CompactState(self.goal, self.platform, self.max_elements, self.server_ops())
+        state = CompactState(self.goal, self.platform, self.max_elements, self.server_ops(), documents=self.documents,
+                             selection=self.selection)
         self.cstate = state
         instructions = self.client.instructions if self.include_instructions else ""
         desktop_os = self.resolve_desktop_os()
         state.desktop_os = desktop_os
-        system = compact_system_prompt(self.platform, instructions, desktop_os)
+        system = compact_system_prompt(self.platform, instructions, desktop_os,
+                                       documents=desktop_os != "windows" and state.reads_documents())
         started = time.monotonic()
         self.trace.write("session_start", arm="compact", goal=self.goal, platform=self.platform, desktop_os=desktop_os,
                          tools=list(self.client.tools),
@@ -163,6 +177,8 @@ class CompactSession(PlannerSession):
                 text = state.render()
                 user = f"{self.goal.strip()}\n\n--- Current state (step {state.step}) ---\n{text}"
                 self.messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+                if state.read_unavailable():
+                    banned_ops = banned_ops | {"read"}
                 ops = [op for op in OPS if op not in banned_ops] if banned_ops else None
                 schema = decision_schema(self._schema_targets(state), [el.eid for el in state.elements.values()][-200:],
                                          self._schema_actions(state), ops)
@@ -203,6 +219,18 @@ class CompactSession(PlannerSession):
                 self.trace.write("decision", turn=result.turns, decision={k: v for k, v in asdict(decision).items() if k != "raw"},
                                  tool=call.tool, arguments=call.arguments, terminal=call.terminal,
                                  visible=state.visible_ids(), target_ref=call.target.ref if call.target else None)
+                if call.macro == "open_doc":
+                    await self._open_document(call, result, started)
+                    if self.halted:
+                        result.outcome = "stopped"
+                        break
+                    continue
+                if call.macro == "read":
+                    await self._read_documents(result, started)
+                    if self.halted:
+                        result.outcome = "stopped"
+                        break
+                    continue
                 if call.terminal:
                     result.outcome = "asked" if call.terminal == "ask" else "stopped"
                     result.answer = call.message
@@ -233,7 +261,7 @@ class CompactSession(PlannerSession):
     @staticmethod
     def _schema_targets(state: CompactState) -> list[str]:
         """Targets the grammar allows: shown controls that still have an action left in this state."""
-        return [el.eid for el in state.visible if not el.is_fact and state.actions_for(el)]
+        return [el.eid for el in state.visible if (not el.is_fact or el.role == "document") and state.actions_for(el)]
 
     def _schema_actions(self, state: CompactState) -> list[str]:
         acts: list[str] = []
@@ -316,7 +344,51 @@ class CompactSession(PlannerSession):
                                           receipt.surface, receipt.revision))
         return receipt
 
-    async def _send(self, tool: str, args: dict[str, Any], result: SessionResult, started: float, auto: str = "") -> Receipt | None:
+    async def _read_documents(self, result: SessionResult, started: float) -> None:
+        """The read macro: open each listed document once and fold what it says into the state's documents."""
+        state = self.cstate
+
+        async def send(tool: str, args: dict[str, Any], why: str) -> Receipt | None:
+            result.auto_calls += 1
+            return await self._send(tool, args, result, started, auto=why, observe=False)
+
+        reader = DocumentReader(send, self.documents)
+        try:
+            report = await reader.read()
+        except GrounderError:
+            raise
+        self.trace.write("documents_read", read=report.read, unreadable=report.unreadable, calls=report.calls,
+                         listed=report.listed, stopped=report.stopped,
+                         records=[self.documents.records[n].record() for n in report.read + report.unreadable
+                                  if n in self.documents.records])
+        state.add_effect(Effect(state.step, "read", "observed" if report.read else "failed", report.detail()))
+        if not self.halted and "snapshot" in self.client.tools:
+            await self._auto_call("snapshot", {}, result, started, reason="re-observe the folder after reading")
+
+    async def _open_document(self, call: Call, result: SessionResult, started: float) -> None:
+        """Act open on a document: select its Finder row, CMD+O, and bring its window to the front by title."""
+        state = self.cstate
+
+        async def send(tool: str, args: dict[str, Any], why: str) -> Receipt | None:
+            result.auto_calls += 1
+            return await self._send(tool, args, result, started, auto=why, observe=False)
+
+        name = call.message
+        front = await DocumentReader(send, self.documents).open_document(name)
+        target_key = call.target.key if call.target else None
+        if front is None:
+            state.add_effect(Effect(state.step, f"act {call.target.eid if call.target else ''} open", "failed",
+                                    f"{name} did not open", state.surface, state.revision, target_key, "open", "row_missing"))
+            return
+        state.step_marker()
+        state.observe(front, "open")
+        state.add_effect(Effect(state.step, f"act {call.target.eid if call.target else ''} open", "changed",
+                                f"{name} is open in front: {front.surface}", front.surface, front.revision, target_key, "open"))
+        if "snapshot" in self.client.tools:
+            await self._auto_call("snapshot", {}, result, started, reason=f"observe {name}")
+
+    async def _send(self, tool: str, args: dict[str, Any], result: SessionResult, started: float, auto: str = "",
+                    observe: bool = True) -> Receipt | None:
         if self.halted or self._gate_stops("before_dispatch", result.turns):
             self.halted = True
             self.trace.write("not_dispatched", turn=result.turns, name=tool, args=args, auto=auto or None)
@@ -345,12 +417,88 @@ class CompactSession(PlannerSession):
                          surface=receipt.surface, revision=receipt.revision, error_code=receipt.error_code,
                          partial=receipt.partial, refs=len(receipt.refs), elapsed_ms=round(receipt.elapsed_ms, 1),
                          done=receipt.done, receipt=truncate(receipt.text, self.limits.result_chars), auto=auto or None)
-        if tool != "done":
+        if tool != "done" and observe:
             self.cstate.observe(receipt, tool)
         return receipt
 
+    async def _reveal_row(self, call: Call, result: SessionResult, started: float) -> bool:
+        """Before an inline rename of a Finder file row, scroll the row into view and use its fresh ref."""
+        action = call.arguments.get("action") if call.tool == "act" else None
+        target = call.target
+        if not (isinstance(action, dict) and action.get("op") == "type" and action.get("submit") and target is not None):
+            return True
+        name = call.message if call.macro == "reveal" else target.name
+        if call.macro != "reveal" and not (str(action.get("ref", "")).startswith("ax-finder") and FILE_EXT.search(name or "")):
+            return True
+
+        async def send(tool: str, args: dict[str, Any], why: str) -> Receipt | None:
+            result.auto_calls += 1
+            return await self._send(tool, args, result, started, auto=why, observe=False)
+
+        ref = await DocumentReader(send, self.documents).reveal(name)
+        if ref:
+            action["ref"] = ref
+        return bool(action.get("ref"))
+
+    def _name_taken(self, call: Call) -> str:
+        """The new name of a Finder file rename when another file in the folder already has it (else "")."""
+        action = call.arguments.get("action") if call.tool == "act" else None
+        if not (isinstance(action, dict) and action.get("op") == "type" and action.get("submit") and call.target is not None):
+            return ""
+        old = call.message if call.macro == "reveal" else call.target.name
+        new = str(action.get("text") or "").strip()
+        if not (old and new and FILE_EXT.search(old)) or new.casefold() == old.casefold():
+            return ""
+        if call.macro != "reveal" and not str(action.get("ref", "")).startswith("ax-finder"):
+            return ""
+        names = set(self.documents.listed) | set(self.documents.records)
+        names |= {el.name for el in self.cstate.elements.values() if el.name and FILE_EXT.search(el.name)}
+        return next((n for n in names if n.casefold() == new.casefold() and n.casefold() != old.casefold()), "")
+
+    async def _confirm_rename(self, call: Call, result: SessionResult, started: float) -> tuple[bool, str] | None:
+        """After an inline rename of a Finder file row, list the folder: the act's readback can name whatever row
+        took the ref after Finder re-sorted (the VM trace: value=<another file>), and the new name in the list must
+        not look like a second file with that name. Moves the document memory to the new name when confirmed."""
+        action = call.arguments.get("action") if call.tool == "act" else None
+        if not (isinstance(action, dict) and action.get("op") == "type" and action.get("submit") and call.target is not None
+                and str(action.get("ref", "")).startswith("ax-finder")):
+            return None
+        old = call.message if call.macro == "reveal" else call.target.name
+        new = str(action.get("text") or "").strip()
+        if not (old and new and FILE_EXT.search(old)) or new == old:
+            return None
+
+        async def send(tool: str, args: dict[str, Any], why: str) -> Receipt | None:
+            result.auto_calls += 1
+            return await self._send(tool, args, result, started, auto=why, observe=False)
+
+        reader = DocumentReader(send, self.documents)
+        listing = await reader.listing()
+        if listing is None or not listing.ok:
+            return None
+        if new in reader.rows and old not in reader.rows:
+            self.documents.rename(old, new)
+            self.documents.listed = [n for n in self.documents.listed if n != old]
+            return True, f"renamed {old} to {new}: the folder lists {new} (this document) and no longer lists {old}"
+        if old in reader.rows and new not in reader.rows:
+            return False, f"the folder still lists {old} and no {new}: the rename did not take"
+        return None
+
     async def _dispatch_compact(self, decision: Decision, call: Call, result: SessionResult, started: float, key: str) -> str:
         state = self.cstate
+        target_key = call.target.key if call.target else None
+        taken = self._name_taken(call)
+        if taken:
+            # Finder would answer with a "name is already taken" alert; never overwrite, and say so in the state
+            state.add_effect(Effect(state.step, decision.summary(), "failed",
+                                    f"name_taken: a file named {taken} already exists in this folder, so the rename was not sent; "
+                                    "do not overwrite it or pick another name: tell the user about the collision",
+                                    state.surface, state.revision, target_key, decision.action or "", "name_taken"))
+            return "error"
+        if not await self._reveal_row(call, result, started):
+            state.add_effect(Effect(state.step, decision.summary(), "failed", f"the row of {call.message} is not in the folder",
+                                    state.surface, state.revision, target_key, decision.action or "", "row_missing"))
+            return "error"
         before_surface, before_revision = state.surface, state.revision
         unresolved_before = len(state.unresolved())
         try:
@@ -395,6 +543,10 @@ class CompactSession(PlannerSession):
             if decision.action == "read_text":
                 n = state.add_text_facts(receipt.surface or state.surface, read_text_of(receipt))
                 changed, detail = True, f"{n} lines read into the facts"
+            else:
+                renamed = await self._confirm_rename(call, result, started) if changed else None
+                if renamed is not None:
+                    changed, detail = renamed
             state.add_effect(Effect(state.step, summary, "changed" if changed else "no change", detail, receipt.surface,
                                     receipt.revision, target_key, decision.action or ""))
             # This act's effect met the last explicit goal condition: say so, so the model verifies and finishes.
@@ -443,6 +595,11 @@ class CompactSession(PlannerSession):
         else:
             state.add_effect(Effect(state.step, summary, "observed", f"{receipt.surface} r{receipt.revision}",
                                     receipt.surface, receipt.revision))
+            if (call.tool == "open" and self.platform == "desktop" and (receipt.surface or "").startswith("ax-finder")
+                    and not state.listing_names and "snapshot" in self.client.tools):
+                # an open receipt does not list the folder's rows: observe them, so the documents count and op read
+                # become available (a session that starts in another app reaches Finder this way)
+                await self._auto_call("snapshot", {}, result, started, reason="list the folder after opening Finder")
             await self._answer_probe(result, started)
         return "ok"
 

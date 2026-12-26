@@ -31,6 +31,14 @@ from .platforms import split_platform
 
 
 def build_provider(cfg: RunConfig, base_url: str = "") -> Any:
+    if cfg.runtime.provider.startswith("scripted:evidence"):
+        from .providers.evidence import EvidenceProvider
+
+        return EvidenceProvider(cfg.runtime.provider.split(":")[2] if cfg.runtime.provider.count(":") > 1 else "correct")
+    if cfg.runtime.provider == "claude-cli":
+        from .providers.claude_cli import ClaudeCliProvider
+
+        return ClaudeCliProvider(cfg.model.repo or "claude-haiku-5-5", max_tokens=cfg.sampling.max_tokens)
     if cfg.runtime.provider.startswith("scripted"):
         from .providers.scripted import ScriptedProvider
 

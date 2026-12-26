@@ -120,6 +120,12 @@ def deploy(vm: VMConfig, sync_tiny_source: bool = True) -> None:
     run_vm(vm, ["mkdir", "-p", f"{REMOTE_BENCH_DIR}/invoice"], timeout=15)
     for path in sorted((REPO / "demo" / "invoice").glob("*.py")):
         put(vm, path, f"{REMOTE_BENCH_DIR}/invoice/{path.name}")
+    # Planner Mac dev sessions and their seeder/checker package (demo/planmac -> bench-macapps/planmac).
+    if (base / "planner_mac.json").exists():
+        put(vm, base / "planner_mac.json", f"{REMOTE_BENCH_DIR}/planner_mac.json")
+        run_vm(vm, ["mkdir", "-p", f"{REMOTE_BENCH_DIR}/planmac"], timeout=15)
+        for path in sorted((REPO / "demo" / "planmac").glob("*.py")):
+            put(vm, path, f"{REMOTE_BENCH_DIR}/planmac/{path.name}")
     if sync_tiny_source:
         proc = run_vm(vm, ["sh", "-c", f'cd "$HOME/{REMOTE_TG}" && tar -xf -'], input_bytes=source_tar_bytes(), timeout=60)
         if proc.returncode:

@@ -9,12 +9,14 @@ Everything is derived from the documented receipt envelope (``surface``, ``revis
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
 from .client import REF_PATTERN, SHORT_REF_PATTERN, Receipt
+from .documents import DocumentMemory, Selection, finder_rows, fit_report, fits, selection_from_goal
 
 # Compact action vocabulary -> server op. "append" and "type_submit" are type variants.
 TYPE_ACTIONS = ("type", "append", "type_submit")
@@ -121,6 +123,11 @@ class Element:
         return self.kind == "fact"
 
     def legal_actions(self, platform: str, server_ops: Iterable[str] = (), desktop_os: str = "") -> list[str]:
+        if (self.role == "document" and platform == "desktop" and desktop_os != "windows"
+                and (not server_ops or "type" in server_ops)):
+            # type_submit renames the document's Finder row (the planner brings the row into view); open opens the
+            # document in its app and leaves its window in front, for editing
+            return ["type_submit", "open"]
         return legal_actions(self.role, self.operations, platform, server_ops, fact=self.is_fact, desktop_os=desktop_os)
 
     def text(self) -> str:
@@ -177,7 +184,10 @@ def legal_actions(role: str, operations: Iterable[str], platform: str, server_op
 
 
 # Act failures that recur when the same (target, action) is resent in the same state.
-DETERMINISTIC_FAILURES = frozenset({"disabled", "unsupported", "not_actionable", "wrong_role"})
+# Words that make a request about documents even when the selection is empty ("how much in total on my receipts").
+DOCUMENT_WORDS = re.compile(r"\b(receipts?|invoices?|quotes?|contracts?|statements?|bills?|scans?|meeting notes|notes from)\b",
+                            re.I)
+DETERMINISTIC_FAILURES = frozenset({"disabled", "unsupported", "not_actionable", "wrong_role", "name_taken", "row_missing"})
 
 
 @dataclass
@@ -261,8 +271,13 @@ def wants_answer(goal: str) -> bool:
 class CompactState:
     """Element store + effects + constraints for one planner session."""
 
-    def __init__(self, goal: str, platform: str = "web", max_elements: int = 40, server_ops: Iterable[str] = ()) -> None:
+    def __init__(self, goal: str, platform: str = "web", max_elements: int = 40, server_ops: Iterable[str] = (),
+                 documents: DocumentMemory | None = None, selection: Selection | None = None) -> None:
         self.goal = goal
+        # Multi-document reading (desktop): what documents said, shared across the turns of a conversation.
+        self.documents = documents if documents is not None else DocumentMemory()
+        self.selection = selection if selection is not None else selection_from_goal(goal)
+        self.listing_names: list[str] = []  # file rows the latest folder receipt showed
         self.desktop_os = ""  # "macos" | "windows" on desktop; set by the session from the server
         self.windows: dict[str, str] = {}  # open window title -> surface id (Windows receipts list them)
         self.short_surfaces: dict[str, str] = {}
@@ -526,6 +541,13 @@ class CompactState:
             surf = data.get("surface") if isinstance(data.get("surface"), dict) else {}
             self.title = str(data.get("title") or surf.get("title") or self.title or "")
             self.url = str(data.get("url") or surf.get("url") or self.url or "")
+        if receipt.ok and (receipt.surface or "").startswith("ax-finder"):
+            rows, _, _ = finder_rows(receipt)
+            if rows:
+                self.listing_names = list(rows)
+                for name in rows:
+                    if name not in self.documents.listed:
+                        self.documents.listed.append(name)
         if isinstance(data.get("apps"), list):
             self.apps = [str(a.get("target") or a.get("app")) for a in data["apps"] if isinstance(a, dict)]
         if isinstance(data.get("windows"), list):
@@ -644,9 +666,20 @@ class CompactState:
     def no_change_on(self, key: tuple, action: str) -> bool:
         """True when the latest receipt for this (target, action) at the current revision reported no change, or a
         failure that repeating cannot fix (a disabled control, an operation the element does not support)."""
+        tries = 0
         for e in reversed(self.effects):
             if e.target_key == key and e.action == action:
                 same_state = e.surface == self.surface and e.revision == self.revision
+                if (same_state and action == "type_submit" and e.status == "failed" and e.code == "not_actionable"
+                        and self.platform == "desktop"):
+                    # Finder's inline rename sometimes does not open its edit field on the first gesture (the VM
+                    # trace: "the row edit gesture did not create an editable text session"); a second try works
+                    tries += 1
+                    if tries < 2:
+                        continue
+                    return True
+                if tries:
+                    return False
                 return same_state and (e.status == "no change" or (e.status == "failed" and e.code in DETERMINISTIC_FAILURES))
         return False
 
@@ -678,13 +711,79 @@ class CompactState:
 
     def ranked(self) -> list[Element]:
         goal_toks = self.goal_tokens()
-        pool = [el for el in self.elements.values() if not el.surface or el.surface == self.surface or el.is_fact]
+        pool = [el for el in self.elements.values() if (not el.surface or el.surface == self.surface or el.is_fact)
+                and el.key[0] != "doc"]
         pool.sort(key=lambda el: (-self.score(el, goal_toks), int(el.eid[1:])))
         return pool[: self.max_elements]
 
+    # ---------- documents ----------
+    def reads_documents(self) -> bool:
+        """Whether this request is about documents' contents (a find/rename by what they say, a question about
+        receipts or quotes, or earlier turns read some): only then are op read and its prompt line offered, so
+        other desktop tasks see the same prompt and ops as before the reader existed. macOS only (Finder, Preview,
+        TextEdit): Windows sessions keep their own paths."""
+        if self.platform != "desktop" or self.desktop_os == "windows":
+            return False
+        return bool(self.selection.terms or self.selection.month or self.selection.order or self.documents.records
+                    or DOCUMENT_WORDS.search(self.goal))
+
+    def read_unavailable(self) -> str:
+        """Why op read cannot run now ("" when it can)."""
+        if self.platform != "desktop":
+            return "read works on desktop folder listings only."
+        if not self.reads_documents():
+            return "read is for requests about what documents say; this request is not one."
+        if not self.documents.readable():
+            return "no readable documents (pdf, txt, rtf) are listed here; open the folder in Finder first."
+        if not self.documents.unread():
+            return "every listed document has been read: its facts are under Documents read. Finish, ask or act."
+        return ""
+
+    def sync_documents(self) -> list[Element]:
+        """One fact element per document read (key ("doc", name)), so it can be cited as evidence."""
+        out = []
+        for rec in self.documents.records.values():
+            key = ("doc", rec.name)
+            el = self._element(key, "")
+            el.kind = "fact"
+            el.role = "document"
+            el.name = rec.summary()
+            el.seen_step = max(el.seen_step, el.first_step or 1)
+            if el.first_step == 0:
+                el.first_step = max(1, self.step)
+            out.append(el)
+        live = {("doc", r.name) for r in self.documents.records.values()}
+        for key in [k for k in self.elements if k[0] == "doc" and k not in live]:
+            self._drop(key)
+        return out
+
+    def document_lines(self, docs: list[Element]) -> list[str]:
+        if not docs:
+            if self.platform == "desktop" and not self.read_unavailable() and (self.selection.terms or self.selection.month):
+                n = len(self.documents.unread())
+                return [f"{n} listed documents are not read yet; file names do not show what they contain. "
+                        "op read opens each one and reports its text here."]
+            return []
+        pairs = [(el, self.documents.records[el.key[1]]) for el in docs if el.key[1] in self.documents.records]
+        pairs.sort(key=lambda p: p[1].date or dt.date.min, reverse=True)
+        ids = {rec.name: el.eid for el, rec in pairs}
+        lines = ["Documents read (newest first; cite their ids as evidence):"]
+        many = len(pairs) > 12  # past a dozen, documents that do not fit the request get one short line
+        for el, rec in pairs:
+            if many and rec.status == "read" and not fits(rec, self.selection):
+                when = f", {rec.date:%-d %b %Y}" if rec.date else ""
+                lines.append(f"{el.eid} {rec.name}: {rec.title[:40]}{when}")
+            else:
+                lines.append(f"{el.eid} {el.name}")
+        lines += ["Evidence: " + line for line in fit_report(self.documents, self.selection, ids)]
+        lines.append("To rename a document, act on its id here with type_submit and the new name; to edit one, act on "
+                     "its id with open (its window comes to the front).")
+        return lines
+
     def render(self) -> str:
-        self.visible = self.ranked()
-        lines = []
+        docs = self.sync_documents()
+        self.visible = self.ranked() + docs
+        lines = self.document_lines(docs)
         head = f"Now: surface {self.surface or '(none)'}"
         if self.revision is not None:
             head += f" r{self.revision}"
@@ -777,7 +876,10 @@ class CompactState:
         if glob:
             parts.append(f"act(target=null, action={'|'.join(glob)}, text=<chord, menu path, direction or text to type>)")
         parts += ["query(query={find:<text>} or {collection:<handle>, scope:visible|traverse, sort?, limit?})",
-                  "inspect(text=<app name> to open an app, or null to re-observe)", "ask(text=<question for the user>)",
+                  "inspect(text=<app name> to open an app, or null to re-observe)"]
+        if not self.read_unavailable():
+            parts.append("read(text=null) reads every listed document")
+        parts += ["ask(text=<question for the user>)",
                   "finish(answer=<value or null>, evidence=[<ids>])", "stop(reason)"]
         return " | ".join(parts)
 

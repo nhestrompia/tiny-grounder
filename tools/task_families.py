@@ -320,6 +320,14 @@ def planner_web_specs() -> Iterator[TaskSpec]:
         yield TaskSpec("web", task_id, goal, scope, "tools/planner_web_tasks.py")
 
 
+def load_session_json(path: Path, rel: str, platform: str) -> Iterator[TaskSpec]:
+    """Multi-turn sessions (demo/macapps/planner_mac.json): one spec per session, its utterances as the goal."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for item in data.get("sessions", []):
+        goal = " / ".join(str(t.get("say", "")) for t in item.get("turns", []))
+        yield TaskSpec(platform, str(item["id"]), goal, str(item.get("app", "")), rel)
+
+
 def load_specs(roots: Iterable[Path] = ()) -> tuple[list[TaskSpec], list[str]]:
     """Every task spec known to the repo (plus WAA and WebArena data found in other roots). Returns the specs and
     the list of spec sources that were read."""
@@ -342,6 +350,7 @@ def load_specs(roots: Iterable[Path] = ()) -> tuple[list[TaskSpec], list[str]]:
     add("demo/macapps/tasks.json", load_app_json, "demo/macapps/tasks.json", "mac")
     add("demo/macapps/macosworld.json", load_app_json, "demo/macapps/macosworld.json", "mac", "macosworld")
     add("demo/macapps/invoice_demo.json", load_app_json, "demo/macapps/invoice_demo.json", "mac", "invoice-demo")
+    add("demo/macapps/planner_mac.json", load_session_json, "demo/macapps/planner_mac.json", "mac")
     for rel in sorted(str(p.relative_to(REPO)) for p in (REPO / "demo/winapps").glob("*.json")):
         add(rel, load_app_json, rel, "windows")
     add(WAA_SPEC, load_app_json, WAA_SPEC, "windows", "waa")
