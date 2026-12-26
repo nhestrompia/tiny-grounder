@@ -356,3 +356,16 @@ def test_finishing_after_an_uncommitted_macos_field_is_rejected_once():
         validate(done, st)
     assert err.value.code == "uncommitted"
     validate(done, st)  # said once; a field that commits itself may then finish
+
+
+def test_the_open_document_file_is_named_and_a_false_edited_flag_claims_no_save():
+    snap = json.dumps({"surface": "ax-textedit", "revision": 3, "kind": "snapshot", "data": {"surface": {
+        "id": "ax-textedit", "title": "note.rtf", "document": "file:///Users/u/bench%20scratch/note.rtf"},
+        "other_controls": [{"ref": "ax-textedit:r3:ax0", "role": "textbox", "label": "hello", "operations": ["type"]}]}})
+    st = CompactState("Task: type hello and save it as note.rtf.", "desktop")
+    st.desktop_os = "macos"
+    st.observe(parse_receipt("snapshot", snap), "snapshot")
+    assert "document file /Users/u/bench scratch/note.rtf" in st.render()
+    typed = parse_receipt("act", json.dumps({"surface": "ax-textedit", "revision": 4, "kind": "act", "data": {
+        "changed": ["page content changed"], "document_edited": False}}))
+    assert "saved" not in act_outcome(typed, 3, ("type",))[1]

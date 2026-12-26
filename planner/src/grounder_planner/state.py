@@ -12,6 +12,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
+from urllib.parse import unquote
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
@@ -337,6 +338,7 @@ class CompactState:
         self.images = False  # the model sees screenshots (the provider takes images)
         self.omitted: dict[str, int] = {}  # what the latest snapshot left out, by section
         self.acted_ok = False  # an act in this session took effect (finish may then report completed)
+        self.document_path = ""  # the file the front document window has open (AX receipts name it)
         self.uncommitted = ""  # macOS: the id of a field the last act typed into without committing it
         self.commit_warned = False
         self.coordinates = False  # a full-window screenshot or OCR read gave click_at coordinates on this surface
@@ -595,6 +597,11 @@ class CompactState:
             surf = data.get("surface") if isinstance(data.get("surface"), dict) else {}
             self.title = str(data.get("title") or surf.get("title") or self.title or "")
             self.url = str(data.get("url") or surf.get("url") or self.url or "")
+            doc = surf.get("document") or data.get("document")
+            if isinstance(doc, str) and doc.startswith("file://"):
+                self.document_path = unquote(doc[len("file://"):])  # the open document's file: where it is saved
+            elif new_surface:
+                self.document_path = ""
         if receipt.ok and (receipt.surface or "").startswith("ax-finder"):
             rows, _, _ = finder_rows(receipt)
             if rows:
@@ -866,6 +873,8 @@ class CompactState:
             head += f', title "{short(self.title, 60)}"'
         if self.url and self.platform == "web":
             head += f", url {short(self.url, 90)}"
+        if self.document_path and self.platform == "desktop":
+            head += f", document file {short(self.document_path, 110)}"
         lines.append(head)
         if self.corrections:
             lines.append("User corrections (override the goal): " + " | ".join(self.corrections))

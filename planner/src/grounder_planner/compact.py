@@ -178,7 +178,9 @@ def act_outcome(receipt: Receipt, before_revision: int | None, ops: tuple[str, .
     if data.get("url") and any("url changed" in c for c in real):
         bits.append(f"url {short(data['url'], 70)}")
     if isinstance(data.get("document_edited"), bool) and receipt.tool == "act":
-        bits.append("document has unsaved edits" if data["document_edited"] else "document saved (no unsaved edits)")
+        # only the edited flag is reliable: right after typing, AX can still report false, so false claims no save
+        if data["document_edited"]:
+            bits.append("document has unsaved edits")
     no_progress = data.get("no_progress") if isinstance(data.get("no_progress"), dict) else None
     detail = " | ".join(dict.fromkeys(b for b in bits if b))
     if no_progress:
