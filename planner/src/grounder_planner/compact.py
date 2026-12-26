@@ -952,23 +952,56 @@ class CompactSession(PlannerSession):
                 return
             if "snapshot" in self.client.tools:
                 await auto("snapshot", {"budget": 1500}, f"list {folder}")
-        paste = await auto("act", {"action": {"op": "key", "chord": "CTRL+V"}}, f"paste {name}")
-        if paste is None or not paste.ok:
-            state.add_effect(Effect(state.step, summary, "failed", f"paste into {dest_folders[-1]} failed", state.surface,
-                                    state.revision, target_key, decision.action or "", paste.error_code if paste else ""))
+        dest = "\\".join(dest_folders)
+
+        def paste_button() -> str:
+            for el in state.ranked() + list(state.elements.values()):
+                if el.surface == state.surface and not el.is_fact and el.ref and norm(el.name) == "paste" \
+                        and norm(el.role) == "button" and not el.flags.get("disabled"):
+                    return el.ref
+            return ""
+
+        async def listed_here() -> bool | None:
+            """Whether the folder now shown lists the item (read from its Items View rows); None if unreadable."""
+            handle = next((h for h, c in state.collections.items() if c.get("surface") == state.surface
+                           and "items view" in norm(str(c.get("name") or ""))), None)
+            if handle is None or "read_rows" not in self.client.tools:
+                return None
+            rows = await auto("read_rows", {"collection": handle}, f"check {dest_folders[-1]} lists {name}")
+            if rows is None or not rows.ok:
+                return None
+            return any(norm(name) in norm(json.dumps(r, ensure_ascii=False)) for r in (rows.data or {}).get("rows") or [])
+
+        if "snapshot" in self.client.tools:
+            await auto("snapshot", {"budget": 1500}, f"list {dest_folders[-1]}")
+        # the command bar's Paste works whatever has focus; CTRL+V after typing a path can land in the address bar
+        tries = [{"op": "click", "ref": ref} for ref in [paste_button()] if ref] + [{"op": "key", "chord": "CTRL+V"}]
+        listed: bool | None = None
+        for step in tries:
+            paste = await auto("act", {"action": step}, f"paste {name}")
+            if paste is None or not paste.ok:
+                continue
+            listed = await listed_here()
+            if listed is not False:
+                break
+        if not listed:
+            why = "the paste did not run" if listed is None and (paste is None or not paste.ok) else \
+                (f"{dest_folders[-1]} does not list {name} after pasting" if listed is False else "the paste was not verified")
+            if listed is None and paste is not None and paste.ok:
+                state.acted_ok = True
+                state.add_effect(Effect(state.step, summary, "sent", f"pasted {name} into {dest} ({why}): check the "
+                                        "folder's rows before finishing", state.surface, state.revision, target_key,
+                                        decision.action or ""))
+                return
+            state.add_effect(Effect(state.step, summary, "failed", f"{why}; {name} is on the clipboard: click the "
+                                    "folder view or its Paste button, then check its rows", state.surface,
+                                    state.revision, target_key, decision.action or "", "not_applied"))
             self._unproductive(summary)
             return
-        listed = False
-        if "snapshot" in self.client.tools:
-            await auto("snapshot", {"budget": 1500}, f"check {dest_folders[-1]}")
-            listed = any(norm(el.name) == norm(name) and el.surface == state.surface and not el.is_fact
-                         for el in state.elements.values())
         state.acted_ok = True
         verb = "moved" if move else "copied"
-        dest = "\\".join(dest_folders)
-        state.add_effect(Effect(state.step, summary, "changed",
-                                f"{verb} {name} into {dest}" + (f"; {dest_folders[-1]} now lists {name}" if listed else ""),
-                                state.surface, state.revision, target_key, decision.action or ""))
+        state.add_effect(Effect(state.step, summary, "changed", f"{verb} {name} into {dest}; {dest_folders[-1]} now "
+                                f"lists {name}", state.surface, state.revision, target_key, decision.action or ""))
 
     async def _answer_probe(self, result: SessionResult, started: float) -> None:
         """Snapshots omit static page text. When the goal asks for a value and the view changed, look for the
