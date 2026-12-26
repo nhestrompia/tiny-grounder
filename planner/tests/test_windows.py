@@ -240,8 +240,9 @@ def test_read_text_lines_become_citable_facts():
 
 
 def test_windows_prompt_describes_its_composite_ops_only_on_windows():
-    assert "action rename" in compact_system_prompt("desktop", "", "windows")
-    assert "action rename" not in compact_system_prompt("desktop", "")
+    win, mac = compact_system_prompt("desktop", "", "windows"), compact_system_prompt("desktop", "")
+    assert "Windows conventions" in win and "new_folder" in win and "copy_to" in win
+    assert "new_folder" not in mac and "macOS conventions" in mac and "CMD+SHIFT+G" in mac
 
 
 def test_rename_to_the_current_name_is_rejected_and_app_names_in_titles_resolve():

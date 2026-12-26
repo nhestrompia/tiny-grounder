@@ -320,17 +320,17 @@ def test_a_failed_finder_rename_may_be_tried_once_more():
     state.observe(fake.finder(), "snapshot")
     state.render()
     row = next(el for el in state.ranked() if el.name == "invoice_CRH-266950.pdf")
-    fail = lambda: Effect(1, "act type_submit", "failed", "not_actionable", "ax-finder", state.revision, row.key,
-                          "type_submit", "not_actionable")
+    fail = lambda: Effect(1, "act rename", "failed", "not_actionable", "ax-finder", state.revision, row.key,
+                          "rename", "not_actionable")
     state.add_effect(fail())
-    validate(Decision("act", row.eid, "type_submit", "x.pdf"), state)  # the gesture is flaky: one more try
+    validate(Decision("act", row.eid, "rename", "x.pdf"), state)  # the gesture is flaky: one more try
     state.add_effect(fail())
     with pytest.raises(DecisionError) as err:
-        validate(Decision("act", row.eid, "type_submit", "x.pdf"), state)
+        validate(Decision("act", row.eid, "rename", "x.pdf"), state)
     assert err.value.code == "repeat_no_change"
 
 
-def test_type_submit_on_a_document_id_renames_its_row_keeping_the_extension():
+def test_rename_on_a_document_id_renames_its_row_keeping_the_extension():
     fake = FakeDocs()
     memory = DocumentMemory()
     run(reader_for(fake, memory).read())
@@ -338,11 +338,11 @@ def test_type_submit_on_a_document_id_renames_its_row_keeping_the_extension():
     state.observe(fake.finder(), "snapshot")
     state.render()
     doc = next(el for el in state.visible if el.role == "document" and el.key[1] == "invoice_CRH-266950.pdf")
-    assert doc.legal_actions("desktop", ("type", "click")) == ["type_submit", "open"]
-    call = translate(Decision("act", doc.eid, "type_submit", "November hosting expenses"), state)
+    assert doc.legal_actions("desktop", ("type", "click")) == ["rename", "open"]
+    call = translate(Decision("act", doc.eid, "rename", "November hosting expenses"), state)
     assert call.macro == "reveal" and call.message == "invoice_CRH-266950.pdf"
     assert call.arguments["action"]["text"] == "November hosting expenses.pdf"
-    assert "act on its id here with type_submit" in state.render()
+    assert "act on its id here with rename" in state.render()
 
 
 class RenameOntoExisting:
@@ -362,7 +362,7 @@ class RenameOntoExisting:
         if "not read yet" in state:
             return decision("read", text=None)
         eid = next(line.split()[0] for line in state.splitlines() if " invoice_CRH-266950.pdf: " in line)
-        return decision("act", target=eid, action="type_submit", text="November hosting expenses")
+        return decision("act", target=eid, action="rename", text="November hosting expenses")
 
 
 def test_the_planner_never_sends_a_rename_onto_an_existing_name():

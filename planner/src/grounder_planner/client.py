@@ -12,7 +12,7 @@ import os
 import re
 import time
 from contextlib import AsyncExitStack
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterator
 
 from mcp import ClientSession, StdioServerParameters
@@ -77,6 +77,7 @@ class Receipt:
     step_errors: tuple[dict[str, Any], ...] = ()
     elapsed_ms: float = 0.0
     payload: Any = field(default=None, repr=False)
+    images: tuple[tuple[str, str], ...] = field(default=(), repr=False)  # (mime type, base64) image blocks
 
     @property
     def stale_ref(self) -> bool:
@@ -172,6 +173,15 @@ def parse_receipt(tool: str, text: str, is_error: bool = False, elapsed_ms: floa
     )
 
 
+def content_images(result: Any) -> tuple[tuple[str, str], ...]:
+    """The image blocks of a tool result (a screenshot), for a provider that shows images to the model."""
+    out = []
+    for block in getattr(result, "content", None) or []:
+        if getattr(block, "type", "") == "image" and getattr(block, "data", ""):
+            out.append((str(getattr(block, "mimeType", "") or "image/png"), str(block.data)))
+    return tuple(out)
+
+
 def content_text(result: Any) -> str:
     texts, images = [], 0
     for block in getattr(result, "content", None) or []:
@@ -260,7 +270,9 @@ class GrounderClient:
         except Exception as exc:
             raise ServerError("transport", f"{type(exc).__name__}: {exc}") from exc
         elapsed = (time.perf_counter() - started) * 1000
-        return parse_receipt(name, content_text(result), bool(getattr(result, "isError", False)), elapsed)
+        receipt = parse_receipt(name, content_text(result), bool(getattr(result, "isError", False)), elapsed)
+        images = content_images(result)
+        return replace(receipt, images=images) if images else receipt
 
     def openai_tools(self) -> list[dict[str, Any]]:
         return [tool.openai() for tool in self.tools.values()]

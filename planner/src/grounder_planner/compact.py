@@ -21,26 +21,56 @@ from .providers.base import Provider, ProviderError
 from .session import Limits, PlannerSession, SessionResult, Trace, done_answer, truncate
 from .decisions import FILE_EXT
 from .documents import DocumentMemory, DocumentReader, Selection
-from .state import NO_CHANGE_PHRASES, WINDOWS_EDITOR_ROLES, CompactState, Effect, fmt_value, norm, short
+from .state import (NO_CHANGE_PHRASES, READ_ACTIONS, WINDOWS_EDITOR_ROLES, WINDOWS_ITEM_ROLES, CompactState, Effect,
+                    fmt_value, norm, short)
 
-COMPACT_PROMPT = """You control a {surface} for the user. Each turn you get the goal and the current state, and you reply with ONE JSON decision:
-{{"op": "act"|"query"|"inspect"|"ask"|"finish"|"stop", "target": "e<N>"|null, "action": <legal action>|null, "text": str|null, "query": {{...}}|null, "answer": value|null, "evidence": ["e<N>"]|null, "reason": "<at most 20 words>"}}
+COMPACT_PROMPT = """You control a {surface} for the user. Each turn you get the goal and the current state, and you reply with ONE JSON decision object.
 
 Ops:
-- act: do one action on one element. target is an element id from the state; action must be one of that element's [legal actions]. type replaces a field's text, append adds to it, type_submit replaces and presses Return. set_checked uses text "true" or "false". select_option uses text = the option. Without a target: key (text = chord like CMD+S or ENTER), menu (text = "File > Save"), back, scroll.
-- query: read data. {{"find": "<text>"}} searches controls, rows and page text; {{"collection": "<handle>", "scope": "visible"|"traverse"}} reads rows ("traverse" reads every page; optional "sort": "-price" and "limit": N rank them).
-- inspect: text = an app name opens that app; null re-observes the current window.
+- act: {{"op": "act", "steps": [{{"target": "e<N>"|null, "action": "<action>", "text": str|null}}, ...], "reason": "..."}}. 1-16 dependent steps on one window, sent as one batch that stops at the first failure. A step's target is an element id from the state and its action one of that element's [legal actions]; steps with target null use the actions listed under "Legal ops". Batch steps whose targets you can already see (fill a field, then press its button; select an item, then a shortcut). The last step may be a read ({read_steps}) so the result comes back in the same turn.
+  Typing never deletes by accident: type inserts text at the caret (target null types into the focused field), replace overwrites the field's whole text, append adds at the end, replace_submit and type_submit also press Return, and type with text "" clears a field. replace_text rewrites part of an editor: find = the exact old text, text = the new text. rename (text = the complete new name) renames a list item or file in place.
+  key: text = a chord (CMD+S, ENTER); amount = how many times. menu: text = the exact path ("File > Export…"). context_menu: text = the item to pick ("Duplicate", "Open With > TextEdit"), or null to only open the menu. set_checked: text "true" or "false". select_option: text = the option.{click_at_line}
+- query: read data. {{"find": "<text>", "limit": N}} searches controls, rows and page text (8 results by default; when that many come back, more may exist). {{"collection": "<handle>", "scope": "visible"|"traverse", "where": "Status = Open", "measure": "count" or "sum <column>", "sort": "-price", "limit": N}} reads rows ("traverse" reads every page). To count or total rows use measure; never count rows yourself.
+- inspect: text = an app name or window title opens it; "more" re-observes with a larger budget; target = an id shows just that part; null re-observes the current window.
 {read_line}- ask: the request is ambiguous (two or more plausible matches) or needs the user's decision; text is your question.
-- finish: the goal is met. Put the requested value in answer (exactly as shown in a fact or element), or null for an action goal. evidence lists the ids that prove it.
-- stop: the goal cannot be done; text says why.
+- finish: tag = answered (answer = the requested value, exactly as shown in a fact or element), completed (an action goal is done; answer null), not_found (the thing the goal names does not exist; answer = what is missing), or blocked (the goal cannot or must not be done as asked; answer = why). evidence lists the ids that prove it.
+- stop: the planner cannot continue; text says why.
 
-Rules: use only ids and actions shown in the latest state. Get every fact from the state, never from memory. "Recent effects" shows what your last actions did; never repeat an action that produced no change. When the state says "goal condition may be met", check it and finish. Do not finish before the goal is met.{instructions}"""
+Rules: use only ids and actions shown in the latest state. Get every fact from the state, never from memory. "Recent effects" shows what your last acts did: "changed" lists what moved; "sent" means the app took the input but its accessibility tree shows no difference (menu, shortcut and canvas effects often do not show): trust it and go on, and do not send it again, since a second flip or toggle undoes the first. Never repeat an act that failed or changed nothing: choose another control or path. When the goal is met, finish at once (tag completed for an action goal). Do not finish before the goal is met.{conventions}{instructions}"""
 SURFACES = {"web": "web browser", "desktop": "macOS desktop"}
-WINDOWS_OPS = ("- Windows: rename a file or list item with action rename (text = the complete new name); copy_to or move_to "
-               "on a file (text = a subfolder shown in the current folder) copies or moves it there; read_text on an editor "
-               "puts its full text into the facts (an open editor's text is read for you once); act(target=null, "
-               "action=new_folder, text=name) creates a folder in File Explorer. Save with key CTRL+S. To work in another "
-               "open window, inspect its title.")
+CLICK_AT_LINE = (" click_at: target null, text = \"x,y\" from a screenshot or an ocr line of this window (take one first; "
+                 "click_at only clicks).")
+# The conventions tiny-grounder's server instructions state for each desktop OS (the bench proxy replaces those
+# instructions with a short note, so the planner carries them itself), in the decision vocabulary.
+MACOS_CONVENTIONS = (
+    "macOS conventions: Receipts are current and readback values are authoritative: never re-observe or screenshot just "
+    "to confirm what an act returned. Typing focuses its target: do not click a field first; replace already selects the "
+    "old text. After Add/New or in a focused transient editor, type with target null. Rename or edit an item inline with "
+    "rename on the item (it types the name and presses Return); never click it and press Enter first. Preserve exact text "
+    "and punctuation; if the readback value already matches, stop. Commit single-line fields with Return; never use "
+    "Return to leave a multi-line note: use its commit or details control or the owning row. Never click blank space to "
+    "leave an editor. Commit editors and dialogs before finishing. Title fields edit existing items: use Add/New or menus "
+    "to create one. Use exact menu paths when no control fits. Shortcuts use CMD; use key amount for repeats. inspect "
+    "opens only an application or a listed window, never a URL, file path or document. For row properties use "
+    "context_menu on the row, then select_option on the submenu. In file panels follow the server's suggestion: normally "
+    "key CMD+SHIFT+G, then type_submit (target null) with the complete path. CMD+S saves the backing document. Format > "
+    "Make Plain Text renames the file to .txt; restore a required .rtf name afterwards. Copy and paste across apps with "
+    "CMD+C / CMD+V; never retype copied content. Screenshots are for visual layout or errors only.")
+WINDOWS_CONVENTIONS = (
+    "Windows conventions: Shortcuts use CTRL/ALT, not CMD; save with CTRL+S. Act results are the verified outcome: re-read "
+    "only when one says not applied or unverified. type with target null types into whatever has focus (grids, canvases, "
+    "cell editors); one type enters the whole text, never per-character keys. ocr reads the visible text as lines with "
+    "click_at centers, cheaper than screenshot guessing. read_text on an editor puts its full text into the facts (an "
+    "open editor's text is read for you once); a saved text file keeps its final newline. replace_text rewrites exact "
+    "text, line breaks included. rename renames a file or list item in one step (text = the complete new name). copy_to "
+    "or move_to on a file (text = a folder shown here, or a nested path like reports\\2025) copies or moves it there. "
+    "new_folder (target null, text = name) creates and names a folder in File Explorer. In save and open dialogs type the "
+    "full path straight into the file name field and submit; never walk folder trees level by level. select_option on a "
+    "combobox picks and commits the option in one step. Menus in one step: context_menu text = \"New > Key\", menu text = "
+    "\"Edit > New > Key\"; batch a type (target null) after it to name the new item. wait (text = seconds, or a label "
+    "to wait for) pauses after the step before it. Copy and paste across apps with CTRL+C / CTRL+V; never retype copied "
+    "content. To work in another open window, inspect its title. For counts and totals use query measure, never full "
+    "row reads.")
 
 
 def is_document_editor(el: Any, title: str) -> bool:
@@ -64,15 +94,20 @@ def read_text_of(receipt: Any) -> str:
 MAX_CONSECUTIVE_REJECTS = 4
 
 
-def compact_system_prompt(platform: str, instructions: str = "", desktop_os: str = "", documents: bool = True) -> str:
+def compact_system_prompt(platform: str, instructions: str = "", desktop_os: str = "", documents: bool = True,
+                          read_steps: tuple[str, ...] = ("snapshot", "find", "ocr"), click_at: bool = False) -> str:
     extra = f"\n\nTool notes from the server (the planner turns your decisions into these tools):\n{instructions.strip()}" \
         if instructions.strip() else ""
     surface = surface_label(platform, desktop_os) if platform in ("web", "desktop") else SURFACES.get(platform, platform)
     # the multi-document reader is macOS-only (Finder, Preview, TextEdit) and only for requests about documents
     read_line = READ_LINE if platform == "desktop" and desktop_os != "windows" and documents else ""
-    text = COMPACT_PROMPT.format(surface=surface, instructions=extra, read_line=read_line)
-    if platform == "desktop" and desktop_os == "windows":
-        text = text.replace("\n\nRules:", "\n" + WINDOWS_OPS + "\n\nRules:", 1)
+    conventions = ""
+    if platform == "desktop":
+        conventions = "\n\n" + (WINDOWS_CONVENTIONS if desktop_os == "windows" else MACOS_CONVENTIONS)
+    reads = [r for r in read_steps if platform == "desktop" or r in ("snapshot", "find", "screenshot")]
+    text = COMPACT_PROMPT.format(surface=surface, instructions=extra, read_line=read_line, conventions=conventions,
+                                 read_steps=", ".join(reads) or "snapshot, find",
+                                 click_at_line=CLICK_AT_LINE if click_at and platform == "desktop" else "")
     return localize_chords(text, desktop_os)
 
 
@@ -80,33 +115,94 @@ READ_LINE = ("- read: open every document listed in the Finder window, one by on
              "\"Documents read\" (text = null). Use it when file names do not show which document fits.\n")
 
 
-def act_changed(receipt: Receipt, before_revision: int | None) -> tuple[bool, str]:
+QUIET_OPS = {"key", "menu", "click_at", "context_menu", "drag", "scroll", "wait"}  # effects AX often cannot see
+CHANGE_WORDS = {"element_added": "added", "element_removed": "removed", "element_changed": "changed",
+                "value_changed": "value", "page_title_changed": "title"}
+
+
+def _change_labels(changes: list[Any], cap: int = 4) -> list[str]:
+    out = []
+    for c in changes:
+        if not isinstance(c, dict):
+            continue
+        kind = CHANGE_WORDS.get(str(c.get("type") or ""), str(c.get("type") or "").replace("_", " "))
+        label = str(c.get("label") or c.get("after") or "").strip()
+        bits = [b for b in (kind, str(c.get("role") or ""), f'"{short(label, 40)}"' if label else "") if b]
+        delta = c.get("changes") if isinstance(c.get("changes"), dict) else {}
+        for key, d in list(delta.items())[:2]:
+            if isinstance(d, dict) and "after" in d:
+                bits.append(f"{key}={fmt_value(d['after'])[:30]}")
+        if bits:
+            out.append(" ".join(bits))
+    if len([c for c in changes if isinstance(c, dict)]) > cap:
+        return out[:cap] + [f"+{len(changes) - cap} more"]
+    return out
+
+
+def act_outcome(receipt: Receipt, before_revision: int | None, ops: tuple[str, ...] = ()) -> tuple[str, str]:
+    """(status, detail) of a successful act receipt: "changed" when the receipt shows a difference, "sent" when the
+    app took a menu, shortcut or coordinate input that the accessibility tree cannot show, "no change" otherwise.
+    The detail passes the receipt's own signals through: the verified result line, the state_changes labels (not
+    just "page content changed"), readbacks, the document's edited flag and a no_progress warning."""
     data = receipt.data if isinstance(receipt.data, dict) else {}
     changed = [str(c) for c in data.get("changed") or []] if isinstance(data.get("changed"), list) else []
     real = [c for c in changed if not any(p in c for p in NO_CHANGE_PHRASES)]
-    bits = []
-    for rb in receipt.readback[:3]:
+    state_changes = [c for c in data.get("state_changes") or [] if isinstance(c, dict)] \
+        if isinstance(data.get("state_changes"), list) else []
+    labels = _change_labels(state_changes)
+    bits: list[str] = []
+    result_line = str(data.get("result_line") or "")
+    if result_line:
+        bits.append(short(result_line, 120))
+    generic = [c for c in real if c in ("page content changed",)]
+    specific = [c for c in real if c not in generic]
+    if specific:
+        bits.append("; ".join(specific)[:100])
+    if labels:
+        bits.append("; ".join(labels)[:200])
+    elif generic:
+        bits.append(generic[0])
+    for rb in receipt.readback[:2]:
         bits.append(", ".join(f"{k}={fmt_value(v)[:40]}" for k, v in rb.items()))
-    if real:
-        bits.insert(0, "; ".join(real)[:80])
+    for step in data.get("steps") or []:
+        fr = step.get("focus_readback") if isinstance(step, dict) else None
+        if isinstance(fr, dict) and fr.get("name"):
+            bits.append(f'focus {fr.get("role", "")} "{short(fr.get("name"), 40)}"')
+    post = data.get("post_state") if isinstance(data.get("post_state"), dict) else {}
+    if post.get("title"):
+        bits.append(f'window "{short(post["title"], 50)}"')
     if data.get("url") and any("url changed" in c for c in real):
         bits.append(f"url {short(data['url'], 70)}")
+    if isinstance(data.get("document_edited"), bool) and receipt.tool == "act":
+        bits.append("document has unsaved edits" if data["document_edited"] else "document saved (no unsaved edits)")
+    no_progress = data.get("no_progress") if isinstance(data.get("no_progress"), dict) else None
+    detail = " | ".join(dict.fromkeys(b for b in bits if b))
+    if no_progress:
+        warn = short(no_progress.get("warning") or "this exact action already ran without any change", 160)
+        return "no change", (f"{detail} | " if detail else "") + f"no_progress: {warn}"
     revision_moved = receipt.revision is not None and before_revision is not None and receipt.revision != before_revision
-    # Windows UIA receipts list the changes as state_changes lines and say "record_diff": {"changed": false}
-    # when nothing moved; macOS receipts use the "changed" list above.
-    uia_changes = [c for c in data.get("state_changes") or [] if isinstance(c, dict)] \
-        if isinstance(data.get("state_changes"), list) else []
-    if uia_changes:
-        real = real or [short(f'{c.get("role", "")} "{c.get("label", "")}" {c.get("type", "")}'.replace(' ""', ""), 50)
-                        for c in uia_changes[:2]]
-        bits.insert(0, "; ".join(real)[:80])
     diff = data.get("record_diff") if isinstance(data.get("record_diff"), dict) else {}
-    if not uia_changes and diff.get("changed") is False and not revision_moved:
-        return False, " | ".join(b for b in bits if b)[:200]
-    is_changed = bool(real) or (revision_moved and not changed)
-    if not is_changed and receipt.readback and not changed:
-        is_changed = True
-    return is_changed, " | ".join(b for b in bits if b)[:200]
+    if state_changes or specific or (generic and not labels and revision_moved) or (generic and labels):
+        status = "changed"
+    elif diff.get("changed") is False and not revision_moved:
+        status = "no change"
+    elif revision_moved and not changed:
+        status = "changed"
+    elif receipt.readback and not changed:
+        status = "changed"
+    elif generic:
+        status = "changed"
+    else:
+        status = "no change"
+    if status == "no change" and ops and any(op in QUIET_OPS for op in ops):
+        status = "sent"
+        detail = (detail + " | " if detail else "") + "the app took it; no change shows in the accessibility tree"
+    return status, detail[:320]
+
+
+def act_changed(receipt: Receipt, before_revision: int | None) -> tuple[bool, str]:
+    status, detail = act_outcome(receipt, before_revision)
+    return status == "changed", detail
 
 
 class CompactSession(PlannerSession):
@@ -131,6 +227,8 @@ class CompactSession(PlannerSession):
         self.documents = documents if documents is not None else DocumentMemory()
         self.selection = selection
         self._editors_read: set[tuple[str, str]] = set()
+        self.unproductive: dict[str, int] = {}  # decision summary -> times it failed or changed nothing
+        self.pending_images: list[tuple[str, str]] = []  # (mime type, base64) of the screenshot to show next turn
 
     def correct(self, text: str) -> None:
         """Queue a user correction; it is applied before the next decision."""
@@ -152,8 +250,11 @@ class CompactSession(PlannerSession):
         instructions = self.client.instructions if self.include_instructions else ""
         desktop_os = self.resolve_desktop_os()
         state.desktop_os = desktop_os
+        state.read_tools = {t for t in READ_ACTIONS if t in self.client.tools}
+        state.images = bool(getattr(self.provider, "supports_images", False))
         system = compact_system_prompt(self.platform, instructions, desktop_os,
-                                       documents=desktop_os != "windows" and state.reads_documents())
+                                       documents=desktop_os != "windows" and state.reads_documents(),
+                                       read_steps=tuple(state.read_actions()), click_at="click_at" in state.server_ops)
         started = time.monotonic()
         self.trace.write("session_start", arm="compact", goal=self.goal, platform=self.platform, desktop_os=desktop_os,
                          tools=list(self.client.tools),
@@ -177,6 +278,9 @@ class CompactSession(PlannerSession):
                 text = state.render()
                 user = f"{self.goal.strip()}\n\n--- Current state (step {state.step}) ---\n{text}"
                 self.messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+                if self.pending_images and state.images:
+                    self.messages[-1]["images"] = list(self.pending_images)
+                self.pending_images = []
                 if state.read_unavailable():
                     banned_ops = banned_ops | {"read"}
                 ops = [op for op in OPS if op not in banned_ops] if banned_ops else None
@@ -199,9 +303,11 @@ class CompactSession(PlannerSession):
                         raise DecisionError("repeat_call", "you already made this exact request in this state; its result "
                                                            "is in the state. If the facts answer the goal, finish with the "
                                                            "answer and cite their ids; otherwise choose a different decision.")
-                    if call.tool == "act" and state.desktop_os == "windows" and state.failed_times(decision.summary()) >= 2:
-                        raise DecisionError("repeat_failed", "this exact action already failed twice (see Recent effects); "
-                                                             "choose a different action or target.")
+                    if call.tool == "act" and self.unproductive.get(decision.summary(), 0) >= 2:
+                        # loop guard: the same unresolvable call twice is enough; the third try must be a new plan
+                        raise DecisionError("loop_guard", "this exact act already failed or changed nothing twice; do not "
+                                                          "send it again. Re-plan: another control or path, an observation "
+                                                          "(inspect, ocr, screenshot), or finish/stop with the reason.")
                 except DecisionError as exc:
                     result.rejected_decisions += 1
                     result.rejections_by_code[exc.code] = result.rejections_by_code.get(exc.code, 0) + 1
@@ -218,9 +324,16 @@ class CompactSession(PlannerSession):
                 consecutive_rejects = 0
                 self.trace.write("decision", turn=result.turns, decision={k: v for k, v in asdict(decision).items() if k != "raw"},
                                  tool=call.tool, arguments=call.arguments, terminal=call.terminal,
-                                 visible=state.visible_ids(), target_ref=call.target.ref if call.target else None)
+                                 visible=state.visible_ids(), target_ref=call.target.ref if call.target else None,
+                                 target_refs=[t.ref if t is not None else None for t in call.targets])
                 if call.macro == "open_doc":
                     await self._open_document(call, result, started)
+                    if self.halted:
+                        result.outcome = "stopped"
+                        break
+                    continue
+                if call.macro == "nested_copy":
+                    await self._nested_copy(decision, call, result, started)
                     if self.halted:
                         result.outcome = "stopped"
                         break
@@ -254,9 +367,12 @@ class CompactSession(PlannerSession):
     @staticmethod
     def _localize_call(call: Call, desktop_os: str) -> None:
         """A key chord written for the other OS (CMD+S on Windows) is sent with this OS's modifier."""
-        action = call.arguments.get("action") if call.tool == "act" and isinstance(call.arguments, dict) else None
-        if isinstance(action, dict) and action.get("op") == "key" and isinstance(action.get("chord"), str):
-            action["chord"] = normalize_chord(action["chord"], desktop_os)
+        if call.tool != "act" or not isinstance(call.arguments, dict):
+            return
+        steps = [call.arguments.get("action")] + list(call.arguments.get("actions") or [])
+        for action in steps:
+            if isinstance(action, dict) and action.get("op") == "key" and isinstance(action.get("chord"), str):
+                action["chord"] = normalize_chord(action["chord"], desktop_os)
 
     @staticmethod
     def _schema_targets(state: CompactState) -> list[str]:
@@ -419,6 +535,8 @@ class CompactSession(PlannerSession):
                          done=receipt.done, receipt=truncate(receipt.text, self.limits.result_chars), auto=auto or None)
         if tool != "done" and observe:
             self.cstate.observe(receipt, tool)
+        if receipt.ok and receipt.images:
+            self.pending_images = list(receipt.images[-1:])  # shown to an image-reading model on its next turn
         return receipt
 
     async def _reveal_row(self, call: Call, result: SessionResult, started: float) -> bool:
@@ -484,9 +602,56 @@ class CompactSession(PlannerSession):
             return False, f"the folder still lists {old} and no {new}: the rename did not take"
         return None
 
+    def _step_ops(self, call: Call) -> tuple[str, ...]:
+        args = call.arguments if isinstance(call.arguments, dict) else {}
+        steps = [args.get("action")] if isinstance(args.get("action"), dict) else list(args.get("actions") or [])
+        return tuple(str(s.get("op") or ("wait" if "wait" in s else "")) for s in steps if isinstance(s, dict))
+
+    def _refreshed(self, call: Call) -> dict[str, Any] | None:
+        """The call's arguments with every ref replaced by its element's newer ref (after a re-observation), or None
+        when a ref has no newer one (the element is gone)."""
+        state = self.cstate
+        args = json.loads(json.dumps(call.arguments))
+        steps = [args.get("action")] if isinstance(args.get("action"), dict) else list(args.get("actions") or [])
+        moved = False
+        for step in steps:
+            ref = step.get("ref") if isinstance(step, dict) else None
+            if not ref:
+                continue
+            el = state.elements.get(state.ref_key(ref))
+            if el is None or not el.ref:
+                return None
+            if el.ref != ref:
+                step["ref"] = el.ref
+                moved = True
+        return args if moved else None
+
+    async def _retry_menu(self, call: Call, receipt: Receipt, result: SessionResult, started: float) -> Receipt | None:
+        """A menu or context_menu path whose item was not found: menus label many items with a trailing ellipsis
+        ("Export…"), so retry once with it (the step had not run: the component was missing)."""
+        args = call.arguments if isinstance(call.arguments, dict) else {}
+        action = args.get("action") if isinstance(args.get("action"), dict) else None
+        if action is None or action.get("op") not in ("menu", "context_menu") or receipt.error_code != "not_found":
+            return None
+        m = re.search(r"component '([^']+)' was not found", receipt.error_detail or "")
+        path = list(action.get("path") or [])
+        if not m or not path:
+            return None
+        missing = m.group(1)
+        if missing.endswith(("…", "...")) or missing not in path:
+            return None
+        fixed = dict(action, path=[f"{p}…" if p == missing else p for p in path])
+        retry = await self._send("act", {"action": fixed}, result, started, auto="menu label with its ellipsis")
+        result.auto_calls += 1
+        if retry is not None and retry.ok:
+            call.arguments["action"] = fixed
+        return retry
+
     async def _dispatch_compact(self, decision: Decision, call: Call, result: SessionResult, started: float, key: str) -> str:
         state = self.cstate
         target_key = call.target.key if call.target else None
+        single = len(decision.plan) == 1
+        step_key = target_key if single else None  # repeat memory is per (target, action) of one-step acts
         taken = self._name_taken(call)
         if taken:
             # Finder would answer with a "name is already taken" alert; never overwrite, and say so in the state
@@ -507,10 +672,10 @@ class CompactSession(PlannerSession):
             return "fatal"
         self.dispatched[key] = call.tool
         summary = decision.summary()
-        target_key = call.target.key if call.target is not None else None
         if receipt is None:
             state.add_effect(Effect(state.step, summary, "failed", "client error", before_surface, before_revision,
-                                    target_key, decision.action or ""))
+                                    step_key, decision.action or ""))
+            self._unproductive(summary)
             return "error"
         if call.tool == "done":
             if receipt.done:
@@ -520,35 +685,67 @@ class CompactSession(PlannerSession):
                 return "done"
             state.add_effect(Effect(state.step, summary, "failed", short(receipt.error_detail or receipt.text, 160)))
             return "error"
+        recovered = False
+        if not receipt.ok and call.tool == "act":
+            retry = await self._retry_menu(call, receipt, result, started)
+            first_step = not receipt.step_errors or receipt.step_errors[0].get("index") in (0, None)
+            if retry is None and receipt.error_code in ("stale_ref", "stale_revision") and "snapshot" in self.client.tools \
+                    and first_step:
+                # refs taken before a listing step go stale (the revision moved): nothing ran, so re-observe and send
+                # the same steps once more with the elements' fresh refs
+                await self._auto_call("snapshot", {}, result, started, reason=f"recover from {receipt.error_code}")
+                recovered = True
+                fresh = self._refreshed(call)
+                if fresh is not None:
+                    retry = await self._send("act", fresh, result, started, auto="resend with fresh refs")
+                    result.auto_calls += 1
+            if retry is not None:
+                receipt = retry
         if not receipt.ok:
             err = receipt.payload.get("error") if isinstance(receipt.payload, dict) else None
             recovery = err.get("recovery") if isinstance(err, dict) else None
             hint = ""
             if isinstance(recovery, dict):
                 hint = str(recovery.get("action") or "")
-            detail = f"{receipt.error_code}: {short(receipt.error_detail, 120)}" + (f"; {short(hint, 100)}" if hint else "")
-            state.add_effect(Effect(state.step, summary, "failed", detail, state.surface, state.revision, target_key,
+            where = ""
+            if receipt.step_errors and not single:
+                idx = receipt.step_errors[0].get("index")
+                where = f"step {int(idx) + 1} " if isinstance(idx, int) else ""
+            detail = f"{where}{receipt.error_code}: {short(receipt.error_detail, 120)}" + (f"; {short(hint, 100)}" if hint else "")
+            state.add_effect(Effect(state.step, summary, "failed", detail, state.surface, state.revision, step_key,
                                     decision.action or "", receipt.error_code or ""))
-            if receipt.error_code == "disabled" and call.target is not None and call.target.key in state.elements:
+            self._unproductive(summary)
+            if receipt.error_code == "disabled" and call.target is not None and call.target.key in state.elements and single:
                 state.elements[call.target.key].flags["disabled"] = True
-            if receipt.error_code in ("stale_ref", "stale_revision", "unavailable", "surface_closed") and call.target is not None:
+            if receipt.error_code in ("unavailable", "surface_closed") and call.target is not None:
                 state.drop_ref(call.target.ref)
                 if "snapshot" in self.client.tools:
                     await self._auto_call("snapshot", {}, result, started, reason=f"recover from {receipt.error_code}")
+            elif receipt.error_code in ("stale_ref", "stale_revision") and "snapshot" in self.client.tools and not recovered:
+                await self._auto_call("snapshot", {}, result, started, reason=f"recover from {receipt.error_code}")
             return "error"
         if call.tool == "act":
-            changed, detail = act_changed(receipt, before_revision if receipt.surface == before_surface else None)
-            if call.target is not None and call.target.key in state.elements:
+            ops = self._step_ops(call)
+            status, detail = act_outcome(receipt, before_revision if receipt.surface == before_surface else None, ops)
+            if call.target is not None and call.target.key in state.elements and single:
                 state.apply_readback(state.elements[call.target.key], receipt)
-            if decision.action == "read_text":
+            if "read_text" in ops:
                 n = state.add_text_facts(receipt.surface or state.surface, read_text_of(receipt))
-                changed, detail = True, f"{n} lines read into the facts"
-            else:
-                renamed = await self._confirm_rename(call, result, started) if changed else None
+                if single:
+                    status, detail = "changed", f"{n} lines read into the facts"
+                else:
+                    detail = f"{detail} | {n} lines read into the facts"
+            elif status == "changed":
+                renamed = await self._confirm_rename(call, result, started)
                 if renamed is not None:
-                    changed, detail = renamed
-            state.add_effect(Effect(state.step, summary, "changed" if changed else "no change", detail, receipt.surface,
-                                    receipt.revision, target_key, decision.action or ""))
+                    status, detail = ("changed" if renamed[0] else "no change"), renamed[1]
+            changed = status == "changed"
+            if status in ("changed", "sent"):
+                state.acted_ok = True
+            else:
+                self._unproductive(summary)
+            state.add_effect(Effect(state.step, summary, status, detail, receipt.surface, receipt.revision, step_key,
+                                    decision.action or ""))
             # This act's effect met the last explicit goal condition: say so, so the model verifies and finishes.
             state.goal_may_be_met = bool(changed and state.constraints and unresolved_before > 0 and not state.unresolved()) \
                 or (state.goal_may_be_met and not state.unresolved())
@@ -570,31 +767,29 @@ class CompactSession(PlannerSession):
                 refresh = receipt.surface != before_surface or retitled or len(actionable) == 0
             else:
                 refresh = navigated or len(actionable) < 3
-            if changed and refresh and "snapshot" in self.client.tools:
+            if call.after is not None:
+                await self._read_after(call, result, started)
+            elif changed and refresh and "snapshot" in self.client.tools:
                 await self._auto_call("snapshot", {}, result, started, reason="refresh after the page changed")
             if changed:
                 await self._answer_probe(result, started)
         elif call.tool in ("read_rows", "find"):
-            data = receipt.data if isinstance(receipt.data, dict) else {}
-            if call.tool == "read_rows":
-                if call.arguments.get("scope") == "traverse":
-                    state.traversed.add(str(call.arguments.get("collection")))
-                cov = data.get("coverage") if isinstance(data.get("coverage"), dict) else {}
-                detail = f"{data.get('row_count', len(data.get('rows') or []))} rows"
-                if cov:
-                    detail += f", seen {cov.get('seen')}/{cov.get('total')}" + (" complete" if cov.get("complete") else " partial")
-            else:
-                detail = f"{len(data.get('matches') or [])} matches ({data.get('status', '')})"
-            state.add_effect(Effect(state.step, summary, "observed", detail, receipt.surface, receipt.revision))
+            state.add_effect(Effect(state.step, summary, "observed", self._read_detail(call, receipt), receipt.surface,
+                                    receipt.revision))
             if receipt.surface == before_surface and receipt.revision != before_revision and "snapshot" in self.client.tools:
                 # A traversing read moved the page: the controls seen before it are no longer current.
                 state.step_marker()
                 state.drop_surface_controls(receipt.surface)
                 await self._auto_call("snapshot", {}, result, started, reason="refresh after the read moved the page")
                 await self._answer_probe(result, started)
+        elif call.tool in ("screenshot", "ocr"):
+            state.add_effect(Effect(state.step, summary, "observed", self._read_detail(call, receipt), receipt.surface,
+                                    receipt.revision))
         else:
-            state.add_effect(Effect(state.step, summary, "observed", f"{receipt.surface} r{receipt.revision}",
-                                    receipt.surface, receipt.revision))
+            detail = f"{receipt.surface} r{receipt.revision}"
+            if call.tool == "snapshot" and state.omitted:
+                detail += f", {sum(state.omitted.values())} items left out"
+            state.add_effect(Effect(state.step, summary, "observed", detail, receipt.surface, receipt.revision))
             if (call.tool == "open" and self.platform == "desktop" and (receipt.surface or "").startswith("ax-finder")
                     and not state.listing_names and "snapshot" in self.client.tools):
                 # an open receipt does not list the folder's rows: observe them, so the documents count and op read
@@ -602,6 +797,121 @@ class CompactSession(PlannerSession):
                 await self._auto_call("snapshot", {}, result, started, reason="list the folder after opening Finder")
             await self._answer_probe(result, started)
         return "ok"
+
+    def _unproductive(self, summary: str) -> None:
+        self.unproductive[summary] = self.unproductive.get(summary, 0) + 1
+
+    def _read_detail(self, call: Call, receipt: Receipt) -> str:
+        data = receipt.data if isinstance(receipt.data, dict) else {}
+        if call.tool == "read_rows":
+            if call.arguments.get("scope") == "traverse":
+                self.cstate.traversed.add(str(call.arguments.get("collection")))
+            cov = data.get("coverage") if isinstance(data.get("coverage"), dict) else {}
+            detail = f"{data.get('row_count', len(data.get('rows') or []))} rows"
+            if cov:
+                detail += f", seen {cov.get('seen')}/{cov.get('total')}" + (" complete" if cov.get("complete") else " partial")
+            for key in ("value", "aggregate", "measures", "result"):
+                if data.get(key) not in (None, "", [], {}):
+                    detail += f", {key} {fmt_value(data[key])[:80]}"
+                    break
+            return detail
+        if call.tool == "find":
+            n = len(data.get("matches") or [])
+            k = int(call.arguments.get("k") or 8)
+            if n >= k:
+                return (f"{n} shown, more may exist (to count, query the collection with measure \"count\"; or find "
+                        f"with a larger limit)")
+            return f"{n} matches ({data.get('status', '')})"
+        if call.tool == "ocr":
+            n = len([k for k in self.cstate.elements if k[0] == "readtext" and k[2] == "ocr"])
+            return f"{n} text lines read into the facts with their click_at centers"
+        if call.tool == "screenshot":
+            img = data.get("image") if isinstance(data.get("image"), dict) else {}
+            size = img.get("size")
+            seen = "attached for your next turn" if self.cstate.images and receipt.images else "taken (not visible to you)"
+            use = short(data.get("coordinate_use") or "", 100)
+            return f"screenshot {seen}" + (f", {size[0]}x{size[1]} px" if isinstance(size, list) and len(size) == 2 else "") \
+                + (f"; {use}" if use else "")
+        return f"{receipt.surface} r{receipt.revision}"
+
+    async def _read_after(self, call: Call, result: SessionResult, started: float) -> None:
+        """The read that ends an act, sent as its own call when the server takes no read steps in a batch."""
+        tool, args = call.after
+        if tool not in self.client.tools:
+            return
+        receipt = await self._send(tool, args, result, started, auto="read that ends the act")
+        result.auto_calls += 1
+        if receipt is not None and receipt.ok:
+            self.cstate.add_effect(Effect(self.cstate.step, f"(the act's read) {tool}", "observed",
+                                          self._read_detail(Call(tool, args), receipt), receipt.surface, receipt.revision))
+
+    async def _nested_copy(self, decision: Decision, call: Call, result: SessionResult, started: float) -> None:
+        """copy_to / move_to with a nested destination (reports\\2025\\October): the server's copy takes one folder
+        level, so copy (or cut) the item, open each folder in turn, and paste in the last one."""
+        state = self.cstate
+        info = call.nested
+        name, folders, move = info["name"], info["folders"], info["move"]
+        summary = decision.summary()
+        target_key = call.target.key if call.target else None
+        receipt = await self._send("act", call.arguments, result, started)
+        if receipt is None or not receipt.ok:
+            detail = f"{receipt.error_code}: {short(receipt.error_detail, 100)}" if receipt is not None else "client error"
+            state.add_effect(Effect(state.step, summary, "failed", f"select and copy {name}: {detail}", state.surface,
+                                    state.revision, target_key, decision.action or "", receipt.error_code if receipt else ""))
+            self._unproductive(summary)
+            return
+
+        async def auto(tool: str, args: dict[str, Any], why: str) -> Receipt | None:
+            result.auto_calls += 1
+            return await self._send(tool, args, result, started, auto=why)
+
+        def folder_ref(folder: str) -> str:
+            for el in state.ranked() + list(state.elements.values()):
+                if el.surface == state.surface and not el.is_fact and norm(el.name) == norm(folder) and el.ref \
+                        and (norm(el.role) in WINDOWS_ITEM_ROLES or "select" in el.operations):
+                    return el.ref
+            return ""
+
+        for folder in folders:
+            ref = folder_ref(folder)
+            if not ref and "snapshot" in self.client.tools:
+                await auto("snapshot", {"budget": 1500}, f"find the folder {folder}")
+                ref = folder_ref(folder)
+            if not ref:
+                state.add_effect(Effect(state.step, summary, "failed",
+                                        f"{name} is on the clipboard, but no folder {folder!r} is listed here; "
+                                        f"open the destination yourself, then paste with key CTRL+V", state.surface,
+                                        state.revision, target_key, decision.action or "", "not_found"))
+                self._unproductive(summary)
+                return
+            step = await auto("act", {"actions": [{"op": "click", "ref": ref}, {"op": "key", "chord": "ENTER"}]},
+                              f"open the folder {folder}")
+            if step is None or not step.ok:
+                state.add_effect(Effect(state.step, summary, "failed", f"could not open {folder}: "
+                                        f"{step.error_code if step else 'client error'}; {name} is on the clipboard",
+                                        state.surface, state.revision, target_key, decision.action or "",
+                                        step.error_code if step else ""))
+                self._unproductive(summary)
+                return
+            if "snapshot" in self.client.tools:
+                await auto("snapshot", {"budget": 1500}, f"list {folder}")
+        paste = await auto("act", {"action": {"op": "key", "chord": "CTRL+V"}}, f"paste {name}")
+        if paste is None or not paste.ok:
+            state.add_effect(Effect(state.step, summary, "failed", f"paste into {folders[-1]} failed", state.surface,
+                                    state.revision, target_key, decision.action or "", paste.error_code if paste else ""))
+            self._unproductive(summary)
+            return
+        listed = False
+        if "snapshot" in self.client.tools:
+            await auto("snapshot", {"budget": 1500}, f"check {folders[-1]}")
+            listed = any(norm(el.name) == norm(name) and el.surface == state.surface and not el.is_fact
+                         for el in state.elements.values())
+        state.acted_ok = True
+        verb = "moved" if move else "copied"
+        dest = "\\".join(folders)
+        state.add_effect(Effect(state.step, summary, "changed",
+                                f"{verb} {name} into {dest}" + (f"; {folders[-1]} now lists {name}" if listed else ""),
+                                state.surface, state.revision, target_key, decision.action or ""))
 
     async def _answer_probe(self, result: SessionResult, started: float) -> None:
         """Snapshots omit static page text. When the goal asks for a value and the view changed, look for the

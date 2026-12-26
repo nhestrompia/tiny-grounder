@@ -18,16 +18,33 @@ from typing import Any, Iterable
 from .client import REF_PATTERN, SHORT_REF_PATTERN, Receipt
 from .documents import DocumentMemory, Selection, finder_rows, fit_report, fits, selection_from_goal
 
-# Compact action vocabulary -> server op. "append" and "type_submit" are type variants.
-TYPE_ACTIONS = ("type", "append", "type_submit")
-TARGET_ACTIONS = ("click", "type", "append", "type_submit", "select_option", "set_checked", "select", "expand",
-                  "context_menu", "adjust", "focus", "scroll", "hover", "rename", "read_text", "copy_to", "move_to")
+# Compact action vocabulary -> server op. Every typing action states whether it replaces: "type" inserts at the
+# caret (replace=false), "replace" overwrites the field (replace=true), "append" adds at the end; the *_submit forms
+# press Return after. An empty "type" clears the field. "rename" is an inline rename (macOS: type replace+submit on
+# the item ref; Windows: the server's rename op).
+TYPE_ACTIONS = ("type", "replace", "append", "replace_submit")
+REF_TYPE_ACTIONS = ("type", "replace", "append", "type_submit", "replace_submit")
+TARGET_ACTIONS = ("click", "type", "replace", "append", "type_submit", "replace_submit", "replace_text", "select_option",
+                  "set_checked", "select", "expand", "context_menu", "adjust", "focus", "scroll", "hover", "rename",
+                  "read_text", "copy_to", "move_to")
 GLOBAL_ACTIONS = ("key", "menu", "back", "scroll")
+# Reads that may end an act batch (or stand alone): the planner sends them in the batch where the server takes them
+# as act steps, otherwise as their own tool call right after the act.
+READ_ACTIONS = ("snapshot", "find", "screenshot", "ocr")
 # Windows UIA composite ops the compact arm exposes (the server advertises them; macOS keeps its measured set).
 WINDOWS_ITEM_ROLES = {"option", "listitem", "list item", "row", "item", "treeitem", "tree item", "dataitem", "data item"}
 WINDOWS_EDITOR_ROLES = {"textbox", "document", "edit", "text area", "textarea"}
 WINDOWS_GLOBAL_ACTIONS = ("new_folder",)
-ACTION_TO_OP = {"append": "type", "type_submit": "type", "copy_to": "copy_files", "move_to": "move_files"}
+ACTION_TO_OP = {"replace": "type", "append": "type", "type_submit": "type", "replace_submit": "type",
+                "copy_to": "copy_files", "move_to": "move_files"}
+
+
+def server_op(action: str, desktop_os: str = "") -> str:
+    """The server act op a compact action becomes."""
+    if action == "rename":
+        return "rename" if desktop_os == "windows" else "type"
+    return ACTION_TO_OP.get(action, action)
+
 
 TEXT_ROLES = {"textbox", "textfield", "text field", "searchbox", "search field", "textarea", "text area", "combobox",
               "combo box", "spinbutton", "editable"}
@@ -125,9 +142,9 @@ class Element:
     def legal_actions(self, platform: str, server_ops: Iterable[str] = (), desktop_os: str = "") -> list[str]:
         if (self.role == "document" and platform == "desktop" and desktop_os != "windows"
                 and (not server_ops or "type" in server_ops)):
-            # type_submit renames the document's Finder row (the planner brings the row into view); open opens the
+            # rename renames the document's Finder row (the planner brings the row into view); open opens the
             # document in its app and leaves its window in front, for editing
-            return ["type_submit", "open"]
+            return ["rename", "open"]
         return legal_actions(self.role, self.operations, platform, server_ops, fact=self.is_fact, desktop_os=desktop_os)
 
     def text(self) -> str:
@@ -170,16 +187,18 @@ def legal_actions(role: str, operations: Iterable[str], platform: str, server_op
         if r in WINDOWS_ITEM_ROLES or "select" in (operations or ()):
             out += ["rename", "copy_to", "move_to"]
         if r in WINDOWS_EDITOR_ROLES:
-            out += ["read_text"]
-    elif platform == "desktop" and "select" in (operations or ()) and r not in TEXT_ROLES:
-        out += ["type_submit", "type"]  # list and tree items rename inline by typing on the item ref
+            out += ["read_text", "replace_text"]
+    elif platform == "desktop" and "select" in (operations or ()):
+        out += ["rename"]  # list and tree items rename inline: type the new name on the item ref, with submit
+    if platform == "desktop" and r in TEXT_ROLES and not windows and "replace_text" in set(server_ops):
+        out.append("replace_text")
     if platform == "desktop" and out and "context_menu" not in out and r not in TEXT_ROLES:
         out.append("context_menu")
     if platform == "web" and "hover" in out:
         out.remove("hover")
     allowed = set(server_ops)
     if allowed:
-        out = [a for a in out if ACTION_TO_OP.get(a, a) in allowed]
+        out = [a for a in out if server_op(a, desktop_os) in allowed]
     return list(dict.fromkeys(out))
 
 
@@ -187,6 +206,7 @@ def legal_actions(role: str, operations: Iterable[str], platform: str, server_op
 # Words that make a request about documents even when the selection is empty ("how much in total on my receipts").
 DOCUMENT_WORDS = re.compile(r"\b(receipts?|invoices?|quotes?|contracts?|statements?|bills?|scans?|meeting notes|notes from)\b",
                             re.I)
+SECTION_LINE = re.compile(r"^\s*(?:\[[^\]]+\]|#+\s+\S.*|[A-Z][\w ]{0,40}:)\s*$")
 DETERMINISTIC_FAILURES = frozenset({"disabled", "unsupported", "not_actionable", "wrong_role", "name_taken", "row_missing"})
 
 
@@ -298,6 +318,7 @@ class CompactState:
         self.step = 0
         self.surface = ""
         self.revision: int | None = None
+        self.revision_before: int | None = None
         self.title = ""
         self.url = ""
         self.collections: dict[str, dict[str, Any]] = {}
@@ -309,6 +330,11 @@ class CompactState:
         self.receipt_texts: list[str] = []
         self.visible: list[Element] = []  # the elements shown in the last render: the current map
         self.traversed: set[str] = set()  # collections already read with scope=traverse
+        self.read_tools: set[str] = set()  # read tools the server offers (snapshot, find, screenshot, ocr)
+        self.images = False  # the model sees screenshots (the provider takes images)
+        self.omitted: dict[str, int] = {}  # what the latest snapshot left out, by section
+        self.acted_ok = False  # an act in this session took effect (finish may then report completed)
+        self.coordinates = False  # a full-window screenshot or OCR read gave click_at coordinates on this surface
 
     # ---------- goal ----------
     def goal_tokens(self) -> set[str]:
@@ -528,6 +554,7 @@ class CompactState:
         self._ordinals = {}
         payload = receipt.payload if isinstance(receipt.payload, dict) else {}
         data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+        self.revision_before = self.revision
         if receipt.surface:
             new_surface = receipt.surface != self.surface
             navigated = any("url changed" in str(c) or "title changed" in str(c) for c in data.get("changed") or []) \
@@ -570,6 +597,17 @@ class CompactState:
             fresh = data.get("target_fresh_ref")
             if isinstance(fresh, str) and (REF_PATTERN.fullmatch(fresh) or SHORT_REF_PATTERN.fullmatch(fresh)):
                 self._merge_control({"ref": fresh}, "fresh")
+        if receipt.ok and tool == "snapshot":
+            om = data.get("omitted") if isinstance(data.get("omitted"), dict) else {}
+            self.omitted = {str(k): int(v) for k, v in om.items() if isinstance(v, int) and v > 0
+                            and k in ("navigation", "other_controls", "controls", "collections", "rows")}
+        if receipt.ok and tool == "ocr":
+            self.add_ocr_facts(receipt.surface or self.surface, data)
+        if receipt.ok and tool in ("ocr", "screenshot") and not (isinstance(data.get("coordinate_frame"), dict)
+                                                                 and data["coordinate_frame"].get("scope") == "element"):
+            self.coordinates = True
+        elif receipt.ok and tool in ("act", "open") and receipt.revision != self.revision_before:
+            self.coordinates = False
         self.hint = ""
         nxt = data.get("next_call") if isinstance(data, dict) else None
         if isinstance(nxt, dict):
@@ -670,7 +708,7 @@ class CompactState:
         for e in reversed(self.effects):
             if e.target_key == key and e.action == action:
                 same_state = e.surface == self.surface and e.revision == self.revision
-                if (same_state and action == "type_submit" and e.status == "failed" and e.code == "not_actionable"
+                if (same_state and action == "rename" and e.status == "failed" and e.code == "not_actionable"
                         and self.platform == "desktop"):
                     # Finder's inline rename sometimes does not open its edit field on the first gesture (the VM
                     # trace: "the row edit gesture did not create an editable text session"); a second try works
@@ -776,7 +814,7 @@ class CompactState:
             else:
                 lines.append(f"{el.eid} {el.name}")
         lines += ["Evidence: " + line for line in fit_report(self.documents, self.selection, ids)]
-        lines.append("To rename a document, act on its id here with type_submit and the new name; to edit one, act on "
+        lines.append("To rename a document, act on its id here with rename and the new name; to edit one, act on "
                      "its id with open (its window comes to the front).")
         return lines
 
@@ -810,9 +848,12 @@ class CompactState:
             for el in controls:
                 lines.append(self.element_line(el))
         if facts:
-            lines.append("Facts (cite ids as evidence):")
-            for el in facts:
-                lines.append(f"{el.eid} {el.role}: {el.name}")
+            lines.append("Facts in document order (cite ids as evidence):")
+            lines += self.fact_lines(facts)
+        if self.omitted and self.platform == "desktop":
+            parts = ", ".join(f"{k} {v}" for k, v in self.omitted.items())
+            lines.append(f"The last snapshot left out some of this window ({parts}): inspect text=\"more\" shows more, "
+                         "inspect target=<id> shows one part, query find searches all of it.")
         if self.collections:
             cols = []
             for handle, c in list(self.collections.items())[:6]:
@@ -865,22 +906,33 @@ class CompactState:
         if self.platform == "web" and "menu" in out:
             out.remove("menu")
         if self.platform == "desktop" and (not allowed or "type" in allowed):
-            out.append("type")  # ref-less typing into the focused control (after New/Add)
+            out += ["type", "type_submit"]  # ref-less typing into the focused control (after New/Add, file panels)
         if self.platform == "desktop" and self.desktop_os == "windows":
             out += [a for a in WINDOWS_GLOBAL_ACTIONS if a in allowed]
+            if "wait" in allowed:
+                out.append("wait")
+        if self.platform == "desktop" and "click_at" in allowed:
+            out.append("click_at")
+        return out + self.read_actions()
+
+    def read_actions(self) -> list[str]:
+        """Reads an act may end with (or consist of): the read tools this server offers."""
+        out = [a for a in READ_ACTIONS if a in self.read_tools]
+        if "screenshot" in out and not self.images:
+            out.remove("screenshot")  # a text-only model cannot see the image
         return out
 
     def legal_ops_line(self) -> str:
         glob = self.global_actions()
-        parts = ["act(target=<id>, action=<one of its legal actions>, text=<value if needed>)"]
+        parts = ["act(steps=[{target:<id>, action:<one of its legal actions>, text:<value if needed>}, ...1-16 steps])"]
         if glob:
-            parts.append(f"act(target=null, action={'|'.join(glob)}, text=<chord, menu path, direction or text to type>)")
-        parts += ["query(query={find:<text>} or {collection:<handle>, scope:visible|traverse, sort?, limit?})",
-                  "inspect(text=<app name> to open an app, or null to re-observe)"]
+            parts.append(f"steps without a target: action={'|'.join(glob)}")
+        parts += ["query(query={find:<text>, limit?} or {collection:<handle>, scope:visible|traverse, where?, measure?, sort?, limit?})",
+                  "inspect(text=<app or window> to open it, \"more\" for a fuller snapshot, or null to re-observe)"]
         if not self.read_unavailable():
             parts.append("read(text=null) reads every listed document")
         parts += ["ask(text=<question for the user>)",
-                  "finish(answer=<value or null>, evidence=[<ids>])", "stop(reason)"]
+                  "finish(tag=answered|completed|not_found|blocked, answer=<value or reason>, evidence=[<ids>])", "stop(reason)"]
         return " | ".join(parts)
 
     def visible_ids(self) -> list[str]:
@@ -891,16 +943,63 @@ class CompactState:
         value, wanted = norm(el.value).rstrip("…"), norm(text)
         if not wanted or not value:
             return False
-        typed_before = any(e.target_key == el.key and e.action in ("type", "append", "type_submit") for e in self.effects)
+        typed_before = any(e.target_key == el.key and e.action in REF_TYPE_ACTIONS for e in self.effects)
         if not typed_before:
             return False
-        if action == "type":
+        if action in ("replace", "replace_submit"):
             return value == wanted or (len(value) >= 59 and wanted.startswith(value))
         return value.endswith(wanted) or (len(value) >= 59 and wanted[:20] in value)
 
     def failed_times(self, summary: str) -> int:
         """How often this exact action (by its summary) already failed."""
         return sum(1 for e in self.effects if e.status == "failed" and e.summary == summary)
+
+    def fact_lines(self, facts: list[Element]) -> list[str]:
+        """Facts in document order: text lines by line number (with the section header above each shown line, so
+        a value is read under its own [section]), other facts in the order the receipts listed them."""
+        shown = {el.key for el in facts}
+        extra: list[Element] = []
+        for el in facts:
+            if el.key[0] != "readtext":
+                continue
+            surface, source, index = el.key[1], el.key[2], el.key[3]
+            for i in range(index - 1, -1, -1):
+                header = self.elements.get(("readtext", surface, source, i))
+                if header is not None and SECTION_LINE.match(header.name.split(": ", 1)[-1]):
+                    if header.key not in shown:
+                        shown.add(header.key)
+                        extra.append(header)
+                    break
+        ordered = sorted([*facts, *extra], key=lambda el: (0, el.key[1], str(el.key[2]), el.key[3]) if el.key[0] == "readtext"
+                         else (1, "", "", int(el.eid[1:])))
+        return [f"{el.eid} {el.role}: {el.name}" for el in ordered]
+
+    def add_ocr_facts(self, surface: str, data: dict[str, Any]) -> int:
+        """OCR lines as facts with their click_at centers ("text" @x,y), in reading order."""
+        lines = data.get("lines")
+        out: list[tuple[str, str]] = []
+        if isinstance(lines, list):
+            for item in lines:
+                if isinstance(item, str):
+                    m = re.match(r'^"(.*)"\s*@\s*([-\d.]+)\s*,\s*([-\d.]+)', item.strip())
+                    if m:
+                        out.append((m.group(1), f"@{m.group(2)},{m.group(3)}"))
+                    elif item.strip():
+                        out.append((item.strip(), ""))
+                elif isinstance(item, dict) and item.get("text"):
+                    c = item.get("center") if isinstance(item.get("center"), (dict, list)) else None
+                    if isinstance(c, dict) and "x" in c and "y" in c:
+                        at = f"@{c['x']},{c['y']}"
+                    elif isinstance(c, list) and len(c) >= 2:
+                        at = f"@{c[0]},{c[1]}"
+                    else:
+                        at = ""
+                    out.append((str(item["text"]), at))
+        for key in [k for k in self.elements if k[0] == "readtext" and k[1] == surface and k[2] == "ocr"]:
+            self._drop(key)
+        for i, (text, at) in enumerate(out[:60]):
+            self._fact(("readtext", surface, "ocr", i), surface, f'ocr "{text}" {at}'.strip(), role="text")
+        return len(out)
 
     def add_text_facts(self, surface: str, text: str, source: str = "text") -> int:
         """Lines of text read from an editor (read_text) as facts the model can cite."""

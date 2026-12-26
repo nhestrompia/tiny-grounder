@@ -163,7 +163,7 @@ def finder_rename_policy(wrong: bool) -> Policy:
     item = yield Locate("comet-draft.txt")
     yield Act(item, "select")
     item = yield Locate("comet-draft.txt")
-    yield Act(item, "type_submit", "comet-wrong.txt" if wrong else "comet-final.txt")
+    yield Act(item, "rename", "comet-wrong.txt" if wrong else "comet-final.txt")
     done = yield Locate("comet-wrong.txt" if wrong else "comet-final.txt")
     yield Finish(None, [done.handle])
 
@@ -189,7 +189,7 @@ def stickies_policy(wrong: bool) -> Policy:
     area = yield Locate("", "text")
     text = "Seven copper raincoats hang beside the observatory." if wrong else \
         "Seven copper raincoats hang beside the observatory door."
-    yield Act(area, "type", text)
+    yield Act(area, "replace", text)
     yield Finish(None, [area.handle])
 
 
@@ -211,7 +211,7 @@ def settings_version_policy(wrong: bool) -> Policy:
 def libreoffice_policy(wrong: bool) -> Policy:
     text = "The tide ledger begins with seven brass bells." if wrong else "The tide ledger begins with seven copper bells."
     doc = yield Locate("", "textbox")
-    yield Act(doc, "type", text)
+    yield Act(doc, "replace", text)
     yield Global("key", "CMD+S")
     view = yield Find("Keep")
     keep = view.find("Use Word") or view.find("Keep Current Format") or view.find("Keep")
