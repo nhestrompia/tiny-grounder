@@ -397,3 +397,11 @@ def test_not_found_on_a_detail_page_first_sends_the_goal_page_once():
         validate(give_up, st)
     assert err.value.code == "not_searched" and "http://x.test/fx/2/" in str(err.value)
     validate(give_up, st)  # said once
+
+
+def test_the_shown_page_url_is_a_supported_answer():
+    st = CompactState("Task: find the documentation page that explains what a Pod is.", "web")
+    st.url, st.title = "https://kubernetes.io/docs/concepts/workloads/pods/", "Pods | Kubernetes"
+    st.acted_ok = True
+    validate(Decision("finish", tag="answered", answer="https://kubernetes.io/docs/concepts/workloads/pods/",
+                      reason="open"), st)

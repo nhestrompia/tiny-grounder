@@ -1082,6 +1082,8 @@ class CompactState:
         if not wanted:
             return False
         pattern = re.compile(r"(?<![\w])" + re.escape(wanted) + r"(?![\w])")
+        if self.platform == "web" and wanted.rstrip("/") in (norm(self.url).rstrip("/"), norm(self.title)):
+            return True  # the page now shown (a display goal's answer is its url or title)
         return any(pattern.search(norm(el.name)) or pattern.search(norm(el.value)) for el in self.elements.values())
 
     def facts_cited(self, ids: Iterable[str]) -> int:
