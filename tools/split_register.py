@@ -7,7 +7,7 @@ ids the split does not know yet:
 * a family already in the split (same family id, or sharing a task hash) keeps its split and gains the new hashes;
 * a new family from a held-out benchmark becomes ``held_out``;
 * any other new family is placed by its own hash, the frozen rule's ranking key read as a fraction:
-  ``u = int(sha256(salt:family_id)[:8], 16) / 2**32``; ``u < 0.20`` confirmation, ``u < 0.35`` validation, else
+  ``u = int(sha256(salt:family_id)[:13], 16) / 16**13``; ``u < 0.20`` confirmation, ``u < 0.35`` validation, else
   dev. A family's split therefore does not depend on which other families are registered with it or in what order.
 
     uv run python -m tools.split_register --platform windows            # dry run: what would be added
@@ -18,7 +18,6 @@ from __future__ import annotations
 import argparse
 import collections
 import datetime
-import hashlib
 import json
 import sys
 from pathlib import Path
@@ -28,21 +27,20 @@ from tools.task_families import Family, build_families, default_roots, load_spec
 
 REPO = Path(__file__).resolve().parents[1]
 SPLIT_PATH = REPO / "configs/planner-splits.json"
-SALT = "tiny-grounder-planner-split-2026-12-25"
-FRACTIONS = {"confirmation": 0.20, "validation": 0.15}
+# One append rule for the whole repo: tools.planner_data_freeze.append_split (13 hex digits of the rank hash).
+from tools.planner_data_freeze import FRACTIONS, SALT, append_split, family_rank  # noqa: E402
+
 APPEND_RULE = ("append only: a family already in the split keeps its split; a new family is held_out if from a "
-               "held-out benchmark, else u = int(sha256(salt:family_id)[:8], 16) / 2**32 places it: u < 0.20 "
+               "held-out benchmark, else u = int(sha256(salt:family_id)[:13], 16) / 16**13 places it: u < 0.20 "
                "confirmation, u < 0.35 validation, else dev")
 
 
 def hash_fraction(family_id: str, salt: str = SALT) -> float:
-    return int(hashlib.sha256(f"{salt}:{family_id}".encode()).hexdigest()[:8], 16) / 2**32
+    return int(family_rank(family_id, salt)[:13], 16) / 16**13
 
 
 def new_family_split(family_id: str, salt: str = SALT) -> str:
-    u = hash_fraction(family_id, salt)
-    conf = FRACTIONS["confirmation"]
-    return "confirmation" if u < conf else "validation" if u < conf + FRACTIONS["validation"] else "dev"
+    return append_split(family_id, salt)
 
 
 def register(doc: dict[str, Any], families: list[Family], platform: str = "") -> tuple[dict[str, Any], list[dict[str, Any]]]:

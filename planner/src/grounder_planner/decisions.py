@@ -191,7 +191,9 @@ def validate(decision: Decision, state: CompactState, last_dispatched: tuple | N
             raise DecisionError("read_only", f"{el.eid} is read-only evidence; cite it in finish.evidence. Actable: {_alternatives(state)}")
         if action not in legal:
             raise DecisionError("illegal_action", f"{action or 'null'} is not legal for {el.eid} ({el.role}); legal: {', '.join(legal)}.")
-        if action in ("type", "append", "type_submit", "select_option", "rename", "copy_to", "move_to") and not decision.text:
+        # An empty string is a real value for type (it clears a field); a rename or transfer needs a name.
+        if (action in ("type", "append", "type_submit", "select_option") and decision.text is None) or \
+                (action in ("rename", "copy_to", "move_to") and not decision.text):
             raise DecisionError("missing_text", f"action {action} on {el.eid} needs text.")
         if action == "rename" and decision.text and norm(el.name) == norm(decision.text):
             raise DecisionError("already_named", f"{el.eid} is already named {decision.text!r}: the rename is done. "
