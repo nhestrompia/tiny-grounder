@@ -105,9 +105,10 @@ def consequential_effects(name: str, args: dict[str, Any], labels: dict[str, str
             last_file = label
         if op == "rename":
             effects.append(Effect("rename", ref, label, str(step.get("name") or "")))
-        elif op == "type" and step.get("submit") and ref and (FILE_LABEL.search(label) or last_file
-                                                               or TYPED_FILE_NAME.search(str(step.get("text") or ""))):
-            # an inline rename: the old name is the row's file name when known, else unknown ("")
+        elif op == "type" and step.get("submit") and ref and not ref.startswith("web-") and (
+                FILE_LABEL.search(label) or last_file or TYPED_FILE_NAME.search(str(step.get("text") or ""))):
+            # an inline rename: the old name is the row's file name when known, else unknown (""); a web field that
+            # submits a search like "strconv.Atoi" is never one
             effects.append(Effect("rename", ref, label if FILE_LABEL.search(label) else last_file,
                                   str(step.get("text") or "")))
         elif op == "move_files":

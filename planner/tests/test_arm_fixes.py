@@ -303,3 +303,11 @@ def test_a_web_query_checks_linked_pages_and_the_prompt_says_when():
     desk = mac_state()
     desk.collections["C1"] = {"name": "Rows", "kind": "table"}
     assert "linked" not in translate(Decision("query", query={"collection": "C1", "linked": "x"}), desk).arguments
+
+
+def test_a_web_search_typed_with_submit_is_not_a_rename():
+    from grounder_planner.conversation import consequential_effects
+    web = {"action": {"op": "type", "ref": "web-1:r2:n2", "text": "strconv.Atoi", "replace": True, "submit": True}}
+    assert [e.kind for e in consequential_effects("act", web, {})] == []
+    mac = {"action": {"op": "type", "ref": "ax-finder:r2:ax7", "text": "notes.txt", "replace": True, "submit": True}}
+    assert [e.kind for e in consequential_effects("act", mac, {})] == ["rename"]
