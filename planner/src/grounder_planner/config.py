@@ -70,6 +70,8 @@ class PlannerConfig:
     include_server_instructions: bool = True
     arm: str = "plain"  # plain: model picks MCP tool calls; compact: validated JSON decisions over a compact state
     max_elements: int = 40  # compact arm: salient elements shown per step
+    history_window: int = 0  # plain arm: latest receipts kept in full; older ones cut to stub_chars (0 = all)
+    stub_chars: int = 120
 
 
 @dataclass(frozen=True)

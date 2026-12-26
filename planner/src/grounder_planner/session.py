@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .client import GrounderClient, GrounderError, Receipt
+from .history import window_messages
 from .platforms import detect_desktop_os, surface_label
 from .providers.base import Provider, ProviderError, ProviderTurn, ToolCall
 
@@ -114,6 +115,8 @@ class Limits:
     max_wall_seconds: float = 300.0
     result_chars: int = 12000
     thinking: bool = False
+    history_window: int = 0  # plain arm: keep this many latest receipts in full, stub older ones (0 = full history)
+    stub_chars: int = 120
 
 
 @dataclass
@@ -221,7 +224,8 @@ class PlannerSession:
         self.messages = self.initial_messages()
         started = time.monotonic()
         self.trace.write("session_start", goal=self.goal, platform=self.platform, desktop_os=self.resolve_desktop_os(),
-                         tools=[t["function"]["name"] for t in tools],
+                         tools=[t["function"]["name"] for t in tools], tool_schemas=tools,
+                         history_window=self.limits.history_window, stub_chars=self.limits.stub_chars,
                          system_prompt=self.messages[0]["content"], limits=asdict(self.limits))
         no_call_streak = 0
         stalls = 0
@@ -288,7 +292,8 @@ class PlannerSession:
         if self.cancel is not None:
             kwargs["cancel"] = self.cancel
         try:
-            turn = await asyncio.to_thread(self.provider.chat, self.messages, tools, **kwargs)
+            messages = window_messages(self.messages, self.limits.history_window, self.limits.stub_chars)
+            turn = await asyncio.to_thread(self.provider.chat, messages, tools, **kwargs)
         except ProviderError as exc:
             if self.cancel is not None and self.cancel.is_set():
                 result.outcome = "stopped"
