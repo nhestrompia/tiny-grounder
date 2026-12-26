@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .client import GrounderClient, GrounderError, Receipt
+from .conventions import PROMPT_VERSION, conventions_for
 from .history import window_messages
 from .platforms import detect_desktop_os, surface_label
 from .providers.base import Provider, ProviderError, ProviderTurn, ToolCall
@@ -42,9 +43,14 @@ REPEAT_NOTE = (
 )
 
 
-def system_prompt(platform: str, instructions: str = "", desktop_os: str = "") -> str:
+def system_prompt(platform: str, instructions: str = "", desktop_os: str = "", conventions: bool = False) -> str:
+    """Prompt v1 is the base prompt plus the server's instructions. Prompt v2 (conventions=True) also carries
+    tiny-grounder's platform conventions verbatim, unless the server's own instructions already contain them."""
     surface = surface_label(platform, desktop_os) if platform in ("web", "desktop") else SURFACES.get(platform, platform)
     text = BASE_PROMPT.format(surface=surface)
+    conv = conventions_for(platform, desktop_os) if conventions else ""
+    if conv and conv not in instructions:
+        text += f"\n\ntiny-grounder conventions:\n{conv}"
     return f"{text}\n\nServer instructions:\n{instructions.strip()}" if instructions.strip() else text
 
 
@@ -123,6 +129,7 @@ class Limits:
     max_wall_seconds: float = 300.0
     result_chars: int = 12000
     thinking: bool = False
+    conventions: bool = True  # plain arm prompt v2: add tiny-grounder's platform conventions (False = prompt v1)
     history_window: int = 0  # plain arm: keep this many latest receipts in full, stub older ones (0 = full history)
     stub_chars: int = 120
 
@@ -223,7 +230,7 @@ class PlannerSession:
 
     def initial_messages(self) -> list[dict[str, Any]]:
         instructions = self.client.instructions if self.include_instructions else ""
-        return [{"role": "system", "content": system_prompt(self.platform, instructions, self.resolve_desktop_os())},
+        return [{"role": "system", "content": system_prompt(self.platform, instructions, self.resolve_desktop_os(), self.limits.conventions)},
                 {"role": "user", "content": self.goal}]
 
     async def run(self) -> SessionResult:
@@ -234,6 +241,7 @@ class PlannerSession:
         self.trace.write("session_start", goal=self.goal, platform=self.platform, desktop_os=self.resolve_desktop_os(),
                          tools=[t["function"]["name"] for t in tools], tool_schemas=tools,
                          history_window=self.limits.history_window, stub_chars=self.limits.stub_chars,
+                         prompt_version=PROMPT_VERSION if self.limits.conventions else "v1",
                          system_prompt=self.messages[0]["content"], limits=asdict(self.limits))
         no_call_streak = 0
         stalls = 0
