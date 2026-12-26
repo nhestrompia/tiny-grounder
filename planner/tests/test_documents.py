@@ -467,7 +467,7 @@ def test_a_large_folder_is_read_within_one_turns_share_of_the_session_budget():
                                                     "Managed VPS hosting - 2 vCPU", "$84.30") for i in range(17)}
     files["notes-a.txt"] = "Plan the move.\nNo invoice here."
     files["notes-b.txt"] = "Second note.\nNo invoice here either."
-    fake = FakeDocs(files=files, view=8)
+    fake = FakeDocs(files=files, view=8, late_readback=True)  # the VM read rows back unselected after CMD+O
     memory = DocumentMemory()
     report = run(reader_for(fake, memory).read())
     assert len(report.read) == 19

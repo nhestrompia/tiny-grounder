@@ -540,8 +540,8 @@ class DocumentReader:
         return False
 
     async def _select_and_open(self, name: str, ref: str, label: str) -> str:
-        """Deselect all, click the row and CMD+O in one call ("opened"); "unsent" when that batch did not select
-        the row, "failed" when the call itself failed or the run stopped.
+        """Deselect all, click the row and CMD+O in one call ("opened" when the batch went through); "unsent" when
+        it was refused or its ref was stale, "failed" when there was no receipt or the run stopped.
 
         A session's call budget is shared by its turns, and two calls per document (select, then CMD+O) left
         nothing for the rename turn after a 19-document read (the VM trace: "call budget of 140 used up"). With
@@ -550,7 +550,9 @@ class DocumentReader:
                                                     {"op": "key", "chord": "CMD+O"}]}, f"{label} {name}")
         if self.report.stopped or sent is None:
             return "failed"
-        if sent.ok and not sent.text.startswith("Not sent") and selected(sent):
+        if sent.ok and not sent.text.startswith("Not sent") and not sent.stale_ref:
+            # the readback is taken after CMD+O, when Finder may no longer be in front: in the VM it said
+            # selected=false for every other row although the document opened, so the window decides
             return "opened"
         return "unsent"
 

@@ -55,6 +55,7 @@ class FakeDocs:
     icons: bool = False  # the folder window is in icon view (CMD+2 switches it to list view)
     stale_after: int = 0  # when >0, row refs older than this many revisions are stale
     inactive_clicks: int = 0  # the next this many row clicks only activate the window: nothing is selected
+    late_readback: bool = False  # a batch ending in CMD+O reads the row back unselected (the new window is in front)
     instructions: str = "Fake desktop."
 
     def __post_init__(self) -> None:
@@ -218,6 +219,9 @@ class FakeDocs:
                 self.windows.pop()
                 self.finder_front = not self.windows
         self.revision += 1
+        steps = args.get("actions") or []
+        if self.late_readback and readback and steps and steps[-1].get("chord") == "CMD+O":
+            readback = {**readback, "selected": False}
         return self.env(surface, "act", {"status": "completed", "readback": readback} if readback else {"status": "completed"})
 
     def t_find(self, args: dict[str, Any]) -> Any:
