@@ -307,9 +307,11 @@ class CompactSession(PlannerSession):
                     dest = call.arguments.get("destination") if call.tool == "open" else None
                     switches = isinstance(dest, str) and dest != state.surface and dest in state.windows.values()
                     if call.tool and call.tool != "done" and key in self.dispatched and call.tool != "act" and not switches:
-                        raise DecisionError("repeat_call", "you already made this exact request in this state; its result "
-                                                           "is in the state. If the facts answer the goal, finish with the "
-                                                           "answer and cite their ids; otherwise choose a different decision.")
+                        raise DecisionError("repeat_call", "you already made this exact request in this state; it would "
+                                                           "return the same result, which is under Recent effects and in the "
+                                                           "facts (every op stays available). If they answer the goal, finish "
+                                                           "with the answer and cite their ids; otherwise choose a different "
+                                                           "decision.")
                     if call.tool == "act" and self.unproductive.get(decision.summary(), 0) >= 2:
                         # loop guard: the same unresolvable call twice is enough; the third try must be a new plan
                         raise DecisionError("loop_guard", "this exact act already failed or changed nothing twice; do not "

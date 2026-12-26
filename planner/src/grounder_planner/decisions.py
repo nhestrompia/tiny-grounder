@@ -87,7 +87,7 @@ class Decision:
         if self.text:
             bits.append(json.dumps(self.text[:40], ensure_ascii=False))
         if self.query:
-            bits.append(json.dumps(self.query, ensure_ascii=False, separators=(",", ":"))[:80])
+            bits.append(json.dumps(self.query, ensure_ascii=False, separators=(",", ":"))[:200])  # the whole filter: a cut one reads as missing
         if self.op == "finish":
             if self.tag:
                 bits.append(self.tag)
