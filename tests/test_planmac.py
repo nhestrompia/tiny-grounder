@@ -195,3 +195,11 @@ def test_a_planner_session_trace_is_the_runs_transcript_for_the_inventory_and_th
     f = transcript_features(str(trace))
     assert f["surface"] == "current" and f["calls"] == 3 and f["errors"] == 1
     assert "ask" in f["done_kinds"] and "answered" in f["done_kinds"]
+
+
+def test_session_budget_counts_the_document_reader_for_compact_planners_only():
+    from demo.macapps import bench
+    parse_agent = bench.resolve_agent
+    assert bench.session_turn_calls(parse_agent("planner:scripted-evidence-compact")) == bench.SCRIPTED_TURN_CALLS
+    assert bench.session_turn_calls(parse_agent("planner:compact-e2b")) == bench.SCRIPTED_TURN_CALLS
+    assert bench.session_turn_calls(parse_agent("planner:qwen3-8b")) == bench.SESSION_TURN_CALLS  # plain arm: no reader
