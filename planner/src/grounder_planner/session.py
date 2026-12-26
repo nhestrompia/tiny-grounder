@@ -293,6 +293,8 @@ class PlannerSession:
         finally:
             result.wall_seconds = round(time.monotonic() - started, 3)
             self.trace.write("session_end", **{k: v for k, v in result.record().items() if k != "steps"})
+            # the full, unwindowed conversation exactly as the session built it (native-v2 SFT reads this)
+            self.trace.write("transcript", messages=self.messages)
         return result
 
     async def _model_turn(self, tools: list[dict[str, Any]], result: SessionResult) -> ProviderTurn | None:
