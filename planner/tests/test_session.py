@@ -35,7 +35,10 @@ async def test_happy_path_done(fake_server_cmd, tmp_path):
         assert later[: len(earlier)] == earlier
     assert "Fake server" in provider.prompts[0][0]["content"]
     kinds = [e["type"] for e in events]
-    assert kinds[0] == "session_start" and kinds[-1] == "session_end" and kinds.count("call") == 4
+    assert kinds[0] == "session_start" and kinds[-2:] == ["session_end", "transcript"] and kinds.count("call") == 4
+    # the transcript event holds the full conversation: system, goal, then one assistant + tool message per call
+    msgs = events[-1]["messages"]
+    assert [m["role"] for m in msgs[:2]] == ["system", "user"] and sum(m["role"] == "tool" for m in msgs) == 4
 
 
 async def test_stale_ref_goes_back_to_model(fake_server_cmd, tmp_path):
