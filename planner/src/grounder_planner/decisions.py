@@ -389,6 +389,11 @@ def validate(decision: Decision, state: CompactState, last_dispatched: tuple | N
                 raise DecisionError("missing_reason", f"finish with tag {tag} needs answer = the reason.")
             return
         if tag == "completed":
+            if getattr(state, "uncommitted", "") and not state.commit_warned:
+                state.commit_warned = True  # said once: a field that commits itself may then finish
+                raise DecisionError("uncommitted", f"{state.uncommitted} was typed into but not committed: press Return "
+                                                   "(type_submit / replace_submit, or key ENTER) or its commit control, "
+                                                   "and do every other part of the goal, before finishing.")
             if state.acted_ok or cited:
                 return
             raise DecisionError("no_evidence", "nothing you did has taken effect yet: act first, or cite evidence ids that "

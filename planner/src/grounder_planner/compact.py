@@ -749,6 +749,11 @@ class CompactSession(PlannerSession):
             changed = status == "changed"
             if status in ("changed", "sent"):
                 state.acted_ok = True
+            if state.desktop_os != "windows" and state.platform == "desktop":
+                # a field typed into but never committed (no Return, no later click or key): finish must commit it
+                last = decision.plan[-1] if decision.plan else None
+                state.uncommitted = (last.target or "") if last is not None and last.target and \
+                    last.action in ("type", "replace", "append") and status in ("changed", "sent") else ""
             if status != "changed":
                 self._unproductive(summary)  # the loop guard counts repeats that showed no difference
             state.add_effect(Effect(state.step, summary, status, detail, receipt.surface, receipt.revision, step_key,

@@ -346,3 +346,13 @@ def test_find_row_cells_are_kept_and_a_bare_where_becomes_a_filter():
     st.collections["C7"] = {"name": "No fields", "kind": "list"}
     bare = translate(Decision("query", query={"collection": "C7", "where": "SESSION_COOKIE_NAME"}), st)
     assert bare.tool == "find" and bare.arguments == {"text": "SESSION_COOKIE_NAME"}
+
+
+def test_finishing_after_an_uncommitted_macos_field_is_rejected_once():
+    st = mac_state()
+    st.acted_ok, st.uncommitted = True, eid(st, "Title")
+    done = Decision("finish", tag="completed", reason="done")
+    with pytest.raises(DecisionError) as err:
+        validate(done, st)
+    assert err.value.code == "uncommitted"
+    validate(done, st)  # said once; a field that commits itself may then finish

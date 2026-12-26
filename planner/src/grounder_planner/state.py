@@ -337,6 +337,8 @@ class CompactState:
         self.images = False  # the model sees screenshots (the provider takes images)
         self.omitted: dict[str, int] = {}  # what the latest snapshot left out, by section
         self.acted_ok = False  # an act in this session took effect (finish may then report completed)
+        self.uncommitted = ""  # macOS: the id of a field the last act typed into without committing it
+        self.commit_warned = False
         self.coordinates = False  # a full-window screenshot or OCR read gave click_at coordinates on this surface
 
     # ---------- goal ----------
@@ -875,7 +877,8 @@ class CompactState:
             lines.append("Recent effects (oldest first):")
             lines += [e.line() for e in self.effects]
         if self.goal_may_be_met:
-            lines.append("goal condition may be met: verify and finish")
+            lines.append("The goal's named values now show on screen: check that every part of the goal is done "
+                         "(dates, details, commits, saves) before finishing.")
         controls = [e for e in self.visible if not e.is_fact]
         facts = [e for e in self.visible if e.is_fact]
         if controls:
