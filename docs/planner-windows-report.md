@@ -279,5 +279,8 @@ uv run python -m tools.trajectory_inventory --out runs/planner-data/inventory &&
 uv run python -m tools.split_guard WPF_POOL_ROWS.jsonl
 ```
 
-Tests: `uv run pytest -q --deselect tests/test_desktop_live.py` → 3163 passed, 78 skipped. In `planner/`,
-`uv run pytest -q` → 248 passed, 2 skipped.
+Tests, after merging `t3/local-agent-mvp`:
+- `uv run pytest -q --deselect tests/test_desktop_live.py` → 3188 passed, 78 skipped, 2 failed.
+  - `test_relevance_latency` is the known flake under load; it passes alone.
+  - The web test assumed its entry is the last in `appended`; it now selects the web entry and passes.
+- In `planner/`, `uv run pytest -q` → 248 passed, 2 skipped.
