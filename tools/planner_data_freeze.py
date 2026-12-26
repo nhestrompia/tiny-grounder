@@ -126,6 +126,56 @@ def assign_splits(
     return out
 
 
+def append_split(family_id: str, salt: str = SALT, fractions: dict[str, float] = FRACTIONS) -> str:
+    """Split of a family registered after the freeze: its rank hash read as a uniform number in [0, 1). The first
+    ``fractions["confirmation"]`` of that range is confirmation, the next ``fractions["validation"]`` validation,
+    the rest dev. Frozen families keep their assignment; this only places families the freeze never saw."""
+    u = int(family_rank(family_id, salt)[:13], 16) / 16 ** 13
+    if u < fractions["confirmation"]:
+        return "confirmation"
+    if u < fractions["confirmation"] + fractions["validation"]:
+        return "validation"
+    return "dev"
+
+
+def append_new_families(families: list[Family], split_doc: dict[str, Any], note: str = "") -> list[dict[str, Any]]:
+    """Register families the frozen split does not know (append only; existing entries are never edited).
+
+    A family with any member already listed under a frozen family is not new: its unlisted members would need that
+    family's split, so it is reported and skipped rather than edited. Returns the appended entries."""
+    known = {h: fid for fid, f in split_doc["families"].items() for h in f["task_hashes"]}
+    added = []
+    for fam in sorted(families, key=lambda f: f.family_id):
+        if fam.family_id in split_doc["families"]:
+            continue
+        hits = {known[h] for h in fam.task_hashes if h in known}
+        if hits:
+            added.append({"family_id": fam.family_id, "skipped": f"members already in {sorted(hits)}"})
+            continue
+        split = "held_out" if fam.held_out else append_split(fam.family_id)
+        entry = {"platform": fam.platform, "split": split, **({"benchmark": fam.held_out} if fam.held_out else {}),
+                 "task_hashes": fam.task_hashes}
+        split_doc["families"][fam.family_id] = entry
+        added.append({"family_id": fam.family_id, "split": split})
+    registered = [a for a in added if "split" in a]
+    if registered:
+        split_doc.setdefault("appended", []).append({
+            "date": dt.date.today().isoformat(),
+            "rule": "sha256(salt:family_id)[:13] as a fraction of 16**13: < 0.20 confirmation, < 0.35 validation, "
+                    "else dev; held_out if any task is from a held-out benchmark",
+            "source": note,
+            "families": [a["family_id"] for a in registered],
+        })
+    return added
+
+
+def split_counts(split_doc: dict[str, Any]) -> dict[str, dict[str, int]]:
+    counts: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
+    for fam in split_doc["families"].values():
+        counts[fam["platform"]][fam["split"]] += 1
+    return {p: dict(sorted(c.items())) for p, c in sorted(counts.items())}
+
+
 def git_commit() -> str:
     try:
         sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True, check=True)
@@ -342,7 +392,7 @@ def is_tiny_stub(row: dict[str, Any]) -> bool:
 
 
 def freeze(
-    inventory_dir: Path, out_dir: Path, split_path: Path, write_split: bool
+    inventory_dir: Path, out_dir: Path, split_path: Path, write_split: bool, append_new: str = ""
 ) -> dict[str, Any]:
     roots = default_roots()
     specs, sources = load_specs(roots)
@@ -363,6 +413,12 @@ def freeze(
         split_path.parent.mkdir(parents=True, exist_ok=True)
         split_path.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
     split_doc = json.loads(split_path.read_text(encoding="utf-8"))
+    if append_new:
+        added = append_new_families(families, split_doc, append_new)
+        if any("split" in a for a in added):
+            split_path.write_text(json.dumps(split_doc, indent=1) + "\n", encoding="utf-8")
+        for item in added:
+            print(f"append: {item}")
     hash_split = {h: (fid, f["split"]) for fid, f in split_doc["families"].items() for h in f["task_hashes"]}
     by_id = {f.family_id: f for f in families}
     known = {s.key for s in specs}
@@ -424,7 +480,7 @@ def freeze(
         "records": len(rows) + len(dropped),
         "distinct_runs": len(rows),
         "spec_sources": sources,
-        "split_counts": split_doc["counts"],
+        "split_counts": split_counts(split_doc),
         "ledger_primary": dict(primary.most_common()),
         "ledger_primary_by_platform": {p: dict(c.most_common()) for p, c in sorted(primary_by_platform.items())},
         "ledger_any": dict(anyreason.most_common()),
@@ -483,8 +539,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=REPO / "runs/planner-data/freeze")
     parser.add_argument("--split", type=Path, default=SPLIT_PATH)
     parser.add_argument("--write-split", action="store_true", help="create the frozen split file (refuses to overwrite)")
+    parser.add_argument("--append-new", default="", metavar="SOURCE",
+                        help="register families the frozen split does not list (append only), noting SOURCE")
     args = parser.parse_args(argv)
-    summary = freeze(args.inventory, args.out, args.split, args.write_split)
+    summary = freeze(args.inventory, args.out, args.split, args.write_split, args.append_new)
     print(json.dumps({k: summary[k] for k in ("split_counts", "ledger_primary", "pool_clear", "pool_pending_rights")}, indent=1))
     return 0
 

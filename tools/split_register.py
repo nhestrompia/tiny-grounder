@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import datetime
 import hashlib
 import json
 import sys
@@ -77,7 +78,10 @@ def register(doc: dict[str, Any], families: list[Family], platform: str = "") ->
         for entry in out["families"].values():
             counts[entry["platform"]][entry["split"]] += 1
         out["counts"] = {p: dict(sorted(c.items())) for p, c in sorted(counts.items())}
-        out["append_rule"] = APPEND_RULE
+        fresh = sorted(c["family_id"] for c in changes if c["new"])
+        if fresh:
+            out.setdefault("appended", []).append({"date": datetime.date.today().isoformat(), "rule": APPEND_RULE,
+                                                   "source": "tools/split_register.py", "families": fresh})
     return out, changes
 
 

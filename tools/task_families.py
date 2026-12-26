@@ -311,6 +311,15 @@ def fixture_specs() -> Iterator[TaskSpec]:
         yield TaskSpec("web", task.id, task.goal, "fixture", "tools/local_agent_bench.py")
 
 
+def planner_web_specs() -> Iterator[TaskSpec]:
+    """The planner web families (tools/planner_web_tasks.py): fixture families are scoped ``fixture`` like the
+    Step 0 fixtures; live docs families by their start URL's host."""
+    from tools.planner_web_tasks import task_specs  # an import error must fail the freeze, not drop families
+    for task_id, goal, start_url in task_specs():
+        scope = "fixture" if task_id.startswith("fx-") else scope_of_url(start_url)
+        yield TaskSpec("web", task_id, goal, scope, "tools/planner_web_tasks.py")
+
+
 def load_specs(roots: Iterable[Path] = ()) -> tuple[list[TaskSpec], list[str]]:
     """Every task spec known to the repo (plus WAA and WebArena data found in other roots). Returns the specs and
     the list of spec sources that were read."""
@@ -347,6 +356,10 @@ def load_specs(roots: Iterable[Path] = ()) -> tuple[list[TaskSpec], list[str]]:
     if fixtures:
         sources.append("tools/local_agent_bench.py")
         specs.extend(fixtures)
+    planner_web = list(planner_web_specs())
+    if planner_web:
+        sources.append("tools/planner_web_tasks.py")
+        specs.extend(planner_web)
     return merge_specs(specs), sources
 
 
