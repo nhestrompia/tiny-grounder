@@ -458,3 +458,30 @@ def test_read_is_offered_only_for_requests_about_documents():
     assert not other.reads_documents() and "read" in other.read_unavailable()
     assert CompactState(LATEST, "desktop").reads_documents()
     assert CompactState("How much did I spend at Fernhill Stationery? Check every receipt.", "desktop").reads_documents()
+
+
+def test_a_large_folder_is_read_within_one_turns_share_of_the_session_budget():
+    # the VM trace: a 19-document read took 140 calls, the whole two-turn session budget (70 per turn), and the
+    # rename turn after an interrupt got "call budget of 140 used up". Select and open now go out as one call.
+    files = {f"invoice_CRH-2600{i:02d}.pdf": invoice("Cobaltreef Hosting", f"CRH-2600{i:02d}", f"{i + 1} October 2026",
+                                                    "Managed VPS hosting - 2 vCPU", "$84.30") for i in range(17)}
+    files["notes-a.txt"] = "Plan the move.\nNo invoice here."
+    files["notes-b.txt"] = "Second note.\nNo invoice here either."
+    fake = FakeDocs(files=files, view=8)
+    memory = DocumentMemory()
+    report = run(reader_for(fake, memory).read())
+    assert len(report.read) == 19
+    assert len(fake.calls) <= 110, len(fake.calls)
+    assert all(len(o) == 1 for o in fake.opened)  # every CMD+O opened exactly the one row just clicked
+    assert sorted(o[0] for o in fake.opened) == sorted(files)
+
+
+def test_when_the_one_call_open_does_not_select_the_row_it_falls_back_to_select_then_open():
+    fake = FakeDocs(inactive_clicks=1)  # the first click only activates the window: nothing selected, nothing opened
+    memory = DocumentMemory()
+    report = run(reader_for(fake, memory).read())
+    assert sorted(report.read) == sorted(n for n in fake.files if n.endswith((".pdf", ".txt")))
+    assert all(len(o) == 1 for o in fake.opened)
+    batches = [[s.get("chord") or s.get("op") for s in c[1].get("actions", [])] for c in fake.calls if c[0] == "act"]
+    assert batches.index(["CMD+OPTION+A", "click", "CMD+O"]) < batches.index(["CMD+OPTION+A", "click"]) \
+        < batches.index(["CMD+O"])  # the batch did not select, so the old select-then-open path ran once

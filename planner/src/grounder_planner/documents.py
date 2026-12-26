@@ -539,18 +539,49 @@ class DocumentReader:
                 return True
         return False
 
+    async def _select_and_open(self, name: str, ref: str, label: str) -> str:
+        """Deselect all, click the row and CMD+O in one call ("opened"); "unsent" when that batch did not select
+        the row, "failed" when the call itself failed or the run stopped.
+
+        A session's call budget is shared by its turns, and two calls per document (select, then CMD+O) left
+        nothing for the rename turn after a 19-document read (the VM trace: "call budget of 140 used up"). With
+        everything deselected first, CMD+O can open only the row this click selected, or nothing."""
+        sent = await self._call("act", {"actions": [{"op": "key", "chord": "CMD+OPTION+A"}, {"op": "click", "ref": ref},
+                                                    {"op": "key", "chord": "CMD+O"}]}, f"{label} {name}")
+        if self.report.stopped or sent is None:
+            return "failed"
+        if sent.ok and not sent.text.startswith("Not sent") and selected(sent):
+            return "opened"
+        return "unsent"
+
+    async def _open_row(self, app: str, name: str, ref: str, label: str) -> Receipt | None:
+        """Open the row's document and return the receipt of its window in front (None if it did not come up):
+        the one-call batch first, then select-until-selected and a separate CMD+O."""
+        first = await self._select_and_open(name, ref, f"{label}: select and open")
+        if first == "failed":
+            return None
+        if first == "opened":
+            front = await self._raise(app, name)
+            if front is None or shows_document(front, name) or self.report.stopped:
+                return front
+            await self._call("open", {"destination": {"app": "Finder"}}, f"{label}: back to the folder")
+        ref = self.rows.get(name, "") or ref
+        if not await self._select(name, ref):
+            return None
+        sent = await self._call("act", {"actions": [{"op": "key", "chord": "CMD+O"}]}, f"{label}: open {name}")
+        if sent is None or not sent.ok:
+            return None
+        return await self._raise(app, name)
+
     async def read_one(self, name: str) -> DocRecord:
         ext = DOC_EXT.search(name).group(1).casefold()  # type: ignore[union-attr]
         app = READERS[ext]
         ref = self.rows.get(name, "")
-        if not ref or not await self._select(name, ref):
+        if not ref:
             return DocRecord(name, "unreadable", app, why="could not select its row")
-        sent = await self._call("act", {"actions": [{"op": "key", "chord": "CMD+O"}]}, f"read: open {name}")
-        if sent is None or not sent.ok:
-            return DocRecord(name, "unreadable", app, why="could not open")
-        front = await self._raise(app, name)
+        front = await self._open_row(app, name, ref, "read")
         if front is None:
-            return DocRecord(name, "unreadable", app, why="stopped")
+            return DocRecord(name, "unreadable", app, why="stopped" if self.report.stopped else "could not open")
         if not shows_document(front, name):
             return DocRecord(name, "unreadable", app, why="its window did not open")
         if app == "Preview":
@@ -574,12 +605,9 @@ class DocumentReader:
         app = READERS[ext.group(1).casefold()]
         await self.collect_rows()
         ref = await self.reveal(name)
-        if not ref or not await self._select(name, ref):
+        if not ref:
             return None
-        sent = await self._call("act", {"actions": [{"op": "key", "chord": "CMD+O"}]}, f"open {name}")
-        if sent is None or not sent.ok:
-            return None
-        front = await self._raise(app, name)
+        front = await self._open_row(app, name, ref, "open")
         return front if front is not None and shows_document(front, name) else None
 
     async def _raise(self, app: str, name: str) -> Receipt | None:

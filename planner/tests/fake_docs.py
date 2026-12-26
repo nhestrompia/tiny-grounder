@@ -54,6 +54,7 @@ class FakeDocs:
     open_lists_rows: bool = True  # the VM's open {"app": "Finder"} receipt lists no rows
     icons: bool = False  # the folder window is in icon view (CMD+2 switches it to list view)
     stale_after: int = 0  # when >0, row refs older than this many revisions are stale
+    inactive_clicks: int = 0  # the next this many row clicks only activate the window: nothing is selected
     instructions: str = "Fake desktop."
 
     def __post_init__(self) -> None:
@@ -186,7 +187,10 @@ class FakeDocs:
                 surface = "ax-finder"
                 was_front = self.finder_front
                 self.finder_front = True
-                if op == "click" and i >= 0:
+                if op == "click" and i >= 0 and self.inactive_clicks > 0:
+                    self.inactive_clicks -= 1
+                    readback = {"selected": False, "value": names[i]}
+                elif op == "click" and i >= 0:
                     if was_front:
                         self.selected = names[i]
                         if names[i] not in self.selection:

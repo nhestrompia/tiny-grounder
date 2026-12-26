@@ -323,6 +323,10 @@ def translate(decision: Decision, state: CompactState) -> Call:
         return Call("find", {"text": str(q.get("find") or decision.text or "")})
     if decision.op == "inspect":
         text = (decision.text or "").strip()
+        if re.match(r"(?i)https?://\S+$", text):
+            # a page by URL: a desktop session's server also serves web pages, but routes a bare string by the
+            # active surface (the VM trace: open "http://127.0.0.1:8765/billing/" -> unknown_surface)
+            return Call("open", {"destination": text, "platform": "web"})
         if text:
             match = next((a for a in state.apps if norm(a) == norm(text)), None)
             if match is None and state.platform == "desktop":

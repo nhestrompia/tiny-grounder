@@ -22,6 +22,15 @@ SEVERAL = re.compile(r"^Evidence: \d+ documents fit [^:]*: (.+)\. The request do
 NONE = re.compile(r"^Evidence: Of \d+ documents read, none contains", re.M)
 UNREAD = re.compile(r"not read yet", re.M)
 NEW_NAME = re.compile(r"\bto (.+?), keeping its extension", re.S)
+# the web path (a goal that names a page by URL, then a note about what it said)
+URL = re.compile(r"https?://[^\s\"')]+")
+NOW = re.compile(r"^Now: surface (\S+)", re.M)
+NAMED = re.compile(r'^(e\d+) \w+ "([^"]*)"', re.M)
+WEB_ROW = re.compile(r"^(e\d+) row: invoice=([A-Z]+-\d+), issued=\d{4}-(\d\d)-\d\d, description=([^,\n]*)", re.M)
+TOTAL_ROW = re.compile(r"^(e\d+) row: Total \| (\$[0-9][0-9,]*\.\d{2})", re.M)
+EARLIER = re.compile(r"([A-Z]{2,4}-\d{4,})[^\n$]{0,80}?(\$[0-9][0-9,]*\.\d{2})")
+MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+          "november", "december"]
 
 
 def decision(op: str, **fields: Any) -> ProviderTurn:
@@ -35,6 +44,7 @@ class EvidenceProvider:
             raise ValueError(f"unknown evidence variant {variant!r}")
         self.wrong = variant == "wrong"
         self.queried: set[str] = set()
+        self.portal: dict[str, str] = {}  # what the web path found: number, row and total fact ids, total
 
     def describe(self) -> dict[str, Any]:
         return {"provider": "scripted-evidence", "variant": "wrong" if self.wrong else "correct"}
@@ -48,6 +58,10 @@ class EvidenceProvider:
         return self.decide(goal, state)
 
     def decide(self, goal: str, state: str) -> ProviderTurn:
+        first = goal.strip().splitlines()[0] if goal.strip() else ""
+        if not self.wrong and (URL.search(first) or (self.portal or "portal" in goal.casefold() and EARLIER.search(goal))
+                                and re.search(r"\bnote\b", first, re.I)):
+            return self.web(goal, first, state)
         rows: dict[str, str] = {}
         for eid, name, rest in ROW.findall(state):  # a row's textbox (renamable) wins over its list item
             if name not in rows or "type_submit" in rest:
@@ -96,3 +110,54 @@ class EvidenceProvider:
                                              "say whether one fits the request.")
             return decision("stop", text="Not found: no document in the folder fits the request.")
         return decision("stop", text="the evidence does not settle the request")
+
+    def web(self, goal: str, first: str, state: str) -> ProviderTurn:
+        """Find the month's invoice on a portal page by page and answer from its detail page; then write what it
+        said into the open note and save it. Every step decides from the rendered state alone."""
+        now = (NOW.search(state) or [None, ""])[1]
+        named = {name: eid for eid, name in NAMED.findall(state)}
+        if not URL.search(first):  # the note turn
+            if not self.portal:
+                earlier = EARLIER.search(goal)
+                self.portal = {"number": earlier.group(1), "total": earlier.group(2)} if earlier else {}
+            text = f"{self.portal['number']} {self.portal['total']}"
+            if not now.startswith("ax-textedit"):
+                return decision("inspect", text="TextEdit")
+            box = re.search(r"^(e\d+) textbox", state, re.M)
+            if box is None:
+                return decision("stop", text="the note has no text area")
+            if re.search(r"^- act e\d+ type .*-> (?:changed|observed)", state, re.M) is None:
+                return decision("act", target=box.group(1), action="type", text=text)
+            if re.search(r"^- act key \"?CMD\+S", state, re.M) is None:
+                return decision("act", target=None, action="key", text="CMD+S")
+            return decision("finish", answer=text, evidence=[box.group(1)])
+        url = URL.search(first).group(0).rstrip(".,")  # type: ignore[union-attr]
+        origin = re.match(r"https?://[^/]+", url).group(0)  # type: ignore[union-attr]
+        if not now.startswith("web-"):
+            return decision("inspect", text=url)
+        total = TOTAL_ROW.search(state)
+        title = re.search(r'^Now: surface \S+ r\d+, title "([^"]*)"', state, re.M)
+        number = self.portal.get("number")
+        if total and number and title and number in title.group(1):
+            self.portal["total"] = total.group(2)
+            return decision("finish", answer=f"Invoice {number}, total including tax {total.group(2)}",
+                            evidence=[self.portal["row"], total.group(1)])
+        month = next((i + 1 for i, m in enumerate(MONTHS) if re.search(rf"\b{m}\b", first, re.I)), None)
+        rows = WEB_ROW.findall(state)
+        hit = next((r for r in rows if month and int(r[2]) == month and re.search(r"host|vps|server", r[3], re.I)), None)
+        if hit:
+            self.portal.update(number=hit[1], row=hit[0])
+            view = named.get(f"View invoice {hit[1]}")
+            if view:
+                return decision("act", target=view, action="click")
+            # its row's link: the portal keys each row by its detail page's path
+            return decision("inspect", text=f"{origin}/billing/invoices/{hit[1]}")
+        if rows:
+            return decision("stop", text="Not found: no invoice on the portal is that month's hosting invoice.")
+        if now.startswith("web-") and re.search(r"^- act e\d+ click -> changed", state, re.M):
+            handle = re.search(r'(C\d+) "Invoices', state)
+            return decision("query", query={"collection": handle.group(1) if handle else "C1", "scope": "traverse"})
+        invoices = [eid for eid, name in NAMED.findall(state) if name == "Invoices"]
+        if invoices:
+            return decision("act", target=invoices[-1], action="click")
+        return decision("stop", text="the portal shows no invoices link")
