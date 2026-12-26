@@ -32,7 +32,7 @@ LIBREOFFICE_EXE = r"C:\bench-tools\libreoffice\program\soffice.exe"
 
 def load_tasks() -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
-    for path in (TASKS_FILE, TASKS_FILE.with_name("heldout_v2.json"), TASKS_FILE.with_name("heldout_v3.json"), TASKS_FILE.with_name("heldout_v4.json"), TASKS_FILE.with_name("heldout_v5.json"), TASKS_FILE.with_name("heldout_v6.json"), TASKS_FILE.with_name("heldout_v7.json"), TASKS_FILE.with_name("devset.json")):
+    for path in (TASKS_FILE, TASKS_FILE.with_name("heldout_v2.json"), TASKS_FILE.with_name("heldout_v3.json"), TASKS_FILE.with_name("heldout_v4.json"), TASKS_FILE.with_name("heldout_v5.json"), TASKS_FILE.with_name("heldout_v6.json"), TASKS_FILE.with_name("heldout_v7.json"), TASKS_FILE.with_name("devset.json"), TASKS_FILE.with_name("planner_families.json")):
         if not path.is_file():
             continue
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -494,8 +494,66 @@ def reset_clock_alarm_rows(window: Any, alarm_name: str) -> None:
         time.sleep(1.5)
 
 
+def families_module():
+    try:
+        from demo.winapps import families  # host-side import (tests)
+    except ImportError:  # inside the VM remote.py runs as a script next to families.py
+        import families  # type: ignore[no-redef]
+    return families
+
+
+def prepare_family_task(task: dict[str, Any]) -> dict[str, Any]:
+    """Seed a planner family task (demo/winapps/families.py) and open its windows in order; the last one is front."""
+    families = families_module()
+    # Notepad restores its last session's tabs whenever it starts, also when the agent opens a file from
+    # Explorer: clear it for every family task, not only for those that launch Notepad themselves.
+    reset_notepad_session()
+    folder = reset_folder(task)
+    families.seed(task, folder)
+    launched = []
+    for item in task.get("launch", []):
+        app = str(item.get("app", ""))
+        target = folder / str(item.get("path", "")) if item.get("path") else folder
+        if app == "explorer":
+            subprocess.Popen(["explorer.exe", str(target)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            window = wait_window(re.escape(target.name), 10)
+        elif app == "notepad":
+            launch_executable(NOTEPAD_EXE, [str(target)])
+            window = wait_window(re.escape(target.name), 12)
+        elif app == "notepadpp":
+            if not Path(NPP_EXE).exists():
+                return emit(False, "Notepad++ is not installed")
+            launch_executable(NPP_EXE, ["-multiInst", "-nosession", str(target)])
+            window = wait_window(re.escape(target.name) + r".*Notepad\+\+", 12)
+        elif app == "7zip":
+            if not Path(SEVENZIP_EXE).exists():
+                return emit(False, "7-Zip is not installed")
+            launch_executable(SEVENZIP_EXE, [str(target)])
+            window = wait_window(r"7-Zip|" + re.escape(str(target)), 12)
+        else:
+            return emit(False, f"unknown launch app {app}")
+        if window is None:
+            return emit(False, f"{app} window did not appear for {target.name}")
+        launched.append(app)
+        time.sleep(0.5)
+    last = (task.get("launch") or [{}])[-1]
+    if last.get("path"):
+        focus_window_title(re.escape(Path(str(last["path"])).name))
+    elif launched:
+        focus_window_title(re.escape(folder.name))
+    return emit(True, "prepared", folder=str(folder), launched=launched)
+
+
+def check_family_task(task: dict[str, Any], answer: str, turn: int | None = None) -> dict[str, Any]:
+    families = families_module()
+    ok, message, details = families.check(task, task_folder(task), answer, turn)
+    return emit(ok, message, **details)
+
+
 def prepare_task(task: dict[str, Any]) -> dict[str, Any]:
     cleanup_task(task)
+    if str(task.get("checker")) == "family":
+        return prepare_family_task(task)
     reset_application_state(task)
     checker = str(task["checker"])
     folder = None
@@ -1323,6 +1381,8 @@ def check_ods(task: dict[str, Any]) -> dict[str, Any]:
 def check_task(task: dict[str, Any], answer: str) -> dict[str, Any]:
     checker = str(task["checker"])
     try:
+        if checker == "family":
+            return check_family_task(task, answer)
         if checker == "fixture_state":
             return check_fixture(task)
         if checker in {"file_rename", "file_exact", "file_unchanged", "dir_exists", "answer_exact"}:
@@ -1427,9 +1487,10 @@ def fix_associations() -> dict[str, Any]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("operation", choices=("prepare", "check", "cleanup", "fix-associations"))
+    parser.add_argument("operation", choices=("prepare", "check", "check-turn", "cleanup", "fix-associations"))
     parser.add_argument("task_id", nargs="?", default="")
     parser.add_argument("--answer", default="")
+    parser.add_argument("--turn", type=int, default=None)
     args = parser.parse_args(argv)
     tasks = load_tasks()
     task = tasks.get(args.task_id)
@@ -1441,6 +1502,8 @@ def main(argv: list[str] | None = None) -> int:
         result = prepare_task(task)
     elif args.operation == "check":
         result = check_task(task, args.answer)
+    elif args.operation == "check-turn":
+        result = check_family_task(task, args.answer, args.turn) if task.get("checker") == "family" else emit(False, "not a session task")
     else:
         result = cleanup_task(task)
     print(json.dumps(result, ensure_ascii=False), flush=True)

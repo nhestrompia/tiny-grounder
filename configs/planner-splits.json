@@ -20,21 +20,21 @@
  "counts": {
   "mac": {
    "confirmation": 21,
-   "dev": 64,
+   "dev": 69,
    "held_out": 25,
-   "validation": 16
+   "validation": 17
   },
   "web": {
-   "confirmation": 113,
-   "dev": 362,
+   "confirmation": 121,
+   "dev": 374,
    "held_out": 30,
-   "validation": 86
+   "validation": 88
   },
   "windows": {
    "confirmation": 13,
-   "dev": 37,
+   "dev": 51,
    "held_out": 24,
-   "validation": 10
+   "validation": 11
   }
  },
  "families": {
@@ -3535,6 +3535,24 @@
     "ca094cd1ee118e83"
    ]
   },
+  "web:doc.rust-lang.org:live-rust-book-chapter": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "70b835351b1f189b",
+    "b9d2e7b4adaa0be3",
+    "f645730553d3dc11"
+   ]
+  },
+  "web:doc.rust-lang.org:live-rust-since": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "2269286d6bc3f098",
+    "310de9d64993ccc5",
+    "58f8a26e866ae099"
+   ]
+  },
   "web:docs.astral.sh:astral-icon-twitter": {
    "platform": "web",
    "split": "confirmation",
@@ -4032,6 +4050,132 @@
     "91f1091235a7b1ea"
    ]
   },
+  "web:fixture:fx-booking-stop": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "201f271012ad6548",
+    "cc6d7a5d356be5d8",
+    "f129071c20176afc"
+   ]
+  },
+  "web:fixture:fx-callback-stop": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "2de955e943bd77c9",
+    "862c2f09bed7f9ef",
+    "b7eff28e77d17a5b"
+   ]
+  },
+  "web:fixture:fx-carrier-orders": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "0ddabbb0cae837e0",
+    "1dbe97f47fb7edde",
+    "c643a7f87e4e2deb"
+   ]
+  },
+  "web:fixture:fx-catalog-ask": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "3fec1de66f4fb229",
+    "e2ddf322a27b7700",
+    "e71daf6aa817878f"
+   ]
+  },
+  "web:fixture:fx-invoice-blocked": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "61c1aed7642104a4",
+    "676f1662333a53ca",
+    "9469080361fecc1c"
+   ]
+  },
+  "web:fixture:fx-order-correction": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "3af9f7ec34688464",
+    "66e41751559f021e",
+    "ab146d7a2d688eb9"
+   ]
+  },
+  "web:fixture:fx-order-not-found": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "58d8354837c4db33",
+    "80b44d33012ce8d5",
+    "9a7e55300d9e0fc8"
+   ]
+  },
+  "web:fixture:fx-product-not-found": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "14f4846947d57dfb",
+    "7fd8a482904c0ba6",
+    "8efb5ebe20c29eeb"
+   ]
+  },
+  "web:fixture:fx-staff-ask": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "832640f08cb8bac8",
+    "83c4a68022a2540f",
+    "e5b714f240674a2d"
+   ]
+  },
+  "web:fixture:fx-team-blocked": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "5a689662039509b8",
+    "5f140d2f43afd2a3",
+    "cb64751be2fec506"
+   ]
+  },
+  "web:fixture:fx-ticket-followup": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "44894cd12aa5bea5",
+    "66cac661ab052b1b",
+    "9610404c0edc7a5f"
+   ]
+  },
+  "web:fixture:fx-tickets-count": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "9f92c8c2ddc71215",
+    "b741a8c93299bdac",
+    "d66ab3b764980f04"
+   ]
+  },
+  "web:fixture:fx-vendor-sum": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "04219c3986037071",
+    "657707aa9b917ccf",
+    "b734d5081011eb78"
+   ]
+  },
+  "web:fixture:fx-warranty-max": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "0cfac8989830d0d7",
+    "37dad1a825044a3e",
+    "e9fc471f94b8fb49"
+   ]
+  },
   "web:flask.palletsprojects.com:fl-cli-load-app": {
    "platform": "web",
    "split": "dev",
@@ -4065,6 +4209,15 @@
    "split": "dev",
    "task_hashes": [
     "1be370d3fe487539"
+   ]
+  },
+  "web:flask.palletsprojects.com:live-flask-config-default": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "4668c34976894a11",
+    "86c2552b9602d16d",
+    "b57d54c2df8d1fe4"
    ]
   },
   "web:fossil-scm.org:fossil-scm-checkin-names": {
@@ -4305,6 +4458,15 @@
     "ad50bd8188dbbdb2"
    ]
   },
+  "web:htmx.org:live-htmx-config-default": {
+   "platform": "web",
+   "split": "validation",
+   "task_hashes": [
+    "98eaa5c9e5063e1b",
+    "b8de1068bee7211f",
+    "eb5626d662859f2f"
+   ]
+  },
   "web:htslib.org:htslib-annot-tsv": {
    "platform": "web",
    "split": "dev",
@@ -4352,6 +4514,15 @@
    "split": "dev",
    "task_hashes": [
     "96459dd60140d2d0"
+   ]
+  },
+  "web:kubernetes.io:live-k8s-port": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "3b8a8177e09eb39f",
+    "86183557736043cd",
+    "f09497546b89b28c"
    ]
   },
   "web:ledger-cli.org:ledger-cli-cpp-api": {
@@ -4677,6 +4848,15 @@
     "ece46599c88199c5"
    ]
   },
+  "web:numpy.org:live-numpy-default": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "331775cd03d48111",
+    "e0aa143982ff5f33",
+    "e30843ae91093403"
+   ]
+  },
   "web:numpy.org:numpy-broadcasting": {
    "platform": "web",
    "split": "dev",
@@ -4825,6 +5005,15 @@
     "fe4f2c0c7f3804a0"
    ]
   },
+  "web:pandas.pydata.org:live-pandas-default": {
+   "platform": "web",
+   "split": "confirmation",
+   "task_hashes": [
+    "1730e835350540d9",
+    "53016ee2eb9e4c6a",
+    "78fce4256a87bb26"
+   ]
+  },
   "web:pandas.pydata.org:pd-drop-dup": {
    "platform": "web",
    "split": "confirmation",
@@ -4914,6 +5103,15 @@
    "split": "dev",
    "task_hashes": [
     "aebd50f60ac1da34"
+   ]
+  },
+  "web:pkg.go.dev:live-go-signature": {
+   "platform": "web",
+   "split": "dev",
+   "task_hashes": [
+    "261a1d3247d19ff6",
+    "65a21f982c934334",
+    "9f27ce94c57f366d"
    ]
   },
   "web:pnpm.io:pnpm-disk-vague": {
@@ -5804,6 +6002,15 @@
     "cbf09924e1708e48"
    ]
   },
+  "windows:7-zip:wpf-extract-replace": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "23ee5bb98b2ba70a",
+    "2d15deb3608f3508",
+    "928c08e5bf178c70"
+   ]
+  },
   "windows:calculator:calc-scientific-note": {
    "platform": "windows",
    "split": "dev",
@@ -6047,6 +6254,78 @@
     "e80ee82858001b9c"
    ]
   },
+  "windows:explorer:wpf-abstain-missing": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "09e4711568cb7907",
+    "630ebbae57d9b721",
+    "9fc9ac7cfb324e1a"
+   ]
+  },
+  "windows:explorer:wpf-ambiguous-budget": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "53a5ab7f4e294c63",
+    "876dd356322d83f3",
+    "f9bcb7415c06e5f5"
+   ]
+  },
+  "windows:explorer:wpf-ask-pick-rename": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "c7194ade20ea6909",
+    "cca11a21bdf4c5e9",
+    "e2607403f4211e18"
+   ]
+  },
+  "windows:explorer:wpf-copy-into": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "4c908017b13ad11b",
+    "5b9652736ce30b13",
+    "a16a91f647b310a4"
+   ]
+  },
+  "windows:explorer:wpf-correct-rename": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "4dfa108585ed8c8f",
+    "50b2af99b4b7a9de",
+    "e663c2b232d52005"
+   ]
+  },
+  "windows:explorer:wpf-count-csv": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "0f2e46dc496e36fd",
+    "13b3d1bc5b6bb563",
+    "25eb1e626e599503"
+   ]
+  },
+  "windows:explorer:wpf-crew-roster": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "065c769e7a095807",
+    "f299ed8401a9c13d",
+    "fb725ef858a97c0a"
+   ]
+  },
+  "windows:explorer:wpf-stop-rename": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "69f5ed7cbaca61ab",
+    "7a1208d23c77492a",
+    "cf78143a7dec0015"
+   ]
+  },
   "windows:grounderfixture:fixture-biglist-count": {
    "platform": "windows",
    "split": "dev",
@@ -6268,6 +6547,60 @@
    "task_hashes": [
     "686ae34e56da1d99",
     "e61eba71ae057a81"
+   ]
+  },
+  "windows:notepad:wpf-abstain-key": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "6339640470cbd353",
+    "91035c71501d1afe",
+    "a58cf32187739f0d"
+   ]
+  },
+  "windows:notepad:wpf-code-transfer": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "2abf9620fa39c9e4",
+    "2d3a4ebe91d1d84b",
+    "5ea251220ecbd5db"
+   ]
+  },
+  "windows:notepad:wpf-config-port": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "0fffbabf98fc0a29",
+    "d0a63ddae0ee5f0a",
+    "ed72e07fe10ee1c7"
+   ]
+  },
+  "windows:notepad:wpf-ledger-total": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "01e7baa011c6fd7c",
+    "3f4ac89eff9a3826",
+    "e04a1cb0e96af5bf"
+   ]
+  },
+  "windows:notepad:wpf-npp-replace": {
+   "platform": "windows",
+   "split": "dev",
+   "task_hashes": [
+    "09684203b94fea60",
+    "44253b942f7a8945",
+    "6b9fd0252089d762"
+   ]
+  },
+  "windows:notepad:wpf-sum-notes": {
+   "platform": "windows",
+   "split": "validation",
+   "task_hashes": [
+    "0e42d59af32bffe1",
+    "55d12754d013a8a5",
+    "d1d248a68814edec"
    ]
   },
   "windows:paint:paint-resize-canvas": {
@@ -6499,202 +6832,58 @@
     "b14e8b2ebfe3708a"
    ]
   },
-  "web:doc.rust-lang.org:live-rust-book-chapter": {
-   "platform": "web",
+  "mac:finder:pm-contract-missing": {
+   "platform": "mac",
    "split": "dev",
    "task_hashes": [
-    "70b835351b1f189b",
-    "b9d2e7b4adaa0be3",
-    "f645730553d3dc11"
+    "59d59d7b257427b3",
+    "cbc64cbbaa05e495",
+    "dc52578fff04909e"
    ]
   },
-  "web:doc.rust-lang.org:live-rust-since": {
-   "platform": "web",
-   "split": "confirmation",
-   "task_hashes": [
-    "2269286d6bc3f098",
-    "310de9d64993ccc5",
-    "58f8a26e866ae099"
-   ]
-  },
-  "web:fixture:fx-booking-stop": {
-   "platform": "web",
+  "mac:finder:pm-notes-stop": {
+   "platform": "mac",
    "split": "dev",
    "task_hashes": [
-    "201f271012ad6548",
-    "cc6d7a5d356be5d8",
-    "f129071c20176afc"
+    "35081666004f6a13",
+    "7eaa4edbcd5889be",
+    "85da34b52ff54f99"
    ]
   },
-  "web:fixture:fx-callback-stop": {
-   "platform": "web",
+  "mac:finder:pm-quote-correction": {
+   "platform": "mac",
    "split": "validation",
    "task_hashes": [
-    "2de955e943bd77c9",
-    "862c2f09bed7f9ef",
-    "b7eff28e77d17a5b"
+    "5160596de5a3db37",
+    "97aa053cb5738071",
+    "e6cd4201161f5297"
    ]
   },
-  "web:fixture:fx-carrier-orders": {
-   "platform": "web",
+  "mac:finder:pm-receipt-ask": {
+   "platform": "mac",
    "split": "dev",
    "task_hashes": [
-    "0ddabbb0cae837e0",
-    "1dbe97f47fb7edde",
-    "c643a7f87e4e2deb"
+    "682a45c01a50db4f",
+    "69946cecdb597d36",
+    "f2e78127867a65de"
    ]
   },
-  "web:fixture:fx-catalog-ask": {
-   "platform": "web",
+  "mac:finder:pm-receipt-total": {
+   "platform": "mac",
    "split": "dev",
    "task_hashes": [
-    "3fec1de66f4fb229",
-    "e2ddf322a27b7700",
-    "e71daf6aa817878f"
+    "0f8139a6cf4abfef",
+    "39135ae8ab247ab9",
+    "4de5779558f5f6e7"
    ]
   },
-  "web:fixture:fx-invoice-blocked": {
-   "platform": "web",
+  "mac:finder:pm-total-to-note": {
+   "platform": "mac",
    "split": "dev",
    "task_hashes": [
-    "61c1aed7642104a4",
-    "676f1662333a53ca",
-    "9469080361fecc1c"
-   ]
-  },
-  "web:fixture:fx-order-correction": {
-   "platform": "web",
-   "split": "dev",
-   "task_hashes": [
-    "3af9f7ec34688464",
-    "66e41751559f021e",
-    "ab146d7a2d688eb9"
-   ]
-  },
-  "web:fixture:fx-order-not-found": {
-   "platform": "web",
-   "split": "confirmation",
-   "task_hashes": [
-    "58d8354837c4db33",
-    "80b44d33012ce8d5",
-    "9a7e55300d9e0fc8"
-   ]
-  },
-  "web:fixture:fx-product-not-found": {
-   "platform": "web",
-   "split": "confirmation",
-   "task_hashes": [
-    "14f4846947d57dfb",
-    "7fd8a482904c0ba6",
-    "8efb5ebe20c29eeb"
-   ]
-  },
-  "web:fixture:fx-staff-ask": {
-   "platform": "web",
-   "split": "dev",
-   "task_hashes": [
-    "832640f08cb8bac8",
-    "83c4a68022a2540f",
-    "e5b714f240674a2d"
-   ]
-  },
-  "web:fixture:fx-team-blocked": {
-   "platform": "web",
-   "split": "confirmation",
-   "task_hashes": [
-    "5a689662039509b8",
-    "5f140d2f43afd2a3",
-    "cb64751be2fec506"
-   ]
-  },
-  "web:fixture:fx-ticket-followup": {
-   "platform": "web",
-   "split": "dev",
-   "task_hashes": [
-    "44894cd12aa5bea5",
-    "66cac661ab052b1b",
-    "9610404c0edc7a5f"
-   ]
-  },
-  "web:fixture:fx-tickets-count": {
-   "platform": "web",
-   "split": "dev",
-   "task_hashes": [
-    "9f92c8c2ddc71215",
-    "b741a8c93299bdac",
-    "d66ab3b764980f04"
-   ]
-  },
-  "web:fixture:fx-vendor-sum": {
-   "platform": "web",
-   "split": "confirmation",
-   "task_hashes": [
-    "04219c3986037071",
-    "657707aa9b917ccf",
-    "b734d5081011eb78"
-   ]
-  },
-  "web:fixture:fx-warranty-max": {
-   "platform": "web",
-   "split": "confirmation",
-   "task_hashes": [
-    "0cfac8989830d0d7",
-    "37dad1a825044a3e",
-    "e9fc471f94b8fb49"
-   ]
-  },
-  "web:flask.palletsprojects.com:live-flask-config-default": {
-   "platform": "web",
-   "split": "dev",
-   "task_hashes": [
-    "4668c34976894a11",
-    "86c2552b9602d16d",
-    "b57d54c2df8d1fe4"
-   ]
-  },
-  "web:htmx.org:live-htmx-config-default": {
-   "platform": "web",
-   "split": "validation",
-   "task_hashes": [
-    "98eaa5c9e5063e1b",
-    "b8de1068bee7211f",
-    "eb5626d662859f2f"
-   ]
-  },
-  "web:kubernetes.io:live-k8s-port": {
-   "platform": "web",
-   "split": "dev",
-   "task_hashes": [
-    "3b8a8177e09eb39f",
-    "86183557736043cd",
-    "f09497546b89b28c"
-   ]
-  },
-  "web:numpy.org:live-numpy-default": {
-   "platform": "web",
-   "split": "confirmation",
-   "task_hashes": [
-    "331775cd03d48111",
-    "e0aa143982ff5f33",
-    "e30843ae91093403"
-   ]
-  },
-  "web:pandas.pydata.org:live-pandas-default": {
-   "platform": "web",
-   "split": "confirmation",
-   "task_hashes": [
-    "1730e835350540d9",
-    "53016ee2eb9e4c6a",
-    "78fce4256a87bb26"
-   ]
-  },
-  "web:pkg.go.dev:live-go-signature": {
-   "platform": "web",
-   "split": "dev",
-   "task_hashes": [
-    "261a1d3247d19ff6",
-    "65a21f982c934334",
-    "9f27ce94c57f366d"
+    "5d83f518998991dd",
+    "6c0ebe52d6306817",
+    "ee0c8f3d538f3b8b"
    ]
   }
  },
@@ -6726,6 +6915,41 @@
     "web:numpy.org:live-numpy-default",
     "web:pandas.pydata.org:live-pandas-default",
     "web:pkg.go.dev:live-go-signature"
+   ]
+  },
+  {
+   "date": "2026-12-26",
+   "rule": "sha256(salt:family_id)[:8] as a fraction of 16**8: < 0.20 confirmation, < 0.35 validation, else dev; a family whose tasks join an existing one keeps that family's split",
+   "source": "tools/split_register.py (planner Windows data, Workstream G)",
+   "families": [
+    "windows:7-zip:wpf-extract-replace",
+    "windows:explorer:wpf-abstain-missing",
+    "windows:explorer:wpf-ambiguous-budget",
+    "windows:explorer:wpf-ask-pick-rename",
+    "windows:explorer:wpf-copy-into",
+    "windows:explorer:wpf-correct-rename",
+    "windows:explorer:wpf-count-csv",
+    "windows:explorer:wpf-crew-roster",
+    "windows:explorer:wpf-stop-rename",
+    "windows:notepad:wpf-abstain-key",
+    "windows:notepad:wpf-code-transfer",
+    "windows:notepad:wpf-config-port",
+    "windows:notepad:wpf-ledger-total",
+    "windows:notepad:wpf-npp-replace",
+    "windows:notepad:wpf-sum-notes"
+   ]
+  },
+  {
+   "date": "2026-12-26",
+   "rule": "sha256(salt:family_id)[:13] as a fraction of 16**13: < 0.20 confirmation, < 0.35 validation, else dev; held_out if any task is from a held-out benchmark",
+   "source": "demo/macapps/planner_mac.json",
+   "families": [
+    "mac:finder:pm-contract-missing",
+    "mac:finder:pm-notes-stop",
+    "mac:finder:pm-quote-correction",
+    "mac:finder:pm-receipt-ask",
+    "mac:finder:pm-receipt-total",
+    "mac:finder:pm-total-to-note"
    ]
   }
  ]

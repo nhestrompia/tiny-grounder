@@ -310,6 +310,24 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
 SESSION_TURN_CALLS = 70
 # The scripted reader opens every PDF of a 20-25 file folder and pages through the list: far more calls than a model.
 SCRIPTED_TURN_CALLS = 400
+
+
+def session_turn_calls(agent: Agent) -> int:
+    """The proxy's per-turn call budget. The planner's compact arm runs the same multi-document reader (about five
+    calls a document, chosen by the planner, not the model), so it gets the scripted reader's budget; a 19-document
+    read used the whole 2 x 70 of a two-turn session (the rename turn got "call budget of 140 used up"). The model's
+    own decisions stay capped by converse --max-turns. Plain planner arms keep 70."""
+    if agent.kind == "scripted":
+        return SCRIPTED_TURN_CALLS
+    if agent.kind == "planner":
+        try:
+            import tomllib
+            config = tomllib.loads(planner_agent.config_path(PREFIX_PLANNER + agent.model).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return SESSION_TURN_CALLS
+        if (config.get("planner") or {}).get("arm") == "compact":
+            return SCRIPTED_TURN_CALLS
+    return SESSION_TURN_CALLS
 PORTAL_URL_PREFIX = "http://127.0.0.1:8765/"
 
 
@@ -469,8 +487,7 @@ def execute_session(agent: Agent, session: dict[str, Any], repeat: int, out: Pat
     spec_path.write_text(json.dumps(session_spec_for_runner(session), indent=1), encoding="utf-8")
     trace = (logs / f"{launch_id}.planner.jsonl").resolve()
     result_json = (logs / f"{launch_id}.planner-result.jsonl").resolve()
-    argv = session_proxy_command(session, server_log, vm,
-                                 SCRIPTED_TURN_CALLS if agent.kind == "scripted" else SESSION_TURN_CALLS)
+    argv = session_proxy_command(session, server_log, vm, session_turn_calls(agent))
     server_env = mcp_config(argv, vm)["mcpServers"]["ui"]["env"]
     cmd = converse_command(agent, spec_path, [sys.executable, *argv], trace, result_json, turn_timeout)
     env = {**os.environ, "PYTHONPATH": str(REPO), **server_env}

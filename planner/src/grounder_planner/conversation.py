@@ -34,8 +34,10 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Callable
 
 from .client import Receipt, parse_receipt
+from .documents import MONTH_INDEX, DocumentMemory, Selection
 from .providers.base import Provider, ProviderError, ToolCall
 from .session import Limits, PlannerSession, SessionResult, Trace
+from .platforms import split_platform
 from .utterance import CONSEQUENTIAL, Constraints, Parsed, goal_text, merge, parse, references_in
 
 READ_ONLY_TOOLS = frozenset({"snapshot", "find", "read_rows", "context", "ocr", "screenshot", "surfaces", "done", "wait_for"})
@@ -209,6 +211,7 @@ class TurnState:
     attempt: int = 0
     dispatched: int = 0
     mutations: int = 0
+    effects: int = 0  # delivered actions with a consequential effect (rename, delete, save, ...)
     first_dispatch_t: float | None = None
     first_effect_t: float | None = None
     focus_reobserves: int = 0
@@ -376,9 +379,26 @@ class GatedClient:
                              done_t, receipt.error_code)
             conv.delivered.append(item)
             turn.mutations += 1
+            if effects:
+                turn.effects += 1
             if receipt.ok and turn.first_effect_t is None:
                 turn.first_effect_t = done_t
         return receipt
+
+
+GENERIC_DOC_TYPES = {"", "file", "files", "document", "documents", "item", "thing"}
+
+
+def selection_for(c: Constraints) -> Selection:
+    """What a find/rename request selects, from the merged constraints (not from the goal's wording)."""
+    terms = [t for t in c.category if t]
+    if c.doc_type.casefold() not in GENERIC_DOC_TYPES:
+        terms.append(c.doc_type)
+    month = MONTH_INDEX.get(c.month.casefold()[:3]) if c.month else None
+    order = {"latest": "latest", "later": "latest", "earliest": "earliest", "earlier": "earliest"}.get(c.order, "")
+    if not terms and not month:
+        return Selection()
+    return Selection(tuple(dict.fromkeys(t.casefold() for t in terms)), month, order)
 
 
 def name_matches(value: str, requested: str, old_label: str = "") -> bool:
@@ -456,7 +476,7 @@ class Conversation:
         self.max_elements = max_elements
         self.raw_client = client
         self.provider = provider
-        self.platform = platform
+        self.platform, self.desktop_os = split_platform(platform)
         self.limits = limits or Limits()
         self.trace = trace or Trace(None)
         self.goal_writer = goal_writer or GoalWriter(None)
@@ -483,6 +503,8 @@ class Conversation:
         # the session runner fires timing hooks here.
         self.before_dispatch: Callable[[], None] | None = None
         self.generation_events: list[dict[str, Any]] = []
+        # What documents said, kept for the whole conversation (the compact arm's read op fills it)
+        self.documents = DocumentMemory()
 
     # -- signals from other threads --------------------------------------------------------------------
 
@@ -569,12 +591,14 @@ class Conversation:
             from .compact import CompactSession
 
             # the compact arm makes its own first observation, so a correction's re-observation needs no preamble
+            c = self.turn.constraints if self.turn is not None else self.constraints
             return CompactSession(self.client, self.provider, goal, self.platform, limits, self.trace,
                                   include_instructions=self.include_instructions, max_elements=self.max_elements,
-                                  gate=self.gate, cancel=self.cancel)
+                                  gate=self.gate, cancel=self.cancel, desktop_os=self.desktop_os,
+                                  documents=self.documents, selection=selection_for(c))
         return ReobservedSession(self.client, self.provider, goal, self.platform, limits, self.trace,
                                  include_instructions=self.include_instructions, gate=self.gate,
-                                 cancel=self.cancel, preamble=preamble)
+                                 cancel=self.cancel, preamble=preamble, desktop_os=self.desktop_os)
 
     def _context_lines(self, c: Constraints, parsed: Parsed) -> list[str]:
         lines = []
@@ -693,6 +717,8 @@ class Conversation:
             ext = renamed[-1].label.rsplit(".", 1)[-1] if "." in renamed[-1].label else ""
             value = renamed[-1].value
             self.refs["it"] = value if not ext or value.casefold().endswith("." + ext.casefold()) else f"{value}.{ext}"
+            if renamed[-1].label:
+                self.documents.rename(renamed[-1].label, self.refs["it"])
         elif outcome == "asked":
             self.refs["candidates"] = found["files"]
         elif len(found["files"]) == 1:
