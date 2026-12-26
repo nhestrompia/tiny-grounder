@@ -1,0 +1,266 @@
+"""Desktop trailing reads share public tools without replaying successful actions."""
+
+import pytest
+
+from grounder_tool.server.adapter import AdapterError
+from tests.test_server_desktop import _cached_ax_core
+
+
+@pytest.fixture
+def ax_batch():
+    core, adapter, surface, state, dumps, calls = _cached_ax_core()
+    dumps["count"] = 0
+    try:
+        yield core, adapter, surface, state, dumps, calls
+    finally:
+        core.close()
+
+
+def click(surface, state):
+    return {"op": "click", "ref": f"{surface}:r{state.revision}:ax1"}
+
+
+def test_ax_trailing_snapshot_has_current_refs(ax_batch):
+    core, adapter, surface, state, dumps, calls = ax_batch
+    out = core.act([click(surface, state), {"op": "snapshot", "budget": 1200}])
+    assert "error" not in out, out
+    read = out["data"]["then"]
+    assert read["kind"] == "snapshot"
+    assert read["data"]["budget"]["requested"] == 1200
+    assert read["revision"] == state.revision == out["revision"]
+    assert len(calls) == 1
+    assert dumps["count"] == 2  # an immediate post-dispatch AX page is still inside the settling window
+    ref = read["data"]["other_controls"][0]["ref"]
+    assert "error" not in core.act({"op": "click", "ref": ref})
+
+
+def test_ax_trailing_snapshot_reuses_only_settled_same_batch_dump(ax_batch, monkeypatch):
+    core, adapter, surface, state, dumps, calls = ax_batch
+    original_extract = core._extract
+
+    def settled_extract(target, **kwargs):
+        page = original_extract(target, **kwargs)
+        # Model a native dump that completed after the settling interval without a wall-clock sleep.
+        target.last_dispatch_at = target.extracted_at - 10
+        return page
+
+    monkeypatch.setattr(core, "_extract", settled_extract)
+    out = core.act([click(surface, state), {"op": "snapshot"}])
+    assert out["data"]["then"]["kind"] == "snapshot"
+    assert len(calls) == 1
+    assert dumps["count"] == 1
+    # A standalone snapshot must still walk for asynchronous native changes.
+    core.snapshot(surface)
+    assert dumps["count"] == 2
+
+
+@pytest.mark.parametrize("wait", [None, {"op": "wait", "ms": 0}])
+def test_ax_read_only_or_wait_batch_never_reuses_previous_call_page(ax_batch, wait):
+    core, adapter, surface, state, dumps, calls = ax_batch
+    core.snapshot(surface)
+    dumps["count"] = 0
+    actions = [wait] if wait else []
+    out = core.act([*actions, {"op": "snapshot", "surface": surface}])
+    assert out["data"]["then"]["kind"] == "snapshot"
+    assert dumps["count"] == 1
+    assert calls == []
+
+
+@pytest.mark.parametrize("read", [
+    {"op": "snapshot", "budget": True},
+    {"op": "snapshot", "budget": -1},
+    {"op": "snapshot", "text": "Open"},
+    {"op": "find", "text": " "},
+    {"op": "find", "text": "Open", "k": 2},
+    {"op": "screenshot", "max_side": False},
+    {"op": "screenshot", "max_side": 0},
+    {"op": "screenshot", "max_side": 8193},
+    {"op": "screenshot", "ref": 1},
+    {"op": "ocr", "extra": True},
+    {"op": "ocr", "surface": []},
+])
+def test_ax_invalid_read_rejected_before_action(ax_batch, read):
+    core, adapter, surface, state, dumps, calls = ax_batch
+    out = core.act([click(surface, state), read])
+    assert out["error"]["code"] == "invalid_argument", out
+    assert calls == []
+    assert dumps["count"] == 0
+
+
+@pytest.mark.parametrize("reads", [[{"op": "snapshot"}, {"op": "wait", "ms": 0}], [{"op": "find", "text": "Open"}, {"op": "snapshot"}]])
+def test_ax_read_order_rejected_before_action(ax_batch, reads):
+    core, adapter, surface, state, dumps, calls = ax_batch
+    out = core.act([click(surface, state), *reads])
+    assert out["error"]["code"] == "invalid_argument"
+    assert calls == []
+
+
+def test_ax_find_matches_public_find_text(ax_batch):
+    core, adapter, surface, state, dumps, calls = ax_batch
+    out = core.act([click(surface, state), {"op": "find", "query": "Open"}])
+    public = core.find_text(text="Open", surface=surface)
+    assert out["data"]["then"]["kind"] == "find"
+    assert out["data"]["then"]["data"] == public["data"]
+    assert out["data"]["then"]["data"]["matches"]
+    assert "next_call" in out["data"]["then"]["data"]
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("op,method", [("snapshot", "snapshot"), ("find", "find_text"), ("screenshot", "screenshot_image"), ("ocr", "ocr")])
+def test_ax_read_failure_does_not_fail_or_replay_action(ax_batch, monkeypatch, op, method):
+    core, adapter, surface, state, dumps, calls = ax_batch
+    def fail(*args, **kwargs):
+        raise AdapterError("unavailable", "read failed")
+    monkeypatch.setattr(core, method, fail)
+    read = {"op": op, **({"text": "Open"} if op == "find" else {})}
+    out = core.act([click(surface, state), read])
+    assert "error" not in out, out
+    assert out["data"]["status"] == "completed"
+    assert out["data"]["then"]["error"]["code"] == "unavailable"
+    assert len(calls) == 1
+
+
+def test_ax_failed_action_skips_read(ax_batch, monkeypatch):
+    core, adapter, surface, state, dumps, calls = ax_batch
+    def fail(*args, **kwargs):
+        raise AdapterError("action_failed", "dispatch failed")
+    monkeypatch.setattr(adapter, "dispatch", fail)
+    monkeypatch.setattr(core, "snapshot", lambda **kwargs: pytest.fail("stopped batch must skip read"))
+    out = core.act([click(surface, state), {"op": "snapshot"}])
+    assert out["data"]["status"] == "stopped"
+    assert out["data"]["then"] == {"skipped": "batch stopped"}
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_ax_read_surface_precedence_preserves_opened_evidence(ax_batch, monkeypatch, explicit):
+    core, adapter, surface, state, dumps, calls = ax_batch
+    new_surface = adapter.open_target("app", "Other")
+    core._sync_surfaces()
+    opened = [{"surface": new_surface, "title": "New", "active": True}]
+    monkeypatch.setattr(core, "windows_opened_since", lambda *args, **kwargs: opened)
+    seen = []
+    def snapshot(**kwargs):
+        seen.append(kwargs["surface"])
+        return {"kind": "snapshot", "surface": kwargs["surface"], "revision": 9, "data": {}}
+    monkeypatch.setattr(core, "snapshot", snapshot)
+    out = core.act([click(surface, state), {"op": "snapshot", **({"surface": surface} if explicit else {})}])
+    assert seen == [surface if explicit else new_surface]
+    assert out["data"]["windows_opened"] == opened
+    assert out["surface"] == seen[0]
+
+
+def test_ax_trailing_screenshot_ref_routes_before_opened_window(ax_batch, monkeypatch):
+    core, adapter, surface, state, dumps, calls = ax_batch
+    ref = click(surface, state)["ref"]
+    monkeypatch.setattr(core, "windows_opened_since", lambda *args, **kwargs: [{"surface": "ax-new", "title": "New", "active": True}])
+    seen = []
+    def screenshot(sid, target, max_side):
+        seen.append((sid, target, max_side))
+        return ({"kind": "screenshot", "surface": sid, "revision": state.revision, "data": {}}, b"png", "image/png")
+    monkeypatch.setattr(core, "screenshot_image", screenshot)
+    out = core.act([click(surface, state), {"op": "screenshot", "ref": ref, "max_side": 800}])
+    assert seen == [(surface, ref, 800)]
+    assert out["_then_image_payload"] == {"data": b"png", "mime_type": "image/png"}
+    assert len(calls) == 1
+
+
+def test_ax_mismatched_read_ref_surface_rejected_before_dispatch(ax_batch):
+    core, adapter, surface, state, dumps, calls = ax_batch
+    other = adapter.open_target("app", "Other")
+    core._sync_surfaces()
+    ref = click(surface, state)["ref"]
+    out = core.act([click(surface, state), {"op": "ocr", "surface": other, "ref": ref}])
+    assert out["error"]["code"] == "invalid_argument", out
+    assert calls == []
+
+
+def test_ax_wait_after_action_requires_new_trailing_dump(ax_batch, monkeypatch):
+    core, adapter, surface, state, dumps, calls = ax_batch
+    original_extract = core._extract
+    def settled_extract(target, **kwargs):
+        page = original_extract(target, **kwargs)
+        target.last_dispatch_at = target.extracted_at - 10
+        return page
+    monkeypatch.setattr(core, "_extract", settled_extract)
+    out = core.act([click(surface, state), {"op": "wait", "ms": 0}, {"op": "snapshot"}])
+    assert out["data"]["then"]["kind"] == "snapshot"
+    assert dumps["count"] == 2
+    assert len(calls) == 1
+
+
+def test_ax_failing_final_dump_and_read_are_separate_from_action(ax_batch):
+    core, adapter, surface, state, dumps, calls = ax_batch
+    def fail_dump(**kwargs):
+        dumps["count"] += 1
+        raise AdapterError("unavailable", "tree unavailable")
+    adapter.dumper = fail_dump
+    out = core.act([click(surface, state), {"op": "snapshot"}])
+    assert "error" not in out, out
+    assert out["data"]["status"] == "completed"
+    assert out["data"]["then"]["error"]["code"] == "unavailable"
+    assert len(calls) == 1
+    assert dumps["count"] == 2
+
+
+def test_batch_read_adapter_respects_explicit_surface_and_platform():
+    from tests.test_platform_routing import mixed_core, open_both
+    core, web, desktop, opened = mixed_core()
+    try:
+        open_both(core)
+        surface = next(sid for sid, state in core.states.items() if state.adapter == "ax")
+        ref = f"{surface}:r{core.states[surface].revision}:ax1"
+        assert core._batch_read_adapter([{"op": "click", "surface": "web-1", "ref": ref}]) == "web"
+        assert core._batch_read_adapter([{"op": "key", "chord": "CMD+S"}], platform="desktop") == "ax"
+    finally:
+        core.close()
+
+
+def test_implicit_ax_read_ignores_new_web_window():
+    from tests.test_platform_routing import mixed_core, open_both
+    core, web, desktop, opened = mixed_core()
+    try:
+        open_both(core)
+        surface = next(sid for sid, state in core.states.items() if state.adapter == "ax")
+        core.windows_opened_since = lambda *args, **kwargs: [{"surface": "web-1", "title": "Web", "active": True}]
+        state = core.states[surface]
+        out = core.act([click(surface, state), {"op": "snapshot"}])
+        assert "error" not in out, out
+        assert out["data"]["then"]["surface"] == surface
+        assert out["data"]["windows_opened"][0]["surface"] == "web-1"
+        assert web.actions == []
+    finally:
+        core.close()
+
+
+@pytest.mark.parametrize("op", ["ocr", "screenshot"])
+@pytest.mark.parametrize("stale", [True, False])
+def test_bad_crop_ref_stops_batch_before_dispatch(ax_batch, op, stale):
+    core, adapter, surface, state, dumps, calls = ax_batch
+    ref = f"{surface}:r{state.revision + 1}:ax1" if stale else f"{surface}:r{state.revision}:bogus"
+    out = core.act([click(surface, state), {"op": op, "ref": ref}])
+    assert out["error"]["code"] == "stale_ref"
+    assert out["error"]["recovery"]["dispatched"] is False
+    assert not calls and not dumps["count"]
+
+
+@pytest.mark.parametrize("op", ["snapshot", "find", "screenshot", "ocr"])
+def test_read_only_desktop_batch_honors_platform_over_active_web(op, monkeypatch):
+    from tests.test_platform_routing import mixed_core, open_both
+
+    core, web, desktop, opened = mixed_core()
+    try:
+        open_both(core)
+        surface = next(sid for sid, state in core.states.items() if state.adapter == "ax")
+        original = desktop.list_surfaces
+        monkeypatch.setattr(desktop, "list_surfaces", lambda: [dict(info, active=False) for info in original()])
+        core._recent_surface = "web-1"
+        method = {"screenshot": "screenshot_image", "find": "find_text"}.get(op, op)
+        def read(surface, *args, **kwargs):
+            return {"surface": surface, "revision": 1, "kind": op, "data": {}}
+        monkeypatch.setattr(core, method, read)
+        step = {"op": op, **({"text": "Open"} if op == "find" else {})}
+        out = core.act([step], platform="desktop")
+        assert out["data"]["then"]["surface"] == surface
+        assert web.actions == []
+    finally:
+        core.close()

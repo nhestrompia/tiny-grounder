@@ -19,8 +19,9 @@ import sys
 import tempfile
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NoReturn
 
 from grounder.extract.uia import (
     dump_focused_window,
@@ -2755,30 +2756,102 @@ def _read_clipboard_text(limit: int = 4000) -> str:
         return ""
 
 
+DOCUMENT_SEARCH_NODES = 600
+DOCUMENT_SEARCH_SECONDS = 3.0
+DOCUMENT_SEARCH_SKIP = frozenset({
+    "List", "ListItem", "DataGrid", "DataItem", "Table", "Tree", "TreeItem", "Menu", "MenuBar",
+    "MenuItem", "ToolBar", "Header", "HeaderItem", "TitleBar", "ScrollBar", "StatusBar",
+})
+
+
 def _surface_document_control(window: Any) -> Any | None:
     """The main text-bearing control of a surface — what a user means by 'the document'.
 
     Refless read_text targets the largest Edit/Document descendant exposing a text pattern; surfaces
     without one (Explorer, dialogs) legitimately report no target rather than guessing at panes.
+    Navigate incrementally: even children() can materialize thousands of Event Viewer rows before
+    returning. These budgets bound work between provider calls, not an individual hung COM call.
+    Never return a partial search winner when a budget expires; a larger editor may remain unseen.
     """
+    deadline = time.monotonic() + DOCUMENT_SEARCH_SECONDS
+    visited = 0
+
+    def check_budget(*, navigating: bool = False) -> None:
+        reason = "time" if time.monotonic() >= deadline else (
+            "nodes" if navigating and visited >= DOCUMENT_SEARCH_NODES else None
+        )
+        if reason is not None:
+            raise AdapterError(
+                "timeout", "the readable text control search exhausted its budget; pass an explicit ref",
+                recovery={"document_search": {
+                    "budget_exhausted": reason, "nodes": visited,
+                    "node_limit": DOCUMENT_SEARCH_NODES, "seconds_limit": DOCUMENT_SEARCH_SECONDS,
+                }},
+            )
+
+    try:
+        from pywinauto import uia_defines
+
+        iuia = uia_defines.IUIA()
+        walker = iuia.iuia.ControlViewWalker
+        root = window.element_info.element
+    except Exception as exc:
+        raise AdapterError("unavailable", "the readable text control search is unavailable; pass an explicit ref") from exc
+
+    def incomplete(exc: Exception) -> NoReturn:
+        check_budget()
+        raise AdapterError(
+            "unavailable", "the readable text control search was interrupted; pass an explicit ref",
+        ) from exc
+
     best = None
     best_area = 0
-    for control_type in ("Document", "Edit"):
+    best_type = ""
+    queue = deque([root])
+    while queue:
+        check_budget(navigating=True)
+        parent = queue.popleft()
         try:
-            wrappers = window.descendants(control_type=control_type)
-        except Exception:
-            continue
-        for wrapper in wrappers:
+            child = walker.GetFirstChildElement(parent)
+        except Exception as exc:
+            incomplete(exc)
+        check_budget()
+        while child:
+            check_budget(navigating=True)
+            visited += 1
             try:
-                if _text_pattern_document_range(wrapper) is None:
-                    continue
-                rect = wrapper.rectangle()
-                area = max(0, int(rect.width())) * max(0, int(rect.height()))
-                if area > best_area:
+                control_type = iuia.known_control_type_ids.get(int(child.CurrentControlType), "")
+            except Exception as exc:
+                incomplete(exc)
+            check_budget()
+            if control_type in ("Document", "Edit"):
+                try:
+                    wrapper = _uia_wrapper_for_element(child)
+                    check_budget()
+                    document = _text_pattern_document_range(wrapper)
+                    check_budget()
+                    rect = wrapper.rectangle() if document is not None else None
+                    check_budget()
+                    area = max(0, int(rect.width())) * max(0, int(rect.height())) if rect is not None else 0
+                except AdapterError:
+                    raise
+                except Exception as exc:
+                    incomplete(exc)
+                check_budget()
+                if area > best_area or (area > 0 and area == best_area and control_type == "Document" and best_type == "Edit"):
                     best = wrapper
                     best_area = area
-            except Exception:
-                continue
+                    best_type = control_type
+            # Editors can contain another Document/Edit. Only prune row/command containers.
+            if control_type not in DOCUMENT_SEARCH_SKIP:
+                queue.append(child)
+            check_budget(navigating=True)
+            try:
+                child = walker.GetNextSiblingElement(child)
+            except Exception as exc:
+                incomplete(exc)
+            check_budget()
+    check_budget()
     return best
 
 

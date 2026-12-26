@@ -201,6 +201,7 @@ def execute(agent: Agent, arm: str, task: Any, repeat: int, out: Path, vm: VMCon
         "answer": answer, "final_url": "", "wall_seconds": round(wall, 1),
         "tool_calls": summary.get("calls", len(calls)), "steps": summary.get("steps", 0),
         "tool_errors": summary.get("errors", 0), "tool_chars": tool_chars,
+        **{key: summary.get(key, 0) for key in ("transport_errors", "structured_errors", "policy_blocks", "timeouts")},
         "image_bytes": summary.get("image_bytes", 0), "images": summary.get("images", 0),
         **tokens,
         "timed_out": timed_out, "returncode": code, "agent_tools": tools_used, FOREIGN_NOTE: foreign_tools,

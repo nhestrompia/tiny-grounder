@@ -664,6 +664,7 @@ class WebAdapter:
         concurrency: int = 12,
         max_bytes: int = 1_000_000,
         max_rows: int = 500,
+        deadline: float | None = None,
     ) -> list[dict[str, Any]]:
         """Fetch same-origin HTML outside the browser, then parse it with the unchanged inert extractor."""
         page = self._page(surface)
@@ -672,6 +673,11 @@ class WebAdapter:
             self._static_user_agent = self._guard(lambda: page.evaluate("() => navigator.userAgent"))
         from grounder_tool.server.static_http import fetch_html_documents
 
+        # Reserve extraction time and check the deadline before small parse batches.
+        http_deadline = deadline
+        if deadline is not None:
+            remaining = max(0.0, deadline - time.monotonic())
+            http_deadline = deadline - min(1.0, remaining * 0.25)
         fetched = fetch_html_documents(
             urls,
             origin=page.url,
@@ -679,6 +685,7 @@ class WebAdapter:
             concurrency=concurrency,
             max_bytes=max_bytes,
             user_agent=self._static_user_agent,
+            deadline=http_deadline,
         )
         results: list[dict[str, Any] | None] = [None] * len(fetched)
         parse_items: list[dict[str, Any]] = []
@@ -690,12 +697,22 @@ class WebAdapter:
             else:
                 item.pop("html", None)
                 results[index] = item
-        if parse_items:
-            arg = {"items": parse_items, "maxRows": max_rows}
+        batch_size = 2 if deadline is not None else max(1, len(parse_items))
+        for start in range(0, len(parse_items), batch_size):
+            batch_items = parse_items[start:start + batch_size]
+            batch_positions = positions[start:start + batch_size]
+            if deadline is not None and time.monotonic() >= deadline:
+                for index, item in zip(batch_positions, batch_items):
+                    results[index] = {
+                        "url": item["url"], "ok": False, "deadline_exceeded": True,
+                        "error": "static extraction time budget exhausted",
+                    }
+                continue
+            arg = {"items": batch_items, "maxRows": max_rows}
             parsed = self._guard(lambda: page.evaluate(STATIC_PARSE_COLLECTIONS_JS, arg))
-            if len(parsed) != len(positions):
+            if len(parsed) != len(batch_positions):
                 raise AdapterError("browser_error", "static extraction returned an incomplete result set")
-            for index, item in zip(positions, parsed):
+            for index, item in zip(batch_positions, parsed):
                 results[index] = item
         return [item or {"url": urls[index], "ok": False, "error": "static fetch did not complete"} for index, item in enumerate(results)]
 

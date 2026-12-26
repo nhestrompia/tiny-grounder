@@ -124,7 +124,13 @@ def deploy(vm: VMConfig, sync_tiny_source: bool = True) -> None:
         if helpers:
             run_vm(vm, ["mkdir", "-p", f"{REMOTE_TG}/grounder/extract/macos/.build/release"], timeout=15)
             for helper in helpers:
-                put(vm, helper, f"{REMOTE_TG}/grounder/extract/macos/.build/release/{helper.name}", timeout=30)
+                # macOS caches code signatures per vnode. Install a fresh vnode instead of rewriting
+                # a signed executable in place, which can make a rebuilt helper fail on launch.
+                target = f"{REMOTE_TG}/grounder/extract/macos/.build/release/{helper.name}"
+                put(vm, helper, target + ".upload", timeout=30)
+                proc = run_vm(vm, ["mv", "-f", target + ".upload", target], timeout=15)
+                if proc.returncode:
+                    raise RuntimeError(proc.stderr.decode(errors="replace").strip() or f"could not install {helper.name}")
 
 
 def gui_session_ready(vm: VMConfig) -> bool:

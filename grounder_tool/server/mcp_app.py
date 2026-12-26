@@ -80,15 +80,15 @@ ACTION_DESCRIPTION = (
     "Single {\"op\":\"click\",\"ref\":\"R\"}; batch [{\"op\":\"click\",\"ref\":\"R\"},{\"op\":\"key\",\"chord\":\"ENTER\"}]."
 )
 DESKTOP_ACTION_DESCRIPTION = (
-    "Run action or batch of 1-16. Typing focuses its target: do not pre-click it, and replace=true already selects existing text. "
-    "Example actions=[{\"op\":\"type\",\"ref\":\"R\",\"text\":\"x\",\"replace\":true},{\"op\":\"key\",\"chord\":\"CMD+S\"}]. Batches stop at first failure."
+    "Run one action or 1-16 steps. Stop on failure. Typing focuses its target. replace=true selects all. "
+    'actions=[{"op":"type","ref":"R","text":"x","replace":true},{"op":"key","chord":"CMD+S"}]. '
+    "Optional last step: snapshot, find(text), screenshot or ocr."
 )
-WINDOWS_DESKTOP_ACTION_DESCRIPTION = DESKTOP_ACTION_DESCRIPTION.replace("CMD+S", "CTRL+S")
 MACOS_DESKTOP_ACTION_DESCRIPTION = DESKTOP_ACTION_DESCRIPTION
 MIXED_ACTION_DESCRIPTION = (
-    "Run one op or batch of 1-16 on one surface; refs route it. "
+    "1-16 ops on one surface. "
     "fill/back/hover are web-only; context_menu/adjust/expand/menu/click_at/drag are desktop-only when advertised. "
-    "Batches stop at first failure or target change."
+    "Stop on failure or target change. Desktop may end with snapshot, find(text), screenshot or ocr."
 )
 # Windows UIA advertises select_option itself, so it is not web-only in a mixed Windows session.
 WINDOWS_MIXED_ACTION_DESCRIPTION = MIXED_ACTION_DESCRIPTION
@@ -1004,6 +1004,12 @@ def build_mcp(
                     "maxItems": 16,
                     "items": copy.deepcopy(single),
                 }
+                if desktop_platform in {"macos", "windows"}:
+                    # Only a final batch step can request a desktop read. Keep single ops and web unchanged.
+                    properties["action"].pop("description")
+                    properties["actions"].pop("description")
+                    batch_op = properties["actions"]["items"]["properties"]["op"]
+                    batch_op["enum"] = [*operations, "snapshot", "find", "screenshot", "ocr"]
             elif fn in {done, done_compat}:
                 tool.parameters.setdefault("properties", {})["result"] = done_result_schema()
                 if fn is done:

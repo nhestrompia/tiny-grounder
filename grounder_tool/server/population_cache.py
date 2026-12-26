@@ -22,6 +22,9 @@ class StaticPopulationEntry:
     reused_pages: int = 0
     page_row_counts: list[int] = field(default_factory=list)
     page_succeeded: list[bool] = field(default_factory=list)
+    # Completed pages behind a gap stay private until preceding pages are consumed.
+    pending_pages: dict[int, dict[str, Any]] = field(default_factory=dict)
+    stalled_reads: int = 0
 
     @classmethod
     def from_rows(cls, key: str, rows: list[Row]) -> "StaticPopulationEntry":
@@ -36,6 +39,8 @@ class StaticPopulationEntry:
             "page_row_counts": list(self.page_row_counts),
             "page_succeeded": list(self.page_succeeded),
             "errors": list(self.errors[:20]),
+            "pending_pages": {str(ordinal): item for ordinal, item in self.pending_pages.items()},
+            "stalled_reads": self.stalled_reads,
         }
 
 

@@ -163,3 +163,18 @@ def test_mixed_advertised_surface_stays_under_the_combined_mode_budget() -> None
             ensure_ascii=False, separators=(",", ":"),
         )
         assert len(payload.encode()) < 8_400
+
+
+def test_desktop_batch_read_ops_are_valid_in_the_advertised_schema():
+    from jsonschema import validate
+
+    reads = {"snapshot", "find", "screenshot", "ocr"}
+    for adapters in ([DesktopDummy("ax", AX_CAPABILITIES)], [DesktopDummy("uia", UIA_CAPABILITIES)],
+                     [WebDummy(), DesktopDummy("ax", AX_CAPABILITIES)]):
+        _, tools = advertised(adapters)
+        schema = tools["act"].inputSchema
+        assert reads.isdisjoint(action_ops(tools))
+        for op in reads:
+            validate({"actions": [{"op": op, **({"text": "OK"} if op == "find" else {})}]}, schema)
+    _, web = advertised([WebDummy()])
+    assert reads.isdisjoint(web["act"].inputSchema["properties"]["actions"]["items"]["properties"]["op"]["enum"])

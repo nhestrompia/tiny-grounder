@@ -24,7 +24,7 @@ from typing import Any, Callable
 import numpy as np
 
 from demo.cli_bench import FOREIGN_NOTE, load_runs
-from demo.scoreboard import SCORES_FILE, ScoreboardError, join_official_scores, load_attempt_records, official_scoreboard_markdown, read_scores
+from demo.scoreboard import SCORES_FILE, ScoreboardError, atomic_write_text, join_official_scores, load_attempt_records, official_scoreboard_markdown, read_scores
 from demo.mcp_server import BENCH_CONFIGS
 
 ARM_EXACT = "find[exact]"
@@ -280,14 +280,23 @@ def write_results(out: str | Path) -> str:
         runs = join_official_scores(load_attempt_records(out), read_scores(score_path))
     else:
         runs = load_runs(out)
+    provisional = not score_path.exists() and any(
+        str(r.get("task_id", r.get("task", ""))).startswith("wa-") for r in runs
+    )
+    if provisional:
+        runs = [dict(r, outcome_source="provisional_harness")
+                if str(r.get("task_id", r.get("task", ""))).startswith("wa-") else r for r in runs]
     public_runs = [{key: value for key, value in r.items() if not key.startswith("_")} for r in runs]
-    (out / RUNS_FILE).write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in public_runs), encoding="utf-8")
     table = results_table(runs)
+    if provisional:
+        table = ("**PROVISIONAL: WebArena official scores are not available. Success rates and success-based "
+                 "metrics below use harness completion, not official task success.**\n\n" + table)
     if score_path.exists():
         table += "\n\n" + official_scoreboard_markdown(runs)
     if paired := paired_analysis(runs):
         table += "\n\n" + paired
-    (out / RESULTS_FILE).write_text(table + "\n", encoding="utf-8")
+    atomic_write_text(out / RUNS_FILE, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in public_runs))
+    atomic_write_text(out / RESULTS_FILE, table + "\n")
     return table
 
 

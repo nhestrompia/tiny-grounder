@@ -37,7 +37,7 @@ def _label(text: str) -> tuple[str, ...]:
 def _term(word: str) -> str:
     if word in STOP_WORDS:
         return ''
-    root = stem(word)
+    root = stem(word) if word.endswith(('ing', 'ed', 's')) else word
     return _SYNONYMS.get(root, root)
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import math
 import re
@@ -23,6 +24,7 @@ STATIC_POPULATION_PROBE_BATCH_SIZE = 8
 MAX_PAGE_SIZE = 500
 DEFAULT_POPULATION_TIME_BUDGET_SECONDS = 8.0
 STATIC_EXTRACTOR_VERSION = "static-population-v2"
+STATIC_POPULATION_MAX_STALLED_READS = 3
 
 
 def _same_origin(url: str, base: str) -> bool:
@@ -141,6 +143,8 @@ def _entry_from_cursor(key: str, cursor_state: dict[str, Any]) -> StaticPopulati
     rows = [Row.from_dict(raw) for raw in cursor_state.get("rows") or []]
     resume = dict(cursor_state.get("static_index") or {})
     entry = StaticPopulationEntry.from_rows(str(resume.get("cache_key") or key), rows)
+    entry.pending_pages = {int(ordinal): item for ordinal, item in (resume.get("pending_pages") or {}).items()}
+    entry.stalled_reads = max(0, int(resume.get("stalled_reads") or 0))
     entry.next_index = max(0, int(resume.get("next_url_index") or 0))
     entry.pages_seen = max(1, int(resume.get("pages_seen") or 1))
     entry.errors = list(resume.get("errors") or [])
@@ -223,18 +227,41 @@ def _record_fetch_batch(
     batch: list[str],
     fetched: list[dict[str, Any]],
     row_limit: int,
-) -> bool:
-    for item in fetched:
+    end: int,
+) -> str | None:
+    start_index = entry.next_index
+    for offset, item in enumerate(fetched[:len(batch)]):
+        if not item.get("deadline_exceeded") and not item.get("timeout"):
+            entry.pending_pages[start_index + offset + 2] = item
+    if _consume_pending(entry, reference, row_limit, end):
+        return "row_bound"
+    return "time_budget" if entry.next_index < start_index + len(batch) else None
+
+
+def _consume_pending(entry: StaticPopulationEntry, reference: Collection, row_limit: int, end: int) -> bool:
+    """Merge a contiguous prefix in order, retaining completed pages beyond a gap or limit."""
+    while entry.next_index < end and entry.next_index + 2 in entry.pending_pages:
         ordinal = entry.next_index + 2
+        item = entry.pending_pages.pop(ordinal)
         entry.next_index += 1
         _record_static_item(entry, reference, item, ordinal)
         if len(entry.rows_by_key) >= row_limit:
             return True
-    for missing in batch[len(fetched):]:
-        ordinal = entry.next_index + 2
-        entry.next_index += 1
-        entry.errors.append({"url": missing, "error": "static fetch returned no result", "ordinal": ordinal})
     return False
+
+
+def _fetch_static_batch(adapter: Any, surface: str, urls: list[str], *, deadline: float, **kwargs: Any) -> list[dict[str, Any]]:
+    """Pass the absolute budget only to adapters that accept it; keep older fakes usable."""
+    if time.monotonic() >= deadline:
+        return []
+    fetch = adapter.fetch_static_collections
+    try:
+        parameters = inspect.signature(fetch).parameters
+    except (TypeError, ValueError):
+        parameters = {}
+    if "deadline" in parameters or any(value.kind == inspect.Parameter.VAR_KEYWORD for value in parameters.values()):
+        kwargs["deadline"] = deadline
+    return fetch(surface, urls, **kwargs)
 
 
 def _fetch_population_rows(
@@ -255,9 +282,20 @@ def _fetch_population_rows(
     entry.reused_pages = entry.pages_seen
     pages_per_second: float | None = None
     end = len(urls) if page_bound_end is None else min(len(urls), max(0, page_bound_end))
+    if entry.stalled_reads >= STATIC_POPULATION_MAX_STALLED_READS:
+        return "static_fetch_incomplete"
+    read_start_index = entry.next_index
     while entry.next_index < end:
         if len(entry.rows_by_key) >= row_limit:
             return "row_bound"
+        if entry.next_index + 2 in entry.pending_pages:
+            entry.stalled_reads = 0
+            if _consume_pending(entry, reference, row_limit, end):
+                return "row_bound"
+            if matched_stop is not None and matched_stop(list(entry.rows_by_key.values())):
+                return "matched_row_bound"
+            if entry.next_index >= end:
+                break
         time_left = deadline - time.monotonic()
         rows_needed = max(0, row_limit - len(entry.rows_by_key))
         pages_needed = math.ceil(rows_needed / max(1, rows_per_page))
@@ -265,15 +303,25 @@ def _fetch_population_rows(
         size = _batch_size(remaining, time_left, pages_per_second)
         if time_left <= 0 or size <= 0:
             return "time_budget"
+        for offset in range(1, size):
+            if entry.next_index + offset + 2 in entry.pending_pages:
+                size = offset
+                break
         batch = urls[entry.next_index:entry.next_index + size]
         batch_started = time.monotonic()
-        fetched = adapter.fetch_static_collections(
-            surface, batch, concurrency=min(MAX_FETCH_CONCURRENCY, len(batch)), max_rows=min(MAX_FETCH_ROWS, rows_per_page + 5),
+        fetched = _fetch_static_batch(
+            adapter, surface, batch, deadline=deadline,
+            concurrency=min(MAX_FETCH_CONCURRENCY, len(batch)), max_rows=min(MAX_FETCH_ROWS, rows_per_page + 5),
         )
         elapsed = max(0.001, time.monotonic() - batch_started)
-        pages_per_second = len(batch) / elapsed
-        if _record_fetch_batch(entry, reference, batch, fetched, row_limit):
-            return "row_bound"
+        pages_per_second = len(fetched) / elapsed
+        batch_stop = _record_fetch_batch(entry, reference, batch, fetched, row_limit, end)
+        if batch_stop is not None:
+            entry.stalled_reads = entry.stalled_reads + 1 if entry.next_index == read_start_index else 0
+            if entry.stalled_reads >= STATIC_POPULATION_MAX_STALLED_READS:
+                return "static_fetch_incomplete"
+            return batch_stop
+        entry.stalled_reads = 0
         if matched_stop is not None and matched_stop(list(entry.rows_by_key.values())):
             return "matched_row_bound"
     if entry.next_index < len(urls):
@@ -317,6 +365,8 @@ def _static_coverage(
     )
     if stop_reason == "time_budget":
         evidence += f"; stopped at the {time_budget_seconds:g}s population time budget"
+    if entry.stalled_reads >= STATIC_POPULATION_MAX_STALLED_READS:
+        evidence += f"; stopped after {entry.stalled_reads} reads without advancing past page {entry.next_index + 2}"
     if stop_reason == "page_bound":
         evidence += "; stopped at the requested page bound"
     if entry.errors:
@@ -332,6 +382,8 @@ def _static_coverage(
             "next_url_index": entry.next_index, "pages_attempted": entry.next_index + 1,
             "pages_fetched_this_read": entry.pages_fetched_last_read,
             "error_count": len(entry.errors),
+            "pending_pages": len(entry.pending_pages),
+            "stalled_reads": entry.stalled_reads,
         },
         "ui": {"left_at": {"page_label": (initial_collection.pager or {}).get("page_label", "")}, "url": initial_page.url},
         "_static_resume": entry.cursor_state(),
@@ -445,6 +497,7 @@ def _large_static_first_page(
     initial_collection: Collection,
     next_url: str,
     total: int,
+    deadline: float,
 ) -> tuple[Page, Collection, str, str, int, str] | None:
     """Fetch and verify a larger first page; invalid results fall back to the original pagination."""
     target = larger_page_size_target(initial_page, initial_collection, next_url)
@@ -452,9 +505,10 @@ def _large_static_first_page(
         return None
     first_url, size, parameter = target
     try:
-        fetched = adapter.fetch_static_collections(
-            surface,
+        fetched = _fetch_static_batch(
+            adapter, surface,
             [first_url],
+            deadline=deadline,
             concurrency=1,
             max_rows=min(MAX_FETCH_ROWS, size + 5),
         )
@@ -553,6 +607,8 @@ def _truncated_entry(entry: StaticPopulationEntry, target_pages: int | None) -> 
         reused_pages=entry.reused_pages,
         page_row_counts=counts[:target],
         page_succeeded=succeeded[:target],
+        pending_pages=dict(entry.pending_pages),
+        stalled_reads=entry.stalled_reads,
     )
     return view
 
@@ -575,6 +631,7 @@ def static_catalog_population(
     Rows already gathered for the same visible population are reused. When the wall-clock budget ends,
     coverage remains honestly partial and `_static_resume` carries the static page position for a cursor.
     """
+    deadline = time.monotonic() + max(0.0, float(time_budget_seconds))
     parts = _population_plan_parts(initial_page, initial_collection)
     if parts is None:
         return None
@@ -626,7 +683,7 @@ def static_catalog_population(
                     urls, parameter = candidate_urls, candidate_parameter
                     key = candidate_key
         if not key:
-            probed = _large_static_first_page(adapter, surface, initial_page, initial_collection, original_next_url, total)
+            probed = _large_static_first_page(adapter, surface, initial_page, initial_collection, original_next_url, total, deadline)
             if probed is not None:
                 probe_page, probe_collection, probe_first, probe_next, probe_size, probe_parameter = probed
                 probe_urls, probe_plan_parameter, probe_valid = _expanded_page_urls(probe_first, probe_next, total, probe_size)
@@ -645,7 +702,6 @@ def static_catalog_population(
                 "page_parameter": parameter,
             })
     entry, cache_reused = _population_entry(cache, key, effective_collection, cursor_state)
-    deadline = time.monotonic() + max(0.1, float(time_budget_seconds))
     expected_pages = math.ceil(total / rows_per_page)
     target_pages = None
     page_bound_end = None
