@@ -1,8 +1,10 @@
 """The plain-MCP planner loop: the model picks tool calls, the server's receipts go back verbatim.
 
-Text only. Caps on turns and wall time, repeat detection (same call in the same state: return the previous
-evidence without dispatching and ask for a different action; on a second stall without a state change in between,
-stop), and a JSONL trace.
+Text only. Caps on turns and wall time, repeat detection (an action repeated in the same state: return the previous
+evidence without dispatching and ask for a different action; a read -- screenshot, ocr, snapshot, find, read_rows --
+is sent again and counts only if its result is identical; on a second stall without a state change in between,
+stop), and a JSONL trace. A text-only provider's screenshot call is answered with the server's ocr of the same
+surface (marked as such), or with a note to use snapshot/find where ocr is not offered.
 """
 from __future__ import annotations
 
@@ -28,6 +30,12 @@ BASE_PROMPT = (
 )
 SURFACES = {"web": "web browser", "desktop": "macOS desktop"}
 NUDGE = "No tool call was received. Continue with a tool call, or call done with the result."
+READ_TOOLS = {"screenshot", "ocr", "snapshot", "find", "read_rows"}  # a repeat counts as a stall only if its result is identical
+SCREENSHOT_AS_OCR = "screenshot shown as OCR text (this planner reads text only):\n"
+NO_SCREENSHOT = ("screenshot is not available to this text-only planner and the server offers no ocr; "
+                 "use snapshot or find instead.")
+READ_REPEAT_NOTE = ("Repeated read: this same call in this same state returned exactly the same result again. "
+                    "Choose a different action.\n")
 REPEAT_NOTE = (
     "Repeated call: you already made exactly this call in this same state, so it was not sent again. "
     "Its previous result follows. Choose a different action.\n"
@@ -337,8 +345,19 @@ class PlannerSession:
             self.trace.write("invalid_call", turn=result.turns, name=call.name, reason=reason)
             self._reply(call, call_id, f"Invalid tool call: {reason}")
             return "invalid"
+        send = call
+        if call.name == "screenshot" and not getattr(self.provider, "accepts_images", False):
+            # A text-only model gets nothing from an image: read the same surface's text with ocr instead.
+            if "ocr" not in self.client.tools:
+                self.trace.write("screenshot_unavailable", turn=result.turns, args=call.arguments)
+                self._reply(call, call_id, NO_SCREENSHOT)
+                return "unavailable"
+            props = (getattr(self.client.tools["ocr"], "schema", None) or {}).get("properties") or {}
+            send = replace(call, name="ocr", arguments={k: v for k, v in call.arguments.items() if k in props})
+            self.trace.write("screenshot_as_ocr", turn=result.turns, args=call.arguments, sent=send.arguments)
         key = call_key(call, self.state)
-        if key in self.seen:
+        read = call.name in READ_TOOLS
+        if key in self.seen and not read:
             result.repeats += 1
             self.trace.write("repeat", turn=result.turns, name=call.name, args=call.arguments, state=list(self.state))
             self._reply(call, call_id, REPEAT_NOTE + self.seen[key])
@@ -349,7 +368,7 @@ class PlannerSession:
         if result.first_dispatch_ms is None:
             result.first_dispatch_ms = round((time.monotonic() - started) * 1000, 1)
         try:
-            receipt = await self.client.call(call.name, call.arguments)
+            receipt = await self.client.call(send.name, send.arguments)
         except GrounderError as exc:
             result.calls += 1
             result.error_calls += 1
@@ -360,6 +379,9 @@ class PlannerSession:
             return "fatal" if exc.code == "transport" else "error"
         result.calls += 1
         content = truncate(receipt.text, self.limits.result_chars)
+        if send is not call:
+            content = SCREENSHOT_AS_OCR + content
+        stalled_read = read and self.seen.get(key) == content
         self.seen[key] = content
         if call.name != "done":
             result.receipts.append(receipt.text)
@@ -367,10 +389,17 @@ class PlannerSession:
             result.error_calls += 1
             code = receipt.error_code or "server_error"
             result.errors_by_code[code] = result.errors_by_code.get(code, 0) + 1
-        self.trace.write("call", turn=result.turns, name=call.name, args=call.arguments, ok=receipt.ok, kind=receipt.kind,
+        self.trace.write("call", turn=result.turns, name=call.name, args=call.arguments, sent_as=send.name, ok=receipt.ok, kind=receipt.kind,
                          surface=receipt.surface, revision=receipt.revision, error_code=receipt.error_code,
                          partial=receipt.partial, refs=len(receipt.refs), elapsed_ms=round(receipt.elapsed_ms, 1),
                          done=receipt.done, receipt=receipt.text)
+        if stalled_read:
+            # the same read in the same state with an identical result: a stall (it was sent, so it is counted)
+            result.repeats += 1
+            self.trace.write("repeat", turn=result.turns, name=call.name, args=call.arguments, state=list(self.state),
+                             dispatched=True)
+            self._reply(call, call_id, READ_REPEAT_NOTE + content)
+            return "repeat"
         if receipt.surface:  # error envelopes report surface "" and revision 0: they carry no state
             if self.state == ("", None):
                 # The first call ran before any state was known; it observed the state its receipt reports.
