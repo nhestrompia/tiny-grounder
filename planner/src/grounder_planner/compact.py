@@ -716,6 +716,9 @@ class CompactSession(PlannerSession):
             hint = ""
             if isinstance(recovery, dict):
                 hint = str(recovery.get("action") or "")
+            if receipt.error_code == "unavailable" and "activated" in (receipt.error_detail or ""):
+                # a sheet or dialog button the server cannot raise: its default button answers Return
+                hint = "the click may not have run; in a dialog press its default button with key ENTER, then re-check"
             where = ""
             if receipt.step_errors and not single:
                 idx = receipt.step_errors[0].get("index")
