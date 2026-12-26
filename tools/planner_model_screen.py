@@ -58,6 +58,8 @@ def row_reason(suite: str, row: dict[str, Any]) -> str:
 def trace_stats(directory: Path) -> dict[str, Any]:
     """Per-step throughput and first dispatch from every planner trace under ``directory``."""
     gen = dec = pre = pre_ms = 0.0
+    reasoning = 0
+    per_step: list[float] = []
     first: list[float] = []
     for trace in sorted(directory.rglob("*.planner.jsonl")):
         events = load_jsonl(trace)
@@ -67,12 +69,15 @@ def trace_stats(directory: Path) -> dict[str, Any]:
             dec += float(e.get("decode_ms") or 0)
             pre += float(e.get("prefill_tokens") or 0)
             pre_ms += float(e.get("prefill_ms") or 0)
+            reasoning += int(e.get("reasoning_chars") or 0)
+            per_step.append(float(e.get("generated_tokens") or 0))
         ready = next((e for e in events if e.get("type") == "mcp_ready"), None)
         call = next((e for e in events if e.get("type") == "call" and not e.get("auto")), None)
         if ready and call and ready.get("time") is not None and call.get("time") is not None:
             first.append((float(call["time"]) - float(ready["time"])) * 1000)
     return {"decode_tok_s": gen / dec * 1000 if dec else None, "prefill_tok_s": pre / pre_ms * 1000 if pre_ms else None,
-            "first_dispatch_from_traces_ms": first}
+            "first_dispatch_from_traces_ms": first, "reasoning_chars": reasoning,
+            "median_generated_per_step": statistics.median(per_step) if per_step else None}
 
 
 def first_dispatch(rows: list[dict[str, Any]]) -> list[float]:
@@ -100,6 +105,7 @@ def model_summary(root: Path, model: str) -> dict[str, Any]:
     labels = Counter(row_label(s, r) for s, rows in suites.items() for r in rows if not row_passed(s, r))
     return {"model": model, "suites": suites, "memory": memory, "first_dispatch_median": statistics.median(fd) if fd else None,
             "first_dispatch_p95": pct(fd, 0.95), "decode_tok_s": stats["decode_tok_s"], "prefill_tok_s": stats["prefill_tok_s"],
+            "reasoning_chars": stats["reasoning_chars"], "median_generated_per_step": stats["median_generated_per_step"],
             "labels": dict(labels)}
 
 
@@ -114,14 +120,14 @@ def render(root: Path, models: list[str]) -> str:
             cells.append(f"{sum(row_passed(suite, r) for r in rows)}/{len(rows)}" if rows else "–")
         lines.append(f"| {s['model']} | " + " | ".join(cells) + " |")
     lines += ["", "## Memory and latency", "",
-              "| model | llama-server max RSS MB | peak footprint MB | first dispatch ms median / p95 | decode tok/s | prefill tok/s | failure labels |",
-              "|---|---:|---:|---:|---:|---:|---|"]
+              "| model | llama-server max RSS MB | peak footprint MB | first dispatch ms median / p95 | decode tok/s | prefill tok/s | tokens/decision | hidden reasoning chars | failure labels |",
+              "|---|---:|---:|---:|---:|---:|---:|---:|---|"]
     for s in summaries:
         mem = s["memory"]
         labels = ", ".join(f"{k} {v}" for k, v in sorted(s["labels"].items())) or "–"
         lines.append(f"| {s['model']} | {fmt(mem.get('max_rss_mb'))} | {fmt(mem.get('peak_footprint_mb'))} | "
                      f"{fmt(s['first_dispatch_median'])} / {fmt(s['first_dispatch_p95'])} | {fmt(s['decode_tok_s'], 1)} | "
-                     f"{fmt(s['prefill_tok_s'], 0)} | {labels} |")
+                     f"{fmt(s['prefill_tok_s'], 0)} | {fmt(s['median_generated_per_step'])} | {s['reasoning_chars']} | {labels} |")
     for suite in SUITES:
         tasks = sorted({row_task(suite, r) for s in summaries for r in s["suites"].get(suite, [])})
         if not tasks:
