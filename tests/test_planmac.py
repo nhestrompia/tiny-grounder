@@ -142,8 +142,11 @@ def test_any_other_change_fails_every_expectation(tmp_path):
 
 
 def test_remote_helper_dispatches_planner_mac_sessions(tmp_path, monkeypatch):
+    import sys
+
     from demo.macapps import remote
 
+    monkeypatch.setattr(sys, "path", list(sys.path))  # remote puts demo/macapps (with its tools.py) on the path
     monkeypatch.setattr(remote, "HOME", tmp_path)
     session = remote.session_spec("pm-receipt-total-2")
     task = remote.session_task(session, 0)

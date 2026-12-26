@@ -2937,8 +2937,19 @@ def pm_prepare(task: dict) -> None:
         raise RuntimeError("the planner Mac sessions seed ~/bench-scratch and run only inside the benchmark VM")
     sc = pm_module()
     manifest = sc.seed(HOME, task["id"], pm_manifest_path())
-    open_path(Path(manifest["folder"]), 1.2)
-    open_app("Finder", 0.5)
+    folder = Path(manifest["folder"])
+    open_path(folder, 1.2)
+    # Two windows with the folder's title make the server refuse OCR of the Finder window ("multiple windows titled
+    # 'Expenses' are open"); keep exactly one (seen when consecutive sessions use the same folder name).
+    try:
+        osascript(f'tell application "Finder"\n'
+                  f'  repeat while (count of (every Finder window whose name is {quote_script(folder.name)})) > 1\n'
+                  f'    close (last Finder window whose name is {quote_script(folder.name)})\n'
+                  f'  end repeat\n'
+                  f'  activate\n'
+                  f'end tell', timeout=8)
+    except (OSError, subprocess.TimeoutExpired, RuntimeError):
+        pass
 
 
 def pm_verify_clean(task: dict) -> tuple[bool, str]:
