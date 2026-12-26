@@ -124,12 +124,43 @@ class ClaudeCliProvider:
     def _run(self, cmd: list[str], cancel: threading.Event | None, stdin: str | None = None,
              last_line: bool = False) -> dict[str, Any]:
         env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_CODE_") and k != "CLAUDECODE"}
+        if stdin is None:
+            return self._run_plain(cmd, env, cancel, last_line)
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
-                                stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL)
-        if stdin is not None:
-            # the message is small next to the pipe buffer; closing stdin ends the stream-json input
-            proc.stdin.write(stdin)
-            proc.stdin.close()
+                                stdin=subprocess.PIPE)
+        # communicate() in a thread feeds stdin (an image message is larger than a pipe buffer) and drains both
+        # outputs (stream-json is verbose), so neither side blocks; the loop keeps the cancel and deadline checks
+        box: dict[str, Any] = {}
+
+        def talk() -> None:
+            try:
+                box["out"] = proc.communicate(input=stdin)
+            except Exception as exc:  # noqa: BLE001 - reported below as a provider error
+                box["error"] = exc
+
+        worker = threading.Thread(target=talk, daemon=True)
+        worker.start()
+        deadline = time.monotonic() + self.timeout
+        while worker.is_alive():
+            if cancel is not None and cancel.is_set():
+                proc.kill()
+                worker.join()
+                raise ProviderError("cancelled")
+            if time.monotonic() > deadline:
+                proc.kill()
+                worker.join()
+                raise ProviderError("claude cli timed out")
+            worker.join(0.02)
+        if "error" in box:
+            raise ProviderError(f"claude cli failed: {box['error']}")
+        stdout, stderr = box["out"]
+        return self._parse(stdout, stderr, proc.returncode, last_line)
+
+    def _run_plain(self, cmd: list[str], env: dict[str, str], cancel: threading.Event | None,
+                   last_line: bool) -> dict[str, Any]:
+        """The text-only run, unchanged: no stdin, poll to the deadline, then read both outputs."""
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+                                stdin=subprocess.DEVNULL)
         deadline = time.monotonic() + self.timeout
         while proc.poll() is None:
             if cancel is not None and cancel.is_set():
@@ -142,10 +173,14 @@ class ClaudeCliProvider:
                 raise ProviderError("claude cli timed out")
             time.sleep(0.02)
         stdout, stderr = proc.communicate()
+        return self._parse(stdout, stderr, proc.returncode, last_line)
+
+    @staticmethod
+    def _parse(stdout: str, stderr: str, returncode: int | None, last_line: bool) -> dict[str, Any]:
         if last_line:
             lines = [ln for ln in stdout.splitlines() if ln.strip().startswith("{")]
             stdout = next((ln for ln in reversed(lines) if '"type":"result"' in ln.replace(" ", "")), lines[-1] if lines else "")
         try:
             return json.loads(stdout)
         except json.JSONDecodeError:
-            raise ProviderError(f"claude cli returned no JSON (exit {proc.returncode}): {(stderr or stdout)[-300:]}") from None
+            raise ProviderError(f"claude cli returned no JSON (exit {returncode}): {(stderr or stdout)[-300:]}") from None
