@@ -40,6 +40,14 @@ async def test_after_act_stop_hook_reports_delivered_rename(tmp_path):
     assert second["stop_ack"]["ack_latency_ms"] is not None
 
 
+async def test_effects_only_after_act_waits_for_a_consequential_act(tmp_path):
+    out = await converse(tmp_path, [{"when": "after_act", "count": 1, "effects": True, "action": "stop", "text": "Stop."}])
+    second = out["turns"][1]
+    assert second["hooks"][0]["fired"] and second["report"]["stop"]["reobserved"]["state"] == "renamed"
+    out = await converse(tmp_path, [{"when": "after_act", "count": 2, "effects": True, "action": "stop", "text": "Stop."}])
+    assert not out["turns"][1]["hooks"][0]["fired"]  # one rename is one effect; the hook never fires
+
+
 async def test_after_tool_calls_stop_cancels_before_the_rename(tmp_path):
     out = await converse(tmp_path, [{"when": "after_tool_calls", "count": 1, "action": "stop", "text": "Stop."}])
     second = out["turns"][1]

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .client import GrounderClient, GrounderError, Receipt
+from .platforms import detect_desktop_os, surface_label
 from .providers.base import Provider, ProviderError, ProviderTurn, ToolCall
 
 BASE_PROMPT = (
@@ -32,8 +33,9 @@ REPEAT_NOTE = (
 )
 
 
-def system_prompt(platform: str, instructions: str = "") -> str:
-    text = BASE_PROMPT.format(surface=SURFACES.get(platform, platform))
+def system_prompt(platform: str, instructions: str = "", desktop_os: str = "") -> str:
+    surface = surface_label(platform, desktop_os) if platform in ("web", "desktop") else SURFACES.get(platform, platform)
+    text = BASE_PROMPT.format(surface=surface)
     return f"{text}\n\nServer instructions:\n{instructions.strip()}" if instructions.strip() else text
 
 
@@ -177,7 +179,8 @@ class PlannerSession:
 
     def __init__(self, client: GrounderClient, provider: Provider, goal: str, platform: str = "web",
                  limits: Limits | None = None, trace: Trace | None = None, include_instructions: bool = True,
-                 gate: Any = None, cancel: threading.Event | None = None) -> None:
+                 gate: Any = None, cancel: threading.Event | None = None, desktop_os: str = "") -> None:
+        self.desktop_os = desktop_os  # "" = detect from the server (see resolve_desktop_os)
         self.gate = gate
         self.cancel = cancel
         self.client = client
@@ -197,9 +200,19 @@ class PlannerSession:
         self.trace.write("gate_stop", where=where, turn=turn)
         return True
 
+    def resolve_desktop_os(self) -> str:
+        """The desktop OS ("macos" or "windows"); empty on web. Detected once from the server's own words."""
+        if self.platform != "desktop":
+            return ""
+        if not self.desktop_os:
+            tools = getattr(self.client, "tools", {}) or {}
+            self.desktop_os = detect_desktop_os(getattr(self.client, "instructions", "") or "",
+                                                tools.values() if isinstance(tools, dict) else tools)
+        return self.desktop_os
+
     def initial_messages(self) -> list[dict[str, Any]]:
         instructions = self.client.instructions if self.include_instructions else ""
-        return [{"role": "system", "content": system_prompt(self.platform, instructions)},
+        return [{"role": "system", "content": system_prompt(self.platform, instructions, self.resolve_desktop_os())},
                 {"role": "user", "content": self.goal}]
 
     async def run(self) -> SessionResult:
@@ -207,7 +220,8 @@ class PlannerSession:
         tools = self.client.openai_tools()
         self.messages = self.initial_messages()
         started = time.monotonic()
-        self.trace.write("session_start", goal=self.goal, platform=self.platform, tools=[t["function"]["name"] for t in tools],
+        self.trace.write("session_start", goal=self.goal, platform=self.platform, desktop_os=self.resolve_desktop_os(),
+                         tools=[t["function"]["name"] for t in tools],
                          system_prompt=self.messages[0]["content"], limits=asdict(self.limits))
         no_call_streak = 0
         stalls = 0

@@ -125,7 +125,9 @@ def test_new_families_are_registered_without_joining_frozen_ones():
         entry = split["families"][fam.family_id]
         assert entry["task_hashes"] == fam.task_hashes
         assert entry["split"] == append_split(fam.family_id)
-    assert set(split["appended"][-1]["families"]) == {f.family_id for f in families}
+    web_entries = [e for e in split["appended"] if any(f.startswith("web:") for f in e["families"])]
+    assert len(web_entries) == 1  # other platforms append their own entries after this one
+    assert set(web_entries[0]["families"]) == {f.family_id for f in families}
 
 
 # ---------------------------------------------------------------- append-only split

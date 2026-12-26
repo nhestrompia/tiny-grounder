@@ -27,6 +27,7 @@ from .config import RunConfig, load_config, server_command
 from .providers.llamacpp import LlamaCppProvider, llama_server_argv, llama_server_version, wait_healthy
 from .compact import CompactSession
 from .session import Limits, PlannerSession, RssSampler, Trace
+from .platforms import split_platform
 
 
 def build_provider(cfg: RunConfig, base_url: str = "") -> Any:
@@ -59,10 +60,11 @@ def web_server_args(start_url: str, allow_actions: bool) -> list[str]:
 
 
 async def run_session(args: argparse.Namespace, cfg: RunConfig) -> dict[str, Any]:
+    platform, desktop_os = split_platform(args.platform)
     if args.server_command:
         command = shlex.split(args.server_command)
     else:
-        extra = web_server_args(args.start_url, args.allow_actions) if args.platform == "web" else []
+        extra = web_server_args(args.start_url, args.allow_actions) if platform == "web" else []
         command = server_command(cfg, extra + list(args.server_arg or []))
     limits = Limits(
         max_turns=args.max_turns or cfg.planner.max_turns,
@@ -83,24 +85,52 @@ async def run_session(args: argparse.Namespace, cfg: RunConfig) -> dict[str, Any
                         instructions_chars=len(client.instructions))
             arm = args.arm or cfg.planner.arm
             if arm == "compact":
-                session = CompactSession(client, provider, args.goal, args.platform, limits, trace,
+                session = CompactSession(client, provider, args.goal, platform, limits, trace,
                                          include_instructions=cfg.planner.include_server_instructions,
-                                         max_elements=cfg.planner.max_elements, corrections=parse_corrections(args.correction))
+                                         max_elements=cfg.planner.max_elements, corrections=parse_corrections(args.correction),
+                                         desktop_os=desktop_os)
             elif arm == "plain" and args.correction:
                 from .corrections import PlainCorrectedSession
 
-                session = PlainCorrectedSession(client, provider, args.goal, args.platform, limits, trace,
+                session = PlainCorrectedSession(client, provider, args.goal, platform, limits, trace,
                                                 include_instructions=cfg.planner.include_server_instructions,
-                                                corrections=parse_corrections(args.correction))
+                                                corrections=parse_corrections(args.correction), desktop_os=desktop_os)
             elif arm == "plain":
-                session = PlannerSession(client, provider, args.goal, args.platform, limits, trace,
-                                         include_instructions=cfg.planner.include_server_instructions)
+                session = PlannerSession(client, provider, args.goal, platform, limits, trace,
+                                         include_instructions=cfg.planner.include_server_instructions, desktop_os=desktop_os)
             else:
                 raise ValueError(f"unknown planner arm {arm!r}")
             result = await session.run()
-    record = {"config_name": cfg.name, "arm": args.arm or cfg.planner.arm, "mcp_ready_ms": ready_ms, **result.record(), **rss.record()}
+            handback = await report_handback(client, result, trace)
+    record = {"config_name": cfg.name, "arm": args.arm or cfg.planner.arm, "mcp_ready_ms": ready_ms, **result.record(), **rss.record(),
+              "handback_done": handback}
     trace.write("result", **{k: v for k, v in record.items() if k != "steps"})
     return record
+
+
+def handback_result(outcome: str, message: str) -> dict[str, Any] | None:
+    """The ``done`` result for a compact run that ended by asking or stopping: blocked, with the question or reason.
+    An ask always reads as a question, so a benchmark can tell a clarifying question from a refusal."""
+    text = " ".join((message or "").split())
+    if outcome == "asked":
+        return {"blocked": text if text.endswith("?") else (text.rstrip(".") + "?" if text else "Which one do you mean?")}
+    if outcome == "stopped" and text:
+        return {"blocked": text}
+    return None
+
+
+async def report_handback(client: Any, result: Any, trace: Trace) -> bool:
+    """A single run (``run``) has no next turn to hand an ask or stop to; when the server offers ``done`` (a
+    benchmark proxy does), end the task there so the ending is recorded. Multi-turn sessions never come here."""
+    if result.outcome not in ("asked", "stopped") or not result.handback or "done" not in client.tools:
+        return False
+    payload = handback_result(result.outcome, result.handback)
+    if payload is None:
+        return False
+    receipt = await client.call("done", {"result": payload})
+    result.done_args = {"result": payload}
+    trace.write("handback_done", outcome=result.outcome, result=payload, error=getattr(receipt, "error", None))
+    return True
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -269,7 +299,8 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", help="run one goal headlessly")
     run.add_argument("--goal", required=True)
-    run.add_argument("--platform", choices=("web", "desktop"), default="web")
+    run.add_argument("--platform", choices=("web", "desktop", "windows", "macos"), default="web",
+                     help="desktop detects the OS from the server; windows/macos name it")
     run.add_argument("--config", required=True)
     run.add_argument("--trace", default="", help="JSONL trace path")
     run.add_argument("--result-json", default="")

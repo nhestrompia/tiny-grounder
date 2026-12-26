@@ -155,7 +155,7 @@ def deploy(vm: VMConfig, sync_tiny_source: bool = True) -> None:
             if proc.returncode:
                 raise RuntimeError(proc.stderr.decode(errors="replace").strip() or "could not extract tiny-grounder source")
         base = Path(__file__).parent
-        for name in ("remote.py", "tasks.json", "heldout_v2.json", "heldout_v3.json", "heldout_v4.json", "heldout_v5.json", "heldout_v6.json", "heldout_v7.json", "devset.json", "guest_mcp_bridge.py", "job_entry.py"):
+        for name in ("remote.py", "tasks.json", "heldout_v2.json", "heldout_v3.json", "heldout_v4.json", "heldout_v5.json", "heldout_v6.json", "heldout_v7.json", "devset.json", "planner_families.json", "families.py", "guest_mcp_bridge.py", "job_entry.py"):
             path = base / name
             if path.exists():
                 put(vm, path, f"C:/tg/bench/{name}", timeout=30)
@@ -346,10 +346,12 @@ def tcp_tunnel(vm: VMConfig, remote_port: int) -> Iterator[int]:
             proc.kill()
 
 
-def helper_spec(operation: str, task_id: str, answer: str = "") -> dict[str, Any]:
+def helper_spec(operation: str, task_id: str, answer: str = "", turn: int | None = None) -> dict[str, Any]:
     args = [operation, task_id]
     if answer:
         args += ["--answer", answer]
+    if turn is not None:
+        args += ["--turn", str(turn)]
     return {
         "command": [PYTHON_CANDIDATES[0], rf"{REMOTE_BENCH}\remote.py", *args],
         "cwd": REMOTE_BENCH,
@@ -357,8 +359,9 @@ def helper_spec(operation: str, task_id: str, answer: str = "") -> dict[str, Any
     }
 
 
-def run_helper(vm: VMConfig, operation: str, task_id: str, answer: str = "", timeout: float = 90.0) -> dict[str, Any]:
-    result = run_interactive(vm, f"{operation}-{task_id}", helper_spec(operation, task_id, answer), timeout=timeout)
+def run_helper(vm: VMConfig, operation: str, task_id: str, answer: str = "", timeout: float = 90.0,
+               turn: int | None = None) -> dict[str, Any]:
+    result = run_interactive(vm, f"{operation}-{task_id}", helper_spec(operation, task_id, answer, turn), timeout=timeout)
     # Windows batch redirection occasionally becomes visible through OpenSSH a fraction of a second after
     # the done marker. Re-read the completed job output briefly before declaring the helper result invalid.
     for attempt in range(8):
