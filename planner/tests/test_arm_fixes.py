@@ -292,3 +292,14 @@ async def test_a_nested_explorer_copy_goes_by_name_and_the_address_bar(tmp_path)
     assert server["calls"][0] == [{"op": "select_files", "names": ["onyx-summary.txt"]}, {"op": "key", "chord": "CTRL+C"}]
     assert result.outcome == "done" and result.done_args == {"result": {"completed": True}}
     assert "copied onyx-summary.txt into reports\\2024\\November" in provider.prompts[2][1]["content"]
+
+
+def test_a_web_query_checks_linked_pages_and_the_prompt_says_when():
+    st = CompactState("Task: which order went with Parcelway?", "web")
+    st.collections["C1"] = {"name": "All orders", "kind": "table"}
+    call = translate(Decision("query", query={"collection": "C1", "scope": "traverse", "linked": "Parcelway"}), st)
+    assert call.arguments == {"collection": "C1", "linked": "Parcelway", "scope": "traverse"}
+    assert '"linked"' in compact_system_prompt("web") and '"linked"' not in compact_system_prompt("desktop", desktop_os="macos")
+    desk = mac_state()
+    desk.collections["C1"] = {"name": "Rows", "kind": "table"}
+    assert "linked" not in translate(Decision("query", query={"collection": "C1", "linked": "x"}), desk).arguments

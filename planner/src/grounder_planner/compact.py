@@ -30,7 +30,7 @@ Ops:
 - act: {{"op": "act", "steps": [{{"target": "e<N>"|null, "action": "<action>", "text": str|null}}, ...], "reason": "..."}}. 1-16 dependent steps on one window, sent as one batch that stops at the first failure. A step's target is an element id from the state and its action one of that element's [legal actions]; steps with target null use the actions listed under "Legal ops". Batch steps whose targets you can already see (fill a field, then press its button; select an item, then a shortcut). The last step may be a read ({read_steps}) so the result comes back in the same turn.
   Typing never deletes by accident: type inserts text at the caret (target null types into the focused field), replace overwrites the field's whole text, append adds at the end, replace_submit and type_submit also press Return, and type with text "" clears a field. replace_text rewrites part of an editor: find = the exact old text, text = the new text. rename (text = the complete new name) renames a list item or file in place.
   key: text = a chord (CMD+S, ENTER); amount = how many times. menu: text = the exact path ("File > Export…"). context_menu: text = the item to pick ("Duplicate", "Open With > TextEdit"), or null to only open the menu. set_checked: text "true" or "false". select_option: text = the option.{click_at_line}
-- query: read data. {{"find": "<text>", "limit": N}} searches controls, rows and page text (8 results by default; when that many come back, more may exist). {{"collection": "<handle>", "scope": "visible"|"traverse", "where": "Status = Open", "measure": "count" or "sum <column>", "sort": "-price", "limit": N}} reads rows ("traverse" reads every page). To count or total rows use measure; never count rows yourself.
+- query: read data. {{"find": "<text>", "limit": N}} searches controls, rows and page text (8 results by default; when that many come back, more may exist). {{"collection": "<handle>", "scope": "visible"|"traverse", "where": "Status = Open", "measure": "count" or "sum <column>", "sort": "-price", "limit": N}} reads rows ("traverse" reads every page). To count or total rows use measure; never count rows yourself.{linked_line}
 - inspect: text = an app name or window title opens it; "more" re-observes with a larger budget; target = an id shows just that part; null re-observes the current window.
 {read_line}- ask: the request is ambiguous (two or more plausible matches) or needs the user's decision; text is your question.
 - finish: tag = answered (answer = the requested value, exactly as shown in a fact or element), completed (an action goal is done; answer null), not_found (the thing the goal names does not exist; answer = what is missing), or blocked (the goal cannot or must not be done as asked; answer = why). evidence lists the ids that prove it.
@@ -108,10 +108,13 @@ def compact_system_prompt(platform: str, instructions: str = "", desktop_os: str
     reads = [r for r in read_steps if platform == "desktop" or r in ("snapshot", "find", "screenshot")]
     text = COMPACT_PROMPT.format(surface=surface, instructions=extra, read_line=read_line, conventions=conventions,
                                  read_steps=", ".join(reads) or "snapshot, find",
-                                 click_at_line=CLICK_AT_LINE if click_at and platform == "desktop" else "")
+                                 click_at_line=CLICK_AT_LINE if click_at and platform == "desktop" else "",
+                                 linked_line=LINKED_LINE if platform == "web" else "")
     return localize_chords(text, desktop_os)
 
 
+LINKED_LINE = (' When the table lacks the field you need (a carrier, a date on each detail page), add "linked": "<text>" to '
+               'check every listed row\'s linked page for that text in one query, instead of opening the rows one by one.')
 READ_LINE = ("- read: open every document listed in the Finder window, one by one, and report what each says under "
              "\"Documents read\" (text = null). Use it when file names do not show which document fits.\n")
 

@@ -25,7 +25,7 @@ from .state import (GLOBAL_ACTIONS, READ_ACTIONS, REF_TYPE_ACTIONS, TARGET_ACTIO
 OPS = ("act", "query", "inspect", "read", "ask", "finish", "stop")
 TAGS = ("answered", "completed", "not_found", "blocked")
 MAX_STEPS = 16
-QUERY_KEYS = ("find", "collection", "where", "sort", "limit", "scope", "columns", "sql", "measure")
+QUERY_KEYS = ("find", "collection", "where", "sort", "limit", "scope", "columns", "sql", "measure", "linked")
 FALSE_WORDS = {"false", "off", "no", "0", "uncheck", "unchecked", "unset", "clear"}
 EXTRA_GLOBALS = ("type", "type_submit", "new_folder", "wait", "click_at")
 MEASURES = {"count": "count_rows", "rows": "count_rows", "count_rows": "count_rows", "sum": "sum", "total": "sum",
@@ -149,6 +149,7 @@ def decision_schema(ids: list[str], evidence_ids: list[str] | None = None, actio
             "scope": {"enum": ["visible", "traverse"]},
             "where": {"type": "string", "maxLength": 120},
             "measure": {"type": "string", "maxLength": 60},
+            "linked": {"type": "string", "maxLength": 60},
             "sort": {"type": "string", "maxLength": 40},
             "limit": {"type": "integer", "minimum": 1, "maximum": 50},
         },
@@ -624,6 +625,8 @@ def translate(decision: Decision, state: CompactState) -> Call:
                 measure = parse_measure(str(q["measure"]))
                 if measure is not None:
                     args["measures"] = [measure]
+            if q.get("linked") and state.platform == "web":  # also check each row's linked page for that text
+                args["linked"] = str(q["linked"])
             if q.get("scope") == "traverse":  # "visible" is the server default: leave it out
                 args["scope"] = "traverse"
             return Call("read_rows", args)
