@@ -16,9 +16,13 @@ from dataclasses import dataclass, field
 from typing import Any, Iterator
 
 from mcp import ClientSession, StdioServerParameters
+
+from .lines import parse_line_receipt
 from mcp.client.stdio import stdio_client
 
 REF_PATTERN = re.compile(r"\b(?:web-\d+|ax-[^\s:\"']+|uia-[^\s:\"']+):r\d+:[A-Za-z0-9_.-]+")
+# Windows UIA receipts hand out short aliases: u<surface>:<node>, base 36 (u01:006).
+SHORT_REF_PATTERN = re.compile(r"u[0-9a-z]{2}:[0-9a-z]{3}")
 
 
 class GrounderError(RuntimeError):
@@ -105,11 +109,15 @@ def _walk(node: Any) -> Iterator[tuple[str, Any]]:
             yield from _walk(item)
 
 
+def is_ref(value: Any) -> bool:
+    return isinstance(value, str) and bool(REF_PATTERN.fullmatch(value) or SHORT_REF_PATTERN.fullmatch(value))
+
+
 def parse_receipt(tool: str, text: str, is_error: bool = False, elapsed_ms: float = 0.0) -> Receipt:
     try:
         payload = json.loads(text)
     except (json.JSONDecodeError, TypeError):
-        payload = None
+        payload = parse_line_receipt(text) if isinstance(text, str) else None
     if not isinstance(payload, dict):
         code = ("invalid_arguments" if "validation error" in (text or "") else "server_error") if is_error else ""
         return Receipt(tool, text, not is_error, error_code=code, error_detail=text[:500] if is_error else "",

@@ -12,7 +12,8 @@ Hooks (``when``):
 
 * ``after_tool_calls`` (``count``): fires once ``count`` calls of this turn reached the server, immediately before
   the next call would be forwarded.
-* ``after_act`` (``count``): the same, counting only calls that change something (delivered actions).
+* ``after_act`` (``count``): the same, counting only calls that change something (delivered actions). With
+  ``"effects": true`` only deliveries with a consequential effect count (a rename, not the click that selects).
 * ``during_generation`` (``step``, ``delay_ms``): ``delay_ms`` after the turn's ``step``-th model call starts.
 
 Actions: ``say`` delivers ``text`` as a new utterance (a correction, or a stop if it is one); ``stop`` delivers a
@@ -108,7 +109,8 @@ class HookRunner:
                 continue
             when = hook.spec.get("when")
             count = int(hook.spec.get("count", 1))
-            if (when == "after_tool_calls" and turn.dispatched >= count) or (when == "after_act" and turn.mutations >= count):
+            acts = turn.effects if hook.spec.get("effects") else turn.mutations
+            if (when == "after_tool_calls" and turn.dispatched >= count) or (when == "after_act" and acts >= count):
                 self.fire(hook)
 
     def on_generation(self) -> None:
