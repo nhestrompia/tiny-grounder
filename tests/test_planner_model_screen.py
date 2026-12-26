@@ -24,7 +24,7 @@ def test_screen_summary_counts_labels_and_throughput(tmp_path):
     ])
     _write(m / "fx" / "logs" / "r.planner.jsonl", [
         {"type": "mcp_ready", "time": 1.0},
-        {"type": "model_step", "generated_tokens": 50, "decode_ms": 1000, "prefill_tokens": 400, "prefill_ms": 200,
+        {"type": "model_step", "generated_tokens": 50, "decode_ms": 1000, "prefill_tokens": 400, "prefill_ms": 200, "prompt_tokens": 900,
          "reasoning_chars": 12},
         {"type": "call", "time": 1.2, "auto": "initial"},
         {"type": "call", "time": 1.5},
@@ -37,4 +37,4 @@ def test_screen_summary_counts_labels_and_throughput(tmp_path):
     assert s["reasoning_chars"] == 12 and s["median_generated_per_step"] == 50
     text = screen.render(tmp_path, ["compact-x"])
     assert "| compact-x | 1/2 | 0/1 | 0/1 | – |" in text
-    assert "turn 1: wrong_ending (expected ask)" in text and "| 1800 | 1200 |" in text and "| 50 | 12 |" in text
+    assert "turn 1: wrong_ending (expected ask)" in text and "| 1800 | 1200 |" in text and "| 50 | 900 | 12 |" in text
