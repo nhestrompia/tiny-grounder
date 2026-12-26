@@ -42,8 +42,10 @@ class ClaudeTrace:
     tools: list[str] = field(default_factory=list)
 
 
-def read_claude(path: str | Path) -> ClaudeTrace:
-    """The first user turn's MCP calls with their receipts, in call order, and the narration before each call."""
+def read_claude(path: str | Path, keep_empty: bool = False) -> ClaudeTrace:
+    """The first user turn's MCP calls with their receipts, in call order, and the narration before each call.
+    Calls whose result has no text (an image-only screenshot, or no result at all) are left out unless
+    ``keep_empty``; the native-call builder keeps them so it can see where a run used an image."""
     out = ClaudeTrace()
     pending: dict[str, RecCall] = {}
     order: list[str] = []
@@ -90,7 +92,7 @@ def read_claude(path: str | Path) -> ClaudeTrace:
                     narration = []
                     pending[str(block.get("id"))] = call
                     order.append(str(block.get("id")))
-    out.calls = [pending[i] for i in order if pending[i].text or pending[i].tool == "done"]
+    out.calls = [pending[i] for i in order if keep_empty or pending[i].text or pending[i].tool == "done"]
     return out
 
 
