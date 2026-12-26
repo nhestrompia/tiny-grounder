@@ -1,0 +1,40 @@
+{
+ "name": "qwen35-4b-r1",
+ "base": "runs/planner-ft/base/qwen35-4b-q4",
+ "base_quantization": {
+  "bits": 4,
+  "group_size": 64,
+  "mode": "affine",
+  "tool": "mlx_lm convert -q"
+ },
+ "base_repo": "Qwen/Qwen3.5-4B",
+ "base_revision": "851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
+ "data": "runs/planner-sft/v1",
+ "out": "runs/planner-ft/train/qwen35-4b-r1",
+ "seed": 17,
+ "lora_layers": -1,
+ "rank": 16,
+ "scale": 2.0,
+ "dropout": 0.05,
+ "keys": [
+  "self_attn.q_proj",
+  "self_attn.k_proj",
+  "self_attn.v_proj",
+  "self_attn.o_proj",
+  "mlp.gate_proj",
+  "mlp.up_proj",
+  "mlp.down_proj"
+ ],
+ "learning_rate": 0.0001,
+ "weight_decay": 0.0,
+ "warmup": 160,
+ "epochs": 2,
+ "batch_size": 1,
+ "grad_accumulation_steps": 4,
+ "max_seq_length": 8192,
+ "grad_checkpoint": true,
+ "steps_per_report": 40,
+ "steps_per_eval": 400,
+ "base_source": "/Users/nhestrompia/.cache/huggingface/hub/models--Qwen--Qwen3.5-4B/snapshots/851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a",
+ "cache_limit_gb": 2
+}
