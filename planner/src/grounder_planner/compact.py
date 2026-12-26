@@ -801,7 +801,17 @@ class CompactSession(PlannerSession):
                 refresh = receipt.surface != before_surface or retitled or len(actionable) == 0
             else:
                 refresh = navigated or len(actionable) < 3
-            if call.after is not None:
+            opened = [w for w in data.get("windows_opened") or [] if isinstance(w, dict) and w.get("active")
+                      and w.get("surface") and w.get("surface") != state.surface] \
+                if isinstance(data.get("windows_opened"), list) else []
+            if opened and "open" in self.client.tools:
+                # a dialog opened in its own window (Replace, Save As): its controls act only through that surface,
+                # and refs on the old window would type into the document behind it
+                await self._auto_call("open", {"destination": str(opened[0]["surface"])}, result, started,
+                                      reason=f"switch to the window that opened: {short(str(opened[0].get('title')), 40)}")
+                if "snapshot" in self.client.tools:
+                    await self._auto_call("snapshot", {}, result, started, reason="list the new window")
+            elif call.after is not None:
                 await self._read_after(call, result, started)
             elif changed and refresh and "snapshot" in self.client.tools:
                 await self._auto_call("snapshot", {}, result, started, reason="refresh after the page changed")
