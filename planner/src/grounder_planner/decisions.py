@@ -223,7 +223,10 @@ def _step(obj: dict[str, Any]) -> Step:
     action = _opt_str(obj, "action")
     if text == "" and action not in REF_TYPE_ACTIONS:
         text = None
-    return Step(target.strip() if target else None, action, text, _amount(obj), _opt_str(obj, "find"))
+    find = _opt_str(obj, "find")
+    if action == "find" and not text and find:
+        text, find = find, None  # a find read written with its words under "find"
+    return Step(target.strip() if target else None, action, text, _amount(obj), find)
 
 
 def parse_decision(text: str) -> Decision:
@@ -640,8 +643,11 @@ def translate(decision: Decision, state: CompactState) -> Call:
             return Call("snapshot", args)
         if text:
             windows = getattr(state, "windows", {}) or {}
-            title = next((t for t in windows if norm(t) == norm(text)), None) \
-                or next((t for t in windows if norm(text) in norm(t)), None)
+            # the state shows long titles cut with "…": a copied cut title matches the window it starts
+            want = norm(text).rstrip("….").strip().lstrip("*")
+            title = next((t for t in windows if norm(t).lstrip("*") == want), None) \
+                or next((t for t in windows if want and norm(t).lstrip("*").startswith(want)), None) \
+                or next((t for t in windows if want and want in norm(t)), None)
             if title is not None and not any(norm(a) == norm(text) for a in state.apps):
                 return Call("open", {"destination": windows[title]})
             match = next((a for a in state.apps if norm(a) == norm(text)), None)

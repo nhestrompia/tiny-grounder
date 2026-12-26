@@ -1,0 +1,256 @@
+"""The lossless compact arm: native-shaped batched acts, explicit typing, new ops, menus, finish tags, receipt
+signals, the loop guard and the conventions carried in the prompt (docs/planner-arm-fixes-report.md)."""
+import json
+import sys
+
+import pytest
+
+from planner_fakes import HERE, REPO, FakeProvider
+from grounder_planner.client import GrounderClient, parse_receipt
+from grounder_planner.compact import CompactSession, act_outcome, compact_system_prompt
+from grounder_planner.decisions import Decision, DecisionError, Step, parse_decision, parse_measure, translate, validate
+from grounder_planner.session import Limits, Trace
+from grounder_planner.state import CompactState, Effect
+
+ARM_SERVER = [sys.executable, str(HERE / "fake_arm.py")]
+
+
+def audit(events):
+    """The bench's compact-trace audit (tools/planner_agent.py), loaded by path: the planner never imports the repo."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("planner_agent", REPO / "tools" / "planner_agent.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.audit_compact_trace(events)
+SNAP = json.dumps({"surface": "ax-app", "revision": 1, "kind": "snapshot", "data": {"other_controls": [
+    {"ref": "ax-app:r1:f1", "role": "textbox", "label": "Title"},
+    {"ref": "ax-app:r1:b1", "role": "button", "label": "Save"},
+    {"ref": "ax-app:r1:row1", "role": "row", "label": "draft.txt", "operations": ["select", "context_menu"]}]}})
+MAC_OPS = ["click", "type", "key", "menu", "context_menu", "select", "select_option", "scroll", "click_at", "focus",
+           "replace_text"]
+
+
+def mac_state(goal="Task: set the title to Comet and save.", ops=MAC_OPS) -> CompactState:
+    st = CompactState(goal, "desktop", server_ops=ops)
+    st.desktop_os = "macos"
+    st.read_tools = {"snapshot", "find", "ocr", "screenshot"}
+    st.observe(parse_receipt("snapshot", SNAP), "snapshot")
+    st.step = 1
+    st.render()
+    return st
+
+
+def eid(st, name):
+    return next(el.eid for el in st.visible if el.name == name)
+
+
+def test_a_batched_act_is_one_call_and_may_end_in_a_read():
+    st = mac_state()
+    title, save = eid(st, "Title"), eid(st, "Save")
+    d = Decision("act", steps=(Step(title, "replace", "Comet"), Step(save, "click"), Step(None, "find", "Saved")))
+    validate(d, st)
+    call = translate(d, st)
+    assert call.tool == "act" and call.arguments == {"actions": [
+        {"op": "type", "ref": "ax-app:r1:f1", "text": "Comet", "replace": True}, {"op": "click", "ref": "ax-app:r1:b1"}]}
+    assert call.after == ("find", {"text": "Saved"})  # macOS takes no read steps in a batch: sent right after
+    win = mac_state(ops=[*MAC_OPS, "snapshot"])
+    win.desktop_os = "windows"
+    call = translate(Decision("act", steps=(Step(eid(win, "Save"), "click"), Step(None, "snapshot", None))), win)
+    assert call.arguments["actions"][-1] == {"op": "snapshot"} and call.after is None
+
+
+def test_steps_are_validated_in_order_and_reads_only_end_a_batch():
+    st = mac_state()
+    save = eid(st, "Save")
+    with pytest.raises(DecisionError) as err:
+        validate(Decision("act", steps=(Step(save, "click"), Step("e99", "click"))), st)
+    assert err.value.code == "unknown_target" and err.value.message.startswith("step 2:")
+    with pytest.raises(DecisionError) as err:
+        validate(Decision("act", steps=(Step(None, "snapshot", None), Step(save, "click"))), st)
+    assert err.value.code == "read_not_last"
+    with pytest.raises(DecisionError) as err:
+        validate(Decision("act", steps=tuple(Step(save, "click") for _ in range(17))), st)
+    assert err.value.code == "too_many_steps"
+
+
+def test_parse_takes_steps_and_the_old_single_step_form():
+    d = parse_decision('{"op":"act","steps":[{"target":"e1","action":"replace","text":"x"},'
+                       '{"target":null,"action":"key","text":"BACKSPACE","amount":16}],"reason":"r"}')
+    assert d.plan == (Step("e1", "replace", "x"), Step(None, "key", "BACKSPACE", 16))
+    old = parse_decision('{"op":"act","target":"e2","action":"click","text":null,"reason":"r"}')
+    assert old.plan == (Step("e2", "click", None),)
+    assert parse_decision('{"op":"act","steps":[{"target":"e1","action":"type","text":""}],"reason":""}').plan[0].text == ""
+    fin = parse_decision('{"op":"finish","tag":"not_found","answer":"no such key","evidence":[],"reason":"r"}')
+    assert fin.tag == "not_found"
+
+
+def test_typing_is_explicit_and_key_amount_menu_and_context_menu_paths_are_kept():
+    st = mac_state()
+    title, row = eid(st, "Title"), eid(st, "draft.txt")
+    payload = lambda *steps: translate(Decision("act", steps=steps), st).arguments
+    assert payload(Step(title, "type", "abc")) == {"action": {"op": "type", "ref": "ax-app:r1:f1", "text": "abc",
+                                                              "replace": False}}
+    assert payload(Step(title, "replace_submit", "abc"))["action"] == {"op": "type", "ref": "ax-app:r1:f1", "text": "abc",
+                                                                       "replace": True, "submit": True}
+    assert payload(Step(title, "replace_text", "new", find="old"))["action"] == {
+        "op": "replace_text", "ref": "ax-app:r1:f1", "find": "old", "text": "new"}
+    assert payload(Step(None, "key", "BACKSPACE", 16))["action"] == {"op": "key", "chord": "BACKSPACE", "amount": 16}
+    assert payload(Step(row, "context_menu", "Open With > TextEdit"))["action"] == {
+        "op": "context_menu", "ref": "ax-app:r1:row1", "path": ["Open With", "TextEdit"]}
+    assert payload(Step(row, "context_menu", None))["action"] == {"op": "context_menu", "ref": "ax-app:r1:row1"}
+    # rename on a macOS item types the name with Return (an inline rename needs submit)
+    assert payload(Step(row, "rename", "final.txt"))["action"] == {"op": "type", "ref": "ax-app:r1:row1",
+                                                                   "text": "final.txt", "replace": True, "submit": True}
+    assert payload(Step(None, "type_submit", "~/Desktop/a.txt"))["action"] == {"op": "type", "text": "~/Desktop/a.txt",
+                                                                                "submit": True}
+    with pytest.raises(DecisionError) as err:
+        validate(Decision("act", steps=(Step(title, "replace_text", "new"),)), st)
+    assert err.value.code == "missing_text"
+
+
+def test_click_at_needs_fresh_coordinates_and_ocr_lines_become_facts():
+    st = mac_state()
+    with pytest.raises(DecisionError) as err:
+        validate(Decision("act", steps=(Step(None, "click_at", "40,12"),)), st)
+    assert err.value.code == "no_coordinates"
+    ocr = json.dumps({"surface": "ax-app", "revision": 1, "kind": "ocr", "data": {
+        "coordinate_frame": {"scope": "window"}, "lines": ['"Export done" @40,12', '"Title" @10,30']}})
+    st.observe(parse_receipt("ocr", ocr), "ocr")
+    st.render()
+    assert 'ocr "Export done" @40,12' in st.render()
+    validate(Decision("act", steps=(Step(None, "click_at", "40,12"),)), st)
+    assert translate(Decision("act", steps=(Step(None, "click_at", "40, 12"),)), st).arguments == {
+        "action": {"op": "click_at", "x": 40.0, "y": 12.0}}
+    # screenshots are offered only to a model that can see images
+    assert "screenshot" not in st.read_actions()
+    st.images = True
+    assert "screenshot" in st.read_actions()
+
+
+def test_finish_tags_and_completed_after_an_effect():
+    st = mac_state(goal="Task: which key holds the port? Answer with it.")
+    assert translate(Decision("finish", tag="not_found", answer="no port key"), st).arguments == {
+        "result": {"not_found": "no port key"}}
+    assert translate(Decision("finish", tag="blocked", answer="needs admin"), st).arguments == {
+        "result": {"blocked": "needs admin"}}
+    validate(Decision("finish", tag="not_found", answer="no port key"), st)  # an abstention claims no success
+    with pytest.raises(DecisionError):  # nothing happened yet: completed needs evidence
+        validate(Decision("finish", tag="completed"), st)
+    st.acted_ok = True
+    validate(Decision("finish", tag="completed"), st)  # an answer-shaped goal that was an action
+    with pytest.raises(DecisionError) as err:  # no false success: an answer must be observed
+        validate(Decision("finish", tag="answered", answer="7602"), st)
+    assert err.value.code == "unsupported_answer"
+
+
+def test_act_outcome_passes_receipt_signals_through():
+    menu = parse_receipt("act", json.dumps({"surface": "ax-preview", "revision": 1, "kind": "act", "data": {
+        "status": "settled", "action": "menu", "changed": ["same revision content; no record changes observed"],
+        "document_edited": True}}))
+    status, detail = act_outcome(menu, 1, ("menu",))
+    assert status == "sent" and "unsaved edits" in detail
+    click = parse_receipt("act", json.dumps({"surface": "ax-app", "revision": 3, "kind": "act", "data": {
+        "status": "settled", "changed": ["page content changed"],
+        "state_changes": [{"type": "element_added", "role": "menuitem", "label": "Icon Only"}]}}))
+    status, detail = act_outcome(click, 2, ("click",))
+    assert status == "changed" and 'added menuitem "Icon Only"' in detail and "page content changed" not in detail
+    stuck = parse_receipt("act", json.dumps({"surface": "uia-1", "revision": 1, "kind": "act", "data": {
+        "no_progress": {"count": 2, "warning": "this exact action ran 2 times and nothing changed"},
+        "readback": {"selected": True}}}))
+    status, detail = act_outcome(stuck, 1, ("click",))
+    assert status == "no change" and "no_progress: this exact action ran 2 times" in detail
+
+
+def test_facts_keep_document_order_with_their_section_headers():
+    st = CompactState("Task: what is the server port? Answer with it.", "desktop")
+    st.desktop_os = "windows"
+    st.surface = "uia-1"
+    st.add_text_facts("uia-1", "[client]\nport = 7602\nhost = a\n[server]\nport = 9900\nhost = b")
+    text = st.render()
+    lines = [ln for ln in text.splitlines() if ": line " in ln or "text: line" in ln]
+    order = [ln.split("text: ", 1)[1] for ln in lines]
+    assert order == ["line 1: [client]", "line 2: port = 7602", "line 3: host = a", "line 4: [server]",
+                     "line 5: port = 9900", "line 6: host = b"]
+
+
+def test_queries_take_where_measure_and_find_limits():
+    st = mac_state()
+    st.collections["C1"] = {"name": "Rows", "kind": "table"}
+    call = translate(Decision("query", query={"collection": "C1", "where": "Status = Open", "measure": "count"}), st)
+    assert call.arguments == {"collection": "C1", "where": "Status = Open", "measures": ["count_rows"]}
+    assert parse_measure("sum Amount") == {"measure": "sum", "column": "Amount"}
+    assert parse_measure("avg(Price)") == {"measure": "avg", "column": "Price"}
+    assert translate(Decision("query", query={"find": "item", "limit": 30}), st).arguments == {"text": "item", "k": 30}
+    with pytest.raises(DecisionError):
+        validate(Decision("query", query={"collection": "C1", "measure": "frobnicate"}), st)
+
+
+def test_prompts_carry_each_os_conventions():
+    mac = compact_system_prompt("desktop", "", "macos", click_at=True)
+    win = compact_system_prompt("desktop", "", "windows")
+    web = compact_system_prompt("web", "")
+    assert "macOS conventions" in mac and "CMD+SHIFT+G" in mac and "never retype copied content" in mac
+    assert "click_at:" in mac and "click_at:" not in win
+    assert "Windows conventions" in win and "CTRL+C / CTRL+V" in win and "CMD+" not in win
+    assert "conventions" not in web and '"steps"' in web
+
+
+class Recording(GrounderClient):
+    async def call(self, name, arguments=None):
+        self.dispatched.append((name, arguments))
+        return await super().call(name, arguments)
+
+
+async def run_arm(turns, tmp_path, goal="Task: export the document and set its title.", max_turns=10):
+    provider = FakeProvider(turns)
+    async with Recording(ARM_SERVER) as client:
+        client.dispatched = []
+        session = CompactSession(client, provider, goal, "desktop", Limits(max_turns=max_turns),
+                                 Trace(tmp_path / "t.jsonl"), desktop_os="macos")
+        result = await session.run()
+        server = json.loads((await client.call("state", {})).text)
+    events = [json.loads(line) for line in (tmp_path / "t.jsonl").read_text().splitlines()]
+    return result, provider, client.dispatched, server, events
+
+
+def act(*steps, reason="test"):
+    return {"op": "act", "steps": [dict(zip(("target", "action", "text"), s)) for s in steps], "reason": reason}
+
+
+async def test_session_retries_a_menu_label_with_its_ellipsis_and_finishes_after_the_effect(tmp_path):
+    turns = [act((None, "menu", "File > Export")),
+             {"op": "finish", "tag": "completed", "answer": None, "evidence": [], "reason": "exported"}]
+    result, provider, dispatched, server, events = await run_arm(turns, tmp_path)
+    menus = [a["action"]["path"] for n, a in dispatched if n == "act" and "action" in a]
+    assert menus == [["File", "Export"], ["File", "Export…"]] and server["exported"]
+    assert result.outcome == "done" and result.done_args == {"result": {"completed": True}}
+    assert "-> sent" in provider.prompts[1][1]["content"]  # a settled menu with no visible change is not "no change"
+    assert audit(events)["violations"] == []
+
+
+async def test_session_batches_and_resends_stale_refs_once(tmp_path):
+    # the second act's refs are r1 while the server moved to r3: stale once, resent with the fresh refs
+    turns = [act(("e1", "replace", "Comet"), ("e2", "click", None)), act(("e1", "replace", "Comet 2"), ("e2", "click", None)), {"op": "finish", "tag": "completed", "answer": None, "evidence": [], "reason": "done"}]
+    result, provider, dispatched, server, events = await run_arm(turns, tmp_path, goal="Task: set the title to Comet 2.")
+    acts = [a for n, a in dispatched if n == "act"]
+    assert acts[0] == {"actions": [{"op": "type", "ref": "ax-app:r1:f1", "text": "Comet", "replace": True},
+                                   {"op": "click", "ref": "ax-app:r1:b1"}]}
+    assert server["pressed"] == 2 and server["field"] == "Comet 2"
+    assert any(e.get("auto") == "resend with fresh refs" and e.get("ok") for e in events if e["type"] == "call")
+    assert result.outcome == "done"
+    effects = provider.prompts[1][1]["content"]
+    assert 'added statictext "Saved"' in effects
+
+
+async def test_loop_guard_rejects_the_third_unproductive_repeat(tmp_path):
+    same = act(("e3", "context_menu", None))
+    turns = [same, same, same, {"op": "stop", "text": "cannot", "reason": "r"}]
+    result, provider, dispatched, server, events = await run_arm(turns, tmp_path, goal="Task: duplicate draft.txt.")
+    assert sum(1 for n, _ in dispatched if n == "act") == 2
+    assert result.rejections_by_code.get("loop_guard") == 1
+
+
+async def test_capped_find_says_more_may_exist(tmp_path):
+    turns = [{"op": "query", "query": {"find": "item"}, "reason": "r"}, {"op": "stop", "text": "x", "reason": "r"}]
+    result, provider, dispatched, server, events = await run_arm(turns, tmp_path, goal="Task: how many items are there?")
+    assert "8 shown, more may exist" in provider.prompts[1][1]["content"]

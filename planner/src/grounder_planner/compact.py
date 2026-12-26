@@ -299,7 +299,10 @@ class CompactSession(PlannerSession):
                     call = translate(decision, state)
                     self._localize_call(call, desktop_os)
                     key = json.dumps([call.tool, call.arguments, state.surface, state.revision], sort_keys=True, default=str)
-                    if call.tool and call.tool != "done" and key in self.dispatched and call.tool != "act":
+                    # switching back to another open window is not a repeat, though the same switch was made before
+                    dest = call.arguments.get("destination") if call.tool == "open" else None
+                    switches = isinstance(dest, str) and dest != state.surface and dest in state.windows.values()
+                    if call.tool and call.tool != "done" and key in self.dispatched and call.tool != "act" and not switches:
                         raise DecisionError("repeat_call", "you already made this exact request in this state; its result "
                                                            "is in the state. If the facts answer the goal, finish with the "
                                                            "answer and cite their ids; otherwise choose a different decision.")
@@ -643,8 +646,6 @@ class CompactSession(PlannerSession):
         fixed = dict(action, path=[f"{p}…" if p == missing else p for p in path])
         retry = await self._send("act", {"action": fixed}, result, started, auto="menu label with its ellipsis")
         result.auto_calls += 1
-        if retry is not None and retry.ok:
-            call.arguments["action"] = fixed
         return retry
 
     async def _dispatch_compact(self, decision: Decision, call: Call, result: SessionResult, started: float, key: str) -> str:
@@ -742,8 +743,8 @@ class CompactSession(PlannerSession):
             changed = status == "changed"
             if status in ("changed", "sent"):
                 state.acted_ok = True
-            else:
-                self._unproductive(summary)
+            if status != "changed":
+                self._unproductive(summary)  # the loop guard counts repeats that showed no difference
             state.add_effect(Effect(state.step, summary, status, detail, receipt.surface, receipt.revision, step_key,
                                     decision.action or ""))
             # This act's effect met the last explicit goal condition: say so, so the model verifies and finishes.
