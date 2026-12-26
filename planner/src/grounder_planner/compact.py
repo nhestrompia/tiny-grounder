@@ -158,7 +158,8 @@ class CompactSession(PlannerSession):
         self.trace.write("session_start", arm="compact", goal=self.goal, platform=self.platform, desktop_os=desktop_os,
                          tools=list(self.client.tools),
                          system_prompt=system, limits=asdict(self.limits), max_elements=self.max_elements,
-                         constraints=[c.value for c in state.constraints], answer_expected=state.answer_expected)
+                         constraints=[c.value for c in state.constraints], answer_expected=state.answer_expected,
+                         server_ops=list(state.server_ops), server_instructions=instructions)
         consecutive_rejects = 0
         banned_ops: set[str] = set()  # for one turn after a repeated request: require a different decision
         try:
