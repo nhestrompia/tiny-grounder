@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import collections
 import hashlib
+from collections import Counter
 import json
 import random
 import re
@@ -343,6 +344,20 @@ def family_bucket(family: str) -> float:
     return int(hashlib.sha256(f"planner-ft-valid:{family}".encode()).hexdigest()[:8], 16) / 16 ** 8
 
 
+def valid_families(counts: dict[str, int], frac: float) -> set[str]:
+    """Hold out about ``frac`` of each platform's examples as whole families: families in hash order, skipping one
+    that would push the platform past ``frac``; at least one family per platform."""
+    out: set[str] = set()
+    for plat in sorted({f.split(":", 1)[0] for f in counts}):
+        fams = sorted((f for f in counts if f.split(":", 1)[0] == plat), key=family_bucket)
+        budget, taken = frac * sum(counts[f] for f in fams), 0
+        for f in fams:
+            if taken + counts[f] <= budget or not taken:
+                out.add(f)
+                taken += counts[f]
+    return out
+
+
 def balance(items: list[Item], max_share: float, max_episodes_per_task: int, seed: int,
             stats: collections.Counter) -> list[Item]:
     rng = random.Random(seed)
@@ -428,7 +443,7 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
         seen.add(k)
         unique.append(it)
     items = balance(unique, args.max_family_share, args.max_episodes_per_task, args.seed, stats)
-    valid_fams = {f for f in {it.meta["family"] for it in items} if family_bucket(f) < args.valid_frac}
+    valid_fams = valid_families(Counter(it.meta["family"] for it in items), args.valid_frac)
     train = [it for it in items if it.meta["family"] not in valid_fams]
     valid = [it for it in items if it.meta["family"] in valid_fams]
     out = Path(args.out)

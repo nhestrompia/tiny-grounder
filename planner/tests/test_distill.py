@@ -184,3 +184,16 @@ def test_balance_caps_each_family_and_keeps_rare_endings():
     counts = collections.Counter(it.meta["family"] for it in out)
     assert counts["big"] <= int(0.10 * len(out)) + 1
     assert any(it.meta["family"] == "big" and it.meta["op"] == "finish" for it in out)
+
+
+def test_valid_families_per_platform() -> None:
+    from grounder_planner.distill.build import valid_families
+    counts = {f"web:s:{i}": 10 for i in range(20)} | {"mac:a:big": 80} | {f"mac:a:{i}": 5 for i in range(8)}
+    counts |= {"windows:x:0": 3, "windows:x:1": 3}
+    v = valid_families(counts, 0.10)
+    for plat in ("web", "mac", "windows"):
+        fams = [f for f in counts if f.startswith(plat + ":")]
+        held = sum(counts[f] for f in v if f.startswith(plat + ":"))
+        assert held >= 1
+        assert held <= max(0.10 * sum(counts[f] for f in fams), min(counts[f] for f in fams if f in v))
+    assert v == valid_families(dict(sorted(counts.items())), 0.10)
