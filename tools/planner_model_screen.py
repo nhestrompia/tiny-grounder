@@ -19,7 +19,7 @@ from typing import Any
 
 from tools.planner_step1_report import failure_label, fmt, load_jsonl, pct
 
-SUITES = ("web", "targeted", "fx", "mac")
+SUITES = ("web", "targeted", "fx", "mac", "sessions")
 
 
 def row_passed(suite: str, row: dict[str, Any]) -> bool:
@@ -42,10 +42,23 @@ def row_label(suite: str, row: dict[str, Any]) -> str:
     return failure_label(row)
 
 
+def session_turns(rows: list[dict[str, Any]]) -> tuple[int, int]:
+    """(passed, total) user turns over Mac sessions; turns that never ran count as failed."""
+    turns = [t for r in rows for t in r.get("turns") or [] if isinstance(t, dict)]
+    return sum(bool(t.get("passed")) for t in turns), len(turns)
+
+
 def row_reason(suite: str, row: dict[str, Any]) -> str:
     """A short why: the bench outcome, plus the first failing turn's issue for turn-scored tasks."""
     if suite == "targeted":
         return str(row.get("outcome") or "")
+    if suite == "sessions":
+        bad = next((t for t in row.get("turns") or [] if isinstance(t, dict) and not t.get("passed")), None)
+        if not bad:
+            return "invalid" if row.get("valid") is False else ""
+        return f"turn {bad.get('index', 0) + 1}: " + ", ".join(bad.get("reasons") or [str(bad.get("outcome"))])
+    if suite == "mac":
+        return str(row.get("planner_outcome") or "") + ("" if row.get("valid", True) else " (invalid)")
     reason = str(row.get("outcome") or "")
     turns = row.get("turn_results") or []
     bad = next((t for t in turns if t.get("outcome") != "correct"), None)
@@ -128,7 +141,10 @@ def render(root: Path, models: list[str]) -> str:
         cells = []
         for suite in SUITES:
             rows = s["suites"].get(suite)
-            cells.append(f"{sum(row_passed(suite, r) for r in rows)}/{len(rows)}" if rows else "–")
+            cell = f"{sum(row_passed(suite, r) for r in rows)}/{len(rows)}" if rows else "–"
+            if rows and suite == "sessions":
+                cell += " (turns {}/{})".format(*session_turns(rows))
+            cells.append(cell)
         lines.append(f"| {s['model']} | " + " | ".join(cells) + " |")
     lines += ["", "## Memory and latency", "",
               "| model | llama-server max RSS MB | peak footprint MB | first dispatch ms median / p95 | decode tok/s | prefill tok/s | tokens/decision | max prompt tokens | hidden reasoning chars | failure labels |",

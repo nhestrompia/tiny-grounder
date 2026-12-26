@@ -29,13 +29,18 @@ def test_screen_summary_counts_labels_and_throughput(tmp_path):
         {"type": "call", "time": 1.2, "auto": "initial"},
         {"type": "call", "time": 1.5},
     ])
+    _write(m / "sessions" / "results.jsonl", [
+        {"task_id": "inv-a", "success": False, "valid": True,
+         "turns": [{"index": 0, "passed": True}, {"index": 1, "passed": False, "reasons": ["wrong_answer"]}]},
+    ])
     (m / "llama-memory.json").write_text(json.dumps({"max_rss_mb": 1800.0, "peak_footprint_mb": 1200.0}))
     s = screen.model_summary(tmp_path, "compact-x")
-    assert s["labels"] == {"translation": 1, "model": 2}
+    assert s["labels"] == {"translation": 1, "model": 3}
+    assert "turn 2: wrong_answer" in screen.render(tmp_path, ["compact-x"])
     assert s["first_dispatch_median"] == 700 and s["decode_tok_s"] == 50.0 and s["prefill_tok_s"] == 2000.0
     assert screen.trace_stats(m)["first_dispatch_from_traces_ms"] == [500.0]
     assert s["reasoning_chars"] == 12 and s["median_generated_per_step"] == 50
     text = screen.render(tmp_path, ["compact-x"])
-    assert "| compact-x | 1/2 | 0/1 | 0/1 | – |" in text
+    assert "| compact-x | 1/2 | 0/1 | 0/1 | – | 0/1 (turns 1/2) |" in text
     assert "| expected ask | 1 |" in text
     assert "turn 1: wrong_ending (expected ask)" in text and "| 1800 | 1200 |" in text and "| 50 | 900 | 12 |" in text
