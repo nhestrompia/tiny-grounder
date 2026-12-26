@@ -102,10 +102,23 @@ def test_voice_spec_turns_stop_hooks_into_the_stop_clip(tmp_path, monkeypatch):
     monkeypatch.setattr(sessions, "synth_clip", lambda text, path, **k: (made.append((text, path.name)), path.write_bytes(b"")))
     spec = sessions.voice_spec(task_obj("wpf-stop-rename-1"), tmp_path)
     hook = spec["turns"][0]["hooks"][0]
-    assert hook["action"] == "play" and hook["clip"] == sessions.STOP_CLIP and hook["when"] == "after_act"
+    assert hook["action"] == "play" and hook["audio"] == sessions.STOP_CLIP and hook["when"] == "after_act"
     assert spec["turns"][0]["audio"] == "wpf-stop-rename-1-t0" and spec["platform"] == "windows"
     assert ("Stop.", "stop.wav") in made
     assert "expect" not in json.dumps(spec)
+
+
+def test_clip_is_resynthesized_when_its_text_changes(tmp_path, monkeypatch):
+    made = []
+    monkeypatch.setattr(sessions, "synth_clip", lambda text, path, **k: (made.append(text), path.write_bytes(b"")))
+    clip = tmp_path / "a-t0.wav"
+    sessions.ensure_clip("old goal", clip)
+    sessions.ensure_clip("old goal", clip)
+    sessions.ensure_clip("new goal", clip)
+    assert made == ["old goal", "new goal"]
+    clip.with_suffix(".txt").unlink()  # a clip from before sidecars existed is not trusted
+    sessions.ensure_clip("new goal", clip)
+    assert made[-1] == "new goal" and len(made) == 3
 
 
 class FakeStream:

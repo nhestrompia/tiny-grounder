@@ -210,6 +210,7 @@ class TurnState:
     attempt: int = 0
     dispatched: int = 0
     mutations: int = 0
+    effects: int = 0  # delivered actions with a consequential effect (rename, delete, save, ...)
     first_dispatch_t: float | None = None
     first_effect_t: float | None = None
     focus_reobserves: int = 0
@@ -377,6 +378,8 @@ class GatedClient:
                              done_t, receipt.error_code)
             conv.delivered.append(item)
             turn.mutations += 1
+            if effects:
+                turn.effects += 1
             if receipt.ok and turn.first_effect_t is None:
                 turn.first_effect_t = done_t
         return receipt

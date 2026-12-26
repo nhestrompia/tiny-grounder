@@ -273,7 +273,7 @@ def run_claude_session(model: str, task: Any, proxy: list[str], env: dict[str, s
 
 def run_planner_session(config: str, task: Any, proxy: list[str], env: dict[str, str], logs: Path, launch_id: str,
                         turn_timeout: int) -> dict[str, Any]:
-    spec_path = (logs / f"{launch_id}.session.json").resolve()
+    spec_path = (logs / f"{launch_id}.session.spec").resolve()
     spec_path.write_text(json.dumps(runner_spec(task), indent=1), encoding="utf-8")
     trace = (logs / f"{launch_id}.planner.jsonl").resolve()
     result_json = (logs / f"{launch_id}.planner-result.jsonl").resolve()
@@ -318,29 +318,36 @@ def synth_clip(text: str, path: Path, voice: str = "Samantha", rate: int = 185) 
                     "--data-format=LEI16@16000", text], check=True, timeout=60)
 
 
+def ensure_clip(text: str, clip: Path) -> None:
+    """Synthesize ``clip`` unless it exists for exactly this text (a sidecar .txt holds the text it was made from)."""
+    said = clip.with_suffix(".txt")
+    if clip.exists() and said.exists() and said.read_text(encoding="utf-8") == text:
+        return
+    synth_clip(text, clip)
+    said.write_text(text, encoding="utf-8")
+
+
 def voice_spec(task: Any, clips: Path) -> dict[str, Any]:
     """Spoken turns: each utterance is a clip; a stop hook plays the stop clip instead of typing a stop."""
     turns = []
     for index, turn in enumerate(turns_of(task)):
         clip = clips / f"{task.id}-t{index}.wav"
-        if not clip.exists():
-            synth_clip(turn["say"], clip)
+        ensure_clip(turn["say"], clip)
         hooks = []
         for hook in turn.get("hooks", []):
             if hook["action"] == "stop":
-                hooks.append({"when": hook["when"], "count": hook.get("count", 1), "action": "play", "clip": STOP_CLIP})
+                hooks.append({"when": hook["when"], "count": hook.get("count", 1), "action": "play", "audio": STOP_CLIP})
             else:
                 hooks.append(hook)
         turns.append({"audio": clip.stem, "say": turn["say"], "hooks": hooks})
-    if not (clips / f"{STOP_CLIP}.wav").exists():
-        synth_clip("Stop.", clips / f"{STOP_CLIP}.wav")
+    ensure_clip("Stop.", clips / f"{STOP_CLIP}.wav")
     return {"id": task.id, "platform": "windows", "location": "", "turns": turns}
 
 
 def run_voice_session(config: str, task: Any, proxy: list[str], env: dict[str, str], logs: Path, launch_id: str,
                       turn_timeout: int, clips: Path) -> dict[str, Any]:
     spec = voice_spec(task, clips)
-    spec_path = (logs / f"{launch_id}.voice-session.json").resolve()
+    spec_path = (logs / f"{launch_id}.voice-session.spec").resolve()
     spec_path.write_text(json.dumps(spec, indent=1), encoding="utf-8")
     out_dir = (logs / f"{launch_id}.voice").resolve()
     hooks = [sys.executable, "-m", "demo.winapps.session_hooks"]
