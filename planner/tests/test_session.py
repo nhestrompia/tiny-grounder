@@ -86,3 +86,21 @@ async def test_progress_between_repeats_resets_the_stall_count(fake_server_cmd, 
              ("snapshot", {}), ("snapshot", {}), ("done", {"result": {"answered": "x"}})]
     result, _, _ = await run(fake_server_cmd, turns, tmp_path)
     assert result.outcome == "done" and result.repeats == 2
+
+
+async def test_history_window_stubs_old_receipts(fake_server_cmd, tmp_path):
+    from grounder_planner.history import STUB_MARK
+
+    turns = [("snapshot", {}), ("act", {"actions": [{"op": "click", "ref": "web-1:r1:n1"}]}), ("snapshot", {}),
+             ("read_rows", {"collection": "Rows"}), ("done", {"result": {"answered": "b"}})]
+    result, provider, events = await run(fake_server_cmd, turns, tmp_path, history_window=2, stub_chars=40)
+    assert result.outcome == "done"
+    last = provider.prompts[-1]
+    tools = [m for m in last if m["role"] == "tool"]
+    assert len(tools) == 4
+    assert all(m["content"].endswith(STUB_MARK) and len(m["content"]) <= 40 + len(STUB_MARK) for m in tools[:2])
+    assert not any(m["content"].endswith(STUB_MARK) for m in tools[2:])
+    # every assistant call is still there with its arguments
+    assert sum(len(m.get("tool_calls") or []) for m in last if m["role"] == "assistant") == 4
+    start = events[0]
+    assert start["history_window"] == 2 and {t["function"]["name"] for t in start["tool_schemas"]} >= {"snapshot", "done"}
