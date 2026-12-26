@@ -70,15 +70,15 @@ def test_proxy_counts_full_receipt_once_preserving_wire_and_transport_flag(tmp_p
     assert returned is result
     assert returned.isError is False
     assert log.errors == log.structured_errors == log.timeouts == 1
-    assert log.transport_errors == log.policy_blocks == 0
+    assert log.mcp_error_flags == log.policy_blocks == 0
     asyncio.run(proxy.call("shell", {}))
     assert log.errors == 2
-    assert log.policy_blocks == log.transport_errors == 1
+    assert log.policy_blocks == log.mcp_error_flags == 1
     assert log.structured_errors == 1
     # A transport flag and structured failure in the same response count as one failed call.
     proxy.record("act", {}, result.model_copy(update={"isError": True}), 1)
     assert log.errors == 3
-    assert log.transport_errors == log.structured_errors == 2
+    assert log.mcp_error_flags == log.structured_errors == 2
     log.finish("test")
     events = [json.loads(line) for line in log.path.read_text().splitlines()]
     call = events[0]
@@ -104,7 +104,7 @@ def test_proxy_counts_transport_timeout(tmp_path, error, expected):
     proxy.allowed = {"act"}
     result = asyncio.run(proxy.call("act", {}))
     assert result.isError is True
-    assert log.errors == log.transport_errors == 1
+    assert log.errors == log.mcp_error_flags == 1
     assert log.timeouts == expected
     assert log.structured_errors == 0
     log.finish("test")

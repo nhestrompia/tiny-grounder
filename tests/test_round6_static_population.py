@@ -1002,15 +1002,14 @@ def test_static_partial_batch_resumes_at_first_unfinished_page_in_order(monkeypa
     assert resumed[2]["complete"] is True
 
 
-def test_static_legacy_adapter_short_prefix_can_resume_without_skipping_pages():
+def test_static_adapter_short_prefix_can_resume_without_skipping_pages():
     page = static_page_fixture(total=5)
 
-    class LegacyAdapter(StaticScriptedAdapter):
-        # An existing adapter without **kwargs must not receive the new keyword.
-        def fetch_static_collections(self, surface, urls, *, concurrency, max_rows):
+    class PrefixAdapter(StaticScriptedAdapter):
+        def fetch_static_collections(self, surface, urls, *, concurrency, max_rows, deadline):
             return super().fetch_static_collections(surface, urls[:1])
 
-    adapter = LegacyAdapter(page)
+    adapter = PrefixAdapter(page)
     cache = StaticPopulationCache()
     result = None
     for _ in range(4):

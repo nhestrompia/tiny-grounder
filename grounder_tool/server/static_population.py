@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import inspect
 import json
 import math
 import re
@@ -251,17 +250,10 @@ def _consume_pending(entry: StaticPopulationEntry, reference: Collection, row_li
 
 
 def _fetch_static_batch(adapter: Any, surface: str, urls: list[str], *, deadline: float, **kwargs: Any) -> list[dict[str, Any]]:
-    """Pass the absolute budget only to adapters that accept it; keep older fakes usable."""
+    """Keep probes and subsequent page requests on the same monotonic deadline."""
     if time.monotonic() >= deadline:
         return []
-    fetch = adapter.fetch_static_collections
-    try:
-        parameters = inspect.signature(fetch).parameters
-    except (TypeError, ValueError):
-        parameters = {}
-    if "deadline" in parameters or any(value.kind == inspect.Parameter.VAR_KEYWORD for value in parameters.values()):
-        kwargs["deadline"] = deadline
-    return fetch(surface, urls, **kwargs)
+    return adapter.fetch_static_collections(surface, urls, deadline=deadline, **kwargs)
 
 
 def _fetch_population_rows(

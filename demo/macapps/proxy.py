@@ -610,7 +610,7 @@ class BenchLog:
         self.max_calls = max_calls
         self.started = time.perf_counter()
         self.calls = self.steps = self.errors = self.chars = 0
-        self.transport_errors = self.structured_errors = self.policy_blocks = self.timeouts = 0
+        self.mcp_error_flags = self.structured_errors = self.policy_blocks = self.timeouts = 0
         self.image_bytes = self.images = self.image_tokens = 0
         self.done_called = False
         self.answer = ""
@@ -630,7 +630,7 @@ class BenchLog:
             "success": False, "check_ok": False, "answer_ok": True, "done_called": self.done_called,
             "answer": self.answer, "final_url": "", "calls": self.calls, "steps": self.steps,
             "errors": self.errors, "tool_chars": self.chars, "image_bytes": self.image_bytes,
-            "transport_errors": self.transport_errors, "structured_errors": self.structured_errors,
+            "mcp_error_flags": self.mcp_error_flags, "structured_errors": self.structured_errors,
             "policy_blocks": self.policy_blocks, "timeouts": self.timeouts,
             "images": self.images, "image_tokens_est": self.image_tokens,
             "policy_violations": list(self.policy_violations),
@@ -685,7 +685,9 @@ class DesktopProxy:
         self.log.image_tokens += facts["image_tokens_est"]
         structured_error, structured_timeout = structured_failure(result, self.log.arm) if not policy_blocked else (False, False)
         self.log.errors += bool(result.isError) or structured_error
-        self.log.transport_errors += bool(result.isError)
+        # MCP isError is a wire flag. Local policy refusals also set it, and one
+        # response may carry both the flag and a structured failure. Only errors is deduplicated.
+        self.log.mcp_error_flags += bool(result.isError)
         self.log.structured_errors += structured_error
         self.log.policy_blocks += policy_blocked
         self.log.timeouts += structured_timeout or transport_timeout
