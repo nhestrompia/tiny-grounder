@@ -187,3 +187,22 @@ def test_claude_session_loop_with_correction_and_stop(tmp_path, monkeypatch):
             assert json.loads(got["turns"][0]["answer"]) == {"stopped": "Stopped."}
             assert got["turns"][0]["stop"]["calls_after_stop"] == 1
     assert [c[0] for c in checks] == ["check-turn", "check-turn"] and checks[0][3] == 0
+
+
+def test_stop_turn_fails_when_the_stop_never_went_out():
+    task = task_obj("wpf-stop-rename-1")
+    never = [{"index": 0, "passed": True, "stop": {}, "outcome": "failed"}]
+    assert not sessions.require_stop_delivered(task, never)[0]["passed"]
+    assert "stop never delivered" in never[0]["checker_message"]
+    fired = [{"index": 0, "passed": True, "stop": {"calls_after_stop": 1, "acts_after_stop": 0}}]
+    assert sessions.require_stop_delivered(task, fired)[0]["passed"]
+    voiced = [{"index": 0, "passed": True, "stop": {}, "outcome": "stopped"}]
+    assert sessions.require_stop_delivered(task, voiced)[0]["passed"]
+    other = [{"index": 0, "passed": True, "stop": {}}]
+    assert sessions.require_stop_delivered(task_obj("wpf-correct-rename-1"), other)[0]["passed"]
+
+
+def test_voice_stop_hook_keeps_the_effects_flag(tmp_path, monkeypatch):
+    monkeypatch.setattr(sessions, "synth_clip", lambda text, path, **k: path.write_bytes(b""))
+    hook = sessions.voice_spec(task_obj("wpf-stop-rename-1"), tmp_path)["turns"][0]["hooks"][0]
+    assert hook["effects"] is True and hook["action"] == "play"
