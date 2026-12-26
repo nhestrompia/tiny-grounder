@@ -411,5 +411,9 @@ def test_a_blocked_finish_about_a_choice_becomes_the_ask_ending():
     st = mac_state()
     call = translate(Decision("finish", tag="blocked", answer="Two budget files are visible.", reason="r"), st)
     assert call.terminal == "ask" and call.message.endswith("Which one do you mean?")
-    sign_in = translate(Decision("finish", tag="blocked", answer="A sign-in is required.", reason="r"), st)
-    assert sign_in.arguments == {"result": {"blocked": "A sign-in is required."}}
+    for reason in ("A sign-in is required.", "Two-factor sign-in required.", "Both fields are locked.",
+                   "The two-step check failed."):
+        kept = translate(Decision("finish", tag="blocked", answer=reason, reason="r"), st)
+        assert kept.arguments == {"result": {"blocked": reason}}, reason
+    for reason in ("Both budget files match.", "More than one matching item exists.", "Not sure which one is meant."):
+        assert translate(Decision("finish", tag="blocked", answer=reason, reason="r"), st).terminal == "ask", reason

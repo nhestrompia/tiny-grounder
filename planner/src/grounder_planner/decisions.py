@@ -26,7 +26,12 @@ OPS = ("act", "query", "inspect", "read", "ask", "finish", "stop")
 TAGS = ("answered", "completed", "not_found", "blocked")
 MAX_STEPS = 16
 WHERE_OP = re.compile(r"(=|<|>|\b(contains|like|in|is|between)\b)", re.I)
-AMBIGUOUS = re.compile(r"\b(two|both|several|multiple|more than one|which one|ambiguous)\b", re.I)
+# A blocked reason that names a choice between candidates ("two budget files", "which one"): a count word, then a
+# candidate noun, so "two-factor sign-in" or "both fields are locked" stay blocked.
+CANDIDATES = (r"files?|items?|matches|entries|rows|records|options|candidates|products|orders|documents|folders|notes|"
+              r"people|persons|contacts|accounts|customers|staff|members|tickets|users|windows|events|reminders")
+AMBIGUOUS = re.compile(r"\bwhich one\b|\b(?:two|three|several|multiple|both|more than one)\s+(?:[\w-]+\s+){0,2}?"
+                       r"(?:" + CANDIDATES + r")\b", re.I)
 QUERY_KEYS = ("find", "collection", "where", "sort", "limit", "scope", "columns", "sql", "measure", "linked")
 FALSE_WORDS = {"false", "off", "no", "0", "uncheck", "unchecked", "unset", "clear"}
 EXTRA_GLOBALS = ("type", "type_submit", "new_folder", "wait", "click_at")
