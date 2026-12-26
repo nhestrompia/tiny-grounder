@@ -566,6 +566,7 @@ def test_vscode_cleanup_and_inspection_use_process_identity(monkeypatch) -> None
     scripts = []
     monkeypatch.setattr(remote, "load", lambda: {"tasks": [{"app": "Electron app", "available": True}]})
     monkeypatch.setattr(remote, "load_mw", lambda: {"tasks": []})
+    monkeypatch.setattr(remote, "load_inv", lambda: {"tasks": []})
     monkeypatch.setattr(remote, "quit_app", lambda app: quits.append(app))
     monkeypatch.setattr(remote, "osascript", lambda script, **kwargs: scripts.append(script) or SimpleNamespace(stdout="", stderr="", returncode=0))
     remote.quit_benchmark_apps()

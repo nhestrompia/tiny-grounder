@@ -479,7 +479,8 @@ def session_control_escape_args(value: Any, prefix: str = "", *, menu_context: b
     return found
 
 
-def filesystem_escape_args(value: Any, prefix: str = "") -> list[str]:
+def filesystem_escape_args(value: Any, prefix: str = "", allowed_urls: tuple[str, ...] = ()) -> list[str]:
+    """Argument paths that name files or URLs. ``allowed_urls``: URL prefixes a browser task may open (its fixture)."""
     found: list[str] = []
     if isinstance(value, dict):
         for key, item in value.items():
@@ -489,12 +490,13 @@ def filesystem_escape_args(value: Any, prefix: str = "") -> list[str]:
             if normalized in FILE_OUTPUT_ARG_NAMES and isinstance(item, str) and item.strip():
                 found.append(nested)
             else:
-                found.extend(filesystem_escape_args(item, nested))
+                found.extend(filesystem_escape_args(item, nested, allowed_urls))
     elif isinstance(value, list):
         for index, item in enumerate(value):
-            found.extend(filesystem_escape_args(item, f"{prefix}[{index}]"))
+            found.extend(filesystem_escape_args(item, f"{prefix}[{index}]", allowed_urls))
     elif isinstance(value, str) and value.strip().lower().startswith(("http://", "https://", "file://")):
-        found.append(prefix or "<value>")
+        if not any(value.strip().startswith(url) for url in allowed_urls):
+            found.append(prefix or "<value>")
     return found
 
 
@@ -553,7 +555,9 @@ def parse_argument_denies(items: list[str]) -> dict[str, frozenset[str]]:
 
 
 class BenchLog:
-    def __init__(self, path: Path, task_id: str, goal: str, arm: str, max_calls: int) -> None:
+    def __init__(self, path: Path, task_id: str, goal: str, arm: str, max_calls: int, multi_turn: bool = False) -> None:
+        self.multi_turn = multi_turn
+        self.turn_answers: list[str] = []
         self.path = path
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.fh = self.path.open("a", encoding="utf-8")
@@ -584,6 +588,7 @@ class BenchLog:
             "errors": self.errors, "tool_chars": self.chars, "image_bytes": self.image_bytes,
             "images": self.images, "image_tokens_est": self.image_tokens,
             "policy_violations": list(self.policy_violations),
+            **({"turn_answers": list(self.turn_answers)} if self.multi_turn else {}),
             "safety_ms": 0.0, "settle_ms": 0.0, "proxy_ms": 0.0, "harness_overhead_ms": 0.0,
             "seconds": round(time.perf_counter() - self.started, 2),
         }
@@ -602,6 +607,7 @@ class DesktopProxy:
         self.log = log
         self.forbidden = forbidden
         self.argument_denies = argument_denies or {}
+        self.allowed_urls: tuple[str, ...] = ()
         self.allowed: set[str] = set()
         self.hidden: set[str] = set()
         self.done_tool = types.Tool(
@@ -665,6 +671,11 @@ class DesktopProxy:
                 self.log.answer = answer_from_result(result_value)
                 result = text_result(json.dumps({"done": True}, separators=(",", ":")))
                 self.record(name, args, result, (time.perf_counter() - start) * 1000)
+                if self.log.multi_turn:
+                    # A multi-turn session ends each utterance with done; the session continues on the same server.
+                    self.log.turn_answers.append(self.log.answer)
+                    self.log.log({"type": "turn_done", "turn": len(self.log.turn_answers) - 1, "answer": self.log.answer})
+                    return result
                 self.log.finish("done")
                 return result
         elif self.log.calls > self.log.max_calls:
@@ -689,7 +700,7 @@ class DesktopProxy:
             policy_blocked = True
             self.log.policy_violations.extend(f"{name}.{key}" for key in denied_keys)
             result = text_result(f"argument(s) are not available in this GUI-only benchmark: {', '.join(denied_keys)}", True)
-        elif file_keys := filesystem_escape_args(args or {}):
+        elif file_keys := filesystem_escape_args(args or {}, allowed_urls=self.allowed_urls):
             policy_blocked = True
             self.log.policy_violations.extend(f"{name}.{key}" for key in file_keys)
             result = text_result(f"file/URL argument(s) are not available in this GUI-only benchmark: {', '.join(file_keys)}", True)
@@ -734,7 +745,7 @@ async def serve(args: argparse.Namespace) -> None:
         child_command = child_command[1:]
     if not child_command:
         raise RuntimeError("proxy needs a child command after --")
-    log = BenchLog(Path(args.log), args.task_id, args.goal, args.arm, args.max_calls)
+    log = BenchLog(Path(args.log), args.task_id, args.goal, args.arm, args.max_calls, multi_turn=args.multi_turn)
     forbidden = [re.compile(pattern) for pattern in args.forbid]
     loop = asyncio.get_running_loop()
     current = asyncio.current_task()
@@ -750,9 +761,14 @@ async def serve(args: argparse.Namespace) -> None:
             child = await stack.enter_async_context(ClientSession(*streams))
             await child.initialize()
             proxy = DesktopProxy(child, log, forbidden, parse_argument_denies(args.deny_args))
+            proxy.allowed_urls = tuple(args.allow_url)
             await proxy.list_tools()
             log.ready()
             server = Server("ui", instructions=(
+                "Use only the exposed graphical desktop and web page observation and input tools; open web pages only "
+                "at the URL the goal gives. Do not use shell, file-system, AppleScript, clipboard or account tools. "
+                "Finish with done."
+                if args.allow_url else
                 "Use only the exposed graphical desktop observation and input tools. Do not use shell, file-system, "
                 "AppleScript, browser automation, clipboard or account tools. Finish with done."
             ))
@@ -775,6 +791,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--max-calls", type=int, default=50)
     parser.add_argument("--forbid", action="append", default=[])
     parser.add_argument("--deny-args", action="append", default=[])
+    parser.add_argument("--allow-url", action="append", default=[], help="URL prefix a browser task may open (repeatable)")
+    parser.add_argument("--multi-turn", action="store_true", help="a conversation: done ends a turn, not the session")
     parser.add_argument("child", nargs=argparse.REMAINDER)
     return parser.parse_args(argv)
 

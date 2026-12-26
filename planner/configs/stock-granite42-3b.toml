@@ -1,0 +1,39 @@
+# Model screen (Workstream H): IBM Granite 4.2 3B, Q4_K_M. Plain arm; otherwise identical to the compact config of the same model;
+# only [model] differs. sha256 is the Hugging Face LFS hash of the file at this revision.
+name = "stock-granite42-3b"
+hardware = "Apple M5, 32 GB, macOS 26.6 (Metal)"
+tool_commit = "auto"
+
+[model]
+repo = "ibm-granite/granite-4.2-3b-GGUF"
+revision = "c40945d71cd90f249a56985e8155551a9188dc30"
+file = "granite-4.2-3b-Q4_K_M.gguf"
+quant = "Q4_K_M"
+sha256 = "e0406663965846ae22a403456eb826ccce5f450840491f71952f18a7cb78e7d5"
+
+[runtime]
+provider = "llamacpp"
+llama_cpp_build = "1.2.0 (build 13368, commit 7b923e60a)"
+base_url = "http://127.0.0.1:8091"
+port = 8091
+ctx = 32768
+gpu_layers = 99
+chat_template = "embedded GGUF Jinja template via llama-server --jinja (sha256 recorded in each trace)"
+
+[sampling]
+temperature = 0.0
+top_p = 1.0
+top_k = 0
+seed = 0
+max_tokens = 1024
+
+[planner]
+thinking = false
+max_turns = 25
+max_wall_seconds = 300.0
+result_chars = 12000
+include_server_instructions = true
+arm = "plain"
+
+[server]
+profile = "small"

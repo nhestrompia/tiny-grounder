@@ -1,0 +1,43 @@
+[project]
+name = "grounder-planner"
+version = "0.0.1"
+description = "Local planner that drives the tiny-grounder MCP server with a small on-device model."
+license = "MIT"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "mcp>=1.2,<2",
+    "httpx>=0.27",
+    "psutil>=5.9",
+]
+
+[project.optional-dependencies]
+speech = [
+    "numpy>=1.26",
+    # Parakeet TDT 0.6B int8 (ONNX) on the CPU; see docs/planner-speech-report.md for the runtime choice.
+    "onnx-asr[hub]>=0.13",
+    "onnxruntime>=1.20",
+    "psutil>=5.9",
+]
+# Accuracy reference only: Whisper large-v3-turbo is outside the 4 GB memory budget.
+speech-reference = [
+    "mlx-whisper>=0.4; sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
+
+[project.scripts]
+grounder-planner = "grounder_planner.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.23"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/grounder_planner"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["contract: runs the real tiny-grounder executable over MCP stdio"]

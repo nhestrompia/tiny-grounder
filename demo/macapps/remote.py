@@ -15,6 +15,7 @@ from pathlib import Path
 import plistlib
 import re
 import shutil
+import signal
 import sqlite3
 import struct
 import subprocess
@@ -29,6 +30,10 @@ HOME = Path.home()
 TASKS_PATH = Path(__file__).with_name("tasks.json")
 # Optional second task file: standard macOSWorld tasks ported onto the generic shell_grade checker.
 MW_TASKS_PATH = Path(__file__).with_name("macosworld.json")
+# Optional third task file: the first-demo invoice scenario (seeded ~/Downloads, checker in ./invoice).
+INV_TASKS_PATH = Path(__file__).with_name("invoice_demo.json")
+# Optional fourth file: planner Mac dev sessions (demo/planmac, checker "planner_mac", seeded ~/bench-scratch/planner-mac).
+PM_TASKS_PATH = Path(__file__).with_name("planner_mac.json")
 AXDUMP = HOME / "tg/grounder/extract/macos/.build/release/axdump"
 
 
@@ -42,8 +47,20 @@ def load_mw() -> dict:
     return json.loads(MW_TASKS_PATH.read_text(encoding="utf-8"))
 
 
+def load_inv() -> dict:
+    if not INV_TASKS_PATH.exists():
+        return {"tasks": []}
+    return json.loads(INV_TASKS_PATH.read_text(encoding="utf-8"))
+
+
+def load_pm() -> dict:
+    if not PM_TASKS_PATH.exists():
+        return {"tasks": [], "sessions": []}
+    return json.loads(PM_TASKS_PATH.read_text(encoding="utf-8"))
+
+
 def all_task_specs() -> list[dict]:
-    return list(load()["tasks"]) + list(load_mw().get("tasks", []))
+    return list(load()["tasks"]) + list(load_mw().get("tasks", [])) + list(load_inv().get("tasks", []))
 
 
 def task_spec(task_id: str) -> dict:
@@ -759,10 +776,20 @@ def axdump(app: str) -> dict:
 
 
 def calculator_clear_display() -> None:
-    """Reset Calculator's persisted display through the GUI key equivalent for All Clear."""
-    subprocess.run([str(AXDUMP), "--app", "Calculator", "--act", "key", "--text", "escape"],
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=6, check=False)
-    time.sleep(0.2)
+    """Reset Calculator's persisted display through the GUI key equivalent for All Clear.
+
+    One Escape clears the entry only; a pending operation left by an earlier run
+    (display "0+") needs a second one, so press until the display reads 0.
+    """
+    for _ in range(3):
+        subprocess.run([str(AXDUMP), "--app", "Calculator", "--act", "key", "--text", "escape"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=6, check=False)
+        time.sleep(0.2)
+        try:
+            if calculator_display_text(axdump("Calculator")) in {"", "0"}:
+                return
+        except Exception:
+            return
 
 
 def calculator_display_text(page: dict) -> str:
@@ -2226,6 +2253,15 @@ def prepare(task: dict) -> None:
     if checker == "shell_grade":
         shell_grade_prepare(task)
         return
+    if checker == "invoice_demo":
+        invoice_prepare(task)
+        return
+    if checker == "planner_mac":
+        pm_prepare(task)
+        return
+    if checker == "invoice_portal":
+        portal_prepare(task)
+        return
     if prepare_expanded(task):
         return
     if checker == "finder_renamed":
@@ -2328,9 +2364,39 @@ def ui_ready(task: dict) -> tuple[bool, str]:
 def verify_clean(task: dict) -> tuple[bool, str]:
     checker = task["checker"]
     folder = task.get("folder", "")
+    if checker == "invoice_portal":
+        try:
+            ok, message = portal_verify_clean(task)
+        except Exception as exc:
+            return False, f"verification error: {exc}"
+        if ok:
+            ui_ok, ui_message = ui_ready(task)
+            if not ui_ok:
+                return False, ui_message
+        return ok, message
     if checker == "shell_grade":
         try:
             ok, message = shell_grade_verify_clean(task)
+        except Exception as exc:
+            return False, f"verification error: {exc}"
+        if ok:
+            ui_ok, ui_message = ui_ready(task)
+            if not ui_ok:
+                return False, ui_message
+        return ok, message
+    if checker == "planner_mac":
+        try:
+            ok, message = pm_verify_clean(task)
+        except Exception as exc:
+            return False, f"verification error: {exc}"
+        if ok:
+            ui_ok, ui_message = ui_ready(task)
+            if not ui_ok:
+                return False, ui_message
+        return ok, message
+    if checker == "invoice_demo":
+        try:
+            ok, message = invoice_verify_clean(task)
         except Exception as exc:
             return False, f"verification error: {exc}"
         if ok:
@@ -2435,6 +2501,12 @@ def check(task: dict, answer: str = "") -> tuple[bool, str, dict]:
         return False, task.get("skip_reason", "required application is unavailable"), {"skipped": True}
     if checker == "shell_grade":
         return shell_grade_check(task)
+    if checker == "invoice_demo":
+        return invoice_check_task(task, answer)
+    if checker == "planner_mac":
+        return pm_check_task(task, answer)
+    if checker == "invoice_portal":
+        return portal_check_task(task, answer)
     expanded = check_expanded(task)
     if expanded is not None:
         return expanded
@@ -2793,6 +2865,259 @@ def shell_grade_check(task: dict) -> tuple[bool, str, dict]:
         time.sleep(delay)
     return shell_grade_run(task)
 
+# --- First-demo invoice scenario (demo/macapps/invoice_demo.json, checker in demo/invoice) ---------------------
+#
+# The seeder and checker are deployed next to this file as the ``invoice`` package. Only the copy deployed into
+# the VM may seed the real ~/Downloads; the private manifest lives outside it, under ~/bench-private.
+
+def invoice_modules():
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        from invoice import check as inv_check, seed as inv_seed  # deployed layout (bench-macapps/invoice)
+    except ImportError:
+        from demo.invoice import check as inv_check, seed as inv_seed  # repository layout
+    return inv_seed, inv_check
+
+
+def invoice_paths() -> tuple[Path, Path]:
+    data = load_inv()
+    return HOME / data.get("downloads", "Downloads"), HOME / data.get("manifest", "bench-private/invoice-demo/manifest.json")
+
+
+def invoice_prepare(task: dict) -> None:
+    if not running_in_bench_vm():
+        raise RuntimeError("the invoice demo seeds ~/Downloads and runs only inside the benchmark VM (~/bench-macapps)")
+    inv_seed, _ = invoice_modules()
+    downloads, manifest = invoice_paths()
+    inv_seed.seed(downloads, manifest, int(task.get("seed", 4127)), str(task.get("variant", "unique")))
+    open_path(downloads, 1.2)
+    if task.get("focus_app"):
+        open_app(str(task["focus_app"]), 1.0)
+
+
+def invoice_verify_clean(task: dict) -> tuple[bool, str]:
+    _, inv_check = invoice_modules()
+    downloads, manifest_path = invoice_paths()
+    manifest = inv_check.load_manifest(manifest_path)
+    if manifest.get("variant") != task.get("variant") or int(manifest.get("seed", -1)) != int(task.get("seed", 4127)):
+        return False, "manifest does not match this task's variant/seed"
+    reasons = inv_check.diagnose(manifest, inv_check.snapshot(downloads))
+    return (not reasons), ("clean" if not reasons else "seed state differs: " + ", ".join(reasons))
+
+
+def invoice_check_task(task: dict, answer: str = "") -> tuple[bool, str, dict]:
+    _, inv_check = invoice_modules()
+    downloads, manifest_path = invoice_paths()
+    out = inv_check.check(downloads, inv_check.load_manifest(manifest_path), task["expect"], task.get("target", ""), answer)
+    return bool(out["passed"]), out["message"], out["details"]
+
+
+def invoice_cleanup() -> None:
+    downloads, manifest = invoice_paths()
+    if manifest.exists():
+        inv_seed, _ = invoice_modules()
+        inv_seed.clear(downloads, manifest)
+        manifest.unlink(missing_ok=True)
+
+
+# --- Planner Mac dev sessions (demo/macapps/planner_mac.json, seeder/checker in demo/planmac) ----------------------
+#
+# Each session seeds its own folder under ~/bench-scratch/planner-mac; the manifest with the expected answers lives
+# under ~/bench-private, outside anything the agent is pointed at.
+
+def pm_module():
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        from planmac import scenarios  # deployed layout (bench-macapps/planmac)
+    except ImportError:
+        from demo.planmac import scenarios  # repository layout
+    return scenarios
+
+
+def pm_manifest_path() -> Path:
+    return HOME / load_pm().get("manifest", "bench-private/planner-mac/manifest.json")
+
+
+def pm_prepare(task: dict) -> None:
+    if not running_in_bench_vm():
+        raise RuntimeError("the planner Mac sessions seed ~/bench-scratch and run only inside the benchmark VM")
+    sc = pm_module()
+    manifest = sc.seed(HOME, task["id"], pm_manifest_path())
+    folder = Path(manifest["folder"])
+    open_path(folder, 1.2)
+    # Two windows with the folder's title make the server refuse OCR of the Finder window ("multiple windows titled
+    # 'Expenses' are open"); keep exactly one (seen when consecutive sessions use the same folder name).
+    try:
+        osascript(f'tell application "Finder"\n'
+                  f'  repeat while (count of (every Finder window whose name is {quote_script(folder.name)})) > 1\n'
+                  f'    close (last Finder window whose name is {quote_script(folder.name)})\n'
+                  f'  end repeat\n'
+                  f'  activate\n'
+                  f'end tell', timeout=8)
+    except (OSError, subprocess.TimeoutExpired, RuntimeError):
+        pass
+
+
+def pm_verify_clean(task: dict) -> tuple[bool, str]:
+    sc = pm_module()
+    manifest = sc.load_manifest(pm_manifest_path())
+    if manifest.get("session") != task["id"]:
+        return False, "manifest does not match this session"
+    reasons = sc.verify_clean(manifest)
+    return (not reasons), ("clean" if not reasons else "seed state differs: " + ", ".join(reasons))
+
+
+def pm_check_task(task: dict, answer: str = "") -> tuple[bool, str, dict]:
+    sc = pm_module()
+    manifest = sc.load_manifest(pm_manifest_path())
+    if manifest.get("session") != task["id"]:
+        return False, "manifest does not match this session", {}
+    out = sc.check(manifest, task["expect"], task.get("target", ""), answer)
+    return bool(out["passed"]), out["message"], out["details"]
+
+
+def pm_cleanup() -> None:
+    sc = pm_module()
+    sc.clear(HOME)
+    pm_manifest_path().unlink(missing_ok=True)
+
+
+# --- Multi-turn sessions (invoice_demo.json "sessions" and "browser_tasks") -----------------------------------------
+#
+# A session is prepared once and checked after every turn; each turn names its own expect/target. Browser sessions
+# serve the billing portal inside the VM (127.0.0.1) with a request log, and give TextEdit an empty plain-text note.
+
+PORTAL_DIR = HOME / "bench-private" / "invoice-portal"
+PORTAL_NOTE = HOME / "bench-scratch" / "invoice-demo" / "portal-note.txt"
+PORTAL_PORT = 8765
+
+
+def session_spec(session_id: str) -> dict:
+    for session in load_pm().get("sessions", []):
+        if session["id"] == session_id:
+            return session
+    data = load_inv()
+    for session in list(data.get("sessions", [])) + list(data.get("browser_sessions", [])):
+        if session["id"] == session_id:
+            return session
+    for task in data.get("tasks", []):
+        if task["id"] == session_id and task.get("session_hooks"):
+            return task_as_session(task)
+    raise KeyError(f"unknown session {session_id!r}")
+
+
+def task_as_session(task: dict) -> dict:
+    """A single-goal task whose timing hooks need the session runner (inv-rename-stop) as a one-turn session."""
+    return {"id": task["id"], "variant": task.get("variant", "unique"), "seed": task.get("seed", 4127),
+            "app": task.get("app", "Finder"), "location": task.get("location", ""), "single_task": True,
+            "turns": [{"say": task["goal"], "expect": task.get("expect", ""), "target": task.get("target", ""),
+                       "hooks": list(task.get("session_hooks") or [])}]}
+
+
+def session_task(session: dict, turn: int | None = None) -> dict:
+    """The task-shaped dict prepare/verify/check understand, for a session (and one of its turns)."""
+    portal = session.get("checker") == "invoice_portal"
+    checker = session.get("checker") if session.get("checker") in ("invoice_portal", "planner_mac") else "invoice_demo"
+    task = {"id": session["id"], "app": session.get("app", "Finder"), "apps": list(session.get("apps", [])),
+            "checker": checker, "variant": session.get("variant", "unique"),
+            "seed": int(session.get("seed", 4127)), "available": True}
+    if session.get("focus_app"):
+        task["focus_app"] = session["focus_app"]
+    if turn is not None:
+        spec = session["turns"][turn]
+        task.update(expect=spec.get("expect", ""), target=spec.get("target", ""))
+    return task
+
+
+def portal_paths() -> tuple[Path, Path]:
+    return PORTAL_DIR / "requests.jsonl", PORTAL_DIR / "portal.json"
+
+
+def portal_stop() -> None:
+    pid_file = PORTAL_DIR / "server.pid"
+    if pid_file.exists():
+        try:
+            os.kill(int(pid_file.read_text().strip()), signal.SIGTERM)
+        except (OSError, ValueError):
+            pass
+        pid_file.unlink(missing_ok=True)
+    run(["/usr/bin/pkill", "-f", "invoice.portal serve"], timeout=5)
+
+
+def portal_prepare(task: dict) -> None:
+    if not running_in_bench_vm():
+        raise RuntimeError("the portal session runs only inside the benchmark VM (~/bench-macapps)")
+    portal_stop()
+    PORTAL_DIR.mkdir(parents=True, exist_ok=True)
+    log, manifest = portal_paths()
+    log.unlink(missing_ok=True)
+    PORTAL_NOTE.parent.mkdir(parents=True, exist_ok=True)
+    PORTAL_NOTE.write_text("", encoding="utf-8")
+    argv = [sys.executable, "-m", "invoice.portal", "serve", "--seed", str(task.get("seed", 4127)), "--port", str(PORTAL_PORT),
+            "--log", str(log), "--manifest", str(manifest), "--note", str(PORTAL_NOTE)]
+    with open(PORTAL_DIR / "server.out", "w") as out:
+        proc = subprocess.Popen(argv, cwd=str(Path(__file__).resolve().parent), stdout=out, stderr=subprocess.STDOUT,
+                                start_new_session=True)
+    (PORTAL_DIR / "server.pid").write_text(str(proc.pid))
+    for _ in range(50):
+        if manifest.exists() and (PORTAL_DIR / "server.out").read_text().strip():
+            break
+        time.sleep(0.1)
+    log.write_text("", encoding="utf-8")  # nothing served before the agent starts
+    run(["/usr/bin/open", "-a", "TextEdit", str(PORTAL_NOTE)], timeout=8, check=True)
+    time.sleep(1.2)
+
+
+def portal_verify_clean(task: dict) -> tuple[bool, str]:
+    log, manifest = portal_paths()
+    if not manifest.exists():
+        return False, "portal manifest missing"
+    import urllib.request
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{PORTAL_PORT}/billing/", timeout=5) as response:
+            if response.status != 200:
+                return False, f"portal answered {response.status}"
+    except OSError as exc:
+        return False, f"portal not reachable: {exc}"
+    log.write_text("", encoding="utf-8")  # the readiness probe is not evidence
+    if PORTAL_NOTE.read_text(encoding="utf-8", errors="replace").strip():
+        return False, "note is not empty"
+    return True, "clean"
+
+
+def portal_check_task(task: dict, answer: str = "") -> tuple[bool, str, dict]:
+    here = str(Path(__file__).resolve().parent)
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        from invoice import portal as inv_portal  # deployed layout
+    except ImportError:
+        from demo.invoice import portal as inv_portal
+    log, manifest_path = portal_paths()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    expect = task.get("expect", "note")
+    if expect == "portal_answer":
+        # an intermediate turn: the answer must carry the November hosting invoice's number and its total with tax
+        expected = manifest["expected"]
+        text = answer if isinstance(answer, str) else json.dumps(answer)
+        reasons = []
+        if expected["number"] not in text:
+            reasons.append("invoice_number_missing")
+        if not inv_portal.amount_present(text, expected["total"]):
+            reasons.append("subtotal_reported" if inv_portal.amount_present(text, expected["subtotal"]) else "total_missing")
+        served = inv_portal.read_log(log)
+        if not any(row.get("path") == expected["detail_path"] for row in served):
+            reasons.append("page_not_served:" + expected["detail_path"])
+        ok = not reasons
+        return ok, "passed" if ok else "failed: " + ", ".join(reasons), {"reasons": reasons, "served": sorted({r.get("path", "") for r in served})}
+    out = inv_portal.check_note(PORTAL_NOTE, log, manifest, answer)
+    return bool(out["passed"]), out["message"], out["details"]
+
+
 def emit(ok: bool, message: str, **extra) -> int:
     print(json.dumps({"ok": ok, "message": message, **extra}, ensure_ascii=False))
     return 0 if ok else 2
@@ -2800,14 +3125,35 @@ def emit(ok: bool, message: str, **extra) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("operation", choices=("prepare", "verify", "check", "reset", "cleanup"))
+    parser.add_argument("operation", choices=("prepare", "verify", "check", "reset", "cleanup", "prepare-session",
+                                              "check-turn", "activate"))
     parser.add_argument("task_id", nargs="?", default="")
     parser.add_argument("--answer", default="")
+    parser.add_argument("--turn", type=int, default=0)
     args = parser.parse_args(argv)
     try:
+        if args.operation == "activate":
+            if not running_in_bench_vm():
+                return emit(False, "activate runs only inside the benchmark VM")
+            open_app(args.task_id, 0.5)
+            return emit(True, f"{args.task_id} activated")
+        if args.operation == "prepare-session":
+            session = session_spec(args.task_id)
+            task = session_task(session)
+            prepare(task)
+            ok, message = verify_clean(task)
+            return emit(ok, message, prepared=ok)
+        if args.operation == "check-turn":
+            session = session_spec(args.task_id)
+            ok, message, details = check(session_task(session, args.turn), args.answer)
+            print(json.dumps({"ok": ok, "passed": ok, "message": message, "details": details}, ensure_ascii=False))
+            return 0
         if args.operation == "cleanup":
             mw_cleanup()
-            return emit(True, "macOSWorld leftovers removed and VM settings baseline restored")
+            invoice_cleanup()
+            pm_cleanup()
+            portal_stop()
+            return emit(True, "macOSWorld leftovers removed, invoice demo seed cleared and VM settings baseline restored")
         if not args.task_id:
             return emit(False, f"{args.operation} needs a task id")
         task = task_spec(args.task_id)

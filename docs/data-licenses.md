@@ -15,9 +15,12 @@ measured on them is published, the data never reaches the weights and is never r
 | GroundCUA (`ServiceNow/GroundCUA`, VLC removed) | MIT | desktop training (element boxes, icon detector) | "GroundCUA: Grounding Computer Use Agents on Human Demonstrations" (ServiceNow, 2025), arXiv:2511.07332. Its apps are the 83 UI-Vision apps, so UI-Vision is a seen-apps score |
 | GUIrilla-Task test (`macpaw-research/GUIrilla-Task`) | CC-BY-NC-4.0 | **evaluation only** (macOS benchmark) | Garkot et al. 2025, arXiv:2510.16051 |
 | GUIrilla-Task train | CC-BY-NC-4.0 | **not used** for the release; only a separately labelled CC-BY-NC experiment, if ever | as above |
+| WebArena admin site (`shopping_admin`) | Code Apache-2.0; the site content is Magento's own sample catalogue | web training (train, dev); the WebArena test split stays held out | Zhou et al. 2024, "WebArena: A Realistic Web Environment for Building Autonomous Agents" (ICLR) |
+| WebArena shopping, forum, GitLab, map and Wikipedia sites | No data licence: shopping is Amazon-derived (via WebShop), the forum is scraped from Reddit, GitLab holds about 300 real repositories under mixed licences; map (OpenStreetMap, ODbL) and Wikipedia (CC BY-SA) are share-alike | **evaluation only** | as above |
 
 DeskForge screenshots show third-party application interfaces, themes and icons that remain their owners' property; only the accessibility-tree text of a sample is converted, never a screenshot.
 Mind2Web asks that the unzipped test files are not redistributed; the release ships none of them.
+WebArena is cleared per site: a task that touches several sites takes the most restrictive one, and an unlisted site is not cleared. The share-alike map and Wikipedia sites stay evaluation only because training is limited to "attribution at most".
 No dataset is redistributed in this repository; `data/` is gitignored and each converter downloads from the source.
 
 ## Ettin relevance experiment

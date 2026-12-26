@@ -1,0 +1,38 @@
+# Step 2 compact arm: identical to qwen3-8b.toml except planner.arm (and its element cap).
+name = "compact-qwen3-8b"
+hardware = "Apple M5, 32 GB, macOS 26.6 (Metal)"
+tool_commit = "auto"
+
+[model]
+repo = "Qwen/Qwen3-8B-GGUF"
+revision = "7c41481f57cb95916b40956ab2f0b139b296d974"
+file = "Qwen3-8B-Q4_K_M.gguf"
+quant = "Q4_K_M"
+
+[runtime]
+provider = "llamacpp"
+llama_cpp_build = "1.2.0 (build 13368, commit 7b923e60a)"
+base_url = "http://127.0.0.1:8091"
+port = 8091
+ctx = 32768
+gpu_layers = 99
+chat_template = "embedded GGUF Jinja template via llama-server --jinja (sha256 recorded in each trace)"
+
+[sampling]
+temperature = 0.0
+top_p = 1.0
+top_k = 0
+seed = 0
+max_tokens = 1024
+
+[planner]
+thinking = false
+max_turns = 25
+max_wall_seconds = 300.0
+result_chars = 12000
+include_server_instructions = true
+arm = "compact"
+max_elements = 40
+
+[server]
+profile = "small"
