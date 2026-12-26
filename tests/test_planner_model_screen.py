@@ -30,7 +30,8 @@ def test_screen_summary_counts_labels_and_throughput(tmp_path):
         {"type": "call", "time": 1.5},
     ])
     _write(m / "sessions" / "results.jsonl", [
-        {"task_id": "inv-a", "success": False, "valid": True,
+        {"id": "inv-a", "platform": "desktop", "turns": [{"say": "spec row"}]},
+        {"run_id": "r1", "task_id": "inv-a", "success": False, "valid": True,
          "turns": [{"index": 0, "passed": True}, {"index": 1, "passed": False, "reasons": ["wrong_answer"]}]},
     ])
     (m / "llama-memory.json").write_text(json.dumps({"max_rss_mb": 1800.0, "peak_footprint_mb": 1200.0}))

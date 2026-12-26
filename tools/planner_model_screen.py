@@ -120,6 +120,8 @@ def model_summary(root: Path, model: str) -> dict[str, Any]:
     suites: dict[str, list[dict[str, Any]]] = {}
     for suite in SUITES:
         rows = load_jsonl(base / suite / "results.jsonl")
+        if suite == "sessions":  # the session bench also appends each session's spec; keep the result rows
+            rows = [r for r in rows if "run_id" in r]
         if rows:
             suites[suite] = rows
     fd = [v for rows in suites.values() for v in first_dispatch(rows)]
