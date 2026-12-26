@@ -84,10 +84,11 @@ class MemoryCritical(RuntimeError):
 class Recorder(TrainingCallback):
     """Loss curves, plus a host-memory guard: training aborts when kernel memory pressure turns critical."""
 
-    def __init__(self) -> None:
+    def __init__(self, abort_at: int = 4) -> None:
         self.train: list[dict[str, float]] = []
         self.val: list[dict[str, float]] = []
         self.max_pressure = 0
+        self.abort_at = abort_at
 
     def on_train_loss_report(self, info: dict[str, Any]) -> None:
         self.train.append({k: float(v) for k, v in info.items() if isinstance(v, (int, float))})
@@ -95,8 +96,8 @@ class Recorder(TrainingCallback):
         self.max_pressure = max(self.max_pressure, level)
         self.train[-1]["pressure"] = level
         print(json.dumps({"train": self.train[-1]}), flush=True)
-        if level >= 4:
-            raise MemoryCritical(f"host memory pressure critical at iteration {info.get('iteration')}")
+        if level >= self.abort_at:
+            raise MemoryCritical(f"host memory pressure level {level} at iteration {info.get('iteration')}")
 
     def on_val_loss_report(self, info: dict[str, Any]) -> None:
         self.val.append({k: float(v) for k, v in info.items() if isinstance(v, (int, float))})
@@ -117,8 +118,9 @@ def main() -> int:
     mx.random.seed(seed)
     if cfg.get("cache_limit_gb"):
         mx.set_cache_limit(int(cfg["cache_limit_gb"] * 1e9))
-    if pressure_level() >= 2:
-        raise MemoryCritical("host memory pressure is not normal; not starting")
+    abort_at = int(cfg.get("abort_pressure_level", 4))  # 4 = critical (QLoRA); 2 = warn (the optional bf16 LoRA)
+    if pressure_level() >= abort_at:
+        raise MemoryCritical(f"host memory pressure level {pressure_level()} >= {abort_at}; not starting")
     model, tok = load(cfg["base"])  # for QLoRA, a 4-bit MLX copy of the base (prepare_base.sh); LoRA stays bf16
     train_set, train_stats = load_rows(Path(cfg["data"]) / "train.jsonl", tok, cfg["max_seq_length"])
     val_set, val_stats = load_rows(Path(cfg["data"]) / "valid.jsonl", tok, cfg["max_seq_length"])
@@ -145,7 +147,7 @@ def main() -> int:
         "fine_tune_type": "lora", "base_quantization": cfg.get("base_quantization"), "num_layers": cfg["lora_layers"], "model": cfg["base"],
         "lora_parameters": {"rank": cfg["rank"], "scale": cfg["scale"], "dropout": cfg["dropout"], "keys": cfg.get("keys")},
     }, indent=1))
-    rec = Recorder()
+    rec = Recorder(abort_at)
     started = time.time()
     train(model=model, optimizer=opt, train_dataset=train_set, val_dataset=val_set, args=targs, training_callback=rec)
     final_val = evaluate(model=model, dataset=val_set, batch_size=batch, num_batches=-1,
