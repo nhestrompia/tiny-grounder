@@ -872,10 +872,12 @@ class CompactState:
         if facts:
             lines.append("Facts in document order (cite ids as evidence):")
             lines += self.fact_lines(facts)
-        if self.omitted and self.platform == "desktop":
+        if self.omitted:
             parts = ", ".join(f"{k} {v}" for k, v in self.omitted.items())
-            lines.append(f"The last snapshot left out some of this window ({parts}): inspect text=\"more\" shows more, "
-                         "inspect target=<id> shows one part, query find searches all of it.")
+            where = "window" if self.platform == "desktop" else "page"
+            lines.append(f"The last snapshot left out some of this {where} ({parts}): more matches for a name may be "
+                         "hidden, so query find with the name before picking one; inspect text=\"more\" shows more, "
+                         "inspect target=<id> shows one part.")
         if self.collections:
             cols = []
             for handle, c in list(self.collections.items())[:6]:
