@@ -750,6 +750,14 @@ class CompactSession(PlannerSession):
                     await self._auto_call("snapshot", {}, result, started, reason=f"recover from {receipt.error_code}")
             elif receipt.error_code in ("stale_ref", "stale_revision") and "snapshot" in self.client.tools and not recovered:
                 await self._auto_call("snapshot", {}, result, started, reason=f"recover from {receipt.error_code}")
+            elif receipt.error_code == "unknown_surface" and "open" in self.client.tools:
+                # the window closed (a dialog was dismissed): go back to the window it came from, or one still open
+                known = re.findall(r"'([^']+)'", (receipt.error_detail or "").split("known surfaces:", 1)[-1])
+                back = next((sid for sid in [state.prev_surface, *state.windows.values()] if sid and sid in known
+                             and sid != state.surface), "")
+                if back:
+                    await self._auto_call("open", {"destination": back}, result, started,
+                                          reason="the window closed; back to the window it came from")
             return "error"
         if call.tool == "act":
             ops = self._step_ops(call)

@@ -305,6 +305,7 @@ class CompactState:
         self.listing_names: list[str] = []  # file rows the latest folder receipt showed
         self.desktop_os = ""  # "macos" | "windows" on desktop; set by the session from the server
         self.windows: dict[str, str] = {}  # open window title -> surface id (Windows receipts list them)
+        self.prev_surface = ""
         self.current_folder = ""  # the folder a Windows File Explorer window shows (its receipts name it)
         self.short_surfaces: dict[str, str] = {}
         self.short_keys: dict[str, tuple] = {}  # short ref -> element key (identity by role/label/parent)
@@ -600,6 +601,8 @@ class CompactState:
         self.revision_before = self.revision
         if receipt.surface:
             new_surface = receipt.surface != self.surface
+            if new_surface and self.surface:
+                self.prev_surface = self.surface  # where to go back when a dialog's window closes
             navigated = any("url changed" in str(c) or "title changed" in str(c) for c in data.get("changed") or []) \
                 if isinstance(data.get("changed"), list) else False
             self.surface = receipt.surface
