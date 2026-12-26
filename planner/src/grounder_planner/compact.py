@@ -60,7 +60,9 @@ WINDOWS_CONVENTIONS = (
     "Windows conventions: Shortcuts use CTRL/ALT, not CMD; save with CTRL+S. Act results are the verified outcome: re-read "
     "only when one says not applied or unverified. type with target null types into whatever has focus (grids, canvases, "
     "cell editors); one type enters the whole text, never per-character keys. ocr reads the visible text as lines with "
-    "click_at centers, cheaper than screenshot guessing. read_text on an editor puts its full text into the facts (an "
+    "click_at centers, cheaper than screenshot guessing. To edit a line of an editor the element list does not "
+    "show (Notepad++), ocr it, then in one act: click_at the line's center, key HOME, key SHIFT+END, type (target null) "
+    "the whole new line, key CTRL+S. read_text on an editor puts its full text into the facts (an "
     "open editor's text is read for you once); a saved text file keeps its final newline. replace_text rewrites exact "
     "text, line breaks included. rename renames a file or list item in one step (text = the complete new name). copy_to "
     "or move_to on a file (text = a folder shown here, or a nested path like reports\\2025) copies or moves it there. "
@@ -229,6 +231,7 @@ class CompactSession(PlannerSession):
         self.initial_observation = initial_observation
         self.cstate: CompactState | None = None
         self.dispatched: dict[str, str] = {}
+        self.last_tool: str | None = None  # the tool of the last decision sent (auto calls aside)
         # documents: kept by the caller across sessions (a conversation's turns); selection: what the request picks
         self.documents = documents if documents is not None else DocumentMemory()
         self.selection = selection
@@ -307,7 +310,10 @@ class CompactSession(PlannerSession):
                     key = json.dumps([call.tool, call.arguments, state.surface, state.revision], sort_keys=True, default=str)
                     # switching back to another open window is not a repeat, though the same switch was made before
                     dest = call.arguments.get("destination") if call.tool == "open" else None
-                    switches = isinstance(dest, str) and dest != state.surface and dest in state.windows.values()
+                    # switching back to another open window is not a repeat when something was done in between;
+                    # two switches in a row (A, B, A) are a ping-pong and get the repeat rejection
+                    switches = isinstance(dest, str) and dest != state.surface and dest in state.windows.values() \
+                        and self.last_tool not in ("open", None)
                     if call.tool and call.tool != "done" and key in self.dispatched and call.tool != "act" and not switches:
                         raise DecisionError("repeat_call", "you already made this exact request in this state; it would "
                                                            "return the same result, which is under Recent effects and in the "
@@ -680,6 +686,7 @@ class CompactSession(PlannerSession):
         except GrounderError:
             return "fatal"
         self.dispatched[key] = call.tool
+        self.last_tool = call.tool
         summary = decision.summary()
         if receipt is None:
             state.add_effect(Effect(state.step, summary, "failed", "client error", before_surface, before_revision,
