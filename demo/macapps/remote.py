@@ -776,10 +776,20 @@ def axdump(app: str) -> dict:
 
 
 def calculator_clear_display() -> None:
-    """Reset Calculator's persisted display through the GUI key equivalent for All Clear."""
-    subprocess.run([str(AXDUMP), "--app", "Calculator", "--act", "key", "--text", "escape"],
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=6, check=False)
-    time.sleep(0.2)
+    """Reset Calculator's persisted display through the GUI key equivalent for All Clear.
+
+    One Escape clears the entry only; a pending operation left by an earlier run
+    (display "0+") needs a second one, so press until the display reads 0.
+    """
+    for _ in range(3):
+        subprocess.run([str(AXDUMP), "--app", "Calculator", "--act", "key", "--text", "escape"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=6, check=False)
+        time.sleep(0.2)
+        try:
+            if calculator_display_text(axdump("Calculator")) in {"", "0"}:
+                return
+        except Exception:
+            return
 
 
 def calculator_display_text(page: dict) -> str:
