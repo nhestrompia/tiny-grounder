@@ -823,6 +823,10 @@ class CompactSession(PlannerSession):
                     detail += f" over {cov.get('matched')} matching rows"
             else:
                 detail = f"{data.get('row_count', len(rows))} rows"
+                linked = data.get("linked") if isinstance(data.get("linked"), list) else []
+                if linked:
+                    found = sum(1 for x in linked if isinstance(x, dict) and x.get("matches"))
+                    detail += f" (linked pages: {found} of {len(linked)} mention {call.arguments.get('linked')!r})"
             if cov:
                 total = f"/{cov.get('total')}" if cov.get("total") is not None else ""
                 detail += f", seen {cov.get('seen')}{total}" + (" complete" if cov.get("complete") else " partial")

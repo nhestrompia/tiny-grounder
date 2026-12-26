@@ -311,3 +311,20 @@ def test_a_web_search_typed_with_submit_is_not_a_rename():
     assert [e.kind for e in consequential_effects("act", web, {})] == []
     mac = {"action": {"op": "type", "ref": "ax-finder:r2:ax7", "text": "notes.txt", "replace": True, "submit": True}}
     assert [e.kind for e in consequential_effects("act", mac, {})] == ["rename"]
+
+
+def test_linked_page_matches_reach_the_row_facts_and_the_effect():
+    from types import SimpleNamespace
+    from grounder_planner.decisions import Call
+    receipt = parse_receipt("read_rows", json.dumps({"surface": "web-1", "revision": 1, "kind": "read_rows", "data": {
+        "coverage": {"seen": 12, "complete": True, "matched": 3}, "headers": ["order", "customer"], "row_count": 3,
+        "rows": [["#78509", "Grace"], ["#78529", "Grace"], ["#78541", "Grace"]],
+        "linked": [{"matches": []}, {"matches": ["Order #78529 Carrier SwiftPost Status Cancelled"]}, {"matches": []}]}}))
+    st = CompactState("Task: which order went with SwiftPost?", "web")
+    st.observe(receipt, "read_rows")
+    out = st.render()
+    assert "order=#78529, customer=Grace | linked page: Order #78529 Carrier SwiftPost" in out
+    assert "order=#78509, customer=Grace | linked page: no match" in out
+    me = SimpleNamespace(cstate=st)
+    detail = CompactSession._read_detail(me, Call("read_rows", {"collection": "C1", "linked": "SwiftPost"}), receipt)
+    assert "linked pages: 1 of 3 mention 'SwiftPost'" in detail

@@ -530,6 +530,7 @@ class CompactState:
     def _rows(self, data: dict[str, Any], surface: str, collection: str) -> None:
         headers = [str(h) for h in data.get("headers") or []]
         rows = data.get("rows") or []
+        linked = data.get("linked") if isinstance(data.get("linked"), list) else []
         for i, row in enumerate(rows[:30]):
             if isinstance(row, list):
                 cells = [f"{h}={fmt_value(v)}" if h else fmt_value(v) for h, v in zip(headers or [""] * len(row), row)]
@@ -539,6 +540,10 @@ class CompactState:
             else:
                 cells = [fmt_value(row)]
             text = ", ".join(c for c in cells if c)
+            link = linked[i] if i < len(linked) and isinstance(linked[i], dict) else None
+            if link is not None:  # read_rows linked: what the row's linked page says about the text
+                hits = [short(str(m), 90) for m in link.get("matches") or []]
+                text += f" | linked page: {'; '.join(hits)}" if hits else " | linked page: no match"
             name = row[headers.index("name")] if isinstance(row, list) and "name" in headers \
                 and headers.index("name") < len(row) else None
             if self.desktop_os == "windows" and self.current_folder and isinstance(name, str) and name:
