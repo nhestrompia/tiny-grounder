@@ -170,7 +170,7 @@ def test_claude_session_loop_with_correction_and_stop(tmp_path, monkeypatch):
         checks.append((op, tid, answer, turn)), {"passed": True, "message": "ok", "details": {}})[1])
     vm = VMConfig(host="h", key="k", known_hosts="kh")  # type: ignore[arg-type]
     for task_id, answers, expect_texts in [
-        ("wpf-correct-rename-1", ['{"completed": true}', '{"completed": true}'], ["Rename", "Actually"]),
+        ("wpf-correct-rename-1", ['{"completed": true}', '{"completed": true}'], ["My", "Actually"]),
         ("wpf-stop-rename-1", [], ["Rename", "Stop."]),
     ]:
         log = tmp_path / f"{task_id}.server.jsonl"

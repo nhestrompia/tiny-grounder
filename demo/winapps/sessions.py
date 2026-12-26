@@ -438,7 +438,7 @@ def scripted_turns(policy: str, task: Any) -> list[Callable[[Scripted], Any]]:
         return [t0, t1]
     if fam == "wpf-correct-rename":
         original = files[0] if files[0].endswith("-draft.txt") else files[1]
-        first = raw["goal"].split(" to ", 1)[1].rstrip(".")
+        first = raw["goal"].split(" called ", 1)[1].rstrip(".")
         second = raw["turns"][0]["hooks"][0]["text"].split("call it ", 1)[1].split(" instead")[0]
 
         async def t0(s: Scripted) -> None:

@@ -167,3 +167,16 @@ def test_task_split_matches_registry():
         assert task["split"] == "dev"  # bench split; no WAA material here
         assert task["planner_split"] == by_hash[task_hash("windows", task["id"])], task["id"]
     assert F.split_of("wpf-sum-notes") == "validation"
+
+
+def test_no_family_joins_held_out_material_under_the_freeze_roots():
+    """The freeze builds families over every checkout's task files; a wpf task must not join a held-out family there."""
+    from tools.task_families import default_roots
+
+    specs, _ = load_specs(default_roots())
+    if not any(s.held_out == "waa" and s.platform == "windows" for s in specs):
+        pytest.skip("no WAA task files on this machine")
+    for fam in build_families(specs):
+        ours = [m.task_id for m in fam.members if m.task_id.startswith("wpf-")]
+        if ours:
+            assert len(ours) == len(fam.members) and not fam.held_out, (fam.family_id, ours)

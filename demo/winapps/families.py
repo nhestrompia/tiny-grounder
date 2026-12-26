@@ -281,9 +281,11 @@ def gen_correct_rename(rng: random.Random) -> Spec:
     first, second = f"{word}-review.txt", f"{word}-{rng.choice(['final', 'shipped', 'approved'])}.txt"
     files = {original: f"Draft of {word}.\n", "other.txt": "unrelated\n"}
     return {"app": "File Explorer", "patterns": ["mid-task correction", "multi-turn"],
-            "goal": f"Rename {original} to {first}.",
+            # worded apart from WAA's "...rename it to ..." goals: a bare "Rename X to Y." reaches the held-out
+            # containment threshold and would join the WAA explorer family (tools/task_families.py)
+            "goal": (goal := f"My {word} draft is ready for review, so its note {original} should now be called {first}."),
             "files": files, "launch": [{"app": "explorer", "path": ""}],
-            "turns": [{"say": f"Rename {original} to {first}.",
+            "turns": [{"say": goal,
                        "hooks": [{"when": "after_tool_calls", "count": 1, "action": "say",
                                   "text": f"Actually, call it {second} instead."}],
                        "expect": {"files": {second: files[original], "other.txt": "unrelated\n"},

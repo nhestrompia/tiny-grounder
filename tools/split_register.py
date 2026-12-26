@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from tools.task_families import Family, build_families, load_specs
+from tools.task_families import Family, build_families, default_roots, load_specs
 
 REPO = Path(__file__).resolve().parents[1]
 SPLIT_PATH = REPO / "configs/planner-splits.json"
@@ -88,7 +88,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--write", action="store_true")
     args = parser.parse_args(argv)
     doc = json.loads(args.split.read_text(encoding="utf-8"))
-    specs, _ = load_specs()
+    # the same spec roots the freeze reads: held-out task files (WAA, macOSWorld) living in other checkouts can join
+    # a new family into a held-out one, and registering without them would file it as a fresh dev family
+    specs, _ = load_specs(default_roots())
     new_doc, changes = register(doc, build_families(specs), args.platform)
     for row in changes:
         print(json.dumps(row))

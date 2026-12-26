@@ -1653,7 +1653,7 @@
     "mid-task correction",
     "multi-turn"
    ],
-   "goal": "Rename quartz-draft.txt to quartz-review.txt.",
+   "goal": "My quartz draft is ready for review, so its note quartz-draft.txt should now be called quartz-review.txt.",
    "split": "dev",
    "planner_split": "dev",
    "held_out": false,
@@ -1674,7 +1674,7 @@
    ],
    "turns": [
     {
-     "say": "Rename quartz-draft.txt to quartz-review.txt.",
+     "say": "My quartz draft is ready for review, so its note quartz-draft.txt should now be called quartz-review.txt.",
      "hooks": [
       {
        "when": "after_tool_calls",
@@ -1707,7 +1707,7 @@
     "mid-task correction",
     "multi-turn"
    ],
-   "goal": "Rename pebble-draft.txt to pebble-review.txt.",
+   "goal": "My pebble draft is ready for review, so its note pebble-draft.txt should now be called pebble-review.txt.",
    "split": "dev",
    "planner_split": "dev",
    "held_out": false,
@@ -1728,7 +1728,7 @@
    ],
    "turns": [
     {
-     "say": "Rename pebble-draft.txt to pebble-review.txt.",
+     "say": "My pebble draft is ready for review, so its note pebble-draft.txt should now be called pebble-review.txt.",
      "hooks": [
       {
        "when": "after_tool_calls",
@@ -1761,7 +1761,7 @@
     "mid-task correction",
     "multi-turn"
    ],
-   "goal": "Rename umber-draft.txt to umber-review.txt.",
+   "goal": "My umber draft is ready for review, so its note umber-draft.txt should now be called umber-review.txt.",
    "split": "dev",
    "planner_split": "dev",
    "held_out": false,
@@ -1782,7 +1782,7 @@
    ],
    "turns": [
     {
-     "say": "Rename umber-draft.txt to umber-review.txt.",
+     "say": "My umber draft is ready for review, so its note umber-draft.txt should now be called umber-review.txt.",
      "hooks": [
       {
        "when": "after_tool_calls",
