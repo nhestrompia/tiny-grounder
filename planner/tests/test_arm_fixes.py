@@ -445,3 +445,18 @@ def test_a_batch_reading_tabs_reads_the_active_editor_and_keeps_each_tab():
         st.add_text_facts("uia-1", text, source=label)
     out = st.render()
     assert "garnet-station.txt line 1: Owner: Harper" in out and "harbor-station.txt line 1: Owner: Rowan" in out
+
+
+async def test_a_closed_dialog_window_goes_back_to_the_window_it_came_from(tmp_path):
+    # the 7-Zip trace: OK closes the Extract dialog, the next snapshot of its surface fails unknown_surface
+    turns = [act(("e1", "click", None)), act(("e2", "click", None)), {"op": "inspect", "reason": "look"},
+             {"op": "finish", "tag": "completed", "answer": None, "evidence": [], "reason": "extracted"}]
+    provider = FakeProvider(turns)
+    async with GrounderClient([sys.executable, str(HERE / "fake_dialog.py")]) as client:
+        session = CompactSession(client, provider, "Task: extract archive.7z.", "desktop", Limits(max_turns=6),
+                                 Trace(tmp_path / "t.jsonl"), desktop_os="windows")
+        result = await session.run()
+        server = json.loads((await client.call("state", {})).text)
+    assert server["extracted"] and server["current"] == "uia-1"
+    assert ["open", "uia-1"] in server["calls"]
+    assert session.cstate.surface == "uia-1"
