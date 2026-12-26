@@ -383,6 +383,16 @@ def validate(decision: Decision, state: CompactState, last_dispatched: tuple | N
         answer = decision.answer
         has_answer = answer not in (None, "", [])
         tag = finish_tag(decision)
+        if tag == "not_found" and state.platform == "web" and not state.search_warned:
+            # "not found" after searching only the page an earlier turn left open: the goal's own page lists the items
+            pages = [u.rstrip(".,)") for u in re.findall(r"https?://\S+", state.goal)]
+            missed = [u for u in pages if u.split("#")[0] not in state.searched_urls
+                      and u.split("#")[0] != (state.url or "").split("#")[0]]
+            if missed:
+                state.search_warned = True
+                raise DecisionError("not_searched", f"you searched only {state.url or 'this page'}; the goal's page "
+                                                    f"{missed[0]} may list it: inspect it (text = the url) and query "
+                                                    "there before finishing not_found.")
         if tag in ("not_found", "blocked"):
             # an abstention claims no success: it needs only its reason
             if not has_answer and not decision.reason:

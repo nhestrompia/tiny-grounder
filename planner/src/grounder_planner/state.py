@@ -341,6 +341,8 @@ class CompactState:
         self.omitted: dict[str, int] = {}  # what the latest snapshot left out, by section
         self.acted_ok = False  # an act in this session took effect (finish may then report completed)
         self.document_path = ""  # the file the front document window has open (AX receipts name it)
+        self.searched_urls: set[str] = set()  # web pages a find or read ran on
+        self.search_warned = False
         self.uncommitted = ""  # macOS: the id of a field the last act typed into without committing it
         self.commit_warned = False
         self.coordinates = False  # a full-window screenshot or OCR read gave click_at coordinates on this surface
@@ -657,6 +659,8 @@ class CompactState:
             om = data.get("omitted") if isinstance(data.get("omitted"), dict) else {}
             self.omitted = {str(k): int(v) for k, v in om.items() if isinstance(v, int) and v > 0
                             and k in ("navigation", "other_controls", "controls", "collections", "rows")}
+        if receipt.ok and tool in ("find", "read_rows") and self.platform == "web" and self.url:
+            self.searched_urls.add(self.url.split("#")[0])
         if receipt.ok and tool == "ocr":
             self.add_ocr_facts(receipt.surface or self.surface, data)
         if receipt.ok and tool in ("ocr", "screenshot") and not (isinstance(data.get("coordinate_frame"), dict)

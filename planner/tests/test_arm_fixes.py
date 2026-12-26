@@ -385,3 +385,15 @@ def test_a_hidden_navigation_match_opens_by_its_path():
     validate(d, st)
     call = translate(d, st)
     assert call.tool == "open" and call.arguments == {"destination": "Kubernetes Documentation > Concepts > Pods"}
+
+
+def test_not_found_on_a_detail_page_first_sends_the_goal_page_once():
+    st = CompactState("Find order #81947 on the task page at http://x.test/fx/2/ and report its status.", "web")
+    st.url = "http://x.test/fx/2/order/81930.html"
+    st.observe(parse_receipt("find", json.dumps({"surface": "web-1", "revision": 2, "kind": "find",
+                                                 "data": {"status": "absent", "matches": []}})), "find")
+    give_up = Decision("finish", tag="not_found", answer="not on this page", reason="absent")
+    with pytest.raises(DecisionError) as err:
+        validate(give_up, st)
+    assert err.value.code == "not_searched" and "http://x.test/fx/2/" in str(err.value)
+    validate(give_up, st)  # said once
