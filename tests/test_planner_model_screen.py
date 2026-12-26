@@ -37,4 +37,5 @@ def test_screen_summary_counts_labels_and_throughput(tmp_path):
     assert s["reasoning_chars"] == 12 and s["median_generated_per_step"] == 50
     text = screen.render(tmp_path, ["compact-x"])
     assert "| compact-x | 1/2 | 0/1 | 0/1 | – |" in text
+    assert "| expected ask | 1 |" in text
     assert "turn 1: wrong_ending (expected ask)" in text and "| 1800 | 1200 |" in text and "| 50 | 900 | 12 |" in text

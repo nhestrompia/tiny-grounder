@@ -55,6 +55,15 @@ def row_reason(suite: str, row: dict[str, Any]) -> str:
     return reason
 
 
+def turn_issue(row: dict[str, Any]) -> str:
+    """The first issue of the first failing turn (e.g. ``wrong_ending:answered``), or the bench outcome."""
+    bad = next((t for t in row.get("turn_results") or [] if t.get("outcome") != "correct"), None)
+    if not bad:
+        return str(row.get("outcome") or "none")
+    issues = bad.get("issues") or []
+    return str(issues[0]) if issues else str(bad.get("outcome"))
+
+
 def trace_stats(directory: Path) -> dict[str, Any]:
     """Per-step throughput and first dispatch from every planner trace under ``directory``."""
     gen = dec = pre = pre_ms = 0.0
@@ -130,6 +139,14 @@ def render(root: Path, models: list[str]) -> str:
         lines.append(f"| {s['model']} | {fmt(mem.get('max_rss_mb'))} | {fmt(mem.get('peak_footprint_mb'))} | "
                      f"{fmt(s['first_dispatch_median'])} / {fmt(s['first_dispatch_p95'])} | {fmt(s['decode_tok_s'], 1)} | "
                      f"{fmt(s['prefill_tok_s'], 0)} | {fmt(s['median_generated_per_step'])} | {s['max_prompt_tokens']} | {s['reasoning_chars']} | {labels} |")
+    issue_rows = {s["model"]: Counter(turn_issue(r) for r in s["suites"].get("fx", []) if not r.get("success"))
+                  for s in summaries}
+    issues = sorted({k for c in issue_rows.values() for k in c})
+    if issues:
+        lines += ["", "## fx failures by first failing turn", "", "| issue | " + " | ".join(s["model"] for s in summaries) + " |",
+                  "|---|" + "---:|" * len(summaries)]
+        for issue in issues:
+            lines.append(f"| {issue} | " + " | ".join(str(issue_rows[s['model']].get(issue, 0)) for s in summaries) + " |")
     for suite in SUITES:
         tasks = sorted({row_task(suite, r) for s in summaries for r in s["suites"].get(suite, [])})
         if not tasks:
