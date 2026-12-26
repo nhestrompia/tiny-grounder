@@ -84,3 +84,40 @@ def test_compact_configs_differ_from_stock_only_in_the_arm():
         for rec in (a, b):
             rec.pop("name"), rec.pop("source")
         assert a == b
+
+
+SCREEN = ("gemma4-e2b-qat", "granite42-3b", "minicpm5-2b", "qwen35-4b")
+
+
+def test_screen_configs_pin_hash_and_differ_from_control_only_in_the_model():
+    """Workstream H: each candidate matches compact-e2b except [model] (and the name), and pins a 64-hex sha256."""
+    from pathlib import Path
+
+    root = Path(__file__).parent.parent / "configs"
+    control = load_config(root / "compact-e2b.toml").record()
+    for model in SCREEN:
+        for arm in ("compact", "stock"):
+            rec = load_config(root / f"{arm}-{model}.toml").record()
+            sha = rec["model"]["sha256"]
+            assert len(sha) == 64 and int(sha, 16) >= 0
+            assert rec["model"]["quant"].startswith("Q4")
+            want_arm = "compact" if arm == "compact" else "plain"
+            assert rec["planner"]["arm"] == want_arm
+            for key in ("runtime", "sampling", "server", "hardware", "tool_commit"):
+                assert rec[key] == control[key], (model, arm, key)
+            planner = dict(rec["planner"], arm="compact")
+            assert planner == control["planner"], (model, arm)
+
+
+def test_verify_file_hashes_the_resolved_gguf(tmp_path):
+    import hashlib
+
+    from grounder_planner.config import ModelConfig
+
+    gguf = tmp_path / "m.gguf"
+    gguf.write_bytes(b"GGUF" + b"\0" * 100)
+    good = hashlib.sha256(gguf.read_bytes()).hexdigest()
+    assert ModelConfig(path=str(gguf), sha256=good.upper()).verify_file(chunk=7)["match"] is True
+    assert ModelConfig(path=str(gguf), sha256="0" * 64).verify_file()["match"] is False
+    out = ModelConfig(path=str(gguf)).verify_file()
+    assert out["match"] is None and out["bytes"] == 104 and out["sha256"] == good
