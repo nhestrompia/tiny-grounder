@@ -560,7 +560,15 @@ class CompactState:
 
     def _find_matches(self, data: dict[str, Any], surface: str) -> None:
         for m in data.get("matches") or []:
-            if isinstance(m, dict) and not m.get("ref") and m.get("text"):
+            if not isinstance(m, dict) or not m.get("text"):
+                continue
+            # a row match carries its cells (a setting's default, a row's status): keep them, not just the title
+            cells = [c for c in m.get("cells") or [] if isinstance(c, dict) and str(c.get("text") or "").strip()]
+            values = [str(c["text"]).strip() for c in cells if norm(str(c["text"])) != norm(str(m["text"]))]
+            if values:
+                text = f"{m['text']} | " + " | ".join(values)
+                self._fact(("text", surface, norm(text)[:120]), surface, text, role="row")
+            elif not m.get("ref"):
                 self._fact(("text", surface, norm(m["text"])[:120]), surface, str(m["text"]), role="text")
 
     # ---------- receipts ----------

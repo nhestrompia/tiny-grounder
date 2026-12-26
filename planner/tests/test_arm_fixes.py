@@ -328,3 +328,21 @@ def test_linked_page_matches_reach_the_row_facts_and_the_effect():
     me = SimpleNamespace(cstate=st)
     detail = CompactSession._read_detail(me, Call("read_rows", {"collection": "C1", "linked": "SwiftPost"}), receipt)
     assert "linked pages: 1 of 3 mention 'SwiftPost'" in detail
+
+
+def test_find_row_cells_are_kept_and_a_bare_where_becomes_a_filter():
+    receipt = parse_receipt("find", json.dumps({"surface": "web-1", "revision": 4, "kind": "find", "data": {
+        "status": "ok", "matches": [{"type": "row", "text": "SESSION_COOKIE_NAME", "collection": "C2",
+                                     "cells": [{"column": "title", "text": "SESSION_COOKIE_NAME"},
+                                               {"column": "docutils", "text": "'session'"}]}]}}))
+    st = CompactState("Task: the default of SESSION_COOKIE_NAME?", "web")
+    st.observe(receipt, "find")
+    assert "SESSION_COOKIE_NAME | 'session'" in st.render()
+    st.collections["C6"] = {"name": "Values", "kind": "list", "fields": ["Name", "Default"]}
+    call = translate(Decision("query", query={"collection": "C6", "where": "SESSION_COOKIE_NAME"}), st)
+    assert call.arguments["where"] == [{"column": "Name", "op": "contains", "value": "SESSION_COOKIE_NAME"}]
+    assert translate(Decision("query", query={"collection": "C6", "where": "Status = Open"}), st).arguments["where"] \
+        == "Status = Open"
+    st.collections["C7"] = {"name": "No fields", "kind": "list"}
+    bare = translate(Decision("query", query={"collection": "C7", "where": "SESSION_COOKIE_NAME"}), st)
+    assert bare.tool == "find" and bare.arguments == {"text": "SESSION_COOKIE_NAME"}

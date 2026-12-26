@@ -25,6 +25,7 @@ from .state import (GLOBAL_ACTIONS, READ_ACTIONS, REF_TYPE_ACTIONS, TARGET_ACTIO
 OPS = ("act", "query", "inspect", "read", "ask", "finish", "stop")
 TAGS = ("answered", "completed", "not_found", "blocked")
 MAX_STEPS = 16
+WHERE_OP = re.compile(r"(=|<|>|\b(contains|like|in|is|between)\b)", re.I)
 QUERY_KEYS = ("find", "collection", "where", "sort", "limit", "scope", "columns", "sql", "measure", "linked")
 FALSE_WORDS = {"false", "off", "no", "0", "uncheck", "unchecked", "unset", "clear"}
 EXTRA_GLOBALS = ("type", "type_submit", "new_folder", "wait", "click_at")
@@ -621,6 +622,14 @@ def translate(decision: Decision, state: CompactState) -> Call:
             for key in ("where", "sort", "limit", "columns", "sql"):
                 if q.get(key) not in (None, "", [], {}):
                     args[key] = q[key]
+            where = args.get("where")
+            if isinstance(where, str) and not WHERE_OP.search(where):
+                # a bare word is no filter the server reads ("unsupported plain-text where"): match it in the
+                # collection's first field, or search for it when the fields are unknown
+                fields = (state.collections.get(str(q["collection"])) or {}).get("fields") or []
+                if not fields:
+                    return Call("find", {"text": clean_query(where)})
+                args["where"] = [{"column": str(fields[0]), "op": "contains", "value": where.strip().strip("'\"")}]
             if q.get("measure"):
                 measure = parse_measure(str(q["measure"]))
                 if measure is not None:
