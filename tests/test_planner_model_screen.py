@@ -1,0 +1,38 @@
+import json
+
+from tools import planner_model_screen as screen
+
+
+def _write(path, rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def test_screen_summary_counts_labels_and_throughput(tmp_path):
+    m = tmp_path / "compact-x"
+    _write(m / "web" / "results.jsonl", [
+        {"task_id": "a", "success": True, "planner_first_dispatch_ms": 500},
+        {"task_id": "a", "success": False, "outcome": "stalled", "planner_outcome": "stalled", "planner_calls": 4,
+         "planner_errors_by_code": {"unknown_surface": 3}, "planner_first_dispatch_ms": 900},
+    ])
+    _write(m / "targeted" / "results.jsonl", [
+        {"scenario": "retention", "passed": False, "outcome": "turn_cap", "calls": 10, "errors_by_code": {}, "first_dispatch_ms": 700},
+    ])
+    _write(m / "fx" / "results.jsonl", [
+        {"task_id": "fx-staff-ask-1", "success": False, "outcome": "wrong_ending",
+         "turn_results": [{"index": 0, "outcome": "wrong_ending", "issues": ["expected ask"]}]},
+    ])
+    _write(m / "fx" / "logs" / "r.planner.jsonl", [
+        {"type": "mcp_ready", "time": 1.0},
+        {"type": "model_step", "generated_tokens": 50, "decode_ms": 1000, "prefill_tokens": 400, "prefill_ms": 200},
+        {"type": "call", "time": 1.2, "auto": "initial"},
+        {"type": "call", "time": 1.5},
+    ])
+    (m / "llama-memory.json").write_text(json.dumps({"max_rss_mb": 1800.0, "peak_footprint_mb": 1200.0}))
+    s = screen.model_summary(tmp_path, "compact-x")
+    assert s["labels"] == {"translation": 1, "model": 2}
+    assert s["first_dispatch_median"] == 700 and s["decode_tok_s"] == 50.0 and s["prefill_tok_s"] == 2000.0
+    assert screen.trace_stats(m)["first_dispatch_from_traces_ms"] == [500.0]
+    text = screen.render(tmp_path, ["compact-x"])
+    assert "| compact-x | 1/2 | 0/1 | 0/1 | – |" in text
+    assert "turn 1: wrong_ending (expected ask)" in text and "| 1800 | 1200 |" in text
