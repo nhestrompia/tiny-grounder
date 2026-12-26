@@ -417,3 +417,31 @@ def test_a_blocked_finish_about_a_choice_becomes_the_ask_ending():
         assert kept.arguments == {"result": {"blocked": reason}}, reason
     for reason in ("Both budget files match.", "More than one matching item exists.", "Not sure which one is meant."):
         assert translate(Decision("finish", tag="blocked", answer=reason, reason="r"), st).terminal == "ask", reason
+
+
+def test_a_batch_reading_tabs_reads_the_active_editor_and_keeps_each_tab():
+    from types import SimpleNamespace
+    snap = json.dumps({"surface": "uia-1", "revision": 1, "kind": "snapshot", "data": {"surface": {"title": "a - Notepad"},
+        "other_controls": [{"ref": "u01:001", "role": "tab", "label": "garnet-station.txt. Unmodified."},
+                           {"ref": "u01:002", "role": "tab", "label": "harbor-station.txt. Unmodified."},
+                           {"ref": "u01:00z", "role": "textbox", "label": "Text editor"}]}})
+    st = CompactState("Task: collect the owners.", "desktop", server_ops=["click", "type", "read_text", "key"])
+    st.desktop_os = "windows"
+    st.step = 1
+    st.observe(parse_receipt("snapshot", snap), "snapshot")
+    st.render()
+    g, h, ed = (eid(st, n) for n in ("garnet-station.txt. Unmodified.", "harbor-station.txt. Unmodified.", "Text editor"))
+    d = Decision("act", steps=(Step(g, "click"), Step(ed, "read_text"), Step(h, "click"), Step(ed, "read_text")))
+    validate(d, st)
+    call = translate(d, st)
+    assert call.arguments["actions"][1] == {"op": "read_text"} and call.arguments["actions"][3] == {"op": "read_text"}
+    receipt = parse_receipt("act", json.dumps({"surface": "uia-1", "revision": 2, "kind": "act", "data": {"steps": [
+        {"op": "click"}, {"op": "read_text", "text": "Owner: Harper\r"}, {"op": "click"},
+        {"op": "read_text", "text": "Owner: Rowan\r"}]}}))
+    me = SimpleNamespace(cstate=st)
+    pairs = CompactSession._read_texts(me, d, call, receipt)
+    assert pairs == [("garnet-station.txt", "Owner: Harper\r"), ("harbor-station.txt", "Owner: Rowan\r")]
+    for label, text in pairs:
+        st.add_text_facts("uia-1", text, source=label)
+    out = st.render()
+    assert "garnet-station.txt line 1: Owner: Harper" in out and "harbor-station.txt line 1: Owner: Rowan" in out

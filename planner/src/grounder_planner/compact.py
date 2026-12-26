@@ -85,6 +85,14 @@ def is_document_editor(el: Any, title: str) -> bool:
     return role == "document" or "editor" in name or bool(re.search(r"notepad|wordpad|\.(txt|ini|md|log|csv)\b", norm(title)))
 
 
+def read_texts_of(receipt: Any) -> list[str]:
+    """Every read_text result in an act receipt, in step order (a batch may read several tabs)."""
+    data = receipt.data if isinstance(receipt.data, dict) else {}
+    texts = [step["text"] for step in data.get("steps") or []
+             if isinstance(step, dict) and step.get("op") in ("read_text", None) and isinstance(step.get("text"), str)]
+    return texts or [read_text_of(receipt)]
+
+
 def read_text_of(receipt: Any) -> str:
     """The text a read_text act returned: in the act's step, at the top of its data, or in the readback."""
     data = receipt.data if isinstance(receipt.data, dict) else {}
@@ -749,7 +757,9 @@ class CompactSession(PlannerSession):
             if call.target is not None and call.target.key in state.elements and single:
                 state.apply_readback(state.elements[call.target.key], receipt)
             if "read_text" in ops:
-                n = state.add_text_facts(receipt.surface or state.surface, read_text_of(receipt))
+                n = 0
+                for label, text in self._read_texts(decision, call, receipt):
+                    n += state.add_text_facts(receipt.surface or state.surface, text, source=label)
                 if single:
                     status, detail = "changed", f"{n} lines read into the facts"
                 else:
@@ -821,6 +831,28 @@ class CompactSession(PlannerSession):
                 await self._auto_call("snapshot", {}, result, started, reason="list the folder after opening Finder")
             await self._answer_probe(result, started)
         return "ok"
+
+    def _read_texts(self, decision: Decision, call: Call, receipt: Receipt) -> list[tuple[str, str]]:
+        """(label, text) per read_text in the act: a read right after a tab click is labelled with that tab, so
+        three tabs read in one batch stay three sets of facts."""
+        texts = read_texts_of(receipt)
+        plan = list(decision.plan)
+        labels: list[str] = []
+        for i, step in enumerate(plan):
+            if step.action != "read_text":
+                continue
+            prev = plan[i - 1] if i > 0 else None
+            el = self.cstate.by_eid.get(prev.target) if prev is not None and prev.action == "click" and prev.target \
+                else None
+            labels.append(short(re.sub(r"\.\s*(Unmodified|Modified)\.?$", "", el.name).strip(), 40) if el is not None
+                          else "")
+        title = short(re.sub(r"\s+-\s+[^-]+$", "", str((receipt.data or {}).get("title") or "")), 40) \
+            if isinstance(receipt.data, dict) else ""
+        out = []
+        for i, text in enumerate(texts):
+            label = (labels[i] if i < len(labels) else "") or (title if len(texts) == 1 else "") or "text"
+            out.append((label, text))
+        return out
 
     def _unproductive(self, summary: str) -> None:
         self.unproductive[summary] = self.unproductive.get(summary, 0) + 1

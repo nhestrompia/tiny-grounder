@@ -1071,7 +1071,8 @@ class CompactState:
         n = 0
         for i, line in enumerate(str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")):
             if line.strip() and n < 40:
-                self._fact(("readtext", surface, source, i), surface, f"line {i + 1}: {line.strip()}", role="text")
+                where = f"{source} " if source not in ("text", "ocr") else ""  # which tab or file the line is from
+                self._fact(("readtext", surface, source, i), surface, f"{where}line {i + 1}: {line.strip()}", role="text")
                 n += 1
         return n
 

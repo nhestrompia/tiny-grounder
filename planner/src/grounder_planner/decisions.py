@@ -636,6 +636,8 @@ def translate(decision: Decision, state: CompactState) -> Call:
                           {"op": "type", "text": step.text or "", "replace": False}]
                 continue
             steps.append(step_payload(step, target, state))
+            if step.action == "read_text" and i > 0 and plan[i - 1].action == "click":
+                steps[-1].pop("ref", None)  # after a tab click the active editor is read, not the old editor ref
         args = {"action": steps[0]} if len(steps) == 1 else {"actions": steps}
         return Call("act", args, target=el, after=after, targets=els)
     if decision.op == "query":
