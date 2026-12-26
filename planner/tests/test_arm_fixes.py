@@ -254,3 +254,41 @@ async def test_capped_find_says_more_may_exist(tmp_path):
     turns = [{"op": "query", "query": {"find": "item"}, "reason": "r"}, {"op": "stop", "text": "x", "reason": "r"}]
     result, provider, dispatched, server, events = await run_arm(turns, tmp_path, goal="Task: how many items are there?")
     assert "8 shown, more may exist" in provider.prompts[1][1]["content"]
+
+
+def test_an_aggregate_read_reports_its_value_not_one_row():
+    from types import SimpleNamespace
+    from grounder_planner.decisions import Call
+    receipt = parse_receipt("read_rows", json.dumps({"surface": "web-1", "revision": 3, "kind": "read_rows", "data": {
+        "coverage": {"seen": 21, "complete": True, "matched": 5}, "headers": ["count_rows"], "row_count": 1,
+        "rows": [[5]], "measure_meta": [{"op": "count_rows"}]}}))
+    me = SimpleNamespace(cstate=CompactState("Task: count.", "web"))
+    detail = CompactSession._read_detail(me, Call("read_rows", {"collection": "C1", "scope": "traverse"}), receipt)
+    assert detail == "result count_rows=5 over 5 matching rows, seen 21 complete" and "1 rows" not in detail
+
+
+async def test_a_nested_explorer_copy_goes_by_name_and_the_address_bar(tmp_path):
+    sent = []
+
+    def copy(messages):  # one decision, aimed at the file item the state lists
+        if sent:
+            return None
+        sent.append(1)
+        eid = next(line.split()[0] for line in messages[-1]["content"].splitlines()
+                   if '"onyx-summary.txt"' in line and " file " in line)
+        return {"op": "act", "steps": [{"target": eid, "action": "copy_to", "text": "reports\\2024\\November"}],
+                "reason": "copy"}
+
+    turns = [{"op": "query", "query": {"collection": "C2"}, "reason": "list the files"}, copy,
+             {"op": "finish", "tag": "completed", "answer": None, "evidence": [], "reason": "copied"}]
+    provider = FakeProvider(turns)
+    async with GrounderClient([sys.executable, str(HERE / "fake_explorer.py")]) as client:
+        session = CompactSession(client, provider, "Task: copy onyx-summary.txt into reports, then 2024, then November.",
+                                 "desktop", Limits(max_turns=6), Trace(tmp_path / "t.jsonl"), desktop_os="windows")
+        result = await session.run()
+        server = json.loads((await client.call("state", {})).text)
+    assert server["tree"]["C:\\work\\reports\\2024\\November"] == ["onyx-summary.txt"]
+    assert "onyx-summary.txt" in server["tree"]["C:\\work"]  # a copy: the original stays
+    assert server["calls"][0] == [{"op": "select_files", "names": ["onyx-summary.txt"]}, {"op": "key", "chord": "CTRL+C"}]
+    assert result.outcome == "done" and result.done_args == {"result": {"completed": True}}
+    assert "copied onyx-summary.txt into reports\\2024\\November" in provider.prompts[2][1]["content"]

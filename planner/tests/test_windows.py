@@ -408,3 +408,34 @@ def test_only_document_editors_are_read_automatically():
     assert not is_document_editor(SimpleNamespace(name="Search Box", role="textbox"), "crew - File Explorer")
     assert not is_document_editor(SimpleNamespace(name="Address band", role="textbox"), "crew - File Explorer")
     assert not is_document_editor(SimpleNamespace(name="", role="textbox"), "crew - File Explorer")
+
+
+EXPLORER_SNAP = json.dumps({"surface": "uia-5", "revision": 1, "kind": "snapshot", "data": {
+    "surface": {"id": "uia-5", "title": "work - File Explorer"}, "current_folder": "C:\\work",
+    "collections": [{"name": "Items View", "handle": "C2", "kind": "list", "fields": ["Name", "Size"]}],
+    "other_controls": [{"ref": "u01:02q", "role": "button", "label": "Paste"}]}})
+EXPLORER_ROWS = json.dumps({"surface": "uia-5", "revision": 1, "kind": "read_rows", "data": {
+    "collection": "list-2", "headers": ["name", "size"], "row_count": 2,
+    "rows": [["onyx-summary.txt", 48], ["reports", None]]}})
+
+
+def test_explorer_rows_without_refs_are_file_items_that_copy_by_name():
+    st = CompactState("Task: copy onyx-summary.txt into reports, then 2024.", "desktop",
+                      server_ops=["click", "type", "select", "key", "copy_files", "move_files", "select_files"])
+    st.desktop_os = "windows"
+    st.step = 1
+    st.observe(parse_receipt("snapshot", EXPLORER_SNAP), "snapshot")
+    st.observe(parse_receipt("read_rows", EXPLORER_ROWS), "read_rows")
+    st.observe(parse_receipt("snapshot", EXPLORER_SNAP), "snapshot")  # a later full listing keeps the file rows
+    out = st.render()
+    item = next(e for e in st.elements.values() if e.name == "onyx-summary.txt")
+    assert f'{item.eid} file "onyx-summary.txt"' in out and st.legal(item) == ["copy_to", "move_to"]
+    one = translate(Decision(op="act", target=item.eid, action="copy_to", text="reports"), st)
+    assert one.arguments["action"] == {"op": "copy_files", "names": ["onyx-summary.txt"], "destination": "reports"}
+    nested = translate(Decision(op="act", target=item.eid, action="copy_to", text="reports\\2024"), st)
+    assert nested.macro == "nested_copy" and nested.arguments["actions"] == [
+        {"op": "select_files", "names": ["onyx-summary.txt"]}, {"op": "key", "chord": "CTRL+C"}]
+    # another folder's listing drops this folder's files
+    st.observe(parse_receipt("snapshot", EXPLORER_SNAP.replace("C:\\\\work", "C:\\\\work\\\\reports")), "snapshot")
+    assert st.current_folder == "C:\\work\\reports"
+    assert not any(e.role == "file" for e in st.elements.values())

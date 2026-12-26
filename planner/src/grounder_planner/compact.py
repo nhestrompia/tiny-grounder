@@ -36,7 +36,7 @@ Ops:
 - finish: tag = answered (answer = the requested value, exactly as shown in a fact or element), completed (an action goal is done; answer null), not_found (the thing the goal names does not exist; answer = what is missing), or blocked (the goal cannot or must not be done as asked; answer = why). evidence lists the ids that prove it.
 - stop: the planner cannot continue; text says why.
 
-Rules: use only ids and actions shown in the latest state. Get every fact from the state, never from memory. "Recent effects" shows what your last acts did: "changed" lists what moved; "sent" means the app took the input but its accessibility tree shows no difference (menu, shortcut and canvas effects often do not show): trust it and go on, and do not send it again, since a second flip or toggle undoes the first. Never repeat an act that failed or changed nothing: choose another control or path. When the goal is met, finish at once (tag completed for an action goal). Do not finish before the goal is met.{conventions}{instructions}"""
+Rules: use only ids and actions shown in the latest state. Get every fact from the state, never from memory. "Recent effects" shows what your last acts did: "changed" lists what moved; "sent" means the app took the input but its accessibility tree shows no difference (menu, shortcut and canvas effects often do not show): trust it and go on, and do not send it again, since a second flip or toggle undoes the first. Never repeat an act that failed or changed nothing: choose another control or path. When the goal is met, finish at once (tag completed for an action goal). Do not finish before the goal is met. When the user says stop, cancel, never mind or hold off, take no further action (no act, back or open, even to "undo"): stop at once with text saying what was left undone.{conventions}{instructions}"""
 SURFACES = {"web": "web browser", "desktop": "macOS desktop"}
 CLICK_AT_LINE = (" click_at: target null, text = \"x,y\" from a screenshot or an ocr line of this window (take one first; "
                  "click_at only clicks).")
@@ -64,6 +64,7 @@ WINDOWS_CONVENTIONS = (
     "open editor's text is read for you once); a saved text file keeps its final newline. replace_text rewrites exact "
     "text, line breaks included. rename renames a file or list item in one step (text = the complete new name). copy_to "
     "or move_to on a file (text = a folder shown here, or a nested path like reports\\2025) copies or moves it there. "
+    "File Explorer lists its files in a collection: query it (collection=<handle>) and its rows become file items. "
     "new_folder (target null, text = name) creates and names a folder in File Explorer. In save and open dialogs type the "
     "full path straight into the file name field and submit; never walk folder trees level by level. select_option on a "
     "combobox picks and commits the option in one step. Menus in one step: context_menu text = \"New > Key\", menu text = "
@@ -808,9 +809,18 @@ class CompactSession(PlannerSession):
             if call.arguments.get("scope") == "traverse":
                 self.cstate.traversed.add(str(call.arguments.get("collection")))
             cov = data.get("coverage") if isinstance(data.get("coverage"), dict) else {}
-            detail = f"{data.get('row_count', len(data.get('rows') or []))} rows"
+            headers = data.get("headers") if isinstance(data.get("headers"), list) else []
+            rows = data.get("rows") if isinstance(data.get("rows"), list) else []
+            if data.get("measure_meta") and len(rows) == 1 and isinstance(rows[0], list) and len(rows[0]) == len(headers):
+                # an aggregate comes back as one row of measures: say the values, never "1 rows" (read as a count)
+                detail = "result " + ", ".join(f"{h}={fmt_value(v)}" for h, v in zip(headers, rows[0]))
+                if cov.get("matched") is not None:
+                    detail += f" over {cov.get('matched')} matching rows"
+            else:
+                detail = f"{data.get('row_count', len(rows))} rows"
             if cov:
-                detail += f", seen {cov.get('seen')}/{cov.get('total')}" + (" complete" if cov.get("complete") else " partial")
+                total = f"/{cov.get('total')}" if cov.get("total") is not None else ""
+                detail += f", seen {cov.get('seen')}{total}" + (" complete" if cov.get("complete") else " partial")
             for key in ("value", "aggregate", "measures", "result"):
                 if data.get(key) not in (None, "", [], {}):
                     detail += f", {key} {fmt_value(data[key])[:80]}"
@@ -852,6 +862,7 @@ class CompactSession(PlannerSession):
         state = self.cstate
         info = call.nested
         name, folders, move = info["name"], info["folders"], info["move"]
+        dest_folders = list(folders)
         summary = decision.summary()
         target_key = call.target.key if call.target else None
         receipt = await self._send("act", call.arguments, result, started)
@@ -873,6 +884,25 @@ class CompactSession(PlannerSession):
                     return el.ref
             return ""
 
+        if state.desktop_os == "windows" and state.current_folder and (not state.server_ops or "type" in state.server_ops):
+            # File Explorer goes straight to a path typed in its address bar (CTRL+L selects it): one call for any
+            # depth, and no folder row has to be found first
+            dest = state.current_folder.rstrip("\\") + "\\" + "\\".join(folders)
+            step = await auto("act", {"actions": [{"op": "key", "chord": "CTRL+L"}, {"op": "type", "text": dest},
+                                                  {"op": "key", "chord": "ENTER"}, {"op": "wait", "ms": 1000}]},
+                              f"go to {dest}")
+            if step is None or not step.ok or norm(state.current_folder) != norm(dest):
+                if "snapshot" in self.client.tools:
+                    await auto("snapshot", {}, f"check the folder after going to {dest}")
+            if norm(state.current_folder) != norm(dest):
+                state.add_effect(Effect(state.step, summary, "failed",
+                                        f"{name} is on the clipboard, but the window did not reach {dest} (it shows "
+                                        f"{state.current_folder or 'another folder'}); open the destination, then "
+                                        f"paste with key CTRL+V", state.surface, state.revision, target_key,
+                                        decision.action or "", "not_found"))
+                self._unproductive(summary)
+                return
+            folders = folders[:0]
         for folder in folders:
             ref = folder_ref(folder)
             if not ref and "snapshot" in self.client.tools:
@@ -898,20 +928,20 @@ class CompactSession(PlannerSession):
                 await auto("snapshot", {"budget": 1500}, f"list {folder}")
         paste = await auto("act", {"action": {"op": "key", "chord": "CTRL+V"}}, f"paste {name}")
         if paste is None or not paste.ok:
-            state.add_effect(Effect(state.step, summary, "failed", f"paste into {folders[-1]} failed", state.surface,
+            state.add_effect(Effect(state.step, summary, "failed", f"paste into {dest_folders[-1]} failed", state.surface,
                                     state.revision, target_key, decision.action or "", paste.error_code if paste else ""))
             self._unproductive(summary)
             return
         listed = False
         if "snapshot" in self.client.tools:
-            await auto("snapshot", {"budget": 1500}, f"check {folders[-1]}")
+            await auto("snapshot", {"budget": 1500}, f"check {dest_folders[-1]}")
             listed = any(norm(el.name) == norm(name) and el.surface == state.surface and not el.is_fact
                          for el in state.elements.values())
         state.acted_ok = True
         verb = "moved" if move else "copied"
-        dest = "\\".join(folders)
+        dest = "\\".join(dest_folders)
         state.add_effect(Effect(state.step, summary, "changed",
-                                f"{verb} {name} into {dest}" + (f"; {folders[-1]} now lists {name}" if listed else ""),
+                                f"{verb} {name} into {dest}" + (f"; {dest_folders[-1]} now lists {name}" if listed else ""),
                                 state.surface, state.revision, target_key, decision.action or ""))
 
     async def _answer_probe(self, result: SessionResult, started: float) -> None:

@@ -158,6 +158,8 @@ def legal_actions(role: str, operations: Iterable[str], platform: str, server_op
     if fact:
         return []
     r = norm(role)
+    if r == "file":  # a File Explorer row (no ref): the name-based transfers
+        return [a for a in ("copy_to", "move_to") if not server_ops or server_op(a, desktop_os) in set(server_ops)]
     out: list[str] = []
     # Role-derived actions first; the server's operations list adds to them. It is not exhaustive: receipts say
     # "operations omit default actions", and a Finder item listed with only "select" still renames by typing.
@@ -300,6 +302,7 @@ class CompactState:
         self.listing_names: list[str] = []  # file rows the latest folder receipt showed
         self.desktop_os = ""  # "macos" | "windows" on desktop; set by the session from the server
         self.windows: dict[str, str] = {}  # open window title -> surface id (Windows receipts list them)
+        self.current_folder = ""  # the folder a Windows File Explorer window shows (its receipts name it)
         self.short_surfaces: dict[str, str] = {}
         self.short_keys: dict[str, tuple] = {}  # short ref -> element key (identity by role/label/parent)
         self._ordinals: dict[tuple, int] = {}
@@ -536,6 +539,15 @@ class CompactState:
             else:
                 cells = [fmt_value(row)]
             text = ", ".join(c for c in cells if c)
+            name = row[headers.index("name")] if isinstance(row, list) and "name" in headers \
+                and headers.index("name") < len(row) else None
+            if self.desktop_os == "windows" and self.current_folder and isinstance(name, str) and name:
+                # a File Explorer row has no ref, but copy_files/move_files take file names: the row is an item
+                el = self._element(("file", surface, self.current_folder, name), surface)
+                el.role, el.name, el.ref = "file", name, ""
+                el.value = ", ".join(c for c in cells[1:] if c and not c.endswith("="))
+                el.seen_step, el.seen_obs = self.step, self.observe_seq
+                continue
             self._fact(("readrow", surface, norm(text)), surface, text, role="row")
         for key in ("value", "answer", "aggregate", "measures", "result"):
             if key in data and data[key] not in (None, "", [], {}):
@@ -577,6 +589,15 @@ class CompactState:
                         self.documents.listed.append(name)
         if isinstance(data.get("apps"), list):
             self.apps = [str(a.get("target") or a.get("app")) for a in data["apps"] if isinstance(a, dict)]
+        folder = data.get("current_folder")
+        if not folder and isinstance(data.get("windows"), list):
+            folder = next((w.get("path") for w in data["windows"] if isinstance(w, dict) and w.get("active")
+                           and w.get("surface") == receipt.surface and w.get("path")), None)
+        if isinstance(folder, str) and folder and folder != self.current_folder:
+            self.current_folder = folder
+            for key, el in list(self.elements.items()):
+                if el.role == "file" and key[2] != folder:
+                    self._drop(key)
         if isinstance(data.get("windows"), list):
             # Windows lists its open top-level windows; each is an open() target by its surface id.
             self.windows = {str(w.get("title")): str(w.get("surface")) for w in data["windows"]
@@ -586,7 +607,8 @@ class CompactState:
             # A Windows snapshot (or an act receipt's "then" snapshot) lists the current controls: anything on this
             # surface it no longer lists is gone, and its old alias would only come back as stale_ref.
             for key, el in list(self.elements.items()):
-                if el.surface == (receipt.surface or self.surface) and not el.is_fact and el.seen_obs != self.observe_seq:
+                if el.surface == (receipt.surface or self.surface) and not el.is_fact and el.seen_obs != self.observe_seq \
+                        and el.role != "file":
                     self._drop(key)
         if receipt.ok and data:
             self._collections(data, receipt.surface or self.surface)

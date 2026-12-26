@@ -590,7 +590,8 @@ def translate(decision: Decision, state: CompactState) -> Call:
             # the server's copy/move takes one subfolder level: copy or cut, walk into each folder, then paste
             parts = [p for p in re.split(r"[\\/]+", (first.text or "").strip()) if p]
             chord = "CTRL+X" if first.action == "move_to" else "CTRL+C"
-            return Call("act", {"actions": [{"op": "click", "ref": el.ref}, {"op": "key", "chord": chord}]}, target=el,
+            pick = {"op": "click", "ref": el.ref} if el.ref else {"op": "select_files", "names": [el.name]}
+            return Call("act", {"actions": [pick, {"op": "key", "chord": chord}]}, target=el,
                         targets=els, macro="nested_copy",
                         nested={"name": el.name, "folders": parts, "move": first.action == "move_to"})
         steps: list[dict[str, Any]] = []
