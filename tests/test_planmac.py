@@ -173,3 +173,25 @@ def test_families_register_as_mac_finder_families_outside_every_held_out_benchma
     assert all(not f.held_out and all(m.task_id.startswith("pm-") for m in f.members) for f in fams)
     split = json.loads((Path(__file__).resolve().parent.parent / "configs/planner-splits.json").read_text())
     assert all(f.family_id in split["families"] for f in fams)
+
+
+def test_a_planner_session_trace_is_the_runs_transcript_for_the_inventory_and_the_freeze(tmp_path):
+    from tools.planner_data_freeze import transcript_features
+    from tools.trajectory_inventory import agent_log_for
+
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    trace = logs / "planner-compact-haiku__session__pm-receipt-ask-1__0__X.planner.jsonl"
+    events = [{"type": "mcp_ready", "tools": {"snapshot": {}, "act": {}, "done": {}}},
+              {"type": "call", "turn": 0, "name": "snapshot", "args": {}, "ok": True},
+              {"type": "call", "turn": 1, "name": "act", "args": {"action": {"op": "click"}}, "ok": False},
+              {"type": "turn_end", "index": 0, "outcome": "asked"},
+              {"type": "call", "turn": 2, "name": "done", "args": {"result": {"answered": "receipt-1430.pdf"}}, "ok": True}]
+    trace.write_text("".join(json.dumps(e) + "\n" for e in events))
+    row = {"run_id": "planner-compact-haiku__session__pm-receipt-ask-1__0", "agent_kind": "planner",
+           "launch_id": "planner-compact-haiku__session__pm-receipt-ask-1__0__X"}
+    assert agent_log_for(tmp_path, row) == trace
+    assert agent_log_for(tmp_path, {**row, "agent_kind": "claude"}) is None
+    f = transcript_features(str(trace))
+    assert f["surface"] == "current" and f["calls"] == 3 and f["errors"] == 1
+    assert "ask" in f["done_kinds"] and "answered" in f["done_kinds"]

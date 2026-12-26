@@ -263,6 +263,7 @@ def transcript_features(path: str) -> dict[str, Any]:
     user_texts = 0
     urls: set[str] = set()
     pending: dict[str, int] = {}
+    planner_ends: list[str] = []
     try:
         with open(path, encoding="utf-8") as fh:
             lines = fh.read().splitlines()
@@ -294,6 +295,14 @@ def transcript_features(path: str) -> dict[str, Any]:
                         errors.append(pending.get(item.get("tool_use_id", ""), len(calls)))
                 elif item.get("type") == "text":
                     user_texts += 1
+        elif event.get("type") == "mcp_ready" and isinstance(event.get("tools"), (dict, list)):
+            offered |= {str(t) for t in event["tools"]}  # planner trace (grounder-planner session/compact runs)
+        elif event.get("type") == "call" and "name" in event and "turn" in event:
+            calls.append((str(event["name"]), event.get("args")))
+            if event.get("ok") is False:
+                errors.append(len(calls) - 1)
+        elif event.get("type") == "turn_end" and event.get("outcome") in ("asked", "blocked"):
+            planner_ends.append("ask" if event["outcome"] == "asked" else "blocked")
         elif event.get("type") == "item.completed" and (event.get("item") or {}).get("type") == "mcp_tool_call":
             item = event["item"]
             calls.append((str(item.get("tool", "")), item.get("arguments")))
@@ -319,6 +328,7 @@ def transcript_features(path: str) -> dict[str, Any]:
                 done_kinds.append("ask")
         elif "answer" in args:
             done_kinds.append("answered")
+    done_kinds += planner_ends
     surface = offered or used
     if not surface:
         version = "unknown"

@@ -81,6 +81,10 @@ def agent_log_for(base: Path, row: dict[str, Any]) -> Path | None:
     run_id = str(row.get("run_id") or "")
     if run_id:
         candidates += [base / "logs" / f"{run_id}.agent.jsonl", base / f"{run_id}.agent.jsonl"]
+    launch_id = str(row.get("launch_id") or "")
+    if launch_id and str(row.get("agent_kind") or "") == "planner":
+        # a planner run (the session runner has no agent transcript): its trace holds every decision and receipt
+        candidates += [base / "logs" / f"{launch_id}.planner.jsonl"]
     for path in candidates:
         if path.is_file():
             return path
