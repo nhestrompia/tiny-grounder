@@ -24,6 +24,7 @@ import asyncio
 import json
 import re
 import time
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, Protocol, Sequence
 
@@ -359,6 +360,9 @@ class CascadeSession(PlannerSession):
     async def run(self) -> SessionResult:
         result = SessionResult(outcome="running", arm="cascade")
         self._result = result
+        for scorer in (self.verifier, self.router):
+            if hasattr(scorer, "bind"):
+                scorer.bind(self.goal)
         self.messages = self.initial_messages()
         started = time.monotonic()
         self.trace.write("session_start", goal=self.goal, platform=self.platform, desktop_os=self.resolve_desktop_os(),
@@ -478,23 +482,24 @@ def _error_code(text: str) -> str:
 def _describe(scorer: Any) -> dict[str, Any]:
     if scorer is None:
         return {}
-    return {"type": type(scorer).__name__, "path": getattr(scorer, "path", ""), "base_url": getattr(scorer, "base_url", ""),
+    return {"type": type(scorer).__name__, "path": getattr(scorer, "path", ""), "active": getattr(scorer, "active", ""), "base_url": getattr(scorer, "base_url", ""),
             "labels": list(getattr(scorer, "labels", ()))}
 
 
 def build_scorers(cfg: Any) -> tuple[Scorer | None, Scorer | None]:
     """Verifier and router from ``[planner]`` settings: ``verifier`` / ``router`` are an ONNX model directory,
     ``llama:<base_url>`` (score label log-probabilities on a llama-server), or "" (verifier off / model picks)."""
-    from .cascade_models import ROUTER_QUESTION, VERIFIER_QUESTION, LlamaLabelScorer, OnnxClassifier
+    from .cascade_models import ROUTER_QUESTION, VERIFIER_QUESTION, LlamaLabelScorer, onnx_scorer
 
     def make(spec: str, labels: tuple[str, ...], question: str) -> Scorer | None:
         if not spec:
             return None
         if spec.startswith("llama:"):
             return LlamaLabelScorer(spec.removeprefix("llama:") or cfg.runtime.base_url, labels, question)
-        import os
-
-        return OnnxClassifier(os.path.expanduser(spec))
+        path = Path(spec).expanduser()
+        if not path.is_absolute() and cfg.source:  # relative to the repo root (planner/configs/<name>.toml)
+            path = Path(cfg.source).resolve().parents[2] / path
+        return onnx_scorer(str(path))
 
     p = cfg.planner
     return make(p.verifier, ("no", "yes"), VERIFIER_QUESTION), make(p.router, ROUTER_LABELS, ROUTER_QUESTION)

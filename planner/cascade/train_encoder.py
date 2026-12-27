@@ -28,7 +28,7 @@ import torch
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from grounder_planner.cascade_labels import ROUTER_LABELS, classifier_text  # noqa: E402
+from grounder_planner.cascade_labels import ROUTER_LABELS, classifier_text, goal_core  # noqa: E402
 
 LABELS = {"verifier": ["no", "yes"], "router": list(ROUTER_LABELS)}
 
@@ -70,7 +70,18 @@ def class_weights(rows: list[dict], n: int, power: float) -> torch.Tensor:
     return w / w.mean()
 
 
+def cap_rows(rows: list[dict], spec: str, seed: int) -> list[dict]:
+    if not spec:
+        return rows
+    kind, _, n = spec.partition(":")
+    pool = [r for r in rows if r.get("kind") == kind]
+    keep = {id(r) for r in random.Random(seed).sample(pool, min(int(n), len(pool)))}
+    return [r for r in rows if r.get("kind") != kind or id(r) in keep]
+
+
 def train(rows: list[dict], args, device: str, n_labels: int, log: list) -> tuple:
+    rows = cap_rows(rows, args.train_cap, args.seed)
+    log.append({"train_rows": len(rows)})
     tok = AutoTokenizer.from_pretrained(args.model)
     model = AutoModelForSequenceClassification.from_pretrained(args.model, num_labels=n_labels).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
@@ -152,6 +163,7 @@ def main() -> int:
     ap.add_argument("--weight-power", type=float, default=0.5, help="class weight = (N/n_c)^power")
     ap.add_argument("--seed", type=int, default=17)
     ap.add_argument("--folds", default="all", help="comma list of folds to run, or 'all' or 'none'")
+    ap.add_argument("--train-cap", default="", help="KIND:N caps training rows of one kind (seeded); scoring keeps all")
     ap.add_argument("--final", action="store_true", help="also train on all folds and export ONNX")
     ap.add_argument("--device", default="cpu", help="cpu (default: the GPU is often busy with MLX training) or mps")
     ap.add_argument("--threads", type=int, default=5)
@@ -181,6 +193,9 @@ def main() -> int:
             for r, s in zip(te, scores):
                 fh.write(json.dumps({"id": r["id"], "fold": f, "label": r["y"], "scores": s, "family": r["family"],
                                      "platform": r["platform"], "kind": r.get("kind"), "task_id": r["task_id"]}) + "\n")
+        export(tok, model, out / f"fold{f}", args, n_labels)  # scores this fold's families in a VM run
+        (out / f"fold{f}" / "heldout.json").write_text(json.dumps(
+            {"families": sorted({r["family"] for r in te}), "goals": sorted({goal_core(r["goal"]) for r in te})}, indent=1))
         info["folds"][str(f)] = {"train": len(tr), "test": len(te), "log": log, "seconds": round(time.time() - t0, 1)}
         info_path.write_text(json.dumps(info, indent=1))
         del model

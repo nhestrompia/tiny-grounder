@@ -63,6 +63,49 @@ class OnnxClassifier:
         return {lab: float(p) for lab, p in zip(self.labels, probs)}
 
 
+@dataclass
+class FoldedOnnx:
+    """A trainer output directory: ``final/`` plus one ``fold<k>/`` model per family fold, each with the goals it held
+    out (``heldout.json``). :meth:`bind` picks, for a goal, the fold model that never saw that goal's family, so a run
+    on a training-pool task is still scored out of fold; other goals use ``final/``."""
+
+    path: str
+    threads: int = 2
+    labels: tuple[str, ...] = ()
+    active: str = "final"
+
+    def __post_init__(self) -> None:
+        root = Path(self.path).expanduser()
+        self._models: dict[str, OnnxClassifier] = {}
+        self._goals: dict[str, str] = {}
+        for d in sorted(root.glob("fold*")):
+            held = d / "heldout.json"
+            if (d / "model.onnx").exists() and held.exists():
+                for g in json.loads(held.read_text()).get("goals", []):
+                    self._goals[g] = d.name
+        self.labels = self._model("final").labels
+
+    def _model(self, name: str) -> OnnxClassifier:
+        if name not in self._models:
+            self._models[name] = OnnxClassifier(str(Path(self.path).expanduser() / name), self.threads)
+        return self._models[name]
+
+    def bind(self, goal: str) -> str:
+        from .cascade_labels import goal_core
+
+        self.active = self._goals.get(goal_core(goal), "final")
+        return self.active
+
+    def scores(self, platform: str, state_text: str) -> dict[str, float]:
+        return self._model(self.active).scores(platform, state_text)
+
+
+def onnx_scorer(path: str) -> Any:
+    """A folded trainer directory (has ``final/``) or a single exported model directory."""
+    root = Path(path).expanduser()
+    return FoldedOnnx(str(root)) if (root / "final" / "model.onnx").exists() else OnnxClassifier(str(root))
+
+
 VERIFIER_QUESTION = (
     "You check a computer-use agent. Given the goal and the most recent tool receipts, answer yes only if the "
     "evidence shown proves the goal is already fully satisfied (every requested change made and saved, or the "
