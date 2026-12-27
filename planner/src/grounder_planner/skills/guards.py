@@ -60,6 +60,14 @@ def words(text: str) -> set[str]:
     return {w for w in WORD.findall(text.casefold()) if len(w) >= 3 and w not in FILLER}
 
 
+NAME = re.compile(r"(?<![.!?:]\s)(?<!^)\b([A-Z][a-z]{2,}|\d{3,})\b")
+
+
+def names_in(goal: str) -> set[str]:
+    """Proper names and numbers in the goal: capitalised words not starting a sentence, and 3+ digit numbers."""
+    return {m.casefold() for line in goal_core(goal).splitlines() for m in NAME.findall(line.strip())} - FILLER
+
+
 def goal_ambiguous(ctx: SkillContext, el: dict[str, Any]) -> None:
     """Refuse a control picked among look-alikes: its label adds qualifiers the goal lacks and another control of
     the same role has every goal word the picked one matched."""
@@ -67,8 +75,8 @@ def goal_ambiguous(ctx: SkillContext, el: dict[str, Any]) -> None:
     goal = words(ctx.goal)
     mine = words(label)
     shared, extra = mine & goal, mine - goal
-    if len(shared) < 2 or not extra or ctx.state is None:
-        return
+    if not extra or ctx.state is None or not (len(shared) >= 2 or shared and shared <= names_in(ctx.goal)):
+        return  # one shared word counts only when it is a name or a number ("Amara", not "order")
     role = str(el.get("role") or "")
     others = sorted({e.name for e in getattr(ctx.state, "elements", {}).values()
                      if e.name and e.name != label and (not role or e.role == role) and shared <= words(e.name)

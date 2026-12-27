@@ -1,6 +1,8 @@
 """read_rows: read a listed collection's rows (files, orders, tickets), optionally filtered and counted."""
 from __future__ import annotations
 
+import re
+
 import json
 from typing import Any
 
@@ -69,6 +71,15 @@ def matches(text: str, needle: str, mode: str) -> bool:
     return n in text.casefold()
 
 
+def literal(needle: str) -> str:
+    """A pattern a model wrote for a plain text (".*\\.csv$", "*.csv", "^Open") is that text (".csv", "Open")."""
+    if not re.search(r"[*$^\\]", needle):
+        return needle
+    out = re.sub(r"^\^?(?:\.\*|\*)?", "", needle.strip())
+    out = re.sub(r"(?:\.\*|\*)?\$?$", "", out)
+    return out.replace("\\.", ".").replace("\\", "")
+
+
 async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
     handle = collection_name(ctx, a.get("collection"))
     if not handle:
@@ -85,7 +96,7 @@ async def run(ctx: SkillContext, a: dict[str, Any]) -> None:
     total = len(rows)
     if linked:
         rows = linked_rows(data) or []
-    needles = [n for n in (a.get("match"), a.get("and_match")) if n]
+    needles = [literal(n) for n in (a.get("match"), a.get("and_match")) if n and literal(n)]
     mode = a.get("mode") or "contains"
     for needle in needles:
         kept = [r for r in rows if matches(r, needle, mode)]

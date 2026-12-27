@@ -42,6 +42,9 @@ class SkillStop(MacroStop):
         return f"{self.code}: {self.detail}" if self.detail else self.code
 
 
+PLACEHOLDERS = ("", "null", "none", "nil", "n/a", "true", "false", "undefined")
+
+
 def focus_refused(receipt: Any) -> bool:
     data = getattr(receipt, "data", None)
     steps = data.get("steps") if isinstance(data, dict) else None
@@ -133,6 +136,23 @@ class Skill:
 
     def attempts_for(self, platform: str) -> list[Attempt]:
         return [a for a in self.attempts if platform in a.platforms]
+
+    def clean(self, args: Any) -> Any:
+        """Optional arguments a small model fills with placeholders ("null", "none", "true" for a text) become null;
+        "true"/"false" strings for a boolean become booleans."""
+        if not isinstance(args, dict):
+            return args
+        out = dict(args)
+        for key, value in args.items():
+            spec = self.properties.get(key) or {}
+            if not isinstance(value, str):
+                continue
+            low = value.strip().casefold()
+            if spec.get("type") == "boolean" and low in ("true", "false"):
+                out[key] = low == "true"
+            elif key not in self.required and spec.get("type") == "string" and low in PLACEHOLDERS:
+                out[key] = None
+        return out
 
     def validate(self, args: Any) -> str:
         if not isinstance(args, dict):

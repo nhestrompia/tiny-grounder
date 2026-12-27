@@ -400,7 +400,7 @@ async def test_session_terminal_skills_end_with_their_done_tag(tmp_path):
     app = MiniDesktop(platform="windows", items=["budget-a.txt", "budget-b.txt"])
     turns = [turn("rename", item="budget", new_name="budget-final.txt"),
              turn("ask_user", question="Which budget file: budget-a.txt or budget-b.txt")]
-    result, provider, _ = await session(app, turns, tmp_path, goal="Task: rename the budget file.", desktop_os="windows")
+    result, provider, _ = await session(app, turns, tmp_path, goal="Task: rename the budget file to budget-final.txt.", desktop_os="windows")
     assert result.outcome == "done" and result.done_args["result"]["blocked"].endswith("?")
     assert "ambiguous" in provider.prompts[1][1]["content"] and app.items == ["budget-a.txt", "budget-b.txt"]
 
@@ -423,7 +423,7 @@ async def test_session_does_not_redo_a_verified_skill(tmp_path):
 async def test_session_stalls_on_the_same_failing_skill(tmp_path):
     app = MiniDesktop(items=["draft.txt"])
     bad = turn("rename", item="missing.txt", new_name="x.txt")
-    result, _, _ = await session(app, [bad] * 5, tmp_path)
+    result, _, _ = await session(app, [bad] * 5, tmp_path, goal="Task: rename missing.txt to x.txt.")
     assert result.outcome == "stalled"
 
 
@@ -605,3 +605,49 @@ def test_focus_refused_detects_foreground_refusal():
         "code": "unavailable", "detail": "the target window did not receive foreground focus; key input is refused"}}]})
     good = Receipt(tool="act", text="", ok=True, surface="uia-1", data={"steps": [{"op": "key"}]})
     assert focus_refused(bad) and not focus_refused(good)
+
+
+def test_grounding_refuses_unnamed_items_and_names():
+    from grounder_planner.skills.grounding import ungrounded
+    goal = "Rename budget-2024.xlsx to budget-final.xlsx. Send Amara a note that the meeting moved to 3 pm."
+    assert ungrounded("rename", {"item": "budget-2023.xlsx", "new_name": "budget-final.xlsx"}, goal, []).startswith("ungrounded")
+    assert ungrounded("rename", {"item": "budget-2024.xlsx", "new_name": "budget-final.xlsx"}, goal, []) == ""
+    assert ungrounded("rename", {"item": "budget-2024.xlsx", "new_name": "budget-v2.xlsx"}, goal, []).startswith("ungrounded")
+    assert ungrounded("type_into", {"text": "The meeting is now at 3pm, see you"}, goal, []) == ""
+    assert ungrounded("type_into", {"text": "Hi Okafor, meeting moved"}, goal, []).startswith("ungrounded")
+    assert ungrounded("type_into", {"text": "Owners: Casey, Rowan"}, goal, ["Owner: Casey", "Owner: Rowan"]) == ""
+    assert ungrounded("save_as", {"path": "C:\\x\\memos\\vault\\final-memo.txt"}, "Save as memos/vault/final-memo.txt", []) == ""
+
+
+def test_same_item_vs_real_choice():
+    from grounder_planner.skills.ranker import same_item
+    row = [{"ref": "a", "role": "view_control", "label": "roster.txt - crew"},
+           {"ref": "b", "role": "text", "label": "roster.txt - crew", "parent": "roster.txt - crew"}]
+    folders = [{"ref": "a", "role": "row", "label": "report.txt", "parent": "2023"},
+               {"ref": "b", "role": "row", "label": "report.txt", "parent": "2024"}]
+    assert same_item(row) and not same_item(folders)
+
+
+async def test_session_after_ambiguous_only_ask_or_block(tmp_path):
+    app = MiniDesktop(platform="windows", items=["budget-a.txt", "budget-b.txt"])
+    turns = [turn("rename", item="budget", new_name="budget-final.txt"),
+             turn("rename", item="budget-a.txt", new_name="budget-final.txt"),
+             turn("ask_user", question="Which budget file: budget-a.txt or budget-b.txt?")]
+    result, provider, _ = await session(app, turns, tmp_path, goal="Task: rename the budget file to budget-final.txt.",
+                                        desktop_os="windows")
+    assert result.outcome == "done" and app.items == ["budget-a.txt", "budget-b.txt"]
+    assert "only ask_user" in provider.prompts[2][1]["content"]
+
+
+def test_open_app_splits_one_colon_targets():
+    from grounder_planner.skills.library.open_app import split_target
+    assert split_target("Finder:bench scratch", "") == ("Finder", "bench scratch")
+    assert split_target("Finder", "Finder::bench scratch") == ("Finder", "bench scratch")
+    assert split_target("Notepad", "C:\\x\\gate.txt - Notepad") == ("Notepad", "C:\\x\\gate.txt - Notepad")
+
+
+def test_clean_turns_placeholders_into_null():
+    from grounder_planner.skills.registry import load
+    rr = load().get("read_rows")
+    assert rr.clean({"collection": "Items", "match": ".csv", "and_match": "true", "linked": "false", "mode": "contains"}) \
+        == {"collection": "Items", "match": ".csv", "and_match": None, "linked": None, "mode": "contains"}

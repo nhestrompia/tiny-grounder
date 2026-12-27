@@ -170,6 +170,17 @@ def same_place(elements: list[dict[str, Any]]) -> bool:
     return len(keys) == 1 and all(e.get("type") in ("row", "navigation") or has(role_of(e), ITEM_ROLES) for e in elements)
 
 
+def same_item(candidates: list[dict[str, Any]]) -> bool:
+    """One label in one place (a row and its own text, a combo and its box): the same item, not a choice. The same
+    name under different parents (two folders, two dialogs) is a real choice."""
+    labels = {norm_label(elem_label(c)) for c in candidates}
+    if len(labels) != 1:
+        return False
+    label = next(iter(labels))
+    parents = {norm_label(str(c.get("parent") or "")) for c in candidates}
+    return len({p for p in parents if p and not p.endswith(label)}) <= 1
+
+
 def describe(candidates: list[dict[str, Any]], cap: int = 6) -> str:
     out = []
     for e in candidates[:cap]:
@@ -197,6 +208,10 @@ async def resolve(ctx: Any, description: str, kind: str = "any", surface: str = 
     if res.element is not None:
         ctx.memo.setdefault("resolved", []).append(elem_label(res.element))
         return res.element
+    if res.reason == "ambiguous" and same_item(res.candidates):
+        # one label on several elements (a row and its text, a combo and its box): the same item, not a choice
+        raise SkillStop("duplicate", f"{len(res.candidates)} elements are labelled {description!r}: "
+                        f"{describe(res.candidates)}; name one as role \"label\" in parent", final=True)
     if res.reason == "ambiguous":
         raise SkillStop("ambiguous", f"{len(res.candidates)} elements match {description!r}: {describe(res.candidates)}"
                         "; name one exactly or ask the user", final=True)

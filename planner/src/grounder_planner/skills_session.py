@@ -25,6 +25,7 @@ from .client import GrounderError, Receipt
 from .procedures.macros import MacroStop
 from .providers.base import ProviderError
 from .session import PlannerSession, SessionResult
+from .skills.grounding import ungrounded
 from .skills.base import SkillContext, SkillResult, execute
 from .skills.ranker import DefaultRanker
 from .skills.registry import FINISH, FINISH_LINE, FINISH_STATUSES, decision_schema, load, response_format
@@ -33,6 +34,8 @@ from .state import CompactState, goal_core, norm
 
 DONE_REFUSAL_CAP = 2
 MAX_CONSECUTIVE_INVALID = 4
+QUESTION = re.compile(r"\?|\b(?:what|which|who|when|how many|how much|report|tell me)\b", re.I)
+AFTER_AMBIGUOUS = ("ask_user", "report_blocked")
 SWITCHES = ("open_app", "open_page")  # going back to a window or page is never a wasted repeat
 REPEAT_CAP = 2  # the same skill with the same args, failing the same way, this many times in a row = stalled
 EFFECT_OPS = {"act", "open"}
@@ -322,6 +325,8 @@ class SkillsSession(PlannerSession):
                 problem = parsed if isinstance(parsed, str) else ""
                 if not problem:
                     name, args = parsed
+                    if self.registry.get(name) is not None:
+                        args = self.registry.get(name).clean(args)
                     problem = self._validate(name, args)
                 if problem:
                     invalid_streak += 1
@@ -392,7 +397,23 @@ class SkillsSession(PlannerSession):
         skill = self.registry.get(name)
         if skill is None or skill not in self.skills():
             return f"unknown skill {name!r}"
-        return skill.validate(args)
+        if self.must_ask and name not in AFTER_AMBIGUOUS:
+            return f"{self.must_ask}; after an ambiguous match only ask_user (naming the candidates) or report_blocked may follow"
+        problem = skill.validate(args)
+        if not problem and skill.kind == "act":
+            problem = ungrounded(name, args, self.goal, self.seen_texts())
+        return problem
+
+    def seen_texts(self) -> list[str]:
+        """What earlier skills read and the screen shows: the sources an argument may be grounded in."""
+        out = [t for r in self.history for t in (*r.texts, r.evidence)]
+        st = self.cstate
+        if st is not None:
+            out.append(str(getattr(st, "title", "") or ""))
+            out += [str(getattr(e, "name", "") or "") for e in (getattr(st, "elements", {}) or {}).values()]
+            out += [str(w.get("title", "")) if isinstance(w, dict) else str(w) for w in getattr(st, "windows", []) or []]
+        out += list(self.window_targets)
+        return out
 
     async def _decide(self, schema: dict[str, Any], result: SessionResult, state_text: str) -> str | None:
         kwargs: dict[str, Any] = {"thinking": self.limits.thinking, "response_format": response_format(schema)}
@@ -440,6 +461,7 @@ class SkillsSession(PlannerSession):
 
     _skill_name = ""
     _front = ""
+    must_ask = ""
     _last_receipt: Receipt | None = None
 
     def place(self) -> tuple[str, str, str]:
@@ -471,6 +493,8 @@ class SkillsSession(PlannerSession):
                 pass
         self.history.append(res)
         result.skill_calls += 1
+        if skill.kind == "act" and not res.ok and res.error.startswith("ambiguous"):
+            self.must_ask = res.error.split(";")[0]  # different items fit: never pick one by retrying
         effectful = bool(self.calls_in_skill)
         if skill.kind == "act":
             if res.ok and res.verified is True:
@@ -499,6 +523,14 @@ class SkillsSession(PlannerSession):
 
     async def _finish(self, args: dict[str, Any], result: SessionResult) -> str:
         status = args["status"]
+        if (status == "completed" and isinstance(args.get("answer"), str) and args["answer"].strip()
+                and QUESTION.search(self.goal)):
+            # a completion that carries a value read on screen is an answer (small models pick "completed" for
+            # questions); a filler note ("Message sent") stays a completion
+            evidence = [t for r in self.history for t in r.texts]
+            if answer_support(args["answer"], result.receipts, evidence):
+                status = "answered"
+                self.trace.write("completed_as_answer", answer=args["answer"])
         if status == "completed":
             why = self.pending and ("a change is not verified (" + "; ".join(self.pending.values()) + ")")
             if not why and not self.verified_any:
