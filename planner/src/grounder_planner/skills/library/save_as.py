@@ -6,6 +6,7 @@ import posixpath
 from typing import Any
 
 from ...procedures.macros import MacroStop, _menu, elem_label, focus_node, m_save_as, node_of, norm_label, pick, text_fields
+from ...procedures.postconditions import prompt_open
 from ..base import DESKTOP, MAC, Attempt, Skill, SkillContext, arg
 from ..common import named_file_check
 
@@ -38,6 +39,10 @@ async def wait_panel(ctx: SkillContext, tries: int = 4) -> list[dict[str, Any]]:
 
 
 async def open_panel(ctx: SkillContext, menu: list[str] | None) -> None:
+    snap = await ctx.run("snapshot", {}, stop_on_error=False)
+    if snap.ok and prompt_open(snap) == "a save panel is open":
+        ctx.notes.append("a save panel was already open; used it")  # its menu items are disabled while it shows
+        return
     if menu:
         try:
             await _menu(ctx, menu)
