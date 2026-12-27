@@ -508,3 +508,12 @@ async def test_text_typed_twice_into_a_pane_loses_its_second_copy_and_is_saved_a
     moved = acts[:4] + [{"op": "key", "chord": "ENTER"}]
     await CompactSession._undo_doubled_typing(me, Call("act", {"actions": moved}), data, None, 0.0)
     assert sent == []
+
+
+async def test_a_repeated_ocr_does_not_take_act_away_from_the_next_turn(tmp_path):
+    ocr = act((None, "ocr", None))
+    turns = [ocr, ocr, {"op": "stop", "text": "x", "reason": "r"}]
+    result, provider, dispatched, server, events = await run_arm(turns, tmp_path, goal="Task: set the title to Comet.")
+    assert result.rejections_by_code.get("repeat_call") == 1
+    ops = [b["properties"]["op"]["const"] for b in provider.formats[2]["json_schema"]["schema"]["anyOf"]]
+    assert "act" in ops

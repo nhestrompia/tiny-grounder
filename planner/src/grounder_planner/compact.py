@@ -340,7 +340,9 @@ class CompactSession(PlannerSession):
                     self.trace.write("rejected", turn=result.turns, code=exc.code, message=exc.message, raw=turn[:600],
                                      visible=state.visible_ids())
                     state.notes = [f"Rejected your last decision (not sent): {localize_chords(exc.message, desktop_os)}"]
-                    if exc.code == "repeat_call":
+                    if exc.code == "repeat_call" and decision.op != "act":
+                        # a repeated read inside an act (ocr, find) must not ban act itself: the next turn is usually
+                        # the edit the read was for (code-transfer and finder-search-select stopped on "no act op")
                         banned_ops = {decision.op}
                     if consecutive_rejects >= MAX_CONSECUTIVE_REJECTS:
                         result.outcome = "stalled"
@@ -780,6 +782,11 @@ class CompactSession(PlannerSession):
                     await self._auto_call("snapshot", {}, result, started, reason=f"recover from {receipt.error_code}")
             elif receipt.error_code in ("stale_ref", "stale_revision") and "snapshot" in self.client.tools and not recovered:
                 await self._auto_call("snapshot", {}, result, started, reason=f"recover from {receipt.error_code}")
+                if call.target is not None and state.ref_key(call.target.ref) in state.elements \
+                        and state.elements[state.ref_key(call.target.ref)].ref == call.target.ref:
+                    # the fresh snapshot did not list it again: its id would only send the dead ref once more
+                    # (finder-search-select clicked a stale Search button three times)
+                    state.drop_ref(call.target.ref)
             elif receipt.error_code == "unknown_surface" and "open" in self.client.tools:
                 # the window closed (a dialog was dismissed): go back to the window it came from, or one still open
                 known = re.findall(r"'([^']+)'", (receipt.error_detail or "").split("known surfaces:", 1)[-1])
