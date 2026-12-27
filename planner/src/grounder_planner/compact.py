@@ -242,12 +242,14 @@ class CompactSession(PlannerSession):
                  limits: Limits | None = None, trace: Trace | None = None, include_instructions: bool = True,
                  max_elements: int = 40, corrections: list[tuple[int, str]] | None = None,
                  initial_observation: bool = True, gate: Any = None, cancel: Any = None, desktop_os: str = "",
-                 documents: DocumentMemory | None = None, selection: Selection | None = None) -> None:
+                 documents: DocumentMemory | None = None, selection: Selection | None = None,
+                 images: bool = True) -> None:
         # gate/cancel: the same stop hooks as PlannerSession (checked before every model turn and every dispatch,
         # including the planner's own observations; cancel aborts the in-flight generation).
         super().__init__(client, provider, goal, platform, limits, trace, include_instructions, gate=gate, cancel=cancel,
                          desktop_os=desktop_os)
         self.halted = False
+        self.images = images  # planner.compact_images: false keeps the arm text-only even for an image model
         self.max_elements = max_elements
         self.pending_corrections = sorted(corrections or [])
         self.initial_observation = initial_observation
@@ -282,7 +284,7 @@ class CompactSession(PlannerSession):
         desktop_os = self.resolve_desktop_os()
         state.desktop_os = desktop_os
         state.read_tools = {t for t in READ_ACTIONS if t in self.client.tools}
-        state.images = bool(getattr(self.provider, "accepts_images", False))
+        state.images = bool(self.images and getattr(self.provider, "accepts_images", False))
         system = compact_system_prompt(self.platform, instructions, desktop_os,
                                        documents=desktop_os != "windows" and state.reads_documents(),
                                        read_steps=tuple(state.read_actions()), click_at="click_at" in state.server_ops)

@@ -696,3 +696,17 @@ async def test_a_folder_listing_names_its_files_in_the_effect(tmp_path):
         await session.run()
     assert "rows: onyx-summary.txt, reports" in provider.prompts[1][1]["content"].replace(", seen 2/2 complete", "") \
         or ": onyx-summary.txt, reports" in provider.prompts[1][1]["content"]
+
+
+async def test_compact_images_off_keeps_the_arm_text_only(tmp_path):
+    from grounder_planner.config import load_config
+    from pathlib import Path as _P
+    cfg = load_config(_P(__file__).parents[1] / "configs" / "compact-haiku-text.toml")
+    assert cfg.planner.compact_images is False and cfg.planner.arm == "compact"
+    provider = FakeProvider([{"op": "stop", "text": "x", "reason": "r"}])
+    provider.accepts_images = True
+    async with GrounderClient([sys.executable, str(HERE / "fake_explorer.py")]) as client:
+        session = CompactSession(client, provider, "Task: x.", "desktop", Limits(max_turns=2), Trace(tmp_path / "t.jsonl"),
+                                 desktop_os="windows", images=False)
+        await session.run()
+    assert session.cstate.images is False
