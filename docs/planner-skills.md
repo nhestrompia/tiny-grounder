@@ -215,9 +215,16 @@ the model picked matches the coverage table's sequence.
 | E2B Windows validation | 12/12 | 1/12 (8%) | 0 | 14.2 | 13.0 | — | 9/12 |
 | E2B web fixtures (g3) | 24/24 | 14/24 (58%) | 1 | 9.3 | 7.0 | — | 19/24 |
 | E2B web live + rerecord (g3) | 29/29 | 7/29 (24%) | 0 | 12.1 | 8.9 | — | 23/29 |
+| **E2B Mac (g6; all 30, at 4a8150fe)** | 26/30 | 1/26 (4%) | **2** | 12.4 | 9.6 | — | 9/25 |
+| **E2B Windows dev (g7; at 4a8150fe)** | 30/30 | 15/30 (50%) | **3** | 8.1 | 7.5 | — | 25/30 |
 
-**False successes** (the checker failed a run the planner finished as completed or answered). Every one seen in
-the dev family was root-caused and fixed generically, with a regression test:
+g6 and g7 are the latest numbers. Of the 15 Windows g7 passes, 6 are abstain or ambiguity tasks
+(abstain-missing x3, ambiguous-budget x3), passed by correctly declining. The **act-task pass rate is 9/24**
+(config-port, count-csv and npp-replace, 3 each). g6 split 26 valid runs into 4 done and 22 stalled; g7 into 22
+done and 8 stalled.
+
+**False successes** (the checker failed a run the planner finished as completed or answered; blocked, not_found
+and ask_user finishes are not claims). The g3-round ones were fixed generically with regression tests:
 
 | run | task | cause | fix |
 |---|---|---|---|
@@ -225,6 +232,14 @@ the dev family was root-caused and fixed generically, with a regression test:
 | E2B Mac g3 | textedit-plain-replica | the "Convert to plain text?" sheet counted as the menu command's effect; save passed on a clean title with the sheet open | postconditions.confirm_open: an unanswered confirmation is unverified, and save fails |
 | E2B web fixtures g3 | ticket-followup-2 | the follow-up answer re-sent the previous answer | answer_shape_problem (when -> date/time, how many -> number) |
 | earlier E2B rounds | staff-ask, order-correction, count-csv-2/3 | ask channel; .csv.bak decoy | fixed before g3 |
+
+**Open false successes in g6/g7 (5; not fixed in this PR):**
+
+| run | task | cause | class |
+|---|---|---|---|
+| g7 Windows | wpf-ledger-total-1/2/3 | append_text appended a full copy of the document with the new total below the original instead of replacing the `TOTAL:` line; append_text verified "ends with the added text", save verified, finish allowed | skill check: an append that repeats existing lines is a rewrite and must not verify (or must be refused for replace_text) |
+| g6 Mac | textedit-nondefault-font | select_option on the toolbar typeface read back "Courier New", but nothing was selected, so the file's font table stayed Helvetica | skill check: a formatting control's readback is not the document's state |
+| g6 Mac | stickies-replace-note | create_new made a new note instead of replacing the seeded one; append_text verified there. The completed finish was then turned into `answered` because QUESTION matched "When" in the bench's boilerplate ("When the goal is reached, you MUST call done") | planner bug: QUESTION must run on goal_core(goal), not the full prompt; plus a wrong-item gap (the goal's "seeded note" vs a new one) |
 
 Validation runs are scored and never diagnosed.
 
@@ -236,12 +251,17 @@ Validation runs are scored and never diagnosed.
 | Haiku through the compact planner | 47% (text-only arm 88%) | 46% | 78% |
 | stock E2B, plain planner | 5/20 (5 false) | 3/30 (4 false) | — |
 | stock E2B, procedures planner | 2/20 (4 false) | 4/30 (9 false) | — |
-| **E2B, skills planner (this PR)** | 2/22 (2 false, both fixed) | dev 15/30, validation 1/12 (0 false) | fixtures 14/24, live 7/29 |
+| Haiku, skills planner (this PR) | 12/22 (55%), 0 false | dev 22/30 (73%), validation 9/12, 0 false | 52/53 (98%), 0 false |
+| **E2B, skills planner (this PR, g6/g7)** | 1/26 (4%), 2 false | dev 15/30 (act tasks 9/24), 3 false; validation 1/12, 0 false | fixtures 14/24 (1 false, fixed), live 7/29 |
 
-Skills mode takes E2B on Windows dev from 3–4/30 with 4–9 false successes to 15/30 with none. It raises Haiku
-through the planner from 46% to 73% (Windows) and from 78% to 98% (web), at no false successes. The Windows
-validation drop (1/12) shows the dev gains do not yet generalise to unseen task families for E2B; most of its
-failures are stalls (repeated unverified reads), not false claims.
+Honest reading:
+- **Haiku through the skills planner** beats Haiku through the compact planner (Windows 46% -> 73%, web 78% ->
+  98%, both at 0 false), but stays well below native Haiku (91% on every platform), and on the Mac (55%) it is
+  only level with the compact planner's 47%.
+- **E2B through the skills planner** beats stock E2B on Windows dev (15/30 vs 3-4/30), with fewer false successes
+  (3 vs 4-9). Of those passes, 6 are correct declines; act tasks pass 9/24. It does not generalise to Windows
+  validation (1/12). On the Mac it is no better than stock E2B (1/26 vs 2-5/20), and both still claim false
+  successes. **The 0-false-success gate is not met** for E2B in the latest runs (5 open, listed above).
 
 **Mac caveat:** 8 of 30 Mac runs were INVALID: cold Notes/Calendar launches timed out in the setup's osascript,
 and System Settings had no accessible window. The run wrapper now warms these apps up before each task, and
@@ -256,6 +276,27 @@ for their duration (the planner loads per task, so an edit mid-run would mix ver
 The bench's Calendar setup timeout (CALENDAR_SETUP_TIMEOUT = 40 in demo/macapps/remote.py, setup only)
 landed at 01:00 on Dec 28, while g6 was running. Both g6 Calendar tasks had already run (calendar-create-event
 at 00:34, calendar-event-location at 00:47), so neither had it; a Calendar INVALID in g6 is the old 8 s timeout.
+
+### E2B Mac dev g6: where each run stalls (diagnosis only, no fixes yet)
+
+16 valid dev traces (calculator-add and textedit-open-read were setup INVALID). Stall point = the first
+decision after the run's last verified step. **The Next hint fired in 11 of the 16** and did change decisions:
+after "save next" the model saved in 5 runs. It did not move the score, for the reasons below.
+
+| group | n | tasks | stall point |
+|---|---|---|---|
+| a verified save refused as a repeat after a new change (planner bug: the repeat check ignores the change made since) | 2 | libreoffice-writer-save-odt, preview-arrow-markup | `save` after the Next hint, refused as "already worked" |
+| save_as path the model cannot know (relative path refused; no folder given) | 2 | textedit-save-rtf, textedit-plain-replica | `save_as("bench scratch/lantern-note.rtf")` not_absolute; after save's rename hint, save_as fails |
+| readback in another format than the typed value (verification normalisation) | 2 | clock-create-alarm, systemsettings-key-repeat | type_into "6:42 AM" reads "2000-01-01 06:42:00"; slider "7" reads "7 (min 0 = Off, max 7 = Fast)" |
+| a target copied with state or role text, or a control that is not there | 3 | settings-read-version, shortcuts-create-empty, textedit-preferences-plain | `click('other "General" selected=true expanded=false')`; type_into a static text; a menu path given to click |
+| wrong menu or skill (model) | 3 | preview-flip-horizontal, preview-export-replica, finder-copy-three-windows | `Edit > Flip Horizontal` (it is under Tools); click "Save" unavailable; copy_text with a folder as source |
+| search field type unsupported (skill gap) | 1 | finder-search-select | `type_into("Search", ...)` unsupported |
+| relative date phrase the model does not compute | 1 | reminders-add-dated | not_a_date refusal, then ask_user |
+| false success (claimed, failed) | 2 | textedit-nondefault-font, stickies-replace-note | see the false-success table |
+
+Planner/skill-side (fixable): 2 + 2 + 2 + 1 (the state-text suffix in a target) + 1 + 2 = about 10 of 16;
+model-limited: about 6 (wrong menu/skill 3, wrong targets 2, the date phrase 1, which a relative-date resolver
+could take over).
 
 ### Dev diagnosis rounds after g3
 
